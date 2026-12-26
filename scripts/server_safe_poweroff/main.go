@@ -78,6 +78,13 @@ type metrics struct {
 	batteryStatus     int64
 	mainsStableSecs   int64
 
+	// the boot watchdog, when it ran with the host On
+	haveBoot          bool
+	bootWrapperUp     int
+	bootWindowOpen    int
+	bootPendingPosts  int64
+	bootPendingIssues int64
+
 	// latched from state; always pushed so the alerts survive across runs
 	lastShutdownAttempt int64
 	lastShutdownError   int
@@ -189,7 +196,7 @@ func bootRunnerFor(cfg config) *bootRunner {
 
 // runBoot runs the boot logic after the power logic. gate is the power-on
 // gate the host heal needs; it is closed when the UPS could not be read.
-func runBoot(cfg config, st *watchdogState, powerState string, gate upsGate, powerActed bool) {
+func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate upsGate, powerActed bool) {
 	// A fault in the boot logic must not cost the power logic its state save
 	// or its metrics push (watchdog.mode).
 	defer func() {
@@ -201,7 +208,12 @@ func runBoot(cfg config, st *watchdogState, powerState string, gate upsGate, pow
 	if b == nil {
 		return
 	}
-	b.run(&st.Boot, powerState, gate, powerActed)
+	s := b.run(&st.Boot, powerState, gate, powerActed)
+	if powerState == "On" {
+		m.haveBoot = true
+		m.bootWrapperUp, m.bootWindowOpen = b2i(s.wrapperUp), b2i(s.windowOpen)
+		m.bootPendingPosts, m.bootPendingIssues = int64(s.pendingPosts), int64(s.pendingIssues)
+	}
 }
 
 func run(cfg config, m *metrics) error {
@@ -225,7 +237,7 @@ func run(cfg config, m *metrics) error {
 		st.MainsOnlineSince = 0 // unknown mains -> restart the dwell (fail-safe)
 		saveState(cfg.stateFile, st)
 		upsErr := fmt.Errorf("connect UPS SNMP %s: %w", cfg.snmpTarget, err)
-		runBoot(cfg, &st, powerState, upsGate{why: upsErr.Error()}, false)
+		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
 		saveState(cfg.stateFile, st)
 		return upsErr
 	}
@@ -236,7 +248,7 @@ func run(cfg config, m *metrics) error {
 		st.MainsOnlineSince = 0
 		saveState(cfg.stateFile, st)
 		upsErr := fmt.Errorf("read UPS SNMP: %w", err)
-		runBoot(cfg, &st, powerState, upsGate{why: upsErr.Error()}, false)
+		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
 		saveState(cfg.stateFile, st)
 		return upsErr
 	}
@@ -292,7 +304,7 @@ func run(cfg config, m *metrics) error {
 		gate.why = fmt.Sprintf("on mains %v, charge %d%% (needs %d%%), mains stable %ds (needs %ds)",
 			onMains, ups.chargePercent, cfg.powerOnMinChargePct, mainsStableSecs, cfg.mainsStableDwellSecs)
 	}
-	runBoot(cfg, &st, powerState, gate, acted)
+	runBoot(cfg, m, &st, powerState, gate, acted)
 
 	saveState(cfg.stateFile, st)
 	syncMetricsFromState(m, st)
@@ -466,6 +478,12 @@ func pushMetrics(cfg config, m *metrics) {
 		writeGauge(&b, "powercheck_ups_seconds_on_battery", "Elapsed seconds on battery (0 on mains).", m.secondsOnBattery)
 		writeGauge(&b, "powercheck_ups_battery_status", "UPS battery status (2=normal, 3=low, 0=unknown).", m.batteryStatus)
 		writeGauge(&b, "powercheck_mains_stable_seconds", "Seconds mains has been continuously on-line (0 on battery).", m.mainsStableSecs)
+	}
+	if m.haveBoot {
+		writeGauge(&b, "powercheck_boot_wrapper_up", "1 if the boot watchdog read the host's boot ID through its ssh wrapper this run.", int64(m.bootWrapperUp))
+		writeGauge(&b, "powercheck_boot_window_open", "1 while a boot window is open.", int64(m.bootWindowOpen))
+		writeGauge(&b, "powercheck_boot_pending_posts", "Boot report milestones waiting for Slack.", m.bootPendingPosts)
+		writeGauge(&b, "powercheck_boot_pending_issues", "Boot watchdog issues waiting for Forgejo.", m.bootPendingIssues)
 	}
 	writeGauge(&b, "powercheck_last_shutdown_attempt_timestamp_seconds", "Unix time of the last GracefulShutdown POST attempt (0=never).", m.lastShutdownAttempt)
 	writeGauge(&b, "powercheck_last_shutdown_error", "1 if the last shutdown POST failed, 0 if it succeeded.", int64(m.lastShutdownError))

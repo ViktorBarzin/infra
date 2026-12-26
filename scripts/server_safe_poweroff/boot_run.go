@@ -62,14 +62,28 @@ const (
 	opnsenseDNS         = "10.0.20.1:53"
 )
 
+// bootStatus is what the run pushes to Prometheus, so the alerts see a
+// watchdog that cannot reach the host or cannot post its report.
+type bootStatus struct {
+	wrapperUp     bool // the host wrapper answered this run
+	windowOpen    bool
+	pendingPosts  int
+	pendingIssues int
+}
+
 // run is the boot logic of one watchdog run. powerActed is true when the
 // power logic sent an iDRAC reset this run; the boot logic then takes no heal
 // (watchdog.one-action).
-func (b *bootRunner) run(st *bootState, power string, gate upsGate, powerActed bool) {
+func (b *bootRunner) run(st *bootState, power string, gate upsGate, powerActed bool) (status bootStatus) {
 	q := loadIssueQueue(b.cfg.issuesFile)
-	defer saveIssueQueue(b.cfg.issuesFile, q)
+	defer func() {
+		saveIssueQueue(b.cfg.issuesFile, q)
+		status.windowOpen = st.Window != nil
+		status.pendingPosts, status.pendingIssues = len(st.Outbox), len(q.Pending)
+	}()
 
 	o := b.observe(st, power, gate, b.cfg.drill)
+	status.wrapperUp = o.BootID != ""
 	if b.cfg.drill {
 		b.openDrill(st, o)
 	}
@@ -124,6 +138,7 @@ func (b *bootRunner) run(st *bootState, power string, gate upsGate, powerActed b
 
 	b.flushSlack(st)
 	b.fileIssues(q)
+	return status
 }
 
 func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bool) bootObs {

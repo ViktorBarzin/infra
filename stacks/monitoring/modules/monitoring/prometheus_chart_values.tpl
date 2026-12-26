@@ -3413,7 +3413,7 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 3 missed 10-min cycles)"
+              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 6 missed 5-min cycles)"
           - alert: PowercheckUnhealthy
             expr: powercheck_up{job="powercheck"} == 0
             for: 12m
@@ -3442,6 +3442,25 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Watchdog issued a GracefulShutdown but the server is STILL ON — shutdown ineffective"
+          # Boot watchdog (spec 008): the same binary's boot mode. During a
+          # boot window the host's ssh wrapper may be down on purpose; outside
+          # one, a silent wrapper means the watchdog is blind to the next boot
+          # (key or host key changed, sshd down). Runbook:
+          # docs/runbooks/proxmox-host-restart.md, "The NAS watchdog".
+          - alert: PowercheckBootWatchdogBlind
+            expr: powercheck_boot_wrapper_up{job="powercheck"} == 0 and on() powercheck_boot_window_open{job="powercheck"} == 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog cannot reach the R730's ssh wrapper outside a boot window: it would miss the next hung boot"
+          - alert: PowercheckBootReportStuck
+            expr: powercheck_boot_pending_posts{job="powercheck"} > 0 or powercheck_boot_pending_issues{job="powercheck"} > 0
+            for: 3h
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)
