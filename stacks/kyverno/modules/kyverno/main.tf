@@ -50,6 +50,18 @@ resource "helm_release" "kyverno" {
       forceFailurePolicyIgnore = {
         enabled = true
       }
+      # Generation label protection off (2026-12-26, infra#338). This
+      # built-in webhook matches CREATE and UPDATE on */* of every object
+      # labelled generate.kyverno.io/policy-name (about 721 objects, among
+      # them the generated ResourceQuotas in 156 namespaces). Its failure
+      # policy is Fail unless forceFailurePolicyIgnore is on, and pod
+      # admission updates resourcequotas/status, so with Kyverno down pod
+      # creation in those namespaces would fail. Turning it off lets the
+      # global Ignore flag go. Cost, accepted by Viktor: nothing stops an
+      # edit or removal of the generate labels on downstream objects.
+      protectGenerationLabels = {
+        enabled = false
+      }
       # PolicyExceptions on (2026-10-10, software-currency design Phase 2).
       # The Trivy Operator node-collector needs hostPID, which
       # deny-host-namespaces blocks. A PolicyException scoped to those pods
