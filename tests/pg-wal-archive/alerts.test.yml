@@ -1,0 +1,114 @@
+rule_files:
+  - rules.yml
+evaluation_interval: 1m
+tests:
+  # Healthy: archiving every few minutes, an old failure, a 2-day-old base,
+  # the bucket half full, the restore test passed a day ago.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '120x60'
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_failure{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '9000+60x60'
+      - series: 'barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18",pod="pg-cluster-v18-2"}'
+        values: '-172800x60'
+      - series: 'garage_bucket_bytes{job="garage-backup",bucket="pg-cluster-v18-wal"}'
+        values: '80x60'
+      - series: 'garage_bucket_quota_bytes{job="garage-backup",bucket="pg-cluster-v18-wal"}'
+        values: '160x60'
+      - series: 'pg_restore_test_success{job="pg-restore-test"}'
+        values: '1x60'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test"}'
+        values: '-86400x60'
+    alert_rule_test:
+      - {eval_time: 59m, alertname: PGWalArchivingFailing, exp_alerts: []}
+      - {eval_time: 59m, alertname: PGBaseBackupStale, exp_alerts: []}
+      - {eval_time: 59m, alertname: PGWalArchiveBucketNearQuota, exp_alerts: []}
+      - {eval_time: 59m, alertname: PGRestoreTestFailed, exp_alerts: []}
+      - {eval_time: 59m, alertname: PGRestoreTestStale, exp_alerts: []}
+      - {eval_time: 59m, alertname: PGRestoreTestNeverRun, exp_alerts: []}
+  # The newest archiver event is a failure, and stays so: fires after 10 min.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '100+60x30'
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_failure{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '5x30'
+    alert_rule_test:
+      - {eval_time: 8m, alertname: PGWalArchivingFailing, exp_alerts: []}
+      - eval_time: 12m
+        alertname: PGWalArchivingFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, subsystem: postgres, cnpg_cluster: pg-cluster-v18, cnpg_role: primary, pod: pg-cluster-v18-2}
+  # One failure (a timeline history file during a failover), then success
+  # again every few minutes: no alert.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '100 160 20 80 140 200 20 80 140 200 20 80 140 200 20 80 140 200 20 80 140 200 20 80'
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_failure{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '5+60x23'
+    alert_rule_test:
+      - {eval_time: 20m, alertname: PGWalArchivingFailing, exp_alerts: []}
+  # Nothing archived for over 15 min (no failures either): fires.
+  - interval: 1m
+    input_series:
+      - series: 'cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18",cnpg_role="primary",pod="pg-cluster-v18-2"}'
+        values: '600+60x30'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: PGWalArchivingFailing, exp_alerts: []}
+      - eval_time: 20m
+        alertname: PGWalArchivingFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, subsystem: postgres, cnpg_cluster: pg-cluster-v18, cnpg_role: primary, pod: pg-cluster-v18-2}
+  # The newest base on either instance is 9 days old.
+  - interval: 1m
+    input_series:
+      - series: 'barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18",pod="pg-cluster-v18-1"}'
+        values: '-777600x90'
+      - series: 'barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18",pod="pg-cluster-v18-2"}'
+        values: '-777600x90'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: PGBaseBackupStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, cnpg_cluster: pg-cluster-v18}
+  # Bucket at 85% of its quota.
+  - interval: 1m
+    input_series:
+      - series: 'garage_bucket_bytes{job="garage-backup",bucket="pg-cluster-v18-wal"}'
+        values: '136x30'
+      - series: 'garage_bucket_quota_bytes{job="garage-backup",bucket="pg-cluster-v18-wal"}'
+        values: '160x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PGWalArchiveBucketNearQuota
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, bucket: pg-cluster-v18-wal}
+  # The last restore test failed, and the last success is 9 days old.
+  - interval: 1m
+    input_series:
+      - series: 'pg_restore_test_success{job="pg-restore-test"}'
+        values: '0x30'
+      - series: 'pg_restore_test_last_success_timestamp{job="pg-restore-test"}'
+        values: '-777600x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PGRestoreTestFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test}
+      - eval_time: 10m
+        alertname: PGRestoreTestStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test}
+  # No restore test ever pushed: fires after 48h.
+  - interval: 1h
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x60'
+    alert_rule_test:
+      - {eval_time: 47h, alertname: PGRestoreTestNeverRun, exp_alerts: []}
+      - eval_time: 50h
+        alertname: PGRestoreTestNeverRun
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: pg-restore-test}

@@ -26,7 +26,8 @@
 # .staging left by a killed run is merged the same way at the next start.
 #
 # Pushes backup_last_success_timestamp (job garage-backup) only when every
-# bucket synced; GarageBackupStale reads it.
+# bucket synced; GarageBackupStale reads it. Also pushes the per-bucket sizes
+# backup_prepare.py wrote to /work/metrics.prom.
 set -eu
 
 BACKUP_ROOT="${BACKUP_ROOT:-/backup}"
@@ -107,6 +108,11 @@ garage_backup_last_run_timestamp $END
 "
 if [ "$failed" -eq 0 ]; then
   metrics="${metrics}backup_last_success_timestamp $END
+"
+fi
+# Per-bucket size and quota from backup_prepare.py.
+if [ -f /work/metrics.prom ]; then
+  metrics="${metrics}$(cat /work/metrics.prom)
 "
 fi
 if [ -n "${PUSHGATEWAY:-}" ]; then

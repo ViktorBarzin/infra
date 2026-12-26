@@ -10612,7 +10612,7 @@ serverFiles:
           - alert: GarageDiskFull
             # Garage reports the filesystem under data_dir and metadata_dir.
             # pvc-autoresizer grows each PVC at 80% (threshold 20% free) until
-            # its storage_limit (data 100Gi, metadata 10Gi), so this fires once
+            # its storage_limit (data 260Gi, metadata 30Gi), so this fires once
             # a volume is at its limit or the resizer is stuck.
             expr: (1 - garage_local_disk_avail{job="garage"} / garage_local_disk_total{job="garage"}) > 0.85
             for: 15m
@@ -10641,6 +10641,88 @@ serverFiles:
               subsystem: cloud
             annotations:
               summary: "Garage bucket backup has never reported a successful run to Pushgateway"
+      - name: Postgres WAL archive
+        rules:
+          # pg-cluster-v18 archives its WAL and weekly base backups to the
+          # Garage bucket pg-cluster-v18-wal through the CNPG Barman Cloud
+          # plugin (stacks/dbaas wal_archive.tf, stacks/cnpg barman_cloud.tf).
+          # Plan: docs/plans/2026-12-26-postgres-wal-archive.md. Runbook:
+          # docs/runbooks/restore-postgresql.md. Tests:
+          # tests/pg-wal-archive.test.sh.
+          - alert: PGWalArchivingFailing
+            # Either the archiver's newest event is a failure (a single failed
+            # file followed by successes, as when a timeline history file is
+            # archived during a failover, does not count), or nothing was
+            # archived for 15 min although archive_timeout closes a segment
+            # every 5 min. Unarchived WAL stays in pg_wal: about 29 GB free on
+            # the 80Gi volume, so about 5 days at the average rate and about 6
+            # hours during a migration burst before the primary's disk fills.
+            expr: |
+              (cnpg_pg_stat_archiver_seconds_since_last_failure{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"}
+                < cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"})
+              or cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"} > 900
+            for: 10m
+            labels:
+              severity: critical
+              subsystem: postgres
+            annotations:
+              summary: "pg-cluster-v18 is not archiving WAL to Garage; WAL piles up in pg_wal on {{ $labels.pod }}"
+              description: "The primary's archive_command (the barman-cloud sidecar) is failing or has archived nothing for 15 min. Point-in-time restore stops at the last archived segment, and pg_wal grows until the 80Gi volume fills (all 64 databases stop). Check the sidecar log (kubectl -n dbaas logs {{ $labels.pod }} -c plugin-barman-cloud), Garage (GarageDown), the bucket quota (garage bucket info pg-cluster-v18-wal) and the plugin Deployment in cnpg-system. Runbook: docs/runbooks/restore-postgresql.md, \"WAL archive\"."
+          - alert: PGBaseBackupStale
+            # A ScheduledBackup takes a base every Wednesday 13:00 UTC, and
+            # CronJob pg-wal-timeline-backup takes one after a failover. The
+            # metric is 0 while there is no base at all, which also fires.
+            expr: (time() - max by (cnpg_cluster) (barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18"})) > 691200
+            for: 1h
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "pg-cluster-v18's newest base backup in Garage is {{ $value | humanizeDuration }} old (threshold: 8 days, weekly schedule)"
+              description: "The weekly base backup (ScheduledBackup dbaas/pg-cluster-v18-weekly) did not complete. Without it the archive keeps growing WAL to replay and the 14-day window cannot advance. kubectl -n dbaas get backups, and the sidecar log of the pod the last Backup ran on. Runbook: docs/runbooks/restore-postgresql.md, \"WAL archive\"."
+          - alert: PGWalArchiveBucketNearQuota
+            # garage-backup pushes each bucket's size and quota nightly
+            # (stacks/garage files/backup_prepare.py). Planned peak is about
+            # 130 GB of the 160 GiB quota (4 bases, 28 days of WAL). A full
+            # bucket fails every WAL upload, which PGWalArchivingFailing catches.
+            expr: |
+              garage_bucket_bytes{job="garage-backup", bucket="pg-cluster-v18-wal"}
+                / on(bucket) (garage_bucket_quota_bytes{job="garage-backup", bucket="pg-cluster-v18-wal"} > 0) > 0.8
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "Garage bucket pg-cluster-v18-wal is {{ $value | humanizePercentage }} of its quota"
+              description: "The WAL archive is above 80% of its 160 GiB quota. Above the planned peak (about 130 GB) the WAL volume grew or retention is not deleting old bases. Check the newest Backups (kubectl -n dbaas get backups) and the sidecar log for retention errors; raising quota_gib in stacks/garage local.app_buckets also needs room in the SAS pool (SASThinPoolFilling) and the data PVC's storage_limit. Runbook: docs/runbooks/garage.md, \"Storage cost\"."
+          - alert: PGRestoreTestFailed
+            # The weekly restore test (CronJob dbaas/pg-restore-test, Thursday)
+            # pushes pg_restore_test_success 1 or 0 on every run.
+            expr: pg_restore_test_success{job="pg-restore-test"} == 0
+            for: 0m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The weekly Postgres restore test failed"
+              description: "pg-restore-test could not restore pg-cluster-v18 from the off-host copy of its WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal), or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>) and check that the scratch namespace pg-restore-test is gone. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          - alert: PGRestoreTestStale
+            expr: (time() - pg_restore_test_last_success_timestamp{job="pg-restore-test"}) > 691200
+            for: 0m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The Postgres restore test last passed {{ $value | humanizeDuration }} ago (threshold: 8 days, weekly)"
+              description: "Nobody has proved for over a week that the WAL archive restores. Check the pg-restore-test CronJob and its last Job. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          - alert: PGRestoreTestNeverRun
+            expr: absent(pg_restore_test_last_success_timestamp{job="pg-restore-test"})
+            for: 48h
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The Postgres restore test has never reported a success to Pushgateway"
       - name: Mladost 3 site
         rules:
           - alert: Mladost3TunnelDown
