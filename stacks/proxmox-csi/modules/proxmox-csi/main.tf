@@ -13,6 +13,35 @@ resource "kubernetes_namespace" "proxmox_csi" {
   }
 }
 
+locals {
+  # The chart pin. It is a local, not a literal in helm_release, because
+  # local.node_plugin_image below reads it. Renovate's terraform manager reads
+  # only a literal helm_release version, so this line carries the annotation
+  # for custom manager shape B (renovate.json5) instead, with the same dep the
+  # terraform manager reported before: branch, commit and Renovate-Dep trailer
+  # stay the same.
+  # renovate: datasource=docker depName=proxmox-csi-plugin packageName=ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
+  chart_version = "0.5.17"
+
+  # infra#332: the node plugin in app v0.23.0 runs fstrim on a staging path
+  # that is no longer a mount after a node reboot, trims the root disk under
+  # its single volume lock, and blocks every mount on that node. The upstream
+  # fix (sergelogvinov/proxmox-csi-plugin#729, commit fc1cd5b) is merged but
+  # not released. Viktor approved on 2026-12-26 running the upstream `edge`
+  # build of the NODE plugin only, pinned by digest (main at 2fdba88, built
+  # 2026-12-25). The controller stays on the chart's v0.23.0.
+  #
+  # The override applies only while the chart is one that ships app v0.23.0
+  # (0.5.17 to 0.5.19; Renovate already offers 0.5.19). The first chart for
+  # v0.23.1 is not in this list, so Renovate's bump of chart_version drops the
+  # override in the same commit and the chart's own node image takes over.
+  # Do not add a chart version here unless its appVersion is still v0.23.0.
+  node_edge_chart_versions = ["0.5.17", "0.5.18", "0.5.19"]
+  node_plugin_image = contains(local.node_edge_chart_versions, local.chart_version) ? {
+    image = { tag = "edge@sha256:60eb0061249463f2b7516a6f685d456450ede3e3ba67903b619e0b42dd06313e" }
+  } : {}
+}
+
 resource "helm_release" "proxmox_csi" {
   namespace        = kubernetes_namespace.proxmox_csi.metadata[0].name
   create_namespace = false
@@ -23,7 +52,7 @@ resource "helm_release" "proxmox_csi" {
 
   repository = "oci://ghcr.io/sergelogvinov/charts"
   chart      = "proxmox-csi-plugin"
-  version    = "0.5.17"
+  version    = local.chart_version
 
   depends_on = [kubernetes_manifest.external_secret_config]
 
@@ -174,12 +203,12 @@ resource "helm_release" "proxmox_csi" {
         { key = "node.kubernetes.io/disk-pressure", operator = "Exists", effect = "NoSchedule" },
         { key = "nvidia.com/gpu", operator = "Exists", effect = "NoSchedule" },
       ]
-      plugin = {
+      plugin = merge({
         resources = {
           requests = { cpu = "10m", memory = "1024Mi" }
           limits   = { memory = "1280Mi" }
         }
-      }
+      }, local.node_plugin_image)
     }
   })]
 }

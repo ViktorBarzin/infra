@@ -16,7 +16,7 @@
 # It runs on the break-glass VM as user breakglass (DRILL_HOST=breakglass,
 # the default for that user) or on the devvm (DRILL_HOST=devvm). Drive the
 # drill from the VM: it keeps its own internet in every case, where the devvm
-# loses the internet during an A1 cut and the router during homelab-gone. On
+# loses the router during homelab-gone and both. On
 # the VM the router is the ssh alias "router" over the tailnet, the
 # break-glass probe runs locally, and the Proxmox host is never touched: start
 # the household probe there from the devvm with probe-pve, so the VM does not

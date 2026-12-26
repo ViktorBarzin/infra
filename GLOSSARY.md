@@ -59,7 +59,7 @@ The always-on machine outside Sofia where an admin opens Claude to fix the homel
 _Avoid_: old CI container, T3 node, fallback box, mx2
 
 **Backup WAN**:
-The **Home router**'s second internet connection, through the Vermont complex's line. Only household traffic and the router's own traffic use it, and only while the main ISP line is down.
+The **Home router**'s second internet connection, through the Vermont complex's line. The whole flat uses it, household and homelab alike, and only while the main ISP line is down.
 _Avoid_: uplink, second ISP, failover link
 
 **Complex network**:

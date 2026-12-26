@@ -6,8 +6,8 @@ change to kmwan, AdGuard Home, the watchdog or the perimeter rules, and after a
 change to the break-glass path. Plan: `docs/plans/2026-12-26-home-resilience.md`.
 
 The drill is driven from the break-glass VM (`docs/runbooks/breakglass-host.md`),
-because the devvm loses the internet during the A1 cases and the router during
-`homelab-gone`, and so does any Claude session on it. The VM keeps its own
+because the devvm loses the router during `homelab-gone` and `both`, and so
+does any Claude session on it. The VM keeps its own
 internet and reaches the router over the tailnet, with about 3 s of loss at
 each WAN switch.
 

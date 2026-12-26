@@ -79,7 +79,7 @@ Viktor joins the tailscale.com tailnet and opens T3. Claude on the break-glass h
 | Watchdog | If AGH misses 3 probes, the watchdog turns AGH off through uci. dnsmasq then serves with public upstreams. `provision.sh` does not undo that state. |
 | Router logs | Syslog goes to Loki and to the NAS Log Center. Nothing is written to the router flash. |
 | DNS history | A cluster job reads the AGH query log over SSH into netsec. The Sofia DNS digest reads it there. |
-| Backup WAN | Used only when A1 fails, and only by household addresses. Homelab traffic stays on A1. A rate cap keeps bandwidth for the complex cameras. |
+| Backup WAN | Used only when A1 fails, by the whole flat: household and homelab. A rate cap keeps bandwidth for the complex cameras. |
 | Tailscale | Our own tailscaled service on the router, not GL's app. The ACL is in place before the route. Tailnet Lock is on, with keys on the break-glass host and the Mac. The router node is tagged, so its key does not expire. |
 | Break-glass host | Free OCI E2.1.Micro with swap and a CPU keepalive, built from Terraform. It holds its own PVE and router keys and an iDRAC login. T3 is served on the tailnet only. Claude starts only when Viktor opens it. |
 | Alerts | A login with the break-glass key on PVE alerts. A daily self-test on the host checks PVE, router, iDRAC and Claude, and an alert fires when it stops reporting. |

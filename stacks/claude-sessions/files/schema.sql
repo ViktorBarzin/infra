@@ -184,8 +184,12 @@ LAYOUT(COMPLEX_KEY_DIRECT());
 -- in claude.images fails with an error rather than return the line without
 -- it. The images_mv and lines_store_mv run in the same insert, and an insert
 -- that fails is sent again with the same dedup token, which fills the gap.
+-- SQL SECURITY INVOKER, so a reader needs dictGet on images_dict (users.xml):
+-- ClickHouse 26.11 runs a DEFINER view for any other user as a sealed plan,
+-- without pushing the reader's WHERE into it, so every line's images were
+-- fetched and a one-session read by reader ran past 100 s (2026-12-26).
 CREATE VIEW IF NOT EXISTS claude.lines
-DEFINER = default SQL SECURITY DEFINER
+SQL SECURITY INVOKER
 AS
 SELECT
     os_user, project, session_id, agent_id, file, byte_offset,
