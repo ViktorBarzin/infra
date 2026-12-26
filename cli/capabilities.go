@@ -79,7 +79,7 @@ func capabilities() []capability {
 			Detail: []string{
 				"One row per HA person: home or away, and BY: Wi-Fi (a router tracker from the Device registry, site-agent on each house's Flint) or phone app (GPS).",
 				"Wi-Fi wins while any of a person's Wi-Fi trackers is home; leaving shows up to 10 minutes late, the router's idle window.",
-				"A phone counts only once its MAC is owned in the registry (wifi.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
+				"A phone counts only once its MAC is owned in the registry (devices.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
 			},
 		},
 		{

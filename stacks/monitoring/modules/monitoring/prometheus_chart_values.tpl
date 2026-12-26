@@ -9884,7 +9884,7 @@ serverFiles:
               subsystem: site-agent
             annotations:
               summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
-              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
+              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on devices.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown

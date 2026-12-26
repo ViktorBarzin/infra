@@ -844,7 +844,7 @@ For internal `.viktorbarzin.lan` records:
 0. A service behind Traefik needs nothing: give its Ingress a `*.viktorbarzin.lan` host (`root_domain = "viktorbarzin.lan"` on `ingress_factory`) and external-dns writes the A record on the primary within seconds, and deletes it when the Ingress goes away. The replicas follow in seconds by NOTIFY; OPNsense's Unbound copy follows on its SOA refresh, up to 15 minutes. Hosts on a Traefik IngressRoute with no Ingress object are not covered; declare those in `technitium-static-records`.
 1. In the phpIPAM web UI (`phpipam.viktorbarzin.me`), set the hostname on the address and give it a description that does not start with `-- ` (that makes it a hand row, which the importer never changes)
 2. Within 30 minutes `phpipam-import` publishes it to Technitium, unless the name already points elsewhere (it logs a warning and leaves it)
-3. A London or Sofia device is better named in the Device registry (`wifi.viktorbarzin.me`: the device's owner on its own page, or Viktor on `/admin`), which names it at whichever site it was last seen; a Valchedrym or Mladost 3 device with a static lease on its site router
+3. A London or Sofia device is better named in the Device registry (`devices.viktorbarzin.me`: the device's owner on its own page, or Viktor on `/admin`), which names it at whichever site it was last seen; a Valchedrym or Mladost 3 device with a static lease on its site router
 4. Or add directly in Technitium web UI (`technitium.viktorbarzin.me`), or declaratively in `technitium-static-records` (`.lan` only)
 
 ### Cloud App hosts

@@ -10,7 +10,7 @@ identity across sites". Spec and router contract: Forgejo `viktor/wifi`,
 
 ```mermaid
 flowchart TD
-  app["Device registry<br/>wifi.viktorbarzin.me (stacks/wifi)"]
+  app["Device registry<br/>devices.viktorbarzin.me (stacks/wifi)<br/>router API on wifi.viktorbarzin.me"]
   subgraph LF["London Flint 10.3.2.6"]
     la["site-agent run<br/>manage, enforce"] --> lst["/etc/site-agent.state"]
     lst --> lfw["firewall include:<br/>sets sa_*, chain site_agent, one jump"]
