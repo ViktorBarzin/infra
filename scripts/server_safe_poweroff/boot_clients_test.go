@@ -50,3 +50,50 @@ func TestForgejoClientRefusal(t *testing.T) { // issue.queue
 		t.Fatalf("403: err %v, want refused", err)
 	}
 }
+
+// Only Forgejo's own JSON 404 means an issue is gone; Traefik's plain-text 404
+// while Forgejo starts is an outage, so the queue keeps the issue's number.
+func TestForgejoClientNotFound(t *testing.T) { // issue.repeat
+	for _, c := range []struct {
+		ctype string
+		gone  bool
+	}{
+		{"application/json;charset=utf-8", true},
+		{"text/plain; charset=utf-8", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", c.ctype)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`404 page not found`))
+		}))
+		_, err := forgejoClient{base: srv.URL, repo: "viktor/infra", token: "x", http: srv.Client()}.issueOpen(7)
+		srv.Close()
+		if err == nil || errors.Is(err, errGone) != c.gone {
+			t.Errorf("404 %s: err %v, want gone=%v", c.ctype, err, c.gone)
+		}
+	}
+}
+
+// The job list as this R730's iDRAC 8 returns it for
+// Jobs?$expand=*($levels=1): only a running firmware, BIOS or RAID job holds
+// the host heal, and a list with no job states is an error, not "no job".
+func TestRunningJobOf(t *testing.T) { // watchdog.idrac-job
+	done := idracJob{ID: "JID_981279827466", Name: "Firmware Update: iDRAC with Lifecycle Controller", JobType: "FirmwareUpdate", JobState: "Completed"}
+	cases := []struct {
+		jobs    []idracJob
+		want    string
+		wantErr bool
+	}{
+		{[]idracJob{done}, "", false},
+		{[]idracJob{done, {ID: "JID_2", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Running"}}, "JID_2 Firmware Update: BIOS (Running)", false},
+		{[]idracJob{{ID: "JID_3", Name: "Export: Server Configuration Profile", JobType: "ExportConfiguration", JobState: "Running"}}, "", false},
+		{[]idracJob{{ID: "JID_4", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Scheduled"}}, "", false},
+		{[]idracJob{{ID: "JID_5"}}, "", true},
+	}
+	for _, c := range cases {
+		got, err := runningJobOf(c.jobs)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("runningJobOf(%v) = %q, %v; want %q, error %v", c.jobs, got, err, c.want, c.wantErr)
+		}
+	}
+}

@@ -71,7 +71,10 @@ type world struct {
 	st         bootState
 	cfg        bootConfig
 	powerActed bool
-	saveErr    error // what saving the state file returns
+	saveErr    error  // what saving the state file returns
+	idracJob   string // an iDRAC job running now
+	// restartRefusals: how many ForceRestarts the iDRAC refuses next.
+	restartRefusals int
 }
 
 type post struct {
@@ -277,9 +280,15 @@ func (w *world) marker(string) (int, error) { return w.markerCode, w.markerEr }
 // ---- idracAPI ----
 
 func (w *world) forceRestart() error {
+	if w.restartRefusals > 0 {
+		w.restartRefusals--
+		return fmt.Errorf("reset \"ForceRestart\" unexpected status 503: busy: %w", errResetRefused)
+	}
 	w.acts = append(w.acts, "ForceRestart")
 	return nil
 }
+
+func (w *world) runningJob() (string, error) { return w.idracJob, nil }
 
 func (w *world) lifecycleSince(time.Time) (string, error) {
 	return "2026-12-26T03:20:00+02:00 RAC0702 Requested system hardreset.\n", nil

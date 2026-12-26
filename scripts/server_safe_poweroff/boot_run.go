@@ -5,6 +5,7 @@ package main
 // small interfaces so the tests drive the whole run with fakes.
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ type prober interface {
 type idracAPI interface {
 	forceRestart() error
 	lifecycleSince(t time.Time) (string, error)
+	runningJob() (string, error)
 }
 
 type bootRunner struct {
@@ -158,6 +160,12 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 	inWindow := st.Window != nil || drill
 	if inWindow && !o.PVEUp {
 		o.GuestsAnswer = b.opnsenseAnswers() || b.homeAssistantAnswers()
+		job, err := b.idrac.runningJob()
+		if err != nil {
+			// An unreadable job list must not stop the heal of a real hang.
+			glog.Warningf("boot: %v; counted as no running job", err)
+		}
+		o.IDRACJob = job
 	}
 	if o.BootID == "" || !(inWindow || st.reportWaiting()) {
 		return o
@@ -293,6 +301,11 @@ func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, m
 	// write its state never sends it twice.
 	if b.save != nil {
 		if err := b.save(); err != nil {
+			// Not sent, so not used: a later save must not record it.
+			delete(w.Healed, h.key())
+			if h.Kind == healHostRestart {
+				w.ForceRestartAt = 0
+			}
 			glog.Errorf("boot: heal %s not sent: the state file could not be saved: %v", h.key(), err)
 			st.note(now, fmt.Sprintf("heal skipped: %s; the NAS could not save its state file (%v)", h.describe(), err))
 			return
@@ -306,6 +319,16 @@ func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, m
 	case healHostRestart:
 		err = b.idrac.forceRestart()
 		result = "Redfish ForceRestart sent"
+		if errors.Is(err, errResetRefused) && w.HostTries < hostRetries-1 {
+			// Refused, so not done: the heal is not used up, and the next
+			// run tries again.
+			w.HostTries++
+			delete(w.Healed, h.key())
+			w.ForceRestartAt = 0
+			glog.Errorf("boot: ForceRestart refused: %v", err)
+			st.note(now, fmt.Sprintf("the iDRAC refused the ForceRestart (%v); the next run tries again (%d of %d)", err, w.HostTries+1, hostRetries))
+			return
+		}
 	case healVMStart:
 		_, err = b.host.call("start", id)
 	default:

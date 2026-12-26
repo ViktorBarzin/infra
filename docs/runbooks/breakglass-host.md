@@ -55,7 +55,9 @@ route back to the tailnet. Its tailscaled runs with netfilter mode off, so the
 SNAT is the router's own rule (`sofia-perimeter`, chain `sofia_tailnet_snat`),
 not `--snat-subnet-routes`: both PVE keys accept only 192.168.1.1. The path
 works over either of the router's internet lines; a switch between them
-costs about 3 s.
+costs about 3 s. The home resilience drill (`docs/runbooks/home-resilience-drill.md`)
+measures this path in each case with `ssh router true` and
+`ssh pve-selftest true` every 5 s from the VM.
 
 ## Credentials
 

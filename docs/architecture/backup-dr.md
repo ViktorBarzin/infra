@@ -956,11 +956,23 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 - **Guards against a false heal**:
   - a window whose host has been up 30 min longer than the window closes
     as "not a boot", so a network blip or a stale state file heals nothing;
-  - no ForceRestart while OPNsense or Home Assistant answer: the host runs
-    its VMs, so it reports "needs a human" instead (pmxcfs down takes root's
-    `authorized_keys` and so the wrapper with it);
-  - a host that stays silent after a 2 h window gets no new window until it
-    answers or powers Off, so one hang gets one ForceRestart;
+  - no ForceRestart while OPNsense or Home Assistant answer or a boot VM
+    runs: the host runs its VMs, so it reports "needs a human" instead
+    (pmxcfs down takes root's `authorized_keys` and so the wrapper with it),
+    and the VM and node heals go on; if the VMs go quiet too, the host heal
+    returns 15 min later;
+  - no ForceRestart while an iDRAC firmware, BIOS or RAID job runs, such as
+    a flash in the Lifecycle Controller, for at most 45 min;
+  - a slow boot is timed from its own start, which the wrapper's uptime
+    gives, not from the old boot's shutdown;
+  - a host that hangs after it answered in an open window gets the same
+    heal, 15 min after it went silent; a drill window gives way to it;
+  - a refused ForceRestart is retried, up to 3 times a window;
+  - a window that sent its ForceRestart and closes with the host still
+    silent stops new windows until the host answers or powers Off, so one
+    hang gets one ForceRestart;
+  - a guest agent never heard from in the window gets 1 h before a reset,
+    since Windows installs updates before its agent starts;
   - a VM is reset only when it looks hung on two runs in a row, and an
     agent ping whose ssh call fails counts as unknown;
   - no node VM is reset when more than half the nodes are NotReady;
@@ -992,9 +1004,12 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 `vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain` and `t3-state-pull`
 deploy from git through Woodpecker, not by hand. Push a change to any of their files under
 `infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
-`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>`, the units
-to `/etc/systemd/system/`, runs `bash -n` on each script, then `systemctl daemon-reload`
-and prints the timer list. Failures post to Slack.
+`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
+`bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
+`/etc/systemd/system/`, then runs `systemctl daemon-reload` and prints the timer list.
+Failures post to Slack. The rename leaves a job that is running on the old file, so a
+push during the nightly chain no longer breaks the step in progress; the next run picks
+up the new script.
 
 The pipeline follows `pve-nfs-exports-sync.yml` and uses the same `pve_ssh_key` repo
 secret (private key mirrored in Vault `secret/woodpecker/pve_ssh_key`).
