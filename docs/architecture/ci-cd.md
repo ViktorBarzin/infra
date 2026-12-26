@@ -651,12 +651,37 @@ the homelab's at run time:
 - otherwise, or when GitHub refuses the job for billing, it dispatches with
   `runner=homelab` and starts the infra pipeline `.woodpecker/gha-runner.yml`;
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
-  one slot, label `builder=true`) and registers one-shot self-hosted runners
-  (image `ghcr.io/viktorbarzin/gha-runner`, source `images/gha-runner/`) next to
-  a Docker-in-Docker service until no `homelab` job of the repo waits. It
-  starts no job after 25 minutes: Woodpecker kills the pipeline at repo 1's
-  60-minute timeout, and a build job may take 30. A job still waiting then
-  goes to the gha-runner pipeline that ci-route queued for it.
+  two slots since 2026-12-26, label `builder=true`) and registers one-shot
+  self-hosted runners (image `ghcr.io/viktorbarzin/gha-runner`, source
+  `images/gha-runner/`) next to a Docker-in-Docker service until no `homelab`
+  job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
+  job after 25 minutes: Woodpecker kills the pipeline at repo 1's 60-minute
+  timeout, and a build job may take 30. A job still waiting then goes to the
+  gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
+  can register a runner for the same job; a runner that gets no job in 60
+  seconds is stopped and deregistered.
+- the builder agent's pipeline volumes are on the SAS pool
+  (`proxmox-lvm-sas`, 40G, thin) and Docker-in-Docker (`--data-root`) and the
+  runner's work directory live on them, so fallback builds and tests do not
+  write to sdc, which etcd shares. That was the reason for one slot, and with
+  one slot fallback builds queued for up to 33 minutes (p90, 2026-12-23..26).
+  A Proxmox CSI volume attaches to one node, so every pod of the builder
+  agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);
+  while node4 is drained, fallback builds wait Pending. DinD pulls Docker Hub
+  images through the registry VM's mirror (`10.0.20.10:5000`).
+- image builds on the fallback runner go to one shared BuildKit daemon,
+  `buildkitd` in namespace `woodpecker` (`stacks/woodpecker/buildkitd.tf`),
+  whose layer cache stays on its own 60Gi SAS volume (GC under 40 GB, not
+  backed up: rebuildable). A workflow that sees `runner=homelab` points
+  `docker/setup-buildx-action` at it (`driver: remote`, `endpoint:
+  tcp://buildkitd.woodpecker.svc.cluster.local:1234`) and sets no
+  `cache-from`/`cache-to`; on GitHub's runners it keeps `type=gha`. app-kit's
+  template has this shape. Before, each fallback build pulled the Actions
+  cache over the home internet link and pushed it back, 1-5 minutes per
+  image. Only the `run-jobs` step of Woodpecker repo 1 may connect
+  (NetworkPolicy `buildkitd`), because the daemon is privileged and its cache
+  is shared. If it is down, fallback image builds fail and `BuildkitdDown`
+  fires; there is no fallback to DinD.
 - the DinD service is `privileged`, which Woodpecker's linter allows only in a
   repo trusted for `security`. The linter checks every file in `.woodpecker/`
   on every pipeline, not only the workflows whose `when` matches, so **both**

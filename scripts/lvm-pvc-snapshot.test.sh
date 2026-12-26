@@ -15,8 +15,13 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 CALLS=$WORK/calls
 PVC=vm-9999-pvc-test
 SNAP=${PVC}_snap_20261225_0300
+# Two rebuildable woodpecker volumes the snapshot run must leave alone: the
+# buildkitd layer cache and a pipeline workspace.
+CACHE=vm-9999-pvc-cache
+WS=vm-9999-pvc-ws
 
-# One VG (pve) with one PVC LV and one snapshot of it. sas does not exist.
+# One VG (pve) with one PVC LV, one snapshot of it and the two woodpecker
+# LVs. sas does not exist.
 cat >"$WORK/lvs" <<STUB
 #!/bin/bash
 echo "lvs \$*" >>"\$CALLS"
@@ -24,7 +29,7 @@ case "\$*" in
   "pve/data"|"pve/$PVC"|"pve/$SNAP") exit 0 ;;
   "sas/data") exit 5 ;;
   *"-o data_percent pve/data") echo "  50.00" ;;
-  *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" ;;
+  *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" "$CACHE" "$WS" ;;
   *"-o lv_active pve/$PVC") echo "  \${LV_ACTIVE:-}" ;;
   # The node's VM holds the LV open for the first OPEN_POLLS polls, as it did
   # for 12 s after the pod went in the 2026-12-26 drill.
@@ -41,7 +46,13 @@ case "\$*" in
   "get pv -o json") cat <<JSON
 {"items":[{"metadata":{"name":"pvc-test"},
  "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/local-lvm/$PVC"},
-         "claimRef":{"namespace":"demo","name":"data"}}}]}
+         "claimRef":{"namespace":"demo","name":"data"}}},
+ {"metadata":{"name":"pvc-cache"},
+  "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/sas-lvm/$CACHE"},
+          "claimRef":{"namespace":"woodpecker","name":"buildkitd-cache"}}},
+ {"metadata":{"name":"pvc-ws"},
+  "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/sas-lvm/$WS"},
+          "claimRef":{"namespace":"woodpecker","name":"wp-01masv3s4dh81r5ecpnrwbsbxg-0-default"}}}]}
 JSON
   ;;
   "get statefulset -n demo -o json") echo '{"items":[]}' ;;
@@ -97,6 +108,9 @@ off=$(line "^lvchange --setautoactivation n pve/$snap_new$")
 grep -q -E '^lvchange (.* )?-a[nyl]' "$CALLS" && bad "the snapshot run changed activation: $(grep lvchange "$CALLS")" || ok "the snapshot run activates and deactivates nothing"
 [ "$(grep -c '^lvcreate' "$CALLS")" = 1 ] && ok "only the PVC LV is snapshotted, not its snapshot" || bad "lvcreate count: $(grep lvcreate "$CALLS")"
 grep -q 'Snapshot run complete: 1 created, 0 failed' <<<"$out" && ok "the run counts the snapshot as created" || bad "run summary: $out"
+grep -q -E "^lvcreate .*($CACHE|$WS)" "$CALLS" \
+  && bad "a rebuildable woodpecker volume was snapshotted: $(grep lvcreate "$CALLS")" \
+  || ok "the buildkitd cache and pipeline workspaces are not snapshotted"
 
 # snapshot.restore-from-inactive: a snapshot is no longer active after a
 # boot, so restore activates it before the swap.
