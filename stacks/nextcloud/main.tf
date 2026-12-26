@@ -545,7 +545,7 @@ resource "kubernetes_role_binding" "nextcloud_watchdog" {
 }
 
 locals {
-  nextcloud_watchdog_suspended = true
+  nextcloud_watchdog_suspended = false
 }
 
 resource "kubernetes_cron_job_v1" "nextcloud_watchdog" {
