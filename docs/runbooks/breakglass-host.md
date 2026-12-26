@@ -113,18 +113,22 @@ template).
    `homelab tf apply breakglass` with `-replace=tailscale_tailnet_key.sofia_router`,
    then `vault kv patch secret/breakglass sofia_router_authkey=<terraform output -raw sofia_router_authkey>`,
    then run `provision.sh`. Check on the router: `sofia-tailscale status`.
-5. **Tailnet Lock**, after the Mac and the router have joined. On the Mac,
-   `tailscale lock` prints its tailnet-lock key (`tlpub:...`). The VM's key is
-   `tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`
-   (check with `ssh breakglass@breakglass.tail87ee0.ts.net tailscale lock`). Then
-   on the Mac:
-   `tailscale lock init --gen-disablements 3 --confirm tlpub:<mac> tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`.
-   Store the printed disablement secrets in Vaultwarden. (`--gen-disablement-for-support`
-   also sends one to Tailscale support, so they can turn the lock off for you.) Nodes present at init
-   stay signed; sign a later node from the Mac with
-   `tailscale lock sign nodekey:<...>`. A rebuilt VM has a new node key and a
-   new lock key: sign it, and replace the old lock key with
-   `tailscale lock remove` and `tailscale lock add`.
+5. **Tailnet Lock** is on since 2026-12-26. Its only signing key is the VM's,
+   `tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`.
+   The router and the VM were signed at init. The two disablement secrets are
+   in Vault `secret/breakglass#tailnet_lock_disablement_secrets` and in
+   Vaultwarden item `tailscale-tailnet-lock` (`tailscale lock disable
+   <secret>` from any node turns the lock off for the whole tailnet).
+   - **A new device** (phone, Mac) shows "locked out" until it is signed. Find
+     its node key in the admin console or the API, then on the VM:
+     `sudo tailscale lock sign nodekey:<...>`.
+   - **Add the Mac as a second signing key**, once it has joined and been
+     signed: on the Mac `tailscale lock` prints its `tlpub:...`; on the VM
+     `sudo tailscale lock add tlpub:<mac>`.
+   - **A rebuilt VM** has a new node key and a new lock key, and the old lock
+     key is gone with the old disk. Sign the new node from the Mac if the Mac
+     is a signing key; otherwise turn the lock off with a disablement secret,
+     and init it again from the new VM.
 
 ## Self-test and alerts
 
