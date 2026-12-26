@@ -10,6 +10,8 @@
 #   Copy 1 (sdc):       /srv/nfs/* (live PVE NFS)
 #   Copy 2 (sda, this): /mnt/backup/<svc>/  ← this script
 #   Copy 3 (Synology):  /Backup/Viki/nfs/  (via offsite-sync-backup + inotify)
+#   The Synology is in Sofia with the R730, so Copy 3 is an On-site copy;
+#   "offsite-sync-backup" is a legacy name for the job that writes it.
 #
 # Replaces the dedicated anca-elements-mirror script; same disk, same
 # destination layout (anca-elements lives at /mnt/backup/anca-elements/),
@@ -21,13 +23,13 @@
 #   frigate — camera ring buffer; intentionally NOT backed up anywhere
 #   temp    — scratch; intentionally NOT backed up
 #
-# 2026-06-01 carve-out: the offsite Synology (5.3T) hit 97% and the
+# 2026-06-01 carve-out: the Synology (5.3T) hit 97% and the
 # `Backup` share had grown +670G in a week — traced to the 2026-05-26
 # change that started mirroring large *regenerable* services to sda and
 # thence to Synology pve-backup/. These are now re-excluded because they
-# cost offsite capacity for data we can rebuild on demand:
+# cost Synology capacity for data we can rebuild on demand:
 #   ollama          (20G) — LLM model blobs, re-pullable
-#   prometheus-backup (64G) — metrics TSDB snapshots; was offsite-excluded
+#   prometheus-backup (64G) — metrics TSDB snapshots; was excluded from the Synology
 #                             pre-2026-05-26 by original intent
 #   audiblez        (24G) — generated audiobooks, re-derivable from ebooks
 #   ebook2audiobook (11G) — same, generation output
@@ -111,7 +113,7 @@ EXCLUDES=(
     --exclude='/frigate/'  # ring buffer — no backup anywhere
     --exclude='/temp/'     # scratch — no backup anywhere
 
-    # ---- regenerable services: live-only on sdc, no offsite (2026-06-01) ----
+    # ---- regenerable services: live-only on sdc, no Synology copy (2026-06-01) ----
     # See header carve-out. A one-off direct delete cleared the existing copies
     # from sda and from Synology.
     #
@@ -133,7 +135,7 @@ EXCLUDES=(
     # be streamed in the browser. Regenerable from the swarm, capped at 150G and
     # evicted least-recently-played, so a backup would carry gigabytes of
     # transient media that the app deletes on its own. Viktor's call: do not
-    # back these up. Excluding here covers the offsite leg too, since everything
+    # back these up. Excluding here covers the Synology leg too, since everything
     # except immich reaches Synology through this mirror. It does NOT remove
     # anything already copied — see the correction above.
     --exclude='/servarr/downloads/f1-replays/'
@@ -141,13 +143,13 @@ EXCLUDES=(
     # ---- Stremio "Our server" downloads: live-only, never backed up (2026-11-23) ----
     # Films and episodes qBittorrent fetched for the stremio-library addon
     # (stacks/stremio/library.tf). Re-downloadable from the swarm, and watched
-    # once. Viktor's call: do not back these up. Covers the offsite leg too.
+    # once. Viktor's call: do not back these up. Covers the Synology leg too.
     --exclude='/servarr/downloads/stremio/'
 
     # ---- bite-to-watch camera video: live-only, never backed up (2026-12-13) ----
     # Every frame of the Child's meals for 90 days, deleted by the app's nightly
     # sweep (stacks/bite-to-watch). Viktor's call: no backup. The landmark files
-    # in /bite-to-watch/ are backed up as usual. Covers the offsite leg too.
+    # in /bite-to-watch/ are backed up as usual. Covers the Synology leg too.
     --exclude='/bite-to-watch-video/'
 
     # ---- f1-stream CONVERTED library: same call, a path the 2026-08-22 exclude
@@ -155,7 +157,7 @@ EXCLUDES=(
     # (/srv/nfs/servarr/downloads/f1-replays, mounted /replay-cache); the
     # CONVERTED library is a different NFS export, /srv/nfs/f1-stream, mounted
     # /data. Measured 2026-09-11: 54G on sda under
-    # /mnt/backup/f1-stream/replays-mp4 AND another 54G already offsite at
+    # /mnt/backup/f1-stream/replays-mp4 AND another 54G already on the Synology at
     # Viki/pve-backup/f1-stream/replays-mp4, on a Synology volume that hit 100%
     # full in July. Both deleted by hand the same day, since an exclude does not
     # reap what is already there.
@@ -248,7 +250,7 @@ mountpoint -q "$DST" || { log "FATAL: $DST not mounted"; push_metrics 1 0; exit 
 log "=== mirror starting: $SRC → $DST ==="
 log "skip: immich (Synology direct), frigate/temp (no backup), anca-elements, ollama/prometheus-backup/audiblez/ebook2audiobook (regenerable, live-only)"
 
-# What this run wrote, for the offsite manifest. ITEMS is the main rsync's
+# What this run wrote, for the sync manifest. ITEMS is the main rsync's
 # itemized output; WRITTEN collects the paths to list.
 ITEMS=$(mktemp)
 WRITTEN=$(mktemp)
@@ -274,9 +276,9 @@ if [ -d "$GB_SRC/current" ] && [ -d "$GB_DST/current" ]; then
         rsync -rlt --no-perms --no-owner --no-group --link-dest=../current \
             --info=stats1 "$d" "$GB_DST/$day/" 2>&1 | tee -a "$LOG" \
             || warn "linking cloud-buckets/$day failed; the pass below copies it"
-        # List the whole new folder for the offsite manifest. rsync does not
+        # List the whole new folder for the sync manifest. rsync does not
         # itemize the files it hard-linked from --link-dest, and the
-        # Synology's own pre-seed in offsite Step 1 skips a folder it already
+        # Synology's own pre-seed in offsite-sync Step 1 skips a folder it already
         # has, so a pre-seed that failed there would leave the folder
         # incomplete until the next full walk. Listed files the Synology
         # already linked cost one stat each.
@@ -300,7 +302,7 @@ ITEM_RE='^([<>ch.][fdLDS].{9}|\*deleting ) '
 grep -v -E "$ITEM_RE" "$ITEMS" | tee -a "$LOG" || true
 log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
 
-# Offsite manifest: what rsync wrote on sda, from its own item lines, not
+# Sync manifest: what rsync wrote on sda, from its own item lines, not
 # `find -cnewer`. Making a hard link changes the inode's ctime, so find listed
 # every path of each file that gained one. chrome-service-backup keeps its
 # generations as --link-dest hard links, so each new generation made find
@@ -309,7 +311,7 @@ log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
 #   ">f"  new or changed file
 #   "cL"  new or changed symlink
 #   "hf"/"hL" new hard link, printed as "<path> => <first path of its group>".
-#         Both paths are listed: offsite Step 1 runs rsync -H --files-from, and
+#         Both paths are listed: offsite-sync Step 1 runs rsync -H --files-from, and
 #         -H links two paths only when both are in the list. With the group's
 #         first path listed (already on the Synology and unchanged), the new
 #         path becomes a hard link there too instead of a full copy.

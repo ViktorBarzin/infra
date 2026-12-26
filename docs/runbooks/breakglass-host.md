@@ -96,8 +96,14 @@ template).
    `breakglass`.
 2. **Pair T3.** From the Mac: `ssh breakglass@breakglass.tail87ee0.ts.net t3 pair --base-dir /home/breakglass/.t3`,
    open the printed `https://breakglass.tail87ee0.ts.net/...` pairing URL in T3.
-3. **Sign in Claude.** `ssh breakglass@breakglass.tail87ee0.ts.net`, run `claude`,
-   follow `/login`. Then `breakglass-selftest --no-push` shows `claude: ok`.
+3. **Claude sign-in** (done 2026-12-26): a 1-year `claude setup-token` in Vault
+   `secret/breakglass#claude_oauth_token`, written by cloud-init to
+   `/home/breakglass/.config/claude-oauth.env` (mode 600). T3 and the self-test
+   read it through `EnvironmentFile`; login shells through
+   `/etc/profile.d/30-claude-oauth.sh`. To renew: run `claude setup-token` as
+   `breakglass` in tmux, patch the Vault field, rewrite the env file and
+   `systemctl restart t3-serve`. Check: `breakglass-selftest --no-push` shows
+   `claude: ok`.
 4. **Router:** done by `scripts/sofia-flint/provision.sh` (CI, hourly): it pins
    `router_root_ssh_public_key` in dropbear and runs the router's own
    tailscaled, service `sofia-tailscale` (node `sofia-router`, `100.104.225.3`;

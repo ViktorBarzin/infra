@@ -18,7 +18,7 @@ The lists are `scripts/vm300/backup-include.txt` and `backup-exclude.txt`. Reten
 
 ## Where it is
 
-- **Repository:** `/mnt/backup/vm300-restic/vm300` on the Proxmox host, served by `vm300-rest-server` (restic rest-server, `https://192.168.1.127:8443`, append-only). The nightly chain copies it to the Synology through the offsite manifest.
+- **Repository:** `/mnt/backup/vm300-restic/vm300` on the Proxmox host, served by `vm300-rest-server` (restic rest-server, `https://192.168.1.127:8443`, append-only). The nightly chain copies it to the Synology through the sync manifest.
 - **Secrets:** Vault `secret/vm300-backup` (`repo_password`, `rest_user`, `rest_password`).
 - **On VM 300:** `C:\ProgramData\vm300-backup` holds `restic.exe`, `repository.txt`, `password.txt` and `rest-server.pem`. Only SYSTEM and Administrators can read the folder.
 

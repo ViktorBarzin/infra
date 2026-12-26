@@ -11,7 +11,7 @@ namespace, the event store for Rybbit analytics.
 |---|---|---|
 | `/srv/nfs/clickhouse-backup/<yyyymmdd-hhmm>/` on the PVE host, PVC `rybbit-clickhouse-backup-host` in the cluster | CronJob `rybbit/clickhouse-backup`, daily 01:10 UTC | 14 days |
 | `/mnt/backup/clickhouse-backup/` on the PVE host | `nfs-mirror`, nightly chain (after the dump) | mirror |
-| Synology `Backup/Viki/pve-backup/clickhouse-backup/` | `offsite-sync-backup` | offsite |
+| Synology `Backup/Viki/pve-backup/clickhouse-backup/` | `offsite-sync-backup` (a legacy name for the On-site copy job) | mirror |
 
 Each run directory holds, per user table:
 
