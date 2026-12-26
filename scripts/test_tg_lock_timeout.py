@@ -337,3 +337,91 @@ def test_stateless_verbs_are_not_gated(tmp_path, verb):
     args = _run(tmp_path, verb)
     assert verb in args
     assert _gate_calls(tmp_path) == []
+
+
+# ── Tier-0 Vault advisory lock: CI waits for it (TG_VAULT_LOCK_WAIT) ──
+# Tier-0 stacks keep their state in git, and a person applying one holds
+# secret/locks/<stack> in Vault. CI sets TG_VAULT_LOCK_WAIT, so a CI apply
+# waits up to that many seconds for the lock to clear instead of failing (or,
+# before 2026-12-26, never looking at it: tg only checked the lock with
+# VAULT_TOKEN set, which CI never exports). CI reads the lock and does not take
+# it: the ci policy has no write on secret/locks. A person's run is unchanged.
+
+def _tier0_apply(tmp_path, held_polls, env_extra):
+    """Apply the Tier-0 stack `vault` in a fake git repo. The stub vault reports
+    secret/locks/vault as held by a person for the first `held_polls` reads."""
+    calls = tmp_path / "vault_calls.txt"
+    counter = tmp_path / "lock_reads"
+
+    def tier0_repo(repo, stack, bindir):
+        sync = repo / "scripts" / "state-sync"
+        sync.write_text("#!/usr/bin/env bash\nexit 0\n")
+        os.chmod(sync, 0o755)
+        (repo / "state" / "stacks" / "vault").mkdir(parents=True)
+        (repo / "state" / "stacks" / "vault" / "terraform.tfstate.tofu").write_text("{}\n")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        vault = bindir / "vault"
+        vault.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> "{calls}"\n'
+            'case "$*" in\n'
+            "  *secret/maintenance) echo '{\"data\": {\"data\": {\"active\": \"true\"}}}' ;;\n"
+            "  'kv get -format=json secret/locks/vault')\n"
+            f'    n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
+            f'    if [ "$n" -lt {held_polls} ]; then\n'
+            '      echo "{\\"data\\": {\\"data\\": {\\"locked\\": \\"true\\", \\"holder\\": \\"pid=1,host=devvm,user=wizard\\", \\"acquired\\": \\"$(date +%s)\\"}}}"\n'
+            "    else exit 2; fi ;;\n"
+            "  'kv put'*) exit 0 ;;\n"
+            "  'kv delete'*) exit 0 ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        os.chmod(vault, 0o755)
+
+    repo, stack, bindir, capture = _setup(tmp_path, "vault")
+    tier0_repo(repo, stack, bindir)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".vault-token").write_text("ci-token")
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(home),
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"), TOFU_TIER0_PASSPHRASE="p",
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x")
+    env.pop("VAULT_TOKEN", None)
+    env.update(env_extra)
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), "apply", "--non-interactive"],
+                          cwd=str(stack), env=env, capture_output=True, text=True)
+    vault_calls = calls.read_text().splitlines() if calls.exists() else []
+    return proc, capture.exists(), vault_calls
+
+
+def test_ci_waits_for_a_tier0_lock_then_applies(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=2,
+                                        env_extra={"TG_VAULT_LOCK_WAIT": "30", "TG_VAULT_LOCK_POLL": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied, "the apply runs once the lock clears"
+    assert calls.count("kv get -format=json secret/locks/vault") == 3
+    assert "waiting" in proc.stdout + proc.stderr
+    assert not any(c.startswith("kv put secret/locks") for c in calls), "CI reads the lock and never takes it"
+
+
+def test_ci_fails_when_the_tier0_lock_outlasts_the_wait(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000,
+                                        env_extra={"TG_VAULT_LOCK_WAIT": "2", "TG_VAULT_LOCK_POLL": "1"})
+    assert proc.returncode != 0
+    assert "is locked by" in proc.stdout + proc.stderr, "the apply loops match this text"
+    assert not applied, "no apply while a person holds the lock"
+    assert calls.count("kv get -format=json secret/locks/vault") >= 2
+
+
+def test_without_the_wait_ci_still_ignores_the_tier0_lock(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000, env_extra={})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied
+    assert not any("secret/locks" in c for c in calls), "unchanged: no VAULT_TOKEN, no wait, no lock"
+
+
+def test_a_person_with_a_token_still_fails_at_once(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000, env_extra={"VAULT_TOKEN": "human"})
+    assert proc.returncode != 0
+    assert "is locked by" in proc.stdout + proc.stderr
+    assert calls.count("kv get -format=json secret/locks/vault") == 1, "no wait for a person"

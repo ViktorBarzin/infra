@@ -3954,8 +3954,26 @@ serverFiles:
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="100Gi"} * (100 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="120Gi"} * (120 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="200Gi"} * (200 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="260Gi"} * (260 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="500Gi"} * (500 * 1073741824)
               )
+          # A storage_limit value the record above does not list makes
+          # PVPredictedFull compare with the volume's current size and warn
+          # early. garage-data-encrypted moved to 260Gi on 2026-12-26 (Postgres
+          # WAL archive bucket) without a line here, and its first WAL base
+          # backup (22.7 -> 38 GB in 6h) fired PVPredictedFull at 54% used
+          # against a 66Gi volume that may grow to 260Gi. This names the
+          # value to add instead of a false alarm.
+          - alert: PVCResizeLimitUnmapped
+            expr: |
+              kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit!=""}
+                unless on(namespace, persistentvolumeclaim) pvc:resize_storage_limit:bytes
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has storage_limit {{ $labels.annotation_resize_topolvm_io_storage_limit }}, which the pvc:resize_storage_limit:bytes record does not list"
+              description: "Add a line for this value to the pvc:resize_storage_limit:bytes record in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl. Until then PVPredictedFull compares this PVC with its current size, not its autoresize limit."
           - alert: PVPredictedFull
             expr: |
               predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
@@ -6240,6 +6258,28 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Woodpecker CI server down — CI/CD pipelines not running"
+          # buildkitd builds every image of the homelab fallback runner
+          # (stacks/woodpecker/buildkitd.tf). Those workflows have no other
+          # builder on purpose, so while it is down every fallback image build
+          # fails.
+          - alert: BuildkitdDown
+            expr: (kube_deployment_status_replicas_available{namespace="woodpecker", deployment="buildkitd"} or on() vector(0)) < 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd down: image builds on the homelab fallback runner fail"
+              description: "kubectl -n woodpecker describe deploy/buildkitd; kubectl -n woodpecker logs deploy/buildkitd. Private repos build here once GitHub's monthly minutes are used up (docs/architecture/ci-cd.md, Routing builds through Woodpecker)."
+          # BuildKit GC holds the cache under 40 GB of the 60Gi volume (67%).
+          # Above 85% the GC is not keeping up or its config was lost.
+          - alert: BuildkitdCacheNotCollected
+            expr: kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} / kubelet_volume_stats_capacity_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} > 0.85
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd cache volume {{ $value | humanizePercentage }} full; its GC should hold it under 67%"
+              description: "kubectl -n woodpecker exec deploy/buildkitd -- buildctl du; check the [worker.oci] GC settings in the buildkitd-config ConfigMap (stacks/woodpecker/buildkitd.tf). buildctl prune frees it at once; the cache is rebuildable."
       - name: Critical Services
         rules:
           - alert: PostgreSQLDown
@@ -9415,9 +9455,28 @@ serverFiles:
             # Trivy also matches public keys shipped inside third-party libraries
             # (for example yt-dlp's extractors); the runbook says how to check
             # the file and silence a false positive.
+            # Current ReplicaSets only, the same selection as
+            # trivy:kev_vulnerability_id:current (2026-12-26). An
+            # ExposedSecretReport carries no TTL, so the operator rescans a
+            # ReplicaSet scaled to 0 by a rollout only if its VulnerabilityReport
+            # expires, and with none it never does: dawarich-d5c76fd54's report
+            # of 2026-12-19 still counted a finding on 12-26, a week after the
+            # trivy.ignoreFile entry for it and four rollouts later. Other kinds
+            # (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
             expr: |
               max by (namespace, image_repository) (
-                sum by (namespace, name, image_repository) (trivy_image_exposedsecrets)
+                sum by (namespace, name, image_repository) (
+                    trivy_image_exposedsecrets{resource_kind!="ReplicaSet"}
+                  or (
+                    trivy_image_exposedsecrets{resource_kind="ReplicaSet"}
+                    and on (namespace, resource_name)
+                      label_replace(
+                        label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
+                        and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
+                          kube_deployment_annotations,
+                        "resource_name", "$1", "replicaset", "(.+)")
+                  )
+                )
               ) > 0
             for: 1h
             keep_firing_for: 6h

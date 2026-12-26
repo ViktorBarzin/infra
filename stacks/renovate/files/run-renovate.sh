@@ -50,23 +50,27 @@ renovate_last_success_timestamp_seconds ${now}
 }
 
 # Guard: do not push while a Woodpecker pipeline on viktor/infra is still
-# running or queued. Woodpecker cancels a running pipeline when the next push
-# arrives, so a Renovate commit landing mid-rails would cancel the previous
-# bump's verify/revert. Enabled when WOODPECKER_REPO_ID is set (viktor/infra
-# is id 82; the repo is public, so the token is optional).
+# running or queued. Woodpecker cancels a running push pipeline when the next
+# push arrives, so a Renovate commit landing mid-apply would cancel the
+# previous bump's apply. Renovate verify pipelines (manual event,
+# PIPELINE=renovate-verify, since 2026-12-26) do not count: a push never
+# cancels them, so bumps may overlap their 10-minute watch. Enabled when
+# WOODPECKER_REPO_ID is set (viktor/infra is id 82; the repo is public, so the
+# token is optional).
 #
-# Gap between bumps: also skip while the newest Renovate pipeline finished
-# less than RENOVATE_MIN_GAP seconds ago (default 1200), so the cluster
-# settles after one upgrade before the next one starts. Viktor asked for
-# fewer upgrades at a time on 2026-10-11 after outages on the shared host.
+# Gap between bumps: also skip while the newest Renovate push pipeline
+# finished less than RENOVATE_MIN_GAP seconds ago (default 1200), so the
+# cluster settles after one upgrade before the next one starts. Viktor asked
+# for fewer upgrades at a time on 2026-10-11 after outages on the shared host.
 if [ -n "${WOODPECKER_REPO_ID:-}" ]; then
   read -r busy since_bump < <(node -e '
     const [base, repo, token] = process.argv.slice(1);
-    fetch(`${base}/api/repos/${repo}/pipelines?page=1&perPage=10`, token ? { headers: { Authorization: `Bearer ${token}` } } : {})
+    fetch(`${base}/api/repos/${repo}/pipelines?page=1&perPage=25`, token ? { headers: { Authorization: `Bearer ${token}` } } : {})
       .then(r => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
       .then(ps => {
-        const busy = ps.filter(p => ["running", "pending", "blocked"].includes(p.status)).length;
-        const done = ps.filter(p => p.author === "renovate-bot" && p.finished).map(p => p.finished);
+        const verify = p => p.event === "manual" && (p.variables || {}).PIPELINE === "renovate-verify";
+        const busy = ps.filter(p => ["running", "pending", "blocked"].includes(p.status) && !verify(p)).length;
+        const done = ps.filter(p => p.event === "push" && p.author === "renovate-bot" && p.finished).map(p => p.finished);
         const age = done.length ? Math.round(Date.now() / 1000 - Math.max(...done)) : "none";
         console.log(busy, age);
       })

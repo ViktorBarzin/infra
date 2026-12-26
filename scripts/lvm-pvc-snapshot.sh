@@ -25,6 +25,11 @@ export KUBECONFIG
 # Namespaces to exclude from snapshots (high-churn, have app-level dumps)
 # These PVCs cause significant CoW write amplification (~36% overhead)
 EXCLUDE_NAMESPACES="${LVM_SNAP_EXCLUDE_NS:-dbaas,monitoring}"
+# Single PVCs to exclude, as a regex on "<namespace>/<pvc>": rebuildable
+# volumes that only churn the thin pool. woodpecker/buildkitd-cache is the
+# fallback runner's BuildKit layer cache, and woodpecker/wp-* are pipeline
+# workspaces, which live for one pipeline (both on VG sas since 2026-12-26).
+EXCLUDE_PVC_RE="${LVM_SNAP_EXCLUDE_PVC_RE:-^woodpecker/(buildkitd-cache|wp-[a-z0-9-]+)$}"
 
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
@@ -57,15 +62,17 @@ get_thinpool_free_pct() {
 }
 
 build_exclude_lv_list() {
-    # Query K8s for PVs in excluded namespaces, extract their LV names
-    if [[ -z "${EXCLUDE_NAMESPACES}" ]] || ! command -v kubectl &>/dev/null; then
+    # Query K8s for PVs in excluded namespaces or matching the PVC regex,
+    # extract their LV names
+    if { [[ -z "${EXCLUDE_NAMESPACES}" ]] && [[ -z "${EXCLUDE_PVC_RE}" ]]; } || ! command -v kubectl &>/dev/null; then
         return
     fi
-    kubectl get pv -o json 2>/dev/null | jq -r --arg ns "${EXCLUDE_NAMESPACES}" '
+    kubectl get pv -o json 2>/dev/null | jq -r --arg ns "${EXCLUDE_NAMESPACES}" --arg re "${EXCLUDE_PVC_RE}" '
         ($ns | split(",")) as $excl |
         .items[] |
         select(.spec.csi.driver == "csi.proxmox.sinextra.dev") |
-        select(.spec.claimRef.namespace as $n | $excl | index($n)) |
+        select((.spec.claimRef.namespace as $n | $excl | index($n))
+            or ($re != "" and ((.spec.claimRef.namespace // "") + "/" + (.spec.claimRef.name // "") | test($re)))) |
         .spec.csi.volumeHandle | split("/") | last
     ' 2>/dev/null || true
 }

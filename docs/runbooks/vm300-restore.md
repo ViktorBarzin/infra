@@ -162,7 +162,7 @@ DPAPI binds a Windows secret to the account SID and its password-derived master 
 | Bambu Studio | wizard | unknown | `BambuNetworkEngine.conf` is encrypted by Bambu's network plugin, not by DPAPI; test it once Bambu Studio is installed |
 | Claude Code | wizard, Emo | nothing to carry | neither profile has a credentials file |
 | iVMS-4200, BabyWare, Microinvest TRZ | Emo, Valia | not in the profile | their logins and settings are in their install folders, `C:\Users\Public`, `C:\ProgramData` and SQL Server |
-| Viber | wizard, Emo | left out | its key is bound to the hardware; each account links again at the switch |
+| Viber | wizard, Emo | left out of this copy | it moves separately, with "Move Viber to a new Windows" below |
 
 ### Steps
 
@@ -313,3 +313,98 @@ for path in ins:
             else: vals[-1].append(line)  # continuation of a long value
 open(out, 'wb').write(('\ufeff' + '\r\n'.join(res) + '\r\n').encode('utf-16-le'))
 ```
+
+## Move Viber to a new Windows
+
+Viber encrypts its store with a key that it makes from a platform ID: the Windows MachineGuid without dashes. Viber keeps that ID in Windows Credential Manager as the generic credential `ViberPC/PlatformUniqueId`, which DPAPI binds to the old account, so a file copy loses it and Viber on the new machine makes a different key from the new MachineGuid.
+
+The procedure copies Viber's files, then starts Viber once with a frida hook that shows it the old MachineGuid. Viber then stores the old platform ID on the new machine. After that, a plain Viber opens the copied store.
+
+| Symptom of a plain copy | Cause |
+|---|---|
+| Viber shows "Something went wrong" with **Fix now**. Its log says `CRYPT: No suitable key found for "viber.db"` | no `ViberPC/PlatformUniqueId` credential on the new machine, or one that holds the new machine's ID |
+
+Evidence: in `ViberPC\config.db`, table `CommonSettings`, the value `DbKeyFingerprints_<number>_viber.db` has `hw` equal to the first 8 hex digits of the SHA-256 of the old MachineGuid without dashes. For VM 300 that is `36767b77`, for both accounts. On 2026-12-27 this procedure opened the copied stores of wizard and Emo on VM 301 with outbound traffic blocked, and both chat lists showed. It is not known if Viber's servers accept the copied device when it goes online.
+
+Never press **Fix now**, **Activate**, **Link**, **Log out** or **Deactivate** in Viber, and never scan a QR code during this procedure.
+
+### Preconditions
+
+- Viber on the old machine is stopped and stays stopped. Never let the old and the new machine run the same Viber account online at the same time. At the switch, VM 300 is off (plan step 10) before Viber on VM 301 goes online.
+- Viber is linked and works on the old machine: `DbKeyFingerprints` shows `"version":"v3"`.
+- The user exists on the new machine and has signed in once.
+- Copy the program folder. Do not install with `ViberSetup.exe`: it is a web installer and needs the network.
+- frida-inject 17.32.1, SHA-256 `ba6e3dd09ffebe30fc46ac03c40341bcb2691e16ba7de43030d8c2e100619c24`. It is in `C:\ProgramData\viktor-viber\relay\frida-inject.exe` on VM 300, and the `viber-relay` release zip has the same file. Defender does not remove it.
+- The old machine's MachineGuid: `(Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Cryptography).MachineGuid`. VM 300: `ead3b379-e622-48e9-aece-64f66a3d6036`.
+
+### Steps
+
+1. `presence claim vm301:viber --purpose "..."`.
+2. On the new machine, write down the outbound default, block outbound and prove it. All three tests must fail. SSH, RDP and the Proxmox guest agent keep working: replies to inbound connections pass, and the guest agent uses virtio serial.
+
+   ```powershell
+   Get-NetFirewallProfile -PolicyStore PersistentStore | Select Name,DefaultOutboundAction   # VM 301: NotConfigured
+   Set-NetFirewallProfile -All -DefaultOutboundAction Block
+   Test-NetConnection www.viber.com -Port 443
+   Test-NetConnection 1.1.1.1 -Port 443
+   Test-NetConnection 2606:4700:4700::1111 -Port 443
+   ```
+
+   Then add one outbound block rule for each Viber program of each user. These rules stay until the switch:
+
+   ```powershell
+   foreach ($u in 'wizard','Emo') { foreach ($e in 'Viber.exe','QtWebEngineProcess.exe','sentry-crash.exe') {
+     $n = "viber-offline-until-switch-$u-$e"
+     if (-not (Get-NetFirewallRule -Name $n -ea 0)) {
+       New-NetFirewallRule -Name $n -DisplayName viber-offline-until-switch -Group viber-offline-until-switch `
+         -Direction Outbound -Action Block -Program "C:\Users\$u\AppData\Local\Viber\$e" -Profile Any | Out-Null } } }
+   ```
+
+3. Copy, per user. On the old machine, take a shadow copy and link it as in "Copy the user profiles to a new Windows", step 2, with the link `C:\Windows\Temp\vbshadow`. Then:
+
+   ```powershell
+   tar -cf C:\Windows\Temp\vb-<user>-prog.tar -C C:\Windows\Temp\vbshadow\Users\<user>\AppData\Local Viber
+   tar -cf C:\Windows\Temp\vb-<user>-prof.tar -C C:\Windows\Temp\vbshadow\Users\<user>\AppData\Roaming ViberPC
+   ```
+
+   Remove the link and the shadow copy as in step 7 of that section. Move the two files through the devvm with `scp`, for example `scp wizard@192.168.1.230:C:/Windows/Temp/vb-emo-prof.tar .` and then `scp vb-emo-prof.tar wizard@10.0.10.102:C:/Windows/Temp/`. On the new machine, make sure no Viber process runs, remove an older copy, and unpack:
+
+   ```powershell
+   Remove-Item C:\Users\<user>\AppData\Local\Viber, C:\Users\<user>\AppData\Roaming\ViberPC -Recurse -Force -ea 0
+   tar -xf C:\Windows\Temp\vb-<user>-prog.tar -C C:\Users\<user>\AppData\Local
+   tar -xf C:\Windows\Temp\vb-<user>-prof.tar -C C:\Users\<user>\AppData\Roaming
+   foreach ($p in "C:\Users\<user>\AppData\Local\Viber", "C:\Users\<user>\AppData\Roaming\ViberPC") {
+     icacls $p /setowner <user> /T /C /Q; icacls $p /reset /T /C /Q }
+   ```
+
+   Delete the `.tar` files on both machines and on the devvm. They hold the encrypted store.
+4. Open an RDP session for the user. Run each program below in that session with a scheduled task, as in the RDP recipe: `schtasks /Create /TN viber-seed /TR "cmd.exe /c <file>.cmd" /SC ONCE /ST 23:59 /RU <user> /IT /F`, then `schtasks /Run /TN viber-seed`. Delete the task after.
+5. Seed the platform ID, per user:
+   - Run `cmdkey /delete:ViberPC/PlatformUniqueId` in the user's session. "Element not found" is fine. A credential that holds the new machine's ID wins over the hook, so it must go first.
+   - Save the hook below as `C:\Windows\Temp\viber-seed\seed.js`, with the old MachineGuid in `OLD_GUID`. Copy `frida-inject.exe` to the same folder and give the user write access to it.
+   - In the user's session, run `C:\Windows\Temp\viber-seed\frida-inject.exe -f C:\Users\<user>\AppData\Local\Viber\Viber.exe -s C:\Windows\Temp\viber-seed\seed.js > C:\Windows\Temp\viber-seed\seed-<user>.out 2>&1`.
+   - Pass: `seed-<user>.out` shows `MachineGuid SPOOFED` and then exactly one `PRAGMA hexkey` line, and `cmdkey /list` in the user's session shows `LegacyGeneric:target=ViberPC/PlatformUniqueId`. Emo's Viber took 42 s to reach the store. Two `PRAGMA hexkey` lines mean that the first key failed and Viber tried an older scheme: check `OLD_GUID` and the credential.
+   - Stop `frida-inject` and `Viber` in that session. Stopping frida-inject also stops Viber.
+
+   The hook prints the length of the key statement, never the key:
+
+   ```javascript
+   // Viber reads the MachineGuid through Qt's QSysInfo::machineUniqueId, which calls RegQueryValueExW.
+   // This makes this one Viber process read OLD_GUID. Nothing else on the machine changes.
+   var OLD_GUID = "ead3b379-e622-48e9-aece-64f66a3d6036"; var t0 = Date.now();
+   function ws(p){ try { return p.isNull() ? '' : p.readUtf16String(); } catch(e){ return '?'; } }
+   function readQString(ref){ try { var p = ref.add(Process.pointerSize).readPointer(); var n = ref.add(Process.pointerSize*2).readU64().toNumber(); if (n<=0||n>8000||p.isNull()) return null; return p.readUtf16String(n); } catch(e){ return null; } }
+   var kb = Process.getModuleByName('kernelbase.dll');
+   Interceptor.attach(kb.getExportByName('RegQueryValueExW'), { onEnter: function(a){ this.v=a[1]; this.d=a[4]; },
+     onLeave: function(rv){ if (rv.toInt32()===0 && !this.d.isNull() && !this.v.isNull() && ws(this.v) === 'MachineGuid') { this.d.writeUtf16String(OLD_GUID); console.log('+' + (Date.now()-t0) + 'ms MachineGuid SPOOFED'); } } });
+   var sqlSet = false;
+   Process.attachModuleObserver({ onAdded: function(m){ if (sqlSet || m.name.toLowerCase() !== 'qt6sql.dll') return; sqlSet = true;
+     Interceptor.attach(m.getExportByName('?exec@QSqlQuery@@QEAA_NAEBVQString@@@Z'), { onEnter: function(a){ var s = readQString(a[1]); if (s && s.indexOf('hexkey') >= 0) console.log('+' + (Date.now()-t0) + 'ms PRAGMA hexkey <redacted len ' + s.length + '>'); } }); } });
+   console.log('SEED_READY');
+   ```
+
+6. Check that the chats open offline, per user. Start `C:\Users\<user>\AppData\Local\Viber\Viber.exe` in the user's session with no hook and wait 60 s. Viber starts in the tray, so start `Viber.exe` a second time to show its window. Pass: the chat list shows, with the "No internet connection" banner. The newest `ViberPC\<id>.run\__sentry-breadcrumb1` has "Platform ID: the current one changed, the stored one is used" and no `CRYPT` line. Stop Viber.
+7. Set the outbound default back to the value from step 2, for example `Set-NetFirewallProfile -All -DefaultOutboundAction NotConfigured`. `Test-NetConnection 1.1.1.1 -Port 443` must pass. The rules from step 2 keep Viber offline. Make sure that no user has a Viber entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` or in the Startup folder. Delete `C:\Windows\Temp\viber-seed` and the `frida-*` folders in each user's `%TEMP%`. Sign out the RDP sessions and release the presence claim.
+8. At the switch, after the old machine is off: remove the rules with `Get-NetFirewallRule -Group viber-offline-until-switch | Remove-NetFirewallRule`, start Viber in each user's session and check that it connects: the banner goes and a new message arrives. Then deploy the relay. If an account shows a QR code, an activation screen or "logged out", link it with `homelab message link --via viber`. Make one QR attempt per account only, because Viber's activation limit blocked Emo's number for two days in December 2026.
+
+On 2026-12-27, VM 301 already has a copy for wizard and Emo, both seeded credentials and the six rules. A new copy at the switch replaces the files. Step 5 then checks the credentials again.

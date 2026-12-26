@@ -40,8 +40,14 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      read-only scanner with the most disk wait plus bytes read over the last
      RANK_WINDOW seconds is stopped, at most once every KILL_COOLDOWN seconds,
      provided it read at least KILL_MIN_MB or its scope made KILL_MIN_RIOS
-     disk reads in that window. Waiting alone is not enough: on a busy host a
-     small grep waits too, and stopping it does not help.
+     disk reads in that window, or it has waited KILL_MIN_WAIT_SECS on block
+     IO in total since it started. A few seconds of waiting are not enough:
+     on a busy host a small grep waits too, and stopping it does not help.
+     Minutes of waiting are: on 2026-12-26 an agent's `du -sxm` over each
+     child of every home ran for 1h45m. Under the clamp each du read 0.0-0.4
+     MB per 10 s and its cgroup could make only 25-50 reads a second, so the
+     two window gates could never pass, and the guard logged no-victim with
+     top_wait_s=8-9 while that du walked one directory for 14 minutes.
      A note is appended to the command's output first, so the agent reading it
      learns why and what to use instead.
   3. Stop a session. Clamped for SESSION_AFTER_SECS, pressure still above
@@ -150,8 +156,9 @@ LS_RECURSIVE = re.compile(r"^-[A-Za-z]*R")
 
 ADVICE = (
     "Narrow the path, use `git grep` inside a repo, "
-    "`homelab claude-usage --session <id>` for past Claude sessions, "
-    "or `homelab logs query` for logs."
+    "`homelab claude-sessions sql` for past agent sessions, "
+    "`homelab logs query` for logs (T3's included), or "
+    "`homelab how \"find what fills the devvm disk\"` for what fills or loads it."
 )
 
 
@@ -194,6 +201,11 @@ class Config:
         # find, which read few bytes in many small reads.
         self.kill_min_mb = get("KILL_MIN_MB", 20, float)
         self.kill_min_rios = get("KILL_MIN_RIOS", 1000, int)
+        # Or, it has spent this long blocked on IO since it started. Under the
+        # clamp a cgroup makes at most CLAMP_RIOPS reads a second, shared, so
+        # a du or find walking a big tree never reaches the two gates above;
+        # what gives it away is how long it has been stuck.
+        self.kill_min_wait_secs = get("KILL_MIN_WAIT_SECS", 120, float)
         self.interval = get("INTERVAL", 2, float)
         self.rank_window = get("RANK_WINDOW", 10, float)
         self.read_unit_mb = get("READ_UNIT_MB", 4, float)
@@ -296,6 +308,11 @@ def eligible(argv, cgroup):
 class Proc:
     __slots__ = ("pid", "start", "ppid", "argv", "cgroup", "read_bytes",
                  "ticks", "score", "mb", "wait", "rios")
+
+    @property
+    def total_wait(self):
+        """Seconds blocked on IO since the process started."""
+        return self.ticks / float(CLK_TCK)
 
     def __init__(self, pid, start, ppid, argv, cgroup, read_bytes, ticks):
         self.pid, self.start, self.ppid = pid, start, ppid
@@ -862,7 +879,8 @@ class Guard:
         pool = [p for p in self.procs.values()
                 if eligible(p.argv, p.cgroup)
                 and (p.mb >= self.cfg.kill_min_mb
-                     or p.rios >= self.cfg.kill_min_rios)
+                     or p.rios >= self.cfg.kill_min_rios
+                     or p.total_wait >= self.cfg.kill_min_wait_secs)
                 and (not self.cfg.only_cgroup or self.cfg.only_cgroup in p.cgroup)]
         victim = max(pool, key=lambda p: p.score, default=None)
         if victim is None or victim.score < self.cfg.min_score:
@@ -873,6 +891,7 @@ class Guard:
                      top_pid=top.pid if top else 0,
                      top_read_mb=top.mb if top else 0.0,
                      top_wait_s=top.wait if top else 0.0,
+                     top_total_wait_s=top.total_wait if top else 0.0,
                      top_cmd=top.cmd() if top else "-")
             return
 
@@ -883,18 +902,20 @@ class Guard:
                  target=("scope:" + os.path.basename(scope)) if scope
                  else "pids:" + ",".join(str(p.pid) for p in targets),
                  read_mb=victim.mb, rios=victim.rios, wait_s=victim.wait,
+                 total_wait_s=victim.total_wait,
                  window_s=self.cfg.rank_window, cmd=victim.cmd())
         if self.cfg.dry_run:
             return
 
         note = (
             "\n[devvm-io-guard] Stopped `%s`: in the last %ds it read %.0f MB "
-            "and waited %.1fs on disk while the disk was saturated "
-            "(%.0f%% of the time every task was stalled on IO). This disk is "
-            "shared with the Kubernetes control plane (etcd). %s Re-running "
-            "the same command will be stopped again while the disk is busy.\n"
+            "and waited %.1fs on disk (%.0fs since it started) while the disk "
+            "was saturated (%.0f%% of the time every task was stalled on IO). "
+            "This disk is shared with the Kubernetes control plane (etcd). %s "
+            "Re-running the same command will be stopped again while the disk "
+            "is busy.\n"
             % (victim.cmd(120), self.cfg.rank_window, victim.mb, victim.wait,
-               self.psi[0] * 100, ADVICE))
+               victim.total_wait, self.psi[0] * 100, ADVICE))
         self.notify([noted, victim] if noted is not victim else [victim], note)
         for p in targets:
             try:

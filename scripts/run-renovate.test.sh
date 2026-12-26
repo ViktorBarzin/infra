@@ -157,13 +157,23 @@ grep -q RENOVATE-RAN <<<"$OUT" && pass "calm: renovate runs" || fail "calm: reno
 # 11. Gap between bumps: a Renovate pipeline that finished less than
 #     RENOVATE_MIN_GAP (default 1200 s) ago skips the run; an older one does not.
 now=$(date +%s)
-echo "[{\"number\":2,\"status\":\"success\",\"author\":\"renovate-bot\",\"finished\":$((now - 300))},{\"number\":1,\"status\":\"success\",\"author\":\"viktor\",\"finished\":$((now - 30))}]" >"$WORK/pipelines"
+echo "[{\"number\":2,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 300))},{\"number\":1,\"status\":\"success\",\"event\":\"push\",\"author\":\"viktor\",\"finished\":$((now - 30))}]" >"$WORK/pipelines"
 WP=1 run_wrapper
 grep -q RENOVATE-RAN <<<"$OUT" && fail "recent bump: renovate ran" || pass "recent bump: renovate not started"
 grep -q "last Renovate pipeline finished" <<<"$OUT" && pass "recent bump: says why" || fail "recent bump: no reason printed: $OUT"
-echo "[{\"number\":2,\"status\":\"success\",\"author\":\"renovate-bot\",\"finished\":$((now - 1500))}]" >"$WORK/pipelines"
+echo "[{\"number\":2,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 1500))}]" >"$WORK/pipelines"
 WP=1 run_wrapper
 grep -q RENOVATE-RAN <<<"$OUT" && pass "old bump: renovate runs" || fail "old bump: renovate did not run: $OUT"
+
+# 11b. Busy guard: a running push pipeline blocks the run (a Renovate push
+#      would cancel it); a running Renovate verify pipeline (manual event,
+#      PIPELINE=renovate-verify) does not, since pushes never cancel it.
+echo "[{\"number\":3,\"status\":\"running\",\"event\":\"push\",\"author\":\"viktor\",\"finished\":0}]" >"$WORK/pipelines"
+WP=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && fail "running push pipeline: renovate ran" || pass "running push pipeline: renovate not started"
+echo "[{\"number\":4,\"status\":\"running\",\"event\":\"manual\",\"author\":\"ViktorBarzin\",\"finished\":0,\"variables\":{\"PIPELINE\":\"renovate-verify\",\"RAILS_HANDOFF\":\"renovate-rails-3\"}},{\"number\":3,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 1500))}]" >"$WORK/pipelines"
+WP=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && pass "running verify pipeline: renovate runs" || fail "running verify pipeline: renovate did not run: $OUT"
 rm -f "$WORK/pipelines"
 
 # 12. A repository aborted with external-host-error (Renovate still exits 0)

@@ -604,9 +604,31 @@ new_alerts() {
 
 # floor_alerts: no new attributable alert fires during VERIFY_ALERT_WINDOW
 # seconds (default 600) after the checks above.
+#
+# VERIFY_ALERTS_AT_END=1 (scripts/verify/run --alerts-at-end): the Renovate
+# rails restarted the window because another pipeline applied a stack in
+# these namespaces during the first watch, so an alert may be that apply's.
+# Wait out the window, then fail only on alerts new since VERIFY_SINCE that
+# still fire at its end. Same check name, so the rails' baseline comparison
+# reads it the same way.
 floor_alerts() {
   local window=${VERIFY_ALERT_WINDOW:-600} deadline found left
   deadline=$(($(date +%s) + window))
+  if [ "${VERIFY_ALERTS_AT_END:-0}" = 1 ]; then
+    log "INFO  floor: restarted window: waiting ${window}s, then failing on alerts new since $(date -u -d "@${VERIFY_SINCE:-0}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "${VERIFY_SINCE:-0}") that still fire"
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      left=$((deadline - $(date +%s)))
+      sleep $((left < 30 ? left : 30))
+    done
+    if ! found=$(new_alerts); then
+      fail "floor: alert query" "Prometheus $PROM_URL/api/v1/alerts did not answer"
+    elif [ -n "$found" ]; then
+      fail "floor: new firing alerts" "still firing at the end of the window: $(printf '%s' "$found" | _oneline 700)"
+    else
+      pass "floor: no new alert still firing after ${window}s"
+    fi
+    return 0
+  fi
   log "INFO  floor: watching alerts for ${window}s (new since $(date -u -d "@${VERIFY_SINCE:-0}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "${VERIFY_SINCE:-0}"))"
   while :; do
     if ! found=$(new_alerts); then

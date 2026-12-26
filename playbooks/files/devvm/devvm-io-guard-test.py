@@ -513,7 +513,7 @@ class Stages(unittest.TestCase):
         with open(self.out) as fh:
             note = fh.read()
         self.assertIn("devvm-io-guard", note)
-        self.assertIn("homelab claude-usage", note)
+        self.assertIn("homelab claude-sessions sql", note)
         # Two seconds later anything left in the scope is SIGKILLed.
         g.step(52)
         kill_file = os.path.join(self.box.cg, BASH_SCOPE.lstrip("/"),
@@ -567,6 +567,29 @@ class Stages(unittest.TestCase):
         self.run_until(g, 52, 68, before=before)
         self.assertEqual([s for s in self.box.signals
                           if s[1] == signal.SIGTERM], [(602, signal.SIGTERM)])
+
+    def test_a_du_that_waits_minutes_under_the_clamp_is_stopped(self):
+        # 2026-12-26: a disk-sizing agent ran `sudo du -sxm <dir>` for each
+        # child of every home from T3 for 1h45m. Each du read 0.0-0.4 MB per
+        # 10 s and its cgroup could make at most 25-50 reads/s under the
+        # clamp, so neither the bytes nor the 1,000-reads gate could pass,
+        # and the guard logged no-victim with top_wait_s=8-9 for minutes.
+        self.box.t3(T3_UNIT)
+        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
+        self.box.proc_add(1102, ["du", "-sxm", "/home/wizard/.local"],
+                          T3_UNIT, ppid=1100, start=7)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        # 0.04 MB/s and 0.9 s of every second blocked on IO.
+        grow = self.grow(1102, 0.04 * MB, 90)
+        self.run_until(g, 0, 130, before=grow)
+        # Under two minutes of waiting it could still be a normal scan.
+        self.assertEqual(self.box.signals, [])
+        self.assertTrue(self.box.logged("no-victim"))
+        # The next decision, 20 s on, finds 135 s of waiting.
+        self.run_until(g, 132, 150, before=grow)
+        self.assertEqual(self.box.signals, [(1102, signal.SIGTERM)])
+        self.assertIn("total_wait_s=", self.box.logged("kill")[0])
 
     def test_host_load_without_devvm_reads_does_not_clamp(self):
         # 03:24-06:04 on 2026-10-12: pressure stayed high because other VMs

@@ -90,29 +90,47 @@ is_tier0() {
 
 # ── Advisory lock via Vault KV ──
 LOCK_MAX_AGE=1800  # 30 minutes — stale lock threshold
-acquire_lock() {
-  local stack="$1"
-  local lock_path="secret/data/locks/$stack"
-  local holder="pid=$$,host=$(hostname -s),user=$(whoami)"
+# CI sets TG_VAULT_LOCK_WAIT (seconds): a held lock is polled every
+# TG_VAULT_LOCK_POLL seconds until it clears or the wait ends, instead of
+# failing at once. Unset (a person's run), a held lock fails at once.
+LOCK_WAIT="${TG_VAULT_LOCK_WAIT:-0}"
+LOCK_POLL="${TG_VAULT_LOCK_POLL:-15}"
 
-  # Check if lock exists and is not stale
-  local existing
+# Prints the holder and age when <stack>'s lock is held and not stale.
+lock_held() {
+  local stack="$1" existing locked acquired holder age
   existing=$(vault kv get -format=json "secret/locks/$stack" 2>/dev/null || echo '{}')
-  local locked=$(echo "$existing" | jq -r '.data.data.locked // "false"')
-  local acquired=$(echo "$existing" | jq -r '.data.data.acquired // "0"')
-  local existing_holder=$(echo "$existing" | jq -r '.data.data.holder // ""')
+  locked=$(echo "$existing" | jq -r '.data.data.locked // "false"')
+  acquired=$(echo "$existing" | jq -r '.data.data.acquired // "0"')
+  holder=$(echo "$existing" | jq -r '.data.data.holder // ""')
+  [ "$locked" = "true" ] || return 1
+  age=$(( $(date +%s) - acquired ))
+  if [ "$age" -ge "$LOCK_MAX_AGE" ]; then
+    echo "WARNING: Breaking stale lock on '$stack' (held ${age}s by $holder)" >&2
+    return 1
+  fi
+  echo "$holder (${age}s ago)"
+}
 
-  if [ "$locked" = "true" ]; then
-    local now=$(date +%s)
-    local age=$((now - acquired))
-    if [ "$age" -lt "$LOCK_MAX_AGE" ]; then
-      echo "ERROR: Stack '$stack' is locked by: $existing_holder (${age}s ago)"
+# Returns once <stack>'s lock is free; fails when it stays held past LOCK_WAIT.
+wait_for_lock() {
+  local stack="$1" held deadline
+  deadline=$(( $(date +%s) + LOCK_WAIT ))
+  while held=$(lock_held "$stack"); do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "ERROR: Stack '$stack' is locked by: $held"
       echo "       Wait for it to finish or run: vault kv delete secret/locks/$stack"
       return 1
     fi
-    echo "WARNING: Breaking stale lock on '$stack' (held ${age}s by $existing_holder)"
-  fi
+    echo "[tg] stack '$stack' is locked by $held; waiting (up to ${LOCK_WAIT}s)"
+    sleep "$LOCK_POLL"
+  done
+}
 
+acquire_lock() {
+  local stack="$1"
+  local holder="pid=$$,host=$(hostname -s),user=$(whoami)"
+  wait_for_lock "$stack" || return 1
   vault kv put "secret/locks/$stack" locked=true holder="$holder" acquired="$(date +%s)" >/dev/null
 }
 
@@ -235,6 +253,12 @@ if $is_mutating && [ -n "$STACK_NAME" ] && is_tier0 "$STACK_NAME"; then
   if command -v vault &>/dev/null && [ -n "${VAULT_TOKEN:-}" ]; then
     acquire_lock "$STACK_NAME"
     trap 'release_lock "$STACK_NAME"' EXIT
+  elif command -v vault &>/dev/null && [ "$LOCK_WAIT" -gt 0 ] && [ -s "$HOME/.vault-token" ]; then
+    # CI (Woodpecker sets TG_VAULT_LOCK_WAIT; its token is in ~/.vault-token):
+    # wait for a person's lock to clear. CI does not take the lock, since the
+    # ci Vault policy cannot write secret/locks, so a killed CI apply never
+    # leaves one behind.
+    wait_for_lock "$STACK_NAME"
   fi
 fi
 
