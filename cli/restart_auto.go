@@ -363,7 +363,7 @@ func restartAutoMain(args []string) error {
 		return nil
 	}
 	if reason != "" {
-		fmt.Printf("Releasing without the last nodes, %s after the first was back: %s.\n", rsAutoGrace, reason)
+		fmt.Printf("Releasing without the last nodes, %s after the first new boot ID: %s.\n", rsAutoGrace, reason)
 	} else {
 		fmt.Printf("Every node has booted since the hold at %s. Releasing.\n", m.HeldAt.Format(time.RFC3339))
 	}

@@ -186,8 +186,8 @@ and it powers an Off host on within 5 min. So:
    `--auto-release` then saves each node's boot ID and the hold's end time
    in `~/.local/state/homelab/restart-auto-release.json`. The devvm timer
    `homelab-restart-auto` starts `release` by itself once every node has
-   booted again and is Ready, or 15 min after the first node is back if
-   one never returns (section 5). A hold without `--auto-release` removes
+   booted again and is Ready, or 15 min after it first sees a node with a new
+   boot ID, if one never returns (section 5). A hold without `--auto-release` removes
    the marker.
    It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
    namespace in groups 2 to 4. Within 30 s the operator scales each
@@ -238,7 +238,11 @@ Ready finds nothing held on that tick, exits 0 and removes the marker; one
 that left a namespace held retries until the hold's end time removes it. A
 release you start by hand while the timer's runs fails at once with
 "another homelab restart hold or release is running"; the timer waits for
-yours. Both take one lock in `~/.local/state/homelab/restart.lock`. Start it by hand only after a hold without
+yours. Both take one lock in `~/.local/state/homelab/restart.lock`, and
+the timer's holds it for its whole release. To take over by hand, stop it
+first: `sudo systemctl stop homelab-restart-auto.timer
+homelab-restart-auto.service` (SIGTERM ends the release cleanly), and start
+the timer again afterwards. Start it by hand only after a hold without
 `--auto-release`, when the watcher posts "every watched target is back", so
 the group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then

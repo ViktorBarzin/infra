@@ -21,7 +21,7 @@ import (
 
 func restartCommands() []Command {
 	return []Command{
-		{Path: []string{"restart"}, Tier: TierRead, Summary: "restart waves after a Proxmox host restart: check|hold|release|status (run `homelab restart` for help)", Run: restartHelp},
+		{Path: []string{"restart"}, Tier: TierRead, Summary: "restart waves after a Proxmox host restart: check|hold|release|status|auto (run `homelab restart` for help)", Run: restartHelp},
 		{Path: []string{"restart", "check"}, Tier: TierRead, Summary: "list each restart group's namespaces and workload counts, and what would stop a hold; changes nothing", Run: restartCheckMain},
 		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print each held namespace with its end time and each group's Ready workloads; changes nothing", Run: restartStatusMain},
 		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 to 4 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
@@ -129,7 +129,7 @@ user runs, they fail at once.
 A devvm timer runs it every minute. It does nothing unless hold
 --auto-release saved a marker, and removes a marker whose hold has ended.
 Then it reads each node's boot ID. Once every node in the marker has
-booted again and is Ready, or 15 min after the first one was back, it
+booted again and is Ready, or 15 min after it first saw a new boot ID, it
 runs release and removes the marker when release ends without an error.
 A release that fails leaves the marker, so the next run starts it again
 and release skips what it already released. While another hold or release
@@ -294,7 +294,7 @@ func restartReleaseMain(args []string) error {
 var rsClaimTTL = map[string]time.Duration{"hold": 30 * time.Minute, "release": 6 * time.Hour}
 
 // rsReclaimEvery is how often a write verb claims again. presence keeps
-// its claims in Dolt in beads-server, a group 4 namespace. After a hold,
+// its claims in Dolt in beads-server, a group 2 namespace. After a hold,
 // release's first claim finds Dolt down: presence warns, exits 0 and
 // writes no row, so a heartbeat would have no row to extend. A claim
 // writes the row once Dolt answers. It also sets the end back to the full

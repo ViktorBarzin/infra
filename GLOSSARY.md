@@ -470,7 +470,7 @@ Bringing held apps back after a restart, one group after another, in batches tha
 _Avoid_: unhold, resume
 
 **Auto-release**:
-A release that starts by itself once every Sofia node has booted again since the hold, with no person or agent.
+A release that starts by itself once every Sofia node has booted again since the hold, or a quarter of an hour after the first one did, with no person or agent.
 
 **Rehearsal**:
 A hold and a release with every VM left running, to test the order and the timing of the apps.
