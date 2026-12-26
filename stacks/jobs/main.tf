@@ -21,8 +21,8 @@ variable "tls_secret_name" {
 # ExternalSecrets and the Authentik application and groups. worker.tf adds
 # the pg-boss worker; telemetry.tf the Product events Write key.
 #
-# Both Deployments start at replicas = 0 and go to 1 at go-live (build
-# step 15 of the plan).
+# Both Deployments run 1 replica since go-live on 2026-12-26 (build step 15
+# of the plan).
 #
 # Prerequisites:
 # - The jobs database with connection_limit 10 (stacks/dbaas app_databases)
@@ -57,6 +57,9 @@ locals {
     # A Mailbox on mail.viktorbarzin.me is read through the in-cluster Service.
     { name = "MAILBOX_HOST_ALIASES", value = "mail.viktorbarzin.me=mailserver.mailserver.svc.cluster.local" },
     { name = "CDIO_BASE_URL", value = "http://changedetection.changedetection.svc.cluster.local" },
+    # Gmail connect stays hidden until the Google OAuth client exists
+    # (plan infra checklist item 9); secret/jobs google_* hold "pending".
+    { name = "GMAIL_CONNECT", value = "off" },
   ]
   extra_env = concat(local.app_env, local.telemetry_env)
 
@@ -82,7 +85,7 @@ module "app" {
   host          = "jobs.viktorbarzin.me"
   tier          = local.tiers.aux
   restart_group = "3-user-facing"
-  replicas      = 0 # 1 at go-live, build step 15
+  replicas      = 1
 
   # Built by GitHub Actions on the public mirror ViktorBarzin/jobs and pushed
   # to a public ghcr package, so pulls are anonymous.

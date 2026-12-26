@@ -2001,7 +2001,8 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
       }
 
       spec {
-        backoff_limit = 1
+        # Retries happen inside the pod (see the script), so one pod per run.
+        backoff_limit = 0
         # 270 s (was 100): a run does ~4 s of work, but the deadline counts
         # from Job start, through pod scheduling, sandbox setup and two
         # apiserver round trips. When etcd stalls on the shared HDD (the
@@ -2037,9 +2038,38 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
               args = [
                 <<-EOF
                 set -euo pipefail
-                AGENT_POD=$(kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=agent                   --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
-                [ -n "$AGENT_POD" ] || { echo "no running CrowdSec agent pod"; exit 1; }
-                kubectl exec -i -n crowdsec "$AGENT_POD" -c crowdsec-agent -- sh -s < /script/ipv6-ban-widen.sh
+                # A Ready agent pod that is not shutting down.
+                ready_agent() {
+                  kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=agent \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
+                    while read -r name ready deleting; do
+                      if [ "$ready" = "True" ] && [ -z "$deleting" ]; then echo "$name"; break; fi
+                    done
+                }
+                # After a host boot the agents and LAPI come up after this job
+                # can first run: on 2026-12-26 four runs found no Running agent
+                # and one got "You must be logged in to the server" (infra#338).
+                # Retry for 3 minutes, inside the 270 s deadline, as
+                # crowdsec-lapi-reconcile does; a fault that lasts longer still
+                # fails the job. A run only adds /64 bans not yet present.
+                start=$SECONDS
+                attempt=1
+                while :; do
+                  pod=$(ready_agent) || pod=""
+                  if [ -z "$pod" ]; then
+                    echo "attempt $attempt: no Ready CrowdSec agent pod"
+                  elif kubectl exec -i -n crowdsec "$pod" -c crowdsec-agent -- sh -s < /script/ipv6-ban-widen.sh; then
+                    exit 0
+                  else
+                    echo "attempt $attempt on $pod failed"
+                  fi
+                  if [ $((SECONDS - start)) -ge 180 ]; then
+                    echo "giving up after $((SECONDS - start)) s and $attempt attempts"
+                    exit 1
+                  fi
+                  attempt=$((attempt + 1))
+                  sleep 15
+                done
                 EOF
               ]
 
