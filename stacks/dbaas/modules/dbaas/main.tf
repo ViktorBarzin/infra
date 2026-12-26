@@ -1554,7 +1554,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v8-sb3072-conn400-archive5min-keepalive60"
+    pg_params      = "v9-sb3072-conn400-archive5min-keepalive60-pgss-iotiming"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1659,10 +1659,25 @@ resource "null_resource" "pg_cluster_v18" {
           # local.pg_cluster_v18_pg_hba: TLS-only terraform_state, then
           # Cloud's rules. JSON is valid YAML here.
           pg_hba: ${jsonencode(local.pg_cluster_v18_pg_hba)}
+          # pg_stat_statements since 2026-12-26 (Viktor, the R730 disk IO cut):
+          # per-query counts, times and block reads, to name what keeps the
+          # disk busy. The loaded library collects with or without the
+          # extension. Listed here, with no pg_stat_statements.* parameter, on
+          # purpose: such a parameter makes CNPG run CREATE EXTENSION in every
+          # database, and `homelab maintenance start` refuses to move a
+          # database that holds any extension. Without one, CNPG runs DROP
+          # EXTENSION in every database instead (seen 2026-12-26), so the
+          # extension exists only inside a transaction that reads it and rolls
+          # back (docs/agents/databases.md, "Query statistics").
+          # Defaults: 5000 statements, top level.
           shared_preload_libraries:
             - pg_prewarm
+            - pg_stat_statements
           parameters:
             search_path: '"$user", public'
+            # On since 2026-12-26 with pg_stat_statements: read and write
+            # times per statement and in pg_stat_io. Reload only (sighup).
+            track_io_timing: "on"
             pg_prewarm.autoprewarm: "on"
             # 3600 (was 300), 2026-12-10. Each dump rewrites autoprewarm.blocks
             # (7.3 MB) on both instances: 4.2 GB/day at 300 s, 0.35 GB/day at
