@@ -4793,23 +4793,17 @@ serverFiles:
           - alert: VM300EndpointDown
             expr: |
               up{job="vm300"} == 0
-              or probe_success{job="vm300-endpoints"} == 0
+              or probe_success{job="vm300-endpoints", service!~".*-emo"} == 0
+              or (
+                probe_success{job="vm300-endpoints", service=~".*-emo"} == 0
+                unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
+              )
             for: 25m
             labels:
               severity: warning
             annotations:
               summary: "VM 300 {{ if $labels.service }}{{ $labels.service }} ({{ $labels.instance }}){{ else }}windows_exporter{{ end }} is not answering"
-              description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
-          - alert: VM300EmoNotSignedIn
-            expr: |
-              absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1)
-              and on() up{job="vm300"} == 1
-            for: 25m
-            labels:
-              severity: warning
-            annotations:
-              summary: "Emo has no session on VM 300, so his iVMS, Viber, relay and Windows T3 are not running"
-              description: "After a reboot the SYSTEM task second-signin signs Emo in (log: C:\\ProgramData\\second-signin\\signin.log). Run it again with `python3 scripts/viber-relay-deploy.py signin --account emo --test`. Docs: docs/architecture/viber.md, \"After a VM 300 reboot\"."
+              description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Emo's ports count only while he is signed in: he is signed in on demand (`homelab vm300 status`). Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
           - alert: VM300SessionAppDown
             expr: |
               (

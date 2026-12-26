@@ -27,6 +27,16 @@ html.tp-touch #neko {
   box-sizing: border-box;
   background: #000;
 }
+/* Landscape: iOS reports the same safe area on both sides, but only the side
+   with the Dynamic Island needs it (touchpad.js sets the class). */
+html.tp-touch.tp-island-left #neko { padding-right: 0 !important; }
+html.tp-touch.tp-island-right #neko { padding-left: 0 !important; }
+/* Keyboard up: the page keeps the height it had, and the keyboard covers its
+   lower part, instead of the picture shrinking into the space above it. */
+html.tp-touch.tp-kbd #neko {
+  bottom: auto !important;
+  height: var(--tp-frozen-h) !important;
+}
 html.tp-touch #neko > main {
   flex: 1 1 auto !important;
   height: auto !important;
@@ -49,7 +59,7 @@ html.tp-touch.tp-scroll body {
   height: auto;
   overflow: visible;
 }
-html.tp-touch.tp-scroll body { min-height: 800vh; }
+html.tp-touch.tp-scroll body { min-height: var(--tp-page-h, 800vh); }
 
 /* Local cursor marker: a ring around the remote pointer's hot spot, drawn at
    once so the pointer feels immediate while the video catches up. */
@@ -155,6 +165,8 @@ html.tp-touch.tp-scroll body { min-height: 800vh; }
   z-index: 2147483001;
 }
 .tp-toast.tp-show { opacity: 1; }
+html.tp-bars .tp-toast,
+html.tp-bars .tp-chip { margin-bottom: 58px; }
 
 /* "Keyboard" button that appears when the remote page has a text box focused
    but the on-screen keyboard is closed. */
@@ -221,4 +233,39 @@ html.tp-touch.tp-scroll body { min-height: 800vh; }
   0% { transform: translateY(22px) rotate(45deg); opacity: 0; }
   30% { opacity: 1; }
   100% { transform: translateY(-22px) rotate(45deg); opacity: 0; }
+}
+
+/* "Swipe up for full screen" pill, shown while the browser's bars are up: a
+   swipe that starts on it scrolls the page, and Brave hides its bars. */
+.tp-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 10px);
+  transform: translateX(-50%);
+  z-index: 2147483001;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 18px 11px 16px;
+  border-radius: 22px;
+  background: rgba(20, 24, 38, 0.9);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font: 600 15px/1 -apple-system, system-ui, sans-serif;
+  white-space: nowrap;
+  touch-action: pan-y;
+}
+html.tp-bars .tp-pill { display: flex; }
+.tp-pill-arrow {
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-left: 3px solid #fff;
+  border-top: 3px solid #fff;
+  transform: rotate(45deg);
+  animation: tp-pill 1.4s ease-in-out infinite;
+}
+@keyframes tp-pill {
+  0%, 100% { transform: translateY(2px) rotate(45deg); }
+  50% { transform: translateY(-3px) rotate(45deg); }
 }

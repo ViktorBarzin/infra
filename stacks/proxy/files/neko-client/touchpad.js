@@ -31,12 +31,63 @@
 // under it takes text; a tap there then focuses the client's textarea in the
 // same touch, and the keyboard opens. When the helper cannot tell in time, a
 // "Keyboard" button appears once the remote page reports a focused text box.
+//
+// Screen: the remote screen takes the phone's shape (fitScreen), and a computer
+// that opens the browser later puts the old size back (restoreScreen).
 (() => {
   'use strict';
 
+  // The hostname is proxy-<token>.<domain>; the token gates the input helper.
+  const TOKEN = (location.hostname.match(/^proxy-([0-9a-f]{16,})\./) || [])[1] ||
+    new URLSearchParams(location.search).get('pwd') || '';
+
+  function api(path, params) {
+    if (!TOKEN) return Promise.resolve(null);
+    const q = new URLSearchParams(Object.assign({ t: TOKEN }, params || {}));
+    return fetch('/_input/' + path + '?' + q.toString(), { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  }
+  // One line to the pod's log (Loki), for checking behaviour on real phones.
+  // Events and counts only, never what is typed.
+  function log(ev, extra) { api('log', Object.assign({ ev }, extra || {})); }
+
+  // neko's REST API for the remote screen size, with the session the client
+  // keeps after sign-in. Reading needs any session, changing it an admin.
+  function screenApi(size) {
+    const token = localStorage.getItem('neko_session');
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    return fetch('/api/room/screen', {
+      method: size ? 'POST' : 'GET', headers, cache: 'no-store',
+      body: size ? JSON.stringify(size) : undefined,
+    }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  }
+
+  // On a computer: if the remote screen still has the shape a phone gave it,
+  // put back the size the phone replaced (the pod's input helper keeps both).
+  async function restoreScreen() {
+    for (let i = 0; i < 60; i++) { // the client signs in within seconds
+      const cur = await screenApi();
+      if (cur && cur.width) {
+        const s = await api('screen');
+        if (!s || !s.phone) return;
+        const prev = /^(\d+)x(\d+)@(\d+)$/.exec(s.prev || '');
+        const phone = /^(\d+)x(\d+)/.exec(s.phone) || [0, 0, 0];
+        // Xorg may round the size the phone asked for by a pixel or two.
+        if (prev && Math.abs(cur.width - phone[1]) <= 16 && Math.abs(cur.height - phone[2]) <= 16) {
+          const ok = await screenApi({ width: +prev[1], height: +prev[2], rate: +prev[3] });
+          log('restore', { to: s.prev, ok: ok ? 1 : 0 });
+        }
+        api('screen', { clear: 1 });
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
   const isTouch = ('ontouchstart' in window || navigator.maxTouchPoints > 0) &&
     window.matchMedia('(pointer: coarse)').matches;
-  if (!isTouch) return;
+  if (!isTouch) { restoreScreen(); return; }
 
   const TAP_MS = 280;            // a touch shorter than this, that did not move, is a tap
   const SLOP_PX = 9;             // finger travel before a touch counts as movement
@@ -52,10 +103,8 @@
   const EDGE_PX = 36;            // when zoomed, keep the cursor this far inside the view
   const HIT_DELAY_MS = 90;       // pointer at rest this long: ask whether it is over a text box
   const KEYBOARD_ZOOM = 1.8;     // zoom while the keyboard covers the lower half
+  const SCREEN_SCALE = 1.5;      // remote pixels per phone point (fitScreen)
 
-  // The hostname is proxy-<token>.<domain>; the token gates the input helper.
-  const TOKEN = (location.hostname.match(/^proxy-([0-9a-f]{16,})\./) || [])[1] ||
-    new URLSearchParams(location.search).get('pwd') || '';
   const BRAVE = /Brave/.test(navigator.userAgent) || !!navigator.brave;
 
   const MODE_KEY = 'proxy-touch-mode';
@@ -90,6 +139,7 @@
   }
 
   function clampZoom() {
+    if (!overlay) return; // a resize can come before the picture is found
     const b = baseBox();
     zoom.s = Math.min(MAX_ZOOM, Math.max(1, zoom.s));
     // The picture may move up or left until its far edge meets the edge of the
@@ -337,16 +387,6 @@
   document.addEventListener('gesturestart', (e) => { if (owns(e.target)) e.preventDefault(); });
 
   // ----------------------------------------------------------------- keyboard
-  function api(path, params) {
-    if (!TOKEN) return Promise.resolve(null);
-    const q = new URLSearchParams(Object.assign({ t: TOKEN }, params || {}));
-    return fetch('/_input/' + path + '?' + q.toString(), { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  }
-  // One line to the pod's log (Loki), for checking behaviour on real phones.
-  // Events and counts only, never what is typed.
-  function log(ev, extra) { api('log', Object.assign({ ev }, extra || {})); }
-
   function remotePoint() {
     const v = container && container.querySelector('video');
     const w = (v && v.videoWidth) || 0, h = (v && v.videoHeight) || 0;
@@ -427,15 +467,30 @@
     log('kbd', { how: 'chip', up: keyboardUp() ? 1 : 0 });
   });
 
+  // While the keyboard is up the page keeps its size. iOS otherwise shrinks
+  // the pinned page into the space above the keyboard, which in landscape left
+  // a thumbnail of the picture (html.tp-kbd in touchpad.css).
+  let frozenH = 0;
+  function freeze(on) {
+    const root = document.documentElement;
+    if (on && !frozenH) {
+      frozenH = window.innerHeight;
+      root.style.setProperty('--tp-frozen-h', frozenH + 'px');
+    }
+    if (!on) frozenH = 0;
+    root.classList.toggle('tp-kbd', on);
+  }
+
   // With the keyboard up, zoom in on the pointer and keep it in the part of
   // the screen the keyboard leaves free; put the view back when it closes.
   let savedZoom = null;
   function onViewport() {
     if (!overlay) return;
     const vv = window.visualViewport;
-    const kbd = !!vv && keyboardUp() && vv.height < window.innerHeight * 0.8;
+    const kbd = !!vv && keyboardUp() && vv.height < (frozenH || window.innerHeight) * 0.8;
     if (kbd && !savedZoom) {
       savedZoom = { s: zoom.s, tx: zoom.tx, ty: zoom.ty };
+      log('kbd-view', { vh: vv.height, ih: window.innerHeight, frozen: frozenH, w: window.innerWidth });
       if (zoom.s < KEYBOARD_ZOOM) {
         const c = cursorClient(), b = baseBox(), s = screenBox();
         const px = (c.x - b.left - zoom.tx) / zoom.s, py = (c.y - b.top - zoom.ty) / zoom.s;
@@ -542,7 +597,8 @@
     } else if (act === 'fullscreen') {
       if (SWIPE) {
         expand(false);
-        showHint();
+        if (barsShowing()) showHint();
+        else say("Brave's bars are already hidden. A browser tab always keeps the clock and the address line; a Home Screen app hides them too.");
       } else {
         const el = document.documentElement;
         const req = el.requestFullscreen || el.webkitRequestFullscreen;
@@ -550,6 +606,7 @@
       }
     } else if (act === 'ui') {
       nekoUi = !nekoUi;
+      scheduleFit();
     }
     render();
   });
@@ -559,18 +616,24 @@
   // A browser tab on an iPhone has no Fullscreen API, but Safari and Brave hide
   // their bars when a finger scrolls a long page down, and keep them hidden
   // while the page stays away from its top. So in such a tab the page is made
-  // long, the app stays pinned in place (html.tp-scroll in touchpad.css), the
-  // page sits scrolled into its middle, and a hint asks for one swipe up.
-  // Brave's rules (ios/brave-ios ToolbarVisibilityViewModel.swift): the content
-  // must be taller than the view plus the bars, the finger must travel the
-  // bars' height, and a drag that ends within that height of the top, or that
-  // bounces off the bottom, shows the bars again.
+  // long, the app stays pinned in place (html.tp-scroll in touchpad.css), and
+  // the page sits scrolled into its middle. Touches on the picture never scroll
+  // it, so whenever the bars are up a "Swipe up for full screen" pill at the
+  // bottom takes one native swipe; the Full screen button shows a larger hint.
+  // Brave's rules (ios/brave-ios ToolbarVisibilityViewModel.swift and
+  // BrowserViewController.swift): the content must be taller than the view
+  // plus the bars, the finger must travel the bars' height, a drag that ends
+  // within that height of the top or that starts near the bottom shows the
+  // bars again, and so does every turn of the phone and a tap on the address.
   const SWIPE = !standalone() && !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const hint = document.createElement('div');
   hint.className = 'tp-swipe';
   hint.innerHTML = '<div class="tp-swipe-card"><div class="tp-swipe-arrow"></div>' +
     '<b>Swipe up for full screen</b><span>Tap to skip</span></div>';
-  let hintStart = 0, hintMoved = false, hintShown = false;
+  const pill = document.createElement('div');
+  pill.className = 'tp-pill';
+  pill.innerHTML = '<span class="tp-pill-arrow"></span>Swipe up for full screen';
+  let hintShown = false, barsOn = false;
 
   function toMiddle() {
     const h = window.innerHeight, max = document.documentElement.scrollHeight - h;
@@ -584,34 +647,92 @@
       ? Math.min(s.width, s.height) : Math.max(s.width, s.height);
     return window.innerHeight < full * 0.9;
   }
+  // The pill shows while the bars are up, except under the keyboard or the hint.
+  function updateBars() {
+    const on = SWIPE && !!overlay && !hintShown && !keyboardUp() && barsShowing();
+    if (on && !barsOn) toMiddle(); // a swipe that starts near either end does nothing
+    barsOn = on;
+    document.documentElement.classList.toggle('tp-bars', on);
+  }
   function showHint() {
     toMiddle();
-    hintStart = window.scrollY;
-    hintMoved = false;
     hintShown = true;
     hint.classList.add('tp-show');
+    updateBars();
   }
   function hideHint() {
     if (!hintShown) return;
     hintShown = false;
     hint.classList.remove('tp-show');
+    updateBars();
     if (mode === 'trackpad') {
       say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
     }
   }
-  window.addEventListener('scroll', () => {
-    if (hintShown && Math.abs(window.scrollY - hintStart) > 40) hintMoved = true;
-  }, { passive: true });
-  hint.addEventListener('touchend', (e) => {
-    if (e.touches.length) return;
-    // A tap skips; it must not reach the picture under the hint as a click.
-    if (!hintMoved) e.preventDefault();
-    const moved = hintMoved;
-    setTimeout(() => {
-      hideHint();
-      log('swipe', { moved: moved ? 1 : 0, w: window.innerWidth, h: window.innerHeight });
-    }, moved ? 300 : 0);
-  }, { passive: false });
+  // A swipe on the hint or the pill scrolls the page natively; a tap must not
+  // reach the picture under it as a click.
+  function swipeZone(el, via, onTap) {
+    let from = null;
+    el.addEventListener('touchstart', () => { from = window.scrollY; }, { passive: true });
+    el.addEventListener('touchend', (e) => {
+      if (e.touches.length) return;
+      const moved = from !== null && Math.abs(window.scrollY - from) > 40;
+      from = null;
+      if (!moved) {
+        e.preventDefault();
+        onTap();
+        return;
+      }
+      const h0 = window.innerHeight;
+      setTimeout(() => {
+        if (via === 'hint') hideHint();
+        log('swipe', { via, w: window.innerWidth, h0, h: window.innerHeight });
+      }, 600);
+    }, { passive: false });
+  }
+  swipeZone(hint, 'hint', hideHint);
+  swipeZone(pill, 'pill', () => say('Swipe up on this button and Brave hides its bars.'));
+
+  // ------------------------------------------------------------ remote screen
+  // The remote screen takes the shape of the picture's area on the phone, at
+  // SCREEN_SCALE remote pixels per phone point: the picture fills the screen in
+  // either orientation and text is readable without zooming. It follows a turn
+  // of the phone and Brave's bars, not the keyboard, and stops while neko's own
+  // menus are open (they hold a resolution menu). The pod's input helper keeps
+  // the size it replaced, and a computer puts that back (restoreScreen).
+  let fitTimer = null, fitTries = 0;
+  function scheduleFit(delay) {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(fitScreen, delay == null ? 800 : delay);
+  }
+  async function fitScreen() {
+    if (!overlay || nekoUi || keyboardUp() || document.hidden) return;
+    const r = overlay.closest('[data-testid="player"]').getBoundingClientRect();
+    if (r.width < 120 || r.height < 120) return;
+    const w = Math.min(2560, Math.round(r.width * SCREEN_SCALE / 8) * 8);
+    const h = Math.min(2560, Math.round(r.height * SCREEN_SCALE / 2) * 2);
+    const cur = await screenApi();
+    if (!cur || !cur.width) { // not signed in yet
+      if (++fitTries < 40) scheduleFit(3000);
+      return;
+    }
+    fitTries = 0;
+    if (Math.abs(cur.width - w) <= 16 && Math.abs(cur.height - h) <= 16) return;
+    const rate = cur.rate || 30;
+    await api('screen', { set: w + 'x' + h, prev: cur.width + 'x' + cur.height + '@' + rate });
+    const ok = await screenApi({ width: w, height: h, rate });
+    log('fit', { size: w + 'x' + h, from: cur.width + 'x' + cur.height, ok: ok ? 1 : 0,
+                 vw: window.innerWidth, vh: window.innerHeight, o: String(window.orientation) });
+  }
+
+  // In landscape only the side with the Dynamic Island needs a margin; iOS
+  // reports the same safe area on both sides. window.orientation 90 means the
+  // phone's top, and the island, is on the left.
+  function updateOrientation() {
+    const root = document.documentElement, o = window.orientation;
+    root.classList.toggle('tp-island-left', o === 90);
+    root.classList.toggle('tp-island-right', o === -90);
+  }
 
   // --------------------------------------------------------------------- boot
   let attached = false;
@@ -626,15 +747,28 @@
     // what reaches the remote page.
     for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'],
                           ['spellcheck', 'false'], ['inputmode', 'text']]) o.setAttribute(k, v);
-    o.addEventListener('focus', () => setTimeout(onViewport, 450));
-    o.addEventListener('blur', () => { kbdAuto = false; setTimeout(onViewport, 50); });
+    o.addEventListener('focus', () => { freeze(true); updateBars(); setTimeout(onViewport, 450); });
+    o.addEventListener('blur', () => {
+      kbdAuto = false;
+      freeze(false);
+      setTimeout(onViewport, 50);
+      setTimeout(updateBars, 700);
+    });
     // Enter in the address bar loads the page: put the keyboard away.
     o.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && kbdAuto === 'omnibox') setTimeout(closeKeyboard, 150);
     });
     const video = container.querySelector('video');
-    if (video) video.addEventListener('loadedmetadata', () => scheduleHit(0));
+    if (video) {
+      video.addEventListener('loadedmetadata', () => { scheduleHit(0); scheduleFit(300); });
+      // A new remote screen size: put the remote pointer back under the ring.
+      video.addEventListener('resize', () => {
+        if (mode === 'trackpad' && video.videoWidth) mouse('mousemove');
+        scheduleHit(0);
+      });
+    }
     scheduleHit(0);
+    scheduleFit(300);
     // The client re-letterboxes the picture when the stream starts or the
     // remote resolution changes, without a window resize: follow it.
     new ResizeObserver(() => { clampZoom(); applyZoom(); drawCursor(); }).observe(o);
@@ -642,8 +776,8 @@
     if (!attached) {
       attached = true;
       log('attach', { swipe: SWIPE ? 1 : 0, bars: barsShowing() ? 1 : 0 });
-      if (SWIPE && barsShowing()) showHint();
-      else if (mode === 'trackpad') say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
+      updateBars();
+      if (mode === 'trackpad') say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
     }
   }
 
@@ -652,7 +786,12 @@
     root.classList.add('tp-touch');
     root.classList.toggle('tp-standalone', standalone());
     root.classList.toggle('tp-scroll', SWIPE);
-    document.body.append(ring, bar, toast, chip, hint);
+    // The long page has the same height in both orientations: a page that got
+    // shorter on a turn would leave the view at its bottom, where a swipe does
+    // nothing.
+    root.style.setProperty('--tp-page-h', 8 * Math.max(screen.width, screen.height) + 'px');
+    updateOrientation();
+    document.body.append(ring, bar, toast, chip, hint, pill);
     if (SWIPE) toMiddle();
     log('boot', { standalone: standalone() ? 1 : 0, brave: BRAVE ? 1 : 0, swipe: SWIPE ? 1 : 0,
                   w: window.innerWidth, h: window.innerHeight });
@@ -661,8 +800,17 @@
     attach();
     setTimeout(() => { if (!attached) log('no-player'); }, 30000);
     const redraw = () => { clampZoom(); applyZoom(); drawCursor(); };
-    window.addEventListener('resize', () => requestAnimationFrame(redraw));
-    window.addEventListener('orientationchange', () => setTimeout(redraw, 300));
+    let settle = null;
+    const resized = () => {
+      requestAnimationFrame(redraw);
+      clearTimeout(settle);
+      settle = setTimeout(() => { updateOrientation(); updateBars(); }, 350);
+      scheduleFit();
+    };
+    window.addEventListener('resize', resized);
+    window.addEventListener('orientationchange', () => setTimeout(resized, 300));
+    // Back from another tab or app: a computer may have put its size back.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleFit(300); });
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => { onViewport(); redraw(); });
       window.visualViewport.addEventListener('scroll', drawCursor);

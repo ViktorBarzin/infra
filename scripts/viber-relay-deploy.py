@@ -12,8 +12,8 @@ and pushes it to the account's Windows host; it is infra-side on purpose, since
 it carries this homelab's hosts, Proxmox node and Vault paths.
 
 VM 300's side of the relay (each account's config.json with the token's
-sha256, URL ACL, firewall rule and logon task, wizard's autologon and the
-second-signin boot task) is in playbooks/vm300.yml (ADR-0056). This script
+sha256, URL ACL, firewall rule and logon task, wizard's autologon and Emo's
+on-demand sign-in) is in playbooks/vm300.yml (ADR-0056). This script
 only swaps the relay build and restarts it. Reads the Proxmox API token from
 Vault (secret/viktor proxmox_pm_api_token_*) and, for status, the relay bearer
 token (secret/viber/<account>).

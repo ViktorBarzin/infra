@@ -920,6 +920,16 @@ original flag-based path unchanged, so the webhook handler is unaffected.
 
 See `infra/docs/adr/0004`–`0013` for the architecture decisions.
 
+### vm300 verbs — Emo's session on VM 300
+
+| Verb | Tier | Does |
+|---|---|---|
+| `vm300 signin` | write | sign Emo in on VM 300 and wait until he is (1 to 5 minutes); his relay, Windows T3, Windows-MCP and iVMS start with him |
+| `vm300 status` | read | `signed-in`, `signing-in` or `signed-out`, with his last use |
+| `vm300 signout` | write | sign Emo out now |
+
+Emo is signed in on demand and signed out after 4 idle hours. Each verb is one SSH call, with the caller's `~/.ssh/id_ed25519`, to `scripts/vm300/session.ps1`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "Emo's session on demand".
+
 ### v0.50 verbs — camera (look around the London living room)
 
 | Command | Tier | What it does |
