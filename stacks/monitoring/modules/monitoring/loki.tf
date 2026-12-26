@@ -136,6 +136,19 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
           security_context {
             privileged = true
           }
+          # Without its own resources the init container took the namespace
+          # LimitRange default (256Mi, 100m), and the scheduler reserves the
+          # largest init request for the pod's whole life: 256Mi on each of
+          # the 6 nodes for three sysctl calls (infra audit 2026-12-26).
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
         }
         container {
           name  = "pause"

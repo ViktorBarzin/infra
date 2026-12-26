@@ -145,6 +145,16 @@ lokiCanary:
 test:
   enabled: false
 
+# The loki-sc-rules sidecar. It had no resources and took the LimitRange
+# default (256Mi); its 30-day working-set peak was 101 MiB (infra audit
+# 2026-12-26).
+sidecar:
+  resources:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
 # Community chart 12.x renamed SingleBinary to Monolithic (old name still
 # accepted; the render is identical).
 deploymentMode: Monolithic

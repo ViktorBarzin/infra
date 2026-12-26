@@ -88,6 +88,14 @@ ingress:
   hosts:
     - "grafana.viktorbarzin.me"
 sidecar:
+  # Shared by grafana-sc-dashboard and grafana-sc-datasources. They had no
+  # resources and took the LimitRange default (256Mi); their 30-day
+  # working-set peaks were 96 and 87 MiB (infra audit 2026-12-26).
+  resources:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 256Mi
   datasources:
     enabled: true
   dashboards:

@@ -491,7 +491,7 @@ Native LVM thin snapshots provide crash-consistent point-in-time recovery for 62
 - They already have app-level dumps (Layer 2)
 - Including them causes ~36% write amplification; excluding them reduces overhead to ~0%
 
-**Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free).
+**Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free), `StorageForecastFull` (the pool's 7-day or 28-day trend fills it within 30 days). `lvm_snapshot_thinpool_free_pct` is free percent, read after the prune.
 
 **Restore**: `lvm-pvc-snapshot restore <pvc-lv> <snapshot-lv>` — auto-discovers K8s workload, scales down, swaps LVs, scales back up. See `docs/runbooks/restore-lvm-snapshot.md`.
 
@@ -1375,6 +1375,7 @@ module "nfs_backup" {
 │  LVMSnapshotStale           > 30h since last snapshot           │
 │  LVMSnapshotFailing         snapshot creation failed            │
 │  LVMThinPoolLow             < 15% free space in thin pool       │
+│  StorageForecastFull        7d/28d trend full within 30 days    │
 │  WeeklyBackupStale          > 8d  since last success            │
 │  WeeklyBackupFailing        backup script exited non-zero       │
 │  OpnsenseBackupStale        > 9d  since last success            │

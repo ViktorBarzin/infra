@@ -102,9 +102,9 @@ locals {
     "nodes.json"              = "Cluster"
     "pods.json"               = "Cluster"
     "kube-state-metrics.json" = "Cluster"
-    # Networking & DNS
+    # Networking & DNS. The "Technitium DNS" dashboard ships from
+    # stacks/technitium (ConfigMap grafana-technitium-dashboard, same folder).
     "core_dns.json"        = "Networking"
-    "technitium-dns.json"  = "Networking"
     "nginx_ingress.json"   = "Networking"
     "network_traffic.json" = "Networking"
     # Goldmane east-west edge trail (ADR-0014). MUST be listed: the fallback
@@ -150,8 +150,8 @@ locals {
     "uk-payslip.json"   = "Finance (Personal)"
     # Anca's payslips (payslip-ingest, Paperless owner 4); see private_folders.
     "anca-payslips.json" = "Finance (Anca)"
-    "wealth.json"       = "Finance (Personal)"
-    "job-hunter.json"   = "Finance"
+    "wealth.json"        = "Finance (Personal)"
+    "job-hunter.json"    = "Finance"
     # Viktor's household from wealth (Plans, FIRE results, Sweeps, account
     # values), so owner-only like wealth.json.
     "fire-planner.json"   = "Finance (Personal)"

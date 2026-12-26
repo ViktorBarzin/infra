@@ -49,6 +49,19 @@ resource "kubernetes_deployment" "idrac-redfish" {
             container_port = 9610
           }
 
+          # It had no resources and took the LimitRange default (256Mi, 100m).
+          # Request 128Mi against a 30-day working-set peak of 26 MiB (infra
+          # audit 2026-12-26); CPU and the 256Mi limit stay as they were.
+          resources {
+            requests = {
+              cpu    = "100m"
+              memory = "128Mi"
+            }
+            limits = {
+              memory = "256Mi"
+            }
+          }
+
           volume_mount {
             name       = "redfish-exporter-config"
             mount_path = "/etc/prometheus/idrac.yml"
