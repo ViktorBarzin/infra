@@ -11,8 +11,11 @@
 # Two at a time: the labels below send it only to woodpecker-agent-builder
 # (stacks/woodpecker/builder.tf), which has two slots and puts each pipeline's
 # volume on the SAS pool, not on the sdc disk etcd shares. Docker-in-Docker
-# keeps its data on that volume (--data-root), so images and workflow service
-# containers do not write to sdc. Image builds go to the
+# keeps its data on that volume (--data-root), and the runner's work folder
+# (checkouts, installs) is a directory on it, so neither builds nor tests
+# write to sdc. The work folder is a real path the runner is given
+# (RUNNER_WORK_FOLDER), never a symlink: actions/checkout scopes its
+# credentials with includeIf gitdir: on the path the runner uses. Image builds go to the
 # shared buildkitd (stacks/woodpecker/buildkitd.tf) when a workflow sees
 # runner=homelab. Docker-in-Docker needs
 # a privileged service, which Woodpecker allows only in a trusted repo.
@@ -38,10 +41,13 @@ services:
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
-    # Docker Hub pulls (workflow services such as postgres) go through
+    # The runner step waits for dockerd, so runner-work exists before the
+    # runner uses it (owned by the runner image's user, uid 1001). Docker Hub
+    # pulls (workflow services such as postgres) go through
     # the registry VM's pull-through mirror on the LAN.
     commands:
-      - mkdir -p /woodpecker/dind
+      - mkdir -p /woodpecker/dind /woodpecker/runner-work
+      - chown 1001:1001 /woodpecker/runner-work
       - >-
         dockerd-entrypoint.sh --host=tcp://0.0.0.0:2375 --tls=false
         --data-root=/woodpecker/dind
@@ -63,6 +69,9 @@ steps:
     pull: true
     environment:
       DOCKER_HOST: tcp://docker:2375
+      # Absolute: the runner joins it to its install dir with Path.Combine,
+      # which keeps an absolute path as it is.
+      RUNNER_WORK_FOLDER: /woodpecker/runner-work
       GITHUB_RUNNER_TOKEN:
         from_secret: github_ci_token
     commands:

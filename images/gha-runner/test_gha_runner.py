@@ -109,6 +109,41 @@ class NoJobAssigned(unittest.TestCase):
         self.assertNotIn("DELETE", [m for m, _ in calls])
 
 
+class WorkFolder(unittest.TestCase):
+    """The runner's work folder sits on the pipeline volume, not on the node
+    disk, and as a real path: a symlink to the volume broke actions/checkout,
+    whose credentials are scoped with includeIf gitdir: on the path the runner
+    uses (2026-12-26)."""
+
+    def registered_body(self, env):
+        bodies = []
+
+        def fake(method, path, token, body=None):
+            if path.endswith("/generate-jitconfig"):
+                bodies.append(body)
+                return {"runner": {"id": 1, "name": body["name"]}, "encoded_jit_config": "x"}
+            return None
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.dict(gha_runner.os.environ, env, clear=False),
+            mock.patch.object(gha_runner, "api", fake),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, "echo 'Running job: build'")),
+        ):
+            gha_runner.run_one_job("infra-map", "t")
+        return bodies[0]
+
+    def test_the_work_folder_comes_from_the_pipeline(self):
+        body = self.registered_body({"RUNNER_WORK_FOLDER": "/woodpecker/runner-work"})
+        self.assertEqual(body["work_folder"], "/woodpecker/runner-work")
+
+    def test_without_it_the_runner_keeps_its_default(self):
+        with mock.patch.dict(gha_runner.os.environ, {}, clear=False):
+            gha_runner.os.environ.pop("RUNNER_WORK_FOLDER", None)
+            body = self.registered_body({})
+        self.assertEqual(body["work_folder"], "_work")
+
+
 class IdleTail(unittest.TestCase):
     """After its last job the pipeline used to wait 90s for another before
     giving the builder slot back; a dependent job queues within seconds."""
