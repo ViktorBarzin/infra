@@ -119,6 +119,8 @@
       - {winuser: Emo, task: viber-relay-emo, dir: C:\ProgramData\emo-viber\relay, port: 8766, tz: Europe/Sofia, vault: secret/emo/viber}
     vm300_viber_tested_versions: ["29.9.2", "29.11.0"]   # Viber Desktop builds the relay is tested on
     vm300_windows_mcp_dir: C:\ProgramData\windows-mcp
+    # emo's devvm key may only run session.ps1 (Emo's session on demand).
+    vm300_emo_session_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOsW150HhZtgnab88aahQbL8YzK8bHNJcqy+zx+gRn0x emo@claude-code
     vm300_windows_mcp:
       - {winuser: wizard, port: 8767, vault: secret/vm300-windows-mcp}
       - {winuser: Emo, port: 8768, vault: secret/emo/vm300-windows-mcp}
@@ -142,10 +144,14 @@
         enabled: true
       tags: ssh
 
-    - name: SSH | admin keys (the devvm's wizard key)
+    # wizard's key logs in freely. emo's key runs only session.ps1, whatever
+    # command it sends (`homelab vm300 signin|status|signout`).
+    - name: SSH | admin keys (the devvm's wizard key, emo's session-only key)
       ansible.windows.win_copy:
         dest: C:\ProgramData\ssh\administrators_authorized_keys
-        content: "{{ lookup('file', '~/.ssh/id_ed25519.pub') | trim }}\n"
+        content: |
+          {{ lookup('file', '~/.ssh/id_ed25519.pub') | trim }}
+          restrict,command="& 'C:\ProgramData\second-signin\session.ps1'" {{ vm300_emo_session_key }}
       tags: ssh
 
     - name: SSH | key file readable only by SYSTEM and Administrators (sshd ignores it otherwise)
@@ -640,10 +646,12 @@
       when: vm300_missing | selectattr('manual', 'defined') | list | length > 0
       tags: installs
 
-    # --- Start-up: autologon and the second sign-in ----------------------------
-    # Windows signs wizard in at boot; the SYSTEM boot task second-signin then
-    # signs Emo in and points autologon back at wizard
-    # (docs/architecture/viber.md, "After a VM 300 reboot").
+    # --- Start-up: autologon, and Emo's session on demand ----------------------
+    # Windows signs wizard in at boot. Emo is signed in only on request: the
+    # SYSTEM task second-signin (no trigger) points autologon at him, hands him
+    # the console and points autologon back at wizard; session.ps1 starts it and
+    # signs him out after 4 idle hours (docs/architecture/t3-windows.md,
+    # "Emo's session on demand").
     # ForceAutoLogon stays 0: with 1, Winlogon signs wizard back in on the
     # console seconds after an RDP client takes wizard's session, and the
     # client is thrown off (0x5). second-signin sets it to 1 only for its hand-over.
@@ -693,10 +701,11 @@
         reorganize: false
       tags: startup
 
-    - name: Start-up | second-signin script
+    - name: Start-up | second-signin and session scripts
       ansible.windows.win_copy:
-        src: ../scripts/vm300/second-signin.ps1
-        dest: C:\ProgramData\second-signin\second-signin.ps1
+        src: ../scripts/vm300/{{ item }}
+        dest: C:\ProgramData\second-signin\{{ item }}
+      loop: [second-signin.ps1, session.ps1]
       tags: startup
 
     # The script reads each password from a DPAPI file only SYSTEM on this
@@ -722,24 +731,38 @@
       no_log: true
       tags: [startup, secrets]
 
-    - name: Start-up | second-signin boot task
+    - name: Start-up | second-signin task, run on request
       community.windows.win_scheduled_task:
         name: second-signin
         path: \
         actions:
           - path: powershell.exe
             arguments: -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\second-signin\second-signin.ps1 -Second emo -Primary wizard
-        # Every 10 minutes for 2 hours after boot: a run that stalls on a slow
-        # boot is stopped at 30 minutes and the next one signs Emo in. A run
-        # with Emo already signed in exits at once.
-        triggers:
-          - type: boot
-            repetition:
-              interval: PT10M
-              duration: PT2H
+        triggers: []
         username: SYSTEM
         run_level: highest
         execution_time_limit: PT30M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        state: present
+        enabled: true
+      tags: startup
+
+    - name: Start-up | sign Emo out after 4 idle hours
+      community.windows.win_scheduled_task:
+        name: emo-idle-signout
+        path: \
+        actions:
+          - path: powershell.exe
+            arguments: -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\second-signin\session.ps1 idle
+        triggers:
+          - type: time
+            start_boundary: "2026-12-25T00:00:00"
+            repetition:
+              interval: PT5M
+        username: SYSTEM
+        run_level: highest
+        execution_time_limit: PT10M
         multiple_instances: 2
         disallow_start_if_on_batteries: false
         state: present

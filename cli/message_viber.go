@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -38,6 +39,7 @@ type viberAccount struct {
 	baseURL   string
 	vaultPath string
 	tz        string
+	onDemand  bool // the Windows user is signed in on demand (host.signin-on-demand)
 }
 
 // viberAccounts maps an OS user to the one Viber relay it may use
@@ -45,7 +47,7 @@ type viberAccount struct {
 var viberAccounts = map[string]viberAccount{
 	"wizard": {baseURL: "http://192.168.1.230:8765", vaultPath: "secret/viber/viktor", tz: "Europe/London"},
 	// emo's token sits in his own Vault tree, which his OIDC identity can read.
-	"emo": {baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"},
+	"emo": {baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia", onDemand: true},
 }
 
 func viberAccountFor(osUser string) (viberAccount, error) {
@@ -62,8 +64,11 @@ func viberAccountFor(osUser string) (viberAccount, error) {
 var (
 	viberWakePoll  = 2 * time.Second  // retry a 202 this often
 	viberWakeLimit = 90 * time.Second // give up on a starting Viber after this
-	viberLinkPoll  = 3 * time.Second  // re-check the link state this often
-	viberLinkLimit = 10 * time.Minute // link.wait-limit
+	// viberColdWakeLimit replaces it after an on-demand sign-in: the relay's
+	// first start captures the store key, 2 to 4 minutes (2026-12-26).
+	viberColdWakeLimit = 5 * time.Minute
+	viberLinkPoll      = 3 * time.Second  // re-check the link state this often
+	viberLinkLimit     = 10 * time.Minute // link.wait-limit
 )
 
 // viberConnectTimeout bounds the TCP connect, so a VM or relay that is down is
@@ -131,6 +136,9 @@ type viberClient struct {
 	sleep      func(time.Duration)
 	dataDir    string
 	reqTimeout time.Duration
+	// signin signs the account's Windows user in and returns once the relay
+	// listens; nil for an account that is always signed in.
+	signin func() error
 }
 
 // newViberClient builds the client for the calling OS user. Tests replace it.
@@ -147,7 +155,7 @@ var newViberClient = func() (*viberClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no Viber token for %s", u.Username)
 	}
-	return &viberClient{
+	c := &viberClient{
 		baseURL:    acct.baseURL,
 		token:      token,
 		http:       viberHTTPClient(),
@@ -158,7 +166,14 @@ var newViberClient = func() (*viberClient, error) {
 		sleep:      time.Sleep,
 		dataDir:    viberDataDir(),
 		reqTimeout: viberRequestTimeout,
-	}, nil
+	}
+	if acct.onDemand {
+		addr := strings.TrimPrefix(acct.baseURL, "http://")
+		c.signin = func() error {
+			return vm300SignIn(func() bool { return vm300Dial(addr) }, c.stderr, c.now, c.sleep)
+		}
+	}
+	return c, nil
 }
 
 // viberHTTPClient is the default client with the connect step bounded by
@@ -202,9 +217,18 @@ type viberResp struct {
 // contract's errors. Every other status is handed back for the caller to read.
 func (c *viberClient) do(method, path string, body []byte, contentType string) (*viberResp, error) {
 	deadline := c.now().Add(viberWakeLimit)
-	woke := false
+	woke, signedIn := false, false
 	for {
 		resp, err := c.once(method, path, body, contentType)
+		if err != nil && c.signin != nil && !signedIn && errors.Is(err, syscall.ECONNREFUSED) {
+			// host.signin-on-demand: nothing listens, so the user is signed out.
+			signedIn = true
+			if serr := c.signin(); serr != nil {
+				return nil, fmt.Errorf("%w; signing in on VM 300 failed: %v", err, serr)
+			}
+			deadline = c.now().Add(viberColdWakeLimit)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
