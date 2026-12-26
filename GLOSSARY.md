@@ -479,3 +479,19 @@ _Avoid_: dry run, simulation
 **Guest restart**:
 Stopping and starting every VM on the R730 in boot order while the host itself stays up: the closest test of a host restart.
 _Avoid_: VM reboot, soft reboot
+
+**Power watchdog**:
+The NAS job that powers the R730 off when the UPS runs low and back on when mains and charge are safe.
+_Avoid_: powercheck, UPS script, shutdown watchdog
+
+**Boot watchdog**:
+The part of the **Power watchdog** that checks the R730, the VMs that start with it and its Kubernetes nodes during a **Boot window**, and fixes each problem it finds once.
+_Avoid_: restart watcher, boot monitor
+
+**Boot window**:
+The time from a boot of the R730 until the host, its boot VMs and its nodes are healthy, at most two hours. The **Boot watchdog** fixes things only inside it.
+_Avoid_: grace period, boot phase
+
+**Boot report**:
+The running account of one boot of the R730: each milestone and fix as it happens, in one thread, and an issue for each fix.
+_Avoid_: restart timeline, boot log

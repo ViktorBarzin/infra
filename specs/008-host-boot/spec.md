@@ -1,0 +1,259 @@
+# Feature Specification: Host boot
+
+**Feature Branch**: `wizard/host-boot-spec`
+
+**Created**: 2026-12-26
+
+**Status**: Approved (every decision settled by Viktor in the grilling session of 2026-12-26)
+
+**Input**: A planned R730 restart on 2026-12-26 hung after power-on. The OS answered ping, but Proxmox (`:8006`) and every VM stayed down for 5 h, until Viktor power-cycled the host from the iDRAC GUI. The cause, at about 80% confidence (Forgejo viktor/infra#328, memory #22256): at boot, `thin_check` on the `pve/data` thin pool reads 140.5M chunk mappings (2.86 GiB of metadata) from sdc in about 179 s, inside an initramfs udev worker that udevd kills at its 180 s `event_timeout`. When the kill lands first, `nfs-data` is never activated, `/srv/nfs` has no `nofail`, `local-fs.target` fails and the host enters emergency mode. Every boot since July has taken 197 to 221 s to reach networking.
+
+This feature does two things. Part A removes the race on the host and makes a missing volume degrade the boot instead of stopping it. Part B adds a **Boot watchdog** to the NAS **Power watchdog**: inside a **Boot window** it checks the host, the boot VMs and the Kubernetes nodes, heals each problem once, and keeps a **Boot report** in Slack and Forgejo.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - The R730 boots past the pool check (Priority: P1)
+
+The host restarts, planned or after a power cut. Its boot activates every thin volume well inside the udev timeout and reaches Proxmox.
+
+**Why this priority**: This race is the likely cause of the 5 h outage. Every other story covers what is left after it.
+
+**Independent Test**: The next natural reboot. No reboot is planned for this test.
+
+**Acceptance Scenarios**:
+
+1. **boot.pool-check-fast**: **Given** the host changes are applied, **When** the host next boots, **Then** the kernel log shows the `thin: Data device` line less than 30 s after the kernel starts.
+2. **boot.cmdline-timeout**: **Given** the host changes are applied, **When** the host next boots, **Then** `/proc/cmdline` contains `udev.event_timeout=600` and `systemd-analyze` reports a kernel time under 40 s.
+3. **boot.volumes-mounted**: **Given** the host changes are applied, **When** the host next boots, **Then** `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` are mounted.
+4. **boot.missing-volume-degrades**: **Given** the device of one of those three mounts does not appear, **When** 10 min pass, **Then** that mount fails, the units that need it do not start, and the host still reaches ssh and Proxmox instead of emergency mode.
+5. **boot.backup-skips-empty-mount**: **Given** `/mnt/backup` is not mounted, **When** the nightly backup chain starts, **Then** it fails without writing anything under the empty mount point.
+6. **boot.snapshots-stay-inactive**: **Given** the PVC snapshots, **When** the host boots, **Then** no snapshot is activated.
+
+---
+
+### User Story 2 - Snapshot restore still works (Priority: P2)
+
+**Why this priority**: Snapshots that no longer activate at boot must still restore.
+
+**Independent Test**: Restore one PVC from an inactive snapshot.
+
+**Acceptance Scenarios**:
+
+1. **snapshot.created-inactive**: **Given** the nightly snapshot run, **When** it creates a snapshot, **Then** the snapshot has autoactivation off.
+2. **snapshot.restore-from-inactive**: **Given** a snapshot that is not active, **When** Viktor runs `lvm-pvc-snapshot restore <lv> <snapshot>`, **Then** the restore activates the snapshot first and completes as it did before.
+
+---
+
+### User Story 3 - The host journal survives a reboot (Priority: P1)
+
+**Why this priority**: After the 2026-12-26 hang the failed boot's journal was gone, because it lived in RAM. The boot watchdog's issues need it.
+
+**Independent Test**: Read the previous boot's journal after the next reboot, and run the snoopy queries in `docs/architecture/monitoring.md`.
+
+**Acceptance Scenarios**:
+
+1. **journal.previous-boot-readable**: **Given** the host has rebooted, **When** someone reads the previous boot's journal, **Then** it holds that boot's lines.
+2. **journal.snoopy-in-loki**: **Given** a command runs on the host, **When** Viktor queries `{job="pve-journal", identifier="snoopy"}`, **Then** the command's line is there, with secret-shaped values redacted as today.
+3. **journal.snoopy-off-disk**: **Given** a command runs on the host, **When** the journal is read, **Then** it holds no snoopy line for that command.
+
+---
+
+### User Story 4 - A hung host boot heals itself (Priority: P1)
+
+The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog power-cycles the host once and says so.
+
+**Why this priority**: On 2026-12-26 one power cycle fixed the hang, and it came 5 h late.
+
+**Independent Test**: The host drill (US9) proves the decision without a power cycle. Go tests cover each branch.
+
+**Acceptance Scenarios**:
+
+1. **watchdog.heals-hung-host**: **Given** iDRAC reported Off and then On, `:8006` has not answered for 15 min since the window opened, and the UPS power-on gate passes, **When** the watchdog runs, **Then** it sends one Redfish ForceRestart and reports it.
+2. **watchdog.host-heal-waits-for-ups**: **Given** the same, but the UPS power-on gate does not pass, **When** the watchdog runs, **Then** it sends nothing and reports that the heal waits for the UPS.
+3. **watchdog.needs-human-after-restart**: **Given** the watchdog sent a ForceRestart in this window and `:8006` is still silent 15 min later, **When** the watchdog runs, **Then** it reports "needs a human", files an issue, and acts on nothing else in this window.
+4. **watchdog.good-boot-quiet**: **Given** `:8006` answers within 15 min of the window opening, **When** the watchdog runs, **Then** it sends no ForceRestart.
+5. **watchdog.web-ui-down-not-boot**: **Given** iDRAC says On, `:8006` is silent, and the host's boot ID reads the same as last time, **When** the watchdog runs, **Then** no window opens and it acts on nothing.
+6. **watchdog.warm-reboot-hang**: **Given** iDRAC stayed On, `:8006` is silent and the host's boot ID cannot be read, **When** the watchdog runs, **Then** a window opens, and 15 min later the host heal applies as in scenario 1.
+
+---
+
+### User Story 5 - Boot VMs and nodes come back (Priority: P1)
+
+**Why this priority**: A host that boots but leaves a VM stopped or hung still takes services down.
+
+**Independent Test**: The VM and node drills (US9).
+
+**Acceptance Scenarios**:
+
+1. **watchdog.starts-stopped-vm**: **Given** Proxmox has answered for 10 min in this window and a boot VM is stopped, **When** the watchdog runs, **Then** it starts that VM.
+2. **watchdog.resets-hung-vm**: **Given** a boot VM with the guest agent on has run for 15 min and its agent does not answer, **When** the watchdog runs, **Then** it resets that VM, and resumes it if QEMU leaves it paused.
+3. **watchdog.resets-hung-agentless-vm**: **Given** OPNsense (VM 100) has run for 15 min and does not answer DNS on 10.0.20.1:53, or Home Assistant (VM 103) has run for 15 min and does not answer on :8123, **When** the watchdog runs, **Then** it resets that VM.
+4. **watchdog.resets-notready-node**: **Given** a Kubernetes node is NotReady 30 min after its VM started, **When** the watchdog runs, **Then** it resets that VM.
+5. **watchdog.heals-once**: **Given** the watchdog already started or reset a VM, or reset a node's VM, in this window, **When** the same problem is seen again, **Then** it does not act on it again.
+6. **watchdog.one-action-per-run**: **Given** two boot VMs are stopped, **When** one run happens, **Then** it starts only the first in boot order, and the next run starts the second.
+7. **watchdog.closes-unhealthy**: **Given** a window has been open for 2 h and a boot VM is still stopped, **When** the watchdog runs, **Then** the window closes, and the watchdog reports "needs a human" naming that VM and files an issue.
+8. **watchdog.watch-only-outside-window**: **Given** no window is open and a boot VM is stopped, **When** the watchdog runs, **Then** it acts on nothing.
+
+---
+
+### User Story 6 - Hardware work and maintenance windows pause the heals (Priority: P1)
+
+**Why this priority**: A heal during hardware work or a maintenance window would undo the work.
+
+**Independent Test**: Run the watchdog with each pause in place, in a drill window.
+
+**Acceptance Scenarios**:
+
+1. **pause.disable-file-logs-only**: **Given** `~/server-power-cycle/powercheck.disable` exists and a heal is due, **When** the watchdog runs, **Then** it logs and reports what it would do, acts on nothing and files no issue.
+2. **pause.window-open-logs-only**: **Given** the maintenance window marker answers 200 and a heal is due, **When** the watchdog runs, **Then** it logs and reports what it would do and acts on nothing.
+3. **pause.marker-unreadable-acts**: **Given** the marker cannot be read and a heal is due, **When** the watchdog runs, **Then** it acts, and the report says the marker could not be read.
+4. **pause.planned-restart-acts**: **Given** a planned restart with a hold, as in spec 007, **When** a heal is due, **Then** the watchdog acts as usual.
+
+---
+
+### User Story 7 - Viktor follows a boot in one Slack thread (Priority: P2)
+
+**Why this priority**: The thread replaces the restart watcher that the runbook armed by hand, and it covers unplanned boots too.
+
+**Independent Test**: Read the #alerts thread of a drill and of the next real boot.
+
+**Acceptance Scenarios**:
+
+1. **report.one-thread-per-boot**: **Given** a boot, **When** its milestones happen, **Then** each is a reply in one #alerts thread for that boot: power Off and On, Proxmox up, VMs up, nodes Ready, apps released, each heal, and "needs a human".
+2. **report.apps-released-once**: **Given** every node with a boot VM is Ready and no namespace carries `downscaler/force-downtime`, **When** the watchdog runs, **Then** it posts "apps released" once.
+3. **report.posts-late-milestone**: **Given** Slack cannot be reached or refuses a post, **When** a milestone happens, **Then** the watchdog keeps it and posts it on a later run, in order and with its time.
+
+---
+
+### User Story 8 - Each heal leaves an issue (Priority: P2)
+
+**Why this priority**: A heal hides the fault it fixes. The issue keeps the evidence and dispatches the fixer.
+
+**Independent Test**: The issues filed by the drills (US9), and Go tests with a fake Forgejo.
+
+**Acceptance Scenarios**:
+
+1. **issue.filed-for-heal**: **Given** a heal or a "needs a human", **When** Forgejo answers, **Then** a viktor/infra issue labelled `broken` holds the boot timeline, the failed boot's journal excerpt and the iDRAC lifecycle log for the window.
+2. **issue.queued-while-forgejo-down**: **Given** Forgejo does not answer, **When** a heal happens, **Then** the issue waits in a file on the NAS and is filed on the first run where Forgejo answers.
+3. **issue.comment-on-repeat**: **Given** an open issue for the same failure from an earlier boot, **When** the failure happens again, **Then** the watchdog adds a comment to that issue instead of filing a new one.
+4. **issue.redacted**: **Given** a journal or pod log line holds a token, a password or a JWT, **When** it goes into an issue, **Then** the value is replaced as the host's Loki shipper replaces it.
+5. **issue.app-not-ready**: **Given** 30 min have passed since "apps released" and a Deployment or StatefulSet is not Ready, **When** the watchdog runs, **Then** it files one issue for that workload with its pod status and last log lines, and acts on nothing.
+6. **issue.app-cap**: **Given** 14 workloads are not Ready at the app check, **When** the watchdog files, **Then** it files 10 issues and one more that lists the other 4.
+
+---
+
+### User Story 9 - Drills prove the watchdog without a real hang (Priority: P2)
+
+**Why this priority**: A watchdog that only acts in a real hang is unproven until it is needed.
+
+**Independent Test**: Each drill on the live estate, one at a time.
+
+**Acceptance Scenarios**:
+
+1. **drill.starts-windows-vm**: **Given** a drill window and Windows10 (VM 300) stopped by hand, **When** the watchdog runs after the VM wait, **Then** it starts VM 300 and reports it as a drill.
+2. **drill.resets-suspended-worker**: **Given** a drill window and a worker VM paused with `qm suspend`, **When** the watchdog runs, **Then** it resets and resumes that VM, and the node is Ready again.
+3. **drill.host-would-restart**: **Given** a drill window backdated past 15 min, the `:8006` check pointed at a closed port, and a dry run, **When** the watchdog runs, **Then** it logs "would ForceRestart" and sends nothing to the iDRAC.
+4. **drill.issues-not-broken**: **Given** a drill heal, **When** its issue is filed, **Then** the title starts with `[drill]`, it has no `broken` label, and the watchdog closes it once filed.
+
+### Edge Cases
+
+- The first run after deploy has no stored boot ID. It stores the ID and opens no window.
+- A boot that the watchdog's own ForceRestart caused continues the open window. Any other new boot while a window is open, such as a power cycle from the iDRAC GUI, closes it and opens a new window with a new thread and fresh limits.
+- iDRAC cannot be read: the run skips the boot checks, as the power logic already stops on that error.
+- The API server does not answer: the watchdog has no node or app state, so it resets no node and posts no "nodes Ready". A window that reaches 2 h this way reports "needs a human" with the nodes as unknown.
+- The host answers on `:8006` but the ssh wrapper does not: the watchdog cannot see the VMs, so it starts and resets none. The window closes at 2 h with "needs a human".
+- A VM reset that Proxmox refuses, for example because a backup holds the VM's lock, still uses that VM's one heal. The report says it failed.
+- A boot VM with the guest agent off and no service in **watchdog.vm-hung** is checked only for stopped and paused.
+- A power-cut boot has no hold, so "apps released" posts as soon as the nodes are Ready and no namespace carries `downscaler/force-downtime`.
+- The Dell Precision is a node but not a VM on the R730. The watchdog never acts on it, and the window does not wait for it.
+- Workloads in `p-*` namespaces belong to Cloud and get no app issue.
+- A workload at 0 replicas, such as a Sablier app parked at 0, counts as Ready.
+- Hardware work with `powercheck.disable` keeps the host Off, so no window opens. When the host comes back On, the window opens paused and only logs "would" lines until the file is removed.
+- When the NAS itself is off, there is no watchdog and no report.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+**Host (part A)**
+
+- **boot.skip-mappings**: LVM on the host MUST run `thin_check` with `-q --clear-needs-check-flag --skip-mappings`, in the initramfs and after it, and the initramfs of every installed kernel MUST carry that setting.
+- **boot.udev-timeout**: The kernel command line MUST carry `udev.event_timeout=600`.
+- **snapshot.no-autoactivate**: Every snapshot that `lvm-pvc-snapshot` creates MUST have autoactivation off.
+- **snapshot.existing-off**: Every existing PVC snapshot MUST have autoactivation off (213 snapshots on 2026-12-26, 186 of them in VG `pve`, all with it on). A playbook run MUST turn it off on any PVC snapshot found with it on.
+- **snapshot.restore-activates**: `lvm-pvc-snapshot restore` MUST activate the snapshot before it uses it. The nightly snapshot run MUST otherwise stay as it is.
+- **mount.nofail**: `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` MUST mount with `nofail` and a 10 min device timeout, so that a missing volume fails its own mount and not the boot.
+- **mount.backup-guard**: The nightly backup chain and each backup unit that writes under `/mnt/backup` MUST require that mount, so that none writes into an empty mount point. nfs-server MUST keep its requirement on `/srv/nfs` and `/srv/nfs-ssd`.
+- **journal.persistent**: The host journal MUST be kept on disk, at most 256 MB.
+- **journal.snoopy-file**: snoopy MUST write to a file in RAM, kept small by size-capped rotation, and not to the journal.
+- **journal.snoopy-shipped**: snoopy's lines MUST reach Loki with the labels `job="pve-journal"` and `identifier="snoopy"` and the same secret redaction as today, so that the queries in `docs/architecture/monitoring.md` keep working.
+- **host.declared**: Each host change above MUST be declared in `playbooks/pve-host.yml` or in a script that the repo deploys to the host, and a `--check --diff` run after the apply MUST be a no-op.
+
+**Boot watchdog (part B)**
+
+- **watchdog.mode**: The boot watchdog MUST be a mode of the NAS power watchdog program, run by the same DSM task every 5 min. The power logic MUST behave as it does today.
+- **watchdog.one-action**: Each run MUST read its state file, check, take at most one action across the power and boot logic, save its state, and exit. The power logic MUST go first. A run that finds another run still going MUST exit without acting.
+- **watchdog.window**: A boot window MUST open on any of: iDRAC power Off then On; a Proxmox boot ID other than the stored one; `:8006` silent while iDRAC says On and the boot ID cannot be read.
+- **watchdog.window-own-restart**: A boot caused by the watchdog's own ForceRestart MUST continue the open window.
+- **watchdog.window-closes**: The window MUST close when `:8006` answers, every boot VM is running and not hung, and every node that has a boot VM is Ready, or 2 h after it opened.
+- **watchdog.window-close-unhealthy**: A window that closes at 2 h with anything not healthy MUST report "needs a human", naming what is not healthy, and file an issue.
+- **watchdog.watch-only**: Outside a window the boot logic MUST act on nothing.
+- **watchdog.host-heal**: When iDRAC says On and `:8006` has been silent for 15 min since the window opened, the watchdog MUST send a Redfish ForceRestart, only if the power logic's power-on gate passes (on mains, charge at or above the power-on threshold, mains stable for the dwell time), and at most once per window.
+- **watchdog.needs-human**: When `:8006` is still silent 15 min after the watchdog's ForceRestart, it MUST report "needs a human", file an issue, and take no further action in that window.
+- **watchdog.vm-start**: A boot VM (`onboot: 1`) that is stopped 10 min after `:8006` first answered in the window MUST be started, at most once per VM per window.
+- **watchdog.vm-hung**: A boot VM MUST count as hung when it has run for 15 min since it started or since the watchdog last started or reset it, and any of these holds: QEMU reports it paused; its guest agent is on and does not answer; it is OPNsense (VM 100) and 10.0.20.1 does not answer DNS on port 53; it is Home Assistant (VM 103) and it does not answer HTTP on port 8123.
+- **watchdog.vm-reset**: A hung boot VM MUST be reset, and then resumed when QEMU leaves it paused, at most once per VM per window.
+- **watchdog.node-reset**: A Kubernetes node that is NotReady 30 min after its VM started, or after the watchdog last reset that VM, MUST have that VM reset, at most once per node per window. The VM is the boot VM with the node's name. A node with no such VM is never acted on.
+- **watchdog.order**: When more than one heal is due, the run MUST take the first in this order: the host heal, then starts, then VM resets, then node resets, each in boot order.
+- **watchdog.drill**: A drill flag MUST open a boot window on demand, optionally backdated, and a dry run flag MUST make the run log and report what it would do and act on nothing. Drill reports MUST say "drill".
+- **watchdog.targets**: The `:8006` address MUST be configurable, so that a drill can point it at a closed port.
+- **pause.file**: While `~/server-power-cycle/powercheck.disable` exists, the boot logic MUST log and report what it would do, act on nothing and file no issue.
+- **pause.window**: While `https://test-failover.viktorbarzin.me/.well-known/maintenance-window` answers 200, the boot logic MUST behave as under **pause.file**.
+- **pause.window-unknown**: Any other answer than 200 or 404, or none, MUST NOT pause the boot logic, and the report MUST say that the marker could not be read.
+- **pause.not-restarts**: Planned restarts, kured reboots, backups and upgrades MUST NOT pause the boot logic.
+- **access.key**: The watchdog MUST reach the Proxmox host as root with its own ssh key, which the host accepts only from 192.168.1.13, only with no pty and no forwarding, and only to run one wrapper.
+- **access.wrapper**: The wrapper MUST allow only: reading the host's boot ID; listing the boot VMs with their name, boot order and whether the guest agent is on; `qm status`, `qm start`, `qm reset`, `qm resume` and a guest agent ping of a boot VM; read-only `kubectl get` of nodes, namespaces, Deployments, StatefulSets and pods, and the last log lines of one pod; and the errors, failed units and emergency-mode cause from the current or previous boot's journal. It MUST refuse and log anything else.
+- **access.declared**: The key's line in root's `authorized_keys` and the wrapper MUST be declared in `playbooks/pve-host.yml`, in a task file of their own.
+- **access.idrac**: iDRAC access MUST stay as today, through `powercheck.env`.
+- **access.secrets**: The ssh private key, the Slack credential and the Forgejo token MUST live in Vault and on the NAS at mode 600, written there by the deploy script, and never in the repo.
+- **report.slack-thread**: Each boot MUST have one thread in #alerts. The thread MUST start with that boot's first milestone.
+- **report.milestones**: The thread MUST get: power Off, power On, Proxmox up, VMs up, nodes Ready, "apps released" once no namespace carries `downscaler/force-downtime`, each heal, each heal it would make while paused, "needs a human", and the result of the app check.
+- **report.kept-until-posted**: A milestone that was not posted MUST be kept and posted on a later run, in order, with the time it happened. A run MUST stop posting at the first 401, 403 or 429 from Slack and log it.
+- **report.retire-watcher**: `scripts/server_safe_poweroff/restart_watch.sh` MUST be removed, and `docs/runbooks/proxmox-host-restart.md` MUST no longer arm a watcher.
+- **issue.on-heal**: Each heal and each "needs a human" MUST file a Forgejo viktor/infra issue labelled `broken`, holding the boot timeline, the failed boot's journal excerpt read after the heal (errors, failed units, the emergency-mode cause), and the iDRAC lifecycle log for the window.
+- **issue.redact**: Every log excerpt MUST pass the secret redaction of the host's Loki shipper before it leaves the NAS. The repo and its issues are public.
+- **issue.queue**: Issues MUST wait in a file on the NAS and be filed on the first run where Forgejo answers. A run MUST stop filing at the first 401, 403 or 429 and log it.
+- **issue.token**: The Forgejo token MUST be limited to issues.
+- **issue.repeat**: The same failure on a later boot MUST add a comment to its open issue. When that issue is closed, it MUST file a new one.
+- **issue.apps**: 30 min after "apps released", each Deployment or StatefulSet outside the `p-*` namespaces whose Ready replicas are fewer than its replicas MUST get one issue with its pod status and last log lines, under **issue.repeat**. The watchdog MUST NOT act on apps. Releasing them stays with `homelab restart auto` (spec 007).
+- **issue.apps-cap**: A boot MUST file at most 10 app issues. When more workloads are not Ready, it MUST file one more issue that lists the rest.
+- **issue.drill**: A drill's issues MUST have a title that starts with `[drill]` and no `broken` label, and the watchdog MUST close each one once it is filed.
+
+### Key Entities
+
+- **Power watchdog**: the NAS job that powers the R730 off when the UPS runs low and back on when mains and charge are safe.
+- **Boot watchdog**: the power watchdog's mode that checks and heals the host, the boot VMs and the nodes inside a boot window.
+- **Boot window**: the time from a boot until the host, the boot VMs and the nodes are healthy, at most 2 h. Heals happen only inside it.
+- **Boot report**: the Slack thread for one boot, and the issues the boot watchdog files for it.
+- **Heal**: one action the boot watchdog takes to fix a problem: a ForceRestart of the host, or a start or reset of one VM.
+- **Boot VM**: a VM on the R730 with `onboot: 1`.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **outcome.hung-boot-healed-20min**: A boot that hangs with the host On and Proxmox silent is power-cycled within 20 min of power On: a 15 min wait and at most one 5 min run interval.
+- **outcome.pool-check-under-30s**: At the next natural boot, the `thin: Data device` kernel line appears less than 30 s after the kernel starts (about 180 s on 2026-12-26).
+- **outcome.kernel-under-40s**: At the next natural boot, `systemd-analyze` reports a kernel time under 40 s, `/proc/cmdline` contains `udev.event_timeout=600`, and `/srv/nfs` is mounted.
+- **outcome.heals-reported**: Every heal has a reply in its boot's Slack thread and a Forgejo issue or comment. No heal goes unreported in either.
+- **outcome.drills-pass**: The three drills in US9 pass on the live estate.
+- **outcome.snoopy-queries**: After snoopy moves to its file, the snoopy queries in `docs/architecture/monitoring.md` return the new command lines, redacted.
+- **outcome.check-noop**: `ansible-playbook playbooks/pve-host.yml --check --diff` is a no-op after the apply.
+
+## Assumptions
+
+- The root cause is about 80% certain. Part A removes the race. Part B covers the rest, and any other boot hang that leaves the host On.
+- The NAS is on the UPS and reaches the iDRAC, the Proxmox host, 10.0.20.1, Home Assistant and Slack while the R730 boots. It reaches Forgejo only while the cluster is up.
+- Home internet does not depend on the R730 (the Sofia Flint resolves through public resolvers), so Slack is reachable during a boot.
+- One action per 5 min run is fast enough: a full boot needs a handful of heals at most.
+- Out of scope: apps, which spec 007 releases; a hold on unplanned boots, because a power cut gives no time to hold; a drill with a real host power cycle.
