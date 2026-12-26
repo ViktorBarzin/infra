@@ -953,6 +953,19 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   all are healthy, or at 2 h with "needs a human". Outside a window it
   acts on nothing. `powercheck.disable` and an open maintenance window
   turn heals into "would" lines.
+- **Guards against a false heal**:
+  - a window whose host has been up 30 min longer than the window closes
+    as "not a boot", so a network blip or a stale state file heals nothing;
+  - no ForceRestart while OPNsense or Home Assistant answer: the host runs
+    its VMs, so it reports "needs a human" instead (pmxcfs down takes root's
+    `authorized_keys` and so the wrapper with it);
+  - a host that stays silent after a 2 h window gets no new window until it
+    answers or powers Off, so one hang gets one ForceRestart;
+  - a VM is reset only when it looks hung on two runs in a row, and an
+    agent ping whose ssh call fails counts as unknown;
+  - no node VM is reset when more than half the nodes are NotReady;
+  - a heal is saved to the state file before it is sent, and a drill never
+    sends a ForceRestart.
 - **Report**: every milestone (power Off and On, Proxmox up, VMs up,
   nodes Ready, apps released, each heal, "needs a human", the app check
   30 min after the apps came back) is a reply in one #alerts thread per

@@ -206,8 +206,14 @@ func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate 
 	}()
 	b := bootRunnerFor(cfg)
 	if b == nil {
+		if powerState == "On" {
+			// A missing key is a blind watchdog: PowercheckBootWatchdogBlind
+			// needs the gauges to see it.
+			m.haveBoot = true
+		}
 		return
 	}
+	b.save = func() error { return saveState(cfg.stateFile, *st) }
 	s := b.run(&st.Boot, powerState, gate, powerActed)
 	if powerState == "On" {
 		m.haveBoot = true
@@ -435,20 +441,22 @@ func loadState(path string) watchdogState {
 	return s
 }
 
-func saveState(path string, s watchdogState) {
+func saveState(path string, s watchdogState) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		glog.Errorf("state marshal: %v", err)
-		return
+		return err
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		glog.Errorf("state write %s: %v", tmp, err)
-		return
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil { // atomic replace
 		glog.Errorf("state rename %s -> %s: %v", tmp, path, err)
+		return err
 	}
+	return nil
 }
 
 func syncMetricsFromState(m *metrics, st watchdogState) {

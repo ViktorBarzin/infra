@@ -46,8 +46,9 @@ type bootRunner struct {
 	host    hostWrapper
 	probe   prober
 	idrac   idracAPI
-	slack   slackAPI   // nil: no token, milestones wait in the outbox
-	forgejo forgejoAPI // nil: no token, issues wait in the queue
+	slack   slackAPI     // nil: no token, milestones wait in the outbox
+	forgejo forgejoAPI   // nil: no token, issues wait in the queue
+	save    func() error // writes the whole state file; nil in tests
 }
 
 // upsGate is the power logic's power-on gate, which the host heal also needs
@@ -146,13 +147,18 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 	if power != "On" {
 		return o
 	}
-	o.PVEUp = b.probe.httpAnswers(b.cfg.pveURL)
+	// Two tries: a window opens only when :8006 and ssh are both silent, and
+	// one lost probe should not be half of that.
+	o.PVEUp = tries(2, func() bool { return b.probe.httpAnswers(b.cfg.pveURL) })
 	if out, err := b.host.call("boot-id"); err != nil {
 		glog.Warningf("boot: the host wrapper does not answer: %v", err)
 	} else {
-		o.BootID = strings.TrimSpace(out)
+		o.BootID, o.Uptime = parseBootID(out)
 	}
 	inWindow := st.Window != nil || drill
+	if inWindow && !o.PVEUp {
+		o.GuestsAnswer = b.opnsenseAnswers() || b.homeAssistantAnswers()
+	}
 	if o.BootID == "" || !(inWindow || st.reportWaiting()) {
 		return o
 	}
@@ -186,17 +192,44 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 			continue
 		}
 		if vm.Agent {
+			// Only the wrapper's own answer counts. An ssh error or timeout
+			// leaves the agent unknown, never hung.
 			out, err := b.host.call("agent-ping", strconv.Itoa(vm.ID))
-			vm.AgentOK = err == nil && strings.TrimSpace(out) == "ok"
+			switch strings.TrimSpace(out) {
+			case "ok":
+				vm.AgentOK, vm.AgentKnown = true, true
+			case "silent":
+				vm.AgentKnown = true
+			default:
+				glog.Warningf("boot: agent-ping %d: %v; not counted either way", vm.ID, err)
+			}
 		}
 		switch vm.ID {
 		case vmOPNsense:
-			vm.ServiceOK = b.probe.dnsAnswers(opnsenseDNS)
+			vm.ServiceOK = b.opnsenseAnswers()
 		case vmHomeAssistant:
-			vm.ServiceOK = b.probe.httpAnswers(pveHomeAssistantURL)
+			vm.ServiceOK = b.homeAssistantAnswers()
 		}
 	}
 	return o
+}
+
+func (b *bootRunner) opnsenseAnswers() bool {
+	return tries(3, func() bool { return b.probe.dnsAnswers(opnsenseDNS) })
+}
+
+func (b *bootRunner) homeAssistantAnswers() bool {
+	return tries(2, func() bool { return b.probe.httpAnswers(pveHomeAssistantURL) })
+}
+
+// tries is true when one of n probes is.
+func tries(n int, probe func() bool) bool {
+	for i := 0; i < n; i++ {
+		if probe() {
+			return true
+		}
+	}
+	return false
 }
 
 // openDrill opens a drill window now, backdated by -drillAge, so a drill need
@@ -207,8 +240,13 @@ func (b *bootRunner) openDrill(st *bootState, o bootObs) {
 		glog.Errorf("boot: -drill needs the host On (iDRAC says %s); no drill window opened", o.Power)
 		return
 	}
+	if w := st.Window; w != nil && !w.Drill {
+		// A real window keeps its heal-once limits and its real issues.
+		glog.Errorf("boot: a real boot window is open (since %s); no drill window opened", time.Unix(w.OpenedAt, 0).Format("15:04"))
+		return
+	}
 	if st.Window != nil {
-		st.note(now, "a drill replaces this open window")
+		st.note(now, "a new drill replaces this open drill window")
 	}
 	w := st.openWindow(now, "drill", true, b.cfg.dryRun)
 	w.OpenedAt = now - secs(b.cfg.drillAge)
@@ -248,13 +286,24 @@ func (b *bootRunner) pause() (paused, markerNote string) {
 func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, markerNote string) {
 	now := b.now().Unix()
 	w.Healed[h.key()] = now
+	if h.Kind == healHostRestart {
+		w.ForceRestartAt = now
+	}
+	// The heal is on disk before it is sent, so a run that dies or cannot
+	// write its state never sends it twice.
+	if b.save != nil {
+		if err := b.save(); err != nil {
+			glog.Errorf("boot: heal %s not sent: the state file could not be saved: %v", h.key(), err)
+			st.note(now, fmt.Sprintf("heal skipped: %s; the NAS could not save its state file (%v)", h.describe(), err))
+			return
+		}
+	}
 	glog.Warningf("boot: heal: %s", h.describe())
 	id := strconv.Itoa(h.VMID)
 	var err error
 	result := "done"
 	switch h.Kind {
 	case healHostRestart:
-		w.ForceRestartAt = now
 		err = b.idrac.forceRestart()
 		result = "Redfish ForceRestart sent"
 	case healVMStart:
@@ -407,8 +456,9 @@ func (b *bootRunner) appIssue(st *bootState, key, summary, detail string) issueI
 	return it
 }
 
-// workloadDetail is the pod status of a workload and the last log lines of
-// its first pod that is not Ready.
+// workloadDetail is the pod status of a workload and where to read its logs.
+// The issue is public, so it carries no log lines (issue.apps): no pattern
+// list catches every secret an app may log.
 func (b *bootRunner) workloadDetail(wl workload) string {
 	var s strings.Builder
 	fmt.Fprintf(&s, "%s: %d of %d replicas Ready.\n\n", wl.id(), wl.Ready, wl.Replicas)
@@ -427,15 +477,9 @@ func (b *bootRunner) workloadDetail(wl workload) string {
 		}
 	}
 	s.WriteString("```\n")
-	if logPod == "" && len(pods) > 0 {
-		logPod = pods[0].Name
-	}
 	if logPod != "" {
-		logs, err := b.host.call("logs", wl.Namespace, logPod)
-		if err != nil {
-			logs = fmt.Sprintf("(could not read its logs: %v)", err)
-		}
-		fmt.Fprintf(&s, "\nLast log lines of %s:\n\n```text\n%s\n```\n", logPod, strings.TrimRight(logs, "\n"))
+		fmt.Fprintf(&s, "\nIts logs: `kubectl logs -n %s %s --all-containers --tail=50`, or Loki `{namespace=%q, pod=%q}`.\n",
+			wl.Namespace, logPod, wl.Namespace, logPod)
 	}
 	return s.String()
 }

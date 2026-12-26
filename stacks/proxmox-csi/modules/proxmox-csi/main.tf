@@ -350,9 +350,8 @@ resource "kubernetes_cluster_role_binding" "pve_snapshot_admin" {
 
 # The NAS boot watchdog (specs/008-host-boot) reads the cluster through the
 # host's /root/.kube/config, which is this service account, via its wrapper
-# playbooks/files/pve/boot-watchdog-pve: node readiness, the restart hold on
-# namespaces (spec 007) and the last log lines of a pod that is not Ready.
-# Read only.
+# playbooks/files/pve/boot-watchdog-pve: node readiness and the restart hold
+# on namespaces (spec 007). Read only. No pod logs: its issues are public.
 resource "kubernetes_cluster_role" "pve_boot_watchdog" {
   metadata {
     name = "pve-boot-watchdog"
@@ -362,12 +361,6 @@ resource "kubernetes_cluster_role" "pve_boot_watchdog" {
     api_groups = [""]
     resources  = ["nodes", "namespaces"]
     verbs      = ["get", "list"]
-  }
-
-  rule {
-    api_groups = [""]
-    resources  = ["pods/log"]
-    verbs      = ["get"]
   }
 }
 

@@ -8,7 +8,7 @@
 # arrives in SSH_ORIGINAL_COMMAND. Anything not in the list below is refused
 # with exit 2 and logged. Every call is logged to /var/log/boot-watchdog-pve.log.
 #
-#   boot-id                       this boot's ID
+#   boot-id                       this boot's ID and the host's uptime in seconds
 #   vms                           the boot VMs (onboot: 1), one a line, tab-separated:
 #                                 ID, name, startup order (0 = none), guest agent on
 #                                 (1/0), status, qmpstatus, uptime in seconds
@@ -19,17 +19,18 @@
 #   workloads                     Deployments and StatefulSets: kind, namespace,
 #                                 name, replicas, ready replicas, selector JSON
 #   pods <ns>                     name, phase, ready/total, restarts, reason, labels JSON
-#   logs <ns> <pod>               the pod's last 50 lines a container
 #   journal current|previous      errors, failed units and the emergency-mode
-#                                 cause of that boot, at most 64 KB
+#                                 cause of that boot, at most 64 KB, without
+#                                 snoopy's command lines (the issues are public)
 #
 # Installed by playbooks/tasks/pve/boot-watchdog.yml (tag boot-watchdog).
-# Tests: playbooks/files/pve/boot-watchdog-pve.test.sh. The two BWP_ paths
-# exist for the tests; sshd passes no such variable to a forced command.
+# Tests: playbooks/files/pve/boot-watchdog-pve.test.sh. The BWP_ paths exist
+# for the tests; sshd passes no such variable to a forced command.
 set -uo pipefail
 
 CONF_DIR=${BWP_CONF_DIR:-/etc/pve/qemu-server}
 LOG=${BWP_LOG:-/var/log/boot-watchdog-pve.log}
+PROC=${BWP_PROC:-/proc}
 export KUBECONFIG=${KUBECONFIG:-/root/.kube/config}
 
 cmd=${SSH_ORIGINAL_COMMAND:-}
@@ -38,7 +39,7 @@ src=${SSH_CLIENT%% *}
 log() { printf '%s from=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${src:-local}" "$*" >>"$LOG" 2>/dev/null || true; }
 
 refuse() {
-  log "REFUSED cmd='$cmd' ($1)"
+  log "REFUSED cmd=$(printf %q "$cmd") ($1)" # %q: a newline cannot forge a log line
   echo "boot-watchdog-pve: refused: $1" >&2
   exit 2
 }
@@ -88,17 +89,21 @@ dedupe() {
   }'
 }
 
+# jl reads a boot's journal without snoopy's lines: they are whole root
+# command lines, which no redaction list fully cleans.
+jl() { journalctl -q --no-pager -o short-iso "$@" | grep -v ' snoopy\['; }
+
 journal() { # current|previous
   local b=0
   [ "$1" = previous ] && b=-1
   {
     echo "--- errors (priority err and up) ---"
-    journalctl -b "$b" -p err -q --no-pager -o short-iso | dedupe | tail -n 100
+    jl -b "$b" -p err | dedupe | tail -n 100
     echo "--- failed units ---"
     [ "$b" = 0 ] && systemctl --failed --no-legend --plain
-    journalctl -b "$b" -q --no-pager -o short-iso | grep -E 'Failed with result|Failed to start' | dedupe | tail -n 40
+    jl -b "$b" | grep -E 'Failed with result|Failed to start' | dedupe | tail -n 40
     echo "--- emergency mode ---"
-    journalctl -b "$b" -q --no-pager -o short-iso | grep -iE 'emergency|Dependency failed|Timed out waiting for device' | dedupe | tail -n 40
+    jl -b "$b" | grep -iE 'emergency|Dependency failed|Timed out waiting for device' | dedupe | tail -n 40
   } 2>&1 | head -c 65536
 }
 
@@ -114,14 +119,13 @@ main() {
     boot-id:1 | vms:1 | nodes:1 | namespaces:1 | workloads:1) ;;
     status:2 | start:2 | reset:2 | resume:2 | agent-ping:2) is_boot_vm "$x" || refuse "VM '$x' is not a boot VM" ;;
     pods:2) dns_name "$x" || refuse "bad namespace" ;;
-    logs:3) { dns_name "$x" && dns_name "$y"; } || refuse "bad namespace or pod" ;;
     journal:2) [[ "$x" == current || "$x" == previous ]] || refuse "journal current|previous" ;;
     *) refuse "unknown verb or argument count" ;;
   esac
   log "verb=$verb $x $y"
 
   case "$verb" in
-    boot-id) cat /proc/sys/kernel/random/boot_id ;;
+    boot-id) printf '%s %s\n' "$(cat "$PROC/sys/kernel/random/boot_id")" "$(cut -d' ' -f1 "$PROC/uptime")" ;;
     vms)
       local status
       status=$(pvesh get "/nodes/$(hostname)/qemu" --full 1 --output-format json 2>/dev/null |
@@ -150,7 +154,6 @@ main() {
          ($c | map(.state.waiting.reason // .state.terminated.reason // empty) | first // ""),
          (.metadata.labels // {} | tojson)] | @tsv'
       ;;
-    logs) kubectl logs -n "$x" "$y" --all-containers --prefix --tail=50 2>&1 | head -c 32768 ;;
     journal) journal "$x" ;;
   esac
 }

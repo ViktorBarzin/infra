@@ -418,9 +418,14 @@ func TestIssueAppNotReady(t *testing.T) { // issue.app-not-ready
 	if is.title != "[boot-watchdog: app:immich/Deployment/immich-server] immich/Deployment/immich-server not Ready after a boot" {
 		t.Fatalf("title %q", is.title)
 	}
-	for _, part := range []string{"immich-server-6d-x2\tPending\t0/1\t3\tCrashLoopBackOff", "Last log lines of immich-server-6d-x2", "password=[REDACTED]"} {
+	for _, part := range []string{"immich-server-6d-x2\tPending\t0/1\t3\tCrashLoopBackOff", "kubectl logs -n immich immich-server-6d-x2"} {
 		if !strings.Contains(is.body, part) {
 			t.Fatalf("app issue lacks %q:\n%s", part, is.body)
+		}
+	}
+	for _, h := range w.hostCalls {
+		if strings.HasPrefix(h, "logs ") {
+			t.Fatalf("the watchdog read pod logs for a public issue: %q", h)
 		}
 	}
 	if strings.Contains(is.body, "other-1") {
@@ -546,4 +551,129 @@ func TestAPIServerDownNoNodeHeal(t *testing.T) {
 		t.Fatal("posted nodes Ready without the API server")
 	}
 	w.wantPosted("needs a human", "nodes unknown")
+}
+
+// ---- false heals and repeats the council review found (2026-12-26) ----
+
+// One run where ssh and :8006 both miss opens a window on a host that never
+// rebooted; the next run's uptime shows it, and nothing is healed, not even
+// a VM whose agent has been dead for days.
+func TestBlipOnRunningHostIsNotABoot(t *testing.T) { // watchdog.not-a-boot
+	w := newWorld(t)
+	w.vms[102].agentDead = true
+	w.pveUp, w.hostDown = false, true
+	w.advance(5 * time.Minute).run()
+	if w.st.Window == nil {
+		t.Fatal("no window opened on a silent host")
+	}
+	w.hostDown = false // ssh is back, same boot; pveproxy stays dead
+	w.runFor(time.Hour)
+	w.wantActs()
+	w.wantPosted("not a boot")
+	if w.st.Window != nil {
+		t.Fatal("the window stayed open on a host up for 48 h")
+	}
+}
+
+// A stale stored boot ID (a restored state file, a NAS that was off) opens no
+// window on a host up for hours, so a VM stopped by hand stays stopped.
+func TestStaleStateOpensNoWindow(t *testing.T) { // watchdog.not-a-boot
+	w := newWorld(t)
+	w.st.BootID = "boot-0"
+	w.vms[300].Status, w.vms[300].QMP = "stopped", "stopped"
+	w.runFor(time.Hour)
+	w.wantActs()
+	if w.st.Window != nil {
+		t.Fatal("a window is open on a host up for 48 h")
+	}
+}
+
+// A host that stays hung gets one ForceRestart, then "needs a human", and no
+// new window until it answers or the power goes Off.
+func TestHungHostOneForceRestart(t *testing.T) { // watchdog.heals-once-per-hang
+	w := newWorld(t).hang()
+	w.runFor(8 * time.Hour)
+	w.wantActs("ForceRestart")
+	w.pveUp, w.bootID = true, "boot-2"
+	w.runFor(10 * time.Minute)
+	if w.st.SilentHeld {
+		t.Fatal("the hold outlived the host answering")
+	}
+}
+
+// :8006 and ssh silent while OPNsense and Home Assistant answer is a running
+// host (pmxcfs down takes root's authorized_keys with it), not a hung boot.
+func TestGuestsAnswerNoForceRestart(t *testing.T) { // watchdog.guests-answer
+	w := newWorld(t)
+	w.pveUp, w.hostDown, w.guestsLive = false, true, true
+	w.runFor(3 * time.Hour)
+	w.wantActs()
+	w.wantPosted("needs a human", "OPNsense or Home Assistant answer")
+}
+
+// An agent ping whose ssh call fails says nothing about the agent; one run
+// that sees an agent silent is not enough either.
+func TestOneMissedAgentPingNoReset(t *testing.T) { // watchdog.vm-hung-twice
+	w := newWorld(t).boot("boot-2")
+	w.nodes["k8s-node5"] = false // keeps the window open
+	w.vms[102].agentLost = true
+	w.runFor(30 * time.Minute)
+	w.vms[102].agentLost = false
+	for i := 0; i < 3; i++ { // silent on every other run
+		w.vms[102].agentDead = true
+		w.runFor(5 * time.Minute)
+		w.vms[102].agentDead = false
+		w.runFor(5 * time.Minute)
+	}
+	for _, a := range w.acts {
+		if a == "reset 102" {
+			t.Fatalf("devvm reset on single samples: %v", w.acts)
+		}
+	}
+}
+
+// A drill without -dryRun never power-cycles the host.
+func TestDrillNeverForceRestarts(t *testing.T) { // watchdog.drill
+	w := newWorld(t)
+	w.pveUp = false
+	w.advance(time.Minute).drill(16*time.Minute, false)
+	w.runFor(30 * time.Minute)
+	w.wantActs()
+	w.wantPosted("a drill never power-cycles the host")
+}
+
+// The watchdog's own ForceRestart reading Off for a run keeps the boot's one
+// report, so "apps released" still comes in its thread.
+func TestOwnRestartOffKeepsReport(t *testing.T) { // report.one-thread-per-boot
+	w := newWorld(t).hang()
+	w.runFor(15 * time.Minute)
+	w.wantActs("ForceRestart")
+	report := w.st.Report.ID
+	w.power = "Off"
+	w.advance(5 * time.Minute).run()
+	w.power, w.pveUp, w.bootID = "On", true, "boot-2"
+	w.runFor(20 * time.Minute)
+	if w.st.Report.ID != report || w.st.Report.AppsReleasedAt == 0 {
+		t.Fatalf("report %s (was %s), apps released at %d", w.st.Report.ID, report, w.st.Report.AppsReleasedAt)
+	}
+}
+
+// A heal is never sent before the state that records it is on disk.
+func TestHealNotSentUnsaved(t *testing.T) {
+	w := newWorld(t).hang()
+	w.saveErr = fmt.Errorf("no space left on device")
+	w.runFor(time.Hour)
+	w.wantActs()
+	w.wantPosted("heal skipped", "no space left on device")
+}
+
+// Most nodes NotReady is a cluster fault: no worker is reset for it.
+func TestClusterFaultNoNodeReset(t *testing.T) { // watchdog.node-reset-cluster-fault
+	w := newWorld(t).boot("boot-2")
+	for n := range w.nodes {
+		w.nodes[n] = false
+	}
+	w.runFor(time.Hour)
+	w.wantActs()
+	w.wantPosted("most nodes are NotReady")
 }
