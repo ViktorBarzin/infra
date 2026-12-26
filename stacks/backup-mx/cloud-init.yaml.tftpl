@@ -310,6 +310,13 @@ write_files:
   #     Cloudflare, which in-cluster probes cannot see (2026-11-12).
   # Privacy: only hostnames already published in public DNS are probed.
   # NEVER add an outbound :25 probe — Oracle blocks egress 25 tenancy-wide.
+  #   * "breakglass" alerts (Slack): the break-glass host's daily self-test.
+  # Push token for that self-test (Vault secret/breakglass
+  # selftest_gatus_token); the same value is on the break-glass host.
+  - path: /etc/gatus/breakglass.env
+    permissions: "0640"
+    content: |
+      BREAKGLASS_SELFTEST_TOKEN=${breakglass_selftest_token}
   - path: /etc/gatus/config.yaml
     permissions: "0640"
     content: |
@@ -551,6 +558,23 @@ write_files:
           alerts:
             - type: slack
           %{ endif }
+        # The break-glass host (stacks/breakglass) pushes its daily
+        # self-test here: one result a day, every leg in the error text. A
+        # failed leg, or 26 h without a push, posts to #alerts at once.
+        # Runbook: docs/runbooks/breakglass-host.md.
+        - name: "daily self-test"
+          group: breakglass
+          token: "$${BREAKGLASS_SELFTEST_TOKEN}"
+          heartbeat:
+            interval: 26h
+          %{ if alertmanager_slack_api_url != "" }
+          alerts:
+            - type: slack
+              failure-threshold: 1
+              success-threshold: 1
+              send-on-resolved: true
+              description: "break-glass host self-test failed or stopped reporting (docs/runbooks/breakglass-host.md)"
+          %{ endif }
   # RAM contract on the 954 MB box (mail is the priority tenant): postfix
   # ~100-150 MB + gatus <= 128 MB (MemoryMax; ~50-70 typical) + nginx ~15 MB
   # + node-exporter ~20 MB + tailscaled ~40 MB leaves > 400 MB headroom.
@@ -569,6 +593,8 @@ write_files:
       Environment=GATUS_CONFIG_PATH=/etc/gatus/config.yaml
       # EDGE_H3_TOKEN for the external endpoint, written by edge-h3-install.sh.
       EnvironmentFile=-/etc/gatus/edge-h3.env
+      # BREAKGLASS_SELFTEST_TOKEN, the break-glass self-test's push token.
+      EnvironmentFile=-/etc/gatus/breakglass.env
       WorkingDirectory=/var/lib/gatus
       ExecStart=/usr/local/bin/gatus
       MemoryHigh=100M
@@ -875,7 +901,7 @@ runcmd:
   - id -u gatus >/dev/null 2>&1 || useradd --system --home-dir /var/lib/gatus --shell /usr/sbin/nologin gatus
   - install -d -o gatus -g gatus -m 0750 /var/lib/gatus
   # Config holds the Slack webhook -> root:gatus 0640, not world-readable.
-  - chgrp gatus /etc/gatus/config.yaml
+  - chgrp gatus /etc/gatus/config.yaml /etc/gatus/breakglass.env
   - for i in $(seq 1 5); do bash /usr/local/bin/gatus-install.sh && break || sleep 20; done
   - install -d -m 0755 /var/www/acme /etc/nginx/tls
   # Self-signed bootstrap pair so nginx can start pre-issuance; deliberately

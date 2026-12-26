@@ -23,6 +23,7 @@ module "vault_field" {
     viktor_ssh_keys      = { path = "breakglass", field = "viktor_ssh_public_keys" }
     vm_admin_ssh_pubkey  = { path = "breakglass", field = "vm_admin_ssh_public_key" }
     pve_root_ssh_key     = { path = "breakglass", field = "pve_root_ssh_private_key" }
+    pve_selftest_ssh_key = { path = "breakglass", field = "pve_selftest_ssh_private_key" }
     router_root_ssh_key  = { path = "breakglass", field = "router_root_ssh_private_key" }
     idrac_username       = { path = "breakglass", field = "idrac_username" }
     idrac_password       = { path = "breakglass", field = "idrac_password" }
@@ -152,6 +153,7 @@ resource "oci_core_instance" "breakglass" {
       viktor_ssh_keys      = compact(split("\n", local.vault.viktor_ssh_keys))
       tailscale_authkey    = tailscale_tailnet_key.vm.key
       pve_root_ssh_key     = local.vault.pve_root_ssh_key
+      pve_selftest_ssh_key = local.vault.pve_selftest_ssh_key
       router_root_ssh_key  = local.vault.router_root_ssh_key
       idrac_username       = local.vault.idrac_username
       idrac_password       = local.vault.idrac_password

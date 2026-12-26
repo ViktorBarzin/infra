@@ -87,7 +87,9 @@ write_files:
       }
       leg tailnet sh -c 'tailscale status --json | jq -e ".BackendState == \"Running\"" >/dev/null'
       leg lan-route sh -c 'ip route get 192.168.1.127 | grep -q tailscale0'
-      leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve true
+      # Its own key, forced to `true`, so the daily run does not trip the
+      # alert on the real PVE key.
+      leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve-selftest true
       leg router ssh -o BatchMode=yes -o ConnectTimeout=20 router true
       leg idrac sh -c 'idrac getsysinfo | grep -q "Power Status"'
       if [ -s "$HOME/.claude/.credentials.json" ]; then
@@ -145,6 +147,12 @@ write_files:
         User root
         IdentityFile ~/.ssh/pve_root
         IdentitiesOnly yes
+      Host pve-selftest
+        HostName 192.168.1.127
+        Port 52222
+        User root
+        IdentityFile ~/.ssh/pve_selftest
+        IdentitiesOnly yes
       Host router
         HostName 192.168.1.1
         User root
@@ -179,6 +187,12 @@ write_files:
     permissions: "0600"
     content: |
       ${indent(6, trimspace(pve_root_ssh_key))}
+  - path: /home/breakglass/.ssh/pve_selftest
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(pve_selftest_ssh_key))}
   - path: /home/breakglass/.ssh/router_root
     defer: true
     owner: breakglass:breakglass
