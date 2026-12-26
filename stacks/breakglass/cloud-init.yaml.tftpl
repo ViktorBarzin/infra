@@ -149,7 +149,8 @@ write_files:
       #!/bin/bash
       . "$HOME/.config/breakglass/idrac.env"
       export SSHPASS="$IDRAC_PASSWORD"
-      exec sshpass -e ssh -o BatchMode=no idrac racadm "$@"
+      # IDRAC_VIA=pi goes through rpi-sofia when the router path is down.
+      exec sshpass -e ssh -o BatchMode=no "idrac$${IDRAC_VIA:+-via-$IDRAC_VIA}" racadm "$@"
   - path: /home/breakglass/.ssh/config
     defer: true
     owner: breakglass:breakglass
@@ -184,6 +185,41 @@ write_files:
       Host nas
         HostName 192.168.1.13
         ProxyJump pve
+      # The second way in: rpi-sofia's tailscaled leaves over the Vermont
+      # complex line, so it answers with the router down. tailscale nc finds
+      # it by node name; the VM does not use MagicDNS.
+      Host pi
+        HostName sofia-pi
+        HostKeyAlias rpi-sofia
+        User pi
+        IdentityFile ~/.ssh/pi
+        IdentitiesOnly yes
+        ProxyCommand tailscale nc %h %p
+      Host pve-via-pi
+        HostName 192.168.1.127
+        Port 52222
+        User root
+        IdentityFile ~/.ssh/pve_root
+        IdentitiesOnly yes
+        HostKeyAlias [192.168.1.127]:52222
+        ProxyJump pi
+      Host router-via-pi
+        HostName 192.168.1.1
+        User root
+        IdentityFile ~/.ssh/router_root
+        IdentitiesOnly yes
+        HostKeyAlias 192.168.1.1
+        ProxyJump pi
+      Host idrac-via-pi
+        HostName 192.168.1.4
+        User ${idrac_username}
+        PubkeyAuthentication no
+        PreferredAuthentications password,keyboard-interactive
+        HostKeyAlgorithms +ssh-rsa
+        KexAlgorithms +diffie-hellman-group14-sha1
+        Ciphers +aes128-cbc
+        HostKeyAlias 192.168.1.4
+        ProxyJump pi
       Host *
         StrictHostKeyChecking yes
         ServerAliveInterval 30
@@ -195,6 +231,7 @@ write_files:
     content: |
       [192.168.1.127]:52222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKETUxV5Aq9bZj4v8ylRhQ1fmkpNYkV6H8WILpbG9RJO
       192.168.1.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO+wImnIgyi3UAvZMAqNQZawJBxm+a7lnbUTWxMWlg2T
+      rpi-sofia ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGLiuRENZAo3aRvARr7Gj4p6jP1uX+GjL2pIbDJybGfi
       192.168.1.4 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPGS1sc6R9LetzknZyfzjmi3it40/2goh+Kx8DggpzXDOxMTdukrVU2LGWnQN/Gdg/mLGg7G8W4gBf9sipbKqHs=
   - path: /home/breakglass/.ssh/pve_root
     defer: true
@@ -208,6 +245,12 @@ write_files:
     permissions: "0600"
     content: |
       ${indent(6, trimspace(pve_selftest_ssh_key))}
+  - path: /home/breakglass/.ssh/pi
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(pi_ssh_key))}
   - path: /home/breakglass/.ssh/router_root
     defer: true
     owner: breakglass:breakglass
