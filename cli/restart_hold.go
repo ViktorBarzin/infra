@@ -162,7 +162,8 @@ func rsPrintByGroup(w io.Writer, nss []rsNamespace) {
 }
 
 // errRsRefused is a hold that annotated nothing (hold.window, a missing
-// group or a missing operator), so auto-release is not armed (hold.auto).
+// group, or a missing operator with nothing held), so auto-release is not
+// armed (hold.auto).
 var errRsRefused = errors.New("refused")
 
 type rsHoldOpts struct {
@@ -172,25 +173,45 @@ type rsHoldOpts struct {
 }
 
 // rsHold sets the hold on each target namespace and waits until the
-// operator has stopped their workloads (hold.annotate, hold.wait).
-func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) error {
+// operator has stopped their workloads (hold.annotate, hold.wait). While
+// the operator is not Ready it only moves the end time of the targets
+// already held, does not wait, and returns extended (hold.operator-down).
+func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) (extended bool, err error) {
 	out := env.Out
 	st, err := rsRead(ctx, env.Kube)
 	if err != nil {
-		return err
+		return false, err
 	}
 	targets, refusals := rsTargets(st, o.Namespaces)
-	if op := rsOperatorCheck(ctx, env.Kube); !op.OK {
-		refusals = append(refusals, "the operator is not Ready: "+op.Detail)
+	window := st.windowProblem()
+	op := rsOperatorCheck(ctx, env.Kube)
+	var unheld []rsNamespace
+	if !op.OK {
+		var held []rsNamespace
+		for _, n := range targets {
+			if n.Held {
+				held = append(held, n)
+			} else {
+				unheld = append(unheld, n)
+			}
+		}
+		if len(refusals) > 0 || window != "" || len(held) == 0 {
+			refusals = append(refusals, "the operator is not Ready: "+op.Detail)
+		} else {
+			extended, targets = true, held
+		}
 	}
-	if p := st.windowProblem(); p != "" {
-		refusals = append(refusals, p)
+	if window != "" {
+		refusals = append(refusals, window)
 	}
 	until := env.Now().UTC().Add(o.For).Truncate(time.Second)
 	value := rsHoldPrefix + until.Format(time.RFC3339)
 
 	if o.DryRun {
 		fmt.Fprintln(out, "Dry run: changes nothing.")
+	}
+	if extended {
+		fmt.Fprintf(out, "The operator is not Ready (%s), so hold only moves the end time of namespaces already held and does not wait for workloads to stop.\n", op.Detail)
 	}
 	fmt.Fprintf(out, "Hold %s until %s, %s from now: %s=%q\n",
 		rsPlural(len(targets), "namespace", "namespaces"), until.Format(time.RFC3339), o.For, rsHoldKey, value)
@@ -214,23 +235,35 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) error {
 			fmt.Fprintf(out, "  %s\n", r)
 		}
 		if len(o.Namespaces) > 0 {
-			return fmt.Errorf("%w: %d problem(s)", errRsRefused, len(refusals))
+			return false, fmt.Errorf("%w: %d problem(s)", errRsRefused, len(refusals))
 		}
-		return fmt.Errorf("%w: %d problem(s); `homelab restart check` lists them", errRsRefused, len(refusals))
+		return false, fmt.Errorf("%w: %d problem(s); `homelab restart check` lists them", errRsRefused, len(refusals))
 	}
 	if len(targets) == 0 {
 		fmt.Fprintln(out, "No namespace is in groups 2 to 4, so there is nothing to hold.")
-		return nil
+		return false, nil
+	}
+	var unheldErr error
+	if len(unheld) > 0 {
+		fmt.Fprintf(out, "Refused while the operator is not Ready, because they carry no hold (%d):\n", len(unheld))
+		rsPrintByGroup(out, unheld)
+		unheldErr = fmt.Errorf("%s not held: the operator is not Ready", rsPlural(len(unheld), "namespace", "namespaces"))
 	}
 	if o.DryRun {
-		fmt.Fprintf(out, "Then hold would wait up to %s until each Deployment and StatefulSet is at 0 and each CronJob is suspended.\n", rsHoldTimeout)
-		return nil
+		if !extended {
+			fmt.Fprintf(out, "Then hold would wait up to %s until each Deployment and StatefulSet is at 0 and each CronJob is suspended.\n", rsHoldTimeout)
+		}
+		return extended, unheldErr
 	}
 
 	for _, n := range targets {
 		if err := env.Kube.SetHold(ctx, n.Name, value); err != nil {
-			return fmt.Errorf("annotate namespace %s: %w", n.Name, err)
+			return extended, fmt.Errorf("annotate namespace %s: %w", n.Name, err)
 		}
+	}
+	if extended {
+		fmt.Fprintf(out, "Moved the end time of %s to %s.\n", rsPlural(len(targets), "namespace", "namespaces"), until.Format(time.RFC3339))
+		return true, unheldErr
 	}
 	fmt.Fprintf(out, "Annotated %s. Waiting up to %s for the operator, which acts every 30 s.\n",
 		rsPlural(len(targets), "namespace", "namespaces"), rsHoldTimeout)
@@ -257,7 +290,7 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) error {
 		return len(left) == 0
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
 		fmt.Fprintf(out, "Not stopped after %s (%d):\n", rsHoldTimeout, len(left))
@@ -267,11 +300,11 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) error {
 		if readErr != nil {
 			fmt.Fprintf(out, "The last read failed: %v\n", readErr)
 		}
-		return fmt.Errorf("%d workload(s) not stopped after %s", len(left), rsHoldTimeout)
+		return false, fmt.Errorf("%d workload(s) not stopped after %s", len(left), rsHoldTimeout)
 	}
 	fmt.Fprintf(out, "Held after %d s: every Deployment and StatefulSet is at 0 and every CronJob is suspended, until %s.\n",
 		rsSeconds(env.Now().Sub(start)), until.Format(time.RFC3339))
-	return nil
+	return false, nil
 }
 
 // rsExitCode is the exit status of a command that failed on a node, or -1.

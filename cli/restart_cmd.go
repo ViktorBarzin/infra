@@ -90,10 +90,15 @@ Run it again to move the end time. The hold ends by itself at that time.
                     hold without it removes that file.
   --dry-run         print what it would annotate and change nothing
 
-A full hold refuses while any namespace has no group or the operator is
-not Ready: run check first. Every hold refuses while a maintenance window
-is open, because the operator would scale its Twins to 0. It holds the
-presence claim infra:restart-waves.
+A full hold refuses while any namespace has no group: run check first.
+While the operator is not Ready, hold holds no new namespace. It moves the
+end time of the namespaces already held, without waiting, and refuses the
+rest; with none held it refuses. After a boot, that moves the end time
+before the operator comes up and starts every app at once. With
+--auto-release it also moves the marker's end time and keeps its boot IDs.
+Every hold refuses while a maintenance window is open, because the
+operator would scale its Twins to 0. It holds the presence claim
+infra:restart-waves.
 `,
 	"release": `usage: homelab restart release [--force] [--namespace <ns>]... [--dry-run]
 
@@ -250,7 +255,7 @@ func restartHoldMain(args []string) error {
 		return err
 	}
 	return rsWriteMain("hold", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		err := rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
+		extended, err := rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
 		if a.DryRun || errors.Is(err, errRsRefused) {
 			return err
 		}
@@ -264,7 +269,7 @@ func restartHoldMain(args []string) error {
 		armCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		now := time.Now()
-		return errors.Join(err, rsArmAutoRelease(armCtx, env.Out, now, now.Add(a.For)))
+		return errors.Join(err, rsArmAutoRelease(armCtx, env.Out, now, now.Add(a.For), extended))
 	})
 }
 

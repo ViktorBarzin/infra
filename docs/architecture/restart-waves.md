@@ -48,6 +48,8 @@ Counted against the live cluster on 2026-12-23, with these lists:
 2. Within 30 s the operator scales each Deployment and StatefulSet there to 0, suspends each CronJob, and writes the record. A workload already at 0 gets no record and stays at 0.
 3. `hold` waits up to 5 min for that, then names any workload that is not at 0 (hold.wait).
 
+While the operator is not Ready, `hold` holds no new namespace. It moves the end time of the namespaces that already carry a hold, ended or not, and skips the wait, because the operator cannot act. With `--auto-release` the marker keeps its boot IDs and takes the new end time (hold.operator-down).
+
 The hold is in the namespace annotations and the records on the workloads, not in the operator. A restart of the operator pod during a hold brings nothing back.
 
 A hold ends in one of three ways:
@@ -87,5 +89,5 @@ Set in `stacks/kube-downscaler/main.tf` (operator.settings):
 - **An apply during a hold** can set a held workload's replicas back. The operator sets 0 again within 30 s and records the applied count. A plan shows no change from the `downscaler/*` annotations.
 - **Monitoring is in group 2**, so Prometheus and Alertmanager are down while held. The runbook adds a 4 h silence before `hold`. The 6 h end time is the safety net for a forgotten release.
 - **tv in group 3 uses chrome-service and servarr in group 4.** It works fully once group 4 is back.
-- **A hold that ends while the host is off** holds nothing at the boot, so every app starts with the host. For long hardware work, set `--for` to the work plus 6 h.
+- **A hold that ends while the host is off** holds nothing once the operator runs after the boot, so every app starts at once. For long hardware work, set `--for` to the work plus 6 h. If the boot runs late, run `hold --auto-release --for <time>` before the operator is Ready: it moves the end time of the held namespaces (hold.operator-down).
 - **Not during a maintenance window.** Each Twin is a Deployment in its app's namespace, so a hold would scale the Twins to 0 too. While any Deployment carries `island-twin=true`, `hold` refuses and annotates nothing (hold.window), and `check` fails with "a maintenance window is open" (check.window). A restart during a window skips `hold` and `release`. See `docs/architecture/maintenance-window.md`.

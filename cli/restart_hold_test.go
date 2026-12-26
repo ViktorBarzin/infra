@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func rsRunHold(t *testing.T, f *fakeRsCluster, o rsHoldOpts) (string, error) {
 		o.For = rsDefaultFor
 	}
 	var out bytes.Buffer
-	err := rsHold(context.Background(), f.env(&out), o)
+	_, err := rsHold(context.Background(), f.env(&out), o)
 	return out.String(), err
 }
 
@@ -180,8 +181,9 @@ func TestRestartHold_timeoutNamesTheWorkload(t *testing.T) {
 	}
 }
 
-// check.labels, check.operator: a full hold refuses, and writes nothing,
-// while a namespace has no group or the operator is not Ready.
+// check.labels, check.operator, US2-8, hold.operator-down: a full hold
+// refuses, and writes nothing, while a namespace has no group, and so does
+// a hold of a namespace with no hold while the operator is not Ready.
 func TestRestartHold_refusesWhatCheckFails(t *testing.T) {
 	f := rsWaveCluster(t)
 	f.app("newapp", "", 1)
@@ -226,5 +228,64 @@ func TestRestartHold_refusesDuringAMaintenanceWindow(t *testing.T) {
 	}
 	if !slices.ContainsFunc(rep.Problems, func(p string) bool { return strings.HasPrefix(p, want) }) {
 		t.Fatalf("check problems %v", rep.Problems)
+	}
+}
+
+// US2-7, hold.operator-down: after a boot, with the operator not Ready and
+// the old end time passed, hold moves the end time of the held namespaces
+// at once, without waiting, so the operator keeps them at 0 when it comes
+// up. A namespace with no hold is named and left alone, and hold still
+// moves the others and exits non-zero without errRsRefused, so the
+// auto-release marker moves too.
+func TestRestartHold_operatorDownMovesTheEndOfHeldNamespacesOnly(t *testing.T) {
+	f := rsWaveCluster(t)
+	if out, err := rsRunHold(t, f, rsHoldOpts{}); err != nil {
+		t.Fatalf("first hold: %v\n%s", err, out)
+	}
+	held := rsSortedCopy(f.writesOf("hold"))
+	op := f.w(rsDeployment, "kube-downscaler", "go-kube-downscaler")
+	f.operator, op.ready, op.stuckReady = false, 0, true
+	f.advance(7 * time.Hour)
+	f.writes = nil
+
+	start := f.now
+	out, err := rsRunHold(t, f, rsHoldOpts{For: 2 * time.Hour})
+	if err != nil {
+		t.Fatalf("hold with the operator down: %v\n%s", err, out)
+	}
+	if f.now != start {
+		t.Fatalf("hold waited %s with the operator down", f.now.Sub(start))
+	}
+	until := "until " + start.Add(2*time.Hour).Format(time.RFC3339)
+	if got := rsSortedCopy(f.writesOf("hold")); strings.Join(got, ",") != strings.Join(held, ",") {
+		t.Fatalf("moved %v, want the held %v", got, held)
+	}
+	for _, w := range f.writes {
+		if !strings.HasSuffix(w, " "+until) {
+			t.Fatalf("write %q does not end at %s", w, until)
+		}
+	}
+	if !strings.Contains(out, "does not wait") {
+		t.Fatalf("hold does not say it skips the wait:\n%s", out)
+	}
+
+	f.operator, op.ready, op.stuckReady = true, 1, false
+	f.advance(time.Minute)
+	if f.w(rsDeployment, "echo", "echo-0").replicas != 0 {
+		t.Fatal("the operator restored a held namespace after the end time moved")
+	}
+
+	f.operator, op.ready, op.stuckReady = false, 0, true
+	f.app("newapp", "4-nice-to-have", 1)
+	f.writes = nil
+	out, err = rsRunHold(t, f, rsHoldOpts{For: 2 * time.Hour})
+	if err == nil || errors.Is(err, errRsRefused) {
+		t.Fatalf("hold with an unheld namespace: err %v, want a non-refused error\n%s", err, out)
+	}
+	if got := f.writesOf("hold"); slices.Contains(got, "newapp") || len(got) != len(held) {
+		t.Fatalf("hold wrote %v, want only the held %v", got, held)
+	}
+	if !strings.Contains(out, "newapp") {
+		t.Fatalf("hold does not name the unheld namespace:\n%s", out)
 	}
 }

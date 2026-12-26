@@ -331,15 +331,21 @@ the others:
   The next boot on 2026-12-26 was normal. `homelab restart auto` waits
   through all of this, but the hold's end time does not: once it passes,
   the operator starts every app at once as soon as it runs. Move the end
-  time before that. While the operator is not Ready, `hold` refuses, so
-  set the annotation on the held namespaces directly, and the marker's
-  `until` to match (on 2026-12-26 the hold was moved from 07:58 to 09:58
-  at 07:46, 12 min before the operator came up):
+  time before that, on the devvm:
   ```sh
-  for ns in $(kubectl get ns -o jsonpath='{range .items[?(@.metadata.annotations.downscaler/force-downtime)]}{.metadata.name} {end}'); do
-    kubectl annotate ns "$ns" --overwrite "downscaler/force-downtime=until 2026-12-26T09:58:00Z"
-  done
+  homelab restart hold --auto-release --for 2h
   ```
+  While the operator is not Ready, `hold` moves the end time of each
+  namespace that already carries a hold, ended or not, and holds no other.
+  It does not wait for workloads to stop, and says so in one line. With
+  `--auto-release` the marker keeps its boot IDs and takes the new end
+  time. Without the flag, `hold` removes the marker, and you run `release`
+  yourself. `hold` names each namespace in groups 2 to 4 that carries no
+  hold, and then exits non-zero. If the timer is already running
+  `release`, `hold` fails with "another homelab restart hold or release is
+  running": stop the timer as section 5 says, run `hold`, then start the
+  timer again. On 2026-12-26 the hold was moved from 07:58 to 09:58 at
+  07:46, 12 min before the operator came up.
 
 - **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
   runs `fstrim` on the staging path in `NodeUnstageVolume` before it

@@ -248,10 +248,13 @@ func rsRemoveAutoMarker(path string) error {
 // would stop `auto` from seeing the restart. A marker with no end time
 // (v0.79.0), one whose nodes have all booted again, or one past its 15 min
 // cutoff belongs to a restart that is over, and keeping it would release
-// the new hold at once.
-func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time.Time) rsAutoMarker {
-	if ok && !old.Until.IsZero() && old.rsLive(now) && !rsAutoAllRebooted(old, nodes) &&
-		(old.RestartedAt.IsZero() || now.Sub(old.RestartedAt) < rsAutoGrace) {
+// the new hold at once. A hold that only moved the end time while the
+// operator was not Ready (extended, hold.operator-down) keeps the marker
+// too: release waits for the operator, so that restart is not released.
+func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time.Time, extended bool) rsAutoMarker {
+	underWay := !old.Until.IsZero() && old.rsLive(now) && !rsAutoAllRebooted(old, nodes) &&
+		(old.RestartedAt.IsZero() || now.Sub(old.RestartedAt) < rsAutoGrace)
+	if ok && (extended || underWay) {
 		old.Until = until.UTC()
 		return old
 	}
@@ -262,8 +265,9 @@ func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time
 	return m
 }
 
-// rsArmAutoRelease saves the marker after a hold (hold.auto).
-func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time) error {
+// rsArmAutoRelease saves the marker after a hold (hold.auto). extended is
+// a hold that only moved the end time (hold.operator-down).
+func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time, extended bool) error {
 	path, err := rsAutoMarkerPath()
 	if err != nil {
 		return err
@@ -276,7 +280,7 @@ func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time) 
 	if err != nil {
 		return err
 	}
-	m := rsNextMarker(old, ok, nodes, now, until)
+	m := rsNextMarker(old, ok, nodes, now, until, extended)
 	if len(m.BootIDs) == 0 {
 		return errors.New("auto-release: the cluster lists no node")
 	}
