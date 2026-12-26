@@ -1,6 +1,6 @@
 # Restore VM 300's app data from restic
 
-VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). This runbook restores files from that backup, onto VM 300 or onto a rebuilt Windows.
+VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). This runbook restores files from that backup, onto VM 300 or onto a rebuilt Windows. Its last section copies the user profiles from VM 300 to a new Windows machine.
 
 ## What is in the backup
 
@@ -72,3 +72,184 @@ runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 \
 - VM 300 cannot delete snapshots: a `restic forget` from it gets HTTP 403. Pruning runs on the host (`vm300-restic-prune.timer`, daily 10:00 UTC).
 
 The first backup, on 2026-12-23, read 13,063 files (3.6 GiB) and stored 1.27 GiB in 16 minutes. A test restore of BabyWare, the SQL data and the iVMS client the same day matched the live files.
+
+## Copy the user profiles to a new Windows
+
+This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from VM 300 to the new machine (VM 301, `WINSRV-EVAL`), with each user's own registry settings, so apps open with the same files and settings. The accounts must already exist there and each must have signed in once, so it has its own profile folder and `NTUSER.DAT`. It was rehearsed on 2026-12-26 and runs again at the switch (plan `docs/plans/2026-12-26-vm300-to-server-2025.md`, step 9). A second run copies only what changed and deletes what VM 300 deleted.
+
+### What moves
+
+| Part | How | Left out, and why |
+|---|---|---|
+| Files | robocopy on VM 300 reads a VSS shadow copy and writes to `\\10.0.10.102\C$\Users\<user>` with `/MIR /COPY:DAT /DCOPY:DAT /XJ /B`. Files get the new account's inherited permissions, not VM 300's | registry hive files; `AppData\Local\Temp`; Viber (`ViberPC`, `AppData\Local\Viber*`, `viber-relay`); `OneDrive` (Emo's holds cloud placeholders, which OneDrive downloads again after sign-in); `AppData\Local\Packages` and `Comms` (Store app state, bound to the OS's own app packages); Windows caches bound to the machine (`WebCache`, `INetCache`, `Explorer`, `Notifications`, `Caches`, `Shell`, `WinX`, `WindowsApps` and the rest of the script's list); DPAPI key material (`Protect`, `Credentials`, `Vault`, `Crypto`, `TokenBroker`), which cannot work under a new account SID and would overwrite the new account's own keys; six Windows default shortcuts such as `File Explorer.lnk`, so each OS keeps its own set |
+| Registry | `reg export` of the user's `Software`, `Environment`, `Control Panel`, `Keyboard Layout`, `Console`, `Network`, `AppEvents` and `EUDC`, filtered, then `reg import` into the new user's hive | `Software\Classes` (a separate hive); policies; Active Setup and Windows Installer state; sign-in token stores (`IdentityCRL`, `AuthCookies`, `NGC`); certificate stores; OneDrive; Start and taskbar layout (`CloudStore`, `Taskband`, `StuckRects3`, `StartPage*`); file and browser defaults (`UserChoice`: the hash includes the SID, so Windows would reset them); printers; `Winlogon` (it records the OS build); mounted volume GUIDs; every key or value that mentions Viber. `Printers`, `System` and `Volatile Environment` are not exported |
+
+### Sign-ins after the copy
+
+DPAPI binds a Windows secret to the account SID and its password-derived master key. The new accounts have new SIDs, so every DPAPI secret stays behind, even where the password is the same. Plain files move and keep working.
+
+| App | Users | Survives | Why |
+|---|---|---|---|
+| Chrome and Edge saved passwords and cookies | all | no | `Local State` keys are DPAPI and app-bound encrypted |
+| Chrome Google sign-in | Emo | no; one sign-in restores it | the token is in the same encrypted store; sync is on, so passwords and bookmarks come back |
+| Edge Microsoft sign-in | Emo, Valia | no; one sign-in restores it | as above; sync is on for both |
+| Windows Credential Manager | all | no | DPAPI blobs, left out |
+| OneDrive | wizard, Emo | no | token in Credential Manager; OneDrive downloads the folder again after sign-in |
+| Git (`credential.helper store`) | wizard, Emo | yes | plain `.git-credentials` |
+| Windows T3 (`.t3`) | wizard, Emo | yes | plain files, no DPAPI header. The new machine's T3 then has VM 300's identity; that is harmless while the `t3-windows` routes point at 192.168.1.230 |
+| immich-go | wizard | yes | plain `immich-go.json` with the API key |
+| adb and the Android emulator | wizard | yes | plain `.android\adbkey` and `.emulator_console_auth_token` |
+| Bambu Studio | wizard | unknown | `BambuNetworkEngine.conf` is encrypted by Bambu's network plugin, not by DPAPI; test it once Bambu Studio is installed |
+| Claude Code | wizard, Emo | nothing to carry | neither profile has a credentials file |
+| iVMS-4200, BabyWare, Microinvest TRZ | Emo, Valia | not in the profile | their logins and settings are in their install folders, `C:\Users\Public`, `C:\ProgramData` and SQL Server |
+| Viber | wizard, Emo | left out | its key is bound to the hardware; each account links again at the switch |
+
+### Steps
+
+Run from the devvm. A pull from VM 301 cannot read other users' files: over the network Windows takes admin rights away from a local account (remote UAC; `LocalAccountTokenFilterPolicy` is unset on both machines). So VM 300 pushes, signed in to the share as VM 301's built-in `Administrator` (Vault `secret/windows-server-eval`, `administrator_password`), which keeps its admin rights.
+
+1. `presence claim vm301:profiles --purpose "..."`. Sign everyone out of VM 301: `quser` must list none of the three. A signed-in user's apps hold files open, the T3 logon task among them, and a loaded hive cannot be loaded again.
+2. On VM 300, take one shadow copy and link it. Write down its ID for step 7:
+
+   ```powershell
+   $r = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{Volume='C:\'; Context='ClientAccessible'}
+   $s = Get-CimInstance Win32_ShadowCopy | ? ID -eq $r.ShadowID
+   cmd /c mklink /d C:\Windows\Temp\p300vss "$($s.DeviceObject)\"
+   $s.ID
+   ```
+
+3. Save the copy script below as `C:\Windows\Temp\profile-copy.ps1` on VM 300 and run it per user. The password goes in on stdin, so it is in no command line. On a second run, run `-Mode List` first: its `*EXTRA` lines are what `/MIR` will delete on VM 301.
+
+   ```sh
+   vault kv get -field=administrator_password secret/windows-server-eval | ssh wizard@192.168.1.230 \
+     'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.102\C$\Users\Emo -Mode Copy'
+   ```
+
+   SMB credentials belong to one logon session, and each SSH login is a new session, so the script maps the share every time. `Get-SmbConnection` also lists other sessions' connections; testing it instead of mapping leads to "Access is denied".
+
+4. On VM 301, run the owner script below per user. The copy creates files owned by `BUILTIN\Administrators`; on VM 300 the user owned them. The script changes only those, because Windows gives a few profile files to `SYSTEM` on purpose.
+5. Registry, per user:
+   - Export on VM 300: `reg export "HKU\<old SID>\<subtree>" C:\Windows\Temp\p300reg\<user>-<subtree>.reg /y` for each subtree in the table, while the user is signed in there. For a signed-out user, copy `NTUSER.DAT`, `ntuser.dat.LOG1` and `ntuser.dat.LOG2` from the shadow to VM 301, `reg load HKU\p300_<user>` the copy there and export from it, so VM 300's registry is not touched.
+   - Filter on the devvm with the filter script below: `regfilter.py import-<user>.reg <old root> <new root> <old SID> <new SID> <user>-*.reg`. The new root is `p301_<user>`, or the new SID for a user whose hive is loaded.
+   - Import on VM 301. Signed out: copy `C:\Users\<user>\NTUSER.DAT` aside as a backup, `reg load HKU\p301_<user> C:\Users\<user>\NTUSER.DAT`, `reg import import-<user>.reg`, `reg unload HKU\p301_<user>`. A hive already loaded by an SSH login (wizard's) cannot be loaded twice: `reg save` it as the backup and import into `HKU\<new SID>` directly. `reg import` must end with exit code 0.
+6. Check, per user:
+   - robocopy `/L` manifests of both sides with the same exclusions: file count, bytes and every file's size must match, apart from files Windows rewrites at sign-in.
+   - SHA-256 of a few files on both sides, big ones and ones with Cyrillic names among them.
+   - `reg query` of `Environment`, `Keyboard Layout\Preload` and one app key.
+   - Sign the user in over RDP once. The desktop must show their files and wallpaper, and `Win32_UserProfile.Status` must be 0 (not a temporary profile). The first sign-in after the import took about two minutes before the taskbar appeared.
+7. Clean up on VM 300: `cmd /c rmdir C:\Windows\Temp\p300vss` first (it removes only the link; `Remove-Item -Recurse` would walk into the shadow), then `Get-CimInstance Win32_ShadowCopy | ? ID -eq '<ID>' | Remove-CimInstance`, then the temporary files on both machines.
+
+### Rehearsal, 2026-12-26
+
+| User | Files | Size | Copy time | Registry keys imported |
+|---|---|---|---|---|
+| wizard | 69,086 | 39.0 GiB | 94 min | 3,278 |
+| Emo | 33,872 | 3.2 GiB | 7 min | 3,051 |
+| Valia | 5,687 | 1.9 GiB | 4 min | 2,255 |
+
+The copy ran at 11 to 20 MB/s, limited by the disks: both VMs' disks are on the same `local-lvm` pool, and VM 300's is an emulated SATA disk. wizard's `Downloads\Eli.zip` (23 GiB) took most of his 94 minutes. A second run copies only changed files, but robocopy still compares every file: Valia's 5,700 files took 15 seconds, so expect about 3 minutes for wizard and 2 for Emo, plus the changed files. The registry export, filter and import take under a minute per user. After the copy the two sides matched file for file; the only differences were files that Windows, Edge and T3 rewrote at the check sign-in. No profile has a path longer than 260 characters; the longest is 256.
+
+### Scripts
+
+The copy script, `profile-copy.ps1`. `-Mode Measure` counts the files and bytes the copy covers, on either machine:
+
+```powershell
+param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List')
+$ErrorActionPreference = 'Stop'
+if ($Dst -like '\\*') {
+  $share = ($Dst -split '\\')[0..3] -join '\'
+  $pw = [Console]::In.ReadLine()
+  try { New-SmbMapping -RemotePath $share -UserName 'WINSRV-EVAL\Administrator' -Password $pw -Persistent $false -ea Stop | Out-Null } catch { "smb mapping: $_" }
+  Remove-Variable pw
+}
+$xd = @('OneDrive', 'AppData\Local\Temp',
+  'AppData\Local\Viber', 'AppData\Local\Viber Media S.à r.l', 'AppData\Local\ViberInstaller', 'AppData\Local\viber-relay', 'AppData\Roaming\ViberPC',
+  'AppData\Local\Packages', 'AppData\Local\Comms', 'AppData\Local\ConnectedDevicesPlatform', 'AppData\Local\D3DSCache',
+  'AppData\Local\PeerDistRepub', 'AppData\Local\PlaceholderTileLogoFolder',
+  'AppData\Local\Microsoft\WindowsApps', 'AppData\Local\Microsoft\OneDrive', 'AppData\Local\Microsoft\TokenBroker',
+  'AppData\Local\Microsoft\Credentials', 'AppData\Local\Microsoft\Vault',
+  'AppData\Local\Microsoft\Windows\WebCache', 'AppData\Local\Microsoft\Windows\INetCache', 'AppData\Local\Microsoft\Windows\INetCookies',
+  'AppData\Local\Microsoft\Windows\History', 'AppData\Local\Microsoft\Windows\Explorer', 'AppData\Local\Microsoft\Windows\Caches',
+  'AppData\Local\Microsoft\Windows\Notifications', 'AppData\Local\Microsoft\Windows\ActionCenterCache', 'AppData\Local\Microsoft\Windows\Shell',
+  'AppData\Local\Microsoft\Windows\WinX', 'AppData\Local\Microsoft\Windows\Application Shortcuts', 'AppData\Local\Microsoft\Windows\CloudStore',
+  'AppData\Local\Microsoft\Windows\IECompatCache', 'AppData\Local\Microsoft\Windows\IECompatUaCache', 'AppData\Local\Microsoft\Windows\AppCache',
+  'AppData\Local\Microsoft\Windows\Burn', 'AppData\Local\Microsoft\Windows\SettingSync', 'AppData\Local\Microsoft\Windows\CloudAPCache',
+  'AppData\Roaming\Microsoft\Protect', 'AppData\Roaming\Microsoft\Credentials', 'AppData\Roaming\Microsoft\Vault', 'AppData\Roaming\Microsoft\Crypto'
+) | % { "$Src\$_" }
+$xf = @('NTUSER.DAT*', 'ntuser.ini', 'ntuser.pol', 'UsrClass.dat*', "$Src\AppData\Local\IconCache.db",
+  'File Explorer.lnk', 'Administrative Tools.lnk', 'Control Panel.lnk', 'Server Manager.lnk', 'LiveCaptions.lnk', 'VoiceAccess.lnk')
+$log = "C:\Windows\Temp\p300-$Mode-$(Split-Path $Src -Leaf).log"
+$common = @('/COPY:DAT', '/DCOPY:DAT', '/XJ', '/B', '/R:1', '/W:1', '/NP', "/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
+$extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', '/MT:16', '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]
+& robocopy.exe $Src $Dst @common @extra | Out-Null
+"robocopy exit=$LASTEXITCODE (0 to 7 is success) log=$log"
+Get-Content -Encoding Unicode $log | Select-String '^\s+(Dirs|Files|Bytes|Times) :\s+\d|ERROR \d+|\*EXTRA' | % Line
+```
+
+The owner script, run elevated on VM 301 with `-User <name>`:
+
+```powershell
+param([Parameter(Mandatory)][string]$User)
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Priv {
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr h, int acc, out IntPtr tok);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool LookupPrivilegeValue(string s, string n, out long luid);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool AdjustTokenPrivileges(IntPtr tok, bool all, ref TP n, int len, IntPtr p, IntPtr r);
+  [StructLayout(LayoutKind.Sequential, Pack=1)] struct TP { public int Count; public long Luid; public int Attr; }
+  public static bool Enable(string name) { IntPtr t; if (!OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, 0x28, out t)) return false;
+    TP tp = new TP(); tp.Count = 1; tp.Attr = 2; if (!LookupPrivilegeValue(null, name, out tp.Luid)) return false;
+    return AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero) && Marshal.GetLastWin32Error() == 0; }
+}
+'@
+if (-not [Priv]::Enable('SeRestorePrivilege')) { throw 'could not enable SeRestorePrivilege' }
+$owner = New-Object Security.Principal.NTAccount("$env:COMPUTERNAME\$User")
+Get-ChildItem -Force -Recurse -Attributes !ReparsePoint "C:\Users\$User" -ea 0 | % {
+  $acl = if ($_.PSIsContainer) { [IO.Directory]::GetAccessControl($_.FullName, 'Owner') } else { [IO.File]::GetAccessControl($_.FullName, 'Owner') }
+  if ($acl.GetOwner([Security.Principal.NTAccount]).Value -eq 'BUILTIN\Administrators') {
+    $acl.SetOwner($owner)
+    if ($_.PSIsContainer) { [IO.Directory]::SetAccessControl($_.FullName, $acl) } else { [IO.File]::SetAccessControl($_.FullName, $acl) }
+  }
+}
+```
+
+The registry filter, `regfilter.py`, run on the devvm with `python3 -I`:
+
+```python
+import re, sys
+EXCLUDE = [  # key paths relative to the user's root; a match drops the key and its subtree
+    r'Software\\Classes', r'Software\\Policies', r'Software\\Microsoft\\Windows\\CurrentVersion\\Policies',
+    r'Software\\Microsoft\\(Active Setup|Installer|IdentityCRL|AuthCookies|SystemCertificates|Protected Storage System Provider|NGC|XboxLive|OneDrive|SkyDrive)',
+    r'Software\\SyncEngines', r'Software\\Microsoft\\Office\\[^\\]+\\Common\\(Identity|Licensing)',
+    r'Software\\Microsoft\\Windows\\CurrentVersion\\(CloudStore|Group Policy|RunOnce|Authentication|PushNotifications|BackgroundAccessApplications|AppModel|SettingSync|CDP)',
+    r'Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Cached', r'Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Data',
+    r'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\(SessionInfo|MountPoints2|Taskband|StuckRects2|StuckRects3|MMStuckRects3|StartPage|StartPage2|Discardable|VirtualDesktops)',
+    r'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace',
+    r'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\[^\\]+\\UserChoice[^\\]*',
+    r'Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\[^\\]+\\UserChoice[^\\]*',
+    r'Software\\Microsoft\\Windows NT\\CurrentVersion\\(Windows|Devices|PrinterPorts|Winlogon|TileDataModel)',
+    r'Control Panel\\Desktop\\(MuiCached|LanguageConfigurationPending)',
+    r'Software\\Google\\Chrome\\NativeMessagingHosts\\com\.microsoft\.browsercore',  # Windows owns it; its ACL refuses the write
+]
+EXCL = re.compile(r'^(' + '|'.join(EXCLUDE) + r')(\\|$)', re.I)
+VIBER = re.compile('viber', re.I)
+out, old_root, new_root, old_sid, new_sid, *ins = sys.argv[1:]
+prefix = 'HKEY_USERS\\' + old_root
+res = ['Windows Registry Editor Version 5.00', '']
+for path in ins:
+    key, vals = None, []
+    lines = open(path, 'rb').read().decode('utf-16').lstrip('\ufeff').splitlines() + ['[END]']
+    for line in lines:
+        if line.startswith('[') and line.rstrip().endswith(']'):
+            if key is not None:
+                rel = key[len(prefix):].lstrip('\\')
+                if not EXCL.match(rel) and not VIBER.search(rel):
+                    res.append('[HKEY_USERS\\' + new_root + ('\\' + rel if rel else '') + ']')
+                    res += [v.replace(old_sid, new_sid) for v in ('\n'.join(x) for x in vals) if not VIBER.search(v)]
+                    res.append('')
+            key, vals = line.rstrip()[1:-1], []
+        elif line.strip():
+            if line.startswith(('"', '@=')) or not vals: vals.append([line])
+            else: vals[-1].append(line)  # continuation of a long value
+open(out, 'wb').write(('\ufeff' + '\r\n'.join(res) + '\r\n').encode('utf-16-le'))
+```
