@@ -107,19 +107,28 @@ apply, because only `scripts/verify/run` reads those files. A commit that only
 edits verify scripts applies nothing. The runner itself runs in the infra-ci
 image with `KUBECONFIG=$PWD/config` (checked 2026-10-10).
 
-**Renovate rails** (2026-10-10): `default.yml` calls `scripts/renovate-rails`
-in its apply step: `prepare` after stack detection (gate, backup snapshot),
-`finish` after the apply loops (`scripts/verify/run` per stack; on failure
-revert + ignore entry + rollback apply + Slack), `exit` after the state push.
-It acts only on renovate-bot commits not yet verified, tracked by the
-ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A failed
-apply of a stack the rails own does not fail the step, since the rails revert
-it. Runbook: `docs/runbooks/renovate.md` ("Rails").
+**Renovate rails** (2026-10-10; verify split out 2026-12-26): `default.yml`
+calls `scripts/renovate-rails` in its apply step: `prepare` after stack
+detection (gate, backup snapshot, baseline), `settle` after the apply loops,
+`push` (the state push), then `handoff`: one ConfigMap
+`woodpecker/renovate-rails-<pipeline>` pinned to the pushed commit, and a
+manual-event pipeline `.woodpecker/renovate-verify.yml` that verifies each
+stack and on failure reverts (ignore entry, rollback apply, Slack, `broken`
+issue). Pushes do not cancel manual pipelines. An hourly cron
+(`.woodpecker/renovate-redispatch.yml`) restarts a verify that ended before its
+verdict. It acts only on renovate-bot commits not yet handed off, tracked by
+the ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A
+failed apply of a stack the rails own does not fail the step, since the verify
+pipeline reverts it. Push pipelines and verify reverts take the ConfigMap lock
+`woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
+master ends in a commit with the CI skip marker, and the push pipeline's diff base is the previous push pipeline's
+commit. Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
 maintenance crons (drift-detection, provision-user, registry-config-sync,
-pve-nfs-exports-sync, postmortem-todos, router-provision), and the
+pve-nfs-exports-sync, postmortem-todos, router-provision), the Renovate verify
+pipelines (`renovate-verify.yml`, `renovate-redispatch.yml`), and the
 manual `breakglass-infra-ci.yml`. **No build/test pipeline on any repo — do not
 (re)introduce one.** (`.woodpecker/k8s-portal.yml`, the last in-cluster image
 build, was removed 2026-06-13 — k8s-portal now builds on GHA → ghcr, see

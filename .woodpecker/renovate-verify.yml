@@ -1,0 +1,122 @@
+# Renovate rails, verify stage (ADR-0030, amended 2026-12-26; runbook
+# docs/runbooks/renovate.md "Rails").
+#
+# The push pipeline (default.yml) prepares and applies a Renovate bump, pushes
+# its state, and hands the verify off: it writes the rails workspace into one
+# ConfigMap woodpecker/renovate-rails-<push pipeline>, pinned to the commit it
+# pushed, and starts this pipeline through the Woodpecker API:
+#
+#   POST /api/repos/82/pipelines
+#   {"branch":"master","variables":{"PIPELINE":"renovate-verify",
+#     "RAILS_HANDOFF":"renovate-rails-<n>"}}
+#
+# Woodpecker cancels running push pipelines on each push
+# (cancel_previous_pipeline_events = push, pull_request), never a manual one,
+# so a human push no longer cancels a bump's 10-minute alert watch or waits
+# for it. This pipeline claims the hand-off, checks out the pinned commit,
+# verifies each stack, reverts a failed bump on the newest master, applies the
+# reverted tree, pushes (CI skip marker on the head), and deletes the
+# hand-off. A reverted bump turns this pipeline red; InfraCIRed reads push
+# pipelines only.
+#
+# renovate-redispatch.yml (hourly cron) starts this pipeline again for a
+# hand-off whose verify pipeline ended before its verdict.
+
+when:
+  - event: manual
+    evaluate: 'PIPELINE == "renovate-verify" && RAILS_HANDOFF != ""'
+
+# Same as default.yml: the clone asks for the verify step's memory so the
+# local-path workspace PVC binds on a node where that step fits (a rollback
+# apply runs terragrunt). The verify step checks out the pinned commit itself.
+clone:
+  git:
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 100
+      attempts: 5
+      backoff: 10s
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: 3Gi
+          limits:
+            memory: 6Gi
+
+steps:
+  - name: verify
+    image: ghcr.io/viktorbarzin/infra-ci:latest
+    pull: true
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: 3Gi
+          limits:
+            memory: 6Gi
+    environment:
+      SLACK_WEBHOOK:
+        from_secret: slack_webhook
+      VAULT_ADDR: http://vault-active.vault.svc.cluster.local:8200
+      # Rollback applies wait for state locks like the push pipeline's.
+      TG_LOCK_TIMEOUT: 10m
+      TG_VAULT_LOCK_WAIT: "600"
+    commands:
+      # git-crypt unlock, Vault login and kubeconfig: the same as default.yml.
+      - |
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        curl -sk "https://10.0.20.100:6443/api/v1/namespaces/woodpecker/secrets/git-crypt-key" \
+          -H "Authorization:Bearer $SA_TOKEN" | jq -r .data.key | base64 -d > /tmp/key
+        git-crypt unlock /tmp/key && rm /tmp/key
+      - |
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        VAULT_TOKEN=$(curl -s -X POST "$VAULT_ADDR/v1/auth/kubernetes/login" \
+          -d "{\"role\":\"ci\",\"jwt\":\"$SA_TOKEN\"}" | jq -r .auth.client_token)
+        if [ -z "$VAULT_TOKEN" ] || [ "$VAULT_TOKEN" = "null" ]; then
+          echo "ERROR: Vault K8s auth failed (role=ci, ns=woodpecker)" >&2
+          exit 1
+        fi
+        (umask 077; printf '%s' "$VAULT_TOKEN" > "$HOME/.vault-token")
+      - |
+        cat > config <<'EOF'
+        apiVersion: v1
+        kind: Config
+        clusters:
+          - name: kubernetes
+            cluster:
+              server: https://10.0.20.100:6443
+              certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        contexts:
+          - name: ci
+            context:
+              cluster: kubernetes
+              user: ci
+        current-context: ci
+        users:
+          - name: ci
+            user:
+              tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+        EOF
+        chmod 600 config
+        kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
+      # Claim the hand-off (a second pipeline for it stops as a duplicate),
+      # check out its pinned commit, verify, revert on the newest master if a
+      # check the bump broke fails, push, delete the hand-off.
+      - bash scripts/renovate-rails verify
+      # Red when a bump was reverted, rolled forward, or could not be handled.
+      - bash scripts/renovate-rails exit
+
+  - name: notify-failure
+    image: curlimages/curl
+    when:
+      - status: [failure]
+    environment:
+      SLACK_WEBHOOK:
+        from_secret: slack_webhook
+    commands:
+      - |
+        curl -s -X POST -H 'Content-type: application/json' \
+          --data "{\"text\":\":red_circle: Woodpecker CI: Renovate verify pipeline $CI_PIPELINE_NUMBER FAILED: $CI_PIPELINE_URL\"}" \
+          "$SLACK_WEBHOOK" || true

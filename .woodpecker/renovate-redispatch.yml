@@ -1,0 +1,62 @@
+# Renovate rails: hourly redispatch of verify pipelines (runbook
+# docs/runbooks/renovate.md "Rails").
+#
+# A push pipeline hands a bump's verify to .woodpecker/renovate-verify.yml
+# through a ConfigMap woodpecker/renovate-rails-<push pipeline>, which the
+# verify pipeline deletes after its verdict. A hand-off can be left without a
+# running verify pipeline: the verify was killed (timeout, agent loss) or the
+# push pipeline stopped between writing the hand-off and starting the verify.
+# Every hour this starts a verify pipeline for each such hand-off. The next
+# push pipeline does the same. Idempotent: a hand-off records its verify
+# pipeline, and a live one is left alone.
+#
+# The cron `renovate-rails-redispatch` on repo 82 (schedule "17 * * * *") was
+# created through the Woodpecker cron API, like the crons on repo 1; it is not
+# in Terraform. Recreate it with:
+#   POST /api/repos/82/cron {"name":"renovate-rails-redispatch",
+#     "schedule":"17 * * * *","branch":"master","enabled":true}
+
+when:
+  - event: cron
+    cron: renovate-rails-redispatch
+
+clone:
+  git:
+    image: woodpeckerci/plugin-git
+    settings:
+      depth: 1
+      attempts: 3
+
+steps:
+  - name: redispatch
+    image: ghcr.io/viktorbarzin/infra-ci:latest
+    pull: true
+    environment:
+      VAULT_ADDR: http://vault-active.vault.svc.cluster.local:8200
+    commands:
+      # Vault login as in default.yml: the woodpecker_api_token that starts a
+      # pipeline is in secret/ci/global. kubectl uses the step pod's service
+      # account (the woodpecker default SA, cluster-admin).
+      - |
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        VAULT_TOKEN=$(curl -s -X POST "$VAULT_ADDR/v1/auth/kubernetes/login" \
+          -d "{\"role\":\"ci\",\"jwt\":\"$SA_TOKEN\"}" | jq -r .auth.client_token)
+        if [ -z "$VAULT_TOKEN" ] || [ "$VAULT_TOKEN" = "null" ]; then
+          echo "ERROR: Vault K8s auth failed (role=ci, ns=woodpecker)" >&2
+          exit 1
+        fi
+        (umask 077; printf '%s' "$VAULT_TOKEN" > "$HOME/.vault-token")
+      - bash scripts/renovate-rails redispatch
+
+  - name: notify-failure
+    image: curlimages/curl
+    when:
+      - status: [failure]
+    environment:
+      SLACK_WEBHOOK:
+        from_secret: slack_webhook
+    commands:
+      - |
+        curl -s -X POST -H 'Content-type: application/json' \
+          --data "{\"text\":\":red_circle: Woodpecker CI: Renovate redispatch FAILED, a hand-off may have no verify pipeline: $CI_PIPELINE_URL\"}" \
+          "$SLACK_WEBHOOK" || true
