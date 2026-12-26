@@ -56,21 +56,28 @@ type bootState struct {
 }
 
 type bootWindow struct {
-	OpenedAt        int64            `json:"opened_at"`
-	Reason          string           `json:"reason"`
-	Drill           bool             `json:"drill,omitempty"`
-	DryRun          bool             `json:"dry_run,omitempty"`
-	BootID          string           `json:"boot_id,omitempty"` // the boot this window watches, once read
-	ProxmoxUpAt     int64            `json:"proxmox_up_at,omitempty"`
-	ForceRestartAt  int64            `json:"force_restart_at,omitempty"`
-	RestartBootSeen bool             `json:"restart_boot_seen,omitempty"`
-	NeedsHuman      bool             `json:"needs_human,omitempty"`
-	VMsUp           bool             `json:"vms_up,omitempty"`
-	NodesReady      bool             `json:"nodes_ready,omitempty"`
-	UPSWaitPosted   bool             `json:"ups_wait_posted,omitempty"`
-	Healed          map[string]int64 `json:"healed,omitempty"`  // heal key -> when it was taken
-	Would           map[string]bool  `json:"would,omitempty"`   // heal keys reported as "would"
-	Suspect         map[string]int64 `json:"suspect,omitempty"` // VM reset key -> the run it first looked hung
+	OpenedAt        int64  `json:"opened_at"`
+	Reason          string `json:"reason"`
+	Drill           bool   `json:"drill,omitempty"`
+	DryRun          bool   `json:"dry_run,omitempty"`
+	BootID          string `json:"boot_id,omitempty"` // the boot this window watches, once read
+	ProxmoxUpAt     int64  `json:"proxmox_up_at,omitempty"`
+	ForceRestartAt  int64  `json:"force_restart_at,omitempty"`
+	RestartBootSeen bool   `json:"restart_boot_seen,omitempty"`
+	NeedsHuman      bool   `json:"needs_human,omitempty"`
+	VMsUp           bool   `json:"vms_up,omitempty"`
+	NodesReady      bool   `json:"nodes_ready,omitempty"`
+	UPSWaitPosted   bool   `json:"ups_wait_posted,omitempty"`
+	// SilentSince: the first run of the current stretch in which :8006 and
+	// the ssh wrapper were both silent after the host had answered in this
+	// window (watchdog.host-heal); 0 while either answers.
+	SilentSince int64 `json:"silent_since,omitempty"`
+	// GuestsAnswered: the host heal found the host running its VMs and
+	// reported it instead (watchdog.guests-answer).
+	GuestsAnswered bool             `json:"guests_answered,omitempty"`
+	Healed         map[string]int64 `json:"healed,omitempty"`  // heal key -> when it was taken
+	Would          map[string]bool  `json:"would,omitempty"`   // heal keys reported as "would"
+	Suspect        map[string]int64 `json:"suspect,omitempty"` // VM reset key -> the run it first looked hung
 }
 
 type bootReport struct {
@@ -110,13 +117,16 @@ type bootObs struct {
 	// GuestsAnswer: OPNsense's DNS or Home Assistant's HTTP answered while
 	// :8006 was silent, so the host is running its VMs (watchdog.guests-answer).
 	GuestsAnswer bool
-	VMsKnown     bool
-	VMs          []vmObs
-	Nodes        map[string]bool // node name -> Ready; nil when the API server did not answer
-	HeldKnown    bool
-	Held         []string // namespaces carrying downscaler/force-downtime
-	UPSGate      bool     // the power logic's power-on gate passes
-	UPSWhy       string   // why it does not
+	// IDRACJob: an iDRAC job running now, such as a firmware flash, read
+	// while :8006 was silent in a window (watchdog.idrac-job).
+	IDRACJob  string
+	VMsKnown  bool
+	VMs       []vmObs
+	Nodes     map[string]bool // node name -> Ready; nil when the API server did not answer
+	HeldKnown bool
+	Held      []string // namespaces carrying downscaler/force-downtime
+	UPSGate   bool     // the power logic's power-on gate passes
+	UPSWhy    string   // why it does not
 }
 
 type vmObs struct {
@@ -252,6 +262,16 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 		st.BootID = o.BootID
 	}
 
+	// watchdog.drill-gives-way: a drill window that had the host answering
+	// and now sees :8006 and ssh silent may be watching a real hang, which a
+	// drill window would never heal.
+	if w := st.Window; w != nil && w.Drill && w.BootID != "" && o.BootID == "" && !o.PVEUp {
+		st.note(now, "the host went silent during a drill: the drill window closes")
+		st.Window = nil
+		st.openWindow(now, "Proxmox and ssh silent", false, false)
+		st.note(now, "Proxmox (:8006) and the host's ssh are silent with power On: boot window open")
+	}
+
 	// watchdog.not-a-boot: a window whose host has been up far longer than
 	// the window opened on a network blip, a stale state file or a stale
 	// power reading, not on a boot. It acts on nothing.
@@ -312,14 +332,30 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			st.note(now, d.NeedsHuman)
 		}
 		st.Window = nil
-		st.SilentHeld = o.BootID == "" && !o.PVEUp
+		// watchdog.heals-once-per-hang: only a window that used its host heal
+		// on this silence holds; one whose heal the UPS gate, a pause or a
+		// drill held back leaves the next window free to send it.
+		st.SilentHeld = !w.Drill && o.BootID == "" && !o.PVEUp && (w.ForceRestartAt > 0 || w.GuestsAnswered)
 		return
 	}
 	if w.NeedsHuman {
 		return
 	}
 
+	// watchdog.host-heal: :8006 has not answered since the window opened,
+	// or :8006 and ssh both went silent after the host had answered.
+	if o.BootID == "" && !o.PVEUp {
+		if w.SilentSince == 0 {
+			w.SilentSince = now
+		}
+	} else {
+		w.SilentSince = 0
+	}
+	downSince := w.SilentSince
 	if w.ProxmoxUpAt == 0 {
+		downSince = w.OpenedAt
+	}
+	if downSince > 0 {
 		if w.ForceRestartAt > 0 {
 			if waited(now, w.ForceRestartAt, restartWait) {
 				w.NeedsHuman = true
@@ -328,15 +364,27 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			}
 			return
 		}
-		if waited(now, w.OpenedAt, hostHealWait) {
-			if o.GuestsAnswer && !w.Drill {
+		if w.GuestsAnswered {
+			return
+		}
+		if waited(now, downSince, hostHealWait) {
+			if guestsRun(o) && !w.Drill {
 				// watchdog.guests-answer: the host runs its VMs, so it is not
 				// a hung boot, whatever :8006 and ssh say (pmxcfs down, for one:
 				// root's authorized_keys lives on it). A drill skips this: it
 				// never power-cycles the host anyway.
-				w.NeedsHuman = true
-				d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but OPNsense or Home Assistant answer, so the host runs its VMs; the watchdog does not power-cycle it and acts on nothing more in this window"
+				w.GuestsAnswered = true
+				d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but its VMs run (OPNsense or Home Assistant answer, or the wrapper lists a running VM); the watchdog does not power-cycle the host"
 				st.note(now, d.NeedsHuman)
+				return
+			}
+			if o.IDRACJob != "" {
+				// watchdog.idrac-job: a ForceRestart could cut a firmware
+				// flash short; wait for the job.
+				if !w.Would["idrac-job"] {
+					w.Would["idrac-job"] = true
+					st.note(now, "the host heal waits for an iDRAC job that is running: "+o.IDRACJob)
+				}
 				return
 			}
 			if w.Drill && !w.DryRun {
@@ -354,11 +402,16 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 				}
 				return
 			}
-			d.Heals = []heal{{Kind: healHostRestart, Why: fmt.Sprintf("Proxmox (:8006) silent %s after the window opened", fmtDur(age))}}
+			why := fmt.Sprintf("Proxmox (:8006) silent %s after the window opened", fmtDur(age))
+			if w.ProxmoxUpAt > 0 {
+				why = fmt.Sprintf("Proxmox (:8006) and the host's ssh silent for %s after they had answered", fmtDur(now-downSince))
+			}
+			d.Heals = []heal{{Kind: healHostRestart, Why: why}}
 		}
 		return
 	}
 	if !o.VMsKnown {
+		clear(w.Suspect) // a run that could not see the VMs breaks "two runs in a row"
 		return
 	}
 
@@ -378,9 +431,8 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			delete(w.Suspect, h.key())
 			continue
 		case h.Why == "":
-			if !vm.Agent || vm.AgentKnown {
-				delete(w.Suspect, h.key())
-			}
+			// Healthy or unknown: either way not hung on two runs in a row.
+			delete(w.Suspect, h.key())
 			continue
 		case w.Suspect[h.key()] == 0:
 			// watchdog.vm-hung-twice: one run that sees a VM hung only marks
@@ -414,6 +466,20 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			d.Heals = append(d.Heals, h)
 		}
 	}
+}
+
+// guestsRun is true when the host shows it runs its VMs: OPNsense or Home
+// Assistant answered, or the wrapper listed a running boot VM.
+func guestsRun(o bootObs) bool {
+	if o.GuestsAnswer {
+		return true
+	}
+	for _, vm := range o.VMs {
+		if o.VMsKnown && vm.Status == "running" {
+			return true
+		}
+	}
+	return false
 }
 
 // waited is true once wait has passed since t, less runSlack.

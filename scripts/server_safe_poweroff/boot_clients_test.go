@@ -50,3 +50,26 @@ func TestForgejoClientRefusal(t *testing.T) { // issue.queue
 		t.Fatalf("403: err %v, want refused", err)
 	}
 }
+
+// Only Forgejo's own JSON 404 means an issue is gone; Traefik's plain-text 404
+// while Forgejo starts is an outage, so the queue keeps the issue's number.
+func TestForgejoClientNotFound(t *testing.T) { // issue.repeat
+	for _, c := range []struct {
+		ctype string
+		gone  bool
+	}{
+		{"application/json;charset=utf-8", true},
+		{"text/plain; charset=utf-8", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", c.ctype)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`404 page not found`))
+		}))
+		_, err := forgejoClient{base: srv.URL, repo: "viktor/infra", token: "x", http: srv.Client()}.issueOpen(7)
+		srv.Close()
+		if err == nil || errors.Is(err, errGone) != c.gone {
+			t.Errorf("404 %s: err %v, want gone=%v", c.ctype, err, c.gone)
+		}
+	}
+}

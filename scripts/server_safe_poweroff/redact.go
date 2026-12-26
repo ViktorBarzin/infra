@@ -26,10 +26,13 @@ var redactions = func() []redaction {
 		{expr: `(?i)--(?:password|passwd|token|secret|api-key|access-key)[= ]([^\s"']+)`, replace: `[REDACTED]`},
 		// Beyond promtail's:
 		{expr: `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`, replace: `[REDACTED]`},
-		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]+:([^\s@/]+)@`, replace: `[REDACTED]`},
-		{expr: `(?i)[a-z0-9_.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|_key)[a-z0-9_.-]*["']?\s*[:=]\s*["']?([^\s"',}\[\]]+)`, replace: `[REDACTED]`},
+		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]+:([^\s/]+)@`, replace: `[REDACTED]`},
+		{expr: `(?i)[a-z0-9_.-]*(?:pass|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|_key)[a-z0-9_.-]*["']?\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\s"',}\[\]]+))`, replace: `[REDACTED]`},
+		{expr: `(?i)\b(?:set-)?cookie:\s*([^\r\n]+)`, replace: `[REDACTED]`},
+		{expr: `(?:^|\s)(?:-u\s*|--user[= ])[^\s:]+:([^\s"']+)`, replace: `[REDACTED]`},
 		{expr: `(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{8,})`, replace: `[REDACTED]`},
-		{expr: `\b((?:gh[pousr]_|github_pat_|glpat-|xox[abposr]-|sk-)[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16})`, replace: `[REDACTED]`},
+		{expr: `(?i)\btoken\s+([0-9a-f]{32,})`, replace: `[REDACTED]`},
+		{expr: `\b((?:gh[pousr]_|github_pat_|glpat-|glsa_|xox[abposr]-|xapp-|tskey-|sk-|hv[sb]\.)[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16})`, replace: `[REDACTED]`},
 	}
 	for i := range rs {
 		rs[i].re = regexp.MustCompile(rs[i].expr)

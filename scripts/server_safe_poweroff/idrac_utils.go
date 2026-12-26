@@ -119,6 +119,50 @@ type idracClient struct{ cred idracCredentials }
 
 func (c idracClient) forceRestart() error { return performResetType(c.cred, ForceRestart) }
 
+// idracJob is one entry of the iDRAC's job queue.
+type idracJob struct {
+	ID       string `json:"Id"`
+	Name     string `json:"Name"`
+	JobState string `json:"JobState"`
+}
+
+// runningJob names an iDRAC job that is running now, such as a firmware
+// update the Lifecycle Controller flashes during a boot, or returns "". A
+// ForceRestart in the middle of one can leave a part with half its firmware
+// (watchdog.idrac-job).
+func (c idracClient) runningJob() (string, error) {
+	req, err := http.NewRequest("GET", c.cred.url+"/redfish/v1/Managers/iDRAC.Embedded.1/Jobs?$expand=*($levels=1)", nil)
+	if err != nil {
+		return "", err
+	}
+	req.SetBasicAuth(c.cred.username, c.cred.password)
+	req.Header.Set("Accept", "application/json")
+	resp, err := idracHTTPClient().Do(req)
+	if err != nil {
+		return "", fmt.Errorf("iDRAC jobs: %v", err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Members []idracJob `json:"Members"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return "", fmt.Errorf("iDRAC jobs: HTTP %d: %v", resp.StatusCode, err)
+	}
+	return runningJobOf(body.Members), nil
+}
+
+// runningJobOf is the first job in a running state. A job that is only
+// scheduled does not count: one that never runs would block the heal forever.
+func runningJobOf(jobs []idracJob) string {
+	for _, j := range jobs {
+		switch strings.ToLower(j.JobState) {
+		case "running", "downloading", "starting":
+			return fmt.Sprintf("%s %s (%s)", j.ID, j.Name, j.JobState)
+		}
+	}
+	return ""
+}
+
 // lifecycleSince returns the lifecycle log entries created at or after since,
 // oldest first, without the login and logout entries that the NAS and Home
 // Assistant add every few minutes. It reads at most 8 pages of 50, newest

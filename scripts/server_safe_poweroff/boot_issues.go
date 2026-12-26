@@ -240,7 +240,10 @@ func (f forgejoClient) do(method, path string, in, out any) error {
 	if refusedStatus(resp.StatusCode) {
 		return fmt.Errorf("Forgejo %s %s: HTTP %d: %w", method, path, resp.StatusCode, errRefused)
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+	// Only Forgejo's own JSON 404 means the issue is gone. Traefik answers a
+	// plain-text 404 while Forgejo's pod is not Ready after a boot.
+	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		return fmt.Errorf("Forgejo %s %s: HTTP %d: %w", method, path, resp.StatusCode, errGone)
 	}
 	if resp.StatusCode >= 300 {

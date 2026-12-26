@@ -956,11 +956,16 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 - **Guards against a false heal**:
   - a window whose host has been up 30 min longer than the window closes
     as "not a boot", so a network blip or a stale state file heals nothing;
-  - no ForceRestart while OPNsense or Home Assistant answer: the host runs
-    its VMs, so it reports "needs a human" instead (pmxcfs down takes root's
-    `authorized_keys` and so the wrapper with it);
-  - a host that stays silent after a 2 h window gets no new window until it
-    answers or powers Off, so one hang gets one ForceRestart;
+  - no ForceRestart while OPNsense or Home Assistant answer or a boot VM
+    runs: the host runs its VMs, so it reports "needs a human" instead
+    (pmxcfs down takes root's `authorized_keys` and so the wrapper with it);
+  - no ForceRestart while an iDRAC job runs, such as a firmware flash in
+    the Lifecycle Controller;
+  - a host that hangs after it answered in an open window gets the same
+    heal, 15 min after it went silent; a drill window gives way to it;
+  - a window that sent its ForceRestart and closes with the host still
+    silent stops new windows until the host answers or powers Off, so one
+    hang gets one ForceRestart;
   - a VM is reset only when it looks hung on two runs in a row, and an
     agent ping whose ssh call fails counts as unknown;
   - no node VM is reset when more than half the nodes are NotReady;
