@@ -14,14 +14,14 @@
 #   Grafana (stacks/monitoring) -----HTTP-------> grafana_reader (SELECT claude.pool_requests)
 #   Langfuse (stacks/langfuse) ------HTTP+native-> langfuse (database langfuse only)
 #
-# The netsec database (network IDS data) shares this server but not its
-# backup: backup.sh saves DATABASE claude and the netsec *_hourly rollups; the raw
-# netsec tables stay off NFS and offsite (Viktor, 2026-11-11).
+# The netsec database (network IDS data) and the langfuse database (the
+# Session viewer, ADR-0057, spec 006) share this server and its backup:
+# backup.sh saves the databases claude, langfuse and netsec, raw netsec tables
+# included since 2026-12-26 (ADR-0063). Langfuse creates and migrates its own
+# tables; only the empty database is made here (schema.sql).
 #
-# The langfuse database (the Session viewer, ADR-0057, spec 006) shares this
-# server too, and is not in the backup either: it is a copy, rebuilt by
-# replaying transcripts. Langfuse creates and migrates its own tables; only the
-# empty database is made here (schema.sql).
+# Transcript images are stored once, in claude.images; the view claude.lines
+# puts them back into each line (ADR-0063, schema.sql).
 #
 # Schema: files/schema.sql, run once by the image's initdb on an empty volume.
 # Later schema changes are applied by hand as the default user and copied into
@@ -482,8 +482,10 @@ module "ingress" {
   }
 }
 
-# Nightly native BACKUP to NFS: weekly full (Sunday) plus daily incrementals.
-# Runs as uid 101 so it can prune the directories the server writes.
+# Nightly native BACKUP to NFS: a full on Sunday, then each night an
+# incremental on the night before; a week's chain expires as one unit after
+# 35 days (files/backup.sh). Runs as uid 101 so it can prune and hard-link the
+# directories the server writes.
 resource "kubernetes_cron_job_v1" "backup" {
   metadata {
     name      = "clickhouse-backup"

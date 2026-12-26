@@ -214,8 +214,8 @@ func TestIngestHomeFiles(t *testing.T) {
 	if lines[".claude/history.jsonl"] != 1 || lines[".codex/sessions/2026/11/01/rollout-x.jsonl"] != 1 {
 		t.Errorf("home lines = %v", lines)
 	}
-	if len(fake.rows("lines")) != 1 {
-		t.Errorf("the transcript must still go to claude.lines, got %v", fake.rows("lines"))
+	if len(fake.rows("lines_in")) != 1 {
+		t.Errorf("the transcript must still go to claude.lines_in, got %v", fake.rows("lines_in"))
 	}
 	if n := len(fake.insertsTo("home_files")); n != 1 {
 		t.Errorf("whole files should share one INSERT, got %d", n)

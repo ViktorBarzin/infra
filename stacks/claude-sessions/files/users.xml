@@ -29,6 +29,10 @@
              1.8 GB, the amount max_server_memory_usage rose by for it, so a
              heavy trace view slows Langfuse and leaves the ingest and the
              netsec inserts the 3.4 GB they had before. -->
+        <!-- claude.images_dict reads claude.images with it (schema.sql). -->
+        <images_dict>
+            <readonly>1</readonly>
+        </images_dict>
         <langfuse>
             <readonly>0</readonly>
             <async_insert>1</async_insert>
@@ -55,7 +59,7 @@
             <quota>default</quota>
             <networks><ip>::/0</ip></networks>
             <grants>
-                <query>GRANT INSERT ON claude.lines</query>
+                <query>GRANT INSERT ON claude.lines_in</query>
                 <query>GRANT INSERT ON claude.files</query>
                 <query>GRANT INSERT ON claude.home_files</query>
                 <query>GRANT INSERT ON claude.home_lines</query>
@@ -63,6 +67,21 @@
                 <query>GRANT INSERT ON claude.codex_lines</query>
             </grants>
         </ingest>
+        <!-- The source of the dictionary claude.images_dict, which the view
+             claude.lines uses to put images back (ADR-0063). A dictionary
+             that reads its own server logs in as a user; with a password the
+             password would sit in the dictionary's definition, in schema.sql
+             and in every backup. So this user has none, is accepted only from
+             inside the pod (loopback) and may read claude.images only. -->
+        <images_dict>
+            <no_password/>
+            <profile>images_dict</profile>
+            <quota>default</quota>
+            <networks><ip>::1</ip><ip>127.0.0.1</ip></networks>
+            <grants>
+                <query>GRANT SELECT ON claude.images</query>
+            </grants>
+        </images_dict>
         <reader>
             <password from_env="CLAUDE_SESSIONS_READER_PASSWORD"/>
             <profile>reader</profile>
