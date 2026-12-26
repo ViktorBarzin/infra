@@ -13,14 +13,22 @@
 # travel time refresh), so those need no CronJob. The CronJobs only queue a
 # sweep job and exit; the worker sends the requests to the listing site.
 #
-# Postgres connections (role wrongmove, pg-cluster-v18), against the 31 that
-# bead wm-infra-db recorded:
-#   2 app pods x 5 (pool 4 + 1 LISTEN), 1 surge pod x 5, migrate 1  = 16
-#   worker JOB_POOL_MAX 5                                           =  5
-#   5 scrape CronJobs x JOB_POOL_MAX 2                              = 10
-#   every process at once                                           = 31
-# The CronJobs start 30 minutes apart and the four app-image ones exit
-# within seconds, so at most one runs at a time: the real peak is 23.
+# Postgres connections (role wrongmove, pg-cluster-v18), against its
+# CONNECTION LIMIT of 40 (stacks/dbaas app_databases.tf), from the app code
+# at image 3eb808ea:
+#   a web pod: pool 4, 1 LISTEN, 1 beside the pool (db.server.ts)    =  6
+#   3 web pods, plus 1 surge pod and 1 still draining at a rollout   = 30
+#     (maxSurge 1, preStop 10 s; the surge pod's migrate holds 1
+#     before its app starts, so it adds nothing)
+#   worker JOB_POOL_MAX 5 + 1 for the prepared-row builder            =  6
+#   one scrape CronJob, JOB_POOL_MAX 2                                =  2
+#   worst case                                                        = 38
+# The 2 spare cover a second CronJob. The scrape CronJobs start 30 minutes
+# apart and exit within seconds, so one runs at a time (at most 1 running
+# in the 30 days to 2026-12-26); two start together only when the CronJob
+# controller catches up on missed schedules. Steady state is 24 (3 web
+# pods and the worker, measured 2026-12-26). The limit was 31 until
+# 2026-12-26, sized for 2 web pods of 5.
 # The three copy CronJobs at the end (pool 2 each) run only at cutover, one
 # at a time, while the worker is at 0 replicas and the scrapes are
 # suspended, so they fit inside the worker's share.
