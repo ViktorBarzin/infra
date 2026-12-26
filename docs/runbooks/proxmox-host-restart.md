@@ -382,6 +382,10 @@ the others:
   `ProxmoxCsiUnstageStuck` alert fires for this fault, so it also catches
   it after a single node reboots. During a full host restart Loki may sit
   on the blocked node itself, so do not wait for the alert.
+  Since 2026-12-26 the node plugin runs the upstream `edge` build, which
+  skips the trim when the staging path is not a mount (infra#332), so this
+  should no longer happen. The kill in `release` and the alert stay until
+  the v0.23.1 release replaces `edge`.
 - **The registry cache stack did not start.** `docker-compose-registry` on
   the docker-registry VM is a oneshot `docker compose up` that waits for
   every backend to report healthy. In the boot storm that takes longer

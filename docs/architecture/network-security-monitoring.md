@@ -234,6 +234,10 @@ flowchart TD
   resolvers, Cloudflare and GitHub's own ranges. `lapi_allowlist_dns` adds our
   sites with a dynamic public IPv4: the CronJob (every 5 minutes) resolves
   each name, allowlists the current address and deletes any decision on it.
+  Each run execs into a Ready LAPI pod and retries for up to 3 minutes inside
+  its 240 s deadline: while a LAPI replica starts it re-adds the shared cscli
+  machine, and cscli calls in that window fail with "incorrect Username or
+  Password" (infra#331). A fault that outlasts the retries fails the job.
   Valchedrym (`valchedrym.ddns.net`) needs it because its router forwards WAN
   :443 to Sofia's xray REALITY, a second VPN entrypoint, with masquerade, so
   scans of Valchedrym reach Suricata with Valchedrym as the source

@@ -2218,7 +2218,8 @@ resource "kubernetes_cron_job_v1" "crowdsec_lapi_reconcile" {
       }
 
       spec {
-        backoff_limit           = 1
+        # Retries happen inside the pod (see the script), so one pod per run.
+        backoff_limit           = 0
         active_deadline_seconds = 240
         template {
           metadata {
@@ -2257,23 +2258,53 @@ resource "kubernetes_cron_job_v1" "crowdsec_lapi_reconcile" {
               args = [
                 <<-EOF
                 set -euo pipefail
-                LAPI_POD=$(kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=lapi \
-                  --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
-                [ -n "$LAPI_POD" ] || { echo "no running CrowdSec LAPI pod"; exit 1; }
-                # Password and list go in on stdin, never in the exec command.
-                {
-                  printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
-                  printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
-                  printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
-                  printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
-                  cat /config/allowlist.txt
-                  printf "ALLOWLIST\n"
-                  printf "cat > /tmp/allowlist-dns.txt <<'ALLOWLIST'\n"
-                  cat /config/allowlist-dns.txt
-                  printf "ALLOWLIST\n"
-                  cat /config/lapi-reconcile.sh
-                  printf "rm -f /tmp/allowlist.txt /tmp/allowlist-dns.txt\n"
-                } | kubectl exec -i -n crowdsec "$LAPI_POD" -c crowdsec-lapi -- sh -s
+                # A Ready LAPI pod that is not shutting down.
+                ready_lapi() {
+                  kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=lapi \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
+                    while read -r name ready deleting; do
+                      if [ "$ready" = "True" ] && [ -z "$deleting" ]; then echo "$name"; break; fi
+                    done
+                }
+                reconcile() {
+                  # Password and list go in on stdin, never in the exec command.
+                  {
+                    printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
+                    printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
+                    printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
+                    printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
+                    cat /config/allowlist.txt
+                    printf "ALLOWLIST\n"
+                    printf "cat > /tmp/allowlist-dns.txt <<'ALLOWLIST'\n"
+                    cat /config/allowlist-dns.txt
+                    printf "ALLOWLIST\n"
+                    cat /config/lapi-reconcile.sh
+                    printf "rm -f /tmp/allowlist.txt /tmp/allowlist-dns.txt\n"
+                  } | kubectl exec -i -n crowdsec "$1" -c crowdsec-lapi -- sh -s
+                }
+                # While LAPI restarts, each replica re-adds the shared cscli
+                # machine with --force, and cscli calls in that window get
+                # "incorrect Username or Password" (infra#331). Retry for
+                # 3 minutes, inside the 240 s deadline; a fault that lasts
+                # longer still fails the job. Every step is idempotent.
+                start=$SECONDS
+                attempt=1
+                while :; do
+                  pod=$(ready_lapi) || pod=""
+                  if [ -z "$pod" ]; then
+                    echo "attempt $attempt: no Ready CrowdSec LAPI pod"
+                  elif reconcile "$pod"; then
+                    exit 0
+                  else
+                    echo "attempt $attempt on $pod failed"
+                  fi
+                  if [ $((SECONDS - start)) -ge 180 ]; then
+                    echo "giving up after $((SECONDS - start)) s and $attempt attempts"
+                    exit 1
+                  fi
+                  attempt=$((attempt + 1))
+                  sleep 15
+                done
                 EOF
               ]
 
