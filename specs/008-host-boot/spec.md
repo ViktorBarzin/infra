@@ -178,15 +178,15 @@ The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog pow
 **Host (part A)**
 
 - **boot.skip-mappings**: LVM on the host MUST run `thin_check` with `-q --clear-needs-check-flag --skip-mappings`, in the initramfs and after it, and the initramfs of every installed kernel MUST carry that setting.
-- **boot.udev-timeout**: The kernel command line MUST carry `udev.event_timeout=600`.
-- **snapshot.no-autoactivate**: Every snapshot that `lvm-pvc-snapshot` creates MUST have autoactivation off.
+- **boot.udev-timeout**: The kernel command line of every GRUB entry, recovery modes included, MUST carry `udev.event_timeout=600`.
+- **snapshot.no-autoactivate**: Every snapshot that `lvm-pvc-snapshot` creates MUST have autoactivation off. A snapshot whose autoactivation cannot be turned off MUST count as a failure in the run's status.
 - **snapshot.existing-off**: Every existing PVC snapshot MUST have autoactivation off (213 snapshots on 2026-12-26, 186 of them in VG `pve`, all with it on). A playbook run MUST turn it off on any PVC snapshot found with it on.
 - **snapshot.restore-activates**: `lvm-pvc-snapshot restore` MUST activate the snapshot before it uses it. The nightly snapshot run MUST otherwise stay as it is.
 - **mount.nofail**: `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` MUST mount with `nofail` and a 10 min device timeout, so that a missing volume fails its own mount and not the boot.
-- **mount.backup-guard**: The nightly backup chain and each backup unit that writes under `/mnt/backup` MUST require that mount, so that none writes into an empty mount point. nfs-server MUST keep its requirement on `/srv/nfs` and `/srv/nfs-ssd`.
+- **mount.backup-guard**: The nightly backup chain and each backup unit that writes under `/mnt/backup` MUST require that mount, so that none writes into an empty mount point. Each unit that copies `/srv/nfs` or `/srv/nfs-ssd` with `--delete` (nfs-mirror, offsite-sync-backup) MUST also require the trees it copies, so that an empty source never empties a copy. nfs-change-tracker MUST require all three, so that it never watches an empty mount point. nfs-server MUST keep its requirement on `/srv/nfs` and `/srv/nfs-ssd`. (Found in the build: `nofail` also stops `local-fs.target` waiting for these mounts, so a unit that uses one without this requirement can start before it.)
 - **journal.persistent**: The host journal MUST be kept on disk, at most 256 MB.
 - **journal.snoopy-file**: snoopy MUST write to a file in RAM, kept small by size-capped rotation, and not to the journal.
-- **journal.snoopy-shipped**: snoopy's lines MUST reach Loki with the labels `job="pve-journal"` and `identifier="snoopy"` and the same secret redaction as today, so that the queries in `docs/architecture/monitoring.md` keep working.
+- **journal.snoopy-shipped**: snoopy's lines MUST reach Loki with the labels `job="pve-journal"` and `identifier="snoopy"` and the same secret redaction as today, so that the queries in `docs/architecture/monitoring.md` keep working. The dead-man alert on the host journal (`PveJournalSilent`) MUST watch the journal's own lines, so that snoopy's file cannot hide a journal that stopped shipping.
 - **host.declared**: Each host change above MUST be declared in `playbooks/pve-host.yml` or in a script that the repo deploys to the host, and a `--check --diff` run after the apply MUST be a no-op.
 
 **Boot watchdog (part B)**

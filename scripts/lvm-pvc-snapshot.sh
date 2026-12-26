@@ -18,7 +18,7 @@ RETENTION_DAYS=3  # 7->3 (2026-06-29, code-oflt): fewer thin snapshots = less tm
 MIN_FREE_PCT=10
 PUSHGATEWAY="${LVM_SNAP_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="lvm-pvc-snapshot"
-LOCKFILE="/run/lvm-pvc-snapshot.lock"
+LOCKFILE="${LVM_SNAP_LOCKFILE:-/run/lvm-pvc-snapshot.lock}"
 KUBECONFIG="${KUBECONFIG:-/root/.kube/config}"
 export KUBECONFIG
 
@@ -181,13 +181,25 @@ cmd_snapshot() {
         total=$((total + vg_total))
         log "[${VG}] Found ${vg_total} PVC LVs to snapshot"
 
+        # A snapshot must not activate at boot: with autoactivation on, every
+        # boot activated all of them, 213 on 2026-12-26 (spec 008,
+        # snapshot.no-autoactivate). lvcreate refuses --setautoactivation for
+        # a snapshot ("unsupported with snapshots", LVM 2.03.31), so lvchange
+        # sets it right after. The new snapshot stays active until the next
+        # boot, so daily-backup reads it later in the same night.
         while IFS= read -r lv; do
             local snap_name="${lv}_snap_${snap_ts}"
-            if lvcreate -s -kn -n "${snap_name}" "${VG}/${lv}" >/dev/null 2>&1; then
+            if ! lvcreate -s -kn -n "${snap_name}" "${VG}/${lv}" >/dev/null 2>&1; then
+                warn "  Failed to create snapshot for ${VG}/${lv}"
+                failed=$((failed + 1))
+            elif lvchange --setautoactivation n "${VG}/${snap_name}" >/dev/null 2>&1; then
                 log "  Created: ${VG}/${snap_name}"
                 count=$((count + 1))
             else
-                warn "  Failed to create snapshot for ${VG}/${lv}"
+                # The snapshot is good, so it stays, but the run reports a
+                # failure: it would activate at the next boot. The playbook
+                # turns it off (pve-host.yml, tag host-boot).
+                warn "  Created ${VG}/${snap_name}, but could not turn its autoactivation off"
                 failed=$((failed + 1))
             fi
         done <<< "${lvs_list}"
@@ -458,6 +470,11 @@ cmd_restore() {
         fi
         lvchange -an "${VG}/${pvc_lv}" 2>/dev/null || warn "Could not deactivate — proceeding with caution"
     fi
+
+    # Snapshots have autoactivation off, so after a host boot they are
+    # inactive. Activate this one before it takes the PVC's name.
+    log "Activating ${snapshot_lv}"
+    lvchange -ay "${VG}/${snapshot_lv}" || die "Failed to activate snapshot LV"
 
     # LV swap
     log "Renaming ${pvc_lv} → ${backup_name}"

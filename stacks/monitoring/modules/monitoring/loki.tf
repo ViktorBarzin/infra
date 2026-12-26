@@ -1285,13 +1285,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # The host is never quiet: 653 lines in five minutes measured
               # 2026-09-15, driven by snoopy execve logging, the fan-control
               # loop and a nut-driver restart loop. 30m of silence is dead.
+              #
+              # Since 2026-12-26 (spec 008) the journal is on disk again and
+              # snoopy's lines come from promtail's file job, not the journal,
+              # under the same job label. identifier!="snoopy" keeps this
+              # alert on the journal itself: otherwise snoopy's file would keep
+              # the selector alive while the journal shipped nothing. The
+              # journal without snoopy is about 5,700 lines an hour.
               alert  = "PveJournalSilent"
-              expr   = "absent_over_time({job=\"pve-journal\"}[30m]) == 1"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier!=\"snoopy\"}[30m]) == 1"
               for    = "15m"
               labels = { severity = "critical" }
               annotations = {
                 summary     = "PVE host journal has stopped reaching Loki"
-                description = "No {job=\"pve-journal\"} lines for >45m, so the host's journal, its sshd auth feed and the snoopy command audit are all blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by .woodpecker/pve-scripts-sync.yml. journald is Storage=volatile here, so the journal lives in /run/log/journal and the promtail journal block must leave path UNSET, which follows both locations."
+                description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the promtail journal block must leave path UNSET, which follows both /run/log/journal and /var/log/journal; promtail needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through promtail's snoopy job."
               }
             },
             {
