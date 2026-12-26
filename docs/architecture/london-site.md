@@ -270,9 +270,9 @@ merged away or no longer owned (`presence.follows-merge`). Mosquitto
 (`mosquitto-nossl`) listens on 127.0.0.1 and 192.168.8.1 port 1883, with no
 anonymous login and two users: `site-agent` and `ha-london`, which
 ha-london's MQTT integration uses. The WAN and guest zones drop 1883.
-`provision.sh` makes the password hashes on the devvm
-(`scripts/site-agent/mosquitto_passwd.py`), because `mosquitto-nossl` has no
-`mosquitto_passwd`.
+`/etc/mosquitto/passwd` (mode 600) holds the passwords in plain text:
+`mosquitto-nossl` is built without OpenSSL and compares the file as written,
+so a hashed line from `mosquitto_passwd` never matches.
 
 **Checks.** On the router: `logread -e site-agent | tail`,
 `/etc/init.d/site-agent status`, `cat /etc/site-agent.state`,
