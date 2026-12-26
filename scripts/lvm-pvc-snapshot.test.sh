@@ -25,7 +25,12 @@ case "\$*" in
   "sas/data") exit 5 ;;
   *"-o data_percent pve/data") echo "  50.00" ;;
   *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" ;;
-  *"-o lv_active pve/$PVC") echo "" ;;
+  *"-o lv_active pve/$PVC") echo "  \${LV_ACTIVE:-}" ;;
+  # The node's VM holds the LV open for the first OPEN_POLLS polls, as it did
+  # for 12 s after the pod went in the 2026-12-26 drill.
+  *"-o lv_device_open pve/$PVC")
+    n=\$((\$(cat "\$CALLS.open" 2>/dev/null || echo 0) + 1)); echo "\$n" >"\$CALLS.open"
+    [ "\$n" -le "\${OPEN_POLLS:-0}" ] && echo "  open" || echo "  " ;;
   *) exit 5 ;;
 esac
 STUB
@@ -59,13 +64,20 @@ case " $* " in
 esac
 exit 0
 STUB
-for c in lvchange lvrename lvremove dmsetup cryptsetup curl sleep; do
+cat >"$WORK/lvchange" <<'STUB'
+#!/bin/bash
+echo "lvchange $*" >>"$CALLS"
+[ "$1" = -an ] && [ "${LVCHANGE_AN_FAILS:-0}" = 1 ] && { echo "  Logical volume in use." >&2; exit 5; }
+exit 0
+STUB
+for c in lvrename lvremove dmsetup cryptsetup curl sleep; do
   printf '#!/bin/bash\necho "%s $*" >>"$CALLS"\nexit 0\n' "$c" >"$WORK/$c"
 done
 chmod +x "$WORK"/*
 
 run() { # <subcommand> [args...] < stdin -> prints the log; leaves $CALLS
   : >"$CALLS"
+  rm -f "$CALLS.open"
   PATH="$WORK:$PATH" CALLS=$CALLS LVM_SNAP_LOCKFILE=$WORK/lock \
     bash "$HERE/lvm-pvc-snapshot.sh" "$@" 2>&1
   echo "rc=$?"
@@ -101,6 +113,21 @@ ren2=$(line "^lvrename pve $SNAP $PVC$")
   && ok "the workload is scaled down before the swap" || bad "scale: $(grep scale "$CALLS")"
 grep -q 'Restore complete' <<<"$out" && [ "$(tail -1 <<<"$out")" = "rc=0" ] \
   && ok "restore completes" || bad "restore output: $out"
+
+# 2026-12-26 drill: the swap ran while the PV was still attached to the node,
+# so the new pod got the old device back and "Restore complete!" restored
+# nothing. Restore now waits until the node's VM lets go of the LV ...
+out=$(OPEN_POLLS=2 run restore "$PVC" "$SNAP" <<<"yes")
+gone=$(grep -n "lv_device_open pve/$PVC" "$CALLS" | sed -n 3p | cut -d: -f1)
+ren1=$(line "^lvrename pve $PVC ${PVC}_pre_restore_")
+[ -n "$gone" ] && [ -n "$ren1" ] && [ "$gone" -lt "$ren1" ] \
+  && ok "restore swaps only after the node's VM lets go of the LV" || bad "release wait: $(grep -E 'lv_device_open|lvrename' "$CALLS") $out"
+
+# ... and swaps nothing while the LV is still in use.
+out=$(LV_ACTIVE=active LVCHANGE_AN_FAILS=1 run restore "$PVC" "$SNAP" <<<"yes")
+grep -q '^lvrename' "$CALLS" && bad "restore renamed an LV that is still in use: $(grep lvrename "$CALLS")" || ok "restore swaps nothing while the LV is in use"
+[ "$(tail -1 <<<"$out")" != "rc=0" ] && grep -q 'kubectl scale deployment/app -n demo --replicas=1' <<<"$out" \
+  && ok "it fails and says how to scale the workload back" || bad "in-use exit: $out"
 
 out=$(run restore "$PVC" "$SNAP" <<<"no")
 grep -q -E '^(lvchange|lvrename)' "$CALLS" && bad "an aborted restore changed an LV: $(cat "$CALLS")" || ok "an aborted restore changes no LV"

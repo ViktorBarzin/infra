@@ -458,6 +458,23 @@ cmd_restore() {
         sleep 5  # extra grace period for device detach
     fi
 
+    # The node's VM must let go of the LV before the swap. Proxmox CSI
+    # detaches the disk some seconds after the pod is gone (12 s in the
+    # 2026-12-26 drill), and QEMU holds the LV open until then. A swap before
+    # that leaves the VM on the old device, and the new pod gets the old data
+    # back while this script reports success. The open count is read here on
+    # the host: the host's kubeconfig cannot list VolumeAttachments.
+    log "Waiting for ${pvc_lv} to be released by its node's VM (timeout: 180s)..."
+    local waited=0
+    while [[ "$(lvs --noheadings -o lv_device_open "${VG}/${pvc_lv}" 2>/dev/null | tr -d ' ')" == "open" ]]; do
+        if (( waited >= 180 )); then
+            warn "${pvc_lv} is still open after 180s"
+            break
+        fi
+        sleep 3
+        waited=$((waited + 3))
+    done
+
     # Verify LV is not active
     local lv_active
     lv_active=$(lvs --noheadings -o lv_active "${VG}/${pvc_lv}" 2>/dev/null | tr -d ' ')
@@ -468,7 +485,13 @@ cmd_restore() {
             log "Closing LUKS mapper for ${pvc_lv}..."
             cryptsetup luksClose "${pvc_lv}" 2>/dev/null || true
         fi
-        lvchange -an "${VG}/${pvc_lv}" 2>/dev/null || warn "Could not deactivate — proceeding with caution"
+        if ! lvchange -an "${VG}/${pvc_lv}" 2>/dev/null; then
+            local scale_back=""
+            if [[ "${workload_type}" != "manual" ]]; then
+                scale_back=" Scale it back up with: kubectl scale ${workload_type}/${workload_name} -n ${pvc_ns} --replicas=${original_replicas}"
+            fi
+            die "LV ${pvc_lv} is still in use, so nothing was swapped.${scale_back}"
+        fi
     fi
 
     # Snapshots have autoactivation off, so after a host boot they are

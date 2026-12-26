@@ -56,11 +56,14 @@ The script will:
 2. Show a dry-run of all actions
 3. Ask for confirmation (type `yes`)
 4. Scale down the workload (Deployment or StatefulSet)
-5. Activate the snapshot LV (`lvchange -ay`), which is inactive after a host boot
-6. Rename the current LV to `<name>_pre_restore_<timestamp>`
-7. Rename the snapshot LV to the original name
-8. Scale the workload back up
-9. Wait for pod to become Ready
+5. Wait, up to 180 s, until the node's VM releases the LV (`lvs -o lv_device_open` no longer says `open`), then deactivate it. If it cannot, it stops with "still in use, so nothing was swapped" and prints the command that scales the workload back
+6. Activate the snapshot LV (`lvchange -ay`), which is inactive after a host boot
+7. Rename the current LV to `<name>_pre_restore_<timestamp>`
+8. Rename the snapshot LV to the original name
+9. Scale the workload back up
+10. Wait for pod to become Ready
+
+Step 5 exists since 2026-12-26. Before, the script waited 5 s and swapped even when the LV was still open. In a drill that day the node's VM still held the disk, so the new pod got the old device back, and the script reported "Restore complete!" with nothing restored. Proxmox CSI took 12 to 40 s to release the disk after the pod stopped.
 
 ### 4. Verify
 
@@ -96,8 +99,8 @@ kubectl wait --for=delete pod -l app=<name> -n <ns> --timeout=120s
 # 3. SSH to PVE host
 ssh root@192.168.1.127
 
-# 4. Verify LV is inactive
-lvs -o lv_name,lv_active pve | grep <lv-name>
+# 4. Verify the node's VM released the LV: lv_device_open must be empty, not "open"
+lvs -o lv_name,lv_active,lv_device_open pve | grep <lv-name>
 
 # 5. Activate the snapshot (inactive after a host boot, autoactivation is off)
 lvchange -ay pve/<snapshot-lv>
@@ -159,6 +162,6 @@ See `restore-pvc-from-backup.md` for detailed walkthrough.
 | Problem | Cause | Fix |
 |---------|-------|-----|
 | "Another instance is running" | Concurrent snapshot/restore | Wait for timer to finish: `systemctl status lvm-pvc-snapshot.service` |
-| LV still active after scale-down | Proxmox CSI hasn't detached | Wait 30s, or `lvchange -an pve/<lv>` |
+| Restore stops with "still in use, so nothing was swapped" | The node's VM still holds the disk after 180 s | Check `kubectl get pods -n <ns>` and `lvs -o lv_name,lv_device_open pve/<lv>`. Scale the workload back with the printed command, or wait for the detach and run the restore again |
 | Pod stuck in ContainerCreating | Volume not attached to node | `kubectl describe pod` — check events for attach errors |
 | No PV found for volume handle | LV name doesn't match any PV | Check `kubectl get pv -o yaml` for the correct volumeHandle format |
