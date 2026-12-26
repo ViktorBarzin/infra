@@ -403,7 +403,7 @@ EOF
   fi
 }
 
-# ── 5. etcd: decrypt, restore, start, query ──
+# ── 5. etcd: decrypt, decompress, restore, start, query ──
 etcd_step() {
   local snap=$WORK/etcd/snapshot.db status keys ns nodes
   if [ -z "$DRILL_ETCD_SNAPSHOT" ]; then
@@ -411,8 +411,12 @@ etcd_step() {
     return 1
   fi
   install -d -m 0700 "$WORK/etcd"
-  age -d -i "$SEC/age-identity" -o "$snap" "$ART/artifacts/$DRILL_ETCD_SNAPSHOT" ||
-    { result etcd FAIL "the offline age identity did not open $DRILL_ETCD_SNAPSHOT"; return 1; }
+  # *.db.gz.age is gzip inside age; *.db.age, from 2026-12-26 only, is age alone.
+  case $DRILL_ETCD_SNAPSHOT in
+    *.db.gz.age) age -d -i "$SEC/age-identity" "$ART/artifacts/$DRILL_ETCD_SNAPSHOT" | gzip -dc >"$snap" ;;
+    *) age -d -i "$SEC/age-identity" -o "$snap" "$ART/artifacts/$DRILL_ETCD_SNAPSHOT" ;;
+  esac ||
+    { result etcd FAIL "$DRILL_ETCD_SNAPSHOT did not decrypt with the offline age identity, or did not decompress"; return 1; }
   status=$(etcdutl snapshot status "$snap" -w json 2>>"$LOG") || { result etcd FAIL "snapshot status failed"; return 1; }
   rep "etcd.snapshot: revision $(jq .revision <<<"$status"), $(jq .totalKey <<<"$status") keys, $(jq .totalSize <<<"$status") bytes"
   etcdutl snapshot restore "$snap" --data-dir "$WORK/etcd/data" --name drill \

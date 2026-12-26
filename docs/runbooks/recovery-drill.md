@@ -14,7 +14,7 @@ reach production, and leaves only a report.
 | 2. Vault | Restores the newest raft snapshot into a new one-node Vault, unseals it with the emergency kit's key, makes a root token with `generate-root` | Vault is active and the token has policy `root` |
 | 3. Postgres | Decrypts the newest `terraform_state` dump with the kit's offline age identity and restores it with `pg_restore` | The dump holds the stack schemas |
 | 4. Tier-1 stacks | `scripts/tg state list` in every stack that is not Tier 0, repo at master, OpenTofu providers from an offline mirror, `VAULT_ADDR` and `PG_CONN_STR` pointed at the drill | Every stack with a state lists it |
-| 5. etcd | Decrypts the newest `etcd-snapshot-*.db.age`, `etcdutl snapshot restore`, starts a member on it | The member is healthy and serves the `vault` namespace |
+| 5. etcd | Decrypts and decompresses the newest `etcd-snapshot-*.db.gz.age` (or an age-only `*.db.age` of 2026-12-26), `etcdutl snapshot restore`, starts a member on it | The member is healthy and serves the `vault` namespace |
 
 Each step records PASS or FAIL and the run goes on, so one report shows every
 failure. Tier 0 states are out of scope: they sit in git and open with the
@@ -82,7 +82,7 @@ scripts/recovery-drill.sh
 |---|---|
 | `--kit FILE` | the Synology copy, `/volume1/Backup/Viki/emergency-kit/homelab-emergency-kit.age` |
 | `--passphrase-file FILE` | Vaultwarden item "homelab emergency kit passphrase" |
-| `--etcd-wait SECONDS` | `0`: no wait for an `etcd-snapshot-*.db.age`. Without one, the etcd step fails; the script never uses a plaintext snapshot |
+| `--etcd-wait SECONDS` | `0`: no wait for an `etcd-snapshot-*.age`. Without one, the etcd step fails; the script never uses a plaintext snapshot |
 
 `DRILL_VMID`, `DRILL_VLAN`, `DRILL_MEMORY`, `DRILL_CORES`, `DRILL_PARALLEL`
 and `DRILL_TIMEOUT` (default 5400 s) override the defaults. The VM's progress
