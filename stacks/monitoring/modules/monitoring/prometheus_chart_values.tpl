@@ -377,11 +377,12 @@ alertmanager:
         target_matchers:
           - alertname = ScrapeTargetDown
           - job = flint-london
-      # The role sync rides the same tunnel.
+      # London's site-agent sync rides the same tunnel.
       - source_matchers:
           - alertname = LondonTunnelDown
         target_matchers:
-          - alertname = LondonRoleSyncStale
+          - alertname = SiteAgentSyncStale
+          - site = london
       - source_matchers:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
         target_matchers:
@@ -978,8 +979,8 @@ serverFiles:
           # by ReelsWorkerDown and ReelsQueueStuck).
           # wealth_.+ is the wealth app's job processes (stacks/wealth jobs.tf): queue
           # state, job runs and connector runs, read by the Wealth alert group.
-          # wifi_.+ is the London Wi-Fi role manager's (stacks/wifi), read by
-          # LondonRoleSyncStale.
+          # wifi_.+ is the device registry's (stacks/wifi), read by
+          # SiteAgentSyncStale.
           # cloud_.+ is Cloud's (stacks/cloud): the reconciler's reconcile, queue and
           # Postgres size series and the console's, read by the Cloud alert group.
           # alert_fixer_.+ is the alert fixer's in claude-agent-service (poll, queue,
@@ -9718,20 +9719,21 @@ serverFiles:
             annotations:
               summary: "Alexa assistant cannot reach the ha-london delivery webhook"
               description: "More than two webhook calls to ha-london failed in an hour, so results are not being spoken. ha-london has no uptime monitor of its own; check https://ha-london.viktorbarzin.me."
-      - name: London Wi-Fi roles
+      - name: Site agents
         rules:
-          - alert: LondonRoleSyncStale
-            # The London Flint long-polls stacks/wifi every 50 s; the app
-            # records each poll. No poll for 10 minutes means the router runs
-            # on its last saved role list and new roles do not reach it.
-            expr: time() - max(wifi_router_last_poll_timestamp_seconds) > 600
+          - alert: SiteAgentSyncStale
+            # Each site router's site-agent long-polls stacks/wifi every 50 s;
+            # the app records the last sync per site, and only for sites that
+            # have synced. No sync for 10 minutes means that router runs on its
+            # last saved state and registry changes do not reach it.
+            expr: time() - max by (site) (wifi_site_last_sync_timestamp_seconds) > 600
             for: 5m
             labels:
               severity: warning
-              subsystem: london
+              subsystem: site-agent
             annotations:
-              summary: "The London Flint has not synced Wi-Fi roles for over 10 minutes"
-              description: "The router keeps its last saved role list, so nothing breaks, but role changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (ssh root@10.3.2.6 'logread -e london-roles | tail'; /etc/init.d/london-roles status) and the app (kubectl -n wifi get pods). Design: docs/plans/2026-11-22-london-network-roles-design.md, runbook section in docs/architecture/london-site.md (Device roles)."
+              summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
+              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown

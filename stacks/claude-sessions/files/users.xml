@@ -49,6 +49,15 @@
         </netsec_writer>
     </quotas>
     <users>
+        <!-- The admin (made by the image entrypoint from CLICKHOUSE_PASSWORD,
+             users.d/default-user.xml) also needs this to create the dictionary
+             netsec.devices_by_mac on the named collection wifi_registry
+             (config.xml, schema.sql). It applies only because main.tf mounts
+             this file as users.d/zz-claude-users.xml, which merges after
+             default-user.xml: that file removes and remakes the default user. -->
+        <default>
+            <named_collection_control>1</named_collection_control>
+        </default>
         <ingest>
             <password from_env="CLAUDE_SESSIONS_INGEST_PASSWORD"/>
             <profile>ingest</profile>
@@ -122,6 +131,8 @@
             <networks><ip>::/0</ip></networks>
             <grants>
                 <query>GRANT SELECT ON netsec.*</query>
+                <!-- Device names for MACs (schema.sql, netsec.devices_by_mac). -->
+                <query>GRANT dictGet ON netsec.devices_by_mac</query>
             </grants>
         </netsec_reader>
         <!-- The netsec alert job (stacks/netsec CronJob netsec-alerts) reads
@@ -136,6 +147,7 @@
             <grants>
                 <query>GRANT SELECT ON netsec.eve</query>
                 <query>GRANT SELECT ON netsec.technitium</query>
+                <query>GRANT dictGet ON netsec.devices_by_mac</query>
             </grants>
         </netsec_alerts>
         <!-- Session viewer (Langfuse, stacks/langfuse, ADR-0057; spec 006

@@ -13,6 +13,7 @@
 #   stacks/agent-pool collector -----HTTP-------> pool_writer (INSERT claude.pool_requests)
 #   Grafana (stacks/monitoring) -----HTTP-------> grafana_reader (SELECT claude.pool_requests)
 #   Langfuse (stacks/langfuse) ------HTTP+native-> langfuse (database langfuse only)
+#   dictionary netsec.devices_by_mac --HTTP-------> stacks/wifi /api/registry/macs.tsv
 #
 # The netsec database (network IDS data) shares this server but not its
 # backup: backup.sh saves DATABASE claude and the netsec *_hourly rollups; the raw
@@ -53,6 +54,48 @@ resource "kubernetes_namespace" "claude_sessions" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
+}
+
+# ClickHouse's bearer token for the device registry's GET
+# /api/registry/macs.tsv (stacks/wifi, logs.resolve-at-query), as the whole
+# Authorization header value: env WIFI_REGISTRY_AUTH, which the named
+# collection wifi_registry in files/config.xml reads. The dictionary
+# netsec.devices_by_mac (files/schema.sql) uses that collection, so the token
+# is in neither this public repo nor the DDL. Vault secret/wifi
+# registry_token_clickhouse, seeded by hand. The DDL is applied by hand as
+# default after this stack's apply restarts ClickHouse (header comment above).
+resource "kubernetes_manifest" "wifi_registry_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "wifi-registry"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "wifi-registry"
+        template = {
+          engineVersion = "v2"
+          data = {
+            WIFI_REGISTRY_AUTH = "Bearer {{ .registry_token_clickhouse }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "registry_token_clickhouse", remoteRef = { key = "wifi", property = "registry_token_clickhouse" } },
+      ]
+    }
+  }
+  depends_on = [kubernetes_namespace.claude_sessions]
 }
 
 # The aux tier's LimitRange with a 6Gi max instead of 4Gi.
@@ -324,6 +367,21 @@ resource "kubernetes_deployment" "clickhouse" {
               }
             }
           }
+          # The device registry's bearer header for netsec.devices_by_mac
+          # (named collection wifi_registry in files/config.xml). Optional:
+          # without it the server still starts and only that dictionary fails
+          # to load (checked on 26.11.22.26), so a missing Vault key never
+          # takes the Session store down.
+          env {
+            name = "WIFI_REGISTRY_AUTH"
+            value_from {
+              secret_key_ref {
+                name     = "wifi-registry"
+                key      = "WIFI_REGISTRY_AUTH"
+                optional = true
+              }
+            }
+          }
           port {
             name           = "http"
             container_port = 8123
@@ -365,9 +423,12 @@ resource "kubernetes_deployment" "clickhouse" {
             mount_path = "/etc/clickhouse-server/config.d/claude.xml"
             sub_path   = "config.xml"
           }
+          # zz- so it merges after the entrypoint's users.d/default-user.xml,
+          # which removes and remakes the default user: the default block in
+          # users.xml (named_collection_control) must land on the remade user.
           volume_mount {
             name       = "config"
-            mount_path = "/etc/clickhouse-server/users.d/claude-users.xml"
+            mount_path = "/etc/clickhouse-server/users.d/zz-claude-users.xml"
             sub_path   = "users.xml"
           }
           volume_mount {

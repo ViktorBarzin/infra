@@ -1,0 +1,9 @@
+#!/bin/sh
+# iwinfo stand-in: `iwinfo` prints fixtures/iwinfo, `iwinfo IF assoclist`
+# prints fixtures/assoclist.IF.
+if [ $# = 0 ]; then
+	cat "$SA_ROOT/fixtures/iwinfo" 2>/dev/null
+else
+	cat "$SA_ROOT/fixtures/assoclist.$1" 2>/dev/null
+fi
+exit 0
