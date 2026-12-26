@@ -199,7 +199,11 @@ func rsWriteAutoMarker(path string, m rsAutoMarker) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(raw, '\n'), 0o600)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // errRsBusy is another hold or release of this user that is running.
@@ -242,10 +246,12 @@ func rsRemoveAutoMarker(path string) error {
 // again while the marker is live and its restart is still under way only
 // moves the end time: once some nodes have new boot IDs, saving those
 // would stop `auto` from seeing the restart. A marker with no end time
-// (v0.79.0), or one whose nodes have all booted again, belongs to a
-// restart that is over, and keeping it would release the new hold at once.
+// (v0.79.0), one whose nodes have all booted again, or one past its 15 min
+// cutoff belongs to a restart that is over, and keeping it would release
+// the new hold at once.
 func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time.Time) rsAutoMarker {
-	if ok && !old.Until.IsZero() && old.rsLive(now) && !rsAutoAllRebooted(old, nodes) {
+	if ok && !old.Until.IsZero() && old.rsLive(now) && !rsAutoAllRebooted(old, nodes) &&
+		(old.RestartedAt.IsZero() || now.Sub(old.RestartedAt) < rsAutoGrace) {
 		old.Until = until.UTC()
 		return old
 	}
@@ -282,6 +288,15 @@ func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time) 
 	return nil
 }
 
+// rsDisarmQuietly removes the marker.
+func rsDisarmQuietly() error {
+	path, err := rsAutoMarkerPath()
+	if err != nil {
+		return err
+	}
+	return rsRemoveAutoMarker(path)
+}
+
 // rsDisarmAutoRelease removes the marker, and says so when there was one.
 func rsDisarmAutoRelease(out io.Writer) error {
 	path, err := rsAutoMarkerPath()
@@ -306,6 +321,20 @@ func restartAutoMain(args []string) error {
 	if err != nil {
 		return err
 	}
+	if _, ok, err := rsReadAutoMarker(path); err != nil || !ok {
+		return err
+	}
+	// The lock before the marker read, so a hold cannot write a new marker
+	// that this run then overwrites with the old one.
+	unlock, err := rsLock()
+	if errors.Is(err, errRsBusy) {
+		fmt.Println("auto-release waits: " + errRsBusy.Error())
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	m, ok, err := rsReadAutoMarker(path)
 	if err != nil || !ok {
 		return err
@@ -338,14 +367,9 @@ func restartAutoMain(args []string) error {
 	} else {
 		fmt.Printf("Every node has booted since the hold at %s. Releasing.\n", m.HeldAt.Format(time.RFC3339))
 	}
-	err = rsWriteMain("release", false, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
+	if err := rsRunWrite("release", false, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
 		return rsRelease(ctx, env, rsReleaseOpts{})
-	})
-	if errors.Is(err, errRsBusy) {
-		fmt.Println("auto-release waits: " + errRsBusy.Error())
-		return nil
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	return rsRemoveAutoMarker(path)

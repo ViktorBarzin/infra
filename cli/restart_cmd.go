@@ -276,17 +276,14 @@ func restartReleaseMain(args []string) error {
 		}
 		return err
 	}
-	err = rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		return rsRelease(ctx, env, rsReleaseOpts{Namespaces: a.Namespaces, Force: a.Force, DryRun: a.DryRun})
+	return rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
+		err := rsRelease(ctx, env, rsReleaseOpts{Namespaces: a.Namespaces, Force: a.Force, DryRun: a.DryRun})
+		if err != nil || a.DryRun || len(a.Namespaces) > 0 {
+			return err
+		}
+		// Still under the lock, so a hold cannot write a new marker between.
+		return rsDisarmQuietly()
 	})
-	if err != nil || a.DryRun || len(a.Namespaces) > 0 {
-		return err
-	}
-	path, err := rsAutoMarkerPath()
-	if err != nil {
-		return err
-	}
-	return rsRemoveAutoMarker(path)
 }
 
 // rsClaimTTL is how long each write verb's presence claim lasts, where
@@ -309,19 +306,26 @@ const rsReclaimEvery = 5 * time.Minute
 // infra:restart-waves (cli.presence). A dry run claims nothing.
 func rsWriteMain(verb string, dryRun bool, env rsEnv, run func(context.Context, rsEnv) error) error {
 	if !dryRun {
+		unlock, err := rsLock()
+		if err != nil {
+			return fmt.Errorf("restart %s: %w", verb, err)
+		}
+		defer unlock()
+	}
+	return rsRunWrite(verb, dryRun, env, run)
+}
+
+// rsRunWrite runs a write verb under its presence claim. The caller holds
+// the lock: rsWriteMain, or `auto`, which takes it before it reads the
+// marker.
+func rsRunWrite(verb string, dryRun bool, env rsEnv, run func(context.Context, rsEnv) error) error {
+	if !dryRun {
 		purpose, ttl := "homelab restart "+verb, rsClaimTTL[verb]
 		if err := env.Claim(rsPresence, purpose, ttl); err != nil {
 			return fmt.Errorf("presence claim failed: %w", err)
 		}
 		defer func() { _ = env.Unclaim(rsPresence) }()
 		defer rsEvery(rsReclaimEvery, func() { env.Reclaim(rsPresence, purpose, ttl) })()
-	}
-	if !dryRun {
-		unlock, err := rsLock()
-		if err != nil {
-			return fmt.Errorf("restart %s: %w", verb, err)
-		}
-		defer unlock()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

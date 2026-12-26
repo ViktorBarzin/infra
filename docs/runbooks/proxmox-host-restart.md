@@ -233,7 +233,9 @@ With `hold --auto-release`, nobody starts it: the devvm timer
 `homelab-restart-auto` runs `homelab restart auto` every minute, and that
 starts `release` once every node has a new boot ID and is Ready. Follow it
 with `journalctl -u homelab-restart-auto -f`. A release that fails runs
-again on the next tick, until the hold's end time removes the marker. A
+again on the next tick. One that failed only because workloads were not
+Ready finds nothing held on that tick, exits 0 and removes the marker; one
+that left a namespace held retries until the hold's end time removes it. A
 release you start by hand while the timer's runs fails at once with
 "another homelab restart hold or release is running"; the timer waits for
 yours. Both take one lock in `~/.local/state/homelab/restart.lock`. Start it by hand only after a hold without

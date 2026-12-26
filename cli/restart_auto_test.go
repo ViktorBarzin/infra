@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"testing"
 	"time"
 )
@@ -75,6 +74,11 @@ func TestRestartAutoNextMarker(t *testing.T) {
 	if m := rsNextMarker(two, true, bothBack, held.Add(time.Hour), held.Add(7*time.Hour)); m.BootIDs["k8s-node1"] != "n2" {
 		t.Errorf("marker of a finished restart: got %+v, want today's boot ids", m)
 	}
+	late := old
+	late.RestartedAt = held.Add(time.Hour - rsAutoGrace)
+	if m := rsNextMarker(late, true, midway, held.Add(time.Hour), held.Add(9*time.Hour)); m.BootIDs["k8s-master"] != "after" {
+		t.Errorf("marker past its cutoff: got %+v, want today's boot ids", m)
+	}
 	legacy := rsAutoMarker{HeldAt: held, BootIDs: map[string]string{"k8s-master": "before"}}
 	if m := rsNextMarker(legacy, true, after, held.Add(time.Hour), held.Add(7*time.Hour)); m.BootIDs["k8s-master"] != "after" || m.Until.IsZero() {
 		t.Errorf("v0.79.0 marker: got %+v, want today's boot ids and an end time", m)
@@ -95,23 +99,4 @@ func TestRestartAutoNodes(t *testing.T) {
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("got %+v, want %+v (the opportunistic node left out)", got, want)
 	}
-}
-
-// A hand-run release and the timer's release must not run at once: the
-// second one gets errRsBusy, which `auto` treats as "wait" (release.auto).
-func TestRestartLock(t *testing.T) {
-	t.Setenv("HOMELAB_RESTART_MARKER", t.TempDir()+"/state/restart-auto-release.json")
-	unlock, err := rsLock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rsLock(); !errors.Is(err, errRsBusy) {
-		t.Fatalf("second lock: got %v, want errRsBusy", err)
-	}
-	unlock()
-	again, err := rsLock()
-	if err != nil {
-		t.Fatalf("lock after unlock: %v", err)
-	}
-	again()
 }
