@@ -61,6 +61,17 @@ html.tp-touch.tp-scroll body {
 }
 html.tp-touch.tp-scroll body { min-height: var(--tp-page-h, 800vh); }
 
+/* The remote pointer, drawn by the phone where clicks go (touchpad.js). */
+.tp-pointer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 2147483000;
+  display: none;
+  max-width: none;
+}
+
 /* Connection-bar style toolbar: a small handle at the top centre that opens a
    row of buttons, like the Windows App session bar. */
 .tp-bar {
