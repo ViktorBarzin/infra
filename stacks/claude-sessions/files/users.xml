@@ -98,6 +98,9 @@
             <networks><ip>::/0</ip></networks>
             <grants>
                 <query>GRANT SELECT ON claude.*</query>
+                <!-- the view claude.lines runs as its reader and reads the
+                     images through this dictionary (schema.sql) -->
+                <query>GRANT dictGet ON claude.images_dict</query>
             </grants>
         </reader>
         <netsec_writer>
