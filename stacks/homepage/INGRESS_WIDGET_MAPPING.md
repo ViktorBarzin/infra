@@ -18,7 +18,6 @@ Widget-capable matches (candidate): **27**
 | `city-guesser` | `city-guesser` | `https://city-guesser.viktorbarzin.me` | `link-only` |
 | `crowdsec` | `crowdsec-web` | `https://crowdsec-web.viktorbarzin.me` | `crowdsec` |
 | `cyberchef` | `cc` | `https://cc.viktorbarzin.me` | `link-only` |
-| `dashy` | `dashy` | `https://dashy.viktorbarzin.me` | `link-only` |
 | `dawarich` | `dawarich` | `https://dawarich.viktorbarzin.me` | `link-only` |
 | `dbaas` | `pgadmin` | `https://pgadmin.viktorbarzin.me` | `link-only` |
 | `dbaas` | `pma` | `https://pma.viktorbarzin.me` | `link-only` |
@@ -55,7 +54,6 @@ Widget-capable matches (candidate): **27**
 | `monitoring` | `snmp-exporter` | `https://snmp-exporter.viktorbarzin.lan` | `link-only` |
 | `n8n` | `n8n` | `https://n8n.viktorbarzin.me` | `link-only` |
 | `navidrome` | `navidrome` | `https://navidrome.viktorbarzin.me` | `navidrome` |
-| `netbox` | `netbox` | `https://netbox.viktorbarzin.me` | `link-only` |
 | `networking-toolbox` | `networking-toolbox` | `https://networking-toolbox.viktorbarzin.me` | `link-only` |
 | `nextcloud` | `nextcloud` | `https://nextcloud.viktorbarzin.me` | `nextcloud` |
 | `nextcloud` | `whiteboard` | `https://whiteboard.viktorbarzin.me` | `nextcloud` |

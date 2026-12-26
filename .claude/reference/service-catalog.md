@@ -105,7 +105,6 @@
 | url | URL shortener | url |
 | excalidraw | Whiteboard | excalidraw |
 | travel_blog | Travel blog | travel_blog |
-| dashy | Dashboard | dashy |
 | send | Firefox Send | send |
 | ytdlp | MeTube video downloader (yt.viktorbarzin.me, replaced youtubedl-material 2026-10-19) and yt-highlights | ytdlp |
 | wealthfolio | Finance tracking | wealthfolio |
@@ -140,7 +139,6 @@
 | speedtest | Speed testing | speedtest |
 | freedify | Music streaming (factory pattern) | freedify |
 | phpipam | Address inventory: every address range in use (IPv4 and IPv6) and every IPv4 address, filled by the `phpipam-import` CronJob (ADR-0032) | phpipam |
-| ~~netbox~~ | ~~Network documentation~~ (disabled, replaced by phpipam) | netbox |
 | infra-maintenance | Maintenance jobs | infra-maintenance |
 | ollama | LLM server (GPU) | ollama |
 | frigate | NVR/camera (GPU) | frigate |
@@ -179,8 +177,8 @@
 ```
 blog, hackmd, privatebin, url, echo, f1tv, excalidraw, send,
 audiobookshelf, jsoncrack, ntfy, cyberchef, homepage, linkwarden,
-changedetection, tandoor, stirling-pdf, dashy, city-guesser,
-travel, netbox, phpipam, tripit, t3, stem95su, tasks, agentmd,
+changedetection, tandoor, stirling-pdf, city-guesser,
+travel, phpipam, tripit, t3, stem95su, tasks, agentmd,
 eurooffice, glitchtip, bambuddy, homebox, langfuse
 ```
 
