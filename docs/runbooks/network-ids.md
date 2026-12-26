@@ -82,6 +82,8 @@ nothing, although the TCP port answers.
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
 | `NetsecTechnitiumStale` | CronJob `netsec-technitium` copied no newer Technitium lookup for 30 minutes | "Technitium query log" below |
+| `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 15 minutes while AGH is on, or finished no run | "AdGuard Home query log" below |
+| `NetsecAghEntriesLost` | AdGuard Home's in-memory ring had already dropped lookups `netsec-agh` had not read | "AdGuard Home query log" below |
 | `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
 | `SuricataCaptureDrops` | Suricata missed more than 1% of the packets it should inspect over an hour (blind spots, not dropped traffic) | `docs/runbooks/opnsense.md`, "Suricata tuning", capture section |
 | `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (CronJob `netsec-alerts`) | "A home host hit a malware rule" below |
@@ -93,6 +95,33 @@ nothing, although the TCP port answers.
 | `FlintSofiaFeodoListStale` | the Flint has not loaded Feodo Tracker's list for 3 hours | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_feodo'` |
 | `CrowdSecC2MirrorNotPulling` | the C2 blocklist mirror pulled nothing for 15 minutes, so the Flint's C2 sets go stale | `kubectl logs -n crowdsec deploy/crowdsec-c2-mirror` |
 | `SuricataCaptureMetricsMissing` | the cron `netsec-suricata-metrics` on OPNsense stopped writing Suricata's capture counters, so `SuricataCaptureDrops` cannot fire | `ssh root@10.0.10.1 /usr/local/bin/netsec-suricata-metrics`, then `cat /var/tmp/node_exporter/netsec_suricata.prom` |
+
+## AdGuard Home query log
+
+`netsec-agh` (`stacks/netsec/files/agh_pull.py`) logs one line a minute:
+`enabled=1 pages=1 fetched=N inserted=M limit=L`.
+
+```sh
+kubectl -n netsec logs deploy/netsec-agh --tail=20
+homelab netsec sql "SELECT max(ts), count() FROM netsec.technitium WHERE instance = 'agh' AND ts > now() - INTERVAL 1 HOUR"
+ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
+```
+
+- `Permission denied (publickey)`: the router lost the `netsec-agh@k8s` line
+  in `/etc/dropbear/authorized_keys`. Its public half is Vault
+  `secret/netsec#agh_flint_ssh_pub`; the line runs only
+  `stacks/netsec/files/sofia_agh_querylog.sh` with `command="..."`,
+  `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
+- `enabled=0`: AGH is off on the Flint, so the household is not using it;
+  the collector stores nothing and `NetsecAghStale` stays quiet.
+- `empty answer from AGH`: AGH is not answering on `127.0.0.1:3000`, or its
+  `--glinet` auth refused the token file (check `/tmp` is writable).
+- `gap: the ring starts at ...`: AGH restarted, or its ring
+  (`querylog` `size_memory` in `/etc/AdGuardHome/config.yaml`) holds less than
+  the minutes the collector missed. Raise `size_memory`; a RAM-only entry is
+  about 1 KB.
+- Test the router side by hand (prints `enabled=1` and one page):
+  `printf 'limit=2\n' | ssh root@192.168.1.1 "$(cat stacks/netsec/files/sofia_agh_querylog.sh)"`
 
 ## Technitium query log
 

@@ -512,7 +512,7 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent: "query what devices on the network looked up or connected to: DNS lookup history (Technitium, home LAN included, blocked or not), " +
+			Intent: "query what devices on the network looked up or connected to: DNS lookup history (Technitium and AdGuard Home, home LAN included, blocked or not), " +
 				"NetFlow, Suricata alerts, TLS/HTTP/SSH metadata, mail clients, traffic patterns over months, " +
 				"London devices too (DPI per connection with app and SNI, per-app bytes, DNS lookups)",
 			Use: "homelab netsec schema  /  homelab netsec sql \"SELECT ...\"",
@@ -520,13 +520,13 @@ func capabilities() []capability {
 				"or the OPNsense and Technitium GUIs",
 			Synonyms: []string{"netflow", "flows", "suricata", "ids", "intrusion", "who talked to", "network traffic",
 				"top talkers", "netsec", "dns queries", "dns lookups", "query log", "technitium", "dns history",
-				"looked up", "domain", "blocked", "home lan", "tls sni", "traffic patterns", "history",
+				"looked up", "domain", "blocked", "home lan", "adguard", "agh", "tls sni", "traffic patterns", "history",
 				"london", "flint", "dpi", "netifyd", "apps", "per device"},
 			Detail: []string{
 				"Database netsec on the claude-sessions ClickHouse, the source of truth for these questions " +
 					"(docs/architecture/network-security-monitoring.md).",
 				"Full rows 365 days; *_hourly rollups kept forever for patterns over months.",
-				"technitium: every Sofia DNS lookup with blocked or not, copied from Postgres every 5 minutes.",
+				"technitium: every Sofia DNS lookup with blocked or not: Technitium's, and the home LAN's from AdGuard Home on the Flint (instance agh) since 2026-12-26.",
 				"london_*: the London Flint since 2026-12-04, keyed by device MAC: london_flows (one row per connection: app, SNI, JA4), " +
 					"london_apps (bytes per app), london_dns (dnsmasq lookups and answers). Queries: docs/runbooks/network-ids.md, \"London DPI\".",
 				"Viktor only: it shows what every device looks up and connects to.",

@@ -41,7 +41,7 @@ flowchart TD
 | `dns_queries` | one pod DNS lookup | 365 days | node-local-dns `log`, via Alloy OTLP (phase 4) |
 | `tetragon` | one process start or outbound connect | 365 days | phase 4b |
 | `haproxy` | one connection to a mail port (25, 465, 587, 993) through HAProxy on OPNsense | 365 days | phase 7 |
-| `technitium` | one Sofia DNS lookup answered by Technitium (home LAN, VLAN 10 and 20, pods via CoreDNS), with blocked or not | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7) |
+| `technitium` | one Sofia DNS lookup with blocked or not: Technitium's (VLAN 10 and 20, pods via CoreDNS, names AdGuard Home forwards) and, as `instance = 'agh'`, AdGuard Home's on the Flint (the home LAN, since 2026-12-26), whose `reason` column holds AGH's filtering reason and rule | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7); Deployment `netsec-agh` from AGH's in-memory query log |
 | `*_hourly` (10 tables, plus 3 `london_*_hourly`) | one row per hour and key: `flows_hourly`, `eve_{alert,dns,tls,http,ssh}_hourly`, `haproxy_hourly`, `dns_queries_hourly`, `tetragon_hourly`, `technitium_hourly` | forever | materialized views on the raw tables (phase 7) |
 
 Addresses are `IPv6` columns; IPv4 is stored mapped (`::ffff:10.0.20.101`).
@@ -162,7 +162,10 @@ the ClickHouse pod 295 MiB.
 `NetsecVectorDown`, `NetsecSinkErrors`, `NetsecFlowsStale` (no row written to
 `flows` for 30 minutes), `NetsecEveStale` (the same for `eve`),
 `NetsecHaproxyStale` (no mail connection row for an hour),
-`NetsecTechnitiumStale` (no new Technitium row copied for 30 minutes).
+`NetsecTechnitiumStale` (no new Technitium row copied for 30 minutes),
+`NetsecAghStale` (no new AdGuard Home row for 15 minutes while AGH is on, or
+no finished `netsec-agh` run), `NetsecAghEntriesLost` (AGH's ring dropped
+lookups before they were read; info).
 
 ## Phase 2: Suricata metadata
 
@@ -438,7 +441,7 @@ flowchart TD
 - **Technitium query log**: the home LAN (192.168.1.x, behind the home router) and
   hosts on VLAN 20 reach Technitium (10.0.20.201) without crossing OPNsense,
   so Suricata never sees their lookups. CronJob `netsec-technitium`
-  (`stacks/netsec`, every 5 minutes) has the ClickHouse server read new rows
+  (`stacks/netsec`, every 15 minutes) has the ClickHouse server read new rows
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already
@@ -446,14 +449,37 @@ flowchart TD
   days Postgres held (14,682,621 rows from 2026-08-13) were backfilled once as
   the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds them in
   213 MB against 8.1 GB in Postgres. Postgres logging stays as is for Grafana
-  and `dns-digest`. Viktor agreed to keep the home LAN's lookups for 365 days
+  and Grafana. Viktor agreed to keep the home LAN's lookups for 365 days
   and the rollup forever (2026-11-11). Alert `NetsecTechnitiumStale`.
+- **AdGuard Home query log** (since 2026-12-26): AdGuard Home (AGH) on the
+  Sofia Flint answers the home LAN and forwards only `.lan`, `.me` and reverse
+  names to Technitium, so Technitium's log lost the household. AGH keeps its
+  query log in memory only (`querylog` `file_enabled: false`, a ring of
+  `size_memory` entries, emptied when AGH restarts). Deployment `netsec-agh`
+  (`stacks/netsec/files/agh_pull.py`, tests `agh_pull_test.py`) opens one SSH
+  session to `root@192.168.1.1` a minute with the key in Vault
+  `secret/netsec#agh_flint_ssh_key`; the router's `authorized_keys` pins that
+  key (comment `netsec-agh@k8s`) to `files/sofia_agh_querylog.sh`. That script
+  makes a one-hour token file `/tmp/gl_token_<uuid>` (AGH's `--glinet` mode
+  checks the `Admin-Token` cookie against it), answers each request line on
+  stdin with one `/control/querylog` page from `127.0.0.1:3000`, and removes
+  the token on exit. The collector asks for the entries newer than its newest
+  stored row less 60 s, pads each page boundary by 30 s (AGH stamps an entry
+  with its start time but cuts pages in the order lookups ended), and inserts
+  the rows not already stored into `netsec.technitium` as `instance = 'agh'`,
+  `server = 'flint'`, `dlid = 0`, in Technitium's column vocabulary
+  (`response` blocked, cached, recursive or rewritten; `rcode` and `qtype` as
+  text). Every query on `technitium` and the `technitium_hourly` rollup covers
+  the household with no change. A ClickHouse restart or a collector restart
+  loses nothing while AGH's ring holds the missed minutes; a cluster outage
+  longer than that is a gap, accepted. Alerts `NetsecAghStale`,
+  `NetsecAghEntriesLost`.
 - **Inbound coverage, checked 2026-11-11** (one hour of `flows`): 40,963 IPv4
   and 3,748 IPv6 flows from the internet into VLAN 20 with the client's own
   address, site-to-site WireGuard as its 10.3.x addresses, mail through
   `haproxy`. Tailscale clients appear as 10.0.20.1, because OPNsense rewrites
   their source on the way in. Alerts: `NetsecFlowsStale`, `NetsecEveStale`,
-  `NetsecHaproxyStale`, `NetsecTechnitiumStale`.
+  `NetsecHaproxyStale`, `NetsecTechnitiumStale`, `NetsecAghStale`.
 - **Not covered**: Suricata `anomaly` events stay in `eve.json` on OPNsense
   only, because Suricata allows one anomaly logger. Inbound IPv4 to ports
   without a forward is dropped by the ISP router before OPNsense. CrowdSec
