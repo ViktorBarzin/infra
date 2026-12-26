@@ -8,7 +8,7 @@
 - **RAM**: 272 GB DDR4-2400 ECC RDIMM (10 DIMMs, see Memory Layout below)
 - **GPU**: NVIDIA Tesla T4 (PCIe passthrough to k8s-node1)
 - **iDRAC**: 192.168.1.4 (user `root`, password in Vault `secret/viktor#monitoring_idrac_password`)
-- **Disks**: 1.1TB RAID1 SAS (backup) + 931GB Samsung SSD + 10.7TB RAID1 HDD
+- **Disks** (PERC H730 Mini; device, size, VG): `sda` 1.1TB RAID1 SAS, VG `backup`; `sdb` 931GB Samsung SSD, VG `ssd`; `sdc` 10.7TB RAID1 HDD, VG `pve` (every VM disk, etcd, `nfs-data`, the `proxmox-lvm` PVCs); `sdd` 558GB RAID1 SAS, VG `sas` (the `proxmox-lvm-encrypted-sas` PVCs: Postgres, ClickHouse, Garage, MySQL, Redis, Woodpecker CI volumes)
 - **NFS server**: Proxmox host serves NFS directly. HDD NFS: `/srv/nfs` on ext4 LV `pve/nfs-data` (2TB). SSD NFS: `/srv/nfs-ssd` on ext4 LV `ssd/nfs-ssd-data` (200GB). Exports use `async` mode (safe with UPS + databases on block storage). TrueNAS (10.0.10.15) decommissioned.
 - **Proxmox access**: `ssh root@192.168.1.127`
 
