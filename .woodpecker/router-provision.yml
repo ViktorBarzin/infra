@@ -40,6 +40,7 @@ when:
       - scripts/ci/router-known-hosts
       - scripts/sofia-flint/**
       - scripts/london-flint/**
+      - scripts/site-agent/**
       - playbooks/files/opnsense/nat_port_forwards.yml
       - stacks/phpipam/files/sofia_flint_dump.sh
       - stacks/infra-map/files/sofia_flint_topology.sh

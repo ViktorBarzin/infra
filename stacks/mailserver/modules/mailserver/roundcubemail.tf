@@ -1,4 +1,5 @@
 variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 resource "kubernetes_config_map" "roundcubemail_config" {
   metadata {
@@ -76,6 +77,35 @@ resource "kubernetes_manifest" "roundcube_db" {
       data = [
         { secretKey = "password", remoteRef = { key = "platform", property = "mailserver_roundcubemail_db_password" } },
       ]
+    }
+  }
+}
+
+# The Postgres password, from the Vault static role pg-roundcubemail (weekly,
+# Tuesday 10:22). Reloader restarts Roundcube when it changes, because the
+# entrypoint writes the password into config.docker.inc.php only at start.
+resource "kubernetes_manifest" "roundcube_pg_db" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "roundcubemail-pg-db"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "roundcubemail-pg-db"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { password = "{{ .password }}" }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-roundcubemail", property = "password" } }]
     }
   }
 }
@@ -223,14 +253,16 @@ resource "kubernetes_deployment" "roundcubemail" {
             value = 587
           }
 
-          # DB Settings
+          # DB Settings. On the shared Postgres since 2026-12-26 (MySQL until
+          # then; docs/plans/2026-12-26-mysql-to-postgres-plan.md). The
+          # entrypoint defaults the name to roundcubemail and the port to 5432.
           env {
             name  = "ROUNDCUBEMAIL_DB_TYPE"
-            value = "mysql"
+            value = "pgsql"
           }
           env {
             name  = "ROUNDCUBEMAIL_DB_HOST"
-            value = var.mysql_host
+            value = var.postgresql_host
           }
           env {
             name  = "ROUNDCUBEMAIL_DB_USER"
@@ -240,7 +272,7 @@ resource "kubernetes_deployment" "roundcubemail" {
             name = "ROUNDCUBEMAIL_DB_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_manifest.roundcube_db.manifest.spec.target.name
+                name = kubernetes_manifest.roundcube_pg_db.manifest.spec.target.name
                 key  = "password"
               }
             }

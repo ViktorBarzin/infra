@@ -1,0 +1,17 @@
+dhcp.cfg01411c=dnsmasq
+dhcp.lan=dhcp
+dhcp.lan.start='100'
+dhcp.lan.limit='150'
+dhcp.cfg0a0001=host
+dhcp.cfg0a0001.mac='AA:BB:CC:DD:EE:02' 'aa:bb:cc:dd:ee:01'
+dhcp.cfg0a0001.ip='192.168.8.20'
+dhcp.lr_46aebb74a8e6=host
+dhcp.lr_46aebb74a8e6.name='viktor-iphone'
+dhcp.lr_46aebb74a8e6.mac='46:ae:bb:74:a8:e6'
+dhcp.lr_46aebb74a8e6.ip='192.168.8.199'
+dhcp.cfg0a0002=host
+dhcp.cfg0a0002.mac='aa:bb:cc:dd:ee:20'
+dhcp.cfg0a0002.ip='192.168.9.20'
+dhcp.lr_aabbccddee0a=host
+dhcp.lr_aabbccddee0a.name='name-only'
+dhcp.lr_aabbccddee0a.mac='aa:bb:cc:dd:ee:0a'

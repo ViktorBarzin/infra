@@ -1,0 +1,5 @@
+#!/bin/sh
+# conntrack stand-in: logs each call.
+mkdir -p "$SA_ROOT/log"
+echo "$*" >>"$SA_ROOT/log/conntrack"
+exit 0

@@ -160,6 +160,41 @@ Each 2,000,000-dlid chunk took about 14 s on 2026-11-11. Do not kill a
 running copy: the raw insert and the rollup drift apart, and both tables then
 need a TRUNCATE and a fresh backfill.
 
+### Rows the copy missed
+
+Each run re-checks only the 20,000 dlids below the newest copied one. A row
+that commits later than that is skipped for good. This happened to one row in
+the 90 days to 2026-12-26: a tertiary row during the 2026-12-16 PTR flood,
+when Postgres took 2.2M rows in an hour. Postgres keeps a row only for its
+retention window (ADR-0062), so find and fill gaps inside that window.
+
+List the Postgres rows that are not in ClickHouse, per day, one
+2,000,000-dlid range at a time (3 to 50 s each on 2026-12-26). The last range
+also lists the newest rows, which the next run copies. Use `P` and the `pull`
+function from the block above, in the repository root:
+
+```sh
+missing() { { kubectl get secret -n netsec netsec-technitium-pg -o jsonpath='{.data.password}' | base64 -d; echo
+              echo "SELECT toDate(timestamp) AS d, count(), min(dlid), max(dlid)
+                    FROM postgresql('pg-cluster-rw.dbaas.svc.cluster.local:5432', 'technitium', 'dns_logs', 'technitium', {pw:String})
+                    WHERE dlid > $1 AND dlid <= $2 AND timestamp < now() - INTERVAL 1 MINUTE
+                      AND dlid NOT IN (SELECT dlid FROM netsec.technitium WHERE dlid > $1 AND dlid <= $2)
+                    GROUP BY d ORDER BY d FORMAT TSV"; } |
+            kubectl exec -i -n claude-sessions $P -- bash -c "read -r pw; clickhouse-client --param_pw=\"\$pw\" --multiquery"; }
+lo=<min-1>; while [ $lo -lt <max dlid> ]; do missing $lo $((lo + 2000000)); lo=$((lo + 2000000)); done
+# Each line is: day, rows missing, lowest and highest missing dlid. Fill each line's range:
+pull <lowest-1> <highest>
+```
+
+`pull` skips the dlids already present, so running it again inserts nothing.
+Then compare per-day counts. Leave out today, which the copy has not reached
+yet, and the oldest day, which Postgres has partly deleted:
+
+```sh
+homelab k8s db technitium -- "SELECT (timestamp AT TIME ZONE 'UTC')::date, count(*) FROM dns_logs GROUP BY 1 ORDER BY 1"
+homelab netsec sql "SELECT toDate(ts) d, count() FROM netsec.technitium WHERE instance != 'agh' AND ts >= '<oldest Postgres day>' GROUP BY d ORDER BY d"
+```
+
 ## London DPI
 
 The London Flint posts its netifyd connections, per-app bytes and dnsmasq

@@ -142,6 +142,8 @@ def report(case: Case, samples: list[Sample]) -> list[tuple[str, str]]:
         rows.append(("failover, watchdog marker after first kill", secs(kv(case, "failover"))))
         rows.append(("failover, after AGH stayed dead", secs(kv(case, "failover", "after_dead"))))
         rows.append(("failback after failover", secs(kv(case, "failback"))))
+    elif case.name == "router-reboot":
+        rows.append(("router answered ssh again, after it went down", secs(kv(case, "back"))))
     elif case.name == "homelab-gone":
         rows.append(("firewall reloads that removed the rules", str(sum(e.name == "reasserted" for e in case.events))))
     for check in CHECKS:

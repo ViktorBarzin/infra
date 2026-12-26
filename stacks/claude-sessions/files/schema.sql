@@ -1430,6 +1430,25 @@ FROM netsec.london_dns
 WHERE kind = 'query'
 GROUP BY ALL;
 
+-- Device name and owner for a MAC, from the device registry (stacks/wifi,
+-- GET /api/registry/macs.tsv, logs.resolve-at-query): only MACs of devices
+-- with a name or an owner, empty fields when one is absent. Resolved at query
+-- time, so a rename shows in old rows too, e.g.
+--   dictGet('netsec.devices_by_mac', 'device', mac) on netsec.london_*.
+-- The URL and the bearer token come from the named collection wifi_registry
+-- (config.xml), never from this DDL. Reloaded every 4 to 6 minutes; a failed
+-- reload keeps the last good copy.
+CREATE DICTIONARY IF NOT EXISTS netsec.devices_by_mac
+(
+    mac    String,
+    device String,
+    owner  String
+)
+PRIMARY KEY mac
+SOURCE(HTTP(NAME wifi_registry))
+LIFETIME(MIN 240 MAX 360)
+LAYOUT(COMPLEX_KEY_HASHED());
+
 -- ===== langfuse =============================================================
 -- The Session viewer (Langfuse, stacks/langfuse, ADR-0057, spec 006). Langfuse
 -- owns every table here: its migrations create and change them as the langfuse

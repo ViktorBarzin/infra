@@ -13,6 +13,7 @@ locals {
     "cloud"           = "cloud.viktorbarzin.me"
     "health"          = "health.viktorbarzin.me"
     "interview-prep"  = "interview-prep.viktorbarzin.me"
+    "jobs"            = "jobs.viktorbarzin.me"
     "kms"             = "kms.viktorbarzin.me"
     "learning"        = "learn.viktorbarzin.me"
     "nextcloud-todos" = "nextcloud-todos.viktorbarzin.me"

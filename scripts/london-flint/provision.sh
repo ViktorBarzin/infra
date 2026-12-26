@@ -13,8 +13,9 @@
 # starts with "changed:"; on an hourly run such a line means something on the
 # router had moved, and CI raises RouterProvisionReverted.
 #
-# It also loads the WAN brute-force bans from wan-bruteforce.sh, the device
-# roles, the BitTorrent block and the DPI shipper.
+# It also loads the WAN brute-force bans from wan-bruteforce.sh, site-agent
+# (device roles, reservations, presence) with its Mosquitto, the BitTorrent
+# block and the DPI shipper.
 #
 # Settings live in the web UI (GL's pages and LuCI on port 8443), not here:
 # DNS, the query log, the log ring, SSH login, Wi-Fi
@@ -262,61 +263,236 @@ fi
 
 EOF
 
-# London device roles (docs/plans/2026-11-22-london-network-roles-design.md):
-# the agent, its procd service, the DHCP hook that sends leases, and the
-# firewall include that rebuilds the london_roles chain. The bearer token for
-# the wifi app comes from Vault and lives only on the router. ROLES_MODE is
-# "log" (log what enforce would block) or "enforce".
-ROLES_MODE=enforce
-for f in london-roles.sh:london-roles london-roles.init:london-roles.init london-roles.hotplug:london-roles.hotplug london-roles.firewall:london-roles.firewall; do
+# Device roles, reservations and presence: site-agent (scripts/site-agent/,
+# infra ADR-0059; docs/architecture/london-site.md, "Device roles"). It
+# replaced london-roles on the same router; the cutover is below, in this
+# order, and each run repeats only what is missing:
+#   1. the guest network's own rules, which hold with no agent;
+#   2. Mosquitto, the broker the presence trackers go to (ha-london reads it);
+#   3. the agent, its config and its first sync, which must succeed;
+#   4. only then london-roles goes (its chain, jumps, sets, files). Its
+#      lr_* dhcp host sections stay: site-agent edits them by MAC.
+# Bearer token and MQTT passwords come from Vault secret/wifi and live only on
+# the router. London's mode (log or enforce) is the registry's site setting.
+SA_DIR="$HERE/../site-agent"
+for f in site-agent.sh site-agent.init site-agent.hotplug site-agent.firewall; do
 	# shellcheck disable=SC2086
-	ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" "cat > /tmp/${f#*:}.new" <"$HERE/${f%%:*}"
+	ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" "cat > /tmp/$f.new" <"$SA_DIR/$f"
 done
 # shellcheck disable=SC2086
-vault kv get -field=router_token secret/wifi | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/london-roles.token.new'
+vault kv get -field=router_token_london secret/wifi | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/site-agent.token.new'
+mqtt_agent=$(vault kv get -field=mqtt_london_agent secret/wifi)
+mqtt_ha=$(vault kv get -field=mqtt_london_ha secret/wifi)
+# The agent's MQTT login as a mosquitto_pub options file, so the password is
+# never on a command line on the router.
 # shellcheck disable=SC2086
-ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" "sh -s -- '$ROLES_MODE'" <<'EOF'
+printf -- '-u site-agent\n-P %s\n' "$mqtt_agent" | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/site-agent.mqtt.new'
+# Mosquitto's password file: mosquitto-nossl has no mosquitto_passwd, so the
+# hashes are made here; a line that still matches its password is kept, so an
+# unchanged password rewrites nothing.
+# shellcheck disable=SC2086
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'cat /etc/mosquitto/passwd 2>/dev/null || true' >"$tmp/mosquitto.passwd.cur"
+# shellcheck disable=SC2086
+printf 'site-agent\t%s\nha-london\t%s\n' "$mqtt_agent" "$mqtt_ha" |
+	python3 "$SA_DIR/mosquitto_passwd.py" "$tmp/mosquitto.passwd.cur" |
+	ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/mosquitto.passwd.new'
+unset mqtt_agent mqtt_ha
+# shellcheck disable=SC2086
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'sh -s' <<'EOF'
 set -eu
-mode=$1
 changed=0
 place() { # new-file target mode
 	if ! cmp -s "$1" "$2"; then
 		mv "$1" "$2"
 		changed=1
-		echo "changed: london-roles installed $2"
+		echo "changed: site-agent installed $2"
 	else
 		rm -f "$1"
 	fi
 	chmod "$3" "$2"
 	grep -qxF "$2" /etc/sysupgrade.conf || echo "$2" >>/etc/sysupgrade.conf
 }
-mkdir -p /etc/hotplug.d/dhcp
-place /tmp/london-roles.new /usr/bin/london-roles 755
-place /tmp/london-roles.init.new /etc/init.d/london-roles 755
-place /tmp/london-roles.hotplug.new /etc/hotplug.d/dhcp/90-london-roles 644
-place /tmp/london-roles.firewall.new /etc/firewall.london-roles 755
-place /tmp/london-roles.token.new /etc/london-roles.token 600
-printf 'LR_URL=https://wifi.viktorbarzin.me\nLR_MODE=%s\n' "$mode" >/tmp/london-roles.conf.new
-place /tmp/london-roles.conf.new /etc/london-roles.conf 644
-grep -qxF /etc/london-roles.list /etc/sysupgrade.conf || echo /etc/london-roles.list >>/etc/sysupgrade.conf
-if [ "$(uci -q get firewall.london_roles.path)" != /etc/firewall.london-roles ]; then
-	uci set firewall.london_roles=include
-	uci set firewall.london_roles.type='script'
-	uci set firewall.london_roles.path='/etc/firewall.london-roles'
-	uci set firewall.london_roles.reload='1'
+
+# 1. The guest network (br-guest, 192.168.9.0/24) reaches the tunnel only for
+# the sign-in page, whether or not the agent runs (role.guest-network-closed).
+# Its zone forwards to wgclient1, so without these rules a guest would reach
+# the homelab whenever the agent is down. fw3 applies rules in uci order, so
+# the ACCEPT comes first; any other shape is rewritten.
+guest_want="firewall.sa_guest_signin=rule
+firewall.sa_guest_signin.name='Guest-to-sign-in-page'
+firewall.sa_guest_signin.src='guest'
+firewall.sa_guest_signin.dest='wgclient1'
+firewall.sa_guest_signin.family='ipv4'
+firewall.sa_guest_signin.proto='tcp'
+firewall.sa_guest_signin.dest_ip='10.0.20.215'
+firewall.sa_guest_signin.dest_port='443'
+firewall.sa_guest_signin.target='ACCEPT'
+firewall.sa_guest_tunnel=rule
+firewall.sa_guest_tunnel.name='Guest-no-tunnel'
+firewall.sa_guest_tunnel.src='guest'
+firewall.sa_guest_tunnel.dest='wgclient1'
+firewall.sa_guest_tunnel.proto='all'
+firewall.sa_guest_tunnel.target='REJECT'"
+guest_have="$(uci -q show firewall | grep -E '^firewall\.sa_guest_(signin|tunnel)[.=]' || true)"
+if [ "$guest_have" != "$guest_want" ]; then
+	uci -q delete firewall.sa_guest_signin || true
+	uci -q delete firewall.sa_guest_tunnel || true
+	uci set firewall.sa_guest_signin=rule
+	uci set firewall.sa_guest_signin.name='Guest-to-sign-in-page'
+	uci set firewall.sa_guest_signin.src='guest'
+	uci set firewall.sa_guest_signin.dest='wgclient1'
+	uci set firewall.sa_guest_signin.family='ipv4'
+	uci set firewall.sa_guest_signin.proto='tcp'
+	uci set firewall.sa_guest_signin.dest_ip='10.0.20.215'
+	uci set firewall.sa_guest_signin.dest_port='443'
+	uci set firewall.sa_guest_signin.target='ACCEPT'
+	uci set firewall.sa_guest_tunnel=rule
+	uci set firewall.sa_guest_tunnel.name='Guest-no-tunnel'
+	uci set firewall.sa_guest_tunnel.src='guest'
+	uci set firewall.sa_guest_tunnel.dest='wgclient1'
+	uci set firewall.sa_guest_tunnel.proto='all'
+	uci set firewall.sa_guest_tunnel.target='REJECT'
 	uci commit firewall
-	echo "changed: firewall include /etc/firewall.london-roles"
-fi
-/usr/bin/london-roles firewall
-/etc/init.d/london-roles enabled || { /etc/init.d/london-roles enable; echo "changed: london-roles enabled at boot"; }
-# sysupgrade keeps the init script but not its boot link, so a firmware upgrade
-# left the agent off (infra#253); keep the link too.
-grep -qxF /etc/rc.d/S99london-roles /etc/sysupgrade.conf || echo /etc/rc.d/S99london-roles >>/etc/sysupgrade.conf
-if [ "$changed" = 1 ] || ! pgrep -f '/usr/bin/london-roles run' >/dev/null; then
-	/etc/init.d/london-roles restart
-	echo "changed: london-roles service (re)started, mode $mode"
+	/etc/init.d/firewall reload >/dev/null 2>&1
+	echo "changed: guest network closed to the tunnel except the sign-in page"
 else
-	echo "london-roles: service running, mode $mode"
+	echo "firewall: guest network closed to the tunnel except the sign-in page"
+fi
+
+# 2. Mosquitto on the router (R6): site-agent publishes one retained
+# device_tracker per owned device; ha-london (192.168.8.103) reads it over the
+# LAN address. The WAN and guest zones drop 1883 at input.
+mq=0
+missing=""
+for p in libmosquitto-nossl mosquitto-nossl mosquitto-client-nossl; do
+	opkg list-installed "$p" | grep -q "^$p " || missing="$missing $p"
+done
+if [ -n "$missing" ]; then
+	echo "changed: installing$missing"
+	opkg update >/dev/null
+	# shellcheck disable=SC2086
+	opkg install $missing
+	mq=1
+fi
+# The package's init reads /etc/mosquitto/mosquitto.conf unless use_uci is on.
+if [ "$(uci -q get mosquitto.owrt.use_uci)" = 1 ]; then
+	uci set mosquitto.owrt.use_uci=0
+	uci commit mosquitto
+	mq=1
+fi
+cat >/tmp/mosquitto.conf.new <<'CONF'
+# Written by scripts/london-flint/provision.sh. Presence trackers from
+# site-agent; ha-london's MQTT integration logs in as ha-london.
+per_listener_settings false
+allow_anonymous false
+password_file /etc/mosquitto/passwd
+persistence false
+listener 1883 127.0.0.1
+listener 1883 192.168.8.1
+CONF
+changed=0
+place /tmp/mosquitto.conf.new /etc/mosquitto/mosquitto.conf 644
+place /tmp/mosquitto.passwd.new /etc/mosquitto/passwd 600
+chown mosquitto:mosquitto /etc/mosquitto/passwd
+if [ "$changed" = 1 ]; then mq=1; fi
+/etc/init.d/mosquitto enabled || { /etc/init.d/mosquitto enable; echo "changed: mosquitto enabled at boot"; }
+for l in /etc/rc.d/S[0-9][0-9]mosquitto; do
+	if [ -e "$l" ]; then grep -qxF "$l" /etc/sysupgrade.conf || echo "$l" >>/etc/sysupgrade.conf; fi
+done
+if [ "$mq" = 1 ] || ! /etc/init.d/mosquitto running; then
+	/etc/init.d/mosquitto restart
+	echo "changed: mosquitto (re)started"
+else
+	echo "mosquitto: running"
+fi
+
+# 3. The agent.
+changed=0
+mkdir -p /etc/hotplug.d/dhcp /etc/site-agent.mqtt
+chmod 700 /etc/site-agent.mqtt
+place /tmp/site-agent.sh.new /usr/bin/site-agent 755
+place /tmp/site-agent.init.new /etc/init.d/site-agent 755
+place /tmp/site-agent.hotplug.new /etc/hotplug.d/dhcp/90-site-agent 644
+place /tmp/site-agent.firewall.new /etc/firewall.site-agent 755
+place /tmp/site-agent.token.new /etc/site-agent.token 600
+place /tmp/site-agent.mqtt.new /etc/site-agent.mqtt/mosquitto_pub 600
+cat >/tmp/site-agent.conf.new <<'CONF'
+SA_SITE=london
+SA_URL=https://wifi.viktorbarzin.me
+SA_MANAGE=manage
+SA_EGRESS=wgclient1
+SA_LAN_CIDR=192.168.8.0/24
+SA_HOMELAB_NETS="10.0.0.0/8 192.168.1.0/24"
+SA_PRESENCE=1
+SA_MQTT_HOST=127.0.0.1
+CONF
+place /tmp/site-agent.conf.new /etc/site-agent.conf 644
+for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/; do
+	grep -qxF "$f" /etc/sysupgrade.conf || echo "$f" >>/etc/sysupgrade.conf
+done
+# The first sync must work before london-roles goes: it writes the state the
+# firewall include rebuilds the rules from. london-roles' service stops for
+# it, so the two do not both rewrite the lr_* sections; its chain and sets
+# keep enforcing meanwhile, and it starts again if the sync fails.
+if [ ! -s /etc/site-agent.state ]; then
+	lr_was_running=0
+	if [ -x /etc/init.d/london-roles ] && pgrep -f '/usr/bin/london-roles run' >/dev/null; then
+		/etc/init.d/london-roles stop
+		lr_was_running=1
+	fi
+	if ! /usr/bin/site-agent once || [ ! -s /etc/site-agent.state ]; then
+		if [ "$lr_was_running" = 1 ]; then /etc/init.d/london-roles start; fi
+		echo "FAILED: site-agent's first sync did not complete (logread -e site-agent); london-roles stays in place"
+		exit 1
+	fi
+	echo "changed: site-agent first sync done"
+fi
+if [ "$(uci -q get firewall.site_agent.path)" != /etc/firewall.site-agent ]; then
+	uci set firewall.site_agent=include
+	uci set firewall.site_agent.type='script'
+	uci set firewall.site_agent.path='/etc/firewall.site-agent'
+	uci set firewall.site_agent.reload='1'
+	uci commit firewall
+	echo "changed: firewall include /etc/firewall.site-agent"
+fi
+/etc/init.d/site-agent enabled || { /etc/init.d/site-agent enable; echo "changed: site-agent enabled at boot"; }
+# sysupgrade keeps the init script but not its boot link (infra#253).
+grep -qxF /etc/rc.d/S99site-agent /etc/sysupgrade.conf || echo /etc/rc.d/S99site-agent >>/etc/sysupgrade.conf
+if [ "$changed" = 1 ] || ! /usr/bin/site-agent alive; then
+	/etc/init.d/site-agent restart
+	echo "changed: site-agent service (re)started"
+	i=0
+	until /usr/bin/site-agent alive && iptables -C forwarding_lan_rule -o wgclient1 -j site_agent 2>/dev/null; do
+		i=$((i + 1))
+		if [ "$i" -ge 15 ]; then
+			if [ -x /etc/init.d/london-roles ]; then /etc/init.d/london-roles start; fi
+			echo "FAILED: site-agent did not come up with its jump (logread -e site-agent); london-roles stays in place"
+			exit 1
+		fi
+		sleep 1
+	done
+else
+	echo "site-agent: service running"
+fi
+
+# 4. london-roles, replaced by site-agent. Its lr_* dhcp host sections stay.
+if [ -e /etc/init.d/london-roles ] || [ -e /usr/bin/london-roles ] || uci -q get firewall.london_roles >/dev/null ||
+	iptables -S london_roles >/dev/null 2>&1 || ipset list -n 2>/dev/null | grep -q '^lr_' || grep -q london-roles /etc/sysupgrade.conf; then
+	[ -x /etc/init.d/london-roles ] && { /etc/init.d/london-roles stop || true; /etc/init.d/london-roles disable || true; }
+	if uci -q get firewall.london_roles >/dev/null; then
+		uci delete firewall.london_roles
+		uci commit firewall
+	fi
+	for c in forwarding_lan_rule forwarding_guest_rule; do
+		while iptables -D "$c" -o wgclient1 -j london_roles 2>/dev/null; do :; done
+	done
+	iptables -F london_roles 2>/dev/null || true
+	iptables -X london_roles 2>/dev/null || true
+	for s in $(ipset list -n 2>/dev/null | grep '^lr_'); do ipset destroy "$s" || true; done
+	rm -f /usr/bin/london-roles /etc/init.d/london-roles /etc/rc.d/S99london-roles /etc/hotplug.d/dhcp/90-london-roles \
+		/etc/firewall.london-roles /etc/london-roles.conf /etc/london-roles.token /etc/london-roles.list
+	sed -i '/london-roles/d' /etc/sysupgrade.conf
+	echo "changed: london-roles removed; site-agent replaces it"
 fi
 EOF
 
@@ -479,9 +655,17 @@ auth=$(ssh -v -o BatchMode=yes -o PubkeyAuthentication=no $SSH_OPTS "$ROUTER" tr
 bans=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'ip6tables -C input_wan_rule -j wan_bruteforce && iptables -C input_wan_rule -j wan_bruteforce && echo loaded || echo missing')
 echo "drop probe: $probe"
 echo "WAN brute-force bans: $bans"
+# site-agent: alive, synced, and exactly one jump to its chain.
 # shellcheck disable=SC2086
-roles=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f "[/]usr/bin/london-roles run" >/dev/null && iptables -C forwarding_lan_rule -o wgclient1 -j london_roles 2>/dev/null && echo running || echo missing')
-echo "london-roles: $roles"
+agent=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" '/usr/bin/site-agent alive && [ -s /etc/site-agent.state ] && [ "$(iptables -S forwarding_lan_rule | grep -c -- "-o wgclient1 -j site_agent")" = 1 ] && echo running || echo missing')
+echo "site-agent: $agent"
+# The guest network's own rules, the sign-in ACCEPT ahead of the REJECT.
+# shellcheck disable=SC2086
+guest=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -S zone_guest_forward | awk "/Guest-to-sign-in-page/ { a = NR } /Guest-no-tunnel/ { r = NR } END { print (a && r && a < r) ? \"closed\" : \"open\" }"')
+echo "guest network to the tunnel: $guest"
+# shellcheck disable=SC2086
+mqtt=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -x mosquitto >/dev/null && netstat -lnt | grep -q "192.168.8.1:1883 " && echo running || echo missing')
+echo "mosquitto: $mqtt"
 # The BitTorrent block hooked in, netifyd running, and no NordVPN tunnel left.
 # shellcheck disable=SC2086
 bt=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -C FORWARD -m connmark --mark 0x1000000/0x1000000 -j london_bittorrent 2>/dev/null && ip6tables -C FORWARD -m connmark --mark 0x1000000/0x1000000 -j london_bittorrent 2>/dev/null && pgrep netifyd >/dev/null && ! ip link show nordvpn >/dev/null 2>&1 && echo loaded || echo missing')
@@ -501,4 +685,4 @@ ui_check "ssh login methods" "$auth" publickey
 # shellcheck disable=SC2086
 cam=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -S zone_lan_forward | grep -qi "mac-source 28:ad:40:0a:b9:e1 .*REJECT" && echo blocked || echo open')
 ui_check "kitchen camera internet" "$cam" blocked
-[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]
+[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$bans" = loaded ] && [ "$agent" = running ] && [ "$guest" = closed ] && [ "$mqtt" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]

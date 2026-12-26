@@ -149,11 +149,18 @@ via NordVPN").
   visible tab over Chromium's DevTools socket, through the browser endpoint and
   a flat session. A tap there focuses the client's textarea in the same touch,
   so the keyboard opens, and it closes when the remote text box loses focus.
-  If the pointer had not settled, a "Keyboard" button appears once the page
-  reports a focused text box. While the keyboard is up the page keeps the size
-  it had (iOS would shrink it into the space above the keyboard), and the
-  picture zooms to 1.8x and keeps the pointer in the part of the screen the
-  keyboard leaves free. The
+  That answer needs the pointer to rest and a round trip, so a tap that comes
+  sooner is decided from a list of every text field on the remote screen
+  (`/_input/fields`, screen rectangles), which the client refreshes every
+  second while the phone is in use (30 s after the last touch). Both count the
+  small box around a field that holds no other field, such as a search box's
+  padding, because a click there focuses the field. A tap the list gets wrong
+  opens a keyboard that closes once the page reports what has focus; a text
+  box it missed still gets a "Keyboard" button and a `kbd-miss` event. While
+  the keyboard is up it lies over the picture: the page keeps the size it had
+  (iOS would shrink it into the space above the keyboard), the picture keeps
+  its scale, and it slides up only as far as needed to keep the pointer above
+  the keyboard, and back when the keyboard closes. The
   helper writes client events (`/_input/log`, events and counts, never typed
   text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
   initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
