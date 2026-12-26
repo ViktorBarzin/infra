@@ -102,6 +102,28 @@ Last updated: 2026-12-26
 > piece by hand with `nightly-chain --only backup-etcd,t3-state-pull`.
 > The times in the older sections below are the pre-chain schedule.
 
+> **2026-12-26: the backup units require their mounts** (spec 008,
+> `specs/008-host-boot/`). `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup`
+> mount with `nofail,x-systemd.device-timeout=10min` (`playbooks/pve-host.yml`),
+> so a volume that does not appear fails its own mount after 10 min and the
+> host still boots, instead of stopping in emergency mode. `nofail` also means
+> `local-fs.target` no longer waits for these mounts, so each unit that uses
+> one says so with `RequiresMountsFor`. When the mount is missing, systemd
+> fails the unit and the script never runs:
+>
+> | Unit | Requires | Why |
+> |---|---|---|
+> | `nightly-chain`, `daily-backup`, `t3-state-pull`, `router-config-backup`, `devvm-home-backup` | `/mnt/backup` | they write there; an empty mount point is a directory on the root filesystem |
+> | `nfs-mirror` | `/mnt/backup`, `/srv/nfs` | it mirrors `/srv/nfs` with `--delete`, so an empty source would empty the mirror |
+> | `offsite-sync-backup` | `/mnt/backup`, `/srv/nfs`, `/srv/nfs-ssd` | its monthly `--delete` pass over an empty source would empty the Synology copy |
+> | `nfs-change-tracker` | all three | started first, it would watch the empty mount points and miss every change |
+> | `vzdump-vms`, `vm300-rest-server`, `vm300-restic-prune` | `/mnt/backup` | had it already |
+>
+> nfs-server keeps its requirement on `/srv/nfs` and `/srv/nfs-ssd` through
+> the unit `nfs-server-generator` writes from `/etc/exports`. The chain's
+> failed step shows in `NightlyChainStepFailed` as for any other failure.
+> Check with `systemctl show -p RequiresMountsFor nfs-mirror`.
+
 > **2026-06-01 — regenerable services carved back out** (the Synology hit
 > 97%; the `Backup` share had grown +670 G in a week, traced to the 2026-05-26
 > change below that started mirroring large regenerable data to the Synology):
@@ -1005,7 +1027,7 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
 | `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml`) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite-sync Step 1 walks everything |
-| `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` |
+| `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
 | `/etc/systemd/system/nightly-chain.timer` | 00:00 UTC daily, the only nightly backup timer |
 | `/etc/systemd/system/lvm-pvc-snapshot.timer` | **Disabled since 2026-11-10**: nightly-chain step 4 |

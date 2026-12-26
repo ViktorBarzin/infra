@@ -54,6 +54,14 @@ _Avoid_: client, IoT device (for the whole set)
 The WireGuard tunnel that ends on the **Home router** itself, so it still lets an admin in when the **Server firewall** or the R730 is down.
 _Avoid_: emergency VPN, backdoor, bgwg
 
+**Break-glass host**:
+The always-on machine outside Sofia where an admin opens Claude to fix the homelab when the R730 is down. It reaches the **Home LAN** through the **Home router**, over a tailnet that does not depend on the homelab.
+_Avoid_: old CI container, T3 node, fallback box, mx2
+
+**Backup WAN**:
+The **Home router**'s second internet connection, through the Vermont complex's line. Only household traffic and the router's own traffic use it, and only while the main ISP line is down.
+_Avoid_: uplink, second ISP, failover link
+
 **Complex network**:
 The Vermont building's own network, separate from the **Home LAN** although it uses the same addresses. Homelab hosts reach it only through rpi-sofia, under the alias 10.77.1.0/24.
 _Avoid_: Vermont LAN, guest network, guestns

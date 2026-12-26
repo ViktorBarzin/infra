@@ -3,6 +3,10 @@ Description=Nightly backup chain: dumps, then nfs-mirror, snapshot, daily, devvm
 Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/master/docs/architecture/backup-dr.md
 After=network-online.target local-fs.target
 Wants=network-online.target
+# /mnt/backup mounts with nofail since 2026-12-26 (spec 008, mount.backup-guard).
+# When it is missing the chain fails at once instead of starting steps that
+# write into the empty mount point. Each step's unit carries the same guard.
+RequiresMountsFor=/mnt/backup
 
 [Service]
 Type=oneshot
