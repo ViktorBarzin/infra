@@ -6,7 +6,7 @@
 # Its RD Licensing setup (stacks/windows-server-eval) is bound to this name.
 vm300_hostname: WINSRV-EVAL
 
-# The Server evaluation stays unlicensed: no KMS host.
+# Its KMS activation is stacks/windows-server-eval/kms-activation.tf's.
 vm300_kms_on: false
 
 # VM 300's restic repository is VM 300's until the switch.

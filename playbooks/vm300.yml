@@ -24,6 +24,8 @@
 #   ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml -e vm300_target=vm301 --skip-tags startup
 #
 # Its switches are in group_vars/vm301.yml; a run without -e stays on VM 300.
+# Start-up (autologon, second-signin) is left out until the plan's step 6
+# replaces it for a machine where each person has their own session.
 - name: VM 300 (Windows 10 Pro), or VM 301 with -e vm300_target=vm301
   hosts: "{{ vm300_target | default('vm300') }}"
   gather_facts: false
