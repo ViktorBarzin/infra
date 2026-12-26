@@ -1542,11 +1542,12 @@ resource "null_resource" "pg_cluster_v18" {
   triggers = {
     instances      = tostring(var.pg_cluster_v18_instances)
     image          = var.pg_cluster_v18_image
-    storage_size   = "40Gi"
+    storage_size   = "80Gi"
     storage_class  = "proxmox-lvm-encrypted-sas"
-    memory_limit   = "5Gi"
-    memory_request = "3328Mi"
-    pg_params      = "v5-checkpoint-60min-prewarm-3600"
+    memory_limit   = "7Gi"
+    memory_request = "4352Mi"
+    pg_params      = "v6-sb3072-conn400"
+    update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
     monitoring     = "custom-queries-v1"
@@ -1577,7 +1578,11 @@ resource "null_resource" "pg_cluster_v18" {
           topologyKey: kubernetes.io/hostname
         imageName: ${var.pg_cluster_v18_image}
         primaryUpdateStrategy: unsupervised
-        primaryUpdateMethod: restart
+        # switchover since 2026-12-26 (MySQL to Postgres plan): a restart of
+        # the primary in place refused new connections for up to 3 min
+        # (smartShutdownTimeout 180); a switchover promotes the already
+        # restarted replica first, so writes pause for seconds.
+        primaryUpdateMethod: switchover
         # Liveness and the primary isolation check, loosened 2026-10-19 (Viktor
         # chose this over moving etcd off the shared pve HDD). The primary's
         # liveness probe asks the apiserver for this Cluster; with the 1000 ms
@@ -1656,10 +1661,15 @@ resource "null_resource" "pg_cluster_v18" {
             # rollout (docs/agents/databases.md). 300 left -42. Memory: anon
             # 1.06-1.27 GB + shmem 2.25 GB on the primary, 6.6 to 9.6 MiB anon
             # per backend, so 50 more slots need at most 480 MiB of the 5Gi.
-            max_connections: "350"
-            shared_buffers: "2048MB"
-            # 3072MB -> 4096MB with the 5Gi limit, 2026-11-16. A planner hint only.
-            effective_cache_size: "4096MB"
+            # 350 -> 400 and shared_buffers 2048MB -> 3072MB, 2026-12-26: seven
+            # apps move here from MySQL (docs/plans/2026-12-26-mysql-to-postgres-plan.md).
+            # Their role limits add 97; they peaked at 28 connections on MySQL.
+            # The 2 GB pool was full (dawarich) and evicting ~250 buffers/s
+            # before Nextcloud's ~0.65 GB working set arrives.
+            max_connections: "400"
+            shared_buffers: "3072MB"
+            # 4096MB -> 5120MB with the 7Gi limit, 2026-12-26. A planner hint only.
+            effective_cache_size: "5120MB"
             work_mem: "16MB"
             wal_compression: "zstd"
             random_page_cost: "4"
@@ -1715,7 +1725,10 @@ resource "null_resource" "pg_cluster_v18" {
             - name: pg-custom-queries
               key: queries
         storage:
-          size: 40Gi
+          # 40Gi -> 80Gi, 2026-12-26: the autoresizer had grown the PVCs to
+          # 58Gi with 11 GB free, and Nextcloud's convert-type writes several
+          # GB of data and WAL in one go (the plan's disk gate).
+          size: 80Gi
           # The SAS RAID1 (VG sas) since 2026-11-03: database engines live
           # there. Applies to instances created from now on; existing ones move
           # by being rebuilt one at a time (docs/architecture/storage.md).
@@ -1729,11 +1742,13 @@ resource "null_resource" "pg_cluster_v18" {
           # of free requests and the N-1 margin of
           # ClusterCannotTolerateNonGpuNodeLoss drops from 12.7 to 11.7 GiB
           # (measured 2026-11-16).
+          # 3328Mi/5Gi -> 4352Mi/7Gi, 2026-12-26: +1 GiB of shared_buffers.
+          # The primary's 7-day peak was 4.97 GiB against the 5Gi limit.
           requests:
             cpu: "50m"
-            memory: "3328Mi"
+            memory: "4352Mi"
           limits:
-            memory: "5Gi"
+            memory: "7Gi"
       EOF
     EOT
   }
