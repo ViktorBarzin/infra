@@ -7,6 +7,18 @@ $log = 'C:\ProgramData\rds-grace\reset.log'
 function Write-Log($message) {
   Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date).ToUniversalTime(), $message)
 }
+# For the alerts in group "VM 301" (stacks/monitoring). POST keeps the metrics
+# a push leaves out, so a failed run keeps the last success time.
+function Send-Metrics([bool]$ok) {
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  $lines = @("rds_grace_reset_success $([int]$ok)", "rds_grace_reset_last_run_timestamp_seconds $now")
+  if ($ok) { $lines += "rds_grace_reset_last_success_timestamp_seconds $now" }
+  try {
+    Invoke-RestMethod -Method Post -Uri 'http://10.0.20.100:30091/metrics/job/rds-grace-reset' -Body (($lines -join "`n") + "`n") -ContentType 'text/plain' -TimeoutSec 15 | Out-Null
+  } catch {
+    Write-Log "Could not reach Pushgateway: $_"
+  }
+}
 
 try {
   $sub = 'SYSTEM\CurrentControlSet\Control\Terminal Server\RCM\GracePeriod'
@@ -37,10 +49,12 @@ try {
   foreach ($name in $names) { $key.DeleteValue($name) }
   $key.Close()
 
-  Write-Log "$daysLeft days were left; deleted $($names.Count) value(s); restarting in 5 minutes"
   shutdown.exe /r /t 300 /c 'Monthly reset of the Remote Desktop licensing grace period. This server restarts in 5 minutes.'
   if ($LASTEXITCODE -ne 0) { throw "shutdown.exe exited $LASTEXITCODE" }
+  Write-Log "$daysLeft days were left; deleted $($names.Count) value(s); restarting in 5 minutes"
+  Send-Metrics $true
 } catch {
   Write-Log "FAILED: $_"
+  Send-Metrics $false
   exit 1
 }
