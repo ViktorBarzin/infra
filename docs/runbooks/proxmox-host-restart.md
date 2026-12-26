@@ -14,18 +14,20 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   arm watcher ──────────┼──────────> restart_watch.sh (5 s loop)
   hold groups 2-4       │
   GracefulShutdown POST ┴──────────────────────────────────────────────> ACPI power button
-  (devvm goes dark)                  sees PowerState Off
+  (devvm stops after the cluster)    sees PowerState Off
                                      runs powercheck-armv8 once ────────> Redfish "On"
                                      posts each comeback to Slack #alerts
-  devvm back: release <───────────── "every watched target is back"
-  then done checks
+  devvm boots after OPNsense;        "every watched target is back"
+  its timer releases the apps,
+  the agent's thread resumes for the done checks
 ```
 
 - **Shutdown**: the iDRAC GracefulShutdown is the same Redfish call the
   power watchdog sends on a power cut. The host runs `pve-guests` stop:
   Proxmox stops one startup-order group at a time, in reverse order, and
   the guests in one group in parallel (up to 8). The worst case is
-  120 + 180 + 180 + 60 + 60 s = 10 min.
+  120 + 180 + 180 + 60 + 120 + 60 s = 12 min. The devvm has its own group
+  and stops after the cluster.
 - **Power-on**: the watcher runs the watchdog binary once. Its UPS gate
   passes on stable mains and charge, and it sends Redfish `On`. The DSM
   task runs the same binary every 5 min, so it powers the host on even if
@@ -181,10 +183,12 @@ and it powers an Off host on within 5 min. So:
    ```sh
    homelab restart hold --auto-release
    ```
-   `--auto-release` first saves each node's boot ID in
-   `~/.local/state/homelab/restart-auto-release.json`. The devvm timer
-   `homelab-restart-auto` then starts `release` by itself once every node
-   has booted again and is Ready (section 5).
+   `--auto-release` then saves each node's boot ID and the hold's end time
+   in `~/.local/state/homelab/restart-auto-release.json`. The devvm timer
+   `homelab-restart-auto` starts `release` by itself once every node has
+   booted again and is Ready, or 15 min after the first node is back if
+   one never returns (section 5). A hold without `--auto-release` removes
+   the marker.
    It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
    namespace in groups 2 to 4. Within 30 s the operator scales each
    Deployment and StatefulSet there to 0, suspends each CronJob, and
@@ -200,8 +204,8 @@ and it powers an Off host on within 5 min. So:
    `hold` refuses while a maintenance window is open. Each Twin is a
    Deployment in its app's namespace, so the operator would scale the
    Twins to 0 too. Skip `hold` and `release` for that restart.
-3. Mark the time and send the shutdown. This is the last command before
-   the devvm goes dark:
+3. Mark the time and send the shutdown. The devvm stops after the
+   cluster, so this is about the last command it runs:
    ```sh
    ssh Administrator@nas 'date +%s > ~/server-power-cycle/restart-watch.t0'
    P=$(vault kv get -field=monitoring_idrac_password secret/viktor)
@@ -229,7 +233,9 @@ With `hold --auto-release`, nobody starts it: the devvm timer
 `homelab-restart-auto` runs `homelab restart auto` every minute, and that
 starts `release` once every node has a new boot ID and is Ready. Follow it
 with `journalctl -u homelab-restart-auto -f`. A release that fails runs
-again on the next tick. Start it by hand only after a hold without
+again on the next tick, until the hold's end time removes the marker. A
+release you start by hand waits for the timer's, and the timer waits for
+yours: both take one lock in `~/.local/state/homelab/restart.lock`. Start it by hand only after a hold without
 `--auto-release`, when the watcher posts "every watched target is back", so
 the group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then

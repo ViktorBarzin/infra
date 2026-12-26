@@ -9,26 +9,45 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 )
 
-// Auto-release (spec 007, release.auto). `hold --auto-release` saves the
-// boot ID of every Sofia node in a marker file on this machine before it
-// holds. `homelab restart auto`, which a devvm timer runs every minute,
-// starts release once each of those nodes has booted again and is Ready.
-// So a host restart needs no person or agent to run release. A release
-// that ends without an error removes the marker.
+// Auto-release (spec 007, hold.auto, release.auto). After a hold,
+// `hold --auto-release` saves the boot ID of every Sofia node and the
+// hold's end time in a marker file on this machine. `homelab restart auto`,
+// which a devvm timer runs every minute, starts release once each of those
+// nodes has booted again and is Ready, or rsAutoGrace after the first one
+// did. So a host restart needs no person or agent to run release. A release
+// that ends without an error removes the marker, and so does the end time
+// passing.
 
 // rsOpportunisticTaint marks a node away from the R730, such as the
 // Precision in London. It does not restart with the host, so auto-release
 // does not wait for it.
 const rsOpportunisticTaint = "node-role.viktorbarzin.me/opportunistic"
 
+// rsAutoGrace is how long auto-release waits for the last nodes after the
+// first one is back. A node that never returns then delays the release by
+// this much, not until the hold ends; release's group 1 gate still waits
+// for the core.
+const rsAutoGrace = 15 * time.Minute
+
 type rsAutoMarker struct {
-	HeldAt  time.Time         `json:"held_at"`
-	BootIDs map[string]string `json:"boot_ids"`
+	HeldAt time.Time `json:"held_at"`
+	// Until is the hold's end time. Past it the marker is stale.
+	Until time.Time `json:"until"`
+	// RestartedAt is when `auto` first saw a node with a new boot ID.
+	RestartedAt time.Time         `json:"restarted_at,omitempty"`
+	BootIDs     map[string]string `json:"boot_ids"`
+}
+
+// rsLive says whether the marker still belongs to a running hold. A marker
+// from v0.79.0 has no end time and counts as live until a release removes it.
+func (m rsAutoMarker) rsLive(now time.Time) bool {
+	return m.Until.IsZero() || now.Before(m.Until)
 }
 
 // rsNodeBoot is one node's kubelet boot ID and Ready condition.
@@ -38,13 +57,36 @@ type rsNodeBoot struct {
 	Ready  bool
 }
 
-// rsAutoDue says whether every node in the marker has booted since the
-// hold and is Ready. When it is not, the reason names the first node that
-// is not.
-func rsAutoDue(m rsAutoMarker, nodes []rsNodeBoot) (bool, string) {
+// rsAutoDue says whether to release now: every node in the marker has
+// booted since the hold and is Ready, or rsAutoGrace has passed since the
+// first one was back. The reason names the first node that is not back;
+// it is empty when every node is.
+func rsAutoDue(m rsAutoMarker, nodes []rsNodeBoot, now time.Time) (bool, string) {
 	if len(m.BootIDs) == 0 {
 		return false, "the marker names no node"
 	}
+	reason := rsAutoLate(m, nodes)
+	if reason == "" {
+		return true, ""
+	}
+	if !m.RestartedAt.IsZero() && now.Sub(m.RestartedAt) >= rsAutoGrace {
+		return true, reason
+	}
+	return false, reason
+}
+
+// rsAutoRebooted says whether any node in the marker has a new boot ID.
+func rsAutoRebooted(m rsAutoMarker, nodes []rsNodeBoot) bool {
+	for _, n := range nodes {
+		if old, ok := m.BootIDs[n.Name]; ok && n.BootID != old {
+			return true
+		}
+	}
+	return false
+}
+
+// rsAutoLate names the first node in the marker that is not back, or "".
+func rsAutoLate(m rsAutoMarker, nodes []rsNodeBoot) string {
 	now := make(map[string]rsNodeBoot, len(nodes))
 	for _, n := range nodes {
 		now[n.Name] = n
@@ -58,14 +100,14 @@ func rsAutoDue(m rsAutoMarker, nodes []rsNodeBoot) (bool, string) {
 		n, ok := now[name]
 		switch {
 		case !ok:
-			return false, name + " is not in the cluster"
+			return name + " is not in the cluster"
 		case n.BootID == m.BootIDs[name]:
-			return false, name + " has not booted since the hold"
+			return name + " has not booted since the hold"
 		case !n.Ready:
-			return false, name + " is not Ready"
+			return name + " is not Ready"
 		}
 	}
-	return true, ""
+	return ""
 }
 
 // rsParseNodeBoots reads `kubectl get nodes -o json`, leaving out nodes
@@ -144,6 +186,35 @@ func rsWriteAutoMarker(path string, m rsAutoMarker) error {
 	return os.WriteFile(path, append(raw, '\n'), 0o600)
 }
 
+// errRsBusy is another hold or release of this user that is running.
+var errRsBusy = errors.New("another homelab restart hold or release is running")
+
+// rsLock takes the lock that keeps a hand-run release and the timer's
+// release from clearing batches at the same time. presence cannot do it:
+// its claims live in beads-server, which the hold stops.
+func rsLock() (func(), error) {
+	path, err := rsAutoMarkerPath()
+	if err != nil {
+		return nil, err
+	}
+	path = filepath.Join(filepath.Dir(path), "restart.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errRsBusy
+		}
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
 func rsRemoveAutoMarker(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -151,9 +222,29 @@ func rsRemoveAutoMarker(path string) error {
 	return nil
 }
 
-// rsArmAutoRelease saves the marker before a hold (hold.auto).
-func rsArmAutoRelease(ctx context.Context, out io.Writer, now time.Time) error {
+// rsNextMarker is the marker a hold --auto-release leaves. A hold run
+// again while the marker is live only moves the end time: after the
+// restart the nodes have new boot IDs, and saving those would stop `auto`
+// from ever seeing the restart.
+func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time.Time) rsAutoMarker {
+	if ok && old.rsLive(now) {
+		old.Until = until.UTC()
+		return old
+	}
+	m := rsAutoMarker{HeldAt: now.UTC(), Until: until.UTC(), BootIDs: map[string]string{}}
+	for _, n := range nodes {
+		m.BootIDs[n.Name] = n.BootID
+	}
+	return m
+}
+
+// rsArmAutoRelease saves the marker after a hold (hold.auto).
+func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time) error {
 	path, err := rsAutoMarkerPath()
+	if err != nil {
+		return err
+	}
+	old, ok, err := rsReadAutoMarker(path)
 	if err != nil {
 		return err
 	}
@@ -161,18 +252,25 @@ func rsArmAutoRelease(ctx context.Context, out io.Writer, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	m := rsAutoMarker{HeldAt: now.UTC(), BootIDs: map[string]string{}}
-	for _, n := range nodes {
-		m.BootIDs[n.Name] = n.BootID
-	}
+	m := rsNextMarker(old, ok, nodes, now, until)
 	if len(m.BootIDs) == 0 {
 		return errors.New("auto-release: the cluster lists no node")
 	}
 	if err := rsWriteAutoMarker(path, m); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Auto-release armed for %d nodes (%s): `homelab restart auto` releases once each has booted again.\n", len(m.BootIDs), path)
+	fmt.Fprintf(out, "Auto-release armed for %d nodes until %s (%s): `homelab restart auto` releases once each has booted again.\n",
+		len(m.BootIDs), m.Until.Format(time.RFC3339), path)
 	return nil
+}
+
+// rsDisarmAutoRelease removes the marker.
+func rsDisarmAutoRelease() error {
+	path, err := rsAutoMarkerPath()
+	if err != nil {
+		return err
+	}
+	return rsRemoveAutoMarker(path)
 }
 
 func restartAutoMain(args []string) error {
@@ -191,6 +289,11 @@ func restartAutoMain(args []string) error {
 	if err != nil || !ok {
 		return err
 	}
+	now := time.Now()
+	if !m.rsLive(now) {
+		fmt.Printf("auto-release: the hold ended at %s, so the marker is removed\n", m.Until.Format(time.RFC3339))
+		return rsRemoveAutoMarker(path)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	nodes, err := rsReadNodeBoots(ctx)
 	cancel()
@@ -198,14 +301,30 @@ func restartAutoMain(args []string) error {
 		fmt.Printf("auto-release waits: the API server does not answer (%v)\n", err)
 		return nil
 	}
-	if due, reason := rsAutoDue(m, nodes); !due {
+	if m.RestartedAt.IsZero() && rsAutoRebooted(m, nodes) {
+		m.RestartedAt = now.UTC()
+		if err := rsWriteAutoMarker(path, m); err != nil {
+			return err
+		}
+	}
+	due, reason := rsAutoDue(m, nodes, now)
+	if !due {
 		fmt.Printf("auto-release waits: %s (held at %s)\n", reason, m.HeldAt.Format(time.RFC3339))
 		return nil
 	}
-	fmt.Printf("Every node has booted since the hold at %s. Releasing.\n", m.HeldAt.Format(time.RFC3339))
-	if err := rsWriteMain("release", false, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
+	if reason != "" {
+		fmt.Printf("Releasing without the last nodes, %s after the first was back: %s.\n", rsAutoGrace, reason)
+	} else {
+		fmt.Printf("Every node has booted since the hold at %s. Releasing.\n", m.HeldAt.Format(time.RFC3339))
+	}
+	err = rsWriteMain("release", false, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
 		return rsRelease(ctx, env, rsReleaseOpts{})
-	}); err != nil {
+	})
+	if errors.Is(err, errRsBusy) {
+		fmt.Println("auto-release waits: " + errRsBusy.Error())
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	return rsRemoveAutoMarker(path)

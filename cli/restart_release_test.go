@@ -243,7 +243,7 @@ func rsStuckTrimNodes(f *fakeRsCluster) *fakeRsNode {
 	n.answers["pgrep -x fstrim"] = fakeRsAnswer{out: "4242\n777\n888\n999\n"}
 	n.answers["ps -o etimes=,args= -p 4242"] = fakeRsAnswer{out: "  812 fstrim -v " + rsTrimPath + "\n"}
 	n.answers["mountpoint -q "+rsTrimPath] = fakeRsAnswer{err: fakeRsExit(32)}
-	n.answers["ps -o etimes=,args= -p 777"] = fakeRsAnswer{out: "  45 fstrim -v /young\n"}
+	n.answers["ps -o etimes=,args= -p 777"] = fakeRsAnswer{out: "  60 fstrim -v /young\n"}
 	n.answers["mountpoint -q /young"] = fakeRsAnswer{err: fakeRsExit(32)}
 	n.answers["ps -o etimes=,args= -p 888"] = fakeRsAnswer{out: "  900 fstrim -v /mounted\n"}
 	n.answers["mountpoint -q /mounted"] = fakeRsAnswer{}

@@ -1,41 +1,70 @@
 package main
 
 import (
-	"path/filepath"
+	"errors"
 	"testing"
 	"time"
 )
 
 func TestRestartAutoDue(t *testing.T) {
+	held := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
 	marker := rsAutoMarker{
-		HeldAt:  time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC),
+		HeldAt:  held,
+		Until:   held.Add(6 * time.Hour),
 		BootIDs: map[string]string{"k8s-master": "m1", "k8s-node1": "n1"},
 	}
+	now := held.Add(time.Hour)
+	back := now.Add(-5 * time.Minute)
+	longAgo := now.Add(-rsAutoGrace)
 	cases := []struct {
-		name   string
-		nodes  []rsNodeBoot
-		due    bool
-		reason string
+		name      string
+		restarted time.Time
+		nodes     []rsNodeBoot
+		due       bool
+		reason    string
 	}{
-		{"every node booted again and Ready",
+		{"every node booted again and Ready", back,
 			[]rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n2", true}}, true, ""},
-		{"a node with the same boot id has not restarted",
+		{"a node with the same boot id has not restarted", back,
 			[]rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n1", true}}, false, "k8s-node1 has not booted since the hold"},
-		{"a booted node that is not Ready yet",
+		{"a booted node that is not Ready yet", back,
 			[]rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n2", false}}, false, "k8s-node1 is not Ready"},
-		{"a node missing from the cluster",
+		{"a node missing from the cluster", back,
 			[]rsNodeBoot{{"k8s-master", "m2", true}}, false, "k8s-node1 is not in the cluster"},
-		{"a node added after the hold does not count",
+		{"a node added after the hold does not count", back,
 			[]rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n2", true}, {"dell-worker", "d1", false}}, true, ""},
+		{"a node still down when the grace has passed is left behind", longAgo,
+			[]rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n1", false}}, true, "k8s-node1 has not booted since the hold"},
+		{"no grace before the first node is back", time.Time{},
+			[]rsNodeBoot{{"k8s-master", "m1", true}, {"k8s-node1", "n1", true}}, false, "k8s-master has not booted since the hold"},
 	}
 	for _, c := range cases {
-		due, reason := rsAutoDue(marker, c.nodes)
+		m := marker
+		m.RestartedAt = c.restarted
+		due, reason := rsAutoDue(m, c.nodes, now)
 		if due != c.due || reason != c.reason {
 			t.Errorf("%s: got (%v, %q), want (%v, %q)", c.name, due, reason, c.due, c.reason)
 		}
 	}
-	if due, reason := rsAutoDue(rsAutoMarker{}, nil); due || reason == "" {
+	if due, reason := rsAutoDue(rsAutoMarker{}, nil, now); due || reason == "" {
 		t.Errorf("empty marker: got (%v, %q), want not due with a reason", due, reason)
+	}
+}
+
+// hold.auto: a hold run again after the restart, to move the end time,
+// keeps the boot IDs from before the restart. A stale marker is replaced.
+func TestRestartAutoNextMarker(t *testing.T) {
+	held := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
+	old := rsAutoMarker{HeldAt: held, Until: held.Add(6 * time.Hour), BootIDs: map[string]string{"k8s-master": "before"}}
+	after := []rsNodeBoot{{"k8s-master", "after", true}}
+
+	again := rsNextMarker(old, true, after, held.Add(time.Hour), held.Add(9*time.Hour))
+	if again.BootIDs["k8s-master"] != "before" || !again.Until.Equal(held.Add(9*time.Hour)) || !again.HeldAt.Equal(held) {
+		t.Errorf("live marker: got %+v, want the old boot ids and held_at with the new end time", again)
+	}
+	fresh := rsNextMarker(old, true, after, held.Add(7*time.Hour), held.Add(13*time.Hour))
+	if fresh.BootIDs["k8s-master"] != "after" || !fresh.HeldAt.Equal(held.Add(7*time.Hour)) {
+		t.Errorf("stale marker: got %+v, want a new marker with today's boot ids", fresh)
 	}
 }
 
@@ -55,26 +84,21 @@ func TestRestartAutoNodes(t *testing.T) {
 	}
 }
 
-func TestRestartAutoMarkerFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "restart-auto-release.json")
-	if _, ok, err := rsReadAutoMarker(path); ok || err != nil {
-		t.Fatalf("no file: got ok=%v err=%v, want not ok and no error", ok, err)
-	}
-	m := rsAutoMarker{HeldAt: time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC), BootIDs: map[string]string{"k8s-master": "m1"}}
-	if err := rsWriteAutoMarker(path, m); err != nil {
+// A hand-run release and the timer's release must not run at once; the
+// second one waits (release.auto).
+func TestRestartLock(t *testing.T) {
+	t.Setenv("HOMELAB_RESTART_MARKER", t.TempDir()+"/state/restart-auto-release.json")
+	unlock, err := rsLock()
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, ok, err := rsReadAutoMarker(path)
-	if !ok || err != nil || !got.HeldAt.Equal(m.HeldAt) || got.BootIDs["k8s-master"] != "m1" {
-		t.Fatalf("round trip: got %+v ok=%v err=%v", got, ok, err)
+	if _, err := rsLock(); !errors.Is(err, errRsBusy) {
+		t.Fatalf("second lock: got %v, want errRsBusy", err)
 	}
-	if err := rsRemoveAutoMarker(path); err != nil {
-		t.Fatal(err)
+	unlock()
+	again, err := rsLock()
+	if err != nil {
+		t.Fatalf("lock after unlock: %v", err)
 	}
-	if _, ok, _ := rsReadAutoMarker(path); ok {
-		t.Fatal("marker still there after remove")
-	}
-	if err := rsRemoveAutoMarker(path); err != nil {
-		t.Fatalf("removing a missing marker: %v", err)
-	}
+	again()
 }

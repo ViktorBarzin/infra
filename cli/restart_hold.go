@@ -161,6 +161,10 @@ func rsPrintByGroup(w io.Writer, nss []rsNamespace) {
 	}
 }
 
+// errRsRefused is a hold that annotated nothing (hold.window, a missing
+// group or a missing operator), so auto-release is not armed (hold.auto).
+var errRsRefused = errors.New("refused")
+
 type rsHoldOpts struct {
 	For        time.Duration
 	Namespaces []string
@@ -210,9 +214,9 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) error {
 			fmt.Fprintf(out, "  %s\n", r)
 		}
 		if len(o.Namespaces) > 0 {
-			return fmt.Errorf("refused: %d problem(s)", len(refusals))
+			return fmt.Errorf("%w: %d problem(s)", errRsRefused, len(refusals))
 		}
-		return fmt.Errorf("refused: %d problem(s); `homelab restart check` lists them", len(refusals))
+		return fmt.Errorf("%w: %d problem(s); `homelab restart check` lists them", errRsRefused, len(refusals))
 	}
 	if len(targets) == 0 {
 		fmt.Fprintln(out, "No namespace is in groups 2 to 4, so there is nothing to hold.")

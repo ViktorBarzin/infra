@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -83,9 +84,10 @@ Run it again to move the end time. The hold ends by itself at that time.
   --for D           how long the hold lasts, 1m to 24h (default 6h)
   --namespace NS    hold only this namespace; repeat for more. Group 1 and
                     p-* namespaces are refused.
-  --auto-release    before the hold, save each node's boot ID in
-                    ~/.local/state/homelab/restart-auto-release.json, so
-                    homelab restart auto releases after the restart
+  --auto-release    after the hold, save each node's boot ID and the end
+                    time in ~/.local/state/homelab/restart-auto-release.json,
+                    so homelab restart auto releases after the restart. A
+                    hold without it removes that file.
   --dry-run         print what it would annotate and change nothing
 
 A full hold refuses while any namespace has no group or the operator is
@@ -123,12 +125,14 @@ only once the batch with beads-server is Ready.
 	"auto": `usage: homelab restart auto
 
 A devvm timer runs it every minute. It does nothing unless hold
---auto-release saved a marker. Then it reads each node's boot ID, and once
-every node in the marker has booted again and is Ready, it runs release
-and removes the marker when release ends without an error. A release that
-fails leaves the marker, so the next run starts it again and release
-skips what it already released. The opportunistic node away from the R730
-is not waited for.
+--auto-release saved a marker, and removes a marker whose hold has ended.
+Then it reads each node's boot ID. Once every node in the marker has
+booted again and is Ready, or 15 min after the first one was back, it
+runs release and removes the marker when release ends without an error.
+A release that fails leaves the marker, so the next run starts it again
+and release skips what it already released. While another hold or release
+of this user runs, it waits. The opportunistic node away from the R730 is
+not waited for.
 `,
 }
 
@@ -244,12 +248,17 @@ func restartHoldMain(args []string) error {
 		return err
 	}
 	return rsWriteMain("hold", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		if a.AutoRelease && !a.DryRun {
-			if err := rsArmAutoRelease(ctx, env.Out, time.Now()); err != nil {
-				return err
-			}
+		err := rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
+		if a.DryRun || errors.Is(err, errRsRefused) {
+			return err
 		}
-		return rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
+		// A hold without --auto-release takes the restart back by hand, so it
+		// drops any marker an earlier hold left (hold.auto).
+		if !a.AutoRelease {
+			return errors.Join(err, rsDisarmAutoRelease())
+		}
+		now := time.Now()
+		return errors.Join(err, rsArmAutoRelease(ctx, env.Out, now, now.Add(a.For)))
 	})
 }
 
@@ -300,6 +309,13 @@ func rsWriteMain(verb string, dryRun bool, env rsEnv, run func(context.Context, 
 		}
 		defer func() { _ = env.Unclaim(rsPresence) }()
 		defer rsEvery(rsReclaimEvery, func() { env.Reclaim(rsPresence, purpose, ttl) })()
+	}
+	if !dryRun {
+		unlock, err := rsLock()
+		if err != nil {
+			return fmt.Errorf("restart %s: %w", verb, err)
+		}
+		defer unlock()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
