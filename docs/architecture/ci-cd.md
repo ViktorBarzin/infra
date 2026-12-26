@@ -661,9 +661,13 @@ the homelab's at run time:
   can register a runner for the same job; a runner that gets no job in 60
   seconds is stopped and deregistered.
 - the builder agent's pipeline volumes are on the SAS pool
-  (`proxmox-lvm-sas`, 40G, thin) and Docker-in-Docker (`--data-root`) and the
-  runner's work directory live on them, so fallback builds and tests do not
-  write to sdc, which etcd shares. That was the reason for one slot, and with
+  (`proxmox-lvm-sas`, 40G, thin) and Docker-in-Docker keeps its data there
+  (`--data-root`), so images and workflow service containers do not write to
+  sdc, which etcd shares. The runner's own work directory (checkout, installs)
+  stays in the runner container: a symlink to the volume broke
+  actions/checkout, whose credentials are scoped with `includeIf gitdir:` on
+  the path the runner uses, not the path the symlink resolves to (every
+  fallback checkout failed on 2026-12-26 until it was removed). That was the reason for one slot, and with
   one slot fallback builds queued for up to 33 minutes (p90, 2026-12-23..26).
   A Proxmox CSI volume attaches to one node, so every pod of the builder
   agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);

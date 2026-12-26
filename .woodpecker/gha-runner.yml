@@ -11,8 +11,8 @@
 # Two at a time: the labels below send it only to woodpecker-agent-builder
 # (stacks/woodpecker/builder.tf), which has two slots and puts each pipeline's
 # volume on the SAS pool, not on the sdc disk etcd shares. Docker-in-Docker
-# keeps its data on that volume (--data-root), and so does the runner's work
-# directory, so neither builds nor tests write to sdc. Image builds go to the
+# keeps its data on that volume (--data-root), so images and workflow service
+# containers do not write to sdc. Image builds go to the
 # shared buildkitd (stacks/woodpecker/buildkitd.tf) when a workflow sees
 # runner=homelab. Docker-in-Docker needs
 # a privileged service, which Woodpecker allows only in a trusted repo.
@@ -38,12 +38,10 @@ services:
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""
-    # The runner step waits for dockerd, so runner-work exists before it is
-    # used. Docker Hub pulls (workflow services such as postgres) go through
+    # Docker Hub pulls (workflow services such as postgres) go through
     # the registry VM's pull-through mirror on the LAN.
     commands:
-      - mkdir -p /woodpecker/dind /woodpecker/runner-work
-      - chown 1001:1001 /woodpecker/runner-work
+      - mkdir -p /woodpecker/dind
       - >-
         dockerd-entrypoint.sh --host=tcp://0.0.0.0:2375 --tls=false
         --data-root=/woodpecker/dind
@@ -70,7 +68,6 @@ steps:
     commands:
       - for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
       - docker info --format 'dind {{.ServerVersion}}'
-      - ln -sfn /woodpecker/runner-work /home/runner/_work
       - gha-runner
     backend_options:
       kubernetes:
