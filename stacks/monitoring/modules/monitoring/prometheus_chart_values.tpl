@@ -6240,6 +6240,28 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Woodpecker CI server down — CI/CD pipelines not running"
+          # buildkitd builds every image of the homelab fallback runner
+          # (stacks/woodpecker/buildkitd.tf). Those workflows have no other
+          # builder on purpose, so while it is down every fallback image build
+          # fails.
+          - alert: BuildkitdDown
+            expr: (kube_deployment_status_replicas_available{namespace="woodpecker", deployment="buildkitd"} or on() vector(0)) < 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd down: image builds on the homelab fallback runner fail"
+              description: "kubectl -n woodpecker describe deploy/buildkitd; kubectl -n woodpecker logs deploy/buildkitd. Private repos build here once GitHub's monthly minutes are used up (docs/architecture/ci-cd.md, Routing builds through Woodpecker)."
+          # BuildKit GC holds the cache under 40 GB of the 60Gi volume (67%).
+          # Above 85% the GC is not keeping up or its config was lost.
+          - alert: BuildkitdCacheNotCollected
+            expr: kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} / kubelet_volume_stats_capacity_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} > 0.85
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd cache volume {{ $value | humanizePercentage }} full; its GC should hold it under 67%"
+              description: "kubectl -n woodpecker exec deploy/buildkitd -- buildctl du; check the [worker.oci] GC settings in the buildkitd-config ConfigMap (stacks/woodpecker/buildkitd.tf). buildctl prune frees it at once; the cache is rebuildable."
       - name: Critical Services
         rules:
           - alert: PostgreSQLDown
