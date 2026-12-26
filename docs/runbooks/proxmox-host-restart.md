@@ -497,7 +497,9 @@ boot watchdog, and takes at most one action. Design:
 
 Run one at a time, by hand on the NAS, with the boot's thread open in
 #alerts. Each heal files a `[drill]` issue with no `broken` label and
-closes it. No drill power-cycles the host.
+closes it. No drill power-cycles the host: the code skips the host heal in
+a drill window, and only `-dryRun` reports it. A drill does not open while
+a real boot window is open.
 
 ```sh
 ssh Administrator@nas
@@ -507,7 +509,7 @@ cd ~/server-power-cycle && set -a && . ./powercheck.env && . ./boot-watchdog.env
 | Drill | Steps | Pass |
 |---|---|---|
 | VM start | `qm shutdown 300` on the host, then `./powercheck-armv8 -drill -drillAge 11m -logtostderr` | VM 300 runs; the thread says "drill: heal: start VM 300 Windows10" |
-| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed, and its node is Ready within 5 min |
+| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed, by the drill run or the next scheduled one (a VM must look hung on two runs in a row), and its node is Ready within 10 min |
 | Host, dry | `cp powercheck-state.json drill-state.json`, then `PVE_URL=https://192.168.1.127:1/ ./powercheck-armv8 -drill -drillAge 16m -dryRun -stateFile drill-state.json -pushgateway= -logtostderr`, then `rm drill-state.json` | the log and the thread say "would ForceRestart"; the iDRAC lifecycle log has no new `RAC0701` or `RAC0702` |
 
 `-drillAge` backdates the window, so a drill does not wait out the

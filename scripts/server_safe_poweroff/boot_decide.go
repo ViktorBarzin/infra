@@ -25,6 +25,13 @@ const (
 	offRestartGrace = 10 * time.Minute // a ForceRestart may read as Off for a moment
 	reportMaxAge    = 24 * time.Hour   // stop waiting for "apps released"
 	timelineMax     = 100
+	// runSlack lets a wait end up to a minute early: each run reads the clock
+	// a few seconds later or earlier in its 5 min slot, and a wait that misses
+	// by seconds would slip a whole run (outcome.hung-boot-healed-20min).
+	runSlack = time.Minute
+	// notBootSlack: a window whose host has been up this much longer than the
+	// window itself was not opened by a boot (watchdog.not-a-boot).
+	notBootSlack = 30 * time.Minute
 )
 
 // The agentless boot VMs and the service that shows each is alive
@@ -41,6 +48,11 @@ type bootState struct {
 	Report    *bootReport            `json:"report,omitempty"` // the latest boot's report; outlives its window
 	Outbox    []slackPost            `json:"outbox,omitempty"` // milestones not yet in Slack, oldest first
 	Threads   map[string]slackThread `json:"threads,omitempty"`
+	// SilentHeld: a window closed with the host still silent. No new "silent"
+	// window opens until the host answers or the power goes Off, so a host
+	// that stays hung gets one ForceRestart, not one every 2 h
+	// (watchdog.heals-once-per-hang).
+	SilentHeld bool `json:"silent_held,omitempty"`
 }
 
 type bootWindow struct {
@@ -56,8 +68,9 @@ type bootWindow struct {
 	VMsUp           bool             `json:"vms_up,omitempty"`
 	NodesReady      bool             `json:"nodes_ready,omitempty"`
 	UPSWaitPosted   bool             `json:"ups_wait_posted,omitempty"`
-	Healed          map[string]int64 `json:"healed,omitempty"` // heal key -> when it was taken
-	Would           map[string]bool  `json:"would,omitempty"`  // heal keys reported as "would"
+	Healed          map[string]int64 `json:"healed,omitempty"`  // heal key -> when it was taken
+	Would           map[string]bool  `json:"would,omitempty"`   // heal keys reported as "would"
+	Suspect         map[string]int64 `json:"suspect,omitempty"` // VM reset key -> the run it first looked hung
 }
 
 type bootReport struct {
@@ -89,29 +102,36 @@ type slackThread struct {
 // bootObs is what one run saw. Unknown parts are marked as such, because the
 // decision differs between "not Ready" and "could not ask".
 type bootObs struct {
-	Now       time.Time
-	Power     string // iDRAC: "On" or "Off"
-	PVEUp     bool   // :8006 answered
-	BootID    string // "" when the wrapper did not answer
-	VMsKnown  bool
-	VMs       []vmObs
-	Nodes     map[string]bool // node name -> Ready; nil when the API server did not answer
-	HeldKnown bool
-	Held      []string // namespaces carrying downscaler/force-downtime
-	UPSGate   bool     // the power logic's power-on gate passes
-	UPSWhy    string   // why it does not
+	Now    time.Time
+	Power  string // iDRAC: "On" or "Off"
+	PVEUp  bool   // :8006 answered
+	BootID string // "" when the wrapper did not answer
+	Uptime int64  // the host's uptime in seconds; 0 when unknown
+	// GuestsAnswer: OPNsense's DNS or Home Assistant's HTTP answered while
+	// :8006 was silent, so the host is running its VMs (watchdog.guests-answer).
+	GuestsAnswer bool
+	VMsKnown     bool
+	VMs          []vmObs
+	Nodes        map[string]bool // node name -> Ready; nil when the API server did not answer
+	HeldKnown    bool
+	Held         []string // namespaces carrying downscaler/force-downtime
+	UPSGate      bool     // the power logic's power-on gate passes
+	UPSWhy       string   // why it does not
 }
 
 type vmObs struct {
-	ID        int
-	Name      string
-	Order     int // Proxmox startup order; 0 = none
-	Agent     bool
-	Status    string // qm status: running, stopped
-	QMP       string // qmpstatus: running, paused, prelaunch
-	Uptime    int64  // seconds
-	AgentOK   bool   // guest agent answered; meaningful when Agent
-	ServiceOK bool   // DNS for OPNsense, HTTP for Home Assistant; true for the rest
+	ID      int
+	Name    string
+	Order   int // Proxmox startup order; 0 = none
+	Agent   bool
+	Status  string // qm status: running, stopped
+	QMP     string // qmpstatus: running, paused, prelaunch
+	Uptime  int64  // seconds
+	AgentOK bool   // guest agent answered; meaningful when AgentKnown
+	// AgentKnown: the wrapper itself said ok or silent. An ssh error or a
+	// timeout leaves it false, and an unknown agent is never counted as hung.
+	AgentKnown bool
+	ServiceOK  bool // DNS for OPNsense, HTTP for Home Assistant; true for the rest
 }
 
 type healKind string
@@ -172,7 +192,13 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 	st.LastPower = o.Power
 
 	if o.Power != "On" {
-		if w := st.Window; w != nil && !(w.ForceRestartAt > 0 && now-w.ForceRestartAt < secs(offRestartGrace)) {
+		st.SilentHeld = false
+		if w := st.Window; w != nil && w.ForceRestartAt > 0 && now-w.ForceRestartAt < secs(offRestartGrace) {
+			// The watchdog's own ForceRestart reads as Off for a moment: the
+			// window and its report go on.
+			return d
+		}
+		if st.Window != nil {
 			st.note(now, "power Off: the boot window closes")
 			st.Window = nil
 		}
@@ -185,6 +211,9 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 		return d
 	}
 
+	if o.BootID != "" || o.PVEUp {
+		st.SilentHeld = false
+	}
 	if st.Window == nil {
 		// watchdog.window: the three ways a boot shows. A first run (no
 		// stored ID) only stores the ID.
@@ -195,7 +224,7 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 		case o.BootID != "" && st.BootID != "" && o.BootID != st.BootID:
 			st.openWindow(now, "new boot ID", false, false)
 			st.note(now, "the host rebooted (new boot ID): boot window open")
-		case o.BootID == "" && !o.PVEUp:
+		case o.BootID == "" && !o.PVEUp && !st.SilentHeld:
 			st.openWindow(now, "Proxmox and ssh silent", false, false)
 			st.note(now, "Proxmox (:8006) and the host's ssh are silent with power On: boot window open")
 		}
@@ -223,6 +252,17 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 		st.BootID = o.BootID
 	}
 
+	// watchdog.not-a-boot: a window whose host has been up far longer than
+	// the window opened on a network blip, a stale state file or a stale
+	// power reading, not on a boot. It acts on nothing.
+	if w := st.Window; w != nil && !w.Drill && o.Uptime > 0 && o.Uptime > now-w.OpenedAt+secs(notBootSlack) {
+		st.note(now, fmt.Sprintf("not a boot: the host has been up %s, longer than this window; the window closes and the watchdog acts on nothing", fmtDur(o.Uptime)))
+		st.Window = nil
+		if r := st.Report; r != nil {
+			r.AppCheckDone = true
+		}
+	}
+
 	if st.Window != nil {
 		st.windowStep(o, &d)
 	}
@@ -233,6 +273,9 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 	w := st.Window
 	d.Window = w
+	if w.Suspect == nil { // a window saved before the field existed
+		w.Suspect = map[string]int64{}
+	}
 	now := o.Now.Unix()
 	if o.PVEUp && w.ProxmoxUpAt == 0 {
 		w.ProxmoxUpAt = now
@@ -269,6 +312,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			st.note(now, d.NeedsHuman)
 		}
 		st.Window = nil
+		st.SilentHeld = o.BootID == "" && !o.PVEUp
 		return
 	}
 	if w.NeedsHuman {
@@ -277,14 +321,32 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 
 	if w.ProxmoxUpAt == 0 {
 		if w.ForceRestartAt > 0 {
-			if now-w.ForceRestartAt >= secs(restartWait) {
+			if waited(now, w.ForceRestartAt, restartWait) {
 				w.NeedsHuman = true
 				d.NeedsHuman = "needs a human: Proxmox (:8006) is still silent 15 min after the ForceRestart; the watchdog acts on nothing more in this window"
 				st.note(now, d.NeedsHuman)
 			}
 			return
 		}
-		if age >= secs(hostHealWait) {
+		if waited(now, w.OpenedAt, hostHealWait) {
+			if o.GuestsAnswer && !w.Drill {
+				// watchdog.guests-answer: the host runs its VMs, so it is not
+				// a hung boot, whatever :8006 and ssh say (pmxcfs down, for one:
+				// root's authorized_keys lives on it). A drill skips this: it
+				// never power-cycles the host anyway.
+				w.NeedsHuman = true
+				d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but OPNsense or Home Assistant answer, so the host runs its VMs; the watchdog does not power-cycle it and acts on nothing more in this window"
+				st.note(now, d.NeedsHuman)
+				return
+			}
+			if w.Drill && !w.DryRun {
+				// watchdog.drill: no drill power-cycles the host.
+				if !w.Would["drill-no-host-restart"] {
+					w.Would["drill-no-host-restart"] = true
+					st.note(now, "a drill never power-cycles the host: the host heal is skipped (only -dryRun reports it)")
+				}
+				return
+			}
 			if !o.UPSGate {
 				if !w.UPSWaitPosted {
 					w.UPSWaitPosted = true
@@ -301,7 +363,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 	}
 
 	vms := bootOrder(o.VMs)
-	if now-w.ProxmoxUpAt >= secs(vmStartWait) {
+	if waited(now, w.ProxmoxUpAt, vmStartWait) {
 		for _, vm := range vms {
 			h := heal{Kind: healVMStart, VMID: vm.ID, Name: vm.Name, Why: fmt.Sprintf("stopped %s after Proxmox came up", fmtDur(now-w.ProxmoxUpAt))}
 			if vm.Status == "stopped" && w.Healed[h.key()] == 0 {
@@ -310,17 +372,41 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 		}
 	}
 	for _, vm := range vms {
-		if vm.Status != "running" || w.runFor(vm, now) < secs(vmHungWait) {
+		h := heal{Kind: healVMReset, VMID: vm.ID, Name: vm.Name, Why: hungWhy(vm)}
+		switch {
+		case vm.Status != "running":
+			delete(w.Suspect, h.key())
+			continue
+		case h.Why == "":
+			if !vm.Agent || vm.AgentKnown {
+				delete(w.Suspect, h.key())
+			}
+			continue
+		case w.Suspect[h.key()] == 0:
+			// watchdog.vm-hung-twice: one run that sees a VM hung only marks
+			// it; the next run in a row that sees it hung may reset it.
+			w.Suspect[h.key()] = now
 			continue
 		}
-		h := heal{Kind: healVMReset, VMID: vm.ID, Name: vm.Name, Why: hungWhy(vm)}
-		if h.Why != "" && w.Healed[h.key()] == 0 {
+		if w.runFor(vm, now) < secs(vmHungWait-runSlack) {
+			continue
+		}
+		if w.Healed[h.key()] == 0 {
 			d.Heals = append(d.Heals, h)
 		}
 	}
+	if clusterFault(o, vms) {
+		// watchdog.node-reset-cluster-fault: most nodes NotReady is a CNI or
+		// control-plane fault, which no VM reset heals.
+		if !w.Would["node-reset-cluster-fault"] && w.ProxmoxUpAt > 0 && now-w.ProxmoxUpAt >= secs(nodeResetWait-runSlack) {
+			w.Would["node-reset-cluster-fault"] = true
+			st.note(now, "most nodes are NotReady: a cluster fault, not a VM one, so no node VM is reset")
+		}
+		return
+	}
 	for _, vm := range vms {
 		ready, isNode := o.Nodes[vm.Name]
-		if !isNode || ready || vm.Status != "running" || w.runFor(vm, now) < secs(nodeResetWait) {
+		if !isNode || ready || vm.Status != "running" || w.runFor(vm, now) < secs(nodeResetWait-runSlack) {
 			continue
 		}
 		h := heal{Kind: healNodeReset, VMID: vm.ID, Name: vm.Name, Why: fmt.Sprintf("NotReady %s after its VM started", fmtDur(w.runFor(vm, now)))}
@@ -328,6 +414,24 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			d.Heals = append(d.Heals, h)
 		}
 	}
+}
+
+// waited is true once wait has passed since t, less runSlack.
+func waited(now, t int64, wait time.Duration) bool { return now-t >= secs(wait-runSlack) }
+
+// clusterFault is true when more than half the nodes that have a boot VM are
+// NotReady.
+func clusterFault(o bootObs, vms []vmObs) bool {
+	nodes, notReady := 0, 0
+	for _, vm := range vms {
+		if ready, isNode := o.Nodes[vm.Name]; isNode {
+			nodes++
+			if !ready {
+				notReady++
+			}
+		}
+	}
+	return notReady*2 > nodes
 }
 
 // runFor is how long a VM has run since it started or since the watchdog last
@@ -351,7 +455,7 @@ func hungWhy(vm vmObs) string {
 	switch {
 	case vm.QMP == "paused" || vm.QMP == "prelaunch":
 		return "QEMU reports it " + vm.QMP
-	case vm.Agent && !vm.AgentOK:
+	case vm.Agent && vm.AgentKnown && !vm.AgentOK:
 		return "its guest agent does not answer"
 	case vm.ID == vmOPNsense && !vm.ServiceOK:
 		return "10.0.20.1 does not answer DNS on port 53"
@@ -370,6 +474,8 @@ func vmHealth(o bootObs) []string {
 		switch {
 		case vm.Status != "running":
 			problems = append(problems, fmt.Sprintf("VM %d %s %s", vm.ID, vm.Name, vm.Status))
+		case vm.Agent && !vm.AgentKnown && vm.QMP == "running":
+			problems = append(problems, fmt.Sprintf("VM %d %s: its guest agent could not be asked", vm.ID, vm.Name))
 		case hungWhy(vm) != "":
 			problems = append(problems, fmt.Sprintf("VM %d %s: %s", vm.ID, vm.Name, hungWhy(vm)))
 		}
@@ -470,7 +576,7 @@ func (st *bootState) openWindow(now int64, reason string, drill, dryRun bool) *b
 	}
 	st.Report.HadWindow = true
 	st.Window = &bootWindow{OpenedAt: now, Reason: reason, Drill: drill, DryRun: dryRun,
-		Healed: map[string]int64{}, Would: map[string]bool{}}
+		Healed: map[string]int64{}, Would: map[string]bool{}, Suspect: map[string]int64{}}
 	return st.Window
 }
 

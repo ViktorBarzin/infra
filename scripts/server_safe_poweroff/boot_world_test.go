@@ -19,6 +19,7 @@ type fakeVM struct {
 	vmObs
 	startedAt  time.Time
 	agentDead  bool
+	agentLost  bool // the ssh call for its agent ping times out
 	stayDown   bool // a start does not take: the VM stays stopped
 	stayPaused bool // a resume does not take
 }
@@ -38,8 +39,12 @@ type world struct {
 	power string
 	pveUp bool
 	// bootID is the host's boot ID; hostDown makes the wrapper silent.
-	bootID     string
-	hostDown   bool
+	bootID   string
+	hostDown bool
+	bootedAt map[string]time.Time // boot ID -> when that boot started
+	// guestsLive keeps OPNsense and Home Assistant answering while :8006 and
+	// ssh are silent; by default a silent host runs no guests, as in a hang.
+	guestsLive bool
 	vms        map[int]*fakeVM
 	nodes      map[string]bool // nil: the API server does not answer
 	held       []string
@@ -66,6 +71,7 @@ type world struct {
 	st         bootState
 	cfg        bootConfig
 	powerActed bool
+	saveErr    error // what saving the state file returns
 }
 
 type post struct {
@@ -86,6 +92,7 @@ func newWorld(t *testing.T) *world {
 		cfg: bootConfig{pveURL: "https://pve:8006/", markerURL: "https://marker/", slackChannel: "alerts",
 			disableFile: filepath.Join(dir, "powercheck.disable"), issuesFile: filepath.Join(dir, "boot-issues.json")},
 	}
+	w.bootedAt = map[string]time.Time{"boot-1": w.now.Add(-48 * time.Hour)}
 	w.vms = map[int]*fakeVM{}
 	for _, v := range []vmObs{
 		{ID: 100, Name: "opnsense", Order: 1},
@@ -112,7 +119,8 @@ func (w *world) advance(d time.Duration) *world { w.now = w.now.Add(d); return w
 
 func (w *world) run() *world {
 	w.t.Helper()
-	b := &bootRunner{cfg: w.cfg, now: func() time.Time { return w.now }, host: w, probe: w, idrac: w, slack: w, forgejo: w}
+	b := &bootRunner{cfg: w.cfg, now: func() time.Time { return w.now }, host: w, probe: w, idrac: w, slack: w, forgejo: w,
+		save: func() error { return w.saveErr }}
 	b.run(&w.st, w.power, w.gate, w.powerActed)
 	return w
 }
@@ -155,7 +163,12 @@ func (w *world) call(args ...string) (string, error) {
 	}
 	switch args[0] {
 	case "boot-id":
-		return w.bootID + "\n", nil
+		at, ok := w.bootedAt[w.bootID]
+		if !ok { // a boot first seen now started a few minutes ago
+			at = w.now.Add(-3 * time.Minute)
+			w.bootedAt[w.bootID] = at
+		}
+		return fmt.Sprintf("%s %.2f\n", w.bootID, w.now.Sub(at).Seconds()), nil
 	case "vms":
 		var ids []int
 		for id := range w.vms {
@@ -198,8 +211,11 @@ func (w *world) call(args ...string) (string, error) {
 		return "", nil
 	case "agent-ping":
 		v := vm()
+		if v.agentLost {
+			return "", errors.New("agent-ping: timed out after 20s")
+		}
 		if v.agentDead || v.Status != "running" || v.QMP != "running" {
-			return "", errors.New("agent-ping: exit status 1: QEMU guest agent is not running")
+			return "silent\n", errors.New("agent-ping: exit status 1")
 		}
 		return "ok\n", nil
 	case "nodes":
@@ -229,8 +245,6 @@ func (w *world) call(args ...string) (string, error) {
 		return s.String(), nil
 	case "pods":
 		return w.pods[args[1]], nil
-	case "logs":
-		return "log line 1\nlog line 2 password=hunter2\n", nil
 	case "journal":
 		return w.journal, nil
 	}
@@ -245,13 +259,18 @@ func (w *world) httpAnswers(url string) bool {
 	case w.cfg.pveURL:
 		return w.pveUp && w.power == "On"
 	case pveHomeAssistantURL:
-		return w.haUp && w.vms[vmHomeAssistant].Status == "running"
+		return w.haUp && w.guestRuns(vmHomeAssistant)
 	}
 	w.t.Fatalf("unexpected HTTP probe %s", url)
 	return false
 }
 
-func (w *world) dnsAnswers(string) bool { return w.dnsUp && w.vms[vmOPNsense].Status == "running" }
+func (w *world) dnsAnswers(string) bool { return w.dnsUp && w.guestRuns(vmOPNsense) }
+
+func (w *world) guestRuns(id int) bool {
+	silent := !w.pveUp && (w.hostDown || w.bootID == "")
+	return w.power == "On" && w.vms[id].Status == "running" && (!silent || w.guestsLive)
+}
 
 func (w *world) marker(string) (int, error) { return w.markerCode, w.markerEr }
 
