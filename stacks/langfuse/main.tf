@@ -27,6 +27,8 @@ locals {
   host      = "langfuse.viktorbarzin.me"
 
   # One version for the web and the worker image; they ship together.
+  # Its ClickHouse migrations only go forward: after a reverted bump, undo the
+  # newer ones by hand (docs/runbooks/session-viewer.md, "Upgrade").
   # renovate: datasource=docker depName=langfuse/langfuse
   langfuse_tag = "4.104.0"
   valkey_image = "docker.io/valkey/valkey:8.1.13-alpine"
