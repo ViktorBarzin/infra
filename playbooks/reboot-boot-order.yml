@@ -10,8 +10,8 @@
 # WHY: on the 2026-07-18 power-return the workers booted BEFORE the firewall/DNS
 # (pfSense) and the control plane (k8s-master) — because those had no `startup`
 # order set and *unordered VMs boot last*. This sets a coherent order:
-# OPNsense -> docker-registry -> k8s-master -> workers (one group) -> non-cluster
-# tail (one group). Planned restarts: docs/runbooks/proxmox-host-restart.md. It also runs an anti-zombie guard: any onboot=1 non-template VM NOT in
+# OPNsense -> devvm -> docker-registry -> k8s-master -> workers (one group) ->
+# the other guests (one group). Planned restarts: docs/runbooks/proxmox-host-restart.md. It also runs an anti-zombie guard: any onboot=1 non-template VM NOT in
 # the roster is forced onboot=0 (the k8s-node6/206 zombie-rejoin class).
 #
 # RUN (from repo root; claim presence first: presence claim host:proxmox-1):
@@ -35,6 +35,11 @@
       # boots first. Its onboot/startup are owned here, not by stacks/opnsense
       # (PVE needs Sys.Modify on / to set startup, which that stack's token lacks).
       - { vmid: 100,  name: opnsense,        state: active,   order: 1,  up: 30, down: 60 }
+      # The devvm boots right after OPNsense, so its homelab-restart-auto timer
+      # and the agent that drives a planned restart are back before the
+      # cluster (decided with Viktor 2026-12-26). It also stops after the
+      # cluster, so the agent watches the shutdown longer.
+      - { vmid: 102,  name: devvm,           state: active,   order: 2,  up: 0,  down: 120 }
       - { vmid: 220,  name: docker-registry, state: active,   order: 5,  up: 0,  down: 60 }
       # k8s nodes use down=180 (not 120): kubelet graceful-node-shutdown drains
       # pods lowest-priority-tier first, and 180s gives it headroom to reach and
@@ -53,7 +58,6 @@
       - { vmid: 204,  name: k8s-node4,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 205,  name: k8s-node5,       state: active,   order: 20, up: 0,  down: 180 }
       # Independent of each other: one shared order, so they stop in parallel.
-      - { vmid: 102,  name: devvm,           state: active,   order: 30, up: 0,  down: 120 }
       - { vmid: 103,  name: home-assistant,  state: active,   order: 30, up: 0,  down: 60 }
       - { vmid: 300,  name: Windows10,       state: active,   order: 30, up: 0,  down: 120 }
       - { vmid: 105,  name: pbs,             state: disabled }

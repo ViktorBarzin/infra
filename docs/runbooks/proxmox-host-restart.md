@@ -31,8 +31,9 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   task runs the same binary every 5 min, so it powers the host on even if
   the watcher dies.
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
-  OPNsense, wait 30 s, docker-registry, k8s-master, wait 30 s, the five
-  workers, then devvm, Home Assistant and Windows10.
+  OPNsense, wait 30 s, the devvm, docker-registry, k8s-master, wait 30 s,
+  the five workers, then Home Assistant and Windows10. The devvm comes
+  first so its auto-release timer and the agent are back before the cluster.
 - **Apps come back in waves**: `homelab restart hold` holds the apps of
   restart groups 2 to 4 at 0 before the shutdown, so they do not start
   with the host and group 1 gets the disk first. After the boot,
