@@ -1302,6 +1302,22 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
+              # Sibling of PveJournalSilent for snoopy's file (spec 008,
+              # 2026-12-26). The file path has its own ways to break: no
+              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or promtail's
+              # snoopy job. Silence here is never real quiet: snoopy-rotate.timer
+              # alone runs logrotate every 5 min, and the fan-control loop
+              # makes about 700 lines a minute (measured 2026-12-26).
+              alert  = "PveSnoopySilent"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier=\"snoopy\"}[30m]) == 1"
+              for    = "15m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "PVE host command audit (snoopy) has stopped reaching Loki"
+                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status promtail and its snoopy job. Sources: scripts/pve-snoopy.ini and scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml."
+              }
+            },
+            {
               # Per-user Claude refresh/backup/restore exhausted its automatic
               # recovery path. This is actionable: that user needs interactive SSO,
               # or the scoped Vault token/bootstrap needs repair.

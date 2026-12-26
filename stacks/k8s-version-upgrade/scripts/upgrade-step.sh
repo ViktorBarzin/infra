@@ -1074,7 +1074,8 @@ phase_postflight() {
   # only forward (a newer live CoreDNS is left alone). It checks DNS against
   # every CoreDNS pod before and after, and rolls back a failed rollout. A
   # rolled-back sync leaves the cluster on the old, working CoreDNS, so that
-  # warns and continues; the DNS smoke test below runs either way.
+  # warns and continues; the DNS smoke test below runs either way. After the
+  # image it re-applies the required anti-affinity the same way.
   local cd_images cd_out cd_rc=0 cd_result
   cd_images=$(ssh "${SSH_OPTS[@]}" "$(ssh_target k8s-master)" \
     "kubeadm config images list --kubernetes-version v$TARGET_VERSION" 2>/dev/null || true)
@@ -1092,6 +1093,15 @@ phase_postflight() {
                                             slack "WARN postflight: CoreDNS sync not applied: $cd_result" ;;
       *) smoke_failed=1
          slack "postflight FAIL: CoreDNS sync: ${cd_result:-no result} (rc=$cd_rc)" ;;
+    esac
+    # Then the anti-affinity that keeps the 3 replicas on 3 nodes, from the
+    # rule the technitium stack publishes in kube-system/coredns-affinity.
+    case "$cd_result" in
+      *" affinity=applied")                 log "CoreDNS anti-affinity re-applied: one pod per node again" ;;
+      *" affinity=in-sync"|*" affinity=skipped") ;;
+      *" affinity=rollback-failed")         smoke_failed=1
+                                            slack "postflight FAIL: CoreDNS anti-affinity: $cd_result" ;;
+      *" affinity="*)                       slack "WARN postflight: CoreDNS anti-affinity not re-applied: $cd_result" ;;
     esac
   fi
 
