@@ -116,11 +116,15 @@ via NordVPN").
   pixel its clicks go to appears in the picture, with the remote cursor image
   that neko's client puts on its input layer as a CSS cursor for the session
   in control (an arrow until the first one arrives), and neko's client shows
-  it as a local cursor on a computer. It is placed on the picture, not on
-  neko's input layer: neko sizes that layer to the screen size the server
-  reports, while the `<video>` shows the decoded picture at its own aspect
-  ratio, and the two differ whenever the decoded size does. The phone logs
-  both (`geo` events). The picture fills the screen, and a
+  it as a local cursor on a computer. The pointer is an element of the player
+  box, so it moves with the picture, zoom included. On an iPhone the picture
+  itself is copied frame by frame into a canvas in the box and the `<video>`
+  is hidden: iOS composites a `<video>` on a layer of its own, and on an
+  iPhone that layer was seen about 31 points below the element, so a pointer
+  placed by the page pointed above what the picture showed. If the hidden
+  video stops delivering frames for 6 s the copy stops and the video shows
+  again (`mirror` events, `ok=0`). The phone logs the decoded and reported
+  sizes (`geo` events). The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
@@ -138,7 +142,10 @@ via NordVPN").
   the Dynamic Island keeps a margin.
 
   **Screen size**: on a phone the remote screen takes the shape of the
-  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), through
+  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), both
+  sides rounded to a multiple of 16 (H.264 codes 16-pixel blocks; any other
+  size travels padded with a crop, which an iPhone was seen to display scaled
+  against neko's input layer), through
   neko's `/api/room/screen` with the session the client stored, so the picture
   fills the screen in either orientation and text is readable without zooming.
   It follows turns and the browser's bars, not the keyboard, and pauses while
