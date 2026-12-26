@@ -102,47 +102,62 @@ func TestRunningJobOf(t *testing.T) { // watchdog.idrac-job
 }
 
 // The lifecycle log as this R730's iDRAC 8 returns it: newest first, the
-// entry number a string. resetsAfter finds a host reset logged after the
-// mark, and only after it.
+// entry number a string, 50 a page. resetsAfter finds a host reset logged
+// after the mark, on any page, and only after it.
 func TestResetsAfter(t *testing.T) { // watchdog.not-a-network-cut
-	page := `{"Members":[
+	page1 := `{"Members":[
 		{"Id":"1083928","Created":"2026-12-26T09:25:44+02:00","MessageId":"LOG007","Message":"The previous log entry was repeated 1 times."},
-		{"Id":"1083927","Created":"2026-12-26T09:25:43+02:00","MessageId":"NIC100","Message":"The NIC Integrated 1 Port 1 network link is down."},
+		{"Id":"1083927","Created":"2026-12-26T09:25:43+02:00","MessageId":"NIC100","Message":"The NIC Integrated 1 Port 1 network link is down."}],
+		"Members@odata.nextLink":"/redfish/v1/Managers/iDRAC.Embedded.1/Logs/Lclog?$skip=2"}`
+	page2 := `{"Members":[
 		{"Id":"1083926","Created":"2026-12-26T09:20:45+02:00","MessageId":"SYS1003","Message":"System CPU Resetting."},
 		{"Id":"1083925","Created":"2026-12-26T09:20:44+02:00","MessageId":"SYS1000","Message":"System is turning on."},
 		{"Id":"1083924","Created":"2026-12-26T09:20:37+02:00","MessageId":"RAC0702","Message":"Requested system powercycle."}]}`
+	status := http.StatusOK
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(page))
+		w.WriteHeader(status)
+		if r.URL.Query().Get("$skip") == "2" {
+			_, _ = w.Write([]byte(page2))
+			return
+		}
+		_, _ = w.Write([]byte(page1))
 	}))
 	defer srv.Close()
 	c := idracClient{cred: idracCredentials{url: srv.URL, username: "u", password: "p"}}
 	for _, tc := range []struct {
 		mark      int64
 		wantReset string
+		wantErr   error
 	}{
-		{0, ""},
-		{1083924, "SYS1003"},
-		{1083926, ""},
+		{0, "", nil},
+		{1083924, "SYS1003", nil}, // on the second page
+		{1083926, "", nil},
+		{1083990, "", errLCRenumbered}, // the newest entry is below the mark
 	} {
 		newest, reset, err := c.resetsAfter(tc.mark)
-		if err != nil || newest != 1083928 || !strings.HasPrefix(reset, tc.wantReset) || (tc.wantReset == "") != (reset == "") {
-			t.Errorf("resetsAfter(%d) = %d, %q, %v; want 1083928 and a reset starting %q", tc.mark, newest, reset, err, tc.wantReset)
+		if !errors.Is(err, tc.wantErr) || !strings.HasPrefix(reset, tc.wantReset) || (tc.wantReset == "") != (reset == "") {
+			t.Errorf("resetsAfter(%d) = %d, %q, %v; want a reset starting %q, error %v", tc.mark, newest, reset, err, tc.wantReset, tc.wantErr)
 		}
+	}
+	status = http.StatusServiceUnavailable
+	if _, _, err := c.resetsAfter(1083924); err == nil {
+		t.Error("a 503 read as a known answer")
 	}
 }
 
-// tcpAnswers counts a refused connect as the host's kernel answering.
-func TestTCPAnswers(t *testing.T) { // watchdog.not-a-network-cut
+// tcpRefused counts only a refused connect: the kernel answered and sshd is
+// not listening. An accepted connect means sshd runs.
+func TestTCPRefused(t *testing.T) { // watchdog.not-a-network-cut
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	open := l.Addr().String()
-	if !(netProber{}).tcpAnswers(open) {
-		t.Errorf("an open port does not count as answering")
+	if (netProber{}).tcpRefused(open) {
+		t.Errorf("an accepted connect counts as refused")
 	}
 	l.Close()
-	if !(netProber{}).tcpAnswers(open) {
-		t.Errorf("a refused connect does not count as answering")
+	if !(netProber{}).tcpRefused(open) {
+		t.Errorf("a refused connect does not count")
 	}
 }

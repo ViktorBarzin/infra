@@ -71,14 +71,15 @@ func (netProber) httpAnswers(url string) bool {
 	return true
 }
 
-// tcpAnswers is true when a TCP connect to addr is accepted or refused
-// within 3 s: either way the host's kernel answered, so its network is up.
-// A network cut gives no answer at all.
-func (netProber) tcpAnswers(addr string) bool {
+// tcpRefused is true when a TCP connect to addr is refused within 3 s: the
+// host's kernel answered, so its network is up, and nothing listens there,
+// as with sshd in emergency mode. A network cut gives no answer, and an
+// accepted connect means sshd runs.
+func (netProber) tcpRefused(addr string) bool {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err == nil {
 		conn.Close()
-		return true
+		return false
 	}
 	return errors.Is(err, syscall.ECONNREFUSED)
 }
