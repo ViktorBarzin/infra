@@ -44,6 +44,8 @@ variable "pg_app_roles" {
     # Same slot as pg-wrongmove-readonly: one consumer, one restart.
     wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
     basket    = { username = "basket", rotation_schedule = "5 10 * * TUE", rotation_window = 3600 }
+    # The app and its worker (stacks/jobs): one slot, one restart.
+    jobs = { username = "jobs", rotation_schedule = "36 10 * * TUE", rotation_window = 3600 }
     # Apps moving from MySQL (plan 2026-12-26). Each takes its old mysql-<app>
     # slot, so the app restarts once; Forgejo, FreshRSS and Roundcube had no
     # MySQL role and take free slots.

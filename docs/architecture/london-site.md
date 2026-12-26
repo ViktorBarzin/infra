@@ -43,7 +43,7 @@ Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10
 Settings are made in the GL UI or LuCI, and the "UI" column of [Intended
 settings](#intended-settings) names the page for each. `scripts/london-flint/provision.sh`
 does not set them (since 2026-12-05, Viktor): it installs our own code over SSH
-(monitoring, device roles, BitTorrent block, DPI shipper; see [After a firmware
+(monitoring, site-agent with its Mosquitto, BitTorrent block, DPI shipper; see [After a firmware
 upgrade](#after-a-firmware-upgrade)) and sets only the two settings with no page
 in either UI, marked "`provision.sh`" below. For the UI settings it prints a
 `WARNING` line when one differs from this table, and carries on.
@@ -69,7 +69,7 @@ hardcoded in `/usr/share/gl-ngx/oui-access.lua`). A browser on the LAN using
 | Scheduled reboot | off | GL → System → Scheduled Tasks | Memory and conntrack were healthy after 6.7 days; the reboot wiped the kernel log used for diagnosis. |
 | DNS cache | 10000 entries, "All servers" on | LuCI → Network → DHCP and DNS | The 150-entry default evicted 3,038 live entries in 6.8 days. |
 | DNS upstream | AdGuard public DNS over TLS, `tls://dns.adguard-dns.com`, through GL's dnsproxy on port 5453; dnsmasq's server list holds only `127.0.0.1#5453` | GL → Network → DNS → Manual DNS: Encrypted DNS, DNS over TLS, "Apply Manual DNS to Router Itself" on; uci `gl-dns-v2`; `provision.sh` warns if anything but `127.0.0.1#5453` is in dnsmasq's server list, or if `doubleclick.net` is not blocked | Since 2026-12-05, so the ISP cannot read the flat's lookups; AdGuard's default list still blocks ads . dnsproxy looks up `dns.adguard-dns.com` itself in plain DNS at 8.8.8.8 or 1.1.1.1 (bootstrap); every other lookup goes over TLS on port 853. GL re-applies these settings on every boot (`/etc/init.d/gl_dns`) and every save of the page, and each time it replaces dnsmasq's server list, so other forwarding lives in a servers file (next row). Before that, dnsmasq asked AdGuard in plain UDP over IPv4 (94.140.14.14, 94.140.15.15) and, from 2026-10-06, IPv6 (2a10:50c0::ad1:ff, ::ad2:ff). Over IPv4 the flat leaves through the ISP's CGNAT (WAN 100.67.94.6), and AdGuard stopped answering UDP from it for 52 to 283 s at a time (six `LondonDnsFailure` drops 2026-10-02 to 10-06): UDP to 94.140.14.14 timed out on 7 of 15 lookups, while TCP answered 15 of 15 and DNS over HTTPS 20 of 20. The likely cause is AdGuard limiting UDP per source address on the shared CGNAT address (137.220.71.46), not confirmed. DNS over TLS runs over TCP, so it avoids that loss as well. |
-| Device names and fixed addresses | Host sections `lr_<mac hex>`, written by the role agent from the wifi app's manager page ("Device names" below) | `wifi.viktorbarzin.me/admin` | Every leased device is named in `viktorbarzin.lan` from these or from the hostname it announces (`docs/architecture/dns.md`, "London devices"). Until 2026-11-22 `provision.sh` kept the names (`ensure_host`); it now removes those sections. The three reservations made in the GL.iNet UI before that (.103 for the retired rpi-london, .184, .105) were removed on 2026-11-22. Previous config backed up on the router at `/etc/config/dhcp.bak.20261013-london-dns`. |
+| Device names and fixed addresses | dhcp host sections keyed by MAC (the older `lr_<mac hex>`, GL's anonymous ones, new `dr_<mac hex>`), written by site-agent from the Device registry ("Device names and Site reservations" below) | `wifi.viktorbarzin.me/admin` | Every leased device is named in `viktorbarzin.lan` from the registry, a host section or the hostname it announces (`docs/architecture/dns.md`, "London devices"). Until 2026-11-22 `provision.sh` kept the names (`ensure_host`); it now removes those sections. The three reservations made in the GL.iNet UI before that (.103 for the retired rpi-london, .184, .105) were removed on 2026-11-22. Previous config backed up on the router at `/etc/config/dhcp.bak.20261013-london-dns`. |
 | `viktorbarzin.lan` forwarding | `server=/viktorbarzin.lan/10.0.20.201`, `/1.168.192.in-addr.arpa/`, `/10.in-addr.arpa/` (same address) in `/etc/dnsmasq.servers`, loaded through uci `dhcp.@dnsmasq[0].serversfile` | written by `provision.sh`, which checks afterwards that `openwrt-london.viktorbarzin.lan` resolves; the file is in `sysupgrade.conf` | London clients get Technitium's answers for internal names, the same as Sofia. These lived in dnsmasq's server list until 2026-12-05; GL's DNS page and its boot script replace that list, so they moved to the servers file, which GL leaves alone (tested by re-applying GL's DNS settings). The Tailscale toggle also rewrites dnsmasq settings; re-run `provision.sh` after using it. |
 | DNS query log | on: `logqueries '1'` (`--log-queries=extra`) | LuCI → Network → DHCP and DNS → first instance (`cfg01411c`) → Advanced Settings → Log queries | Every lookup (serial, client, name, answer) goes to Loki for the daily DNS digest (`docs/plans/2026-10-02-london-dns-block-monitoring.md`). About 575k lookups a day. Sent over the TCP syslog; nothing is written to flash. |
 | DNS concurrent queries | `dnsforwardmax '1000'` (default 150) | LuCI → Network → DHCP and DNS → first instance → Advanced Settings → Max. concurrent queries | `Maximum number of concurrent DNS queries reached (max: 150)` appeared four times on 2026-10-02 next to a 283 s DNS drop; "All servers" sends each miss to both upstreams, which doubles the in-flight count. |
@@ -82,53 +82,83 @@ hardcoded in `/usr/share/gl-ngx/oui-access.lua`). A browser on the LAN using
 | Wi-Fi networks | `5G-Tower` (rax0, 5 GHz) and `2.4G-Tower` (ra0), both on br-lan; the guest SSIDs (`guest5g`, `guest2g`) are off and `5G-Tower Admin` is gone | GL → Wireless | Since 2026-11-22 (Viktor): one network, so casting works between any two devices. The main 5 GHz SSID took the guest SSID's name and password, so the guest devices stayed connected; devices on `5G-Tower Admin` joined `5G-Tower` once. The guest interface (br-guest, 192.168.9.0/24) still exists with no SSID on it. Backup of the earlier config: `/etc/config/wireless.bak.20261122-roles`. Roles, not SSIDs, decide what reaches Sofia ("Device roles" below). |
 | No masquerade on the tunnel | `firewall.wgclient1.masq '0'`, `masq6 '0'` and `wireguard.peer_855.masq '0'` | `provision.sh` sets the zone's `masq` and `masq6` to 0 and warns if the NAT table still masquerades; LuCI → Network → Firewall → zone `wgclient1` shows them. GL's "IP Masquerading" option of the WireGuard VPN client is the peer setting only: the 4.11.3 upgrade (2026-12-05) turned the zone's masquerade back on while that toggle still read off, and London traffic reached Sofia as 10.3.2.6 until 2026-12-16 | Since 2026-11-22 (Viktor), and again since 2026-12-16: London traffic reaches Sofia under each device's own address, which also covers the Kubernetes node's need (ADR-0045). Sofia routes 192.168.8.0/24 and 192.168.9.0/24 back through the tunnel. Since ADR-0049 (2026-12-16) traffic to the Sofia home LAN (192.168.1.0/24) keeps its address too: OPNsense routes it to the Sofia Flint over the transit link, and the Flint routes 192.168.8.0/24 and 192.168.9.0/24 back via OPNsense's `172.31.255.2`, so both directions cross the Flint. The Proxmox host is reached over its VLAN 20 leg. Until then OPNsense source-NATed it to 192.168.1.2, because the home router dropped the home hosts' replies it routed back without having seen the opening packet (tested 2026-11-22). Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; until then OPNsense source-NATed it to its tunnel address `10.3.2.1`. ha-london trusts `10.0.0.0/8` as a proxy, so Traefik's requests from the node addresses pass. |
 | Kitchen camera off the internet | traffic rule `kitchen_cam_no_wan` ("Kitchen camera: no internet"): from `lan` to `wan`, MAC 28:ad:40:0a:b9:e1, REJECT, IPv4 and IPv6 | LuCI → Network → Firewall → Traffic Rules; `provision.sh` warns if the rule is missing | The VStarcam C7835WIP (Frigate camera `london_kitchen`, "Day timeline" below) calls its maker's P2P cloud (47.254.27.19 TCP 2999, 119.23.133.106 UDP 32100). Since 2026-12-05 (Viktor) it reaches nothing outside the flat. Frigate in Sofia still opens RTSP to it over the tunnel. Its admin password is in Vault `secret/viktor`, key `london_kitchen_camera_password`. |
-| Dell worker lease | `dell-worker` 48:89:e7:18:0e:66 → 192.168.8.20 | the wifi app (fixed address) | The Ubuntu worker on the Dell Precision registers this address as its node IP (ADR-0045). Fedora and Windows on the same laptop use private Wi-Fi addresses and get ordinary leases. |
+| Dell worker lease | `dell-worker` 48:89:e7:18:0e:66 → 192.168.8.20 | the Device registry (Site reservation) | The Ubuntu worker on the Dell Precision registers this address as its node IP (ADR-0045). Fedora and Windows on the same laptop use private Wi-Fi addresses and get ordinary leases. |
 | SSH and admin page on WAN | open to every source; SSH takes keys only (`PasswordAuth` and `RootPasswordAuth` off) | LuCI → System → Administration → SSH Access (password logins off) and SSH-Keys; `provision.sh` warns if SSH offers anything but `publickey` | Open by Viktor's call (2026-09-27) so the router stays reachable over IPv6 when the tunnel is down. Over IPv4 the WAN is behind the ISP's CGNAT, but over IPv6 the whole internet reaches both ports: in the 30 days to 2026-11-22 scanners from DigitalOcean, IONOS and China Telecom connected to SSH, and none got past authentication. Password login went off on 2026-11-22 (Viktor). Until 2026-12-05 `provision.sh` replaced the key list from the repo on every run; the list now lives on the router only. |
 | WAN brute-force bans | A source that opens 5 new SSH connections within 60 s is dropped on SSH for 24 h; 20 new admin-page connections within 10 s drop it on 443 for 1 h. Each new attempt during a ban restarts the timer. Sofia's IPv6 ranges (`2001:470:5a7f::/48`, `2001:470:6f:43d::/64`) are exempt | firewall include `/etc/firewall.bruteforce` from `scripts/london-flint/wan-bruteforce.sh`, kept across upgrades via `/etc/sysupgrade.conf`; set by `provision.sh` | Kernel `recent` lists, IPv4 and IPv6, WAN (`eth1`) only, so the tunnel and the LAN are never counted. The exemption keeps `provision.sh` working over IPv6, which opens about ten connections in a row. Chosen over fail2ban and CrowdSec, which would need Python or a Go agent on a router with about 480 MB free, and which a firmware upgrade removes. A ban logs `wan-bruteforce ban ssh` or `ban admin` (kernel, `{job="syslog", host="flint-london"} |= "wan-bruteforce"`). Lift one with `echo -<address> > /proc/net/xt_recent/bf_ssh_ban` (or `bf_admin_ban`). Tested 2026-11-22 with the exemption removed: the 5th SSH connection and the 20th admin request from the devvm timed out. |
 | IPv6 | Native with the delegated /56 (set 2026-10-02) | GL → Network → IPv6 | Real addresses skip NAT and the ISP's IPv4 CGNAT. |
 
 ## Device roles
 
-Every London device is a guest unless the London Wi-Fi app gives its MAC a
-role. The role decides which connections a device may open to Sofia. Sofia
-can still open connections to every device, because replies are ESTABLISHED
-and never reach the role check. Design and decisions:
-`docs/plans/2026-11-22-london-network-roles-design.md`.
+Every London device is a guest unless the **Device registry** (the wifi app,
+`stacks/wifi`) gives its **Known device** a role. The role decides which
+connections a device may open to Sofia. Sofia can still open connections to
+every device, because replies are ESTABLISHED and never reach the role check.
+Roles belong to the Known device, not to one MAC, and are the same at every
+site (`GLOSSARY.md`, "Device identity across sites"). London is the one site
+that enforces them: it is a managed site in enforce mode, and Sofia is
+observed only (`docs/architecture/networking.md`, "Sofia home router").
+Decisions: ADR-0059; the London roles themselves came from
+`docs/plans/2026-11-22-london-network-roles-design.md`. Spec: Forgejo
+`viktor/wifi`, `specs/001-device-registry/`. Operations:
+`docs/runbooks/site-agent.md`.
 
 ```mermaid
 flowchart TD
-  person[Person or Viktor] -->|"sign in, or move a device"| app["wifi.viktorbarzin.me<br/>stacks/wifi, 10.0.20.215"]
-  agent["london-roles on the Flint"] -->|"long poll, 50 s"| app
-  agent -->|"lease table on change"| app
-  agent --> sets["ipsets lr_admin, lr_storage,<br/>lr_iot, lr_infra_ha, lr_infra_k8s, lr_media"]
-  sets --> chain["chain london_roles<br/>(lan to wgclient1)"]
-  agent --> hosts["dhcp host sections lr_&lt;mac&gt;<br/>(names, fixed addresses)"]
+  person[Person or Viktor] -->|"sign in, claim, rename, move a device"| app["Device registry<br/>wifi.viktorbarzin.me, stacks/wifi<br/>(10.0.20.215)"]
+  agent["site-agent on the Flint"] -->|"GET format=3, long poll up to 50 s"| app
+  agent -->|"PUT report: leases, host sections,<br/>would-block counts"| app
+  agent --> state["/etc/site-agent.state"]
+  state --> inc["firewall include<br/>/etc/firewall.site-agent"]
+  inc --> sets["ipsets sa_admin, sa_storage, sa_iot,<br/>sa_infra_ha, sa_infra_k8s, sa_media"]
+  sets --> chain["chain site_agent<br/>(one jump: lan to wgclient1)"]
+  agent --> hosts["dhcp host sections by MAC<br/>(names, Site reservations)"]
   hosts --> dns["phpipam-import:<br/>name.viktorbarzin.lan"]
+  agent -->|"presence, retained"| mq["Mosquitto on the Flint<br/>192.168.8.1:1883"]
+  mq --> ha["ha-london MQTT integration"]
 ```
+
+The role table is one list in the wifi app (`src/lib/roles.ts`,
+`ROLE_GRANTS` and `EVERYONE_GRANTS`). The registry sends it to the router as
+`all` and `role` lines, so the agent holds no address of its own.
 
 | role | reaches in Sofia | given by |
 |---|---|---|
 | admin | everything | sign-in by a member of `london-admin`, or Viktor on `/admin` |
 | storage | 192.168.1.13 TCP 445 | sign-in by a member of `london-storage`, or Viktor |
-| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 10.0.20.100 TCP 6443 (k8s API, to switch the vacuum camera on and off), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
+| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 5432 (history database), 10.0.20.100 TCP 6443 (k8s API, to switch the vacuum camera on and off), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
 | infra-k8s | 10.0.20.0/24 | Viktor (dell-worker) |
-| media | 10.0.20.203 TCP 443, Traefik's web services | Viktor (the projector and portal-london, for ImmichFrame; the tablet). The Portal's frame app shows "The frame stopped showing photos" without it |
-| iot | nothing; same as guest | Viktor (plugs, air sensor) |
-| guest | only the sign-in page, 10.0.20.215 TCP 443 | default |
+| media | 10.0.20.203 TCP 443, Traefik's web services | Viktor (the projector, portal-london for ImmichFrame, the tablet) |
+| iot | nothing beyond what every device reaches | Viktor (plugs, air sensor) |
+| guest | what every device reaches (below) | default |
 
-Every device, whatever its role, may also open the sign-in page and send
-syslog over TCP to `alloy-syslog`, 10.0.20.208 TCP 514 (since 2026-12-14, for
-Anca's laptop probe below).
+Every main-LAN device, whatever its role, reaches the sign-in page
+(10.0.20.215 TCP 443), `alloy-syslog` (10.0.20.208 TCP 514, since 2026-12-14,
+for Anca's laptop probe below) and Traefik (10.0.20.203 TCP 443, since the
+registry, because Sofia's split-horizon DNS points web services there;
+Viktor, 2026-12-26). So media adds nothing over guest in London today. Every
+role still has at least one `role` line (iot's repeats the sign-in page),
+because the agent refuses a body in which a device's role has none.
 
-**Mode.** `ROLES_MODE` in `scripts/london-flint/provision.sh` is `enforce`
-since 2026-11-22 18:10 UTC, after three hours of `log` (Viktor cut the planned
-week short). The chain rejects and logs each blocked connection with prefix
-`london-roles-blocked` (kernel, rate-limited to 20 a minute). Read them with
-`homelab logs query '{job="syslog", host="flint-london"} |= "london-roles-blocked"'`.
-`ROLES_MODE=log` with `provision.sh` turns blocking off again; the chain then
-only logs, with prefix `london-roles-would-block`. To let a role reach one more service,
-add a rule to `firewall()` in `scripts/london-flint/london-roles.sh` and run
-`provision.sh`.
+**The guest network.** br-guest (192.168.9.0/24) has no SSID today, but its
+zone forwards to `wgclient1`. Two static firewall rules that `provision.sh`
+writes, independent of the agent, keep it closed: `sa_guest_signin` accepts
+TCP 443 to 10.0.20.215, then `sa_guest_tunnel` rejects everything else into
+the tunnel (`role.guest-network-closed`). Guests do not get the syslog or
+Traefik exceptions.
+
+**Mode.** London's mode is a site setting in the registry (`sites.mode`,
+changed on its sites admin page), `enforce` since 2026-11-22 18:10 UTC after
+three hours of `log` (Viktor cut the planned week short). In enforce mode the
+chain rejects each blocked connection and logs it with prefix
+`site-agent-blocked` (kernel, rate-limited to 20 a minute). Read them with
+`homelab logs query '{job="syslog", host="flint-london"} |= "site-agent-blocked"'`.
+In log mode nothing is blocked: the chain adds each connection enforce would
+cut to the counting ipset `sa_wb` (source, port and destination, with
+counters, no rate limit), and the agent reports the counts to the registry
+every 5 minutes as `block` lines (`role.log-would-block`). To let a role reach
+one more service, change its grants in `src/lib/roles.ts` in the wifi app and
+deploy the app; the router applies the new table on its next poll, with no
+`provision.sh` run.
 
 **Open connections.** The roles decide which connections a London device may
 open. The chain's first rule lets every TCP packet other than a SYN through,
@@ -138,66 +168,120 @@ next packet of an open connection then arrives as NEW. Before 2026-12-05
 (infra#231) the chain rejected those packets: Sofia-initiated sessions to
 devices with no role were cut several times a day, e.g. the devvm's session to
 the iOS rig phone. A device whose role changes is the exception. The agent
-deletes its connections to Sofia and puts its MAC in the ipset `lr_changed`
-for an hour, which the first rule skips, so those connections meet the role
-rules again and stay closed. UDP is not covered. Tested 2026-12-05 from the
-devvm to the projector (role media) by deleting the conntrack entry and
+compares each new state with the last one, deletes the connections to
+`SA_HOMELAB_NETS` of every MAC whose role changed and puts the MAC in the
+ipset `sa_changed` for an hour, which the first rule skips, so those
+connections meet the role rules again and stay closed
+(`role.change-cuts-connections`). UDP is not covered. Tested 2026-12-05 from
+the devvm to the projector (role media) by deleting the conntrack entry and
 letting the projector send first: delivered with the rule, 7 rejects and
 nothing delivered without it.
+
+**One jump, only while the agent runs.** The firewall include rebuilds the
+sets and the chain from `/etc/site-agent.state` on every reload, then adds
+exactly one jump from `forwarding_lan_rule` for traffic leaving by
+`wgclient1`, and only while the pid in `/var/run/site-agent.pid` is alive.
+The agent removes the jump when it stops. With no live agent the main LAN is
+unenforced rather than every device a guest (`role.agent-down-fails-open`);
+the guest network stays closed by its own rules. `provision.sh` reports the
+agent as missing unless there is exactly one jump.
 
 **iot is only a label.** The closed MediaTek driver drops client-to-client
 frames inside the radio when isolation is on (`iwpriv ra0 set NoForwarding=1`),
 and they never reach `br-lan`, although the bridge port has hairpin mode on
 (tested 2026-11-22, ha-london to plug-livia). So the Flint cannot keep iot
-devices away from laptops on one SSID.
+devices away from laptops on one SSID (`role.leaves-lan-only`).
 
 **Pieces on the router.** All are installed by `provision.sh` and listed in
 `/etc/sysupgrade.conf`:
 
 | file | role |
 |---|---|
-| `/usr/bin/london-roles` | the agent (`scripts/london-flint/london-roles.sh`, tests in `london_roles_test.py`) |
-| `/etc/init.d/london-roles` | procd service running `london-roles run` |
-| `/etc/hotplug.d/dhcp/90-london-roles` | sends the lease table when a lease changes |
-| `/etc/firewall.london-roles` | firewall include that rebuilds the chain on every reload; a role set it creates (first run after boot) starts from `/etc/london-roles.list`, and it enables and starts the agent if it is not running |
-| `/etc/london-roles.conf` | `LR_URL`, `LR_MODE` |
-| `/etc/london-roles.token` | bearer token, from Vault `secret/wifi` `router_token` |
-| `/etc/london-roles.list` | last role list, loaded at boot before the first poll |
-| `/etc/rc.d/S99london-roles` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
+| `/usr/bin/site-agent` | the agent (`scripts/site-agent/site-agent.sh`, tests in `scripts/site-agent/test.sh`) |
+| `/etc/init.d/site-agent` | procd service with two instances: `run` (the registry sync) and `presence` |
+| `/etc/hotplug.d/dhcp/90-site-agent` | sends the report when a lease starts, changes or ends |
+| `/etc/firewall.site-agent` | firewall include (uci `firewall.site_agent`) that runs `site-agent firewall` on every reload, and enables and starts the agent if it is not running |
+| `/etc/site-agent.conf` | `SA_SITE=london`, `SA_URL`, `SA_MANAGE=manage`, `SA_EGRESS=wgclient1`, `SA_LAN_CIDR=192.168.8.0/24`, `SA_HOMELAB_NETS`, `SA_PRESENCE=1`, `SA_MQTT_HOST` |
+| `/etc/site-agent.token` | bearer token (mode 600), from Vault `secret/wifi` `router_token_london` |
+| `/etc/site-agent.state` | the last applied `mode`, `all`, `role`, `dev` and `own` lines; the include rebuilds the rules from it at boot, before the first poll |
+| `/etc/site-agent.presence` | the trackers published, so a reboot does not leave a stale one |
+| `/etc/site-agent.mqtt/mosquitto_pub` | the agent's MQTT login as a `mosquitto_pub` options file, so the password is never on a command line |
+| `/etc/rc.d/S99site-agent` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
+| `/etc/mosquitto/mosquitto.conf`, `/etc/mosquitto/passwd` | the broker for presence (below) |
+| uci `firewall.sa_guest_signin`, `firewall.sa_guest_tunnel` | the guest network's static rules |
 
-The device table the agent sends holds the DHCP leases, then neighbour
-entries for MACs without a lease (ha-london has a fixed address), then
-reserved addresses (`uci` dhcp hosts with an `ip`), so an offline device such
-as dell-worker can get a role before it rejoins. When the app or the tunnel is down, the agent keeps its last
-list and retries every 5 to 60 seconds. `LondonRoleSyncStale` fires after 10
-minutes without a poll.
+The report the agent sends holds the dynamic range, the DHCP leases and
+neighbour entries for MACs without a lease (ha-london has a fixed address),
+every main-LAN dhcp host section whatever its name, and in log mode the
+would-block counts. A lease or neighbour entry is reported only while its MAC
+is here, associated or a live (`REACHABLE`, `DELAY`, `PROBE`) neighbour, so a
+lease left by a device that has gone is not a sighting (`device.sightings`). It goes when the registry answers `set needed`, after a
+DHCP event, and at least every 5 minutes. The poll carries a hash of the
+router's host sections, so the registry sees a reservation made in GL's UI.
+When the app or the tunnel is down, the agent keeps its last state and
+retries every 5 to 60 seconds. `SiteAgentSyncStale{site="london"}` fires after
+10 minutes without a sync, held back while `LondonTunnelDown` fires.
 
-**Device names.** The manager page also gives a device a name and, if
-needed, a fixed address (Viktor, 2026-11-22). The role list the agent fetches
-(`format=2`) carries both. The agent writes each named device as a `uci` dhcp
-host section `lr_<mac hex>` with `name`, `mac` and an optional `ip`. It
-commits and reloads dnsmasq only when a section changed. phpipam-import
-then publishes `<name>.viktorbarzin.lan` within 30 minutes (it runs every 30). A new fixed
-address takes effect when the device next renews its lease. Fixed addresses
-are for devices that something else reaches by address: the plugs (Home
-Assistant), the projector, dell-worker (its Kubernetes node address) and the
-iOS rig phone (`iphone-london`, 192.168.8.205) and the Mac the rig drives
-(`mbp-london`, 192.168.8.199). The app refuses a name or an
-address another device has, and an address another device leased in the last
-24 hours. The router's reservations count as leases there. The agent also leaves out an address
-that another host section reserves, because dnsmasq does not start with two
-reservations of one address.
+**Device names and Site reservations.** A Known device gets one name at
+every site, and a named device a fixed address at London (a **Site
+reservation**, one per MAC). Viktor sets them on the registry's admin pages;
+an owner renames their own devices, and a signed-in person claims an
+unowned device from the page for the device they are on
+(`edit.claim-unowned`). Each `host` line
+the registry sends is applied to the section that already holds that MAC,
+whatever its name: the old `lr_<mac hex>` sections and GL's anonymous ones
+stay and are edited. A MAC with no section gets `dr_<mac hex>`. The agent
+stages the change, renders it into a copy of each dnsmasq config and runs
+`dnsmasq --test`; a failure rolls the change back and is reported, because
+dnsmasq 2.85 does not start with two reservations of one address
+(`sync.never-breaks-dhcp`). phpipam-import then publishes
+`<name>.viktorbarzin.lan` as the registry holds it within 30 minutes (it runs
+every 30; `docs/architecture/dns.md`, "London devices"). A new fixed address
+takes effect when the device next renews its lease. Fixed addresses are for
+devices that something else reaches by address: the plugs (Home Assistant),
+the projector, dell-worker (its Kubernetes node address) and the iOS rig
+phone (`iphone-london`, 192.168.8.205) and the Mac the rig drives
+(`mbp-london`, 192.168.8.199). The registry refuses a name another device
+has, a name on its reserved list, and an address another MAC holds.
 
-Names and roles are keyed by MAC. Apple devices use one private MAC per
-SSID, so a device that joins another SSID arrives with a new MAC and loses
-both (Anca's MacBook, moving from `5G-Tower Admin` to `5G-Tower` on
-2026-11-22). Set "Private Wi-Fi Address" to Fixed for `5G-Tower` on iPhones
-and Macs: Rotating changes the MAC too.
+The registry took over the wifi app's London tables: each device became a
+Known device with one MAC, and every name moved unchanged. The registry
+never adds a site suffix, and a name a person chose may name a site:
+`projector-london`, `iphone-london` and the other London-only devices keep
+their names, so nothing that uses them changes.
 
-**Checks.** On the router: `logread -e london-roles | tail`,
-`cat /etc/london-roles.list`, `ipset list lr_admin`,
-`iptables -S london_roles`, `uci show dhcp | grep lr_`. In the app: `/` shows the device you are on, and
-`/admin` lists every device.
+**MACs.** Apple devices use one private MAC per SSID, and a new MAC starts a
+new unnamed Known device. The registry suggests a **Device merge** (same
+announced hostname, ignoring generic ones) and a person confirms it; the
+merged device keeps both MACs and their history (`merge.keeps-history`). Set
+"Private Wi-Fi Address" to Fixed for `5G-Tower` on iPhones and Macs all the
+same: Rotating changes the MAC too.
+
+**Presence.** The `presence` instance reads the Wi-Fi association lists
+(`iwinfo <iface> assoclist`) and the neighbour table every 30 seconds and
+publishes one retained MQTT discovery `device_tracker` per owned Known device
+to the Mosquitto on the Flint: `home` while any of its MACs was seen in the
+last 10 minutes, else `not_home`. Topics: `homeassistant/device_tracker/kd/<device-id>/config`
+(unique_id `kd_<device-id>`), `devices/<device-id>/state` and
+`devices/<device-id>/attributes` (`macs`, `owner`, `last_seen`). It works from
+the `own` lines in the state file, so it keeps working with the registry or
+the tunnel down (`presence.local`), and it clears the tracker of a device
+merged away or no longer owned (`presence.follows-merge`). Mosquitto
+(`mosquitto-nossl`) listens on 127.0.0.1 and 192.168.8.1 port 1883, with no
+anonymous login and two users: `site-agent` and `ha-london`, which
+ha-london's MQTT integration uses. The WAN and guest zones drop 1883.
+`/etc/mosquitto/passwd` (mode 600) holds the passwords in plain text:
+`mosquitto-nossl` is built without OpenSSL and compares the file as written,
+so a hashed line from `mosquitto_passwd` never matches.
+
+**Checks.** On the router: `logread -e site-agent | tail`,
+`/etc/init.d/site-agent status`, `cat /etc/site-agent.state`,
+`ipset list sa_admin`, `iptables -S site_agent`,
+`iptables -S forwarding_lan_rule | grep -c site_agent` (1 while the agent
+runs), `uci show dhcp | grep -e lr_ -e dr_`. `provision.sh` checks the agent,
+its single jump, the guest rules and Mosquitto at the end of every run. In
+the app: `/` shows the device you are on, and `/admin` lists every device.
+More in `docs/runbooks/site-agent.md`.
 
 ## BitTorrent
 
@@ -312,7 +396,7 @@ flowchart LR
 | node exporter | package `prometheus-node-exporter-lua` (+ `-wifi_stations`, `-netstat`, `-openwrt`), `listen_interface '*'`; collector `scripts/london-flint/thermal.lua` copied to `/usr/lib/lua/prometheus-collectors/` | Prometheus job `flint-london` scrapes `10.3.2.6:9100`. The WAN zone drops 9100; the tunnel zone accepts it. The `wifi` collector is left out because the MediaTek iwinfo backend lacks noise/quality/bitrate. `wifi_stations` packet counters read 0 on this driver; signal and rates are real. The opkg feed (exporter 2022.04.18) has no thermal or hwmon collector, so `thermal.lua` exports `node_thermal_zone_temp{zone,type}` in °C, the Go node_exporter's name (one zone, `cpu-thermal`, since 2026-11-22). Load, memory and CPU temperature are kept here, not in ha-london's history. |
 | tunnel ping | blackbox job `london-flint-icmp`, 30 s | `LondonTunnelDown` after 10 minutes |
 | drop probe | package `london-drop-probe` 0.6.3, built by `scripts/london-flint/build-ipk.py`, installed by `scripts/london-flint/provision.sh`, a procd service shown in LuCI → System → Startup | HTTP checks to http://1.1.1.1 and https://8.8.8.8, and over IPv6 to Cloudflare and Google, every 10 s (every 2 s after a failure); a fresh name (`probe-<time>.viktorbarzin.me`) resolved through dnsmasq every 30 s. A drop is 30 s or more: `layer=internet`/`gateway` (IPv4), `ipv6` (IPv6 failing while IPv4 works, since 0.5.0), `dns` (lookups through dnsmasq failing while HTTP works). Snapshots routing/kmwan/DPI-queue state and pushes one event per drop to Loki (`{job="london-drops", source="flint"}`) after the path returns; the queue survives reboots in `/root/drop-probe.queue` (written only when a drop ends). Every 5 minutes it also pushes the IPv4/IPv6 neighbour tables and DHCP leases as `{job="london-neigh"}`, which the DNS digest uses to name devices. Since 0.6.0 each check also asks Loki's `/ready` over the tunnel. When it answers again after failing, the probe waits 20 s and looks in the ring for a forwarder reconnect (`Logread connected to`) since the outage began. If there was one, it pushes the ring's lines from the start of the outage to the reconnect with their original timestamps as `{job="syslog", host="flint-london", source="backfill"}`; if not, TCP delivered everything and nothing is pushed. Either way one summary line (`drop-probe backfill:`) records the outage, what was done, and whether the ring still reached back to the start of it. Tested 2026-10-03 with a simulated outage both ways (connection surviving, and killed by lowering `tcp_retries2` for the test). History: ping-based 0.1.x produced false drops; the cron-driven 0.1–0.3 missed every other minute; 0.4.x queried AdGuard directly for DNS, skipping dnsmasq. |
-| alerts | Loki rules `LondonInternetDrop`, `LondonDnsFailure` (probe `layer=dns`, split out 2026-10-02), `LondonFirmwareReset`; Prometheus rule `LondonTunnelDown` | Event alerts go to the `slack-event` receiver: one post per drop, no RESOLVED. |
+| alerts | Loki rules `LondonInternetDrop`, `LondonDnsFailure` (probe `layer=dns`, split out 2026-10-02), `LondonFirmwareReset`; Prometheus rules `LondonTunnelDown` and `SiteAgentSyncStale{site="london"}` ("Device roles", `docs/runbooks/site-agent.md`) | Event alerts go to the `slack-event` receiver: one post per drop, no RESOLVED. |
 | DNS digest | CronJob `dns-digest` (monitoring namespace, `stacks/monitoring/modules/monitoring/dns_digest.py`), 08:00 Europe/London; covers Sofia too | Posts to #alerts only when there is something to report: lookups of names on HaGeZi's Threat Intelligence Feeds list (blocked or not, per device), London DNS errors when they point at a real problem (a `config error`, meaning no upstream answered; dnsmasq's concurrent-query limit; or three or more different failing names), names added to `GL_DPI_BLOCK`, and hours in which the query log recorded nothing. Lookups DNS fingerprinting tools send on purpose (`version.bind`, `version.maradns` and similar, from Avast's daily network check on `MGhe`) are left out. Replaced `london-dns-digest` on 2026-11-04, whose "newly blocked by AdGuard" section listed 300 to 760 ad and tracker names a day. It asks Loki for every name London looked up in 24 h (about 2.8k, without the probe's own `probe-<time>` names) and halves the window if Loki's `max_query_series: 5000` is ever exceeded. Details, metrics and alerts: `docs/architecture/dns.md`, "Daily DNS digest". |
 
 The probe pushes to `https://loki.viktorbarzin.lan/loki/api/v1/push`
@@ -398,9 +482,11 @@ scripts/london-flint/provision.sh
 ```
 
 It builds the probe package, installs whatever is missing, sets the exporter to
-listen on every interface, installs the WAN brute-force bans, the device roles,
-the BitTorrent block and the DPI shipper, and checks from Sofia that the
-exporter answers, the probe runs and the bans are loaded. It also reports the
+listen on every interface, installs the WAN brute-force bans, the guest
+network's rules, Mosquitto, site-agent, the BitTorrent block and the DPI
+shipper, and checks from Sofia that the exporter answers, the probe runs, the
+bans are loaded, site-agent runs with one jump, the guest network is closed
+and Mosquitto listens. It also reports the
 UI settings (log ring, SSH login methods, DNS) and prints a `WARNING` line for
 any that differ. It sets the tunnel zone's masquerade to off. It is
 idempotent, so a second run changes nothing. After an upgrade, also check that the tunnel came up (`ifstatus wgclient1` shows
@@ -408,16 +494,19 @@ idempotent, so a second run changes nothing. After an upgrade, also check that t
 address until `ifup wgclient1`.
 
 An upgrade also drops the `/etc/rc.d` links of services whose files it keeps.
-On 2026-12-05 (4.11.3, infra#253) that left `london-roles` and `london-netify`
+On 2026-12-05 (4.11.3, infra#253) that left the role agent and `london-netify`
 off after the 16:17 reboot: the firewall include built the chain with empty
 role sets, and in enforce mode every London device was cut off from Sofia
 (the Portal frame, ha-london's database and NFS, the admin laptops) until
-`provision.sh` ran at 18:26. `LondonRoleSyncStale` and `NetsecLondonStale`
-fired. Since then the include fills new sets from the saved list and starts
-the agent itself, and `provision.sh` keeps the `london-roles` and
-`london-netify` links in `sysupgrade.conf`. Run `provision.sh` after an
-upgrade all the same: the opkg packages still need it, and it turns the tunnel
-masquerade off again. The same upgrade had turned it back on, and it stayed on
+`provision.sh` ran at 18:26. The role-sync alert and `NetsecLondonStale`
+fired. site-agent is built so that this cannot repeat: the include rebuilds
+the sets from `/etc/site-agent.state`, which is kept across upgrades, adds the
+jump only while the agent runs (so a stopped agent leaves the main LAN
+unenforced, not cut off), and starts the agent itself; `provision.sh` keeps
+the `site-agent` and `london-netify` links in `sysupgrade.conf`. The upgrade
+removes the `mosquitto-nossl` packages, so presence stops until `provision.sh`
+reinstalls them. Run `provision.sh` after an upgrade all the same: the opkg
+packages need it, and it turns the tunnel masquerade off again. The same upgrade had turned it back on, and it stayed on
 until 2026-12-16.
 
 ## Rebuilding the probe package
@@ -449,7 +538,7 @@ the ESPHome device YAMLs stay in `/homeassistant/esphome`.
 | AirPlay receiver | Local add-on `local_airplay_spotify`, source `ha-addons/airplay_spotify/` in this repo | Shows as "pi-london" in the AirPlay menu (shairport-sync). Spotify Connect was tried and removed on 2026-11-28: Spotify refuses third-party Connect speakers for this account. Plays into the Pi's sound system like the radio, so the Z537 and Follow music work the same (Radio below). About 14 MB of RAM. Details: `ha-addons/airplay_spotify/README.md`. |
 | Logs | Local add-on `local_journal_upload`, source `ha-addons/journal_upload/` in this repo | The whole journal (kernel, Core, Supervisor, every add-on) streams to Loki as `{job="systemd-journal", host="ha-london"}`; `container` names the Docker container (`homeassistant`, `hassio_supervisor`, `app_<slug>`), `app` the syslog identifier (`kernel`). The add-on starts the host's own `systemd-journal-upload` with a `/run` drop-in pointing at `10.0.20.200:19532` (receiver `alloy-journal` in `stacks/monitoring`). The upload cursor is kept in RAM (`/run/journal-upload/state`, rewritten every few seconds) and copied hourly and at stop to `/var/lib/systemd/journal-upload/state`, which HAOS keeps across reboots, so a tunnel outage or reboot sends the backlog instead of losing it. After a freeze the saved cursor can be ahead of the new boot's journal (same seqnum ID, lower numbers), which stalled the upload for days (infra#242); since add-on 1.3.0 a start that finds no entry at the saved cursor drops it and uploads from the start of the boot. Since 2026-11-28 (add-on 1.1.0) the Pi's journal lives in RAM, not on the SD card, like the cluster nodes and the Proxmox host: the add-on runs `journalctl --relinquish-var` and a `/run/systemd/journald.conf.d` drop-in caps it at `RuntimeMaxUse=48M` (the journal grows about 11 MB a day, so about 4 days of receiver outage). The on-card journal wrote 0.51 GB a day, 64% of the card's writes after the history move, for about 1.9 MB of log text. When the add-on stops, which a clean reboot does first, it runs `journalctl --flush`, so the logs of a Wi-Fi outage survive the Wi-Fi watchdog's reboot and upload afterwards. A freeze or power cut while the tunnel is down loses the logs not yet uploaded. The first minute or two of each boot, before the add-on starts, still goes to the card. Since add-on 1.4.0 it also writes 0 to `/sys/kernel/mm/lru_gen/min_ttl_ms` at every start: the HAOS default of 4 ms, with swappiness 1, made kswapd call the out-of-memory killer while most swap was free (README "Memory"). Alerts: `HostOutOfMemoryKill` (pages), `HostJournalSilent`. Since 2026-11-19; earlier history is only on the Pi (`/host/logs/boots/-N` through the Supervisor API). |
 | Memory | Core uses about 430 to 560 MB, Supervisor about 95 MB, so the Pi depends on swap | Out-of-memory kills hit add-ons first (`oom_score_adj` 200): 91 from 2026-11-05 to 11-11, 4 on 2026-11-19. A profiler run on 2026-11-19 found no leak (object counts flat; Core grew about 25 MB in 6 days); Core is simply large for 1 GB. Fixes on 2026-11-19: `gpu_mem=16` in `/mnt/boot/config.txt` (the Pi is headless; +50 MB for Linux) and the built-in Marketplace (HACS) integration disabled, because it keeps its 6,729-repository catalog in memory. Enable it again to update a custom integration, then disable it. `vm.swappiness` stays at the HAOS default 1. Swap goes first to zswap (compressed RAM, 20% pool); the SD swapfile is written only when that pool is full: check `pswpout` and `zswpwb` in `/proc/vmstat`. `local_led_strip` has the Supervisor watchdog on, so it restarts after a kill. `sensor.home_assistant_core_memory_percent` shows memory live; since 2026-11-22 the recorder keeps no history for it (History row below), so look at past memory and OOM kills in Loki (`{job="systemd-journal", host="ha-london"}`). |
-| History (recorder) | Postgres database `ha_london` on the shared CNPG cluster in Sofia since 2026-11-28 (`stacks/dbaas/modules/dbaas/ha_london_db.tf`), reached as `postgresql-lb` 10.0.20.200:5432 through the tunnel; the Flint's infra-ha role allows that port. Static role `ha_london`, password in Vault `secret/viktor` `pg_ha_london_password` and in the Pi's `secrets.yaml` (`recorder_db_url`, `recorder_watchdog_db_url`); it does not rotate, because the Pi cannot follow the Tuesday rotation. 10 days kept. `packages/recorder.yaml` in ha-london-config sets `db_url`, `commit_interval: 30` and excludes history nobody needs: every `device_tracker` except the four phone GPS trackers the person entities use (`person.*` keeps who was home), plug voltage and current, Livia's power, every Flint sensor (`sensor.gl_inet_mt6000_*`; Prometheus keeps load, memory and CPU temperature, see Monitoring), some Apollo tiles (PM4, pressure, uptime), the HA memory sensors, phone status sensors and three frequent automations. Kept: the Apollo air readings, Thor and water-cooler power, every kWh counter, people and Health sensors. `packages/plug_polling.yaml` reads Thor, water-cooler, Jinx and Michelle once a minute: their config entries have "Enable polling for updates" off and the automation `plug_poll_every_minute` refreshes them. Livia stays on the tplink default of 5 s, because its LED add-on must stop as soon as its plug goes off | Moved off the SD card to cut its writes (Viktor). A 10-minute sample on 2026-11-28 with SQLite: card 33.4 KB/s (2.9 GB a day), of which HA Core 16.5 KB/s (56%, mostly the recorder) and journald 9.6 KB/s. The trims of 2026-11-22 came first: before them every entity was recorded and committed every 5 s, 152,482 state rows in 24 h and 53.4 KB/s on the card. **Tunnel outages.** While Core runs, a failed commit drops that batch and the recorder reconnects by itself, so an outage costs only its own history. At startup Core waits for the recorder with no timeout, and the recorder gives up after 10 tries 3 s apart; history then stays off until a restart. Raising the retries would hold all of HA until the tunnel returns, so `packages/recorder_watchdog.yaml` restarts Core instead: the command-line sensor `sensor.recorder_newest_row` opens a new connection every 2 minutes and reads `max(last_updated_ts)` (0 when Postgres does not answer; the command is `recorder_newest_row_command` in `secrets.yaml` because it holds the password), and the automation `recorder_watchdog_restart` restarts Core when that answer is over 15 minutes old, Core has been up 20 minutes, and it has not run in the last hour. A SQL-integration sensor does not work for this: when its first connection fails at start it stays unavailable until a restart. Normal running never left 5 minutes without a state row in the 10 days before the move. Tested 2026-11-28 by rejecting the Pi's port 5432 in the Flint's `FORWARD` chain during a Core restart (a rule in `london_roles` is flushed by the roles agent within a minute): the recorder gave up, and with history, logbook, energy and `hildebrandglow_dcc`, which depend on it; the rest of HA started normally. `HomeAssistantLondonHistoryStale` (Prometheus, from the CNPG query `ha_london_recorder`) warns after an hour without a row. The nightly `postgresql-backup` dumps the database like every other (`docs/architecture/backup-dr.md`), and the Pi's own backups no longer carry history. **Move or roll back.** The move loaded the SQLite file into tables made by `Base.metadata.create_all` of the same Core version, with one `COPY` per table as `postgres` with `session_replication_role = replica`, then reset each identity sequence to its max + 1; 2.9 million rows took about 60 s. The SQLite file as of the cutover is `pre-postgres-2026-11-28.db.gz` in `/srv/nfs/ha-london-backup` on the Proxmox host. To go back, remove `db_url` from `packages/recorder.yaml` and restart Core: HA starts a new SQLite file (history from Postgres stays behind unless copied back). A recorder change needs a Core restart, done as in `docs/runbooks/london-alexa.md` step 4; confirm the restart by the age of Core's `python3 -m homeassistant` process, because a busy Pi can drop the API call. Validate config with `POST /api/config/core/check_config` on the running Core, not `ha core check`, which starts a second HA and froze the Pi on 2026-11-27 |
+| History (recorder) | Postgres database `ha_london` on the shared CNPG cluster in Sofia since 2026-11-28 (`stacks/dbaas/modules/dbaas/ha_london_db.tf`), reached as `postgresql-lb` 10.0.20.200:5432 through the tunnel; the Flint's infra-ha role allows that port. Static role `ha_london`, password in Vault `secret/viktor` `pg_ha_london_password` and in the Pi's `secrets.yaml` (`recorder_db_url`, `recorder_watchdog_db_url`); it does not rotate, because the Pi cannot follow the Tuesday rotation. 10 days kept. `packages/recorder.yaml` in ha-london-config sets `db_url`, `commit_interval: 30` and excludes history nobody needs: every `device_tracker` except the four phone GPS trackers the person entities use (`person.*` keeps who was home), plug voltage and current, Livia's power, every Flint sensor (`sensor.gl_inet_mt6000_*`; Prometheus keeps load, memory and CPU temperature, see Monitoring), some Apollo tiles (PM4, pressure, uptime), the HA memory sensors, phone status sensors and three frequent automations. Kept: the Apollo air readings, Thor and water-cooler power, every kWh counter, people and Health sensors. `packages/plug_polling.yaml` reads Thor, water-cooler, Jinx and Michelle once a minute: their config entries have "Enable polling for updates" off and the automation `plug_poll_every_minute` refreshes them. Livia stays on the tplink default of 5 s, because its LED add-on must stop as soon as its plug goes off | Moved off the SD card to cut its writes (Viktor). A 10-minute sample on 2026-11-28 with SQLite: card 33.4 KB/s (2.9 GB a day), of which HA Core 16.5 KB/s (56%, mostly the recorder) and journald 9.6 KB/s. The trims of 2026-11-22 came first: before them every entity was recorded and committed every 5 s, 152,482 state rows in 24 h and 53.4 KB/s on the card. **Tunnel outages.** While Core runs, a failed commit drops that batch and the recorder reconnects by itself, so an outage costs only its own history. At startup Core waits for the recorder with no timeout, and the recorder gives up after 10 tries 3 s apart; history then stays off until a restart. Raising the retries would hold all of HA until the tunnel returns, so `packages/recorder_watchdog.yaml` restarts Core instead: the command-line sensor `sensor.recorder_newest_row` opens a new connection every 2 minutes and reads `max(last_updated_ts)` (0 when Postgres does not answer; the command is `recorder_newest_row_command` in `secrets.yaml` because it holds the password), and the automation `recorder_watchdog_restart` restarts Core when that answer is over 15 minutes old, Core has been up 20 minutes, and it has not run in the last hour. A SQL-integration sensor does not work for this: when its first connection fails at start it stays unavailable until a restart. Normal running never left 5 minutes without a state row in the 10 days before the move. Tested 2026-11-28 by rejecting the Pi's port 5432 in the Flint's `FORWARD` chain during a Core restart (a rule in the role agent's chain would be flushed within a minute): the recorder gave up, and with history, logbook, energy and `hildebrandglow_dcc`, which depend on it; the rest of HA started normally. `HomeAssistantLondonHistoryStale` (Prometheus, from the CNPG query `ha_london_recorder`) warns after an hour without a row. The nightly `postgresql-backup` dumps the database like every other (`docs/architecture/backup-dr.md`), and the Pi's own backups no longer carry history. **Move or roll back.** The move loaded the SQLite file into tables made by `Base.metadata.create_all` of the same Core version, with one `COPY` per table as `postgres` with `session_replication_role = replica`, then reset each identity sequence to its max + 1; 2.9 million rows took about 60 s. The SQLite file as of the cutover is `pre-postgres-2026-11-28.db.gz` in `/srv/nfs/ha-london-backup` on the Proxmox host. To go back, remove `db_url` from `packages/recorder.yaml` and restart Core: HA starts a new SQLite file (history from Postgres stays behind unless copied back). A recorder change needs a Core restart, done as in `docs/runbooks/london-alexa.md` step 4; confirm the restart by the age of Core's `python3 -m homeassistant` process, because a busy Pi can drop the API call. Validate config with `POST /api/config/core/check_config` on the running Core, not `ha core check`, which starts a second HA and froze the Pi on 2026-11-27 |
 | Upgrades | Core image needs about 3.1 GB free at peak | Procedure that worked three times (last 2026-11-21, 2026.11.0 to 2026.11.2): stop Core, `nohup docker pull` the image over SSH, `ha core update --version <v> --backup=false`, `ha core start`. A UI update with a backup starved the Pi on 2026-11-04. Over SSH, run `ha` inside `bash -lc "..."`: a plain non-interactive command has no Supervisor token and gets `unauthorized`. Add-ons without a published image, such as Version Control (`4ab554b2_home-assistant-version-control`), are built on the Pi: on 2026-11-21 that build with Core running froze the Pi for 14 minutes until the hardware watchdog reset it. Stop Core and `local_led_strip` first; with about 600 MB free the build took 80 seconds. For the OS: stop Core, `ha os update --version <v>`; on 2026-11-21 (18.4 to 18.5) it installed to the other slot but did not reboot by itself, so run `ha host reboot`. The previous OS stays in the other slot as the fallback. |
 
 ### Backups
@@ -566,7 +655,7 @@ time, so falling asleep after midnight counts for the evening before.
   end date. The table holds a backfill of the week before 2026-12-05 from HA
   history. Tests: `test_day_step.py` next to it (pytest).
 - **Kitchen camera**: a VStarcam C7835WIP, `kitchen-camera-london`
-  (192.168.8.208, fixed in the wifi app). Frigate's go2rtc in Sofia pulls RTSP
+  (192.168.8.208, a Site reservation in the Device registry). Frigate's go2rtc in Sofia pulls RTSP
   `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (H.264 1280x720, AAC)
   over the tunnel as stream `london_kitchen`, the one connection to the
   camera. Detection reads the restream `rtsp://127.0.0.1:8554/london_kitchen`
@@ -716,7 +805,8 @@ to watch for: `docs/runbooks/london-alexa.md`.
 ## Projector
 
 The Anker Nebula projector (Google TV, MAC `f4:9d:8a:26:0b:18`) is reachable
-from the devvm as `projector-london.viktorbarzin.lan`, with adb on port 5555.
+from the devvm as `projector-london.viktorbarzin.lan` (its Device registry
+name), with adb on port 5555.
 Its address has moved between 192.168.8.0/24 and 192.168.9.0/24, so use the
 name; on 2026-11-04 it held 192.168.8.100 on `br-lan`. Its energy mode is
 "Increased (Always connected)", which keeps Wi-Fi up in standby, so it answers
@@ -879,8 +969,9 @@ standby 30 minutes later (`settings get secure sleep_timeout`, 1800000). For
 that, `settings get global stay_on_while_plugged_in` is 0: with its old value
 15 the screen never went idle, so no screensaver ever started. ImmichFrame
 loads its photos from `highlights-immich.viktorbarzin.me` (10.0.20.203), so
-the projector needs a device role that reaches that address ("Device roles"
-above). Without one it shows "Connecting to server".
+the projector needs to reach that address on TCP 443, which every main-LAN
+device does ("Device roles" above). Without it the frame shows "Connecting to
+server".
 
 The frame shows only photos with Viktor, with Anca, or with no faces. It
 skips the album "Frame: hidden (other people only)", and the daily

@@ -1,0 +1,8 @@
+# Canonical set hash (notes, agreement 4): sha256, lowercase hex, of the
+# main-LAN host lines `host <macs> <ip> <name|->`, MACs lowercase colon form
+# sorted and joined by commas, lines sorted with LC_ALL=C, each ending in \n.
+# The router API's tests in the wifi repo compute the same vector.
+host 46:ae:bb:74:a8:e6 192.168.8.199 viktor-iphone
+host aa:bb:cc:dd:ee:01,aa:bb:cc:dd:ee:02 192.168.8.20 -
+expected 14ed2bee7e9f3f44d21690350e340ec7ca340ae8869ac69fac43930a9fe3414c
+empty e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855

@@ -130,6 +130,46 @@ done | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-bgwg.peers"
 vault kv get -field=sofia_router_authkey secret/breakglass |
 	ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/sofia-ts.authkey"
 
+# site-agent, observe only (infra ADR-0059, phase 1; scripts/site-agent/): it
+# reports this router's leases and reservations to the Device registry and
+# runs presence, and writes no reservation and no firewall rule here
+# (SA_MANAGE=observe, a guard inside the agent). Presence goes to a Mosquitto
+# on this router, bridged out only to ha-sofia's broker (192.168.1.8:1883, the
+# HAOS Mosquitto add-on, which also carries the Paradox alarm), and only the
+# tracker topics. Secrets from Vault secret/wifi; each lands with umask 077.
+SA_DIR="$HERE/../site-agent"
+for f in site-agent.sh site-agent.init site-agent.hotplug; do
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$SA_DIR/$f"
+done
+vault kv get -field=router_token_sofia secret/wifi | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/site-agent.token"
+mqtt_agent=$(vault kv get -field=mqtt_sofia_agent secret/wifi)
+mqtt_bridge=$(vault kv get -field=mqtt_sofia_bridge secret/wifi)
+printf -- '-u site-agent\n-P %s\n' "$mqtt_agent" | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/site-agent.mqtt"
+# Plain text: mosquitto-nossl is built without OpenSSL and compares the
+# password file as written, so a PBKDF2 line never matches. Mode 600.
+printf 'site-agent:%s\n' "$mqtt_agent" | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/mosquitto.passwd"
+# The bridge's password sits in mosquitto.conf, so the file is mode 600.
+cat <<CONF | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/mosquitto.conf"
+# Written by scripts/sofia-flint/provision.sh. Presence trackers from
+# site-agent, bridged out to ha-sofia's broker; nothing comes back in.
+per_listener_settings false
+allow_anonymous false
+password_file /etc/mosquitto/passwd
+persistence false
+listener 1883 127.0.0.1
+
+connection ha-sofia
+address 192.168.1.8:1883
+remote_username site-agent-sofia
+remote_password $mqtt_bridge
+remote_clientid site-agent-sofia
+cleansession true
+notifications false
+topic homeassistant/device_tracker/kd/+/config out 1
+topic devices/# out 1
+CONF
+unset mqtt_agent mqtt_bridge
+
 # ssh joins its arguments into one command line, so the key goes in quotes.
 ssh -o BatchMode=yes "$ROUTER" sh -s -- "'$backup_key'" <<'EOF'
 set -eu
@@ -154,8 +194,9 @@ rm -f /tmp/sofia-key-breakglass
 pin_key 'router-provision@ci' "$(cat /tmp/sofia-key-ci)"
 rm -f /tmp/sofia-key-ci
 
-# install SRC DEST: move SRC into place if it differs, keep DEST over upgrades.
-# installed lists what changed, so only those services restart.
+# install SRC DEST [MODE]: move SRC into place if it differs, keep DEST over
+# upgrades. MODE defaults to 755. installed lists what changed, so only those
+# services restart.
 installed=
 install() {
 	if ! cmp -s "$1" "$2"; then
@@ -165,7 +206,7 @@ install() {
 	else
 		rm -f "$1"
 	fi
-	chmod 755 "$2"
+	chmod "${3:-755}" "$2"
 	grep -qxF "$2" /etc/sysupgrade.conf || echo "$2" >>/etc/sysupgrade.conf
 }
 
@@ -584,11 +625,58 @@ for svc in miniupnpd ddns; do
 	/etc/init.d/$svc enabled || echo "WARNING $svc: not enabled at boot (/etc/init.d/$svc enable)"
 done
 
+# site-agent, observe only: no firewall include, no reservation writes; the
+# agent refuses them itself under SA_MANAGE=observe.
+missing=
+for p in libmosquitto-nossl mosquitto-nossl mosquitto-client-nossl; do
+	opkg list-installed | grep -q "^$p " || missing="$missing $p"
+done
+if [ -n "$missing" ]; then
+	opkg update >/dev/null
+	# shellcheck disable=SC2086
+	opkg install $missing
+	installed="$installed /etc/mosquitto/packages"
+	echo "changed: installed$missing"
+fi
+if [ "$(uci -q get mosquitto.owrt.use_uci)" = 1 ]; then
+	uci set mosquitto.owrt.use_uci=0
+	uci commit mosquitto
+	installed="$installed /etc/mosquitto/uci"
+	echo "changed: mosquitto reads /etc/mosquitto/mosquitto.conf"
+fi
+# Mosquitto reads both files only at start, so a change restarts it below.
+cmp -s /tmp/mosquitto.conf /etc/mosquitto/mosquitto.conf || installed="$installed /etc/mosquitto/mosquitto.conf"
+cmp -s /tmp/mosquitto.passwd /etc/mosquitto/passwd || installed="$installed /etc/mosquitto/passwd"
+install /tmp/mosquitto.conf /etc/mosquitto/mosquitto.conf 600
+install /tmp/mosquitto.passwd /etc/mosquitto/passwd 600
+chown mosquitto:mosquitto /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd
+mkdir -p /etc/hotplug.d/dhcp /etc/site-agent.mqtt
+chmod 700 /etc/site-agent.mqtt
+install /tmp/site-agent.sh /usr/bin/site-agent
+install /tmp/site-agent.init /etc/init.d/site-agent
+install /tmp/site-agent.hotplug /etc/hotplug.d/dhcp/90-site-agent 644
+install /tmp/site-agent.token /etc/site-agent.token 600
+install /tmp/site-agent.mqtt /etc/site-agent.mqtt/mosquitto_pub 600
+cat >/tmp/site-agent.conf <<'CONF'
+SA_SITE=sofia
+SA_URL=https://wifi.viktorbarzin.me
+SA_MANAGE=observe
+SA_LAN_CIDR=192.168.1.0/24
+SA_PRESENCE=1
+SA_MQTT_HOST=127.0.0.1
+CONF
+install /tmp/site-agent.conf /etc/site-agent.conf 644
+for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/; do
+	grep -qxF "$f" /etc/sysupgrade.conf || echo "$f" >>/etc/sysupgrade.conf
+done
+
 # A service restarts only when one of its files changed, and starts when it
 # is not running, as after a firmware upgrade.
-for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas sofia-tailscale; do
+for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas sofia-tailscale mosquitto site-agent; do
 	/etc/init.d/$svc enabled || { /etc/init.d/$svc enable; echo "changed: $svc enabled at boot"; }
-	grep -qxF /etc/rc.d/S99$svc /etc/sysupgrade.conf || echo /etc/rc.d/S99$svc >>/etc/sysupgrade.conf
+	for l in /etc/rc.d/S[0-9][0-9]$svc; do
+		if [ -e "$l" ]; then grep -qxF "$l" /etc/sysupgrade.conf || echo "$l" >>/etc/sysupgrade.conf; fi
+	done
 	if ! /etc/init.d/$svc running; then
 		/etc/init.d/$svc start
 		echo "changed: $svc started"
@@ -653,6 +741,18 @@ for want in '@.RouteAll=false' '@.CorpDNS=false' '@.NetfilterMode=0' '@.Advertis
 	[ "$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)" = "${want#*=}" ] ||
 		echo "WARNING tailscale: preference ${want%=*} is '$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)', want ${want#*=} (sofia-tailscale debug prefs)"
 done
+# site-agent: running and synced at least once; observe only, so no rules.
+if /usr/bin/site-agent alive && [ -s /etc/site-agent.state ]; then
+	echo "site-agent: running, observe only, last sync $(cat /tmp/site-agent/lastsync 2>/dev/null || echo never)"
+else
+	echo "WARNING site-agent: not running or never synced (logread -e site-agent)"
+fi
+[ -z "$(iptables -S 2>/dev/null | grep -e site_agent -e 'match-set sa_')" ] || echo "WARNING site-agent: firewall rules found at an observed site (iptables -S | grep site_agent)"
+if pgrep -x mosquitto >/dev/null; then
+	echo "mosquitto: running, bridged out to ha-sofia"
+else
+	echo "WARNING mosquitto: not running (logread -e mosquitto)"
+fi
 # Canary: a name only Technitium knows.
 if [ "$(dig +short +time=2 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan | tail -1)" = 192.168.1.4 ]; then
 	echo "dnsmasq: viktorbarzin.lan resolves via Technitium"

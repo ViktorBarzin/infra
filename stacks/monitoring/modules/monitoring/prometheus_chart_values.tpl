@@ -377,11 +377,12 @@ alertmanager:
         target_matchers:
           - alertname = ScrapeTargetDown
           - job = flint-london
-      # The role sync rides the same tunnel.
+      # London's site-agent sync rides the same tunnel.
       - source_matchers:
           - alertname = LondonTunnelDown
         target_matchers:
-          - alertname = LondonRoleSyncStale
+          - alertname = SiteAgentSyncStale
+          - site = london
       - source_matchers:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
         target_matchers:
@@ -1026,8 +1027,8 @@ serverFiles:
           # by ReelsWorkerDown and ReelsQueueStuck).
           # wealth_.+ is the wealth app's job processes (stacks/wealth jobs.tf): queue
           # state, job runs and connector runs, read by the Wealth alert group.
-          # wifi_.+ is the London Wi-Fi role manager's (stacks/wifi), read by
-          # LondonRoleSyncStale.
+          # wifi_.+ is the device registry's (stacks/wifi), read by
+          # SiteAgentSyncStale.
           # cloud_.+ is Cloud's (stacks/cloud): the reconciler's reconcile, queue and
           # Postgres size series and the console's, read by the Cloud alert group.
           # alert_fixer_.+ is the alert fixer's in claude-agent-service (poll, queue,
@@ -3509,6 +3510,13 @@ serverFiles:
               severity: warning
             annotations:
               summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
+          - alert: PowercheckBootLogBlind
+            expr: powercheck_boot_lc_mark_age_seconds{job="powercheck"} > 7200 and on() powercheck_boot_wrapper_up{job="powercheck"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has not read the iDRAC lifecycle log for 2h while the R730 answers: without it a hang before the network comes up gets no ForceRestart (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)
@@ -5012,6 +5020,36 @@ serverFiles:
             annotations:
               summary: "The VM 300 drift check has not run in 36h"
               description: "A drift check that stops running hides the drift it exists to catch. Check: systemctl status vm300-drift-check.timer on the devvm."
+      # VM 301, the Windows Server evaluation box (stacks/windows-server-eval).
+      # Its scheduled task "Reset RDS grace period" runs on the 1st of each
+      # month and pushes to Pushgateway job rds-grace-reset. Both rules need
+      # the VM running (pve_up), so they stay quiet while it is off and stop
+      # by themselves once the VM is deleted. Remove this group with the stack.
+      - name: VM 301
+        rules:
+          - alert: RDSGraceResetFailed
+            expr: |
+              rds_grace_reset_success{job="rds-grace-reset"} == 0
+              and on() pve_up{id="qemu/301"} == 1
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The monthly RDS grace period reset on VM 301 failed"
+              description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV-EVAL (10.0.10.102): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
+          - alert: RDSGraceResetStale
+            expr: |
+              (
+                (time() - rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"}) > 3024000
+                or absent(rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"})
+              )
+              and on() pve_up{id="qemu/301"} == 1
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 301 has had no successful RDS grace period reset in 35 days"
+              description: "The task runs at 04:00 Sofia time on the 1st, or at the next start if VM 301 was off. Check it exists and ran: `Get-ScheduledTaskInfo -TaskName \"Reset RDS grace period\"` through `qm guest exec 301` on 192.168.1.127, then read C:\\ProgramData\\rds-grace\\reset.log. If the log says it succeeded, VM 301 could not reach Pushgateway at 10.0.20.100:30091. Reinstall the task with `homelab tf apply windows-server-eval`."
       - name: Infrastructure Health
         rules:
           - alert: HomeAssistantDown
@@ -9826,20 +9864,21 @@ serverFiles:
             annotations:
               summary: "Alexa assistant cannot reach the ha-london delivery webhook"
               description: "More than two webhook calls to ha-london failed in an hour, so results are not being spoken. ha-london has no uptime monitor of its own; check https://ha-london.viktorbarzin.me."
-      - name: London Wi-Fi roles
+      - name: Site agents
         rules:
-          - alert: LondonRoleSyncStale
-            # The London Flint long-polls stacks/wifi every 50 s; the app
-            # records each poll. No poll for 10 minutes means the router runs
-            # on its last saved role list and new roles do not reach it.
-            expr: time() - max(wifi_router_last_poll_timestamp_seconds) > 600
+          - alert: SiteAgentSyncStale
+            # Each site router's site-agent long-polls stacks/wifi every 50 s;
+            # the app records the last sync per site, and only for sites that
+            # have synced. No sync for 10 minutes means that router runs on its
+            # last saved state and registry changes do not reach it.
+            expr: time() - max by (site) (wifi_site_last_sync_timestamp_seconds) > 600
             for: 5m
             labels:
               severity: warning
-              subsystem: london
+              subsystem: site-agent
             annotations:
-              summary: "The London Flint has not synced Wi-Fi roles for over 10 minutes"
-              description: "The router keeps its last saved role list, so nothing breaks, but role changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (ssh root@10.3.2.6 'logread -e london-roles | tail'; /etc/init.d/london-roles status) and the app (kubectl -n wifi get pods). Design: docs/plans/2026-11-22-london-network-roles-design.md, runbook section in docs/architecture/london-site.md (Device roles)."
+              summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
+              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown

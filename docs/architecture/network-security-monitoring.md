@@ -521,6 +521,32 @@ flowchart TD
   drops that batch and logs the loss instead of queueing it.
 - **Alert**: `NetsecLondonStale`, one of the three kinds writing no row for
   30 minutes while the tunnel is up.
+- **Device names** (ADR-0059, `logs.resolve-at-query`): rows keep the MAC
+  only. The dictionary `netsec.devices_by_mac` (`mac`, `device`, `owner`)
+  reads the Device registry's `GET /api/registry/macs.tsv` (`stacks/wifi`)
+  over HTTP every 4 to 6 minutes, and keeps its last good copy when a reload
+  fails. It lists the MACs of Known devices that have a name or an owner, so a
+  rename or a **Device merge** relabels old rows too. Its URL and bearer
+  header come from the named collection `wifi_registry` in
+  `stacks/claude-sessions/files/config.xml`, whose header value is read from
+  the env var `WIFI_REGISTRY_AUTH`; the ExternalSecret `wifi-registry` fills
+  it from Vault `secret/wifi` `registry_token_clickhouse`. The token is in
+  neither the public repo nor the DDL. The `wifi` NetworkPolicy admits the
+  `claude-sessions` namespace on port 3000. The DDL is in `schema.sql` and is
+  applied by hand (`docs/runbooks/site-agent.md`, "ClickHouse dictionary").
+  `netsec_reader` and `netsec_alerts` may call it:
+
+  ```sql
+  SELECT dictGet('netsec.devices_by_mac', 'device', mac) AS device,
+         dictGet('netsec.devices_by_mac', 'owner', mac) AS owner,
+         sum(upload + download) AS bytes
+  FROM netsec.london_apps
+  WHERE ts > now() - INTERVAL 1 DAY
+  GROUP BY device, owner ORDER BY bytes DESC
+  ```
+
+  An unknown MAC gives empty strings. `london_dns` has no MAC column; its
+  `client_ip` maps to a MAC through `london_apps`, which records both.
 
 ## Open questions
 

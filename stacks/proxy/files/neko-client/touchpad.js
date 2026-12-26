@@ -28,9 +28,11 @@
 // Keyboard: an iPhone opens its keyboard only when an input is focused during
 // the user's own tap. So whenever the pointer comes to rest, the client asks the
 // pod's input helper (input_helper.py, /_input/) whether the remote element
-// under it takes text; a tap there then focuses the client's textarea in the
-// same touch, and the keyboard opens. When the helper cannot tell in time, a
-// "Keyboard" button appears once the remote page reports a focused text box.
+// under it takes text, and keeps a list of where every text field is for taps
+// that come before that answer; a tap on one focuses the client's textarea in
+// the same touch, and the keyboard opens over the picture. When neither can
+// tell, a "Keyboard" button appears once the remote page reports a focused
+// text box.
 //
 // Screen: the remote screen takes the phone's shape (fitScreen), and a computer
 // that opens the browser later puts the old size back (restoreScreen).
@@ -115,7 +117,7 @@
   const MAX_ZOOM = 4;
   const EDGE_PX = 36;            // when zoomed, keep the cursor this far inside the view
   const HIT_DELAY_MS = 90;       // pointer at rest this long: ask whether it is over a text box
-  const KEYBOARD_ZOOM = 1.8;     // zoom while the keyboard covers the lower half
+  const FIELDS_MS = 1000;        // while in use, refresh where the remote text fields are
   const SCREEN_SCALE = 1.5;      // remote pixels per phone point (fitScreen)
 
   const BRAVE = /Brave/.test(navigator.userAgent) || !!navigator.brave;
@@ -126,6 +128,7 @@
 
   const cursor = { x: 0.5, y: 0.5 };     // remote position, 0..1 of the picture
   const zoom = { s: 1, tx: 0, ty: 0 };   // transform on the box (container)
+  let kbdView = false;                    // the keyboard covers part of the picture
   let overlay = null;                     // the client's input <textarea> over the video
   let container = null;                   // its box: video + input layer, letterboxed
 
@@ -147,7 +150,7 @@
   function applyZoom() {
     if (!container) return;
     container.style.transformOrigin = '0 0';
-    container.style.transform = zoom.s === 1 ? '' :
+    container.style.transform = zoom.s === 1 && !zoom.tx && !zoom.ty ? '' :
       'translate(' + zoom.tx + 'px,' + zoom.ty + 'px) scale(' + zoom.s + ')';
   }
 
@@ -156,11 +159,12 @@
     const b = baseBox();
     zoom.s = Math.min(MAX_ZOOM, Math.max(1, zoom.s));
     // The picture may move up or left until its far edge meets the edge of the
-    // visible area, which lies further in while the keyboard is up.
+    // visible area, which lies further in while the keyboard is up. Unzoomed,
+    // it only slides up, to keep the pointer above the keyboard.
     const s = screenBox();
     zoom.tx = Math.min(0, Math.max(Math.min(b.w * (1 - zoom.s), s.right - b.left - b.w * zoom.s), zoom.tx));
     zoom.ty = Math.min(0, Math.max(Math.min(b.h * (1 - zoom.s), s.bottom - b.top - b.h * zoom.s), zoom.ty));
-    if (zoom.s === 1) { zoom.tx = 0; zoom.ty = 0; }
+    if (zoom.s === 1) { zoom.tx = 0; if (!kbdView) zoom.ty = 0; }
   }
 
   // The part of the page the user can see: smaller than the window while the
@@ -179,9 +183,10 @@
              right: Math.min(b.left + b.w, s.right), bottom: Math.min(b.top + b.h, s.bottom) };
   }
 
-  // When zoomed in, pan so the cursor never leaves the visible part.
+  // When zoomed in, or while the keyboard is up, pan so the cursor never
+  // leaves the visible part.
   function followCursor() {
-    if (zoom.s === 1) return;
+    if (zoom.s === 1 && !kbdView) return;
     const view = viewBox();
     const c = cursorClient();
     if (c.x < view.left + EDGE_PX) zoom.tx += view.left + EDGE_PX - c.x;
@@ -287,6 +292,7 @@
 
   function onStart(e) {
     ensureHost();
+    lastTouch = performance.now();
     const ts = e.touches;
     if (ts.length === 1) {
       const t = ts[0], now = performance.now();
@@ -364,6 +370,7 @@
     } else if (g.phase === 'scroll') {
       wheelAcc = { x: 0, y: 0 };
       scheduleHit(300);
+      setTimeout(loadFields, 300);
     } else if (g.phase === 'pinch') {
       cursorIntoView();
       render(); // shows the Fit button once zoomed in
@@ -404,7 +411,7 @@
   }
 
   // Whether the remote element under the resting pointer takes text.
-  let hit = { x: -1, y: -1, editable: null, where: null };
+  let hit = { x: -1, y: -1, editable: null, where: null, at: 0 };
   let hitSeq = 0, hitTimer = null;
   function scheduleHit(delay) {
     clearTimeout(hitTimer);
@@ -413,7 +420,7 @@
       if (!p.ok) return;
       const seq = ++hitSeq;
       const r = await api('hit', { x: p.x, y: p.y });
-      if (seq === hitSeq) hit = { x: p.x, y: p.y, editable: r ? r.editable : null, where: r && r.where };
+      if (seq === hitSeq) hit = { x: p.x, y: p.y, editable: r ? r.editable : null, where: r && r.where, at: performance.now() };
     }, delay == null ? HIT_DELAY_MS : delay);
   }
 
@@ -431,25 +438,57 @@
   }
   function closeKeyboard() { if (keyboardUp()) overlay.blur(); }
 
+  // Where the remote text fields are, as screen rectangles [x, y, w, h, where].
+  // The answer for the exact point (hit) needs the pointer to rest and a round
+  // trip; a tap that comes sooner is decided from this list, kept fresh while
+  // the phone is in use. A field it gets wrong costs a keyboard that closes
+  // again once the page reports what has focus.
+  let fields = { at: 0, list: [] };
+  let fieldsBusy = false, lastTouch = 0;
+  let tapMissed = false; // the last tap opened no keyboard (for the kbd-miss log)
+  async function loadFields() {
+    if (fieldsBusy || !overlay || mode !== 'trackpad' || document.hidden) return;
+    fieldsBusy = true;
+    const r = await api('fields');
+    fieldsBusy = false;
+    if (r && r.fields) fields = { at: performance.now(), list: r.fields };
+  }
+  setInterval(() => { if (performance.now() - lastTouch < 30000) loadFields(); }, FIELDS_MS);
+  function fieldAt(p) {
+    if (performance.now() - fields.at > 3 * FIELDS_MS) return null;
+    return fields.list.find((f) => p.x >= f[0] && p.x <= f[0] + f[2] && p.y >= f[1] && p.y <= f[1] + f[3]) || null;
+  }
+
   // Runs inside the tap's touchend, after the click went out: the one moment an
   // iPhone lets a page open the keyboard.
   function afterTap() {
     const p = remotePoint();
-    if (hit.editable === true && hit.x === p.x && hit.y === p.y) {
-      openKeyboard(hit.where === 'omnibox' ? 'omnibox' : 'page');
-      log('kbd', { how: 'tap', where: hit.where || '', up: keyboardUp() ? 1 : 0 });
+    // The fresher of the two answers that covers this point decides.
+    const exact = hit.x === p.x && hit.y === p.y && hit.editable !== null && hit.at >= fields.at;
+    const f = exact ? null : fieldAt(p);
+    tapMissed = !(exact ? hit.editable === true : !!f);
+    if (!tapMissed) {
+      const where = exact ? hit.where : f[4];
+      openKeyboard(where === 'omnibox' ? 'omnibox' : 'page');
+      log('kbd', { how: 'tap', via: exact ? 'hit' : 'map', where: where || '', up: keyboardUp() ? 1 : 0 });
     } else if (kbdAuto === 'omnibox') {
       kbdAuto = 'page'; // tapped away from the address bar: follow the page again
     }
     setTimeout(checkFocus, 350);
     setTimeout(checkFocus, 1000);
+    setTimeout(loadFields, 500);
     scheduleHit(400); // the page may change under the pointer
   }
 
   async function checkFocus() {
     const r = await api('focus');
     if (!r) return;
-    if (r.editable === true && !keyboardUp()) showChip();
+    if (r.editable === true && !keyboardUp()) {
+      showChip();
+      // A tap on a text field that the field list did not cover.
+      if (tapMissed) log('kbd-miss', { fields: fields.list.length, age: Math.round(performance.now() - fields.at) });
+      tapMissed = false;
+    }
     if (r.editable === false) {
       hideChip();
       if (keyboardUp() && kbdAuto === 'page') closeKeyboard();
@@ -491,8 +530,9 @@
     root.classList.toggle('tp-kbd', on);
   }
 
-  // With the keyboard up, zoom in on the pointer and keep it in the part of
-  // the screen the keyboard leaves free; put the view back when it closes.
+  // The keyboard lies over the picture, which keeps its size. Only when the
+  // pointer would sit under the keyboard does the picture slide up, just far
+  // enough to keep it in view; it slides back when the keyboard closes.
   let savedZoom = null;
   function onViewport() {
     if (!overlay) return;
@@ -500,18 +540,13 @@
     const kbd = !!vv && keyboardUp() && vv.height < (frozenH || window.innerHeight) * 0.8;
     if (kbd && !savedZoom) {
       savedZoom = { s: zoom.s, tx: zoom.tx, ty: zoom.ty };
+      kbdView = true;
       log('kbd-view', { vh: vv.height, ih: window.innerHeight, frozen: frozenH, w: window.innerWidth });
-      if (zoom.s < KEYBOARD_ZOOM) {
-        const c = cursorClient(), b = baseBox(), s = screenBox();
-        const px = (c.x - b.left - zoom.tx) / zoom.s, py = (c.y - b.top - zoom.ty) / zoom.s;
-        zoom.s = KEYBOARD_ZOOM;
-        zoom.tx = (s.left + s.right) / 2 - b.left - zoom.s * px;
-        zoom.ty = (s.top + s.bottom) / 2 - b.top - zoom.s * py;
-      }
       clampZoom();
       applyZoom();
       followCursor();
     } else if (!kbd && savedZoom) {
+      kbdView = false;
       Object.assign(zoom, savedZoom);
       savedZoom = null;
       clampZoom();

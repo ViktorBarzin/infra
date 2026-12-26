@@ -1,0 +1,6 @@
+#!/bin/sh
+# ip stand-in (SA_IP): `ip -4 neigh show` prints fixtures/neigh.
+case "$*" in
+*neigh*) cat "$SA_ROOT/fixtures/neigh" 2>/dev/null ;;
+esac
+exit 0

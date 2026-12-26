@@ -1,0 +1,25 @@
+version 7
+mode enforce
+set ok
+all 10.0.20.215 tcp/443
+all 10.0.20.208 tcp/514
+all 10.0.20.203 tcp/443
+role admin 0.0.0.0/0 any
+role storage 192.168.1.13 tcp/445
+role infra-ha 192.168.1.127 tcp/2049
+role infra-ha 10.0.20.200 tcp/19532,8554,8080,5432
+role infra-k8s 10.0.20.0/24 any
+role media 10.0.20.203 tcp/443
+role iot 10.0.20.215 tcp/443
+dev 46:ae:bb:74:a8:e6 admin
+dev 48:89:e7:18:0e:66 infra-k8s
+dev c4:e9:84:10:52:c8 infra-ha
+dev aa:bb:cc:dd:ee:01 media
+dev 28:ad:40:0a:b9:e1 guest
+host 48:89:e7:18:0e:66 192.168.8.20 dell-worker
+host 28:ad:40:0a:b9:e1 192.168.8.208 kitchen-camera
+host c4:e9:84:10:52:c8 192.168.8.104 ha-london
+host aa:bb:cc:dd:ee:01 192.168.8.51 laptop-wifi
+host 46:ae:bb:74:a8:e6 192.168.8.199 viktor-iphone
+own 0b7c6a52-6d3e-4f2c-9a61-2b1d7c0e9f10 viktor-iphone Viktor 46:ae:bb:74:a8:e6
+own 5e1f0c3a-1b2d-4e5f-8a9b-0c1d2e3f4a5b - Anca_Barzina aa:bb:cc:dd:ee:03,aa:bb:cc:dd:ee:04

@@ -160,6 +160,8 @@ resource "kubernetes_manifest" "external_secret_import" {
             # ones `homelab ha token` reads.
             HA_SOFIA_TOKEN  = "{{ .skill_secrets | fromJson | dig \"home_assistant_sofia_token\" \"\" }}"
             HA_LONDON_TOKEN = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
+            # The device registry's names (stacks/wifi GET /api/registry/names).
+            REGISTRY_TOKEN = "{{ .registry_token_phpipam }}"
           }
         }
       }
@@ -174,6 +176,8 @@ resource "kubernetes_manifest" "external_secret_import" {
         { secretKey = "proxmox_pm_api_token_id", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_id" } },
         { secretKey = "proxmox_pm_api_token_secret", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_secret" } },
         { secretKey = "skill_secrets", remoteRef = { key = "openclaw", property = "skill_secrets" } },
+        # Accepted only on /api/registry/names (wifi specs/001-device-registry).
+        { secretKey = "registry_token_phpipam", remoteRef = { key = "wifi", property = "registry_token_phpipam" } },
       ]
     }
   }
@@ -523,8 +527,9 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               EOT
               ]
               # TECH_USER, TECH_PASS, TECH_API_TOKEN, HA_SOFIA_TOKEN,
-              # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET and
-              # HEADSCALE_API_KEY, from the phpipam-import-secrets ExternalSecret.
+              # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET,
+              # HEADSCALE_API_KEY and REGISTRY_TOKEN, from the
+              # phpipam-import-secrets ExternalSecret.
               env_from {
                 secret_ref {
                   name = "phpipam-import-secrets"
@@ -560,6 +565,13 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               env {
                 name  = "HEADSCALE_URL"
                 value = "http://headscale.headscale.svc.cluster.local:8080"
+              }
+              # The device registry: each named device once, at its last-seen
+              # site (research R4). The wifi NetworkPolicy admits this
+              # namespace on 3000; nginx and Traefik refuse /api/registry/.
+              env {
+                name  = "REGISTRY_URL"
+                value = "http://wifi.wifi.svc.cluster.local:3000"
               }
               env {
                 name  = "DB_HOST"
