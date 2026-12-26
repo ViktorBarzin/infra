@@ -180,7 +180,7 @@ pick() { # file names carry a UTC timestamp, so the last in sort order is the ne
 }
 pick vault "$1/vault-raft-*.db"
 pick state "$2/dump_*.dump.age"
-pick etcd "$3/etcd-snapshot-*.db.age"
+pick etcd "$3/etcd-snapshot-*.age" # *.db.gz.age, and *.db.age from 2026-12-26
 EOF
 }
 declare -A ART_PATH ART_BYTES ART_MTIME
@@ -190,7 +190,7 @@ while :; do
     ART_PATH[$kind]=$path ART_BYTES[$kind]=$bytes ART_MTIME[$kind]=$mtime
   done < <(pick_artifacts)
   if [ -n "${ART_PATH[etcd]:-}" ] || [ "$(date +%s)" -ge "$deadline" ]; then break; fi
-  log "no etcd-snapshot-*.db.age yet; waiting"
+  log "no etcd-snapshot-*.age yet; waiting"
   sleep 60
 done
 [ -n "${ART_PATH[vault]:-}" ] || die "no Vault raft snapshot in $VAULT_BACKUPS"
@@ -436,7 +436,7 @@ REPORT="$WORK/recovery-drill-$RUN_ID.txt"
   if [ -n "${ART_PATH[etcd]:-}" ]; then
     echo "etcd_snapshot: ${ART_PATH[etcd]} (${ART_BYTES[etcd]} bytes, written $(age_of "${ART_MTIME[etcd]}"))"
   else
-    echo "etcd_snapshot: none (no etcd-snapshot-*.db.age on the share)"
+    echo "etcd_snapshot: none (no etcd-snapshot-*.age on the share)"
   fi
   echo
   echo "== Secrets (values never printed or kept)"

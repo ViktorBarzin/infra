@@ -9,12 +9,15 @@
 ## Backup Location
 - Written by CronJob `default/backup-etcd` (`stacks/infra-maintenance`), started each night by the PVE host's nightly chain (`scripts/nightly-chain.sh`; the CronJob's own schedule is suspended). Start one by hand with `kubectl -n default create job --from=cronjob/backup-etcd <name>`.
 - Since 2026-12-26 each snapshot is encrypted with age to the offline recipient in `state/age-recipient.txt`, the same one as the `terraform_state` dump. The API server has no encryption provider, so a snapshot holds every Secret, the Vault unseal key included, in plain text. The plaintext exists only in the Job pod's memory-backed `emptyDir`.
-- File name: `etcd-snapshot-YYYYMMDD-HHMMSS.db.age`, time in UTC. The Job's log line `Backup done: <file> (<bytes> bytes)` names the file and gives the snapshot's size before encryption.
-- PVE host NFS: `/srv/nfs/etcd-backup/` (PVC `infra-etcd-backup-host` in `default`). The newest snapshot is the newest `etcd-snapshot-*.db.age` there.
+- Since the evening of 2026-12-26 the Job compresses each snapshot with gzip before it encrypts it (age output does not compress): about 165 MB on NFS for a 481 MB snapshot, against 503 MB with age alone.
+- File name: `etcd-snapshot-YYYYMMDD-HHMMSS.db.gz.age`, time in UTC. The Job's log line `Backup done: <file> (<bytes> bytes)` names the file and gives the snapshot's size before compression and encryption.
+- PVE host NFS: `/srv/nfs/etcd-backup/` (PVC `infra-etcd-backup-host` in `default`). The newest snapshot is the newest `etcd-snapshot-*.age` there.
 - sda: `/mnt/backup/etcd-backup/` (nfs-mirror, nightly chain).
 - Synology: `192.168.1.13:/volume1/Backup/Viki/pve-backup/etcd-backup/` (offsite-sync-backup Step 1, from sda).
 - Retention: 30 days on the NFS share, the same on sda (nfs-mirror deletes what the share deleted); the Synology drops a file at the next full pass.
-- Snapshots from before 2026-12-26 are plaintext `etcd-snapshot-*.db`. They age out with the same 30-day rule; skip the decrypt step for one of them.
+- Older formats age out with the same 30-day rule, by 2027-01-26 at the latest:
+  - `etcd-snapshot-*.db.age` (2026-12-26 only) is age without gzip: in step 2, leave out `gzip -dc`.
+  - `etcd-snapshot-*.db` (before 2026-12-26) is plaintext: skip step 2's decrypt and decompress.
 
 ## CRITICAL: etcd is the foundation of the cluster
 Restoring etcd will reset the entire Kubernetes state to the snapshot time. All objects created after the snapshot will be lost. This is a last-resort operation.
@@ -25,21 +28,23 @@ Restoring etcd will reset the entire Kubernetes state to the snapshot time. All 
 
 ### 1. Identify the snapshot to restore
 ```bash
-ssh root@192.168.1.127 'ls -lt /srv/nfs/etcd-backup/etcd-snapshot-*.db.age | head -10'
+ssh root@192.168.1.127 'ls -lt /srv/nfs/etcd-backup/etcd-snapshot-*.age | head -10'
 ```
 
-### 2. Decrypt it onto the master
+### 2. Decrypt and decompress it onto the master
 Run this where the identity is (the devvm, or a machine with the emergency
 kit). The identity stays there; the plaintext goes straight to the master as a
-root-only file and touches no other disk.
+root-only file and touches no other disk. Decrypt first, then decompress: gzip
+is inside the age layer.
 ```bash
-SNAP=etcd-snapshot-YYYYMMDD-HHMMSS.db.age
+SNAP=etcd-snapshot-YYYYMMDD-HHMMSS.db.gz.age
 D=$(mktemp -d); chmod 700 "$D"
 # devvm: from Vaultwarden. With the kit: cp age/offline-identity.txt "$D/id.txt"
 ( umask 077; homelab vault get "sops age offline recovery key" --field password | tr -d '\n' > "$D/id.txt"; echo >> "$D/id.txt" )
 age-keygen -y "$D/id.txt" | diff - state/age-recipient.txt && echo "identity matches"   # from the infra repo root
 ssh root@192.168.1.127 "cat /srv/nfs/etcd-backup/$SNAP" \
   | age -d -i "$D/id.txt" \
+  | gzip -dc \
   | ssh wizard@k8s-master 'sudo sh -c "umask 077; cat > /var/lib/etcd-restore.db"'
 rm -rf "$D"
 ```
@@ -131,7 +136,12 @@ On 2026-12-26 steps 1 to 3 ran against `etcd-snapshot-20261226-182759.db.age`
 SHA-256 matched, `etcdutl snapshot status` read revision 438414298 and 21,017
 keys. Steps 4 to 10 were not run on the live master.
 
+On 2026-12-26 the Job's compress-and-encrypt commands ran on the PVE host
+against the plaintext `etcd-snapshot-20261226-094704.db` (481,427,488 bytes)
+with a throwaway age key: 165,055,367 bytes out, and `age -d | gzip -dc` gave
+back a byte-identical file in 4 s.
+
 ## Estimated Time
-- Decrypt: ~2 minutes for a 500 MB snapshot (128 s on 2026-12-26)
+- Decrypt: ~2 minutes for an age-only 500 MB snapshot (128 s on 2026-12-26, read over ssh); a gzip one is a third of the bytes to read
 - Snapshot restore: ~10-15 minutes
 - Full reconciliation: ~30-60 minutes (depends on drift)

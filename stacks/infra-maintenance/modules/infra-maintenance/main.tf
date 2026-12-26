@@ -100,6 +100,15 @@ module "nfs_etcd_backup_host" {
 # and writing it to k8s-master's disk would compete with etcd's own WAL.
 # The plaintext etcd-snapshot-*.db files written before that day age out
 # with the same 30-day rule.
+#
+# Compressed with gzip before age since the evening of 2026-12-26
+# (etcd-snapshot-*.db.gz.age). Encrypted data does not compress, and the
+# folder had reached 26 GB (72 snapshots of 440-500 MB), copied again to sda
+# and the Synology. Measured on the 481,427,488-byte snapshot of 2026-12-26
+# 09:47: busybox gzip writes 165,013,436 bytes in 30 s (this busybox ignores
+# -1 to -9; both give that size). zstd -3 writes 135,933,959, but busybox has no zstd and the etcd
+# image has neither, so it would be one more binary to fetch and pin here,
+# and every restore host would need zstd where gzip is always present.
 locals {
   # Same pin as state_dump_age_* in stacks/dbaas and devvm_age_version in
   # playbooks/devvm.yml. age 1.3 or later reads age1pq recipients.
@@ -222,28 +231,39 @@ resource "kubernetes_cron_job_v1" "backup-etcd" {
               # alone is over 1 KiB. backup_output_bytes is the size on NFS.
               args = [<<-EOT
                 set -eu
+                set -o pipefail
                 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
                 snap=/scratch/etcd-snapshot.db
-                name=etcd-snapshot-$TIMESTAMP.db.age
+                name=etcd-snapshot-$TIMESTAMP.db.gz.age
                 # Written under a hidden temp name and renamed when complete,
                 # so a partial file never looks like a snapshot.
                 part=/backup/.$name.part
-                trap 'rm -f "$snap" "$part"' EXIT
+                fifo=/scratch/gz.fifo
+                trap 'rm -f "$snap" "$part" "$fifo"' EXIT
                 _snap_bytes=$(stat -c%s "$snap")
-                /scratch/age/age -r "$AGE_RECIPIENT" -o "$part" "$snap"
+                # gzip before age, because encrypted data does not compress.
+                # One pipe, so no compressed copy takes tmpfs memory. tee
+                # counts the gzip stream through a fifo for the size check.
+                mkfifo "$fifo"
+                wc -c <"$fifo" >/scratch/gz.bytes &
+                _wc=$!
+                gzip -c "$snap" | tee "$fifo" | /scratch/age/age -r "$AGE_RECIPIENT" -o "$part"
+                wait "$_wc"
+                _gz_bytes=$(tr -dc 0-9 </scratch/gz.bytes)
                 _out_bytes=$(stat -c%s "$part")
                 # age adds a header and 16 bytes per 64 KiB, so a complete
-                # file is always larger than its input.
-                if [ "$_out_bytes" -le "$_snap_bytes" ]; then
-                  echo "age wrote $_out_bytes bytes for a $_snap_bytes-byte snapshot" >&2
+                # file is always larger than the gzip stream it encrypted.
+                if [ "$_gz_bytes" -eq 0 ] || [ "$_out_bytes" -le "$_gz_bytes" ]; then
+                  echo "age wrote $_out_bytes bytes for a $_gz_bytes-byte gzip stream" >&2
                   exit 1
                 fi
                 mv "$part" "/backup/$name"
                 echo "Backup done: $name ($_snap_bytes bytes)"
 
-                # 30-day retention: the encrypted snapshots, the plaintext ones
-                # written before 2026-12-26, and temp files a killed run left.
-                find /backup -type f -mtime +30 \( -name 'etcd-snapshot-*.db' -o -name 'etcd-snapshot-*.db.age' -o -name '.etcd-snapshot-*.part' \) -exec rm -- '{}' \;
+                # 30-day retention: the gzip+age snapshots, the age-only ones
+                # of 2026-12-26, the plaintext ones written before that day,
+                # and temp files a killed run left.
+                find /backup -type f -mtime +30 \( -name 'etcd-snapshot-*.db' -o -name 'etcd-snapshot-*.db.age' -o -name 'etcd-snapshot-*.db.gz.age' -o -name '.etcd-snapshot-*.part' \) -exec rm -- '{}' \;
 
                 # Push metrics to Pushgateway
                 wget -qO- --post-data "backup_output_bytes $_out_bytes
