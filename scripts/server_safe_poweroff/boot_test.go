@@ -144,6 +144,31 @@ func TestWatchdogResetsHungAgentlessVM(t *testing.T) { // watchdog.resets-hung-a
 	w.wantPosted("does not answer HTTP on port 8123")
 }
 
+// OPNsense and Home Assistant are judged by their service even with the guest
+// agent on: a dead agent alone resets neither, and a silent service resets
+// them after 15 min, not after the agent's 1 h.
+func TestServiceVMIgnoresAgent(t *testing.T) { // watchdog.service-vm-ignores-agent
+	w := newWorld(t).boot("boot-2")
+	w.nodes["k8s-node5"] = false // keeps the window open
+	for _, id := range []int{100, 103} {
+		w.vms[id].Agent, w.vms[id].agentDead = true, true
+	}
+	w.runFor(time.Hour + 30*time.Minute)
+	if w.hasAct("reset 100") || w.hasAct("reset 103") {
+		t.Fatalf("a dead agent reset a VM whose service answers: %v", w.acts)
+	}
+
+	w = newWorld(t).boot("boot-2")
+	for _, id := range []int{100, 103} {
+		w.vms[id].Agent, w.vms[id].agentDead = true, true
+	}
+	w.dnsUp, w.haUp = false, false
+	w.runFor(25 * time.Minute)
+	w.wantActs("reset 100", "reset 103")
+	w.wantPosted("10.0.20.1 does not answer DNS")
+	w.wantPosted("does not answer HTTP on port 8123")
+}
+
 func TestWatchdogResetsNotReadyNode(t *testing.T) { // watchdog.resets-notready-node
 	w := newWorld(t).boot("boot-2")
 	w.nodes["k8s-node1"] = false

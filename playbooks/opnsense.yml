@@ -208,6 +208,13 @@
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
       tags: [node_exporter]
 
+    - name: QEMU guest agent
+      ansible.builtin.import_tasks: tasks/opnsense/qemu_guest_agent.yml
+      tags: [qemu_guest_agent]
+    - name: Safety checks after the QEMU guest agent
+      ansible.builtin.import_tasks: tasks/opnsense/safety.yml
+      tags: [qemu_guest_agent]
+
     - name: Suricata IDS
       ansible.builtin.import_tasks: tasks/opnsense/suricata.yml
       tags: [suricata]

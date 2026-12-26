@@ -109,7 +109,7 @@ Each site starts in log mode and counts what enforce would block. A site with no
 
 ## Delivery order
 
-Each step leaves every site working. Phase 1, steps 1, 2, 5 and 7, is live since 2026-12-26: the registry manages London and observes Sofia. Phase 2 is steps 3, 4, 6, 8 and 9.
+Each step leaves every site working. Phase 1, steps 1, 2, 5 and 7, is live since 2026-12-26: the registry manages London and observes Sofia. Phase 2 is steps 3, 4, 6, 8 and 9: `2026-12-26-device-registry-phase-2.md`.
 
 ```excalidraw
 [

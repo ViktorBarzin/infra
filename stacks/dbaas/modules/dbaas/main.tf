@@ -1554,7 +1554,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v7-sb3072-conn400-archive5min"
+    pg_params      = "v8-sb3072-conn400-archive5min-keepalive60"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1724,6 +1724,24 @@ resource "null_resource" "pg_cluster_v18" {
             # to 288 segment switches a day. Reload only (sighup).
             archive_timeout: "5min"
             commit_delay: "2500"
+            # Server-side TCP keepalives, 2026-12-26 (audit phase 4,
+            # docs/plans/2026-12-26-infra-audit-followups.md). At 0 the kernel
+            # default applied: the first probe after 7200 s idle, so a pod that
+            # died without closing its sockets held its backends for over 2 h
+            # (at least 30 after the k8s-node2 reboot that day). Now an idle
+            # socket is probed after 60 s, every 10 s, and dropped after 6
+            # unanswered probes: about 2 min. tcp_user_timeout 120000 equals
+            # 60 + 6 x 10 s: with it set, Linux closes a keepalive-probed
+            # socket once that much time has passed with no reply and ignores
+            # the probe count, so a smaller value would cut the 2 min short.
+            # It also caps sends to a dead peer at 2 min instead of the ~15
+            # min of retransmits. Context user: reload only, no restart. A
+            # session applies them when it next processes a command, so a
+            # socket that was already idle keeps the kernel default.
+            tcp_keepalives_idle: "60"
+            tcp_keepalives_interval: "10"
+            tcp_keepalives_count: "6"
+            tcp_user_timeout: "120000"
           enableAlterSystem: true
         # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
         # renews the dbaas/pg-cluster-v18 Lease every retryPeriodSeconds, an
