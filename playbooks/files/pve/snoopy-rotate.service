@@ -1,0 +1,10 @@
+# Managed by playbooks/pve-host.yml -- edit there, not here.
+[Unit]
+Description=Rotate snoopy's command log in /run/snoopy
+Documentation=file:///etc/snoopy-logrotate.conf
+
+[Service]
+Type=oneshot
+# The state file stays in RAM with the log, so the rotation writes nothing to disk.
+ExecStart=/usr/sbin/logrotate --state /run/snoopy/logrotate.status /etc/snoopy-logrotate.conf
+Nice=10

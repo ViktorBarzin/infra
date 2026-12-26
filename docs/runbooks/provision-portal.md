@@ -17,7 +17,7 @@ A wipe destroys no irreplaceable data — the device is a set of thin clients:
 
 | Thing | Where it actually lives (survives a wipe) |
 |---|---|
-| The photos | Immich in-cluster (`immich` ns) → Synology `Viki/nfs/immich` offsite |
+| The photos | Immich in-cluster (`immich` ns) → Synology `Viki/nfs/immich` (On-site copy) |
 | Frame look (albums, interval, weather) | `infra/stacks/immich/frame.tf` + Vault (`frame_api_key`) |
 | The frame APK | `portal-immich-frame` — one-command rebuild (`scripts/build-apk.sh`) |
 | Frame signing key (for in-place `install -r`) | Vault `secret/portal-immich-frame` (`debug_keystore_b64`) |

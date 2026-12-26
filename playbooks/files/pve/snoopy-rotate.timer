@@ -1,0 +1,10 @@
+# Managed by playbooks/pve-host.yml -- edit there, not here.
+[Unit]
+Description=Every 5 minutes, rotate snoopy's command log when it passes 64M
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

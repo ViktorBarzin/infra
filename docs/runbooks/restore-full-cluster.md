@@ -9,7 +9,7 @@ Last updated: 2026-12-07
 
 ## Prerequisites
 - Proxmox host (192.168.1.127) accessible, with NFS exports on `/srv/nfs` and `/srv/nfs-ssd`
-- Synology NAS (192.168.1.13) accessible for offsite backup restore if the PVE host backup disk is also lost
+- Synology NAS (192.168.1.13) accessible for a restore from the On-site copy if the PVE host backup disk is also lost
 - sda backup disk mounted at `/mnt/backup` on PVE host (or restore from Synology first)
 - Git repo with infra code, unlocked with the git-crypt key from the
   emergency kit or Vaultwarden ("infra git-crypt key", base64):
@@ -160,7 +160,7 @@ lvchange -an pve/$LV_NAME
 
 **Note on edge firewall restore**: the firewall is OPNsense (VM 100) since 2026-11-10. Its configuration is code in `playbooks/files/opnsense/`; rebuild it with `docs/runbooks/opnsense.md` (Rebuild from nothing). The daily `config.xml` copy is `/mnt/backup/opnsense/config-YYYYMMDD.xml`. There is no pfSense fallback: VM 101 was destroyed on 2026-12-15.
 
-**Note on PVE config restore**: If custom scripts/timers are lost, restore from `/mnt/backup/pve-config/` (daily-backup, offsite-sync-backup, lvm-pvc-snapshot scripts + timers).
+**Note on PVE config restore**: If custom scripts/timers are lost, restore from `/mnt/backup/pve-config/` (the daily-backup, lvm-pvc-snapshot and offsite-sync-backup scripts + timers; offsite-sync-backup is a legacy name for the On-site copy job).
 
 ### Phase 4: Vault (secrets foundation)
 ```bash

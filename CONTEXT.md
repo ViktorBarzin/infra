@@ -316,7 +316,7 @@ The cluster's Kubernetes default StorageClass (`rancher.io/local-path`) — node
 _Avoid_: relying on the default. Note the two senses of "default": local-path is the *cluster default SC* (what an unspecified PVC gets); proxmox-lvm-encrypted is the *default choice* for sensitive data. Different things.
 
 **3-2-1 backup**:
-The named posture of where data lives: **Copy 1** = live on the PVE thin pool (sdc), **Copy 2** = sda backup disk (`/mnt/backup`), **Copy 3** = offsite Synology NAS. Per-PVC file-level rsync from LVM thin snapshots; databases additionally dump to NFS for per-DB restore.
+The named posture of where data lives: **Copy 1** = live on the PVE thin pool (sdc), **Copy 2** = sda backup disk (`/mnt/backup`), **Copy 3** = Synology NAS, an On-site copy: it is in Sofia with the R730. Per-PVC file-level rsync from LVM thin snapshots; databases additionally dump to NFS for per-DB restore.
 _Avoid_: bare "backup" without saying which copy you mean (a service is "backed up" only once it's on Copy 2; Copy 3 is the disaster floor).
 
 ### Data

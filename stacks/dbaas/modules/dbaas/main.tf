@@ -75,15 +75,18 @@ resource "kubernetes_resource_quota" "dbaas" {
   }
 }
 
-#### MYSQL — Standalone (migration target)
+#### MYSQL — base config
 #
+# The 8.4 StatefulSet `mysql-standalone` that first used this file was the
+# rollback copy after the 26.x move and was removed on 2026-12-26 with its
+# PVC; mysql-v26-cnf below derives from this config map, which keeps its name.
 # Standalone MySQL without Group Replication. Eliminates ~95 GB/day of GR
 # write overhead (binlog, relay log, XCom cache). The 20 tenant databases held
 # ~35 MB when this was written; they hold 7,830 MB across 692 tables as of
 # 2026-09-04, which is worth knowing before quoting any dump-and-restore
 # window from the old number.
 # Binary logging disabled entirely (skip-log-bin) since no replication needed.
-# Uses official mysql:8.4 image (Bitnami images deprecated by Broadcom Aug 2025).
+# Uses the official mysql image (Bitnami images deprecated by Broadcom Aug 2025).
 
 resource "kubernetes_config_map" "mysql_standalone_cnf" {
   metadata {
@@ -193,220 +196,6 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
   }
 }
 
-resource "kubernetes_stateful_set_v1" "mysql_standalone" {
-  metadata {
-    name      = "mysql-standalone"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-    labels = {
-      "app.kubernetes.io/name"      = "mysql"
-      "app.kubernetes.io/instance"  = "mysql-standalone"
-      "app.kubernetes.io/component" = "primary"
-      # Declared because the sync-tier-label-from-namespace Kyverno policy
-      # stamps it live; without it every apply strips the label and the
-      # policy re-adds it (perma-drift that fed provider identity bugs).
-      tier = var.tier
-    }
-    # The MySQL version is the image pin below. Renovate proposes 8.4.x
-    # patch and minor bumps through the CI rails and holds majors
-    # (renovate.json5). Keel no longer manages it, so the former
-    # keel.sh/policy = "never" opt-out annotation is gone.
-  }
-  spec {
-    service_name = "mysql-standalone"
-    # 0 since 2026-10-19: the rollback copy is stopped, its PVC
-    # data-mysql-standalone-0 is kept. The nightly 26.7 mysqldump was
-    # restore-tested first (docs/runbooks/mysql-major-upgrade.md). To bring
-    # it back, set 1 and apply dbaas: the pod reattaches the PVC and starts
-    # with super_read_only=ON from its persisted config.
-    replicas = 0
-
-    selector {
-      match_labels = {
-        "app.kubernetes.io/instance"  = "mysql-standalone"
-        "app.kubernetes.io/component" = "primary"
-      }
-    }
-
-    template {
-      metadata {
-        labels = {
-          "app.kubernetes.io/name"      = "mysql"
-          "app.kubernetes.io/instance"  = "mysql-standalone"
-          "app.kubernetes.io/component" = "primary"
-        }
-      }
-      spec {
-        # 90s (was default 30) so InnoDB fast-shutdown finishes cleanly on a
-        # node/host shutdown instead of self-SIGKILLing -> InnoDB crash recovery
-        # on boot (2026-07-19 shutdown tuning; complements the startup_probe).
-        termination_grace_period_seconds = 90
-
-        affinity {
-          node_affinity {
-            required_during_scheduling_ignored_during_execution {
-              node_selector_term {
-                match_expressions {
-                  key      = "nvidia.com/gpu.present"
-                  operator = "NotIn"
-                  values   = ["true"]
-                }
-              }
-            }
-          }
-        }
-
-        container {
-          name = "mysql"
-          # Pinned to mysql:8.4.8. Read this before bumping it.
-          #
-          # 2026-05-18: an automatic bump to 8.4.9 stalled in the in-server
-          # data-dictionary upgrade (80408 -> 80409): about 24s of writes, then
-          # no progress and no CPU. Recovery took ~25 min of full MySQL
-          # downtime, with Forgejo, the registry and 7 apps down behind it
-          # (code-eme8 outage, code-k40p recovery).
-          #
-          # 2026-09-04 rehearsal (bead code-963q, memory #2237) disproved the
-          # low-IO-settings theory: a throwaway copy on the same storage class,
-          # restored to 692 tables / 7,584 MB with row counts matching prod,
-          # upgraded in place 8.4.8 -> 8.4.9 in 33.7s at the original settings,
-          # 8.4.9 -> 8.4.11 in 10.3s, and 8.4.8 -> 8.4.11 in one hop in 6.9s.
-          # An in-place image bump worked on that copy, so the wipe + re-init
-          # path in docs/plans/2026-05-19-mysql-8.4.9-upgrade-{design,plan}.md
-          # is no longer the planned route. Causes of the May stall that are still untested: client
-          # load (20 apps reconnecting, none in the rehearsal), repeated
-          # liveness kills mid-upgrade (the startup_probe added 2026-07-19 now
-          # gives 5 min before liveness arms), and MySQL Bug #117983 (memory
-          # growth when upgrading with thousands of tables; limit was 4Gi in
-          # May, 6Gi now).
-          #
-          # To bump: take a fresh dump first (mysql-backup CronJob), then
-          # change the tag. Restore path: docs/runbooks/restore-mysql.md.
-          #
-          # Since 2026-10-15 this instance is the ROLLBACK COPY for the move to
-          # MySQL 26.7 (mysql_v26 below). It runs with super_read_only=ON,
-          # persisted in its datadir (mysqld-auto.cnf), holds the data as of
-          # the cutover, and no Service sends consumers to it. Keep it on
-          # 8.4.8: do not bump it. Rollback: docs/runbooks/mysql-major-upgrade.md.
-          image = "mysql:8.4.8"
-
-          port {
-            container_port = 3306
-            name           = "mysql"
-          }
-
-          env {
-            name = "MYSQL_ROOT_PASSWORD"
-            value_from {
-              secret_key_ref {
-                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
-                key  = "ROOT_PASSWORD"
-              }
-            }
-          }
-
-          resources {
-            requests = {
-              cpu    = "250m"
-              memory = "4Gi"
-            }
-            # 6Gi (was 4Gi) — code-oflt 2026-06-30: headroom for the 2Gi InnoDB
-            # buffer pool (was 1Gi); the pod was already at ~3.7Gi/4Gi (near OOM).
-            limits = {
-              memory = "6Gi"
-            }
-          }
-
-          volume_mount {
-            name       = "data"
-            mount_path = "/var/lib/mysql"
-          }
-
-          volume_mount {
-            name       = "config"
-            mount_path = "/etc/mysql/conf.d"
-            read_only  = true
-          }
-
-          # startup_probe gates liveness/readiness until MySQL first answers.
-          # Without it, after an UNCLEAN stop (power-loss reboot) InnoDB crash
-          # recovery can exceed the liveness budget (30s + 3*10s ~= 60s) and the
-          # kubelet SIGKILLs mysqld mid-recovery (exit 137) -> restart -> recovery
-          # restarts -> crashloop. 30*10s = 5min budget covers recovery for this
-          # DB's size; liveness only arms after the first successful ping.
-          # (reboot self-heal, 2026-07-19; code-avx0 sibling for InnoDB recovery)
-          startup_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            period_seconds    = 10
-            timeout_seconds   = 5
-            failure_threshold = 30
-          }
-
-          liveness_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            initial_delay_seconds = 30
-            period_seconds        = 10
-            timeout_seconds       = 5
-            failure_threshold     = 3
-          }
-
-          readiness_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            initial_delay_seconds = 10
-            period_seconds        = 10
-            timeout_seconds       = 5
-            failure_threshold     = 3
-          }
-        }
-
-        volume {
-          name = "config"
-          config_map {
-            name = kubernetes_config_map.mysql_standalone_cnf.metadata[0].name
-          }
-        }
-      }
-    }
-
-    volume_claim_template {
-      metadata {
-        name = "data"
-        annotations = {
-          "resize.topolvm.io/threshold"     = "10%"
-          "resize.topolvm.io/increase"      = "100%"
-          "resize.topolvm.io/storage_limit" = "50Gi"
-        }
-      }
-      spec {
-        access_modes       = ["ReadWriteOnce"]
-        storage_class_name = "proxmox-lvm-encrypted"
-        resources {
-          requests = {
-            storage = "5Gi"
-          }
-        }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # StatefulSet volumeClaimTemplates are immutable post-creation, and the
-      # pvc-autoresizer rewrites their annotations on the live object
-      # (storage_limit/threshold), so TF's desired VCT can never apply and a
-      # broad `dbaas` apply errors out. The autoresizer owns PVC sizing; ignore
-      # the VCT so other STS changes (e.g. resources) apply cleanly. (code-oflt 2026-06-30)
-      spec[0].volume_claim_template,
-    ]
-  }
-}
-
 # Compatibility service: mysql.dbaas.svc.cluster.local:3306
 # Every MySQL consumer (apps, Vault's database engine, mysqld-exporter,
 # phpMyAdmin, the backup CronJobs) connects through this Service, so
@@ -428,7 +217,7 @@ resource "kubernetes_service" "mysql" {
     }
   }
 
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 }
 
 #### MYSQL 26.x (blue-green target, 2026-10-15)
@@ -439,9 +228,9 @@ resource "kubernetes_service" "mysql" {
 # releases cannot be downgraded in place, so the move is blue-green: a fresh
 # 26.7 instance with its own PVC, loaded from a per-database mysqldump of
 # mysql-standalone, with the `mysql` Service switched over in one place
-# (local.mysql_active). mysql-standalone stays running, pinned to 8.4.8 and
-# set to super_read_only (SET PERSIST, so it survives restarts), as the
-# rollback copy. Rollback steps: docs/runbooks/mysql-major-upgrade.md.
+# (local.mysql_active). mysql-standalone was kept read-only as the rollback
+# copy until 2026-12-26, when it and its PVC were removed; a rollback now
+# restores the nightly per-database dumps (docs/runbooks/restore-mysql.md).
 #
 # Config is the mysql-standalone file minus `mysql-native-password=ON`: the
 # mysql_native_password plugin was removed in 9.0 and the option would stop
@@ -615,8 +404,7 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
   lifecycle {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # Same reason as mysql_standalone: the pvc-autoresizer owns PVC sizing
-      # and the VCT is immutable.
+      # The pvc-autoresizer owns PVC sizing and the VCT is immutable.
       spec[0].volume_claim_template,
     ]
   }
@@ -682,7 +470,7 @@ locals {
 resource "null_resource" "mysql_static_user" {
   for_each = local.mysql_static_users
 
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username         = each.key
@@ -705,7 +493,7 @@ EOT
 }
 
 # =============================================================================
-# mysqld_exporter for mysql-standalone
+# mysqld_exporter for the active MySQL
 # =============================================================================
 # Prometheus metrics for MySQL (mysql_up, status and InnoDB counters), so the
 # DB checks and the MySQLNotServing alert have a signal that reads MySQL itself
@@ -734,7 +522,7 @@ locals {
 }
 
 resource "null_resource" "mysql_exporter_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username         = local.mysql_exporter_user
@@ -763,7 +551,7 @@ EOT
 # password is owned by Vault (static role `mysql-verify-probe`, stacks/vault),
 # so this only creates the user and never resets the password.
 resource "null_resource" "mysql_verify_probe_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username = "verify_probe"
@@ -790,7 +578,7 @@ EOT
 # limit 3. The password is owned by Vault (static role `mysql-phpipam-read`,
 # stacks/vault), so this only creates the user and never resets the password.
 resource "null_resource" "mysql_phpipam_read_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username = "phpipam_read"

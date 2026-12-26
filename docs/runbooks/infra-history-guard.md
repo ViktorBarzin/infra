@@ -41,7 +41,7 @@ The clone is on the old history. Move it, do not force anything:
 
 ## After a Forgejo restore or rebuild
 
-Backups made before 2026-11-14 (PVC snapshots, NFS copies, the offsite copy)
+Backups made before 2026-11-14 (PVC snapshots, NFS copies, the Synology copy)
 hold the old history. After restoring `viktor/infra` from one of them:
 
 1. Run the rewrite again on a `git clone --mirror` of the restored repo, with

@@ -210,8 +210,8 @@ scale those down (optional, not part of the routine drill).
 - **Daily**: `scripts/daily-backup.sh` (step 3, on the Proxmox host, run by the nightly chain)
   copies `/conf/config.xml` to `/mnt/backup/opnsense/config-YYYYMMDD.xml`;
   alert `OpnsenseBackupStale`.
-- **Offsite**: Synology `pve-backup/`, synced from `/mnt/backup` daily by
-  `offsite-sync-backup`.
+- **On-site copy**: Synology `pve-backup/`, synced from `/mnt/backup` daily by
+  `offsite-sync-backup` (a legacy name for the On-site copy job).
 
 ### Rollback
 

@@ -16,7 +16,8 @@
 # Streams produced:
 #   {job="pve-journal"}                    — full host journal (filter identifier="snoopy" for the command audit)
 #   {job="sshd-pve"}                       — sshd auth lines; feeds the Loki S1 security rule (docs/architecture/security.md)
-#   {job="pve-journal", identifier="snoopy"} — snoopy command audit (every execve on the host; see scripts/pve-snoopy.ini)
+#   {job="pve-journal", identifier="snoopy"} — snoopy command audit (every execve on the host; see scripts/pve-snoopy.ini).
+#                                            Since 2026-12-26 it comes from the snoopy job's file in RAM, not the journal.
 server:
   http_listen_port: 9080
   grpc_listen_port: 0
@@ -39,13 +40,16 @@ scrape_configs:
       # its default open, which follows BOTH /run/log/journal and
       # /var/log/journal, so it survives the journal moving either way.
       #
-      # This host journal is volatile (pve-host.yml,
-      # 90-journald-volatile.conf) and lives in /run. Pinning
-      # /var/log/journal shipped nothing from 2026-09-13T21:26:41Z, the moment
-      # the switch was made, until 2026-09-15; the last line Loki holds from
-      # this host is journald's own "Journal stopped". Pinning
-      # /run/log/journal, the first fix on 2026-09-15, has the mirror-image
-      # fault and breaks if the journal ever goes persistent again.
+      # The journal was volatile, in /run, from 2026-09-13 to 2026-12-26, and
+      # is persistent, in /var/log/journal, again since (pve-host.yml,
+      # 90-journald-persistent.conf). Pinning /var/log/journal shipped
+      # nothing from 2026-09-13T21:26:41Z, the moment of the first switch,
+      # until 2026-09-15; the last line Loki holds from that gap is
+      # journald's own "Journal stopped". Pinning /run/log/journal, the first
+      # fix on 2026-09-15, had the mirror-image fault and would have broken
+      # at the switch back. promtail does not see a journal directory that
+      # appears after it started, so the playbook restarts it whenever it
+      # restarts journald.
       #
       # devvm hit the identical failure on 2026-06-30 and shipped nothing for
       # nine days. The fix there, commit ca74adc8 on 2026-07-09, was to unset
@@ -72,11 +76,13 @@ scrape_configs:
     # every command line here, and Loki keeps it for 30 days, so any credential
     # passed as an argument became readable by everyone with Loki access. The
     # fan-control loop did exactly that with a Home Assistant bearer token on
-    # every poll until 2026-09-24. The local journal (RAM only, root only) keeps
-    # the full line; Loki gets the masked one. Each expression captures only the
-    # secret itself, which is the part the replace stage rewrites. sshd key
-    # fingerprints match none of them, so the S1 rule's attribution survives.
-    pipeline_stages:
+    # every poll until 2026-09-24. The local journal and snoopy's file (both
+    # root only) keep the full line; Loki gets the masked one. Each expression
+    # captures only the secret itself, which is the part the replace stage
+    # rewrites. sshd key fingerprints match none of them, so the S1 rule's
+    # attribution survives. The snoopy job below reuses this list through the
+    # &redact anchor, so the patterns exist once.
+    pipeline_stages: &redact
       - replace:
           expression: '(?i)authorization:\s*(?:bearer|basic|token)\s+([^\s"'']+)'
           replace: '[REDACTED]'
@@ -89,3 +95,37 @@ scrape_configs:
       - replace:
           expression: '(?i)--(?:password|passwd|token|secret|api-key|access-key)[= ]([^\s"'']+)'
           replace: '[REDACTED]'
+
+  # snoopy's command audit, from its file in RAM since 2026-12-26 (spec 008,
+  # journal.snoopy-shipped; scripts/pve-snoopy.ini). Same stream as when the
+  # lines came through the journal: job pve-journal, identifier snoopy, level
+  # info, so {job="pve-journal", identifier="snoopy"} still finds them. The
+  # unit label is gone: the file does not carry it, and no documented query
+  # used it. promtail's own filename label is dropped too.
+  - job_name: snoopy
+    static_configs:
+      - targets: [localhost]
+        labels:
+          __path__: /run/snoopy/snoopy.log
+          host: pve
+          job: pve-journal
+          identifier: snoopy
+          level: info
+    pipeline_stages:
+      # "2026-12-26T12:34:53+0200 snoopy uid=0 ...": the time is snoopy's
+      # %{datetime}, local time with its offset. The line in Loki starts at
+      # "snoopy uid=", as it did from the journal.
+      - regex:
+          expression: '^(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{4}) (?P<message>.*)$'
+      - timestamp:
+          source: time
+          format: '2006-01-02T15:04:05-0700'
+      - output:
+          source: message
+      - labeldrop:
+          - filename
+      # The journal job's redaction, unchanged. A match stage is the way to
+      # run a whole list of stages here, and its selector matches every line.
+      - match:
+          selector: '{job="pve-journal"}'
+          stages: *redact

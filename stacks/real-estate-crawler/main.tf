@@ -82,45 +82,6 @@ resource "kubernetes_manifest" "redis_external_secret" {
   depends_on = [kubernetes_namespace.realestate-crawler]
 }
 
-# DB credentials from Vault database engine (rotated automatically)
-# Provides DB_CONNECTION_STRING that auto-updates when password rotates
-resource "kubernetes_manifest" "db_external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "realestate-crawler-db-creds"
-      namespace = "realestate-crawler"
-    }
-    spec = {
-      refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "realestate-crawler-db-creds"
-        template = {
-          data = {
-            DB_CONNECTION_STRING = "mysql://wrongmove:{{ .password }}@${var.mysql_host}:3306/wrongmove"
-          }
-        }
-      }
-      data = [{
-        secretKey = "password"
-        remoteRef = {
-          key      = "static-creds/mysql-wrongmove"
-          property = "password"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.realestate-crawler]
-}
-
 # Slack webhook for new-signup alerts. Projects the shared incoming webhook at
 # Vault secret/viktor -> alertmanager_slack_api_url, the same one the monitoring
 # alert digest posts with, so #alerts keeps one source for its URL. The app's own

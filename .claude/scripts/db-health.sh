@@ -23,10 +23,9 @@ json.dump(checks, sys.stdout)
 ")
 }
 
-# MySQL runs as one StatefulSet pod. The active instance is mysql-v26 (MySQL
-# 26.7, since 2026-10-15); mysql-standalone (8.4.8) is the rollback copy, kept
-# at 0 replicas with its PVC. local.mysql_active in stacks/dbaas names the
-# active one.
+# MySQL runs as one StatefulSet pod, mysql-v26 (MySQL 26.x since 2026-10-15).
+# The 8.4.8 rollback copy mysql-standalone was deleted on 2026-12-26.
+# local.mysql_active in stacks/dbaas names the active one.
 MYSQL_STS="mysql-v26"
 
 mysql_query() {

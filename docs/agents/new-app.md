@@ -210,7 +210,9 @@ Each pod holds a pool of 4 plus 1 LISTEN connection on the shared primary
 runs. More replicas, CronJobs or workers multiply this. An app whose peak is
 large enough to matter sets `connection_limit` on its `app_databases` entry
 (`stacks/dbaas/modules/dbaas/app_databases.tf`), which puts that figure on its
-role as a CONNECTION LIMIT; wrongmove carries 31.
+role as a CONNECTION LIMIT; wrongmove carries 40. Size it for a rollout:
+with `RollingUpdate` the surge pod and the old pod still in its `preStop`
+sleep both hold their connections, so 3 replicas peak at 5 pods.
 
 ## Rotation
 
