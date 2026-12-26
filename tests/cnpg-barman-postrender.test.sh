@@ -26,7 +26,7 @@ if bash "$PR" < "$TMP/in.yaml" > "$TMP/out.yaml"; then
   grep -q -- '--leader-elect' "$TMP/out.yaml" && fail "--leader-elect still present"
   removed=$(diff "$TMP/in.yaml" "$TMP/out.yaml" | grep -c '^<')
   added=$(diff "$TMP/in.yaml" "$TMP/out.yaml" | grep -c '^>')
-  [ "$removed" -eq 1 ] && [ "$added" -eq 0 ] || fail "expected one line removed, got -$removed +$added"
+  if [ "$removed" -ne 1 ] || [ "$added" -ne 0 ]; then fail "expected one line removed, got -$removed +$added"; fi
 else
   fail "post-renderer failed on the pinned chart"
 fi
@@ -34,4 +34,5 @@ fi
 grep -v -- '--leader-elect' "$TMP/in.yaml" > "$TMP/none.yaml"
 bash "$PR" < "$TMP/none.yaml" > /dev/null 2>&1 && fail "post-renderer passed a chart without --leader-elect"
 
-[ "$FAILS" -eq 0 ] && echo "PASS: cnpg barman-cloud post-renderer" || exit 1
+if [ "$FAILS" -ne 0 ]; then exit 1; fi
+echo "PASS: cnpg barman-cloud post-renderer"
