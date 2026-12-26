@@ -10,15 +10,17 @@ to it. The session-reflection detector had already counted 39 transcript greps
 by 2026-09-01, with `homelab claude-usage` named in every user's instructions,
 so a written rule was not enough. A hook runs before the command does.
 
-It blocks five shapes, with no override:
+It blocks these shapes, with no override:
 
   1. grep, rg, ugrep, jq, cat, find, or `xargs grep`, across
      ~/.claude/projects: a glob, a directory, a recursive search, or a `cd`
      into it followed by any of those. One named file is allowed, because
      wrap-up and others read their own transcript.
-  2. du or find rooted at /, ~, $HOME or /home. find with -maxdepth 2 or less
-     is allowed. du is not, because --max-depth only limits what it prints;
-     it still reads every directory underneath.
+  2. du or find rooted at /, ~, $HOME, /home or any user's home, or at all
+     the children of one (~/*). find with -maxdepth 2 or less is allowed. du
+     is not, because --max-depth only limits what it prints; it still reads
+     every directory underneath. One command that walks three or more of
+     BIG_TREES (/usr, /var/lib, /opt, ...) is blocked too.
   3. A recursive grep, rg or ls -R rooted at the same places.
   4. `docker run` or `podman run` of a Postgres server image (postgres,
      postgis, pgvector, timescaledb, cloudnative-pg). Its data lands in an
@@ -26,6 +28,13 @@ It blocks five shapes, with no override:
      test databases made 45% of the devvm's fsyncs, about 2,000 per initdb.
      `devpg start` runs the same server with its data in RAM. A client run
      from the image (psql, pg_dump, --entrypoint) is allowed.
+  5. The same readers, find, or `xargs grep` across T3's logs under
+     ~/.t3/userdata/logs (612 MB on 2026-12-26). That evening an agent read
+     them all to find a Codex timeout that Loki already held, from the
+     t3-serve@<user> journals. One named file is allowed.
+
+Each message names the indexed source that answers the question instead:
+ClickHouse for agent sessions, Loki for logs, Prometheus for disk use.
 
   5. On the Synology NAS (an ssh to 192.168.1.13 or nas.viktorbarzin.lan):
      du, ncdu, a recursive grep or ls -R, or find deeper than -maxdepth 2,
@@ -47,6 +56,15 @@ and a `for` loop over a glob there stands for every file it matches. On
 2026-10-12 a session ran `D=$(dirname "$T"); grep -rl ... "$D"` and read
 29 MB before devvm-io-guard stopped it; the first version never saw the path.
 
+For du, find, grep -r and ls -R the path is also followed through `for` loops,
+nested or not, and plain X=value assignments: every value a variable can hold is
+filled in. On 2026-12-26 /tmp/devvm-disk/scan.sh ran `sudo du -sxm "$c"` for
+each child of 14 roots, six of them homes, and this hook allowed both the loop
+and `bash scan.sh`. A script the command runs (bash x.sh, sh -c, source,
+bash < x.sh, or ./x.sh with a shell's #! line or none) is read and checked the
+same way, but only a regular file of at most SCRIPT_MAX that this user owns;
+the message names the script, never its text.
+
 Matching works on shell tokens, so the same words inside a quoted grep pattern,
 a commit message or a heredoc body never trigger it. devvm-io-guard covers the
 rest at run time, by watching the disk instead of the command text.
@@ -58,13 +76,24 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 
 PROJ = ".claude/projects"
+T3_LOGS = ".t3/userdata/logs"
 GLOB = re.compile(r"[*?\[]")
 FILE_LIKE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 HOME = os.path.expanduser("~")
 WIDE = {"/", "~", "$HOME", "${HOME}", "/home", HOME}
+# Any user's home is as big a walk as one's own.
+A_HOME = re.compile(r"^/home/[^/*?\[]+$")
+# Trees that are each fine to size on their own but not three at a time.
+BIG_TREES = {"/usr", "/usr/lib", "/usr/local", "/usr/share", "/var",
+             "/var/lib", "/var/log", "/var/backups", "/var/cache", "/var/tmp",
+             "/opt", "/root", "/srv", "/etc", "/snap", "/tmp", "/mnt", "/boot"}
+BREADTH = 3
+# A last path component that stands for every child of the directory.
+ALL_CHILDREN = {"*", ".*", ".[!.]*", ".[^.]*", ".??*"}
 
 GREPS = {"grep", "egrep", "fgrep", "ugrep", "rg"}
 READERS = GREPS | {"jq", "cat"}
@@ -86,12 +115,22 @@ TRANSCRIPT_MSG = (
     "{what}\n"
     "Transcripts under ~/.claude/projects are 7.6 GB on a disk shared with the\n"
     "Kubernetes control plane. Scanning them on 2026-10-11 pushed etcd fsync to\n"
-    "8 s and set off false critical alerts. Instead:\n"
+    "8 s and set off false critical alerts. Every session of every user is\n"
+    "already indexed in ClickHouse. Instead:\n"
+    "  - search or count across sessions:  homelab claude-sessions sql \"SELECT ...\"\n"
+    "    (run `homelab claude-sessions schema` first; Claude, Codex and Pi)\n"
     "  - one past session:  homelab claude-usage --session <id|name>\n"
-    "  - how Claude is used here:  homelab claude-usage\n"
-    "  - across sessions:  homelab logs query with a label filter\n"
-    "    (infra/docs/adr/0025-claude-session-telemetry.md has the LogQL)\n"
     "  - or narrow it to one named .jsonl file, which is allowed.\n"
+    "There is no override."
+)
+T3_LOGS_MSG = (
+    "{what}\n"
+    "T3's logs are 600 MB on a disk shared with the Kubernetes control plane,\n"
+    "and they are already indexed. Instead:\n"
+    "  - T3 server output and errors, every user:\n"
+    "    homelab logs query '{{job=\"devvm-journal\", unit=~\"t3-serve@.*\"}} |= \"<text>\"' --since 24h\n"
+    "  - what an agent said or ran in a thread:  homelab claude-sessions sql\n"
+    "  - or tail or grep one named file there, which is allowed.\n"
     "There is no override."
 )
 WIDE_MSG = (
@@ -99,8 +138,10 @@ WIDE_MSG = (
     "This walks a whole filesystem on a disk shared with the Kubernetes control\n"
     "plane; `find /` and `du` runs were part of the 2026-10-11 etcd stall.\n"
     "Instead, narrow the path to the directory you mean, or for find add\n"
-    "-maxdepth 2. For logs use `homelab logs query`, and for past Claude\n"
-    "sessions `homelab claude-usage`. There is no override."
+    "-maxdepth 2. What fills or loads a disk is already in Prometheus:\n"
+    "`homelab how \"find what fills the devvm disk\"` gives the queries. For logs\n"
+    "use `homelab logs query`, and for past agent sessions\n"
+    "`homelab claude-sessions sql`. There is no override."
 )
 
 POSTGRES_MSG = (
@@ -284,7 +325,9 @@ def _strip_heredocs(cmd):
 
 
 def _newlines_to_semicolons(cmd):
-    """Unquoted newlines separate commands; shlex would treat them as spaces."""
+    """Unquoted newlines separate commands; shlex would treat them as spaces.
+    The `;` goes after the newline, so a `#` comment ends at its own line
+    instead of swallowing the rest of a multi-line command."""
     out, in_s, in_d, i = [], False, False, 0
     while i < len(cmd):
         c = cmd[i]
@@ -297,36 +340,44 @@ def _newlines_to_semicolons(cmd):
         elif c == '"' and not in_s:
             in_d = not in_d
         elif c == "\n" and not in_s and not in_d:
-            c = " ; "
+            c = "\n ; "
         out.append(c)
         i += 1
     return "".join(out)
 
 
-def _segments(cmd):
-    """Split into simple commands, dropping redirections and their targets."""
+def _segments(cmd, stdin=None):
+    """Split into simple commands, dropping redirections and their targets.
+    A list passed as `stdin` gets, per command, the file after its `<`."""
     lex = shlex.shlex(_newlines_to_semicolons(_strip_heredocs(cmd)),
                       posix=True, punctuation_chars=True)
     lex.whitespace_split = True
-    segs, cur, skip = [], [], False
+    segs, cur, skip, src = [], [], False, None
     for tok in lex:
         if skip:
+            if skip == "<":
+                src = tok
             skip = False
             continue
         if tok and all(ch in "();<>|&" for ch in tok):
             if "<" in tok or ">" in tok:
-                if not tok.endswith("&"):
-                    skip = True   # the redirection target
+                # Every redirection has a target. For >& and <& it is a
+                # descriptor (2>&1 lexes as 2, >&, 1), which is not a path.
+                skip = tok if tok == "<" else True
                 if cur and cur[-1].isdigit():
                     cur.pop()     # the fd number in 2>/dev/null
                 continue
             if cur:
                 segs.append(cur)
-            cur = []
+                if stdin is not None:
+                    stdin.append(src)
+            cur, src = [], None
             continue
         cur.append(tok)
     if cur:
         segs.append(cur)
+        if stdin is not None:
+            stdin.append(src)
     return segs
 
 
@@ -357,11 +408,12 @@ def _unwrap(argv):
 
 
 def _norm(path):
-    if path in ("/*", "/"):
-        return "/"
-    if path.endswith("/*"):
-        path = path[:-2]
-    return path.rstrip("/") or "/"
+    """The directory a path walks: `D/*` and `D/.[!.]*` walk all of D."""
+    path = path.rstrip("/") or "/"
+    head, sep, last = path.rpartition("/")
+    if last in ALL_CHILDREN:
+        path = (head.rstrip("/") or "/") if sep else "."
+    return path
 
 
 CLAUDE_ROOT = re.compile(r"^(~|\$HOME|\$\{HOME\}|/home/[^/]+|%s)/\.claude$"
@@ -415,15 +467,190 @@ def _claude_root(path):
 
 
 def _is_wide(path, cwd_wide):
-    if cwd_wide and path in (".", "./"):
+    norm = _norm(path)
+    if cwd_wide and norm == ".":
         return True
-    return _norm(path) in WIDE
+    return norm in WIDE or bool(A_HOME.match(norm))
+
+
+# Shell variables a walk's path may come from: `for X in ...; do` loops, nested
+# or not, and X=value assignments whose value is not a command substitution.
+VALUE_ASSIGN = re.compile(
+    r"(?<![\w$])([A-Za-z_]\w*)=(\"[^\"`]*\"|'[^']*'|[^\s;&|`\"'()]+)(?=[\s;&|)]|$)")
+VAR_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+EXPAND_MAX = 1024
+
+
+def _shell_values(cmd):
+    """{variable: the words it can hold} for loops and plain assignments.
+    The words stay unexpanded; _expand follows one variable into the next."""
+    text = _strip_heredocs(cmd)
+    values = {}
+    for m in VALUE_ASSIGN.finditer(text):
+        value = m.group(2)
+        if "$(" in value:
+            continue
+        values.setdefault(m.group(1), []).append(value.strip("\"'"))
+    for m in FOR_LOOP.finditer(text):
+        items = m.group(2)
+        if "$(" in items or "`" in items or "{" in items.replace("${", ""):
+            continue   # generated at run time: not known here
+        try:
+            words = shlex.split(items)
+        except ValueError:
+            continue
+        values.setdefault(m.group(1), []).extend(words)
+    return values
+
+
+def _expand(path, values):
+    """Every path a word can become once its known variables are filled in."""
+    out = [path]
+    for _ in range(8):
+        nxt, changed = [], False
+        for word in out:
+            m = next((m for m in VAR_REF.finditer(word)
+                      if (m.group(1) or m.group(2)) in values), None)
+            if not m:
+                nxt.append(word)
+                continue
+            changed = True
+            var = m.group(1) or m.group(2)
+            for v in values[var]:
+                if any((r.group(1) or r.group(2)) == var
+                       for r in VAR_REF.finditer(v)):
+                    continue   # X=$X/sub would grow forever
+                nxt.append(word[:m.start()] + v + word[m.end():])
+        out = list(dict.fromkeys(nxt))[:EXPAND_MAX]
+        if not changed:
+            break
+    return out
+
+
+def _wide_walk(name, paths, cwd_wide, values, trees):
+    """Block message when a walker's path is a whole filesystem, after its
+    variables are filled in. Adds the big trees it covers to `trees`."""
+    for p in paths:
+        for cand in _expand(p, values):
+            if _is_wide(cand, cwd_wide):
+                where = p if cand == p else "%s, which can be %s here," % (p, cand)
+                return where
+            if _norm(cand) in BIG_TREES:
+                trees.add(_norm(cand))
+    return None
+
+
+SCRIPT_MAX = 64 * 1024
+SHELL_NAMES = SHELLS | {"dash"}
+
+
+def _abs(path, base):
+    path = os.path.expanduser(path)
+    return os.path.normpath(os.path.join(base or os.getcwd(), path))
+
+
+def _script_text(path, base):
+    """The text of a script file the command runs, or None when it is not one
+    to read: missing, not a regular file (a FIFO or device would hang or have
+    side effects), not owned by this user, over SCRIPT_MAX, or binary. A
+    symlink is followed, then the file opened is checked to be the one that
+    was stat'ed."""
+    if path.startswith("$") or not path:
+        return None
+    real = os.path.realpath(_abs(path, base))
+    if real.startswith(("/proc/", "/sys/", "/dev/")):
+        return None
+    try:
+        st = os.stat(real)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or st.st_size > SCRIPT_MAX):
+            return None
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                     | os.O_NOCTTY)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            return None
+        data = b""
+        while len(data) <= SCRIPT_MAX:
+            chunk = os.read(fd, SCRIPT_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > SCRIPT_MAX or b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _runs_in_a_shell(text):
+    """A file run by path is shell code when it has no #! line or a shell's."""
+    if not text.startswith("#!"):
+        return True
+    words = text[2:].split("\n", 1)[0].split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]
+    return bool(words) and os.path.basename(words[0]) in SHELL_NAMES
+
+
+def _shell_args(args):
+    """("inline", text) for `sh -c TEXT`, ("file", path) for `sh FILE`, or
+    (None, None) when the shell reads stdin."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("-o", "+o", "-O", "+O"):
+            i += 2
+            continue
+        if a[:1] in ("-", "+") and len(a) > 1:
+            if not a.startswith("--") and a.startswith("-") and "c" in a[1:]:
+                return ("inline", args[i + 1]) if i + 1 < len(args) else (None, None)
+            if not a.startswith("--") and "s" in a[1:]:
+                return None, None
+            i += 1
+            continue
+        break
+    return ("file", args[i]) if i < len(args) else (None, None)
+
+
+def _script_hit(path, base, depth, direct):
+    """Block message for running the script at `path`, or None. The message
+    names the script and the kind of scan, never the script's own text."""
+    text = _script_text(path, base)
+    if text is None or (direct and not _runs_in_a_shell(text)):
+        return None
+    hit = check(text, cwd=base, depth=depth + 1)
+    if not hit:
+        return None
+    first, _, advice = hit.partition("\n")
+    kind = re.search(r"`(\w+)", first)
+    return ("BLOCKED by scan-guard: the script %s runs a scan this hook "
+            "blocks%s.\n%s" % (_abs(path, base),
+                                " (`%s`)" % kind.group(1) if kind else "", advice))
 
 
 def _in_projects(path, cwd_projects, claude_root=False):
-    if PROJ in path or (claude_root and _claude_root(path)):
+    if claude_root and _claude_root(path):
         return True
-    return cwd_projects and not path.startswith(("/", "~", "$"))
+    return _in_tree(path, PROJ, cwd_projects)
+
+
+def _in_tree(path, tree, cwd_in):
+    """`path` lies under `tree`, by name or relative to a cwd inside it."""
+    if tree in path:
+        return True
+    return cwd_in and not path.startswith(("/", "~", "$"))
 
 
 def _too_broad(path):
@@ -494,15 +721,22 @@ def _find(args):
     return roots or ["."], maxdepth, has_exec
 
 
-def check(cmd):
-    """Return the block message for a command, or None to allow it."""
+def check(cmd, cwd=None, depth=0):
+    """Return the block message for a command, or None to allow it.
+    `cwd` is the session's directory, for a script named by a relative path;
+    `depth` counts scripts and `sh -c` strings entered so far."""
     cmd = _ssh_vars(_resolve_vars(cmd))
+    values = _shell_values(cmd)
+    trees = set()
+    base = cwd
     literals = {m.group(1): m.group(2).strip("\"'")
                 for m in LITERAL_ASSIGN.finditer(cmd)}
+    stdin = []
     try:
-        segs = [_unwrap(s) for s in _segments(cmd)]
+        segs = [_unwrap(s) for s in _segments(cmd, stdin)]
     except ValueError:
         return None   # unbalanced quotes: not ours to judge
+    stdin = {id(s): f for s, f in zip(segs, stdin) if s and f}
     segs = [s for s in segs if s]
 
     touches = False
@@ -514,7 +748,11 @@ def check(cmd):
                 touches = touches or any(PROJ in p for p in _reader_args(
                     os.path.basename(s[0]), s[1:])[1])
 
-    cwd_projects = cwd_wide = False
+    t3_touches = any(T3_LOGS in t and not re.search(r"\s", t)
+                     for s in segs for t in s[1:])
+    cwd_projects = False
+    cwd_t3 = T3_LOGS in (base or os.getcwd())
+    cwd_wide = _is_wide(base or os.getcwd(), False)
     for argv in segs:
         name = os.path.basename(argv[0])
         args = argv[1:]
@@ -522,8 +760,36 @@ def check(cmd):
         if name == "cd":
             target = args[0] if args else "~"
             cwd_projects = PROJ in target or _claude_root(target)
+            cwd_t3 = T3_LOGS in target
             cwd_wide = _is_wide(target, False)
+            target = os.path.expanduser(target)
+            if not target.startswith("$"):
+                base = _abs(target, base)
             continue
+
+        if depth < 3:
+            if name in SHELL_NAMES:
+                kind, arg = _shell_args(args)
+                if kind is None and id(argv) in stdin:
+                    kind, arg = "file", stdin[id(argv)]
+                if kind == "inline":
+                    hit = check(arg, cwd=base, depth=depth + 1)
+                elif kind == "file":
+                    hit = _script_hit(arg, base, depth, direct=False)
+                else:
+                    hit = None
+                if hit:
+                    return hit
+                continue
+            if name in ("source", ".") and args:
+                hit = _script_hit(args[0], base, depth, direct=False)
+                if hit:
+                    return hit
+                continue
+            if "/" in argv[0]:
+                hit = _script_hit(argv[0], base, depth, direct=True)
+                if hit:
+                    return hit
 
         if name == "ssh":
             host, remote = _ssh_target(args)
@@ -549,12 +815,16 @@ def check(cmd):
                 return TRANSCRIPT_MSG.format(
                     what="BLOCKED by scan-guard: xargs feeding transcripts "
                          "under ~/.claude/projects to a reader.")
+            if (t3_touches or cwd_t3) and any(a in READERS for a in sub):
+                return T3_LOGS_MSG.format(
+                    what="BLOCKED by scan-guard: xargs feeding T3 logs "
+                         "under ~/.t3/userdata/logs to a reader.")
             continue
 
         if name in READERS:
             flags, paths = _reader_args(name, args)
             recursive = name in GREPS and _recursive(name, flags)
-            if not paths and recursive and (cwd_projects or cwd_wide):
+            if not paths and recursive and (cwd_projects or cwd_t3 or cwd_wide):
                 paths = ["."]
             for p in paths:
                 if (_in_projects(p, cwd_projects, claude_root=True)
@@ -562,10 +832,16 @@ def check(cmd):
                     return TRANSCRIPT_MSG.format(
                         what="BLOCKED by scan-guard: `%s` over %s reads many "
                              "transcripts." % (name, p))
-                if recursive and _is_wide(p, cwd_wide):
-                    return WIDE_MSG.format(
-                        what="BLOCKED by scan-guard: a recursive `%s` from %s."
-                             % (name, p))
+                if (_in_tree(p, T3_LOGS, cwd_t3)
+                        and (_too_broad(p) or recursive)):
+                    return T3_LOGS_MSG.format(
+                        what="BLOCKED by scan-guard: `%s` over %s reads many "
+                             "T3 logs." % (name, p))
+            where = recursive and _wide_walk(name, paths, cwd_wide, values, trees)
+            if where:
+                return WIDE_MSG.format(
+                    what="BLOCKED by scan-guard: a recursive `%s` from %s."
+                         % (name, where.rstrip(",")))
             continue
 
         if name == "find":
@@ -576,29 +852,39 @@ def check(cmd):
                     return TRANSCRIPT_MSG.format(
                         what="BLOCKED by scan-guard: `find` across "
                              "~/.claude/projects.")
-                if _is_wide(r, cwd_wide) and not shallow:
-                    return WIDE_MSG.format(
-                        what="BLOCKED by scan-guard: `find %s` without "
-                             "-maxdepth 2 or less." % r)
+                if _in_tree(r, T3_LOGS, cwd_t3) and (has_exec or not shallow):
+                    return T3_LOGS_MSG.format(
+                        what="BLOCKED by scan-guard: `find` across "
+                             "~/.t3/userdata/logs.")
+            where = not shallow and _wide_walk(name, roots, cwd_wide, values, trees)
+            if where:
+                return WIDE_MSG.format(
+                    what="BLOCKED by scan-guard: `find` over %s without "
+                         "-maxdepth 2 or less." % where.rstrip(","))
             continue
 
         if name == "du":
             paths = [a for a in args if not a.startswith("-")] or ["."]
-            for p in paths:
-                if _is_wide(p, cwd_wide):
-                    return WIDE_MSG.format(
-                        what="BLOCKED by scan-guard: `du` over %s reads every "
-                             "directory under it, whatever --max-depth says." % p)
+            where = _wide_walk(name, paths, cwd_wide, values, trees)
+            if where:
+                return WIDE_MSG.format(
+                    what="BLOCKED by scan-guard: `du` over %s reads every "
+                         "directory under it, whatever --max-depth says." % where)
             continue
 
         if name == "ls":
             if any(a == "--recursive" or re.match(r"^-[A-Za-z]*R", a)
                    for a in args):
                 paths = [a for a in args if not a.startswith("-")] or ["."]
-                if any(_is_wide(p, cwd_wide) for p in paths):
+                if _wide_walk(name, paths, cwd_wide, values, trees):
                     return WIDE_MSG.format(
                         what="BLOCKED by scan-guard: `ls -R` over a whole "
                              "filesystem.")
+    if len(trees) >= BREADTH:
+        return WIDE_MSG.format(
+            what="BLOCKED by scan-guard: one command walks %d system trees "
+                 "(%s); together they are most of the disk."
+                 % (len(trees), ", ".join(sorted(trees))))
     return None
 
 
@@ -628,8 +914,9 @@ def main():
     cmd = (payload.get("tool_input") or {}).get("command", "")
     if not cmd:
         sys.exit(0)
+    cwd = payload.get("cwd")
     try:
-        hit = check(cmd)
+        hit = check(cmd, cwd=cwd if isinstance(cwd, str) and cwd else None)
     except Exception:
         sys.exit(0)                       # a guard bug must never block real work
     if not hit:

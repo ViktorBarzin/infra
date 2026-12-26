@@ -79,7 +79,7 @@ func capabilities() []capability {
 			Detail: []string{
 				"One row per HA person: home or away, and BY: Wi-Fi (a router tracker from the Device registry, site-agent on each house's Flint) or phone app (GPS).",
 				"Wi-Fi wins while any of a person's Wi-Fi trackers is home; leaving shows up to 10 minutes late, the router's idle window.",
-				"A phone counts only once its MAC is owned in the registry (wifi.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
+				"A phone counts only once its MAC is owned in the registry (devices.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
 			},
 		},
 		{
@@ -529,11 +529,45 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// 2026-12-26: a subagent found no row for this and ran `du` over
+			// every home for 1h45m on the spindle etcd shares.
+			Intent: "find what fills or grows on the devvm disk, or who reads or writes the devvm disk",
+			Use: "homelab metrics query 'node_filesystem_avail_bytes{job=\"devvm\",mountpoint=\"/\"}' --since 7d  /  " +
+				"homelab metrics query 'topk(10, sum by (cgroup) (increase(cgroup_io_written_bytes_total{job=\"devvm\"}[6h])))'",
+			Instead: "du, ncdu or find over ~, /home, /var or /usr, or a loop of du over each child of a home",
+			Synonyms: []string{"disk full", "disk space", "free space", "disk usage", "fills", "filling", "grows",
+				"growing", "du", "ncdu", "using the disk", "overloading", "disk io", "io load", "iowait",
+				"who is reading", "who is writing", "writing to the disk", "devvm disk", "space"},
+			Detail: []string{
+				"When: node_filesystem_avail_bytes for the free-space curve; a slope change dates the writer.",
+				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, t3-serve@<user>, docker, system units);",
+				"        cgroup_io_read_ios_total for who reads. devvm_io_guard_* and the guard's journal,",
+				"        {job=\"devvm-journal\", unit=\"devvm-io-guard.service\"}, show clamps and what it stopped.",
+				"Then size only the one directory that writer owns: du -sh <dir>. A du over a home takes",
+				"        30+ minutes on this disk and stalls etcd; scan-guard blocks it and loops of it.",
+				"Docker: docker images and docker volume ls. Journald: journalctl --disk-usage.",
+			},
+		},
+		{
+			// 2026-12-26: an agent grepped all 612 MB of ~/.t3/userdata/logs
+			// for an error that Loki already held.
+			Intent:  "find an error or event in T3's logs: a thread that failed, timed out or would not resume",
+			Use:     "homelab logs query '{job=\"devvm-journal\", unit=~\"t3-serve@.*\"} |= \"<text>\"' --since 24h",
+			Instead: "grep, rg or find over ~/.t3/userdata/logs",
+			Synonyms: []string{"t3 logs", "t3 log", "t3 server", "t3 error", "t3 thread", "resume", "did not answer",
+				"app-server", "provider log", "server log", "trace", "timed out", "timeout"},
+			Detail: []string{
+				"Every user's T3 server output and errors, from the t3-serve@<user> units' journals.",
+				"What an agent said or ran in a thread: homelab claude-sessions sql (Claude, Codex and Pi).",
+				"One named file under ~/.t3/userdata/logs is fine to tail; scan-guard blocks globs and recursion there.",
+			},
+		},
+		{
 			Intent: "query what devices on the network looked up or connected to: DNS lookup history (Technitium and AdGuard Home, home LAN included, blocked or not), " +
 				"NetFlow, Suricata alerts, TLS/HTTP/SSH metadata, mail clients, traffic patterns over months, " +
 				"London devices too (DPI per connection with app and SNI, per-app bytes, DNS lookups)",
 			Use: "homelab netsec schema  /  homelab netsec sql \"SELECT ...\"",
-			Instead: "Technitium's Postgres dns_logs (90 days), Loki {job=\"syslog\", host=\"opnsense\"}, " +
+			Instead: "Technitium's Postgres dns_logs (its last 14 days only), Loki {job=\"syslog\", host=\"opnsense\"}, " +
 				"or the OPNsense and Technitium GUIs",
 			Synonyms: []string{"netflow", "flows", "suricata", "ids", "intrusion", "who talked to", "network traffic",
 				"top talkers", "netsec", "dns queries", "dns lookups", "query log", "technitium", "dns history",
@@ -544,6 +578,7 @@ func capabilities() []capability {
 					"(docs/architecture/network-security-monitoring.md).",
 				"Full rows 365 days; *_hourly rollups kept forever for patterns over months.",
 				"technitium: every Sofia DNS lookup with blocked or not: Technitium's, and the home LAN's from AdGuard Home on the Flint (instance agh) since 2026-12-26.",
+				"DNS lookups older than 14 days are only here: Technitium's Postgres dns_logs keeps 14 days (ADR-0062).",
 				"london_*: the London Flint since 2026-12-04, keyed by device MAC: london_flows (one row per connection: app, SNI, JA4), " +
 					"london_apps (bytes per app), london_dns (dnsmasq lookups and answers). Queries: docs/runbooks/network-ids.md, \"London DPI\".",
 				"Viktor only: it shows what every device looks up and connects to.",

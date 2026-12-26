@@ -1,0 +1,87 @@
+# QEMU guest agent (os-qemu-guest-agent), so the Proxmox host can run
+# `qm guest exec 100 -- <cmd>` inside OPNsense with its network down. The
+# break-glass host reaches VMs only that way (stacks/breakglass/agent/bin/vmexec,
+# docs/runbooks/breakglass-host.md). VM 100's `agent` flag is in stacks/opnsense.
+#
+# qemu-ga talks over the virtio-serial port /dev/vtcon/org.qemu.guest_agent.0.
+# QEMU adds that port only when the VM starts with the flag set, so the agent
+# runs from the first cold start of VM 100 after the flag (a stop and start on
+# the Proxmox host; a reboot from inside the guest keeps the old QEMU process).
+# Until then the service is enabled and stays stopped.
+#
+# The plugin is installed with pkg and registered the way the firmware's
+# install.sh does it. install.sh itself refuses every plugin while the core
+# lags the repository (26.7.8 against 26.7.11 on 2026-12-26), and a core update
+# is its own decision. The dry run below makes sure the install adds packages
+# and changes none.
+- name: Check whether os-qemu-guest-agent is installed
+  ansible.builtin.command: pkg info -e os-qemu-guest-agent
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: opn_qga_pkg
+
+- name: Dry-run the plugin install
+  ansible.builtin.command: pkg install -n os-qemu-guest-agent
+  check_mode: false
+  changed_when: false
+  # pkg -n exits 1 when it would install something.
+  failed_when: opn_qga_dryrun.rc not in [0, 1]
+  register: opn_qga_dryrun
+  when: opn_qga_pkg.rc != 0
+
+- name: The install only adds packages
+  ansible.builtin.assert:
+    that: opn_qga_dryrun.stdout is not search('UPGRADED|DOWNGRADED|REINSTALLED|REMOVED|DELETED')
+    fail_msg: "pkg would change installed packages: {{ opn_qga_dryrun.stdout }}"
+  when: opn_qga_pkg.rc != 0
+
+- name: Install os-qemu-guest-agent
+  ansible.builtin.command: pkg install -y os-qemu-guest-agent
+  when: opn_qga_pkg.rc != 0 and not ansible_check_mode
+  changed_when: true
+
+- name: Register the plugin with the firmware
+  ansible.builtin.command: /usr/local/opnsense/scripts/firmware/register.php install os-qemu-guest-agent
+  when: opn_qga_pkg.rc != 0 and not ansible_check_mode
+  changed_when: true
+
+# No RPC is blocked: guest-exec and guest-file-* are what break-glass needs.
+- name: QEMU guest agent settings
+  opnsense_mvc:
+    mode: settings
+    controller: qemuguestagent/settings
+    item_root: qemuguestagent
+    settings:
+      general:
+        Enabled: true
+        LogDebug: false
+        DisabledRPCs: ""
+    reconfigure: qemuguestagent/service/reconfigure
+  when: not (ansible_check_mode and opn_qga_pkg.rc != 0)
+
+- name: Check for the guest agent's virtio-serial port
+  ansible.builtin.stat:
+    path: /dev/vtcon/org.qemu.guest_agent.0
+  register: opn_qga_port
+
+# The settings reconfigure starts it when the port exists; at boot rc does.
+- name: Read the qemu-ga status
+  ansible.builtin.command: configctl qemuguestagent status
+  check_mode: false
+  changed_when: false
+  register: opn_qga_status
+  when: opn_qga_port.stat.exists
+
+- name: qemu-ga runs once VM 100 has the port
+  ansible.builtin.assert:
+    that: opn_qga_status.stdout is search('is running')
+    fail_msg: "qemu-ga is not running: {{ opn_qga_status.stdout }}"
+  when: opn_qga_port.stat.exists
+
+- name: Say what activation still needs
+  ansible.builtin.debug:
+    msg: >-
+      No /dev/vtcon/org.qemu.guest_agent.0 yet: qemu-ga starts on the next cold
+      start of VM 100 (qm shutdown and qm start on the Proxmox host).
+  when: not opn_qga_port.stat.exists

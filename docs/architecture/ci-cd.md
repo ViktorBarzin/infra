@@ -280,7 +280,8 @@ Woodpecker is **deploy + cluster-touching steps only**:
 | Pipeline | File | Purpose |
 |----------|------|---------|
 | per-app deploy | `.woodpecker/deploy.yml` (each repo) | `kubectl set image` + Slack notify (event: **manual**) |
-| terragrunt apply | `.woodpecker/default.yml` | Changed-stacks apply on push to master (runs in `infra-ci`). When a push changes a host or ingress line in any stack other than `cloud`, `stacks/cloud` is appended to the END of the app list, because its `cloud-managed-ingress` policy embeds the live host list read at plan time (`stacks/cloud/taken_hosts.tf`); without it cloud stayed drifted until DriftUnaddressed fired. A push that changes a file outside `stacks/` and `modules/` also applies every stack whose `.tf` reads that file through a `"/../<path>"` reference (for example `scripts/kured-lock.sh` and `scripts/update_k8s.sh` in `k8s-version-upgrade`, `scripts/cloud-drain-handoff.sh` in `kured`, `scripts/workstation/roster.yaml` in `vault` and `t3code`); before 2026-12-19 such a push applied none of them and the stack stayed drifted. When `rbac` is applied, `k8s-dashboard` is appended to the app list, because its token injector reads rbac's `k8s-user-roles` ConfigMap and the owners' dashboard token Secrets at plan time. Applies Tier-0 `vault` like any other platform stack since 2026-10-10 (ADR-0030 decision 11, software-currency design "Groundwork"), so Vault chart bumps land through CI. The `ci` Vault role carries two policies, defined in `stacks/vault/main.tf`: `ci` (KV reads, DB static creds for `scripts/tg`, the tofu-state Transit key, a deny on `secret/claude-breakglass/*`) and `ci-vault-admin` (the paths the vault stack manages: ACL policies, mounts, auth backends and their roles, audit devices, identity groups and entities, database and kubernetes engine config, the tofu-state and sops-state-<namespace> Transit keys, and `secret/vault`). Write access to `sys/policies/acl` makes that admin in effect, which the design lists as an accepted risk. The role no longer carries `terraform-state`, because that policy denies `secret/data/vault` and a deny overrides grants from other policies. Before 2026-10-10 vault was skipped, and from 2026-09-02 (infra#84) the skip was recorded: a Slack post and the `ci_stack_pending_human_apply` gauge, which `CIStackPendingHumanApply` alerts on after 2h. The reporting, the gauge and the alert were removed on 2026-10-19, since no stack is skipped any more. For git-stored (Tier-0) states, `scripts/tg` commits the new state itself during the apply, and the final step pushes whatever commits `origin/master` lacks, even when nothing else is staged. Before 2026-09-27 that step exited on "No changes to commit" and the state commit was lost with the workspace, so dbaas, cnpg, external-secrets and platform had no state commit on master after 09-16 and dbaas planned as drifted after being applied. Since 2026-10-10 the same step runs the Renovate rails (`scripts/renovate-rails`: gate, backup snapshot, verify Job, revert on failure) for renovate-bot commits; see `docs/runbooks/renovate.md` "Rails" |
+| terragrunt apply | `.woodpecker/default.yml` | Changed-stacks apply on push to master (runs in `infra-ci`). When a push changes a host or ingress line in any stack other than `cloud`, `stacks/cloud` is appended to the END of the app list, because its `cloud-managed-ingress` policy embeds the live host list read at plan time (`stacks/cloud/taken_hosts.tf`); without it cloud stayed drifted until DriftUnaddressed fired. A push that changes a file outside `stacks/` and `modules/` also applies every stack whose `.tf` reads that file through a `"/../<path>"` reference (for example `scripts/kured-lock.sh` and `scripts/update_k8s.sh` in `k8s-version-upgrade`, `scripts/cloud-drain-handoff.sh` in `kured`, `scripts/workstation/roster.yaml` in `vault` and `t3code`); before 2026-12-19 such a push applied none of them and the stack stayed drifted. When `rbac` is applied, `k8s-dashboard` is appended to the app list, because its token injector reads rbac's `k8s-user-roles` ConfigMap and the owners' dashboard token Secrets at plan time. Applies Tier-0 `vault` like any other platform stack since 2026-10-10 (ADR-0030 decision 11, software-currency design "Groundwork"), so Vault chart bumps land through CI. The `ci` Vault role carries two policies, defined in `stacks/vault/main.tf`: `ci` (KV reads, DB static creds for `scripts/tg`, the tofu-state Transit key, a deny on `secret/claude-breakglass/*`) and `ci-vault-admin` (the paths the vault stack manages: ACL policies, mounts, auth backends and their roles, audit devices, identity groups and entities, database and kubernetes engine config, the tofu-state and sops-state-<namespace> Transit keys, and `secret/vault`). Write access to `sys/policies/acl` makes that admin in effect, which the design lists as an accepted risk. The role no longer carries `terraform-state`, because that policy denies `secret/data/vault` and a deny overrides grants from other policies. Before 2026-10-10 vault was skipped, and from 2026-09-02 (infra#84) the skip was recorded: a Slack post and the `ci_stack_pending_human_apply` gauge, which `CIStackPendingHumanApply` alerts on after 2h. The reporting, the gauge and the alert were removed on 2026-10-19, since no stack is skipped any more. For git-stored (Tier-0) states, `scripts/tg` commits the new state itself during the apply, and the final step pushes whatever commits `origin/master` lacks, even when nothing else is staged. Before 2026-09-27 that step exited on "No changes to commit" and the state commit was lost with the workspace, so dbaas, cnpg, external-secrets and platform had no state commit on master after 09-16 and dbaas planned as drifted after being applied. Since 2026-10-10 the same step runs the Renovate rails (`scripts/renovate-rails`: gate, backup snapshot, baseline) for renovate-bot commits, and since 2026-12-26 hands the verify Job and the revert to a manual-event pipeline after the state push; see `docs/runbooks/renovate.md` "Rails". The diff base is the previous push pipeline's commit, read from the Woodpecker API when `CI_PREV_PIPELINE_EVENT` is not `push`, because `CI_PREV_COMMIT_SHA` comes from the previous pipeline of any event (a manual or cron pipeline on repo 82 would otherwise move it). A stack whose state lock is still held after a 10-minute wait fails the step; the red verdict comes after the state push and the hand-off. Every CI push to master ends in a commit with the CI skip marker, with fetch, rebase and 3 retries (`renovate-rails push`). The step holds the ConfigMap lock `woodpecker/infra-apply-lock` from its first apply to the state push and, once it holds it, rebases onto the newest master, so it never applies beside a Renovate verify pipeline's revert |
+| Renovate verify | `.woodpecker/renovate-verify.yml`, `.woodpecker/renovate-redispatch.yml` | Manual-event pipeline (`PIPELINE=renovate-verify`, `RAILS_HANDOFF=renovate-rails-<n>`) the push pipeline starts per Renovate hand-off: checks out the pinned commit, runs the verify, reverts on the newest master on failure, pushes, deletes the hand-off ConfigMap. Pushes do not cancel it. Runs on repo 1 (the GitHub registration; the CI token cannot start pipelines on repo 82), timeout 120 minutes. The hourly cron `renovate-rails-redispatch` (repo 1, `47 * * * *`, API-created) restarts a verify that ended before its verdict. Runbook: `docs/runbooks/renovate.md` "Rails" |
 | certbot | `.woodpecker/renew-tls.yml` | TLS renewal cron. Schedule `@weekly` (Sunday 00:00). Each run issues the `*.viktorbarzin.me` wildcard with a new ECDSA P-384 key (`scripts/renew-tls.sh`, `--elliptic-curve secp384r1`; P-256 until 2026-12-06, changed because the NSA post-quantum advisory flags curves below P-384). The script does not print its auth hooks, the Cloudflare token or the key. The run writes the certificate and key to Vault `secret/tls` (the only KV path the `ci` policy may write for it), forces a sync of the ExternalSecret `kyverno/tls-secret`, waits until that clone source holds the new certificate, then writes `tls-secret` in every other namespace except `kube-*`. No stack state holds the key since 2026-12-07 (ADR-0046) |
 | drift-detection | `.woodpecker/drift-detection.yml` | Terraform drift, **`0 4 * * *`** (was `@daily`/00:00 until 2026-08-16, which collided with `renew-tls`). Runs in `infra-ci`. Plans every stack including Tier-0 `vault` (skipped until 2026-10-10, when the `ci` role had no Vault-admin rights). Holds kured's node lock as `drift-detection` while it plans (since 2026-12-15: the run sits in kured's 02:00-06:00 London reboot window, and a drain that evicted the Woodpecker agent left the run dead with nothing pushed). Re-plans drifted stacks against current master before reporting, and lists the changed **resources** per stack via `scripts/drift-report.py` — see "Reading a drift report" below. |
 | provision-user | `.woodpecker/provision-user.yml` | Add namespace-owner user from Vault spec |
@@ -292,6 +293,33 @@ Woodpecker is **deploy + cluster-touching steps only**:
 | breakglass-infra-ci | `.woodpecker/breakglass-infra-ci.yml` | **Manual** ghcr pull-and-save of infra-ci to the registry VM |
 
 **No build/test pipeline exists on any repo.** Do not (re)introduce one.
+
+### Pipeline and log retention
+
+Woodpecker has no retention of its own (upstream issue #1068), so every
+pipeline and its step logs stay in the `woodpecker` database on
+`pg-cluster-v18` until something deletes them. On 2026-12-26 the
+`log_entries` table held 13 million rows and 2.8 GB, 97% of the database, all
+of it in the nightly `pg_dump`.
+
+The CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
+20:00 UTC) runs `woodpecker-cli pipeline purge --older-than 720h --keep-min 50`
+for every repo on the server, both forges, from the admin list `GET /api/repos`.
+It deletes pipelines older than 30 days and always keeps each repo's newest 50.
+Deleting a pipeline deletes its workflows, steps and log rows. Running and
+pending pipelines are skipped. It uses the admin token `woodpecker_api_token`
+from Vault `secret/ci/global` through the ExternalSecret `woodpecker-log-purge`,
+and the in-cluster Service, because the public ingress answers 429 after a few
+hundred calls. For a dry run, run `stacks/woodpecker/log-purge.sh` on the
+devvm with `DRY_RUN=1`, `WOODPECKER_CLI` set to a local `woodpecker-cli`
+v3.19.0 binary, `WOODPECKER_SERVER` set to a port-forward of
+`svc/woodpecker-server`, and the token in `WOODPECKER_TOKEN`. It lists what it
+would delete per repo and pushes nothing.
+
+Each run pushes `woodpecker_log_purge_*` to the Pushgateway (job
+`woodpecker-log-purge`). `WoodpeckerLogPurgeStale` fires after 50 h without a
+clean run. Postgres reuses the freed pages instead of shrinking the table
+files, so the table's size on disk stays flat while the dump shrinks.
 
 ### Reading a drift report (2026-08-16)
 
@@ -413,10 +441,13 @@ state lock` failures and push-supersede "killed" runs.
   `next_exec` stays put). Send `"enabled": true`, then `GET` the cron to check.
   `router-provision` was created that way on 2026-12-19 and raised
   `RouterProvisionStale` until it was switched on with `PATCH {"enabled":true}`.
-- **Lock-skip matches both tiers**: a stack whose apply hits a lock is SKIPPED,
-  not failed. The grep now matches the Tier-0 Vault message (`is locked by`) **and**
-  the Tier-1 PG-backend message (`Error acquiring the state lock` / `already
-  locked`) — the PG case was previously miscounted as a hard failure.
+- **Locks wait, then fail** (since 2026-12-26): `scripts/tg` waits up to 10
+  minutes on both tiers in CI (`TG_LOCK_TIMEOUT=10m` for the Tier-1 PG lock,
+  `TG_VAULT_LOCK_WAIT=600` for the Tier-0 Vault lock a person holds; CI reads
+  that lock and does not take it). A stack still locked after the wait fails the
+  step and is listed in `.apply_locked`; the grep matches the Tier-0 message (`is
+  locked by`) and the Tier-1 ones (`Error acquiring the state lock` / `already
+  locked`). Until then such a stack was a green SKIPPED that nothing re-applied.
 - **Transient retry** (bounded, 3 attempts): only provider-registry download
   timeouts (`Failed to install provider` / `Client.Timeout`) and Vault 5xx are
   retried. Config errors (missing arg, invalid index) and helm `atomic` timeouts
@@ -620,12 +651,41 @@ the homelab's at run time:
 - otherwise, or when GitHub refuses the job for billing, it dispatches with
   `runner=homelab` and starts the infra pipeline `.woodpecker/gha-runner.yml`;
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
-  one slot, label `builder=true`) and registers one-shot self-hosted runners
-  (image `ghcr.io/viktorbarzin/gha-runner`, source `images/gha-runner/`) next to
-  a Docker-in-Docker service until no `homelab` job of the repo waits. It
-  starts no job after 25 minutes: Woodpecker kills the pipeline at repo 1's
-  60-minute timeout, and a build job may take 30. A job still waiting then
-  goes to the gha-runner pipeline that ci-route queued for it.
+  two slots since 2026-12-26, label `builder=true`) and registers one-shot
+  self-hosted runners (image `ghcr.io/viktorbarzin/gha-runner`, source
+  `images/gha-runner/`) next to a Docker-in-Docker service until no `homelab`
+  job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
+  job after 25 minutes: Woodpecker kills the pipeline at repo 1's 60-minute
+  timeout, and a build job may take 30. A job still waiting then goes to the
+  gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
+  can register a runner for the same job; a runner that gets no job in 60
+  seconds is stopped and deregistered.
+- the builder agent's pipeline volumes are on the SAS pool
+  (`proxmox-lvm-sas`, 40G, thin). Docker-in-Docker keeps its data there
+  (`--data-root`) and the runner's work folder (checkouts, installs) is
+  `/woodpecker/runner-work` on it, so fallback builds and tests do not write
+  to sdc, which etcd shares. The runner gets that path in its JIT config
+  (`RUNNER_WORK_FOLDER`), never through a symlink: actions/checkout scopes its
+  credentials with `includeIf gitdir:` on the path the runner uses, so a
+  symlink made every fallback checkout fail (2026-12-26). That was the reason for one slot, and with
+  one slot fallback builds queued for up to 33 minutes (p90, 2026-12-23..26).
+  A Proxmox CSI volume attaches to one node, so every pod of the builder
+  agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);
+  while node4 is drained, fallback builds wait Pending. DinD pulls Docker Hub
+  images through the registry VM's mirror (`10.0.20.10:5000`).
+- image builds on the fallback runner go to one shared BuildKit daemon,
+  `buildkitd` in namespace `woodpecker` (`stacks/woodpecker/buildkitd.tf`),
+  whose layer cache stays on its own 60Gi SAS volume (GC under 40 GB, not
+  backed up: rebuildable). A workflow that sees `runner=homelab` points
+  `docker/setup-buildx-action` at it (`driver: remote`, `endpoint:
+  tcp://buildkitd.woodpecker.svc.cluster.local:1234`) and sets no
+  `cache-from`/`cache-to`; on GitHub's runners it keeps `type=gha`. app-kit's
+  template has this shape. Before, each fallback build pulled the Actions
+  cache over the home internet link and pushed it back, 1-5 minutes per
+  image. Only the `run-jobs` step of Woodpecker repo 1 may connect
+  (NetworkPolicy `buildkitd`), because the daemon is privileged and its cache
+  is shared. If it is down, fallback image builds fail and `BuildkitdDown`
+  fires; there is no fallback to DinD.
 - the DinD service is `privileged`, which Woodpecker's linter allows only in a
   repo trusted for `security`. The linter checks every file in `.woodpecker/`
   on every pipeline, not only the workflows whose `when` matches, so **both**

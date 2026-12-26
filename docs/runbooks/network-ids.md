@@ -143,9 +143,12 @@ homelab netsec sql "SELECT max(ts), max(dlid) FROM netsec.technitium"
   refreshed yet (15 minutes); it heals on its own.
 - No new rows in Postgres either: Technitium's query logging stopped
   (`docs/architecture/dns.md`, "Query Logging").
-- An empty `netsec.technitium` (lost volume): the job refuses to run. Backfill
-  once as the admin in 2,000,000-dlid chunks, not through the job, because a
-  big copy as `netsec_writer` would use up the hourly quota Vector shares:
+- An empty `netsec.technitium` (lost volume): the job refuses to run. Restore
+  `netsec` from the ClickHouse backup first (`docs/runbooks/restore-claude-sessions.md`):
+  Postgres keeps only 14 days (ADR-0062), so it cannot give back anything
+  older. Then backfill the rest once as the admin in 2,000,000-dlid chunks, not
+  through the job, because a big copy as `netsec_writer` would use up the
+  hourly quota Vector shares:
 
 ```sh
 P=$(kubectl get pods -n claude-sessions -o name | grep clickhouse)

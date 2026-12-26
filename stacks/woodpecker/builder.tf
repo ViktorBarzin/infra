@@ -1,11 +1,17 @@
-# A third Woodpecker agent with one workflow slot and the label builder=true.
+# A third Woodpecker agent with two workflow slots and the label builder=true.
 #
-# The gha-runner pipeline (.woodpecker/gha-runner.yml) asks for this label, so
-# cluster builds run one at a time: their Docker-in-Docker IO lands on the sdc
-# spindle that also holds etcd. The two chart agents never carry the label, so
-# they never take a gha-runner workflow. This agent also takes ordinary
-# unlabelled workflows when it is idle. Plan:
-# docs/plans/2026-11-26-gha-quota-fallback.md.
+# The gha-runner pipeline (.woodpecker/gha-runner.yml) asks for this label.
+# The two chart agents never carry the label, so they never take a gha-runner
+# workflow. This agent also takes ordinary unlabelled workflows when it is
+# idle. Plan: docs/plans/2026-11-26-gha-quota-fallback.md.
+#
+# Until 2026-12-26 it had one slot, because Docker-in-Docker IO landed on the
+# sdc spindle that also holds etcd, and fallback builds queued behind it (p90
+# 33 minutes, 2026-12-23..26). Now each pipeline volume is on the SAS pool
+# (proxmox-lvm-sas), Docker-in-Docker and the runner work there, and image
+# builds go to buildkitd (buildkitd.tf), so two run at once. A Proxmox CSI
+# volume attaches to one node, and a pipeline's service and steps must share
+# it, so every pod of this agent runs on one CI node.
 #
 # The chart (3.7.5) renders one agent StatefulSet with one set of env, so this
 # agent is its own resource with the same settings as the chart agents.
@@ -74,8 +80,14 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             value = "false"
           }
           env {
+            name  = "WOODPECKER_BACKEND_K8S_STORAGE_CLASS"
+            value = "proxmox-lvm-sas"
+          }
+          # Holds Docker-in-Docker's images and the runner's checkout; thin, so
+          # only what a pipeline writes is allocated.
+          env {
             name  = "WOODPECKER_BACKEND_K8S_VOLUME_SIZE"
-            value = "10G"
+            value = "40G"
           }
           env {
             name  = "WOODPECKER_BACKEND_K8S_PULL_SECRET_NAMES"
@@ -83,11 +95,11 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
           }
           env {
             name  = "WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR"
-            value = local.ci_node_selector
+            value = local.builder_node_selector
           }
           env {
             name  = "WOODPECKER_MAX_WORKFLOWS"
-            value = "1"
+            value = "2"
           }
           env {
             name  = "WOODPECKER_AGENT_LABELS"

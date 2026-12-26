@@ -17,7 +17,7 @@ Until 2026-10 two other systems handled app images: Keel rolled live Deployments
 
 Design: `docs/plans/2026-10-09-software-currency-design.md` ("Ownership of versions", "Phase 3"). Decision: ADR-0030. Operations: `docs/runbooks/renovate.md`.
 
-Renovate runs as a CronJob in `stacks/renovate` every hour (`17 * * * *`, since 2026-11-05) and skips a run while an infra pipeline is running, so each run lands at most one bump. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The infra pipeline applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate, a snapshot, a verify and a revert.
+Renovate runs as a CronJob in `stacks/renovate` every hour (`17 * * * *`, since 2026-11-05) and skips a run while an infra push pipeline is running, so each run lands at most one bump. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The infra push pipeline applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the push pipeline starts after its state push, so a later push neither cancels the 10-minute watch nor waits for it (ADR-0030, amendment 2026-12-26).
 
 ```mermaid
 flowchart TD
@@ -26,8 +26,8 @@ flowchart TD
   P --> G{upgrade gate:<br/>blocking alerts clear?}
   G -->|no, after 10 min| H[revert, no ignore entry<br/>Slack: held]
   G -->|yes| S[snapshot: the stack's *-backup CronJobs<br/>+ etcd for chart bumps]
-  S --> A[terragrunt apply]
-  A --> V[scripts/verify/run per stack]
+  S --> A[terragrunt apply, state push]
+  A -->|hand-off ConfigMap,<br/>verify pipeline| V[scripts/verify/run per stack]
   V -->|pass| OK[marker moves on]
   V -->|fail| F[revert + ignore entry<br/>apply reverted tree<br/>Slack names the snapshot]
   F --> I[broken issue on viktor/infra<br/>fixer agent fixes the cause<br/>and removes the ignore entry]

@@ -12,6 +12,19 @@
 # counted in post_boot_reconcile_priority_stuck instead of being deleted again.
 # Viktor chose this reconciler over making the webhook mandatory
 # (failurePolicy=Fail would block ALL pod creation whenever Kyverno is down).
+#
+# INJECTION PROBE, added 2026-12-26: a ready admission-controller Deployment
+# does not prove the webhook mutates. On the R730 restart night (2026-12-26)
+# the job deleted ~50 pods between 01:00 and 02:00 UTC while readyReplicas
+# was >= 1, every replacement came back without a class again, and the loop
+# guard then pinned all those owners for 24h: 22 pods, among them traefik's
+# auth-proxy, technitium-secondary and every kured/tetragon/alloy/node-exporter
+# DaemonSet pod recreated at the 07:44 boot, ran at priority 0 all day
+# (PodWithoutPriorityClass). Before deleting anything the job now creates a
+# pod with dryRun=All in PROBE_NAMESPACE (tiered, so Kyverno must give it a
+# class; the webhooks are sideEffects NoneOnDryRun, so they run on a dry run)
+# and acts only when the answer carries a priorityClassName. Nothing is
+# persisted by a dry run. RBAC for it is a Role in that one namespace.
 # =============================================================================
 # See memory #10050. The ClusterPolicy `inject-dependency-init-containers`
 # (dependency-init-containers.tf) injects a busybox `wait-for-<host>`
@@ -151,6 +164,44 @@ resource "kubernetes_role" "post_boot_reconcile_state" {
   }
 }
 
+# Injection probe (2026-12-26): the job dry-run-creates one pod in this tiered
+# namespace to check that Kyverno is mutating before it recycles anything. The
+# script only ever sends dryRun=All, and the grant is limited to this namespace.
+variable "reconcile_probe_namespace" {
+  type        = string
+  default     = "monitoring"
+  description = "Tiered namespace (has a tier label and a LimitRange) where the injection probe dry-run-creates a pod. Must not be one the priority policy excludes."
+}
+
+resource "kubernetes_role" "post_boot_reconcile_probe" {
+  metadata {
+    name      = "post-boot-reconcile-probe"
+    namespace = var.reconcile_probe_namespace
+  }
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["create"]
+  }
+}
+
+resource "kubernetes_role_binding" "post_boot_reconcile_probe" {
+  metadata {
+    name      = "post-boot-reconcile-probe"
+    namespace = var.reconcile_probe_namespace
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.post_boot_reconcile_probe.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.post_boot_reconcile.metadata[0].name
+    namespace = kubernetes_namespace.kyverno.metadata[0].name
+  }
+}
+
 resource "kubernetes_role_binding" "post_boot_reconcile_state" {
   metadata {
     name      = "post-boot-reconcile-state"
@@ -204,7 +255,10 @@ Two checks, same safety gates:
    created in the very second a Kyverno pod was shutting down.
 
 Run every 10 min, it deletes such pods ONLY once Kyverno is healthy so their
-controller recreates them and the now-up webhook mutates them. For the priority
+controller recreates them and the now-up webhook mutates them. "Healthy" means
+a ready admission-controller AND a dryRun=All pod in PROBE_NAMESPACE coming
+back with a priority class: ready replicas alone did not prove the webhook was
+mutating on 2026-12-26. For the priority
 check a ConfigMap remembers which owners were recycled in the last 24h, so a
 pod Kyverno keeps failing to inject is reported as stuck, never deleted in a
 loop. Pure stdlib.
@@ -250,6 +304,8 @@ PRIORITY_EXCLUDED = {
 KNOWN_TIERS = {"0-core", "1-cluster", "2-gpu", "3-edge", "4-aux"}
 STATE_CONFIGMAP = os.environ.get("STATE_CONFIGMAP", "post-boot-reconcile-state")
 STATE_TTL_SECONDS = int(os.environ.get("STATE_TTL_SECONDS", "86400"))
+# A tiered namespace the injection probe dry-run-creates a pod in.
+PROBE_NAMESPACE = os.environ.get("PROBE_NAMESPACE", "monitoring")
 
 TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 CA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
@@ -290,6 +346,31 @@ def kyverno_ready():
               % (KYVERNO_NAMESPACE, KYVERNO_DEPLOYMENT, e), flush=True)
         return 0
     return int((dep.get("status", {}) or {}).get("readyReplicas", 0) or 0)
+
+
+def probe_pod():
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"generateName": "post-boot-reconcile-probe-",
+                     "namespace": PROBE_NAMESPACE},
+        "spec": {"containers": [{"name": "probe", "image": "busybox"}]},
+    }
+
+
+def injection_works():
+    """True only when Kyverno actually mutates a new pod right now: a
+    dryRun=All create in the tiered PROBE_NAMESPACE must come back with a
+    priorityClassName. Nothing is stored. Any error counts as not working
+    (fail-safe: never recycle into a webhook that is not injecting)."""
+    path = "/api/v1/namespaces/%s/pods?dryRun=All" % PROBE_NAMESPACE
+    try:
+        out = api("POST", path, probe_pod()) or {}
+    except Exception as e:  # noqa: BLE001
+        print("WARN: injection probe in %s failed: %s -> treating as NOT injecting"
+              % (PROBE_NAMESPACE, e), flush=True)
+        return False
+    return bool((out.get("spec", {}) or {}).get("priorityClassName"))
 
 
 def list_pods():
@@ -455,6 +536,16 @@ def main():
     ready = kyverno_ready()
     if ready < 1:
         print("kyverno not ready (readyReplicas=%d), skipping" % ready, flush=True)
+        push_metrics(restarted=0, found=0, ready=0, capped=0, success=1)
+        return
+    if not injection_works():
+        # Ready replicas but no mutation: the state on 2026-12-26 01:00-02:00
+        # UTC. A recycle now only recreates the pod unmutated and burns the
+        # owner's one try under the loop guard. ready=0 so the gauge says
+        # the job is waiting on Kyverno.
+        print("kyverno ready (readyReplicas=%d) but a dry-run pod in %s got no "
+              "priority class: webhook not injecting yet, skipping"
+              % (ready, PROBE_NAMESPACE), flush=True)
         push_metrics(restarted=0, found=0, ready=0, capped=0, success=1)
         return
     pods = list_pods()
@@ -640,6 +731,10 @@ resource "kubernetes_cron_job_v1" "post_boot_reconcile" {
               env {
                 name  = "KYVERNO_DEPLOYMENT"
                 value = "kyverno-admission-controller"
+              }
+              env {
+                name  = "PROBE_NAMESPACE"
+                value = var.reconcile_probe_namespace
               }
               env {
                 # Verified live: the Service is prometheus-prometheus-pushgateway

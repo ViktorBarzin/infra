@@ -10,8 +10,10 @@ variable "tls_secret_name" {
 }
 variable "cloudflare_zone_id" { type = string }
 
-# wifi: the London Wi-Fi role manager (Forgejo viktor/wifi,
-# docs/plans/2026-11-22-london-network-roles-design.md). Every London device is
+# wifi: the Device registry at devices.viktorbarzin.me (Forgejo viktor/wifi,
+# ADR-0059; first built as the London Wi-Fi role manager,
+# docs/plans/2026-11-22-london-network-roles-design.md). The old name
+# wifi.viktorbarzin.me serves /api/ for the routers and redirects pages. Every London device is
 # a guest until it has a role. People sign in here to give the device they are
 # on their role, Viktor moves any device, and the London Flint long-polls
 # /api/router/roles for the list (scripts/london-flint/london-roles).
@@ -37,15 +39,65 @@ locals {
   # the shared Traefik IP stays closed to guests, whose 192.168.8.0/24 source
   # would pass Traefik's local-only allowlist.
   lb_ip = "10.0.20.215"
-  host  = "wifi.viktorbarzin.me"
+  host  = "devices.viktorbarzin.me"
+  # The app's old name. Pages there redirect to local.host, but /api/ stays
+  # served without a redirect: the routers' site-agent SA_URL
+  # (scripts/site-agent/site-agent.sh, scripts/london-flint/provision.sh and
+  # scripts/sofia-flint/provision.sh) and London's legacy format call
+  # /api/router/ on this name, and their curl does not follow redirects.
+  legacy_host = "wifi.viktorbarzin.me"
+
+  # Shared by both nginx server blocks below.
+  # Browser error reports to GlitchTip's ingest endpoints, without the /_t/x
+  # prefix. Traefik's ingest path in stacks/rybbit does this for every other
+  # host; these names do not go through Traefik.
+  proxy_glitchtip_ingest = <<-EOT
+    location ~ ^/_t/x/api/[0-9]+/(envelope|store|minidump)/ {
+      rewrite ^/_t/x(/.*)$ $1 break;
+      proxy_pass http://glitchtip.glitchtip.svc.cluster.local;
+      proxy_http_version 1.1;
+      proxy_set_header Host glitchtip.glitchtip.svc.cluster.local;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $remote_addr;
+      proxy_set_header X-Forwarded-Proto https;
+    }
+  EOT
+  # Registry consumers are in-cluster only (consumer.cluster-only).
+  proxy_registry_deny = <<-EOT
+    location ^~ /api/registry/ {
+      return 403;
+    }
+  EOT
+  # The app itself, holding the router's 50 s long poll.
+  proxy_app = <<-EOT
+    proxy_pass http://wifi.wifi.svc.cluster.local:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 70s;
+    proxy_buffering off;
+  EOT
+  proxy_tls = <<-EOT
+    http2 on;
+    ssl_certificate     /tls/tls.crt;
+    ssl_certificate_key /tls/tls.key;
+    client_max_body_size 1m;
+  EOT
 }
 
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
   name         = "wifi"
-  display_name = "London Wi-Fi"
-  tier         = local.tiers.aux
+  display_name = "Devices"
+  host         = local.host
+  # Serves /api/ on the old name for the routers. Not a public origin: the
+  # routers send a bearer token, which passes the CSRF check on any host, and
+  # browsers there are redirected (legacy_redirect) before they sign in.
+  extra_hosts = [local.legacy_host]
+  tier        = local.tiers.aux
 
   image     = "ghcr.io/viktorbarzin/wifi"
   image_tag = var.image_tag
@@ -79,10 +131,12 @@ module "app" {
   ingress_from_namespaces = ["traefik", "wifi", "phpipam", "claude-sessions"]
 
   # The Traefik ingress stays for use from Sofia; the public name points at
-  # the proxy's own IP (cloudflare_dns_record.wifi), which shadows the wildcard.
+  # the proxy's own IP (cloudflare_dns_record.devices), which shadows the
+  # wildcard. The extra_hosts ingress serves /api/ on the old name; its pages
+  # redirect through legacy_redirect below.
   ingress = {
     dns_type             = "none"
-    homepage_description = "London Wi-Fi device roles"
+    homepage_description = "Device registry: names, owners and roles"
     homepage_icon        = "mdi-wifi-lock"
     homepage_group       = "Infrastructure"
   }
@@ -119,7 +173,7 @@ resource "kubernetes_manifest" "registry_api_block" {
     spec = {
       entryPoints = ["websecure"]
       routes = [{
-        match       = "Host(`${local.host}`) && PathPrefix(`/api/registry/`)"
+        match       = "(Host(`${local.host}`) || Host(`${local.legacy_host}`)) && PathPrefix(`/api/registry/`)"
         kind        = "Rule"
         priority    = 100000
         middlewares = [{ name = "deny-all", namespace = module.app.namespace }]
@@ -134,11 +188,67 @@ resource "kubernetes_manifest" "registry_api_block" {
   depends_on = [kubernetes_manifest.deny_all]
 }
 
+# Pages on the old name redirect to the same path and query on local.host:
+# 301 for a GET, 308 for anything else (Traefik `permanent`). /api/ is left to
+# the module's extra_hosts ingress, unredirected, for the routers. Priority
+# 9000 sits above the Ingress default (the rule's length) and below
+# stacks/rybbit's /_t/ ingest routes (10000), so error reports still reach
+# GlitchTip. Same pattern as stacks/tatkovagradina/demo-redirect.tf.
+resource "kubernetes_manifest" "legacy_redirect" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "legacy-redirect"
+      namespace = module.app.namespace
+    }
+    spec = {
+      redirectRegex = {
+        regex       = "^https?://[^/]+(.*)$"
+        replacement = "https://${local.host}$${1}"
+        permanent   = true
+      }
+    }
+  }
+}
+
+resource "kubernetes_manifest" "legacy_redirect_route" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "legacy-redirect"
+      namespace = module.app.namespace
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        match    = "Host(`${local.legacy_host}`) && !PathPrefix(`/api/`)"
+        kind     = "Rule"
+        priority = 9000
+        middlewares = [{
+          name      = "legacy-redirect"
+          namespace = module.app.namespace
+        }]
+        services = [{
+          kind = "TraefikService"
+          name = "noop@internal"
+        }]
+      }]
+      tls = { secretName = var.tls_secret_name }
+    }
+  }
+  depends_on = [kubernetes_manifest.legacy_redirect]
+}
+
 # --- Sign-in proxy on its own IP ---
 # nginx terminates TLS with the wildcard certificate and passes the client's
 # own address in X-Real-IP, which the app maps to a MAC from the Flint's lease
 # table. It holds the router's 50 s long poll, so the read timeout is 70 s.
 # It also forwards browser error reports under /_t/x/ to GlitchTip.
+# local.host is the default server, so a request without SNI or with an
+# unknown name still gets the app. The old name serves /api/ and the error
+# reports, and sends every page to local.host.
 resource "kubernetes_config_map" "proxy" {
   metadata {
     name      = "wifi-proxy"
@@ -147,38 +257,27 @@ resource "kubernetes_config_map" "proxy" {
   data = {
     "default.conf" = <<-EOT
       server {
-        listen 8443 ssl;
-        http2 on;
+        listen 8443 ssl default_server;
         server_name ${local.host};
-        ssl_certificate     /tls/tls.crt;
-        ssl_certificate_key /tls/tls.key;
-        client_max_body_size 1m;
-        # Browser error reports (the module's SENTRY_BROWSER_DSN points here).
-        # Traefik's Ingest path in stacks/rybbit does this for every other
-        # host; this host does not go through Traefik. Only GlitchTip's ingest
-        # endpoints, without the /_t/x prefix.
-        location ~ ^/_t/x/api/[0-9]+/(envelope|store|minidump)/ {
-          rewrite ^/_t/x(/.*)$ $1 break;
-          proxy_pass http://glitchtip.glitchtip.svc.cluster.local;
-          proxy_http_version 1.1;
-          proxy_set_header Host glitchtip.glitchtip.svc.cluster.local;
-          proxy_set_header X-Real-IP $remote_addr;
-          proxy_set_header X-Forwarded-For $remote_addr;
-          proxy_set_header X-Forwarded-Proto https;
+        ${indent(2, trimspace(local.proxy_tls))}
+        ${indent(2, trimspace(local.proxy_glitchtip_ingest))}
+        ${indent(2, trimspace(local.proxy_registry_deny))}
+        location / {
+          ${indent(4, trimspace(local.proxy_app))}
         }
-        # Registry consumers are in-cluster only (consumer.cluster-only).
-        location ^~ /api/registry/ {
-          return 403;
+      }
+      server {
+        listen 8443 ssl;
+        server_name ${local.legacy_host};
+        absolute_redirect off;
+        ${indent(2, trimspace(local.proxy_tls))}
+        ${indent(2, trimspace(local.proxy_glitchtip_ingest))}
+        ${indent(2, trimspace(local.proxy_registry_deny))}
+        location /api/ {
+          ${indent(4, trimspace(local.proxy_app))}
         }
         location / {
-          proxy_pass http://wifi.wifi.svc.cluster.local:3000;
-          proxy_http_version 1.1;
-          proxy_set_header Host $host;
-          proxy_set_header X-Real-IP $remote_addr;
-          proxy_set_header X-Forwarded-For $remote_addr;
-          proxy_set_header X-Forwarded-Proto https;
-          proxy_read_timeout 70s;
-          proxy_buffering off;
+          return 308 https://${local.host}$request_uri;
         }
       }
     EOT
@@ -278,8 +377,18 @@ resource "kubernetes_service" "proxy" {
   }
 }
 
-# Public A record with the private address: it resolves everywhere and routes
-# only from the home sites, like ingress_factory's "internal" type.
+# Public A records with the private address: they resolve everywhere and route
+# only from the home sites, like ingress_factory's "internal" type. The old
+# name keeps its record for the routers' /api/ calls.
+resource "cloudflare_dns_record" "devices" {
+  name    = local.host
+  content = local.lb_ip
+  proxied = false
+  ttl     = 1
+  type    = "A"
+  zone_id = var.cloudflare_zone_id
+}
+
 resource "cloudflare_dns_record" "wifi" {
   name    = "wifi"
   content = local.lb_ip

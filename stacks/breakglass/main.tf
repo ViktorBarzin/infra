@@ -25,6 +25,7 @@ module "vault_field" {
     pve_root_ssh_key     = { path = "breakglass", field = "pve_root_ssh_private_key" }
     pve_selftest_ssh_key = { path = "breakglass", field = "pve_selftest_ssh_private_key" }
     router_root_ssh_key  = { path = "breakglass", field = "router_root_ssh_private_key" }
+    pi_ssh_key           = { path = "breakglass", field = "pi_ssh_private_key" }
     idrac_username       = { path = "breakglass", field = "idrac_username" }
     idrac_password       = { path = "breakglass", field = "idrac_password" }
     selftest_gatus_token = { path = "breakglass", field = "selftest_gatus_token" }
@@ -156,6 +157,7 @@ resource "oci_core_instance" "breakglass" {
       pve_root_ssh_key     = local.vault.pve_root_ssh_key
       pve_selftest_ssh_key = local.vault.pve_selftest_ssh_key
       router_root_ssh_key  = local.vault.router_root_ssh_key
+      pi_ssh_key           = local.vault.pi_ssh_key
       idrac_username       = local.vault.idrac_username
       idrac_password       = local.vault.idrac_password
       selftest_gatus_token = local.vault.selftest_gatus_token

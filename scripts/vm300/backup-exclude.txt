@@ -7,3 +7,6 @@
 *\CachedData
 *.tmp
 *.log.*
+*\iVMS-4200 Site\UserData\Log
+*\iVMS-4200 Site\UserData\Dump
+*\iVMS-4200 Site\UserData\Temp
