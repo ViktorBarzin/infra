@@ -138,7 +138,7 @@ graph TB
 
 | Component | Version/Config | Location | Purpose |
 |-----------|---------------|----------|---------|
-| **Proxmox CSI plugin** | Helm chart `proxmox-csi-plugin` 0.5.12, app v0.20.0 (csi-provisioner v6.3.0, csi-resizer v2.2.1, csi-attacher v4.12.0) since 2026-10-10 | Namespace: proxmox-csi | Block storage via LVM-thin hotplug |
+| **Proxmox CSI plugin** | Helm chart `proxmox-csi-plugin` 0.5.17, controller app v0.23.0 (csi-provisioner v6.4.0, csi-resizer v2.3.0, csi-attacher v4.13.0). Renovate bumps the chart. Since 2026-12-26 the node plugin runs the upstream `edge` build pinned by digest, for the stale-path fstrim fix (infra#332), only while the chart ships app v0.23.0; the first v0.23.1 chart drops the override (`local.node_plugin_image` in `stacks/proxmox-csi/modules/proxmox-csi/main.tf`) | Namespace: proxmox-csi | Block storage via LVM-thin hotplug |
 | **StorageClass `proxmox-lvm`** | RWO, WaitForFirstConsumer | Cluster-wide | Non-sensitive stateful apps |
 | **StorageClass `proxmox-lvm-encrypted`** | RWO, WaitForFirstConsumer, LUKS2 | Cluster-wide | **All sensitive data** (databases, auth, email, passwords, git) |
 | Proxmox NFS (HDD) | LV `pve/nfs-data`, 4TB ext4 | 192.168.1.127:/srv/nfs | Bulk NFS data for all services |
