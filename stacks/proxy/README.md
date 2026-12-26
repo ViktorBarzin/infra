@@ -110,7 +110,8 @@ via NordVPN").
   the session in control, and its client takes control at the first click, so
   the phone takes it (`/api/room/control/take`) once signed in and whenever a
   gesture starts after another session took it; otherwise the remote pointer
-  stays put while the ring moves. The picture fills the screen, and a
+  ignores drags. The layer draws no pointer of its own: the arrow is the one
+  in the video (`show-pointer=true`). The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight

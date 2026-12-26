@@ -206,7 +206,6 @@
     cursor.x = (x - r.left) / r.width;
     cursor.y = (y - r.top) / r.height;
     mouse('mousemove');
-    drawCursor();
   }
 
   // ------------------------------------------------------------ remote input
@@ -269,7 +268,6 @@
     cursor.y = Math.min(1, Math.max(0, cursor.y + dy * g / r.height));
     followCursor();
     mouse('mousemove');
-    drawCursor();
     scheduleHit();
   }
 
@@ -298,7 +296,7 @@
             x: t.clientX, y: t.clientY, t: now, armedDrag: nearLast };
       cancelLong();
       longTimer = setTimeout(() => {
-        if (g.phase === 'one' && !g.armedDrag) { click(2); g.phase = 'done'; pulse(); }
+        if (g.phase === 'one' && !g.armedDrag) { click(2); g.phase = 'done'; }
       }, LONG_PRESS_MS);
     } else if (ts.length === 2) {
       cancelLong();
@@ -345,7 +343,6 @@
         zoom.ty = c.y - b.top - zoom.s * py;
         clampZoom();
         applyZoom();
-        drawCursor();
       }
       g.c = c;
     }
@@ -364,7 +361,6 @@
       scheduleHit();
     } else if (g.phase === 'two' && now - g.start < TAP_MS * 1.5) {
       click(2);
-      pulse();
     } else if (g.phase === 'scroll') {
       wheelAcc = { x: 0, y: 0 };
       scheduleHit(300);
@@ -521,25 +517,6 @@
       clampZoom();
       applyZoom();
     }
-    drawCursor();
-  }
-
-  // ------------------------------------------------------------------- cursor
-  const ring = document.createElement('div');
-  ring.className = 'tp-cursor';
-  function drawCursor() {
-    if (!overlay || mode !== 'trackpad' || !document.documentElement.classList.contains('tp-ready')) {
-      ring.style.display = 'none';
-      return;
-    }
-    const c = cursorClient();
-    ring.style.display = 'block';
-    ring.style.transform = 'translate(' + c.x + 'px,' + c.y + 'px)';
-  }
-  function pulse() {
-    ring.classList.remove('tp-pulse');
-    void ring.offsetWidth;
-    ring.classList.add('tp-pulse');
   }
 
   // ------------------------------------------------------------------ toolbar
@@ -582,7 +559,6 @@
     bar.querySelector('[data-act=zoom]').hidden = zoom.s === 1;
     bar.querySelector('[data-act=fullscreen]').hidden = standalone() || !!document.fullscreenElement;
     if (mode !== 'trackpad' && zoom.s !== 1) { zoom.s = 1; clampZoom(); applyZoom(); }
-    drawCursor();
   }
 
   bar.addEventListener('click', (e) => {
@@ -750,9 +726,9 @@
 
   // ------------------------------------------------------------------ control
   // neko sends pointer moves only from the session in control, and the stock
-  // client takes control at its first click. Until then the ring moved but the
-  // remote pointer stayed where it was, and the first tap clicked away from the
-  // arrow. So the phone takes control once it is signed in, and again when a
+  // client takes control at its first click. Until then the remote pointer
+  // ignored drags, and the first tap clicked away from where the phone had
+  // moved it. So the phone takes control once it is signed in, and again when a
   // gesture starts after another session took it (checked at most every 10 s).
   let me = null, hostChecked = 0;
   async function ensureHost(force) {
@@ -768,7 +744,7 @@
     if (!c || c.host_id === me) return;
     if (await neko('POST', '/room/control/take')) {
       log('host', { from: c.host_id ? 'other' : 'none' });
-      // the moves made meanwhile were dropped: put the pointer under the ring
+      // the moves made meanwhile were dropped: send the phone's position again
       setTimeout(() => { if (overlay && mode === 'trackpad') mouse('mousemove'); }, 300);
     }
   }
@@ -809,7 +785,7 @@
     const video = container.querySelector('video');
     if (video) {
       video.addEventListener('loadedmetadata', () => { scheduleHit(0); scheduleFit(300); });
-      // A new remote screen size: put the remote pointer back under the ring.
+      // A new remote screen size: send the phone's pointer position again.
       video.addEventListener('resize', () => {
         if (mode === 'trackpad' && video.videoWidth) mouse('mousemove');
         scheduleHit(0);
@@ -820,7 +796,7 @@
     setTimeout(() => ensureHost(true), 1500);
     // The client re-letterboxes the picture when the stream starts or the
     // remote resolution changes, without a window resize: follow it.
-    new ResizeObserver(() => { clampZoom(); applyZoom(); drawCursor(); }).observe(o);
+    new ResizeObserver(() => { clampZoom(); applyZoom(); }).observe(o);
     render();
     if (!attached) {
       attached = true;
@@ -840,7 +816,7 @@
     // nothing.
     root.style.setProperty('--tp-page-h', 8 * Math.max(screen.width, screen.height) + 'px');
     updateOrientation();
-    document.body.append(ring, bar, toast, chip, hint, pill);
+    document.body.append(bar, toast, chip, hint, pill);
     if (SWIPE) toMiddle();
     log('boot', { standalone: standalone() ? 1 : 0, brave: BRAVE ? 1 : 0, swipe: SWIPE ? 1 : 0,
                   w: window.innerWidth, h: window.innerHeight });
@@ -848,7 +824,7 @@
     new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
     attach();
     setTimeout(() => { if (!attached) log('no-player'); }, 30000);
-    const redraw = () => { clampZoom(); applyZoom(); drawCursor(); };
+    const redraw = () => { clampZoom(); applyZoom(); };
     let settle = null;
     const resized = () => {
       requestAnimationFrame(redraw);
@@ -862,7 +838,6 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleFit(300); });
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => { onViewport(); redraw(); });
-      window.visualViewport.addEventListener('scroll', drawCursor);
     }
   }
 

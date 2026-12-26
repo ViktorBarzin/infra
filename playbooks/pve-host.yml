@@ -990,19 +990,25 @@
     # folder covers them all. emo also holds a key in root's authorized_keys,
     # by Viktor's choice, so this is hygiene against the non-root login, not a
     # boundary against emo.
+    # /mnt/backup is 0710, not 0700: its group bits are the mask of the ACL
+    # that lets vm300-rest traverse it ("VM 300 backup" below), and group root
+    # has no members. 0700 would clear that mask, cut VM 300's backups off
+    # until the ACL task put it back, and leave every --check with a change.
     - name: Keep backup trees that hold secrets root-only
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ item.path }}"
         state: directory
         owner: root
         group: root
-        mode: "0700"
+        mode: "{{ item.mode }}"
       loop:
-        - /srv/nfs/meshcentral
-        - /mnt/backup
-        - /mnt/backup/meshcentral
-        - /mnt/backup/vzdump
-      when: item is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
+        - { path: /srv/nfs/meshcentral, mode: "0700" }
+        - { path: /mnt/backup, mode: "0710" }
+        - { path: /mnt/backup/meshcentral, mode: "0700" }
+        - { path: /mnt/backup/vzdump, mode: "0700" }
+      loop_control:
+        label: "{{ item.path }}"
+      when: item.path is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
       tags: backup-perms
 
     # ---- drive SMART -----------------------------------------------------------
