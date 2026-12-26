@@ -253,14 +253,16 @@ resource "kubernetes_deployment" "roundcubemail" {
             value = 587
           }
 
-          # DB Settings
+          # DB Settings. On the shared Postgres since 2026-12-26 (MySQL until
+          # then; docs/plans/2026-12-26-mysql-to-postgres-plan.md). The
+          # entrypoint defaults the name to roundcubemail and the port to 5432.
           env {
             name  = "ROUNDCUBEMAIL_DB_TYPE"
-            value = "mysql"
+            value = "pgsql"
           }
           env {
             name  = "ROUNDCUBEMAIL_DB_HOST"
-            value = var.mysql_host
+            value = var.postgresql_host
           }
           env {
             name  = "ROUNDCUBEMAIL_DB_USER"
@@ -270,7 +272,7 @@ resource "kubernetes_deployment" "roundcubemail" {
             name = "ROUNDCUBEMAIL_DB_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_manifest.roundcube_db.manifest.spec.target.name
+                name = kubernetes_manifest.roundcube_pg_db.manifest.spec.target.name
                 key  = "password"
               }
             }
