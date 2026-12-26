@@ -41,6 +41,18 @@
   const TOKEN = (location.hostname.match(/^proxy-([0-9a-f]{16,})\./) || [])[1] ||
     new URLSearchParams(location.search).get('pwd') || '';
 
+  // neko takes ?usr=&pwd= off the address once it has signed in. A tab opened
+  // again after the browser restarted then holds a session the server no longer
+  // knows and shows neko's sign-in form, which asks for a password nobody has.
+  // The password is the token in the hostname, so put the link back; this runs
+  // before the client reads the address.
+  const here = new URL(location.href);
+  if (TOKEN && !here.searchParams.has('pwd')) {
+    here.searchParams.set('usr', 'proxy');
+    here.searchParams.set('pwd', TOKEN);
+    history.replaceState(history.state, '', here);
+  }
+
   function api(path, params) {
     if (!TOKEN) return Promise.resolve(null);
     const q = new URLSearchParams(Object.assign({ t: TOKEN }, params || {}));

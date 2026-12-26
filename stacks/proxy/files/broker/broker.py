@@ -1026,11 +1026,20 @@ def create_browser(user, country, force=False):
         _apply("/api/v1/namespaces/%s/persistentvolumeclaims" % NS, _pvc_name(userkey), build_pvc(userkey))
         _apply("/api/v1/namespaces/%s/secrets" % NS, _br_name(userkey) + "-wg", build_br_secret(userkey, priv))
         body = build_br_pod(userkey, country, gw["idx"], wg_ip, gw["pubkey"], gw["endpoint_ip"], pub, token, owner=user)
-        for _ in range(30):   # wait out a terminating same-name pod (switch-country / recreate race)
-            st, _ = k8s("POST", "/api/v1/namespaces/%s/pods" % NS, body)
-            if st != 409:
+        # Wait for a terminating same-name pod (switch country, recreate) to be
+        # gone, then create once. Retrying the create on 409 instead charged the
+        # namespace quota on every attempt, and the quota controller only gives
+        # those charges back minutes later: six retries during a 33 s shutdown
+        # used up the 28Gi and the seventh was refused.
+        pod_path = "/api/v1/namespaces/%s/pods" % NS
+        for _ in range(120):
+            if k8s("GET", "%s/%s" % (pod_path, _br_name(userkey)))[0] == 404:
                 break
             time.sleep(1)
+        st, resp = k8s("POST", pod_path, body)
+        if st not in (200, 201, 202):
+            raise RuntimeError("browser pod create failed (HTTP %s): %s; launch again in a minute"
+                               % (st, (resp or {}).get("message", "")))
         _apply("/api/v1/namespaces/%s/services" % NS, _br_name(userkey), build_br_service(userkey))
         _apply("/apis/networking.k8s.io/v1/namespaces/%s/ingresses" % NS, _br_name(userkey),
                build_br_ingress(userkey, token))
