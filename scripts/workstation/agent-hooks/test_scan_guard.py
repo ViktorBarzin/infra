@@ -12,8 +12,10 @@ of one named transcript, and the same words inside quotes.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +23,21 @@ spec = importlib.util.spec_from_file_location("scan_guard", os.path.join(HERE, "
 scan_guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan_guard)
 check = scan_guard.check
+
+# /tmp/devvm-disk/scan.sh of 2026-12-26, verbatim. 55 minutes in it was still
+# under the first home and devvm-io-guard was clamping it; the installed hook
+# allowed both the script's body and `bash /tmp/devvm-disk/scan.sh`.
+SCAN_SH = """#!/bin/bash
+# one child directory at a time so the IO guard can stop a single step
+for h in /home/wizard /home/emo /home/ancamilea /home/ivanpetrov /home/persona /home/breakglass /var/lib /var/backups /var/log /opt /usr /root /srv /var/tmp; do
+  for c in "$h"/* "$h"/.[!.]*; do
+    [ -e "$c" ] || continue
+    s=$(sudo -n du -sxm "$c" 2>/dev/null | cut -f1)
+    echo "$s $c"
+  done
+done
+echo DONE
+"""
 
 T = "/home/wizard/.claude/projects/-home-wizard-code/0279788c-224d-481c-bc6a-1b6b3728b926.jsonl"
 
@@ -80,6 +97,31 @@ BLOCKED_WIDE = [
     "ls -R /",
     "while true; do du -sh ~; sleep 5; done",
     "{ find / -name x; } 2>/dev/null",
+    # 2026-12-26: the nested loop pasted as the command, and its pieces. The
+    # path reaches du only through loop variables.
+    SCAN_SH,
+    SCAN_SH.split("\n", 2)[2],
+    "for h in /home/emo; do for c in \"$h\"/* \"$h\"/.[!.]*; do s=$(sudo -n du -sxm \"$c\" | cut -f1); done; done",
+    "for d in /home/*; do du -sh \"$d\"; done",
+    "for u in wizard emo; do sudo du -sxm /home/$u; done",
+    "R=/; du -sh $R",
+    "for d in / ; do grep -rl x \"$d\"; done",
+    "B=/home; for u in emo; do D=\"$B/$u\"; du -sh \"$D\"; done",
+    "for x in emo; do o=/home/$x; du -sh $o; done",
+    "P=/home; P=$P/emo; du -sh $P",
+    # Another user's home is as big as one's own.
+    "sudo du -sh /home/emo",
+    "sudo bash -c 'du -sh /home/emo/* /home/emo/.[!.]*'",
+    "find /home/ancamilea -name x",
+    # Breadth: no single tree is the whole disk, but together they are.
+    "for h in /usr /var/lib /opt; do du -sh \"$h\"/*; done",
+    "du -sh /usr /opt /srv",
+    "for h in /var/lib /var/log /var/backups; do find \"$h\" -name x; done",
+    # A comment line used to hide everything after it from the hook.
+    "# measure the home\ndu -sh ~",
+    # A shell started on an inline command.
+    "bash -c 'du -sh ~'",
+    "nohup sh -c \"du -sh /\" > out 2>&1 &",
 ]
 
 BLOCKED_POSTGRES = [
@@ -212,6 +254,23 @@ ALLOWED = [
     "git grep -n foo",
     # Heredoc bodies are data.
     "python3 - <<'EOF'\nimport glob\n# grep -r foo ~/.claude/projects\nEOF",
+    # Narrow scans named one at a time, also in loops and inline shells.
+    "du -sh /var/lib/docker /var/lib/containerd",
+    "sudo du -sh /var/log",
+    "du -sh /var/log /var/backups",
+    "sudo du -sh /var/lib/*",
+    "for d in /var/lib/docker/*; do sudo du -sh \"$d\"; done",
+    "for d in node_modules dist .cache; do du -sh \"$d\"; done",
+    "for c in ~/code/infra/stacks/*; do du -sh \"$c\"; done",
+    "for f in *.py; do grep -n TODO \"$f\"; done",
+    "du -sh /home/wizard/code/infra",
+    "find /home/emo -maxdepth 1 -type d",
+    "# list the root\nls -la /",
+    "bash -c 'ls -la /'",
+    "bash -lc 'du -sh ~/code'",
+    # Reading or editing a script is not running it.
+    "cat /tmp/devvm-disk/scan.sh",
+    "grep -n du /tmp/devvm-disk/scan.sh",
     # Unparseable input is never blocked.
     "grep 'unterminated ~/.claude/projects",
 ]
@@ -252,7 +311,111 @@ class Blocks(unittest.TestCase):
         self.assertIn("from-var-D", hit)
 
 
+class Scripts(unittest.TestCase):
+    """A script file the command runs is read and checked like the command."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="scan-guard-test-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.scan = self.write("scan.sh", SCAN_SH)
+
+    def write(self, name, text, mode=0o755):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as f:
+            f.write(text.encode() if isinstance(text, str) else text)
+        os.chmod(path, mode)
+        return path
+
+    def test_running_the_scan_script_is_blocked(self):
+        for cmd in ["bash %s" % self.scan,
+                    self.scan,
+                    "bash %s > %s/sizes.txt 2>&1" % (self.scan, self.dir),
+                    "nohup bash %s > out 2>&1 &" % self.scan,
+                    "sudo -n bash %s" % self.scan,
+                    "timeout 3600 sh -x %s" % self.scan,
+                    "source %s" % self.scan,
+                    ". %s" % self.scan,
+                    "bash < %s" % self.scan,
+                    "sudo bash -s < %s" % self.scan,
+                    "cd %s && ./scan.sh > sizes.txt" % self.dir]:
+            with self.subTest(cmd=cmd):
+                hit = check(cmd)
+                self.assertIsNotNone(hit, cmd)
+                self.assertIn(self.scan, hit)
+                self.assertIn("narrow", hit)
+
+    def test_a_relative_script_resolves_against_the_session_cwd(self):
+        self.assertIsNotNone(check("sh scan.sh", cwd=self.dir))
+        self.assertIsNotNone(check("./scan.sh", cwd=self.dir))
+
+    def test_a_symlink_to_the_script_is_followed(self):
+        link = os.path.join(self.dir, "link.sh")
+        os.symlink(self.scan, link)
+        self.assertIsNotNone(check("bash " + link))
+
+    def test_a_script_that_runs_the_script_is_blocked(self):
+        outer = self.write("outer.sh", "#!/bin/sh\nset -e\nbash %s\n" % self.scan)
+        self.assertIsNotNone(check(outer))
+
+    def test_the_message_does_not_quote_the_script(self):
+        path = self.write("x.sh", "TOKEN=s3cr3t-marker\nsudo du -sh /home/emo\n")
+        hit = check("bash " + path)
+        self.assertIsNotNone(hit)
+        self.assertNotIn("s3cr3t-marker", hit)
+        self.assertNotIn("/home/emo", hit)
+
+    def test_narrow_scripts_run(self):
+        path = self.write("ok.sh", "#!/bin/bash\n# sizes\ndu -sh ~/code/infra\n"
+                                   "for d in /var/lib/docker/*; do du -sh \"$d\"; done\n")
+        self.assertIsNone(check("bash " + path))
+        self.assertIsNone(check(path))
+
+    def test_only_shell_scripts_are_read(self):
+        node = self.write("tool", "#!/usr/bin/env node\n// du -sh ~\n")
+        self.assertIsNone(check(node))
+        py = self.write("t.py", "import os\nos.system('du -sh ~')\n")
+        self.assertIsNone(check("python3 " + py))
+        binary = self.write("bin.sh", b"\x7fELF\x00\x00du -sh ~\n")
+        self.assertIsNone(check(binary))
+
+    def test_files_it_must_not_read(self):
+        big = self.write("big.sh", "#" * (scan_guard.SCRIPT_MAX + 1) + "\ndu -sh ~\n")
+        self.assertIsNone(check("bash " + big))
+        fifo = os.path.join(self.dir, "fifo.sh")
+        os.mkfifo(fifo)
+        self.assertIsNone(check("bash " + fifo))   # returns, does not wait on it
+        dev = os.path.join(self.dir, "zero.sh")
+        os.symlink("/dev/zero", dev)
+        self.assertIsNone(check("bash " + dev))
+        self.assertIsNone(check("bash %s/missing.sh" % self.dir))
+        self.assertIsNone(check("bash /proc/self/environ"))
+
+    def test_another_users_script_is_not_read(self):
+        real = os.geteuid
+        scan_guard.os.geteuid = lambda: real() + 1
+        self.addCleanup(setattr, scan_guard.os, "geteuid", real)
+        self.assertIsNone(check("bash " + self.scan))
+
+    def test_the_hook_reads_cwd_from_the_payload(self):
+        r = subprocess.run(
+            [sys.executable, os.path.join(HERE, "scan-guard.py")],
+            input=json.dumps({"tool_name": "Bash", "cwd": self.dir,
+                              "tool_input": {"command": "./scan.sh"}}),
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("BLOCKED by scan-guard", r.stderr)
+
+
 class Allows(unittest.TestCase):
+    def test_child_globs_use_the_working_directory(self):
+        for glob in ("*", "./*", ".[!.]*"):
+            cmd = "du -sh " + glob
+            self.assertIsNone(check(cmd, cwd="/home/owner/code"))
+            self.assertIsNotNone(check(cmd, cwd="/home/owner"))
+            self.assertIsNotNone(check("cd ~; " + cmd))
+        self.assertIsNotNone(check("du -sh /*"))
+
+
     def test_normal_work(self):
         for cmd in ALLOWED:
             with self.subTest(cmd=cmd):

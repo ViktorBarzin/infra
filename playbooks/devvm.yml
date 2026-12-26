@@ -2636,6 +2636,48 @@
             path: /etc/systemd/system/tmp.mount.bak-20260817
             state: absent
 
+    # Two private 1 GiB RAM disks for wizard's agent-evals runs (Viktor,
+    # 2026-12-26): Go test binaries and per-run cold caches stay off the
+    # throttled disk, and no run writes the shared ~/.cache/go-build. Why two
+    # of 1 GiB and what agent-evals must do on them:
+    # docs/architecture/devvm-agent-evals-scratch.md.
+    #
+    # fstab rather than mount units: the paths need no systemd escaping, and
+    # systemd still creates the mountpoints (and /run/agent-evals, root 0755)
+    # at every boot. nofail keeps a bad option from stopping a boot. Not
+    # noexec: go test runs the binaries it builds there. noswap needs Linux
+    # 6.4 or newer.
+    - name: Mount the agent-evals Go RAM disks
+      tags: [agent-evals-go]
+      vars:
+        devvm_agent_evals_go_owner: wizard
+        devvm_agent_evals_go_size: 1G
+        devvm_agent_evals_go_mounts: [/run/agent-evals/go-0, /run/agent-evals/go-1]
+      block:
+        - name: Look up the owner of the agent-evals RAM disks
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ devvm_agent_evals_go_owner }}"
+
+        # Root's, so the owner cannot swap a mountpoint for a symlink.
+        - name: Create the root-owned parent of the agent-evals RAM disks
+          ansible.builtin.file:
+            path: /run/agent-evals
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Mount each agent-evals RAM disk, now and at boot
+          ansible.posix.mount:
+            src: tmpfs
+            path: "{{ item }}"
+            fstype: tmpfs
+            opts: >-
+              size={{ devvm_agent_evals_go_size }},mode=0700,uid={{ ansible_facts['getent_passwd'][devvm_agent_evals_go_owner][1] }},gid={{ ansible_facts['getent_passwd'][devvm_agent_evals_go_owner][2] }},nodev,nosuid,nofail{{ ',noswap' if ansible_facts['kernel'] is version('6.4', '>=') else '' }}
+            state: mounted
+          loop: "{{ devvm_agent_evals_go_mounts }}"
+
     - name: Keep the journal in RAM
       tags: [journald]
       block:
