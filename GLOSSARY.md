@@ -511,7 +511,7 @@ The one place where **Known devices** are recorded and named. Every site router,
 _Avoid_: inventory (that is phpIPAM), IPAM, device database
 
 **Site reservation**:
-The fixed LAN address a **Known device** gets at one **Site**, recorded in the **Device registry** whether it was set there or on the site's router. A device has at most one per site. Its addresses at different sites differ, because each site has its own range. The address that stays the same everywhere is its tailnet address.
+The fixed LAN address one MAC of a **Known device** gets at one **Site**, recorded in the **Device registry** whether it was set there or on the site's router. Each MAC has at most one per site, so a device with two interfaces in use has two. Its addresses at different sites differ, because each site has its own range. The address that stays the same everywhere is its tailnet address.
 _Avoid_: static IP, central DHCP lease
 
 **Device role**:
