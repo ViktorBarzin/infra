@@ -5,7 +5,7 @@ deploymentStrategy:
     maxUnavailable: 1
 replicas: 1
 # Liveness on /healthz, which answers without the database; readiness stays on
-# the chart's /api/health, which checks MySQL. With liveness on /api/health a
+# the chart's /api/health, which checks the database. With liveness on /api/health a
 # MySQL move killed grafana: on the 2026-11-10 node3 drain MySQL was gone for
 # ~3 min, grafana was restarted 6 times and came back 4m47s after MySQL
 # (zero ready 04:04-04:12). Now it stays up, goes unready while MySQL is away
@@ -47,12 +47,12 @@ topologySpreadConstraints:
       matchLabels:
         app.kubernetes.io/name: grafana
 podAnnotations:
-  dependency.kyverno.io/wait-for: "mysql.dbaas:3306"
+  dependency.kyverno.io/wait-for: "pg-cluster-rw.dbaas:5432"
   reloader.stakater.com/auto: "true"
 podDisruptionBudget:
   maxUnavailable: 1
 persistence:
-  enabled: false # using external mysql
+  enabled: false # using the shared Postgres
   existingClaim: "grafana-pvc"
 # The admin login comes from Secret grafana-admin, which an ExternalSecret
 # fills from Vault secret/platform (secrets.tf), so the release holds no
@@ -88,6 +88,14 @@ ingress:
   hosts:
     - "grafana.viktorbarzin.me"
 sidecar:
+  # Shared by grafana-sc-dashboard and grafana-sc-datasources. They had no
+  # resources and took the LimitRange default (256Mi); their 30-day
+  # working-set peaks were 96 and 87 MiB (infra audit 2026-12-26).
+  resources:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 256Mi
   datasources:
     enabled: true
   dashboards:
@@ -96,6 +104,13 @@ sidecar:
     folderAnnotation: "grafana_folder"
     provider:
       foldersFromFilesStructure: true
+# Alerting provisioning (rule, contact points, policy, template), from
+# ConfigMap grafana-alerting in grafana.tf.
+extraConfigmapMounts:
+  - name: grafana-alerting
+    mountPath: /etc/grafana/provisioning/alerting
+    configMap: grafana-alerting
+    readOnly: true
 dashboardProviders:
   dashboardproviders.yaml:
     apiVersion: 1
@@ -108,7 +123,10 @@ dashboardProviders:
     options:
       path: "/var/lib/grafana/dashboards/default"
 envFromSecrets:
-  - name: grafana-db-creds
+  - name: grafana-pg-db-creds
+    optional: false
+  # $GRAFANA_HA_WEBHOOK_* of the contact points in grafana_alerting.yaml.
+  - name: grafana-alerting-secrets
     optional: false
   # Cross-namespace passwords for provisioned datasources backed by
   # rotating Vault static-roles. Each source stack creates the secret
@@ -135,13 +153,18 @@ env:
   GF_SERVER_ROOT_URL: https://grafana.viktorbarzin.me
 
 grafana.ini:
+  # The shared Postgres since 2026-12-26 (grafana.tf, grafana_pg_db_creds).
+  # The role allows 8 connections; the pool takes at most 5, leaving room for
+  # a grafana-cli run. maxSurge 0 above means two pods never overlap.
   database:
-    type: mysql
-    host: ${mysql_host}:3306
+    type: postgres
+    host: ${postgresql_host}:5432
     name: grafana
     user: grafana
     password: $__env{GF_DATABASE_PASSWORD}
     ssl_mode: disable
+    max_open_conn: 5
+    max_idle_conn: 2
   auth.anonymous:
     enabled: false
   auth.proxy:

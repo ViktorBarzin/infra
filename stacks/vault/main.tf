@@ -1767,9 +1767,9 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # (docs/runbooks/db-credential-rotation.md).
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
-#   10:02 Grafana and its sources 10:22 free
-#         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
-#                                 10:26 pg-tripit              10:38 pg-recruiter-responder
+#   10:02 Grafana and its sources 10:22 pg-roundcubemail (app_db_roles.tf)
+#         (mysql-grafana,         10:24 mysql- and pg-shlink   10:37 pg-nextcloud-todos
+#         pg-grafana,             10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
 #         pg-goldmane-edges,      10:30 pg-claude-memory       10:40 pg-trading
 #         pg-wealth-grafana,                                   10:41 pg-alexa-assistant (app_db_roles.tf)
@@ -1785,9 +1785,11 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:04 both verify-probe roles
 #   10:05 pg-basket (app_db_roles.tf; the app and its worker)
 #   10:06 pg-woodpecker   10:07 pg-langfuse (app_db_roles.tf; web and worker)
-#   10:08 pg-paperless-ngx   10:10 pg-linkwarden
+#   10:08 pg-paperless-ngx   10:09 pg-forgejo (app_db_roles.tf)   10:10 pg-linkwarden
+#   10:11 pg-freshrss (app_db_roles.tf)
 #   10:12 mysql-uptimekuma   10:13 pg-prowlarr (app_db_roles.tf; owns prowlarr and prowlarr_log)
-#   10:14 mysql-nextcloud   10:15 pg-reels (app_db_roles.tf)   10:16 mysql-speedtest
+#   10:14 mysql- and pg-nextcloud   10:15 pg-reels (app_db_roles.tf)
+#   10:16 mysql- and pg-speedtest
 #   10:17 Cloud: pg-cloud (app_db_roles.tf), pg-cloud-provisioner and
 #         pg-cloud-state (cloud.tf)
 #   10:18 Wrongmove: pg-wrongmove and pg-wrongmove-readonly
@@ -1801,6 +1803,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:29 pg-wealth (app_db_roles.tf)
 #   10:31 pg-homebox (app_db_roles.tf)
 #   10:33 pg-ha-fleet (app_db_roles.tf; the fleet manager web app and worker)
+#   10:36 pg-jobs (app_db_roles.tf; the app and its worker)
 #
 # rotation_window = 3600 lets Vault retry a failed slot for an hour, and means a
 # role switched to a schedule outside its window does not rotate at apply.

@@ -491,7 +491,7 @@ Native LVM thin snapshots provide crash-consistent point-in-time recovery for 62
 - They already have app-level dumps (Layer 2)
 - Including them causes ~36% write amplification; excluding them reduces overhead to ~0%
 
-**Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free).
+**Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free), `StorageForecastFull` (the pool's 7-day or 28-day trend fills it within 30 days). `lvm_snapshot_thinpool_free_pct` is free percent, read after the prune.
 
 **Restore**: `lvm-pvc-snapshot restore <pvc-lv> <snapshot-lv>` — auto-discovers K8s workload, scales down, swaps LVs, scales back up. See `docs/runbooks/restore-lvm-snapshot.md`.
 
@@ -725,7 +725,7 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 - The PostgreSQL job above and Immich's `postgresql-backup` (00:00, `pg_dumpall` of `immich-postgresql`) run on `docker.io/library/postgres:16.15-trixie`, so the client stays on PostgreSQL 16 like `pg-cluster`. Each job pushes `backup_last_success_timestamp` to the Pushgateway (jobs `postgresql-backup`, `postgresql-backup-per-db`, `immich-postgresql-backup`) with Perl's core `HTTP::Tiny`, because the image has no curl or wget. Until 2026-10-10 the jobs ran `postgres:16.4-bullseye` and installed curl at run time; that step failed once `bullseye-pgdg` left `apt.postgresql.org`, so the dumps kept succeeding while the timestamp stopped updating around 2026-09-06. The push result is logged as `pushgateway: <status>`.
 - **MySQL** (`mysql-backup`, 00:30): users and grants to `grants_*.sql.gz`, then `mysqldump --single-transaction --routines --events` of each database to `/mnt/main/mysql-backup/per-db/<dbname>/dump_*.sql.gz`. 14-day rotation. Until 2026-11-03 a full `--all-databases` dump and a separate per-db job (00:45) each read every database.
 - **ClickHouse** (rybbit, 01:10): CronJob `clickhouse-backup` writes schema plus Native-format rows per table to `/srv/nfs/clickhouse-backup/<yyyymmdd-hhmm>/`, after restoring the dump into `clickhouse-local` to check it. `session_replay_events` is dumped by UTC day into a shared store, `/srv/nfs/clickhouse-backup/chunks/`, and a day already stored is reused, so a night writes only the days that changed (infra#215). 14-day rotation; chunks no retained run lists are deleted. Runbook: `docs/runbooks/restore-clickhouse.md`.
-- **ClickHouse** (claude-sessions, 01:40): CronJob `clickhouse-backup` runs native `BACKUP DATABASE claude` plus the `netsec` `*_hourly` rollup tables (not the raw `netsec` tables) to `/srv/nfs/claude-sessions-backup/`: a full on Sunday, an incremental against the newest full on other days. Incrementals kept 28 days, fulls 35. Runbook: `docs/runbooks/restore-claude-sessions.md`.
+- **ClickHouse** (claude-sessions, 01:40): CronJob `clickhouse-backup` runs native `BACKUP DATABASE claude` plus the `netsec` `*_hourly` rollup tables (not the raw `netsec` tables) to `/srv/nfs/claude-sessions-backup/`: a full on Sunday, an incremental against the newest full on other days. Incrementals kept 14 days, fulls 21. Runbook: `docs/runbooks/restore-claude-sessions.md`.
 - **Dolt** (beads-server, 01:25): CronJob `dolt-backup` writes a mysqldump per database to `/srv/nfs/dolt-backup/<yyyymmdd-hhmm>/`, after restoring it into a scratch Dolt directory to check it. Current rows only, no commit history. 14-day rotation. Runbook: `docs/runbooks/restore-dolt.md`.
 - **Dolt history** (beads-server, 01:45): CronJob `dolt-history-backup` copies each database's store from the `dolt-data` PVC (mounted read-only by a co-located pod; manifest first, chunk journal last), checks the copy with `dolt fsck`, runs `dolt backup sync-url` from the copy, and writes `<db>.tar` to `/srv/nfs/dolt-backup/history/<yyyymmdd-hhmm>/` after restoring it with `dolt backup restore` and comparing commit and branch counts. Keeps commit history, branches, tags and working sets; the live server only answers two count queries. Keeps the newest 14 runs. The Renovate rails run it before a Dolt bump. Runbook: `docs/runbooks/restore-dolt.md`.
 
@@ -798,7 +798,7 @@ Two-step sync to the Synology:
 - **anca-elements** (legacy) — now in Immich; `/mnt/backup/anca-elements` deleted 2026-05-26
 - **/srv/nfs-ssd** entirely — its three dirs (immich-ML, ollama, llamacpp) all ship direct to Synology nfs-ssd/
 
-Everything else under `/srv/nfs/` — mysql, postgresql, nextcloud, health, real-estate-crawler, audiobookshelf, servarr, technitium, openclaw, ollama (HDD), audiblez, ebook2audiobook, every `*-backup` CronJob output, … — lands at `/mnt/backup/<svc>/`. Mirror size ≈ 400 GB post-2026-05-26 (was ~900 GB with anca-elements).
+Everything else under `/srv/nfs/` — nextcloud, health, audiobookshelf, servarr, technitium, openclaw, ollama (HDD), audiblez, ebook2audiobook, every `*-backup` CronJob output, … — lands at `/mnt/backup/<svc>/`. Mirror size ≈ 400 GB post-2026-05-26 (was ~900 GB with anca-elements).
 
 **Sync manifest** (since 2026-12-05): nfs-mirror runs its rsync with `--out-format='%i %n%L'` and appends to `/mnt/backup/.changed-files` the paths of its `>f` (new or changed file), `cL` (symlink) and `hf`/`hL` (new hard link) lines. rsync prints a new hard link as `<path> => <first path of its group>`, and both paths are listed. offsite-sync Step 1's `rsync -H --files-from` then sees the group's first path, which is already on the Synology and unchanged, and makes the new path a hard link to it instead of a full copy. A new `cloud-buckets/<YYYY-MM-DD>/` is listed whole, because rsync does not itemize the files it linked from `--link-dest`. The list is written even when rsync fails. Before, the list was `find /mnt/backup -cnewer <stamp>`: making a hard link changes the inode's ctime, so find listed every path of each file that gained a link. `chrome-service-backup` keeps its generations as `rsync --link-dest` hard links, and each new generation put every unchanged file of every generation in the list. `scripts/nfs-mirror.test.sh` checks that a Synology fed only by the list matches sda, hard links included.
 
@@ -953,6 +953,41 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   all are healthy, or at 2 h with "needs a human". Outside a window it
   acts on nothing. `powercheck.disable` and an open maintenance window
   turn heals into "would" lines.
+- **Guards against a false heal**:
+  - a window whose host has been up 30 min longer than the window closes
+    as "not a boot", so a network blip or a stale state file heals nothing;
+  - no ForceRestart while OPNsense or Home Assistant answer or a boot VM
+    runs: the host runs its VMs, so it reports "needs a human" instead
+    (pmxcfs down takes root's `authorized_keys` and so the wrapper with it),
+    and the VM and node heals go on; if the VMs go quiet too, the host heal
+    returns 15 min after they did; a window that closes this way holds new
+    windows while the VMs still answer;
+  - no ForceRestart while an iDRAC firmware, BIOS or RAID job runs, such as
+    a flash in the Lifecycle Controller, for at most 45 min after the job
+    was first seen;
+  - a slow boot is timed from its own start, which the wrapper's uptime
+    gives, not from the old boot's shutdown;
+  - a silent host is power-cycled only when it shows it rebooted or is up
+    without sshd: a reset in the iDRAC lifecycle log since it last answered
+    (marked at each new boot and every 30 min), or its kernel refusing TCP
+    on :22. A network cut shows neither, so it gets "needs a human", not a
+    ForceRestart; an unreadable log makes the heal wait a run;
+  - a host that hangs after it answered in an open window gets the same
+    heal, 15 min after it went silent; a drill window gives way to it;
+  - a refused ForceRestart is retried, up to 3 times a window, then
+    "needs a human" without a hold;
+  - a window that sent its ForceRestart and closes with the host still
+    silent stops new windows until the host answers or powers Off, so one
+    hang gets one ForceRestart;
+  - a guest agent never heard from in the window gets 1 h before a reset,
+    since Windows installs updates before its agent starts, and one that
+    answered gets 30 min of silence; a node must read NotReady on two runs
+    in a row;
+  - a VM is reset only when it looks hung on two runs in a row, and an
+    agent ping whose ssh call fails counts as unknown;
+  - no node VM is reset when more than half the nodes are NotReady;
+  - a heal is saved to the state file before it is sent, and a drill never
+    sends a ForceRestart.
 - **Report**: every milestone (power Off and On, Proxmox up, VMs up,
   nodes Ready, apps released, each heal, "needs a human", the app check
   30 min after the apps came back) is a reply in one #alerts thread per
@@ -971,7 +1006,9 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
   run has pushed metrics for 30 min, `PowercheckBootWatchdogBlind` when
   the host's wrapper has not answered for 30 min outside a boot window,
-  and `PowercheckBootReportStuck` when posts or issues have waited 3 h.
+  `PowercheckBootReportStuck` when posts or issues have waited 3 h, and
+  `PowercheckBootLogBlind` when the iDRAC lifecycle log has not been read
+  for 2 h while the host answers.
 
 ### Deploying the PVE host scripts
 
@@ -979,9 +1016,12 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 `vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain` and `t3-state-pull`
 deploy from git through Woodpecker, not by hand. Push a change to any of their files under
 `infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
-`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>`, the units
-to `/etc/systemd/system/`, runs `bash -n` on each script, then `systemctl daemon-reload`
-and prints the timer list. Failures post to Slack.
+`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
+`bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
+`/etc/systemd/system/`, then runs `systemctl daemon-reload` and prints the timer list.
+Failures post to Slack. The rename leaves a job that is running on the old file, so a
+push during the nightly chain no longer breaks the step in progress; the next run picks
+up the new script.
 
 The pipeline follows `pve-nfs-exports-sync.yml` and uses the same `pve_ssh_key` repo
 secret (private key mirrored in Vault `secret/woodpecker/pve_ssh_key`).
@@ -1362,6 +1402,7 @@ module "nfs_backup" {
 │  LVMSnapshotStale           > 30h since last snapshot           │
 │  LVMSnapshotFailing         snapshot creation failed            │
 │  LVMThinPoolLow             < 15% free space in thin pool       │
+│  StorageForecastFull        7d/28d trend full within 30 days    │
 │  WeeklyBackupStale          > 8d  since last success            │
 │  WeeklyBackupFailing        backup script exited non-zero       │
 │  OpnsenseBackupStale        > 9d  since last success            │

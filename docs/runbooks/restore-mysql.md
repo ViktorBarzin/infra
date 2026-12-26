@@ -203,11 +203,7 @@ for ns_app in \
     "monitoring:deploy/grafana" \
     "paperless-ngx:deploy/paperless-ngx" \
     "uptime-kuma:deploy/uptime-kuma" \
-    "url:deploy/shlink" \
-    "realestate-crawler:deploy/realestate-crawler-api" \
-    "realestate-crawler:deploy/realestate-crawler-celery" \
-    "realestate-crawler:deploy/realestate-crawler-celery-beat" \
-    "realestate-crawler:deploy/realestate-crawler-ui"; do
+    "url:deploy/shlink"; do
   ns=${ns_app%%:*}; app=${ns_app##*:}
   kubectl -n "$ns" rollout restart "$app" &
 done

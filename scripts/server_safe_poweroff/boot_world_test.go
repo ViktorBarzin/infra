@@ -19,6 +19,7 @@ type fakeVM struct {
 	vmObs
 	startedAt  time.Time
 	agentDead  bool
+	agentLost  bool // the ssh call for its agent ping times out
 	stayDown   bool // a start does not take: the VM stays stopped
 	stayPaused bool // a resume does not take
 }
@@ -38,8 +39,12 @@ type world struct {
 	power string
 	pveUp bool
 	// bootID is the host's boot ID; hostDown makes the wrapper silent.
-	bootID     string
-	hostDown   bool
+	bootID   string
+	hostDown bool
+	bootedAt map[string]time.Time // boot ID -> when that boot started
+	// guestsLive keeps OPNsense and Home Assistant answering while :8006 and
+	// ssh are silent; by default a silent host runs no guests, as in a hang.
+	guestsLive bool
 	vms        map[int]*fakeVM
 	nodes      map[string]bool // nil: the API server does not answer
 	held       []string
@@ -66,6 +71,14 @@ type world struct {
 	st         bootState
 	cfg        bootConfig
 	powerActed bool
+	saveErr    error    // what saving the state file returns
+	lc         []string // the fake lifecycle log, entry 1001 first
+	lcErrs     int      // how many lifecycle log reads fail next
+	lcBroken   bool     // every lifecycle log read fails
+	kernelDown bool     // the host's kernel does not answer TCP: a network cut or a freeze
+	idracJob   string   // an iDRAC job running now
+	// restartRefusals: how many ForceRestarts the iDRAC refuses next.
+	restartRefusals int
 }
 
 type post struct {
@@ -86,6 +99,7 @@ func newWorld(t *testing.T) *world {
 		cfg: bootConfig{pveURL: "https://pve:8006/", markerURL: "https://marker/", slackChannel: "alerts",
 			disableFile: filepath.Join(dir, "powercheck.disable"), issuesFile: filepath.Join(dir, "boot-issues.json")},
 	}
+	w.bootedAt = map[string]time.Time{"boot-1": w.now.Add(-48 * time.Hour)}
 	w.vms = map[int]*fakeVM{}
 	for _, v := range []vmObs{
 		{ID: 100, Name: "opnsense", Order: 1},
@@ -112,7 +126,9 @@ func (w *world) advance(d time.Duration) *world { w.now = w.now.Add(d); return w
 
 func (w *world) run() *world {
 	w.t.Helper()
-	b := &bootRunner{cfg: w.cfg, now: func() time.Time { return w.now }, host: w, probe: w, idrac: w, slack: w, forgejo: w}
+	w.lc = append(w.lc, "LOG007") // the iDRAC logs something between runs
+	b := &bootRunner{cfg: w.cfg, now: func() time.Time { return w.now }, host: w, probe: w, idrac: w, slack: w, forgejo: w,
+		save: func() error { return w.saveErr }}
 	b.run(&w.st, w.power, w.gate, w.powerActed)
 	return w
 }
@@ -129,9 +145,11 @@ func (w *world) runFor(d time.Duration) *world {
 // VM freshly started.
 func (w *world) boot(id string) *world {
 	w.power = "Off"
+	w.logReset("SYS1001", "SYS1003")
 	w.run()
 	w.advance(5 * time.Minute)
 	w.power, w.bootID = "On", id
+	w.logReset("SYS1000", "SYS1003")
 	for _, v := range w.vms {
 		v.startedAt = w.now
 	}
@@ -155,7 +173,12 @@ func (w *world) call(args ...string) (string, error) {
 	}
 	switch args[0] {
 	case "boot-id":
-		return w.bootID + "\n", nil
+		at, ok := w.bootedAt[w.bootID]
+		if !ok { // a boot first seen now started a few minutes ago
+			at = w.now.Add(-3 * time.Minute)
+			w.bootedAt[w.bootID] = at
+		}
+		return fmt.Sprintf("%s %.2f\n", w.bootID, w.now.Sub(at).Seconds()), nil
 	case "vms":
 		var ids []int
 		for id := range w.vms {
@@ -198,8 +221,11 @@ func (w *world) call(args ...string) (string, error) {
 		return "", nil
 	case "agent-ping":
 		v := vm()
+		if v.agentLost {
+			return "", errors.New("agent-ping: timed out after 20s")
+		}
 		if v.agentDead || v.Status != "running" || v.QMP != "running" {
-			return "", errors.New("agent-ping: exit status 1: QEMU guest agent is not running")
+			return "silent\n", errors.New("agent-ping: exit status 1")
 		}
 		return "ok\n", nil
 	case "nodes":
@@ -229,8 +255,6 @@ func (w *world) call(args ...string) (string, error) {
 		return s.String(), nil
 	case "pods":
 		return w.pods[args[1]], nil
-	case "logs":
-		return "log line 1\nlog line 2 password=hunter2\n", nil
 	case "journal":
 		return w.journal, nil
 	}
@@ -245,21 +269,72 @@ func (w *world) httpAnswers(url string) bool {
 	case w.cfg.pveURL:
 		return w.pveUp && w.power == "On"
 	case pveHomeAssistantURL:
-		return w.haUp && w.vms[vmHomeAssistant].Status == "running"
+		return w.haUp && w.guestRuns(vmHomeAssistant)
 	}
 	w.t.Fatalf("unexpected HTTP probe %s", url)
 	return false
 }
 
-func (w *world) dnsAnswers(string) bool { return w.dnsUp && w.vms[vmOPNsense].Status == "running" }
+func (w *world) dnsAnswers(string) bool { return w.dnsUp && w.guestRuns(vmOPNsense) }
+
+func (w *world) guestRuns(id int) bool {
+	silent := !w.pveUp && (w.hostDown || w.bootID == "")
+	return w.power == "On" && w.vms[id].Status == "running" && (!silent || w.guestsLive)
+}
 
 func (w *world) marker(string) (int, error) { return w.markerCode, w.markerEr }
 
 // ---- idracAPI ----
 
 func (w *world) forceRestart() error {
+	if w.restartRefusals > 0 {
+		w.restartRefusals--
+		return fmt.Errorf("reset \"ForceRestart\" unexpected status 503: busy: %w", errResetRefused)
+	}
 	w.acts = append(w.acts, "ForceRestart")
+	w.logReset()
 	return nil
+}
+
+func (w *world) runningJob() (string, error) { return w.idracJob, nil }
+
+// logReset adds a host reset to the fake lifecycle log, as the iDRAC does at
+// every power change and reset.
+func (w *world) logReset(ids ...string) {
+	if len(ids) == 0 {
+		ids = []string{"SYS1003"}
+	}
+	w.lc = append(w.lc, ids...)
+}
+
+// resetsAfter reads the fake log as the iDRAC's: entry 1001 is w.lc[0], newest
+// last; a read fails while lcErrs > 0 or lcBroken.
+func (w *world) resetsAfter(mark int64) (int64, string, error) {
+	if w.lcBroken || w.lcErrs > 0 {
+		if w.lcErrs > 0 {
+			w.lcErrs--
+		}
+		return 0, "", errors.New("lifecycle log: HTTP 503")
+	}
+	newest := int64(1000 + len(w.lc))
+	if mark == 0 {
+		return newest, "", nil
+	}
+	if newest < mark {
+		return newest, "", errLCRenumbered
+	}
+	for id := newest; id > mark; id-- {
+		if e := w.lc[id-1001]; strings.HasPrefix(e, "SYS100") {
+			return newest, e, nil
+		}
+	}
+	return newest, "", nil
+}
+
+// tcpRefused models the host's kernel refusing :22: it is up, with no sshd
+// (a boot that hung, as in emergency mode), and its network is not cut.
+func (w *world) tcpRefused(string) bool {
+	return w.power == "On" && !w.kernelDown && w.bootID == ""
 }
 
 func (w *world) lifecycleSince(time.Time) (string, error) {

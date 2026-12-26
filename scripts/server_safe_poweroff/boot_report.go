@@ -126,9 +126,10 @@ func (b *bootRunner) flushSlack(st *bootState) {
 func formatPost(p slackPost, first bool) string {
 	at := time.Unix(p.At, 0).Local()
 	drill := strings.HasPrefix(p.Report, "drill-")
-	text := fmt.Sprintf("`%s` %s", at.Format("15:04"), p.Text)
+	body := redact(p.Text) // timeline lines can quote ssh or iDRAC errors
+	text := fmt.Sprintf("`%s` %s", at.Format("15:04"), body)
 	if drill {
-		text = fmt.Sprintf("`%s` drill: %s", at.Format("15:04"), p.Text)
+		text = fmt.Sprintf("`%s` drill: %s", at.Format("15:04"), body)
 	}
 	if !first {
 		return text

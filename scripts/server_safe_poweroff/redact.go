@@ -1,9 +1,11 @@
 package main
 
-// issue.redact: the host's Loki shipper's secret redaction, applied to every
-// excerpt before it leaves the NAS, because viktor/infra and its issues are
-// public. The expressions are the replace stages of scripts/pve-promtail.yaml;
-// redact_test.go fails when the two lists differ.
+// issue.redact: the host's Loki shipper's secret redaction, and more, applied
+// to every excerpt and Slack post before it leaves the NAS, because
+// viktor/infra and its issues are public. The first four expressions are the
+// replace stages of scripts/pve-promtail.yaml, written for command lines
+// behind Loki's login; redact_test.go fails when one of them is missing. The
+// rest cover the shapes a log line takes in a public issue.
 
 import (
 	"regexp"
@@ -22,6 +24,22 @@ var redactions = func() []redaction {
 		{expr: `(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`, replace: `[REDACTED-JWT]`},
 		{expr: `(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)=([^\s&"']+)`, replace: `[REDACTED]`},
 		{expr: `(?i)--(?:password|passwd|token|secret|api-key|access-key)[= ]([^\s"']+)`, replace: `[REDACTED]`},
+		// Beyond promtail's:
+		{expr: `(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`, replace: `[REDACTED]`},
+		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://[^\s:/@]*:(\S+)@`, replace: `[REDACTED]`},
+		{expr: `[a-zA-Z][a-zA-Z0-9+.-]*://([0-9a-fA-F]{32,})@`, replace: `[REDACTED]`},
+		{expr: `(?i)[a-z0-9_.-]*(?:pass|pwd|secret|token|psk|api[_-]?key|access[_-]?key|private[_-]?key|credential|_key)[a-z0-9_.-]*["']?\s*[:=]\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"',{}\[\]]+))`, replace: `[REDACTED]`},
+		{expr: `(?i)"(?:auth|authorization)"\s*:\s*"((?:[^"\\]|\\.)*)"`, replace: `[REDACTED]`},
+		{expr: `(?i)\bPVEAuthCookie=([^\s;]+)`, replace: `[REDACTED]`},
+		{expr: `(?i)\b(?:set-)?cookie:\s*([^\r\n]+)`, replace: `[REDACTED]`},
+		{expr: `(?i)authentication failure[^\n]*?\buser=(\S+)`, replace: `[REDACTED]`},
+		{expr: `(?:^|\s)(?:-[A-Za-z]*u\s*|--user[= ])[^\s:]+:([^\s"']+)`, replace: `[REDACTED]`},
+		{expr: `(?i)\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n]*?\s-p([^\s'"]+)`, replace: `[REDACTED]`},
+		{expr: `(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{8,})`, replace: `[REDACTED]`},
+		{expr: `(?i)\btoken\s+([0-9a-f]{32,})`, replace: `[REDACTED]`},
+		{expr: `hooks\.slack\.com/(?:services|workflows)/(\S+)`, replace: `[REDACTED]`},
+		{expr: `\b(\d{8,10}:[A-Za-z0-9_-]{35})\b`, replace: `[REDACTED]`},
+		{expr: `\b((?:gh[pousr]_|github_pat_|glpat-|glsa_|xox[abposr]-|xapp-|tskey-|sk-|hv[sb]\.)[A-Za-z0-9_-]{10,}|s\.[A-Za-z0-9]{24}|AKIA[0-9A-Z]{16})`, replace: `[REDACTED]`},
 	}
 	for i := range rs {
 		rs[i].re = regexp.MustCompile(rs[i].expr)

@@ -87,8 +87,16 @@ locals {
     "617" = "bite-to-watch"            # ViktorBarzin/bite-to-watch
     "618" = "tatkovagradina"           # ViktorBarzin/tatkovagradina
     "619" = "basket"                   # ViktorBarzin/basket (lands with stacks/basket: the RoleBinding needs the namespace)
+    "620" = "jobs"                     # ViktorBarzin/jobs (lands after stacks/jobs: the RoleBinding needs the namespace)
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
+  # Accounts whose namespace is gone but whose name a binding elsewhere still
+  # uses. realestate-crawler: the old Wrongmove app's namespace was deleted on
+  # 2026-12-26, and the deploy pipeline of repos 7 and 83 keeps running as
+  # ci-deploy-realestate-crawler, bound in namespace wrongmove by
+  # stacks/real-estate-crawler/wrongmove-deploy.tf. These get the account and
+  # no woodpecker-ci-deploy RoleBinding.
+  ci_deploy_unbound = toset(["realestate-crawler"])
 
   ci_repo_accounts = merge(
     { for id, ns in local.ci_deploy_repos : id => "ci-deploy-${ns}" },
@@ -173,7 +181,7 @@ resource "kubernetes_cluster_role" "ci_deployer" {
 }
 
 resource "kubernetes_role_binding" "ci_deploy" {
-  for_each = local.ci_deploy_namespaces
+  for_each = setsubtract(local.ci_deploy_namespaces, local.ci_deploy_unbound)
   metadata {
     name      = "woodpecker-ci-deploy"
     namespace = each.value

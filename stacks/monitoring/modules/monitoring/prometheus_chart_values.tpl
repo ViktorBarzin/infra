@@ -443,12 +443,21 @@ alertmanager:
   # web.external-url seems to be hardcoded, edited deployment manually
   # extraArgs:
   #   web.external-url: "https://prometheus.viktorbarzin.me"
+  # Requests 128Mi: the 30-day working-set peak was 90 MiB for alertmanager
+  # and 50 MiB for its configmap-reload sidecar, which had no resources and
+  # took the LimitRange default (infra audit 2026-12-26). Limits stay 256Mi.
   resources:
     requests:
       cpu: 25m
-      memory: 256Mi
+      memory: 128Mi
     limits:
       memory: 256Mi
+  configmapReload:
+    resources:
+      requests:
+        memory: 128Mi
+      limits:
+        memory: 256Mi
 # kube-state-metrics idles ~45Mi but briefly spikes past the monitoring-namespace
 # LimitRange default (256Mi) during a full object relist (450+ pods, 150+ jobs, all
 # secrets/endpoints), so it gets OOMKilled. Each OOM blacks out KSM-derived series
@@ -468,6 +477,35 @@ kube-state-metrics:
   # gap is ~20 s (the pod is Ready 14 s after start), inside
   # KubeStateMetricsDown's for: 5m.
   updateStrategy: Recreate
+  # Only the collectors with at least one metric that the
+  # kubernetes-service-endpoints keep list below admits. The chart default
+  # also ran certificatesigningrequests, configmaps, endpointslices,
+  # horizontalpodautoscalers, leases, limitranges,
+  # mutatingwebhookconfigurations, networkpolicies, persistentvolumes,
+  # poddisruptionbudgets, replicationcontrollers, secrets, services,
+  # storageclasses and validatingwebhookconfigurations, whose whole output
+  # (17.4k of 87.5k samples per scrape on 2026-12-26) the relabel rules
+  # dropped, so nothing could read it. Turning them off also drops their
+  # watches and the chart's RBAC for them (secrets, configmaps).
+  # namespaces exports nothing that is kept either, but the
+  # kube-state-metrics dashboard's namespace variable names
+  # kube_namespace_created, so it stays on.
+  # A new rule or panel on a kube_* metric needs its collector listed here
+  # AND the metric in the keep list below.
+  collectors:
+    - cronjobs
+    - daemonsets
+    - deployments
+    - ingresses
+    - jobs
+    - namespaces
+    - nodes
+    - persistentvolumeclaims
+    - pods
+    - replicasets
+    - resourcequotas
+    - statefulsets
+    - volumeattachments
   # Export the sablier.enable Deployment label on kube_deployment_labels so the
   # SablierWakeFailed alert can scope to scale-to-zero-enrolled workloads
   # (ADR-0022). KSM exports NO workload labels unless allowlisted here.
@@ -532,6 +570,16 @@ prometheus-pushgateway:
       memory: 64Mi
     limits:
       memory: 256Mi
+# prometheus-server's configmap-reload sidecar. It had no resources and took
+# the LimitRange default (256Mi); its 30-day working-set peak was 43 MiB
+# (infra audit 2026-12-26).
+configmapReload:
+  prometheus:
+    resources:
+      requests:
+        memory: 128Mi
+      limits:
+        memory: 256Mi
 server:
   # Until the Keel cutover (batch B12, 2026-10-10) this Deployment carried
   # deploymentAnnotations keel.sh/policy: never. Keel patch-bumped the
@@ -3462,6 +3510,13 @@ serverFiles:
               severity: warning
             annotations:
               summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
+          - alert: PowercheckBootLogBlind
+            expr: powercheck_boot_lc_mark_age_seconds{job="powercheck"} > 7200 and on() powercheck_boot_wrapper_up{job="powercheck"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has not read the iDRAC lifecycle log for 2h while the R730 answers: without it a hang before the network comes up gets no ForceRestart (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)
@@ -3917,6 +3972,50 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Only {{ $value | printf \"%.0f\" }} node(s) have NFS activity — Proxmox NFS (192.168.1.127) may be down (need ≥2)"
+      # The PVE host's four big storage targets, a month ahead (infra audit
+      # 2026-12-26). The value is days until full on a least-squares line
+      # through the last 7 or 28 days: the line's value now divided by its
+      # slope. It fires below 30 days on either window, and a target whose
+      # free space is flat or growing gives a negative number and stays quiet.
+      #   - the thin pools pve/data (sdc, the PVC fleet and /srv/nfs's LV) and
+      #     sas/data: lvm_snapshot_thinpool_free_pct is FREE percent (100 -
+      #     lvs data_percent), pushed once a day at the end of lvm-pvc-snapshot
+      #     (nightly-chain, about 01:30 UTC), after the prune. A pre-prune lvs
+      #     reads up to ~3 points fuller on sas, so compare with the journal's
+      #     post-prune number, not a midday lvs.
+      #   - /srv/nfs (pve/nfs-data) and /mnt/backup (sda), node_filesystem
+      #     avail bytes from the host's node_exporter.
+      # The group runs every 15m: a 28-day range is ~20k samples per series and
+      # the thin-pool gauge moves once a day. keep_firing_for holds one episode
+      # through a nightly backup that nudges a borderline trend back over 30d.
+      - name: Storage forecast
+        interval: 15m
+        rules:
+          - alert: StorageForecastFull
+            expr: |
+              label_replace(
+                predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d], 0)
+                  / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) / 86400 > 0 < 30,
+                "trend", "7-day", "", "")
+              or label_replace(
+                predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0)
+                  / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d]) / 86400 > 0 < 30,
+                "trend", "28-day", "", "")
+              or label_replace(
+                predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
+                  / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) / 86400 > 0 < 30,
+                "trend", "7-day", "", "")
+              or label_replace(
+                predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
+                  / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d]) / 86400 > 0 < 30,
+                "trend", "28-day", "", "")
+            for: 1h
+            keep_firing_for: 1d
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ with $labels.vg }}Thin pool {{ . }}/data{{ else }}{{ $labels.mountpoint }}{{ end }} on the PVE host fills in {{ $value | printf \"%.0f\" }} days on its {{ $labels.trend }} trend"
+              description: "A linear trend, not a measurement: a one-off bulk write inside the window (a restore, a library filling to its cap) steepens it until the window moves past. Find what grew before freeing or growing anything. Runbook: docs/runbooks/proxmox-host.md, \"Storage forecast\"."
       - name: K8s Health
         rules:
           # keep_firing_for: a pod that crashloops, recovers, and crashloops again
@@ -5060,12 +5159,32 @@ serverFiles:
               severity: warning
             annotations:
               summary: "CoreDNS SERVFAIL rate: {{ $value | printf \"%.1f\" }}/s (threshold: 1/s)"
+          # CoreDNS has 3 replicas with required pod anti-affinity on hostname
+          # (stacks/technitium coredns.tf). Under the old `preferred` rule the
+          # scheduler put all 3 on k8s-master (2026-12-26), so one node failure
+          # took cluster DNS down to NodeLocal DNSCache's stale answers. The
+          # kube-dns Service selects k8s-app=kube-dns and its job scrapes only
+          # Ready endpoints, each with the pod's node, so this counts the nodes
+          # with a Ready CoreDNS pod. `or on() vector(0)` keeps it firing when
+          # none is left. 10m rides out a rolling restart.
+          - alert: CoreDNSOnOneNode
+            expr: |
+              (
+                count(count by (node) (up{job="kubernetes-service-endpoints", namespace="kube-system", service="kube-dns"} == 1))
+                or on() vector(0)
+              ) < 2
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Ready CoreDNS pods run on {{ $value | printf \"%.0f\" }} node(s): one node failure takes cluster DNS down"
+              description: "Check `kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide` and the Deployment's affinity. The required anti-affinity comes from stacks/technitium/modules/technitium/coredns.tf: `homelab tf apply technitium` puts it back, and the k8s-version-upgrade postflight re-applies it after a Kubernetes upgrade. Pods Pending with it in place mean fewer than 3 nodes can take one. Runbook: docs/architecture/dns.md, \"CoreDNS Configuration\" (how the placement is kept and repaired)."
           - alert: ScrapeTargetDown
             # node_role_viktorbarzin_me_opportunistic is copied from the node
             # label by the kubernetes-nodes and -cadvisor labelmaps; an
             # Opportunistic worker is offline by design (see the
             # "Opportunistic nodes" group).
-            expr: up{job!~"istiod|envoy-stats|openwrt", node_role_viktorbarzin_me_opportunistic!="true"} == 0
+            expr: up{job!~"istiod|envoy-stats", node_role_viktorbarzin_me_opportunistic!="true"} == 0
             for: 30m
             labels:
               severity: warning
@@ -5578,7 +5697,10 @@ serverFiles:
               summary: "LVM PVC snapshot job failed (status={{ $value }})"
           # The SAS pool is 537 GiB, small enough that one wrongly placed bulk
           # volume fills it. Warn at 80% used, well before LVMThinPoolLow.
-          # Fed by lvm-pvc-snapshot, so it updates once a day (03:02).
+          # Fed by lvm-pvc-snapshot, so it updates once a day (about 01:30 UTC,
+          # the end of that nightly-chain step). The gauge is FREE percent, read
+          # after the prune; StorageForecastFull (group "Storage forecast")
+          # watches its trend.
           - alert: SASThinPoolFilling
             expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 20
             for: 0m
@@ -7340,13 +7462,6 @@ serverFiles:
               severity: warning
             annotations:
               summary: "ForwardAuth fallback active — check Poison Fountain and Authentik availability"
-          # - alert: OpenWRT High Memory Usage
-          #   expr: 100 - ((openwrt_node_memory_MemAvailable_bytes * 100) / openwrt_node_memory_MemTotal_bytes) > 90
-          #   for: 10m
-          #   labels:
-          #     severity: page
-          #   annotations:
-          #     summary: OpenWRT high memory usage. Can cause services getting stuck.
           # MailServerDown, HackmdDown, PrivatebinDown moved to "Application Health" group
           # New Tailscale client moved to "Infrastructure Health" group
       - name: "Slow Ingress Latency"
@@ -12548,27 +12663,6 @@ extraScrapeConfigs: |
         action: replace
         regex: '(.*)'
         replacement: 'r730_idrac_$${1}'
-  - job_name: 'openwrt'
-    static_configs:
-        - targets:
-          #- "home.viktorbarzin.lan:9100"
-          #- "10.0.20.100:9100"
-          - "192.168.2.1:9100"
-    metrics_path: '/metrics'
-    #relabel_configs:
-    #  - source_labels: [__address__]
-    #    target_label: __param_target
-    #  - source_labels: [__param_target]
-    #    target_label: instance
-    #  - target_label: __address__
-    #    #replacement: 'home.viktorbarzin.lan:9100'
-    #    #replacement: '10.0.20.100:9100'
-    metric_relabel_configs:
-      - source_labels: [ __name__ ]
-        target_label: '__name__'
-        action: replace
-        regex: '(.*)'
-        replacement: 'openwrt_$${1}'
   - job_name: 'snmp-ups'
     # Keep UPS fast: 30s overrides the 2m global so PowerOutage / LowUPSBattery
     # detect within ~30s instead of 2m.

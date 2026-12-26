@@ -136,6 +136,19 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
           security_context {
             privileged = true
           }
+          # Without its own resources the init container took the namespace
+          # LimitRange default (256Mi, 100m), and the scheduler reserves the
+          # largest init request for the pod's whole life: 256Mi on each of
+          # the 6 nodes for three sysctl calls (infra audit 2026-12-26).
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
         }
         container {
           name  = "pause"
@@ -1299,6 +1312,22 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "PVE host journal has stopped reaching Loki"
                 description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the promtail journal block must leave path UNSET, which follows both /run/log/journal and /var/log/journal; promtail needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through promtail's snoopy job."
+              }
+            },
+            {
+              # Sibling of PveJournalSilent for snoopy's file (spec 008,
+              # 2026-12-26). The file path has its own ways to break: no
+              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or promtail's
+              # snoopy job. Silence here is never real quiet: snoopy-rotate.timer
+              # alone runs logrotate every 5 min, and the fan-control loop
+              # makes about 700 lines a minute (measured 2026-12-26).
+              alert  = "PveSnoopySilent"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier=\"snoopy\"}[30m]) == 1"
+              for    = "15m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "PVE host command audit (snoopy) has stopped reaching Loki"
+                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status promtail and its snoopy job. Sources: scripts/pve-snoopy.ini and scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml."
               }
             },
             {
@@ -2698,8 +2727,11 @@ resource "kubernetes_config_map" "grafana_loki_datasource" {
     "loki-datasource.yaml" = yamlencode({
       apiVersion = 1
       datasources = [{
-        name      = "Loki"
-        type      = "loki"
+        name = "Loki"
+        type = "loki"
+        # The uid Grafana derived from the name; dashboards refer to it, so
+        # it is fixed here rather than left to a database.
+        uid       = "P8E80F9AEF21F6940"
         access    = "proxy"
         url       = "http://loki.monitoring.svc.cluster.local:3100"
         isDefault = false

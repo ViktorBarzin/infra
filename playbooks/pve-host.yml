@@ -990,19 +990,25 @@
     # folder covers them all. emo also holds a key in root's authorized_keys,
     # by Viktor's choice, so this is hygiene against the non-root login, not a
     # boundary against emo.
+    # /mnt/backup is 0710, not 0700: its group bits are the mask of the ACL
+    # that lets vm300-rest traverse it ("VM 300 backup" below), and group root
+    # has no members. 0700 would clear that mask, cut VM 300's backups off
+    # until the ACL task put it back, and leave every --check with a change.
     - name: Keep backup trees that hold secrets root-only
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ item.path }}"
         state: directory
         owner: root
         group: root
-        mode: "0700"
+        mode: "{{ item.mode }}"
       loop:
-        - /srv/nfs/meshcentral
-        - /mnt/backup
-        - /mnt/backup/meshcentral
-        - /mnt/backup/vzdump
-      when: item is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
+        - { path: /srv/nfs/meshcentral, mode: "0700" }
+        - { path: /mnt/backup, mode: "0710" }
+        - { path: /mnt/backup/meshcentral, mode: "0700" }
+        - { path: /mnt/backup/vzdump, mode: "0700" }
+      loop_control:
+        label: "{{ item.path }}"
+      when: item.path is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
       tags: backup-perms
 
     # ---- drive SMART -----------------------------------------------------------
@@ -1147,11 +1153,12 @@
       no_log: true
       tags: [t3-snapshot]
 
+    # lineinfile, not authorized_key: see "root keys used from the VLANs".
     - name: Let a new devvm read /mnt/backup/t3-state and nothing else
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ devvm_t3_seed_key.stdout }}"
-        key_options: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24"'
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24" {{ devvm_t3_seed_key.stdout }}'
+        create: false
         state: present
       tags: [t3-snapshot]
 
@@ -1164,8 +1171,13 @@
     #   claude-breakglass@cluster: the warm break-glass pod's VM 102 power
     #     verbs, forced to /usr/local/bin/breakglass-pve.
     #   infra-stack-automation: CI and devvm applies of stacks/infra.
-    # Only /root/.ssh/authorized_keys counts: since 2026-06-10 it is a file of
-    # its own, and sshd does not read /etc/pve/priv/authorized_keys.
+    # /root/.ssh/authorized_keys is a symlink to /etc/pve/priv/authorized_keys
+    # (pmxcfs): pveproxy's ExecStartPre runs `pvecm updatecerts`, which turns a
+    # file of its own back into that link at every start and merges its lines
+    # in. So the file repeats some keys, and two of them also carry
+    # from="192.168.1.2", which Viktor keeps. These tasks add their exact line
+    # with lineinfile and leave every other line as it is; authorized_key
+    # would rewrite the file and keep one line per key, dropping those.
     - name: Read the public halves of the VLAN root keys
       ansible.builtin.command: "vault kv get -field={{ item.field }} {{ item.path }}"
       delegate_to: localhost
@@ -1183,10 +1195,10 @@
       tags: [vlan-keys]
 
     - name: Let the VLAN root keys in from their sources
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ item.stdout }}"
-        key_options: "{{ item.item.options }}"
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: "{{ item.item.options }} {{ item.stdout }}"
+        create: false
         state: present
       loop: "{{ pve_vlan_root_keys.results }}"
       loop_control:

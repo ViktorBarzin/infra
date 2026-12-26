@@ -335,6 +335,12 @@ the others:
     -d '{"ResetType":"ForceRestart"}' \
     https://192.168.1.4/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset
   ```
+  A "needs a human" that says "a network cut or a frozen host" means
+  `:8006`, ssh and the VMs went silent with no reset in the iDRAC log and
+  no TCP refusal from the host. Check the iDRAC lifecycle log for
+  `NIC100 ... network link is down` on the host's ports, and the switch.
+  If the links are up and the iDRAC virtual console shows a frozen host,
+  power-cycle it by hand as below.
   The next boot on 2026-12-26 was normal. `homelab restart auto` waits
   through all of this, but the hold's end time does not: once it passes,
   the operator starts every app at once as soon as it runs. Move the end
@@ -473,7 +479,7 @@ boot watchdog, and takes at most one action. Design:
 | Issue queue | `boot-issues.json` |
 | Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
 | Logs | `logs/powercheck-armv8.INFO`, kept 7 days; each run logs one `boot:` line |
-| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`; alerts `PowercheckBootWatchdogBlind` and `PowercheckBootReportStuck` beside the power ones |
+| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
 | Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
 
 - **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm
@@ -497,7 +503,9 @@ boot watchdog, and takes at most one action. Design:
 
 Run one at a time, by hand on the NAS, with the boot's thread open in
 #alerts. Each heal files a `[drill]` issue with no `broken` label and
-closes it. No drill power-cycles the host.
+closes it. No drill power-cycles the host: the code skips the host heal in
+a drill window, and only `-dryRun` reports it. A drill does not open while
+a real boot window is open.
 
 ```sh
 ssh Administrator@nas
@@ -507,7 +515,7 @@ cd ~/server-power-cycle && set -a && . ./powercheck.env && . ./boot-watchdog.env
 | Drill | Steps | Pass |
 |---|---|---|
 | VM start | `qm shutdown 300` on the host, then `./powercheck-armv8 -drill -drillAge 11m -logtostderr` | VM 300 runs; the thread says "drill: heal: start VM 300 Windows10" |
-| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed, and its node is Ready within 5 min |
+| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed by the next scheduled run (a VM must look hung on two runs in a row), and its node is Ready within 10 min |
 | Host, dry | `cp powercheck-state.json drill-state.json`, then `PVE_URL=https://192.168.1.127:1/ ./powercheck-armv8 -drill -drillAge 16m -dryRun -stateFile drill-state.json -pushgateway= -logtostderr`, then `rm drill-state.json` | the log and the thread say "would ForceRestart"; the iDRAC lifecycle log has no new `RAC0701` or `RAC0702` |
 
 `-drillAge` backdates the window, so a drill does not wait out the

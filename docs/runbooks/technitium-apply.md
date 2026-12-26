@@ -48,7 +48,7 @@ scripts/tg apply -target=kubernetes_config_map.coredns
 ## What the gate does NOT check
 
 - External reachability through the LoadBalancer IP `10.0.20.201` (that would require a LAN-side probe).
-- CoreDNS health (CoreDNS is patched by `coredns.tf`, not this module's deployments — alerts `CoreDNSErrors` / `CoreDNSForwardFailureRate` catch regressions post-apply). CoreDNS placement is checked by `coredns.tf` itself: each time it patches the Deployment, it fails the apply unless the 3 pods run on 3 different nodes. It patches whenever a plan finds the live replicas or anti-affinity changed.
+- CoreDNS health (CoreDNS is patched by `coredns.tf`, not this module's deployments — alerts `CoreDNSErrors` / `CoreDNSForwardFailureRate` catch regressions post-apply). CoreDNS placement is checked by `coredns.tf` itself: each time it patches the Deployment, it fails the apply unless the 3 pods run on 3 different nodes, and the alert `CoreDNSOnOneNode` fires when Ready CoreDNS pods sit on fewer than 2 nodes for 10 minutes. It patches whenever a plan finds the live replicas or anti-affinity changed.
 - Upstream resolver health (covered by `CoreDNSForwardFailureRate`).
 
 For broader end-to-end verification, see `docs/architecture/dns.md` → "Verification" section, or run the Uptime Kuma external DNS probe.

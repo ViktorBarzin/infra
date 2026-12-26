@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -69,6 +71,19 @@ func (netProber) httpAnswers(url string) bool {
 	return true
 }
 
+// tcpRefused is true when a TCP connect to addr is refused within 3 s: the
+// host's kernel answered, so its network is up, and nothing listens there,
+// as with sshd in emergency mode. A network cut gives no answer, and an
+// accepted connect means sshd runs.
+func (netProber) tcpRefused(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err == nil {
+		conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
+}
+
 func (netProber) marker(url string) (int, error) {
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(url)
 	if err != nil {
@@ -79,18 +94,20 @@ func (netProber) marker(url string) (int, error) {
 }
 
 // dnsAnswers sends one A query over UDP and is true for any reply to it,
-// NXDOMAIN included: an answer shows OPNsense's resolver runs.
+// NXDOMAIN included: an answer shows OPNsense's resolver runs. It asks for
+// localhost, which Unbound answers from its own default zone, so a down
+// internet link does not make the router look hung.
 func (netProber) dnsAnswers(addr string) bool {
-	conn, err := net.DialTimeout("udp", addr, 5*time.Second)
+	conn, err := net.DialTimeout("udp", addr, 3*time.Second)
 	if err != nil {
 		return false
 	}
 	defer conn.Close()
 	id := uint16(rand.Intn(1 << 16))
-	if _, err := conn.Write(dnsQuery(id, "viktorbarzin.me")); err != nil {
+	if _, err := conn.Write(dnsQuery(id, "localhost")); err != nil {
 		return false
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	buf := make([]byte, 512)
 	n, err := conn.Read(buf)
 	return err == nil && n >= 12 && binary.BigEndian.Uint16(buf[:2]) == id && buf[2]&0x80 != 0
@@ -116,6 +133,22 @@ func insecureClient(timeout time.Duration) *http.Client {
 }
 
 // ---- the wrapper's answers ----
+
+// parseBootID reads `boot-id`: the boot ID, then the uptime in seconds.
+// An uptime that does not parse reads as unknown (0).
+func parseBootID(out string) (string, int64) {
+	f := strings.Fields(out)
+	if len(f) == 0 {
+		return "", 0
+	}
+	var up int64
+	if len(f) > 1 {
+		if v, err := strconv.ParseFloat(f[1], 64); err == nil && v > 0 {
+			up = int64(v)
+		}
+	}
+	return f[0], up
+}
 
 // parseVMs reads `vms`: one boot VM a line, tab-separated: ID, name, startup
 // order (0 = none), guest agent on (1/0), status, qmpstatus, uptime.

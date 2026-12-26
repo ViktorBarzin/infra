@@ -1,6 +1,6 @@
 # Runbook: Proxmox host (pve, 192.168.1.127)
 
-Last updated: 2026-10-21
+Last updated: 2026-12-26
 
 The Proxmox host is a baremetal hypervisor on the storage LAN
 (192.168.1.0/24) with a single IP `192.168.1.127`. It hosts every
@@ -232,6 +232,50 @@ one drive by hand:
 ssh root@192.168.1.127 smartctl -a -d megaraid,0 /dev/bus/0          # health, errors, defects
 ssh root@192.168.1.127 smartctl -l farm -d megaraid,0 /dev/bus/0     # Seagate FARM (Exos only)
 ```
+
+## Storage forecast
+
+`StorageForecastFull` (group "Storage forecast", warning) fires when a
+least-squares line through the last 7 or 28 days says a target fills
+within 30 days. The summary gives the target, the days left and the
+window. It watches four targets:
+
+| Target | Metric | What fills it |
+|---|---|---|
+| Thin pool `pve/data` (sdc, 10.54 TB) | `lvm_snapshot_thinpool_free_pct{vg="pve"}` | PVCs on the sdc classes, the VM disks, the thin LV `pve/nfs-data` under `/srv/nfs`, and 3 days of PVC snapshots |
+| Thin pool `sas/data` (sdd, 537.6 GiB) | `lvm_snapshot_thinpool_free_pct{vg="sas"}` | PVCs on the `proxmox-lvm*-sas` classes and their snapshots |
+| `/srv/nfs` (LV `pve/nfs-data`) | `node_filesystem_avail_bytes{mountpoint="/srv/nfs"}` | NFS volumes, the database dumps and the ClickHouse backups |
+| `/mnt/backup` (sda, VG `backup`) | `node_filesystem_avail_bytes{mountpoint="/mnt/backup"}` | nfs-mirror, daily-backup and t3-state-pull |
+
+The thin-pool gauge is free percent (100 minus `lvs` `data_percent`).
+`lvm-pvc-snapshot` pushes it once a day at the end of its nightly-chain
+step, after it prunes old snapshots. An `lvs` run before the prune can
+read about 3 points fuller on `sas`, so compare with the journal line
+(`journalctl -u lvm-pvc-snapshot`), not with an `lvs` taken later.
+
+1. Read both trends in GB a day (or points a day for a pool):
+
+   ```sh
+   homelab metrics query 'deriv(node_filesystem_avail_bytes{job="proxmox-host",mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) * 86400 / 1e9'
+   homelab metrics query 'deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"}[7d]) * 86400'
+   ```
+
+   Repeat with `[28d]`. If only the 28-day trend fires, look for a one-off
+   fill early in the window, such as a library that grew to its cap. The
+   alert clears when the window moves past it.
+2. Find what grew. Prefer an app's own size metric (for example
+   `tv_recorder_stored_bytes`, `backup_output_bytes`). For a thin pool,
+   `lvs -o lv_name,lv_size,data_percent <vg>` on the host. For a
+   filesystem, size one top-level directory at a time with `timeout`; a
+   `du` of a whole share on the HDDs takes many minutes and loads sdc for
+   every VM.
+3. Free space first: data that no job expires (a retired app, a hand-made
+   copy), then a retention that kept too much. For `/mnt/backup` see
+   "Backup Disk Full" in `docs/architecture/backup-dr.md`.
+4. Grow only after that. `/srv/nfs` grows with
+   `docs/runbooks/grow-pve-nfs-lv.md`, which takes the space from
+   `pve/data`, so check that pool's trend too. `sas/data` is for small,
+   hot volumes; move a bulk volume off it instead of growing it.
 
 ## Monthly Proxmox updates
 

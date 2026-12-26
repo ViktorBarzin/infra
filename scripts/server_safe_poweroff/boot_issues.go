@@ -95,6 +95,9 @@ type forgejoAPI interface {
 	close(n int64) error
 }
 
+// errGone is a 404 or 410: the issue was deleted.
+var errGone = errors.New("gone")
+
 // fileIssues files the ready items in order. It stops at the first failure,
 // and at the first 401, 403 or 429 it says so (issue.queue).
 func (b *bootRunner) fileIssues(q *issueQueue) {
@@ -144,7 +147,11 @@ func (b *bootRunner) fileOne(q *issueQueue, it *issueItem) error {
 	}
 	if n, ok := q.Known[it.Key]; ok {
 		open, err := f.issueOpen(n)
-		if err != nil {
+		switch {
+		case errors.Is(err, errGone):
+			// Deleted by hand: file a new one rather than stall the queue.
+			delete(q.Known, it.Key)
+		case err != nil:
 			return err
 		}
 		if open { // issue.repeat
@@ -232,6 +239,12 @@ func (f forgejoClient) do(method, path string, in, out any) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if refusedStatus(resp.StatusCode) {
 		return fmt.Errorf("Forgejo %s %s: HTTP %d: %w", method, path, resp.StatusCode, errRefused)
+	}
+	// Only Forgejo's own JSON 404 means the issue is gone. Traefik answers a
+	// plain-text 404 while Forgejo's pod is not Ready after a boot.
+	if (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		return fmt.Errorf("Forgejo %s %s: HTTP %d: %w", method, path, resp.StatusCode, errGone)
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("Forgejo %s %s: HTTP %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(b)))

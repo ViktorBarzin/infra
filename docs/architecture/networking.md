@@ -731,7 +731,7 @@ Flint eth1.40 172.31.255.5 ──VLAN 40, tagged on the Pi's cable (switch0 port
 | Boot | `camera_net_setup2.sh` waits for the home router (`ping -I eth1 192.168.1.1`), not the internet: with A1 down at boot the internet comes back only once guestns exists |
 | Alerts | `FlintSofiaOnBackupWan` (critical, 1 m) while kmwan sees `wan` offline and `secondwan` online; `FlintSofiaBackupWanDown` (warning, 15 m) while `secondwan` is offline or untracked. Both read `sofia_kmwan_online`. While the router is on the backup line the cluster has no internet, so Slack gets the alert only after A1 returns |
 
-A failover test on 2026-12-26 (kmwan `force_dead wan` for 70 s): household lookups and HTTPS from `192.168.1.127` moved to `2.56.52.209` within 2 s, with one DNS timeout at the switch; the devvm's HTTPS failed for the whole window, as designed; the break-glass host lost the tailnet path for about 3 s at each switch. Test it the same way: `. /lib/functions/kmwan.sh; force_dead wan`, then `restore_detect wan`.
+A failover test on 2026-12-26 (kmwan `force_dead wan` for 70 s): household lookups and HTTPS from `192.168.1.127` moved to `2.56.52.209` within 2 s, with one DNS timeout at the switch; the devvm's HTTPS failed for the whole window, as designed; the break-glass host lost the tailnet path for about 3 s at each switch. Test it the same way: `. /lib/functions/kmwan.sh; force_dead wan`, then `restore_detect wan`, or run the whole drill, which reverts itself and measures each case: `docs/runbooks/home-resilience-drill.md`.
 
 ### Tailscale on the home router
 

@@ -182,12 +182,19 @@ Done on 2026-12-26 from the shared Android emulator
    release the claim.
 
 Live since 2026-12-26: AIVI 3D 3.0 set to High Sensitivity (Robot Advanced
-Settings; was Standard), and two no-entry zones, in map units of 5 cm:
-the bedroom1 corner by the wardrobe and drying rack where bags stand
-(x 41.0 to 58.6, y -151.7 to -114.6, about 0.9 x 1.85 m), and the living-room
-strip along the balcony wall west of the dock with the fan and cables, where
-Yiko stopped with error 103 on 2026-12-26 (x -24.1 to 0.7, y -8.5 to 10.9,
-about 1.25 x 1 m, 0.6 m clear of the dock).
+Settings; was Standard), and one no-entry zone, in map units of 5 cm: the
+living-room strip along the balcony wall west of the dock with the fan and
+cables, where Yiko stopped with error 103 on 2026-12-26 (x -24.1 to 0.7,
+y -8.5 to 10.9, about 1.25 x 1 m, 0.6 m clear of the dock).
+
+The bottom half of `bedroom1` on the map is a hallway (about 1.6 m wide,
+with a bike parked in it); the bedroom proper is the wide part at the far
+end. A zone over the hallway's right half (x 41.0 to 58.6, y -151.7 to
+-114.6) sealed the only way in: the bedroom job cleaned 2 m2 and went home.
+It was removed the same day. Bags lie on the hallway's left side around
+x 24 to 40, y -150 to -140; Yiko stopped there on 2026-12-26 with error 103,
+then 104 (anti-drop sensors, it was partly lifted). A zone there must leave
+the right side free.
 
 ### Drive Yiko by hand
 
