@@ -54,6 +54,12 @@ JOB_SECONDS = 30 * 60
 SETUP_SECONDS = 5 * 60
 LAST_START_SECONDS = PIPELINE_SECONDS - JOB_SECONDS - SETUP_SECONDS
 RUNNER_DIR = "/home/runner"
+# Where jobs check out and build: relative to RUNNER_DIR, or absolute. The gha-runner
+# pipeline sets RUNNER_WORK_FOLDER to a directory on its volume, which is on
+# the SAS pool rather than the node disk etcd shares. It must be a real path:
+# a symlink broke actions/checkout, whose credentials are scoped with
+# includeIf gitdir: on the path the runner uses (2026-12-26).
+DEFAULT_WORK_FOLDER = "_work"
 
 
 def api(method, path, token, body=None):
@@ -115,7 +121,12 @@ def run_one_job(repo, token):
         "POST",
         f"{repo_path(repo)}/actions/runners/generate-jitconfig",
         token,
-        {"name": f"homelab-{uuid.uuid4().hex[:8]}", "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"},
+        {
+            "name": f"homelab-{uuid.uuid4().hex[:8]}",
+            "runner_group_id": 1,
+            "labels": [LABEL],
+            "work_folder": os.environ.get("RUNNER_WORK_FOLDER", DEFAULT_WORK_FOLDER),
+        },
     )
     name, runner_id = jit["runner"]["name"], jit["runner"]["id"]
     print(f"gha-runner: runner {name} registered for {repo}", flush=True)
