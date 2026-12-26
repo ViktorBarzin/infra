@@ -115,20 +115,25 @@ A secret that a stack generates lives in Vault, not in state (ADR-0046). `module
 Vault DB engine provides automatic 7 days credential rotation for:
 
 **MySQL databases** (8 roles):
-- speedtest
+- speedtest (the MySQL copy, until its schema is dropped)
 - nextcloud
-- shlink
-- grafana
+- shlink (the MySQL copy, until its schema is dropped)
+- grafana (unused since Grafana moved to Postgres on 2026-12-26; removed in the MySQL clean-up step)
 - uptimekuma
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe
 
-**PostgreSQL databases** (5):
+**PostgreSQL databases** (10):
 - health
 - linkwarden
 - affine
 - woodpecker
 - claude_memory
+- speedtest (`pg-speedtest`)
+- roundcubemail (`pg-roundcubemail`)
+- shlink (`pg-shlink`)
+- freshrss (`pg-freshrss`)
+- grafana (`pg-grafana`, Tuesday 10:02)
 
 **Excluded from rotation**:
 - authentik (uses PgBouncer, incompatible with rotation)

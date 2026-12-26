@@ -3,6 +3,7 @@ variable "tls_secret_name" {
   sensitive = true
 }
 variable "nfs_server" { type = string }
+variable "postgresql_host" { type = string }
 resource "kubernetes_namespace" "immich" {
   metadata {
     name = "freshrss"
@@ -113,6 +114,11 @@ resource "kubernetes_deployment" "freshrss" {
       "kubernetes.io/cluster-service" = "true"
       tier                            = local.tiers.aux
     }
+    annotations = {
+      # Restart on a Tuesday password rotation of freshrss-pg-db, so the init
+      # container writes the new password into config.php.
+      "reloader.stakater.com/search" = "true"
+    }
   }
   spec {
     replicas = 1
@@ -132,6 +138,46 @@ resource "kubernetes_deployment" "freshrss" {
         }
       }
       spec {
+        # FreshRSS reads its database login from data/config.php on the NFS
+        # volume, not from env. This writes the Postgres settings and the
+        # current Vault password there at every start. On Postgres since
+        # 2026-12-26 (MySQL until then; docs/plans/2026-12-26-mysql-to-postgres-plan.md).
+        # uid 33 keeps config.php owned by www-data, which FreshRSS rewrites.
+        init_container {
+          name    = "db-config"
+          image   = "freshrss/freshrss:1.31.0"
+          command = ["sh", "-c", "php /var/www/FreshRSS/cli/reconfigure.php --db-type pgsql --db-host \"$DB_HOST\" --db-user freshrss --db-password \"$DB_PASSWORD\" --db-base freshrss --db-prefix ''"]
+          env {
+            name  = "DB_HOST"
+            value = var.postgresql_host
+          }
+          env {
+            name = "DB_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.pg_db.manifest.spec.target.name
+                key  = "password"
+              }
+            }
+          }
+          security_context {
+            run_as_user  = 33
+            run_as_group = 33
+          }
+          volume_mount {
+            name       = "data"
+            mount_path = "/var/www/FreshRSS/data"
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "64Mi"
+            }
+            limits = {
+              memory = "128Mi"
+            }
+          }
+        }
 
         container {
           # 1.30.3 ships PHP 8.4.27, the PHP2Shell fix (CVE-2026-109618/109619).
@@ -192,6 +238,7 @@ resource "kubernetes_deployment" "freshrss" {
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
   }
 }
