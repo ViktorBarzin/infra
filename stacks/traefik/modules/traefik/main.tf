@@ -60,6 +60,11 @@ resource "helm_release" "traefik" {
   atomic          = true
   cleanup_on_fail = true
   timeout         = 600
+  # Keep at most 10 release records. With no cap this release had 58 records
+  # of about 860 KiB each (50 MB) by 2026-12-26, the largest share of the
+  # cluster's 173 MB of Secrets. Every controller that lists all Secrets
+  # (sealed-secrets) pays for them in memory. Helm prunes on the next upgrade.
+  max_history = 10
 
   values = [yamlencode({
     deployment = {

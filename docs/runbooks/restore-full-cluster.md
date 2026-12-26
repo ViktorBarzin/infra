@@ -78,6 +78,10 @@ Order: unlock the repo (git-crypt) → Tier-0 stacks with the passphrase →
 Vault raft snapshot restored and unsealed → Postgres, with `terraform_state`
 from its dump if the data directory is lost → Tier-1 stacks.
 
+The recovery drill ([recovery-drill.md](recovery-drill.md)) runs the Vault,
+`terraform_state` and Tier-1 part of this order with the kit's unseal key and
+age identity, on a VM that cannot reach production.
+
 ## Rebuild Order
 
 The rebuild must follow dependency order. Each layer depends on the one before it.
