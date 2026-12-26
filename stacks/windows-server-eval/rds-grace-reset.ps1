@@ -5,7 +5,7 @@
 $ErrorActionPreference = 'Stop'
 $log = 'C:\ProgramData\rds-grace\reset.log'
 function Write-Log($message) {
-  Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date), $message)
+  Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date).ToUniversalTime(), $message)
 }
 
 try {
