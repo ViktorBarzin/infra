@@ -69,8 +69,12 @@ type bootState struct {
 	NoRebootHeld bool `json:"no_reboot_held,omitempty"`
 	// LCMark: the iDRAC lifecycle log's newest entry while the host last
 	// answered. A host reset logged after it means the host rebooted since.
-	LCMark   int64 `json:"lc_mark,omitempty"`
-	LCMarkAt int64 `json:"lc_mark_at,omitempty"`
+	LCMark       int64  `json:"lc_mark,omitempty"`
+	LCMarkAt     int64  `json:"lc_mark_at,omitempty"`
+	LCMarkBootID string `json:"lc_mark_boot_id,omitempty"` // the boot the mark was taken in
+	// LCChecked: the newest entry already read with no reset in it, so a
+	// long hold reads only the entries since.
+	LCChecked int64 `json:"lc_checked,omitempty"`
 	// JobSeen: when each running iDRAC job was first seen, so a job stuck in
 	// Running holds the host heal 45 min in all, not 45 min a window.
 	JobSeen map[string]int64 `json:"job_seen,omitempty"`
@@ -99,15 +103,16 @@ type bootWindow struct {
 	// HostBootAt: when the newest boot the wrapper reported in this window
 	// started (now less its uptime), so a slow boot is not counted as hung
 	// from the old boot's shutdown.
-	HostBootAt    int64            `json:"host_boot_at,omitempty"`
-	GuestsQuietAt int64            `json:"guests_quiet_at,omitempty"` // when the VMs went quiet after guests-answer
-	NoReboot      bool             `json:"no_reboot,omitempty"`       // the host heal found no sign of a reboot and reported it
-	RebootSeenAt  int64            `json:"reboot_seen_at,omitempty"`  // when a reboot showed after that report
-	HostTries     int              `json:"host_tries,omitempty"`      // ForceRestarts the iDRAC refused
-	AgentOKAt     map[string]int64 `json:"agent_ok_at,omitempty"`     // VM ID -> its agent's last answer in this window
-	Healed        map[string]int64 `json:"healed,omitempty"`          // heal key -> when it was taken
-	Would         map[string]bool  `json:"would,omitempty"`           // heal keys reported as "would"
-	Suspect       map[string]int64 `json:"suspect,omitempty"`         // VM reset key -> the run it first looked hung
+	HostBootAt       int64            `json:"host_boot_at,omitempty"`
+	GuestsQuietAt    int64            `json:"guests_quiet_at,omitempty"`    // when the VMs went quiet after guests-answer
+	NoReboot         bool             `json:"no_reboot,omitempty"`          // the host heal found no sign of a reboot
+	NoRebootReported bool             `json:"no_reboot_reported,omitempty"` // and said so, once a window
+	RebootSeenAt     int64            `json:"reboot_seen_at,omitempty"`     // when a reboot showed after that report
+	HostTries        int              `json:"host_tries,omitempty"`         // ForceRestarts the iDRAC refused
+	AgentOKAt        map[string]int64 `json:"agent_ok_at,omitempty"`        // VM ID -> its agent's last answer in this window
+	Healed           map[string]int64 `json:"healed,omitempty"`             // heal key -> when it was taken
+	Would            map[string]bool  `json:"would,omitempty"`              // heal keys reported as "would"
+	Suspect          map[string]int64 `json:"suspect,omitempty"`            // VM reset key -> the run it first looked hung
 }
 
 type bootReport struct {
@@ -155,13 +160,16 @@ type bootObs struct {
 	LCNewest int64
 	// Reboot signs while :8006 and ssh are silent (watchdog.not-a-network-cut):
 	// ResetLogged names a host reset the iDRAC logged after LCMark;
-	// ResetsKnown is false when the log could not be read up to LCMark;
-	// KernelAnswers is true when the host's kernel answers TCP on :22,
-	// connected or refused, so its network is up.
+	// ResetsKnown is false when the log could not be read; KernelRefused is
+	// true when the host's kernel refuses TCP on :22: its network is up and
+	// sshd is not, as in emergency mode. A connect that is accepted is no
+	// sign: sshd runs, and only the path to it may be broken.
 	ResetLogged   string
 	ResetsKnown   bool
-	KernelAnswers bool
-	JobsRead      bool // the job list was read this run
+	KernelRefused bool
+	LCCheckedTo   int64 // the newest entry read with no reset in it
+	LCRenumbered  bool  // the log's entry numbers went back: forget the mark
+	JobsRead      bool  // the job list was read this run
 	VMsKnown      bool
 	VMs           []vmObs
 	Nodes         map[string]bool // node name -> Ready; nil when the API server did not answer
@@ -270,8 +278,17 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 	if o.BootID != "" || o.PVEUp {
 		st.SilentHeld, st.GuestsHeld, st.NoRebootHeld = false, false, false
 	}
-	if o.BootID != "" && o.LCNewest > 0 {
+	if (o.BootID != "" || o.PVEUp) && o.LCNewest > 0 {
 		st.LCMark, st.LCMarkAt = o.LCNewest, now
+		if o.BootID != "" {
+			st.LCMarkBootID = o.BootID
+		}
+	}
+	if o.LCCheckedTo > 0 {
+		st.LCChecked = o.LCCheckedTo
+	}
+	if o.LCRenumbered {
+		st.LCMark, st.LCChecked, st.LCMarkBootID = 0, 0, ""
 	}
 	if st.NoRebootHeld && rebootSign(o) {
 		st.NoRebootHeld = false // it rebooted, or its kernel answers: watch it as a boot
@@ -381,7 +398,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			problems = append(problems, "Proxmox (:8006) silent")
 		}
 		problems = append(append(problems, vmProblems...), nodeProblems...)
-		if w.NeedsHuman {
+		if w.NeedsHuman || w.NoRebootReported {
 			st.note(now, "2 h: the boot window closes, still not healthy: "+strings.Join(problems, "; "))
 		} else {
 			d.NeedsHuman = "needs a human: the boot window closed after 2 h and these are not healthy: " + strings.Join(problems, "; ")
@@ -435,7 +452,11 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 	if w.ProxmoxUpAt == 0 {
 		downSince = max(w.OpenedAt, w.HostBootAt)
 	}
-	if w.NoReboot && rebootSign(o) {
+	switch {
+	case w.NoReboot && !silent:
+		// ssh or :8006 answer again: what follows is decided on what they say.
+		w.NoReboot = false
+	case w.NoReboot && rebootSign(o):
 		// A sign of a reboot after the report: count 15 min from now.
 		w.NoReboot = false
 		w.RebootSeenAt = now
@@ -469,19 +490,25 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			w.GuestsAnswered = true
 			d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but its VMs run (OPNsense or Home Assistant answer, or the wrapper lists a running VM); the watchdog does not power-cycle the host"
 			st.note(now, d.NeedsHuman)
-		} else if silent && !(w.Reason == "power On" && w.ProxmoxUpAt == 0) && !w.Drill && !rebootSign(o) {
-			// watchdog.not-a-network-cut: :8006 and ssh are silent, but the
-			// iDRAC logged no reset since the host last answered and its
-			// kernel does not answer TCP. That is a network cut or a frozen
-			// host, not a boot, and a ForceRestart would not fix a cut.
-			// A window opened by power On needs no further sign.
-			w.NoReboot = true
-			why := "the iDRAC logged no reset since the host last answered"
+		} else if silent && !rebootProven(w) && !w.Drill && !rebootSign(o) {
+			// watchdog.not-a-network-cut: :8006 and ssh are silent, the iDRAC
+			// logged no reset since the host last answered, and its kernel
+			// does not refuse TCP. That is a network cut or a frozen host,
+			// not a boot, and a ForceRestart would not fix a cut. A log that
+			// cannot be read is not "no reset": the heal waits for it.
 			if !o.ResetsKnown {
-				why = "the iDRAC lifecycle log could not be read back to when the host last answered"
+				if !w.Would["lc-unknown"] {
+					w.Would["lc-unknown"] = true
+					st.note(now, "the host heal waits: the iDRAC lifecycle log cannot be read, so whether the host rebooted is not known yet")
+				}
+				return
 			}
-			d.NeedsHuman = "needs a human: :8006 and ssh have been silent 15 min, but " + why + " and the host's kernel does not answer TCP: a network cut or a frozen host, not a boot; the watchdog does not power-cycle it"
-			st.note(now, d.NeedsHuman)
+			w.NoReboot = true
+			if !w.NoRebootReported {
+				w.NoRebootReported = true
+				d.NeedsHuman = "needs a human: :8006 and ssh have been silent 15 min, but the iDRAC logged no reset since the host last answered and the host's kernel does not refuse TCP on :22: a network cut or a frozen host, not a boot; the watchdog does not power-cycle it"
+				st.note(now, d.NeedsHuman)
+			}
 		} else {
 			if o.IDRACJob != "" {
 				// watchdog.idrac-job: a ForceRestart could cut a firmware
@@ -514,7 +541,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 				}
 				return
 			}
-			why := fmt.Sprintf("Proxmox (:8006) silent %s after the window opened", fmtDur(now-downSince))
+			why := fmt.Sprintf("Proxmox (:8006) silent for %s", fmtDur(now-downSince))
 			if w.ProxmoxUpAt > 0 {
 				why = fmt.Sprintf("Proxmox (:8006) and the host's ssh silent for %s after they had answered", fmtDur(now-downSince))
 			}
@@ -643,15 +670,23 @@ func jobID(job string) string {
 	return id
 }
 
-// rebootSign is true when the host shows it rebooted or is up: a reset the
-// iDRAC logged after the host last answered, or its kernel answering TCP.
-func rebootSign(o bootObs) bool { return o.ResetLogged != "" || o.KernelAnswers }
+// rebootSign is true when the host shows it rebooted or is up without
+// sshd: a reset the iDRAC logged after the host last answered, or its
+// kernel refusing TCP on :22.
+func rebootSign(o bootObs) bool { return o.ResetLogged != "" || o.KernelRefused }
 
 func rebootWhy(o bootObs) string {
 	if o.ResetLogged != "" {
 		return "the iDRAC logged " + o.ResetLogged
 	}
-	return "its kernel answers TCP on :22"
+	return "its kernel refuses TCP on :22"
+}
+
+// rebootProven: the window itself shows the host rebooted (power Off then
+// On, or a new boot ID) and :8006 has not answered since, so silence in it
+// needs no further sign.
+func rebootProven(w *bootWindow) bool {
+	return (w.Reason == "power On" || w.Reason == "new boot ID") && w.ProxmoxUpAt == 0
 }
 
 // guestsRun is true when the host shows it runs its VMs: OPNsense or Home

@@ -121,6 +121,10 @@ type idracClient struct{ cred idracCredentials }
 
 func (c idracClient) forceRestart() error { return performResetType(c.cred, ForceRestart) }
 
+// errLCRenumbered: the lifecycle log's newest entry is numbered below the
+// mark, as after a log clear or an iDRAC reset to defaults.
+var errLCRenumbered = errors.New("lifecycle log renumbered: its newest entry is below the mark")
+
 // errResetRefused: the iDRAC answered a reset with an error status, so the
 // reset was not done. A transport error is not this: the reset may have gone
 // through.
@@ -227,6 +231,9 @@ func (c idracClient) resetsAfter(mark int64) (int64, string, error) {
 			if err != nil {
 				continue
 			}
+			if newest == 0 && mark > 0 && id < mark {
+				return id, "", errLCRenumbered
+			}
 			newest = max(newest, id)
 			if mark == 0 || id <= mark {
 				return newest, "", nil
@@ -238,7 +245,10 @@ func (c idracClient) resetsAfter(mark int64) (int64, string, error) {
 		}
 		next = body.NextLink
 	}
-	return newest, "", fmt.Errorf("lifecycle log: entry %d is more than 8 pages back", mark)
+	// 8 pages without reaching the mark and no reset in them: the newest
+	// 400 entries hold none, which is what counts after a long silence.
+	glog.Warningf("boot: lifecycle log: entry %d is more than 8 pages back; read the newest 400", mark)
+	return newest, "", nil
 }
 
 // lifecycleSince returns the lifecycle log entries created at or after since,
