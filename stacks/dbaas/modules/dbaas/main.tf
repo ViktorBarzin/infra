@@ -1554,7 +1554,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v7-sb3072-conn400-archive5min"
+    pg_params      = "v8-sb3072-conn400-archive5min-keepalive60"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1565,6 +1565,9 @@ resource "null_resource" "pg_cluster_v18" {
     pg_hba = sha1(jsonencode(local.pg_cluster_v18_pg_hba))
     # WAL archive to Garage through the Barman Cloud plugin (wal_archive.tf).
     plugins = "barman-cloud-v1"
+    # smartShutdownTimeout (spec comment below). Not in the pod spec, so a
+    # change rolls no instance.
+    smart_shutdown = "0"
   }
 
   provisioner "local-exec" {
@@ -1593,6 +1596,17 @@ resource "null_resource" "pg_cluster_v18" {
         # (smartShutdownTimeout 180); a switchover promotes the already
         # restarted replica first, so writes pause for seconds.
         primaryUpdateMethod: switchover
+        # 0 since 2026-12-26 (was 180, the default CNPG 1.30 stored when the
+        # Cluster was created). When an instance stops, the instance manager
+        # skips the smart shutdown and goes straight to a fast one after its
+        # CHECKPOINT. A smart shutdown refuses every new connection and waits
+        # for the open ones to close, and pooled clients never close theirs,
+        # so it always ran the full 180 s: when CNPG restarted the primary in
+        # place to add the WAL-archiver sidecar, that wait was 3 of the 5
+        # minutes with no writes. CNPG 1.31 made 0 the default for this
+        # reason. Switchovers are unaffected: the old primary always gets a
+        # fast shutdown, bounded by switchoverDelay.
+        smartShutdownTimeout: 0
         # Liveness and the primary isolation check, loosened 2026-10-19 (Viktor
         # chose this over moving etcd off the shared pve HDD). The primary's
         # liveness probe asks the apiserver for this Cluster; with the 1000 ms
@@ -1710,6 +1724,24 @@ resource "null_resource" "pg_cluster_v18" {
             # to 288 segment switches a day. Reload only (sighup).
             archive_timeout: "5min"
             commit_delay: "2500"
+            # Server-side TCP keepalives, 2026-12-26 (audit phase 4,
+            # docs/plans/2026-12-26-infra-audit-followups.md). At 0 the kernel
+            # default applied: the first probe after 7200 s idle, so a pod that
+            # died without closing its sockets held its backends for over 2 h
+            # (at least 30 after the k8s-node2 reboot that day). Now an idle
+            # socket is probed after 60 s, every 10 s, and dropped after 6
+            # unanswered probes: about 2 min. tcp_user_timeout 120000 equals
+            # 60 + 6 x 10 s: with it set, Linux closes a keepalive-probed
+            # socket once that much time has passed with no reply and ignores
+            # the probe count, so a smaller value would cut the 2 min short.
+            # It also caps sends to a dead peer at 2 min instead of the ~15
+            # min of retransmits. Context user: reload only, no restart. A
+            # session applies them when it next processes a command, so a
+            # socket that was already idle keeps the kernel default.
+            tcp_keepalives_idle: "60"
+            tcp_keepalives_interval: "10"
+            tcp_keepalives_count: "6"
+            tcp_user_timeout: "120000"
           enableAlterSystem: true
         # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
         # renews the dbaas/pg-cluster-v18 Lease every retryPeriodSeconds, an

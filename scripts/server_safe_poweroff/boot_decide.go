@@ -194,6 +194,14 @@ type vmObs struct {
 	ServiceOK  bool // DNS for OPNsense, HTTP for Home Assistant; true for the rest
 }
 
+// agentJudged says whether the VM's guest agent decides if it is hung
+// (watchdog.service-vm-ignores-agent). OPNsense and Home Assistant are judged by their service
+// even with the agent on: a working firewall is not reset for a dead agent,
+// and a silent one is reset after the service's 15 min, not the agent's 1 h.
+func (vm vmObs) agentJudged() bool {
+	return vm.Agent && vm.ID != vmOPNsense && vm.ID != vmHomeAssistant
+}
+
 type healKind string
 
 const (
@@ -629,7 +637,7 @@ func (w *bootWindow) hungLongEnough(vm vmObs, now, streak int64) bool {
 	switch {
 	case vm.QMP == "paused" || vm.QMP == "prelaunch":
 		return run >= secs(vmHungWait-runSlack)
-	case vm.Agent && vm.AgentKnown && !vm.AgentOK:
+	case vm.agentJudged() && vm.AgentKnown && !vm.AgentOK:
 		last := w.AgentOKAt[fmt.Sprint(vm.ID)]
 		if last == 0 {
 			// Not heard from in this window: maybe a slow guest boot, such
@@ -742,7 +750,7 @@ func hungWhy(vm vmObs) string {
 	switch {
 	case vm.QMP == "paused" || vm.QMP == "prelaunch":
 		return "QEMU reports it " + vm.QMP
-	case vm.Agent && vm.AgentKnown && !vm.AgentOK:
+	case vm.agentJudged() && vm.AgentKnown && !vm.AgentOK:
 		return "its guest agent does not answer"
 	case vm.ID == vmOPNsense && !vm.ServiceOK:
 		return "10.0.20.1 does not answer DNS on port 53"
@@ -761,7 +769,7 @@ func vmHealth(o bootObs) []string {
 		switch {
 		case vm.Status != "running":
 			problems = append(problems, fmt.Sprintf("VM %d %s %s", vm.ID, vm.Name, vm.Status))
-		case vm.Agent && !vm.AgentKnown && vm.QMP == "running":
+		case vm.agentJudged() && !vm.AgentKnown && vm.QMP == "running":
 			problems = append(problems, fmt.Sprintf("VM %d %s: its guest agent could not be asked", vm.ID, vm.Name))
 		case hungWhy(vm) != "":
 			problems = append(problems, fmt.Sprintf("VM %d %s: %s", vm.ID, vm.Name, hungWhy(vm)))

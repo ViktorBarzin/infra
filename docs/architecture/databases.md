@@ -71,7 +71,7 @@ graph TB
    - Auto-failover on primary failure
    - Replicas for read scaling
 
-2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 350 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, and to 350 on 2026-12-02 for wrongmove, bead wm-kbg7), so each app's pool size counts against one shared budget.
+2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 400 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, to 350 on 2026-12-02 for wrongmove, bead wm-kbg7, and to 400 on 2026-12-26 for the apps that moved from MySQL), so each app's pool size counts against one shared budget. Server-side TCP keepalives (idle 60 s, interval 10 s, count 6, `tcp_user_timeout` 120 s, since 2026-12-26) drop the session of a pod that died without closing it about 2 min after its last traffic; before, the kernel's 7200 s default kept such sessions for over 2 h (`docs/agents/databases.md`, "CNPG tuning").
 
 3. **Credential Rotation**: Vault DB engine rotates credentials every 7 days
    - Apps fetch credentials from Vault on startup
@@ -354,7 +354,7 @@ The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the s
 
 ### PostgreSQL: "Too many connections"
 
-**Cause**: the sum of app connection pools has reached `max_connections` (350). There is no pooler in front of app databases.
+**Cause**: the sum of app connection pools has reached `max_connections` (400). There is no pooler in front of app databases. Sessions of pods that died count too until TCP keepalives drop them, about 2 min after their last traffic.
 
 **Fix**: find which roles hold the connections, then lower that app's pool size in its stack.
 ```bash
@@ -393,7 +393,7 @@ homelab metrics query 'sum(increase(kube_pod_container_status_restarts_total{nam
 
 **Cause**: in CNPG 1.30.1 the instance liveness probe runs the primary isolation check. The primary asks the apiserver for its Cluster; if that request fails and it also cannot reach another instance, the probe fails, and after `failureThreshold` failures the kubelet kills Postgres. With the defaults (1000 ms request timeout, 30 s liveness timeout) a slow-etcd window on the shared pve HDD was enough. On 2026-10-19 at 05:41 the k8s-node5 reboot took replica `pg-cluster-v18-2` away, the primary's apiserver GET failed three times at 10 s intervals ("Instance connectivity error - liveness probe failing ... context deadline exceeded"), and it shut down. Failover to `pg-cluster-v18-3` completed at 05:45:07, about 3.5 minutes without a primary. The same `10.96.0.1:443 ... context deadline exceeded` lines appear from every instance on every node during slow-etcd windows; they are apiserver latency, not a per-node network fault.
 
-**Fix in place** (2026-10-19, Viktor's choice over moving etcd off the HDD; see `storage.md`, "Why etcd Stays on the Shared HDD"): the `pg-cluster-v18` spec in `stacks/dbaas/modules/dbaas/main.tf` sets `livenessProbeTimeout: 60` (failureThreshold 6), `probes.liveness.timeoutSeconds: 10`, and `isolationCheck.requestTimeout: 3000` / `connectionTimeout: 1000`. A primary now self-fences after about 60 s of isolation instead of about 30 s, which is also how long a genuinely isolated primary can keep accepting writes. Changing these fields rolls the instances and restarts the primary in place (`primaryUpdateMethod: restart`), so apply at a quiet hour.
+**Fix in place** (2026-10-19, Viktor's choice over moving etcd off the HDD; see `storage.md`, "Why etcd Stays on the Shared HDD"): the `pg-cluster-v18` spec in `stacks/dbaas/modules/dbaas/main.tf` sets `livenessProbeTimeout: 60` (failureThreshold 6), `probes.liveness.timeoutSeconds: 10`, and `isolationCheck.requestTimeout: 3000` / `connectionTimeout: 1000`. A primary now self-fences after about 60 s of isolation instead of about 30 s, which is also how long a genuinely isolated primary can keep accepting writes. Changing these fields rolls the instances; since 2026-12-26 (`primaryUpdateMethod: switchover`) the primary moves to the restarted replica instead of restarting in place.
 
 ```bash
 kubectl -n dbaas get pod -l cnpg.io/cluster=pg-cluster-v18,cnpg.io/instanceRole=primary \
