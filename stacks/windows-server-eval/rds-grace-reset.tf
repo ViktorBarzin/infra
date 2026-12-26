@@ -3,6 +3,8 @@
 # scheduled task runs rds-grace-reset.ps1 as SYSTEM on the 1st of each month
 # at 04:00 guest time (Sofia) and restarts the server. If the VM is off then,
 # the task runs at the next start. Log: C:\ProgramData\rds-grace\reset.log.
+# Each run pushes to Pushgateway job rds-grace-reset; the alerts are in group
+# "VM 301" in stacks/monitoring. Delete that group when this stack goes.
 locals {
   rds_grace_installer = <<-PS
     $ErrorActionPreference = "Stop"
