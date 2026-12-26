@@ -269,6 +269,9 @@ firewall() {
 	# The robot vacuum camera (stacks/ecovacs-video-proxy): RTSP and its HTTP side.
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.200 -p tcp --dport 8554 -j RETURN
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.200 -p tcp --dport 8080 -j RETURN
+	# HA starts and stops that camera by scaling its Deployment through the k8s API
+	# (rest_command.yiko_camera_scale, ServiceAccount camera-switch).
+	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.100 -p tcp --dport 6443 -j RETURN
 	# ha-london's recorder database (stacks/dbaas, ha_london_db.tf).
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.200 -p tcp --dport 5432 -j RETURN
 	# ha-london's Day timeline polls Frigate (frigate-london.viktorbarzin.lan) for the kitchen camera.

@@ -110,7 +110,7 @@ flowchart TD
 |---|---|---|
 | admin | everything | sign-in by a member of `london-admin`, or Viktor on `/admin` |
 | storage | 192.168.1.13 TCP 445 | sign-in by a member of `london-storage`, or Viktor |
-| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
+| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 10.0.20.100 TCP 6443 (k8s API, to switch the vacuum camera on and off), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
 | infra-k8s | 10.0.20.0/24 | Viktor (dell-worker) |
 | media | 10.0.20.203 TCP 443, Traefik's web services | Viktor (the projector and portal-london, for ImmichFrame; the tablet). The Portal's frame app shows "The frame stopped showing photos" without it |
 | iot | nothing; same as guest | Viktor (plugs, air sensor) |
