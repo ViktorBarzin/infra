@@ -104,6 +104,41 @@
     window.matchMedia('(pointer: coarse)').matches;
   if (!isTouch) { restoreScreen(); return; }
 
+  // The picture's connection, for checking delay on real phone networks: one
+  // `rtc` event every 20 s while it plays (round trip, jitter buffer, frame
+  // rate, bitrate, losses and the path: relay, srflx or host).
+  const pcs = [];
+  if (window.RTCPeerConnection) {
+    const P = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends P {
+      constructor(...a) { super(...a); pcs.push(this); }
+    };
+  }
+  let rtcPrev = null;
+  setInterval(async () => {
+    const pc = pcs.find((p) => p.connectionState === 'connected');
+    if (!pc || document.hidden) return;
+    let v = null, pair = null;
+    const kinds = {};
+    (await pc.getStats()).forEach((x) => {
+      if (x.type === 'inbound-rtp' && x.kind === 'video') v = x;
+      if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') pair = x;
+      if (x.type === 'local-candidate' || x.type === 'remote-candidate') kinds[x.id] = x.candidateType;
+    });
+    if (!v) return;
+    const d = (k) => (rtcPrev ? (v[k] || 0) - (rtcPrev[k] || 0) : 0);
+    const shown = d('jitterBufferEmittedCount');
+    log('rtc', {
+      rtt: pair ? Math.round(1000 * (pair.currentRoundTripTime || 0)) : '',
+      jb: shown ? Math.round(1000 * d('jitterBufferDelay') / shown) : '',
+      fps: v.framesPerSecond || '', w: v.frameWidth, h: v.frameHeight,
+      kbps: rtcPrev ? Math.round(8 * d('bytesReceived') / (v.timestamp - rtcPrev.timestamp)) : '',
+      lost: d('packetsLost'), nack: d('nackCount'), freeze: d('freezeCount'), drop: d('framesDropped'),
+      path: pair ? kinds[pair.localCandidateId] + '/' + kinds[pair.remoteCandidateId] : '',
+    });
+    rtcPrev = v;
+  }, 20000);
+
   const TAP_MS = 280;            // a touch shorter than this, that did not move, is a tap
   const SLOP_PX = 9;             // finger travel before a touch counts as movement
   const LONG_PRESS_MS = 550;     // a still finger held this long is a right click
@@ -152,6 +187,7 @@
     container.style.transformOrigin = '0 0';
     container.style.transform = zoom.s === 1 && !zoom.tx && !zoom.ty ? '' :
       'translate(' + zoom.tx + 'px,' + zoom.ty + 'px) scale(' + zoom.s + ')';
+    drawCursor();
   }
 
   function clampZoom() {
@@ -211,6 +247,7 @@
     cursor.x = (x - r.left) / r.width;
     cursor.y = (y - r.top) / r.height;
     mouse('mousemove');
+    drawCursor();
   }
 
   // ------------------------------------------------------------ remote input
@@ -273,6 +310,7 @@
     cursor.y = Math.min(1, Math.max(0, cursor.y + dy * g / r.height));
     followCursor();
     mouse('mousemove');
+    drawCursor();
     scheduleHit();
   }
 
@@ -404,10 +442,12 @@
   document.addEventListener('gesturestart', (e) => { if (owns(e.target)) e.preventDefault(); });
 
   // ----------------------------------------------------------------- keyboard
+  // Remote screen pixels under the pointer, as neko maps the input layer: the
+  // layer's box against the screen size the server reports (not the decoded
+  // video's size, which can differ, see pictureBox).
   function remotePoint() {
-    const v = container && container.querySelector('video');
-    const w = (v && v.videoWidth) || 0, h = (v && v.videoHeight) || 0;
-    return { x: Math.round(cursor.x * w), y: Math.round(cursor.y * h), ok: w > 0 };
+    const s = remoteSize();
+    return { x: Math.round(cursor.x * s.width), y: Math.round(cursor.y * s.height), ok: s.width > 0 };
   }
 
   // Whether the remote element under the resting pointer takes text.
@@ -554,6 +594,83 @@
     }
   }
 
+  // ------------------------------------------------------------------ pointer
+  // The phone draws the remote pointer itself, at its own idea of where the
+  // pointer is (the same spot clicks go to), so it moves with the finger; the
+  // video leaves it out (show-pointer=false in the broker's capture pipeline).
+  // The picture is the remote one: neko's client sets the remote cursor image
+  // as the CSS cursor of its input layer for whoever is in control, which a
+  // touch screen never shows, so it is read from there. An arrow stands in
+  // until the first one arrives.
+  const ARROW = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="25" viewBox="0 0 17 25">' +
+    '<path d="M1 1v20l5-5 3.5 7.5 3-1.4L9 14.7h7z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>');
+  const pointer = document.createElement('img');
+  pointer.className = 'tp-pointer';
+  pointer.alt = '';
+  let shape = { src: ARROW, x: 1, y: 1 };
+  pointer.src = ARROW;
+  pointer.addEventListener('load', () => drawCursor());
+  function readShape() {
+    const m = /url\(["']?(.+?)["']?\)\s+(\d+)\s+(\d+)/.exec(overlay ? overlay.style.cursor : '');
+    if (!m || m[1] === shape.src) return;
+    shape = { src: m[1], x: +m[2], y: +m[3] };
+    pointer.src = shape.src;
+  }
+  // The remote screen size neko reports (fitScreen and the video's resize
+  // events read it); the decoded video's size until then.
+  let remoteScreen = null;
+  function remoteSize() {
+    if (remoteScreen) return remoteScreen;
+    const v = container && container.querySelector('video');
+    return { width: (v && v.videoWidth) || 0, height: (v && v.videoHeight) || 0 };
+  }
+  function readScreen() {
+    return screenApi().then((c) => {
+      if (c && c.width) remoteScreen = { width: c.width, height: c.height };
+      drawCursor();
+    });
+  }
+
+  // Where the remote pixels are on the phone. neko sizes the player box, and
+  // the input layer that maps touches to the remote screen, to the screen size
+  // the server reports; the <video> inside it shows the decoded picture at its
+  // own aspect ratio (object-fit contain). The two agree only while the decoded
+  // picture is exactly the screen size, so the pointer is drawn on the picture,
+  // where remote pixel (X, Y) appears, not on the box.
+  function pictureBox() {
+    const v = container && container.querySelector('video');
+    const r = v ? v.getBoundingClientRect() : rect();
+    const vw = (v && v.videoWidth) || 0, vh = (v && v.videoHeight) || 0;
+    if (!vw || !vh) { const s = remoteSize(); return { left: r.left, top: r.top, k: s.width ? r.width / s.width : 1 }; }
+    const k = Math.min(r.width / vw, r.height / vh); // page pixels per remote pixel
+    return { left: r.left + (r.width - vw * k) / 2, top: r.top + (r.height - vh * k) / 2, k };
+  }
+
+  function drawCursor() {
+    if (!overlay || mode !== 'trackpad' || !document.documentElement.classList.contains('tp-ready')) {
+      pointer.style.display = 'none';
+      return;
+    }
+    const s = remoteSize(), d = pictureBox();
+    const x = d.left + cursor.x * s.width * d.k, y = d.top + cursor.y * s.height * d.k;
+    pointer.style.display = 'block';
+    pointer.style.width = pointer.naturalWidth * d.k + 'px';
+    pointer.style.transform = 'translate(' + (x - shape.x * d.k) + 'px,' + (y - shape.y * d.k) + 'px)';
+  }
+
+  // Sizes as this phone sees them, to check the pointer against the picture
+  // on a real device: decoded video, reported screen, input box, picture.
+  function logGeo(why) {
+    const v = container && container.querySelector('video');
+    if (!v || !overlay) return;
+    const r = rect(), d = pictureBox(), s = remoteSize(), q = v.getBoundingClientRect();
+    const f = (a) => a.map((n) => Math.round(n * 10) / 10).join(',');
+    log('geo', { why, video: v.videoWidth + 'x' + v.videoHeight, screen: s.width + 'x' + s.height,
+                 box: f([r.left, r.top, r.width, r.height]), el: f([q.left, q.top, q.width, q.height]),
+                 pic: f([d.left, d.top, v.videoWidth * d.k, v.videoHeight * d.k]), dpr: window.devicePixelRatio });
+  }
+
   // ------------------------------------------------------------------ toolbar
   const bar = document.createElement('div');
   bar.className = 'tp-bar';
@@ -594,6 +711,7 @@
     bar.querySelector('[data-act=zoom]').hidden = zoom.s === 1;
     bar.querySelector('[data-act=fullscreen]').hidden = standalone() || !!document.fullscreenElement;
     if (mode !== 'trackpad' && zoom.s !== 1) { zoom.s = 1; clampZoom(); applyZoom(); }
+    drawCursor();
   }
 
   bar.addEventListener('click', (e) => {
@@ -742,6 +860,7 @@
       return;
     }
     fitTries = 0;
+    remoteScreen = { width: cur.width, height: cur.height };
     if (!me) ensureHost(true); // signed in now
     if (Math.abs(cur.width - w) <= 16 && Math.abs(cur.height - h) <= 16) return;
     // neko's rates are multiples of 5; a 29 is an earlier retry (below).
@@ -755,6 +874,7 @@
       if (await screenApi({ width: w, height: h, rate: r })) { set = r; break; }
     }
     if (set) api('screen', { set: w + 'x' + h, prev: cur.width + 'x' + cur.height + '@' + rate });
+    await readScreen(); // the size it took, which neko may round
     log('fit', { size: w + 'x' + h, from: cur.width + 'x' + cur.height, rate: set,
                  vw: window.innerWidth, vh: window.innerHeight, o: String(window.orientation) });
   }
@@ -802,6 +922,8 @@
     overlay = o;
     container = box;
     document.documentElement.classList.add('tp-ready');
+    new MutationObserver(() => { readShape(); drawCursor(); }).observe(o, { attributes: true, attributeFilter: ['style'] });
+    readShape();
     // A plain keyboard: no capitals, corrections or suggestions to rewrite
     // what reaches the remote page.
     for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'],
@@ -823,12 +945,14 @@
       // A new remote screen size: send the phone's pointer position again.
       video.addEventListener('resize', () => {
         if (mode === 'trackpad' && video.videoWidth) mouse('mousemove');
+        readScreen().then(() => setTimeout(() => logGeo('resize'), 1500));
         scheduleHit(0);
       });
     }
     scheduleHit(0);
     scheduleFit(300);
     setTimeout(() => ensureHost(true), 1500);
+    setTimeout(() => logGeo('attach'), 6000);
     // The client re-letterboxes the picture when the stream starts or the
     // remote resolution changes, without a window resize: follow it.
     new ResizeObserver(() => { clampZoom(); applyZoom(); }).observe(o);
@@ -851,7 +975,7 @@
     // nothing.
     root.style.setProperty('--tp-page-h', 8 * Math.max(screen.width, screen.height) + 'px');
     updateOrientation();
-    document.body.append(bar, toast, chip, hint, pill);
+    document.body.append(pointer, bar, toast, chip, hint, pill);
     if (SWIPE) toMiddle();
     log('boot', { standalone: standalone() ? 1 : 0, brave: BRAVE ? 1 : 0, swipe: SWIPE ? 1 : 0,
                   w: window.innerWidth, h: window.innerHeight });
@@ -873,6 +997,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleFit(300); });
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => { onViewport(); redraw(); });
+      window.visualViewport.addEventListener('scroll', drawCursor);
     }
   }
 

@@ -23,8 +23,8 @@ Small apps go first and prove the pattern. Nextcloud goes last, after Postgres h
 | 3 | Shlink | the Shlink installer creates the schema; DuckDB copies the rows, with the 2 API keys | 3-5 min | nothing |
 | 4 | FreshRSS | `cli/db-backup.php`; config switch; `cli/db-restore.php` | 5-10 min | nothing |
 | 5 | Grafana | the 9 database-only items go into code; Grafana starts fresh on Postgres; force the folder-permission step | 2-5 min | alert history, version history, 9 short links, public dashboard URL |
-| 6 | Forgejo | `forgejo dump --database postgres`; load as the `forgejo` role; `forgejo doctor check --all` | 20-30 min | nothing |
-| 7 | Nextcloud | grow the Postgres volume to 80Gi; prune `oc_activity` and `oc_calendarchanges` in batches days before; `occ db:convert-type -n --clear-schema --chunk-size 10000 pgsql`, then `occ maintenance:mode --on` at once | 1h-2h30 | Activity history |
+| 6 | Forgejo | `forgejo migrate` builds the Postgres schema; DuckDB copies the rows; `forgejo doctor check --all`. (`forgejo dump --database postgres` does not load: Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order.) | about 5 min, measured in practice | nothing |
+| 7 | Nextcloud | grow the Postgres volume to 80Gi; prune `oc_activity` and `oc_calendarchanges` in batches first; a stand-in `nextcloud.MD5()` function on MySQL (MySQL 26 removed the builtin, and convert-type runs migration data steps on the source); `occ db:convert-type -n --clear-schema --chunk-size 10000 pgsql`, then `occ maintenance:mode --on` at once. The MySQL schema stays writable, because convert-type writes to it; maintenance mode stops the app's writes. | 1h-2h30 | Activity history |
 | 8 | MySQL | drop the 7 schemas and users after 7 days; buffer pool 2 GB to 256 MB; memory 4Gi/6Gi to 1Gi/1536Mi, then the 7-day peak plus 20% | seconds | nothing; final dumps archived |
 
 ## Steps for each app

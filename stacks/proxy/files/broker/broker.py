@@ -111,13 +111,23 @@ NEKO_SCREEN = os.environ.get("NEKO_SCREEN", "2560x1440@30")
 # preset p4 + tune ultra-low-latency + CBR is the new-API equivalent of the old
 # preset=2 (hq) + rc-mode=6 (cbr-ld-hq). The element keeps name=encoder because
 # neko looks it up by that name to change the bitrate at runtime.
+# Delay: the video leaves the pointer out (show-pointer=false). neko's client
+# shows it from neko's cursor events as a local cursor on a computer, and the
+# phone layer draws it where the finger put it (touchpad.js), so the pointer
+# does not wait for the stream. 60 fps instead of ximagesrc's default 25; a
+# one-frame leaky queue drops a frame rather than queue frames behind a slow
+# encode; a 1 Mbit VBV (about 125 ms at 8 Mbit/s) instead of a full second
+# keeps bursts short on a phone link; one keyframe a second (neko forces one
+# only when a viewer joins, not on loss, so this is also the recovery time).
 NEKO_GPU = os.environ.get("NEKO_GPU", "1") == "1"
 NEKO_PIPELINE = os.environ.get(
     "NEKO_PIPELINE",
-    "ximagesrc display-name={display} show-pointer=true use-damage=false "
-    "! videoconvert ! queue ! video/x-raw,format=NV12 "
+    "ximagesrc display-name={display} show-pointer=false use-damage=false "
+    "! video/x-raw,framerate=60/1 ! videoconvert "
+    "! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream "
+    "! video/x-raw,format=NV12 "
     "! nvcudah264enc name=encoder preset=p4 tune=ultra-low-latency rate-control=cbr "
-    "gop-size=25 spatial-aq=true temporal-aq=true bitrate=8000 vbv-buffer-size=8000 "
+    "gop-size=60 spatial-aq=true temporal-aq=true bitrate=8000 vbv-buffer-size=1000 "
     "! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream ! appsink name=appsink")
 # per-browser T4 VRAM budget slot (measured ~311 MiB actual). 384 fits the current
 # ~400 MiB free budget without a gpumem_total_mib bump; a 2nd GPU browser needs the

@@ -114,11 +114,13 @@ the `spotArea` clean type.
 - The camera failed with `20303` while the robot was idle on the dock. The
   stream started once the robot was out cleaning.
 
-### Daily clean of the kitchen, living room and bedroom
+### Daily clean of the kitchen and living room
 
 Viktor asked on 2026-11-21 for one clean a day of the kitchen and living
 room, on weekdays or when everyone is out, and on 2026-12-26 for the bedroom
-too. HA London automation
+too, and the bedroom was taken out again the same day after Yiko got stuck
+on bags in the bedroom1 hallway with nobody home; add it back once that
+floor is clear. HA London automation
 `automation.yiko_daily_kitchen_and_living_room_clean` (id `yiko_daily_clean`,
 UI-managed, in `/config/automations.yaml`; the entity id keeps its old name)
 does it.
@@ -128,7 +130,7 @@ does it.
 | Triggers | 12:30 every day; `zone.home` below 1 for 10 min |
 | Runs when | the 12:30 trigger on Monday to Friday, or nobody is home (any day) |
 | Skips when | outside 08:00-21:00, it already ran today (its own `last_triggered`), `vacuum.yiko` is not `docked`, battery under 50%, `sensor.yiko_error` is not 0 or 322, or `script.yiko_photo` is on |
-| Action | for each room in turn (a phone push and a stop when Yiko is stuck, see below), kitchen (4), living room (8), bedroom1 (6): `clean_V2` freeClean `"1,<room>"`; wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); the next room starts only if Yiko is docked and the error is 0 or 322 |
+| Action | for each room in turn (a phone push and a stop when Yiko is stuck, see below), kitchen (4) then living room (8): `clean_V2` freeClean `"1,<room>"`; wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); the next room starts only if Yiko is docked and the error is 0 or 322 |
 | Work mode | whatever `select.yiko_work_mode` is set to (vacuum and mop on 2026-11-21). With error 322 set, a start first sets `vacuum`. If 322 appears after the start instead (in mop mode Yiko first goes to wash its mop, and the empty tank raises it), the room is stopped and started again in `vacuum`. Yiko returns to its previous work mode after each job, so mopping comes back once the tank is refilled |
 
 Error 322 is "Clean Water Tank is empty or not installed", a station error.
