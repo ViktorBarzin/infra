@@ -20,7 +20,7 @@ set -eu
 . /client/layer.env
 : "${NEKO_TITLE:?}" "${NEKO_USER:?}" "${NEKO_HOST_TOKEN:=0}" "${NEKO_TOKEN:=}"
 
-cp -a /var/www/. /www/
+cp -R /var/www/. /www/
 cp /client/touchpad.js /client/touchpad.css /www/
 # Home Screen icon: a globe instead of neko's cat.
 cp /client/icon-180.png /www/apple-touch-icon.png
