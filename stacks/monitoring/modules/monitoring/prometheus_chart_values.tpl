@@ -1634,6 +1634,17 @@ serverFiles:
             annotations:
               summary: "{{ $labels.client }} would have hit a {{ $labels.plan }} plan's {{ $labels.window }} limit: {{ $value | humanizePercentage }} used (simulated)"
               description: "List-price spend through the Pool over the rolling {{ $labels.window }} window is past the estimated {{ $labels.plan }} limit in stacks/agent-pool/main.tf (local.plans; estimates, +-50%). Nothing was blocked. Per model: homelab claude-sessions sql \"SELECT model, round(sum(list_usd),2) usd FROM claude.pool_requests WHERE client='{{ $labels.client }}' AND ts > now() - INTERVAL {{ if eq $labels.window \"5h\" }}5 HOUR{{ else }}7 DAY{{ end }} GROUP BY model ORDER BY usd DESC\". Dashboard: Grafana, Agent pool limits."
+          # The daily agent-pool-model-watch CronJob asks Anthropic, with the
+          # Pool's setup token, for each model in local.watch_models
+          # (stacks/agent-pool/main.tf) and pushes 1 once it answers. info:
+          # news for Viktor, nothing broken.
+          - alert: AgentPoolModelAvailable
+            expr: max by (model) (agent_pool_model_available) == 1
+            labels:
+              severity: info
+            annotations:
+              summary: "{{ $labels.model }} now answers on the Pool's Agent subscription"
+              description: "Move {{ $labels.model }} from local.watch_models to local.claude_models in stacks/agent-pool/main.tf (with its thinking block) so the Pool serves it, then apply. Bare 'opus'/'sonnet' callers move to it on their own once it is listed. docs/architecture/agent-pool.md, row Claude models."
           - alert: AgentPoolMetricsAbsent
             expr: absent(up{job="kubernetes-pods", namespace="agent-pool"} == 1)
             for: 30m
