@@ -341,9 +341,23 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
         ITEMS=$(echo "$ITEMS" | jq -c --argjson id "$USER_ID" '. + [{"userId":$id,"permission":1}]')
       done
 
-      jq -n -c --argjson items "$ITEMS" '{items:$items}' \
-        | gf -X POST --data-binary @- "http://localhost:3000/api/folders/$FOLDER_UID/permissions" >/dev/null
-      echo "set ACL on folder '$FOLDER' (uid=$FOLDER_UID): admins + [$VIEWERS]"
+      # Retried: on the 2026-12-26 switch to an empty database one of three
+      # folders failed here once while the sidecar was still provisioning,
+      # which left that private folder open to every Viewer until a re-apply.
+      BODY=$(jq -n -c --argjson items "$ITEMS" '{items:$items}')
+      for i in $(seq 1 12); do
+        if OUT=$(echo "$BODY" | kubectl $KUBECONFIG_FLAG exec -i -n monitoring "$POD" -c grafana -- \
+            curl -s -w '\n%%{http_code}' -u "admin:$ADMIN_PW" -H "Content-Type: application/json" \
+            -X POST --data-binary @- "http://localhost:3000/api/folders/$FOLDER_UID/permissions") \
+          && [ "$(echo "$OUT" | tail -n1)" = "200" ]; then
+          echo "set ACL on folder '$FOLDER' (uid=$FOLDER_UID): admins + [$VIEWERS]"
+          exit 0
+        fi
+        echo "attempt $i: folder permissions call failed: $OUT"
+        sleep 5
+      done
+      echo "ERROR: could not set the ACL on folder '$FOLDER' (uid=$FOLDER_UID)"
+      exit 1
     EOT
   }
 
