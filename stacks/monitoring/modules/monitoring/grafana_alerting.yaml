@@ -1,0 +1,174 @@
+# Grafana alerting, provisioned from this file (grafana.tf mounts it at
+# /etc/grafana/provisioning/alerting). It was made in the UI and lived only in
+# Grafana's database until the 2026-12-26 move to Postgres, which started
+# Grafana on an empty database. Exported from the live instance with
+# /api/v1/provisioning/*/export; the uids are the original ones.
+#
+# Secrets: Grafana replaces $GRAFANA_HA_WEBHOOK_* from its environment, filled
+# by ExternalSecret grafana-alerting-secrets from Vault secret/platform keys
+# grafana_ha_webhook_token (a Home Assistant long-lived token) and
+# grafana_ha_webhook_password. Template content is not interpolated, so $k and
+# $v in ha_template stay as they are. A provisioned item is read-only in the UI:
+# change it here.
+apiVersion: 1
+groups:
+- orgId: 1
+  name: 1m
+  folder: Home Server
+  interval: 1m
+  rules:
+  - uid: af8h54sqwldkwf
+    title: High GPU Temperature
+    condition: threshold
+    data:
+    - refId: value
+      relativeTimeRange:
+        from: 600
+        to: 0
+      datasourceUid: PBFA97CFB590B2093
+      model:
+        datasource:
+          type: prometheus
+          uid: PBFA97CFB590B2093
+        editorMode: code
+        expr: nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP
+        instant: true
+        intervalMs: 1000
+        legendFormat: __auto
+        maxDataPoints: 43200
+        range: false
+        refId: value
+    - refId: threshold
+      datasourceUid: __expr__
+      model:
+        conditions:
+        - evaluator:
+            params:
+            - 70
+            type: gt
+          operator:
+            type: and
+          query:
+            params:
+            - C
+          reducer:
+            params: []
+            type: last
+          type: query
+        datasource:
+          type: __expr__
+          uid: __expr__
+        expression: value
+        intervalMs: 1000
+        maxDataPoints: 43200
+        refId: threshold
+        type: threshold
+    noDataState: NoData
+    execErrState: Error
+    labels:
+      unit: C
+    isPaused: false
+    notification_settings:
+      receiver: '[Home Assistant] Viktor'
+    for: 0s
+contactPoints:
+- orgId: 1
+  name: Alertmanager
+  receivers:
+  - uid: df8anubvcx534f
+    type: prometheus-alertmanager
+    settings:
+      url: http://prometheus-alertmanager.monitoring.svc.cluster.local:9093
+    disableResolveMessage: false
+- orgId: 1
+  name: '[Home Assistant] Emo'
+  receivers:
+  - uid: cf8gm0ac5dekgd
+    type: webhook
+    settings:
+      authorization_credentials: $GRAFANA_HA_WEBHOOK_TOKEN
+      httpMethod: POST
+      password: $GRAFANA_HA_WEBHOOK_TOKEN
+      title: emo|{{ template "default.title" . }}
+      url: http://10.0.10.30:8123/api/services/script/grafana_alert
+    disableResolveMessage: false
+- orgId: 1
+  name: '[Home Assistant] Emo + Viktor'
+  receivers:
+  - uid: df8gm5d1shtkwa
+    type: webhook
+    settings:
+      authorization_credentials: $GRAFANA_HA_WEBHOOK_TOKEN
+      httpMethod: POST
+      password: $GRAFANA_HA_WEBHOOK_PASSWORD
+      title: viktor|{{ template "default.title" . }}
+      url: http://10.0.10.30:8123/api/services/script/grafana_alert
+    disableResolveMessage: false
+  - uid: df8gm5d1shtkxe
+    type: webhook
+    settings:
+      authorization_credentials: $GRAFANA_HA_WEBHOOK_TOKEN
+      httpMethod: POST
+      password: $GRAFANA_HA_WEBHOOK_PASSWORD
+      title: emo|{{ template "default.title" . }}
+      url: http://10.0.10.30:8123/api/services/script/grafana_alert
+    disableResolveMessage: false
+- orgId: 1
+  name: '[Home Assistant] Viktor'
+  receivers:
+  - uid: cf8c53hocpx4wf
+    type: webhook
+    settings:
+      authorization_credentials: $GRAFANA_HA_WEBHOOK_TOKEN
+      httpMethod: POST
+      message: '{{ template "ha_message" . }} <recipient>viktor'
+      password: $GRAFANA_HA_WEBHOOK_PASSWORD
+      title: '{{ template "ha_title" . }}'
+      url: http://10.0.10.30:8123/api/services/script/grafana_alert
+    disableResolveMessage: false
+policies:
+- orgId: 1
+  receiver: '[Home Assistant] Viktor'
+  group_by:
+  - grafana_folder
+  - alertname
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+templates:
+- orgId: 1
+  name: ha_template
+  template: |-
+    {{/* --- TITLE TEMPLATE --- */}}
+    {{ define "ha_title" }}
+      {{ if eq (len .Alerts) 1 }}
+        {{ with index .Alerts 0 }}
+          {{ if eq .Status "firing" }}🚨 Firing: {{ else }}✅ Resolved: {{ end }}{{ .Labels.alertname }} {{ if ne .Values "value" 0.0 }}({{ printf "%.2f" (index .Values "value") }}{{ if .Labels.unit }}{{ .Labels.unit }}{{ end }} {{end}})
+        {{ end }}
+      {{ else }}
+        {{ if gt (len .Alerts.Firing) 0 }}🚨 {{ len .Alerts.Firing }} Firing{{ end }}
+        {{ if and (gt (len .Alerts.Firing) 0) (gt (len .Alerts.Resolved) 0) }} | {{ end }}
+        {{ if gt (len .Alerts.Resolved) 0 }}✅ {{ len .Alerts.Resolved }} Resolved{{ end }}
+      {{ end }}
+    {{ end }}
+
+    {{/* --- MESSAGE TEMPLATE --- */}}
+    {{ define "ha_message" }}
+    {{ range .Alerts }}
+
+    {{ if eq .Status "firing" }}🚨 FIRING{{ else }}✅ RESOLVED{{ end }}
+    Alert: {{ .Labels.alertname }}
+    Value: {{ printf "%.2f" (index .Values "value") }}{{ if .Labels.unit }}{{ .Labels.unit }}{{ end }}
+    Debug Values: {{ range $k, $v := .Values }} [{{ $k }}={{ $v }}] {{ end }}
+
+    🔗 [Inspect Alert]({{ .GeneratorURL }})
+    🔕 [Silence Alert]({{ .SilenceURL }})
+
+    Metadata:
+    {{ range .Labels.SortedPairs }}
+    {{ if ne .Name "unit" }}• {{ .Name }}: `{{ .Value }}`{{ end }}
+    {{ end }}
+    {{ range .Annotations.SortedPairs }}• {{ .Name }}: {{ .Value }}
+    {{ end }}
+    {{ end }}
+    {{ end }}

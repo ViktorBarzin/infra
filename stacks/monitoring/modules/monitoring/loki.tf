@@ -2727,8 +2727,11 @@ resource "kubernetes_config_map" "grafana_loki_datasource" {
     "loki-datasource.yaml" = yamlencode({
       apiVersion = 1
       datasources = [{
-        name      = "Loki"
-        type      = "loki"
+        name = "Loki"
+        type = "loki"
+        # The uid Grafana derived from the name; dashboards refer to it, so
+        # it is fixed here rather than left to a database.
+        uid       = "P8E80F9AEF21F6940"
         access    = "proxy"
         url       = "http://loki.monitoring.svc.cluster.local:3100"
         isDefault = false

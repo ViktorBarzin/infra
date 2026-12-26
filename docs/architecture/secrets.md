@@ -118,7 +118,7 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - speedtest
 - nextcloud
 - shlink
-- grafana
+- grafana (unused since Grafana moved to Postgres on 2026-12-26; removed in the MySQL clean-up step)
 - uptimekuma
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe
@@ -129,6 +129,7 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - affine
 - woodpecker
 - claude_memory
+- grafana (`pg-grafana`, Tuesday 10:02)
 
 **Excluded from rotation**:
 - authentik (uses PgBouncer, incompatible with rotation)

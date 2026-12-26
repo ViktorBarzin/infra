@@ -86,7 +86,7 @@ To give Projects more, raise `max_connections` together with the primary's memor
 
 ## MySQL
 
-One MySQL server serves every MySQL tenant: nine schemas (nextcloud, forgejo, uptimekuma, grafana, freshrss, speedtest, shlink, phpipam and roundcubemail), plus `verify_probe` for the verify Job. Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) were dropped on 2026-12-26; their final dumps are in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` on the PVE host, outside the 14-day rotation. It is a plain StatefulSet in `stacks/dbaas/modules/dbaas/main.tf`, not an operator or a Helm chart.
+One MySQL server serves every MySQL tenant: eight schemas (nextcloud, forgejo, uptimekuma, freshrss, speedtest, shlink, phpipam and roundcubemail; Grafana's `grafana` schema stays read-only after its 2026-12-26 move to Postgres until the clean-up step), plus `verify_probe` for the verify Job. Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) were dropped on 2026-12-26; their final dumps are in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` on the PVE host, outside the 14-day rotation. It is a plain StatefulSet in `stacks/dbaas/modules/dbaas/main.tf`, not an operator or a Helm chart.
 
 | Piece | Value |
 |---|---|
