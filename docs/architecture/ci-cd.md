@@ -697,15 +697,17 @@ different SHAs); expect github pushes to reject non-fast-forward and leave them
 `default.yml`'s `notify-failure` step posts only when a step fails. A pipeline
 that ends `error` at lint or config time has no steps, so it posts nothing:
 from 2026-11-26 12:08 every repo-82 pipeline did that for a day (infra#226).
-Two monitors cover repo 82 now, both in `stacks/ci-pipeline-health`:
+Two monitors cover infra CI, both in `stacks/ci-pipeline-health`:
 
-- **`infra-ci-status`** (CronJob, every 30 minutes): reads repo 82's newest
-  master push pipelines and pushes `infra_ci_red_streak`,
-  `infra_ci_last_success_timestamp_seconds`, `infra_ci_newest_red_pipeline`
-  and a heartbeat to the Pushgateway. Alert **`InfraCIRed`** (critical) fires
-  on 2+ red pipelines in a row (`error`, `failure` or `killed`, but not a
-  kill by a newer push) with no success for 1h; `InfraCIStatusStale` fires when the poller stops reporting.
-  Repo 1 is not read, since its push apply is always green. Woodpecker's own
+- **`infra-ci-status`** (CronJob, every 30 minutes): reads the newest
+  Scheduled runs (cron `ci-scheduled`, repo 1) and pushes
+  `infra_ci_red_streak`, `infra_ci_last_success_timestamp_seconds`,
+  `infra_ci_last_finished_timestamp_seconds`, `infra_ci_newest_red_pipeline`
+  and a heartbeat to the Pushgateway; each run pushes `ci_pending_stacks` and
+  `ci_oldest_pending_seconds` itself. Alert **`InfraCIRed`** (critical) fires
+  on two red Scheduled runs in a row or a stack pending for over 2 h;
+  **`InfraCIScheduledRunMissing`** (critical) on no run finished for 2 h;
+  `InfraCIStatusStale` when the poller stops reporting. Woodpecker's own
   `/metrics` is not enabled here (404) and its counters carry no timestamp, so
   the poller reads the API. Runbook: `docs/runbooks/infra-ci-red.md`.
 - **`ci-pipeline-health`** (CronJob, daily 07:30 UTC, `files/sweep.sh`):

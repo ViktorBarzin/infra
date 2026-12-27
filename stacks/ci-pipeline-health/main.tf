@@ -185,11 +185,12 @@ resource "kubernetes_cron_job_v1" "sweep" {
   depends_on = [kubernetes_manifest.external_secret]
 }
 
-# infra-ci-status: every 30 minutes, is canonical infra CI red? Reads Woodpecker
-# repo 82's newest master push pipelines and pushes infra_ci_red_streak,
-# infra_ci_last_success_timestamp_seconds and a heartbeat to the Pushgateway.
-# Alerts InfraCIRed and InfraCIStatusStale (prometheus_chart_values.tpl, group
-# "Infra CI") read them. Added after 2026-11-26, when every repo-82 pipeline
+# infra-ci-status: every 30 minutes, are infra's Scheduled runs (ADR-0064,
+# cron ci-scheduled on Woodpecker repo 1) applying? Pushes infra_ci_red_streak,
+# infra_ci_last_success_timestamp_seconds, infra_ci_last_finished_timestamp_seconds
+# and a heartbeat to the Pushgateway. Alerts InfraCIRed,
+# InfraCIScheduledRunMissing and InfraCIStatusStale (prometheus_chart_values.tpl,
+# group "Infra CI") read them. Added after 2026-11-26, when every repo-82 pipeline
 # ended `error` at lint time for a day and no alert fired. Woodpecker's own
 # /metrics is not enabled here (404), and its counters carry no timestamp.
 # job-runtime has python3; tests: python3 files/infra_ci_status_test.py

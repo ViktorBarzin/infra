@@ -87,7 +87,7 @@ runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 \
 
 ## SQL Server and TRZ Pro
 
-Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. VM 301 runs SQL Server 2022 Express, which `playbooks/vm300.yml` installs and sets up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled. On VM 301 the Administrators group is sysadmin.
+Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. VM 301 runs SQL Server 2022 Express, which `playbooks/vm300.yml` installs and sets up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled. On VM 301 the Administrators group is sysadmin. Since 2026-12-27 it is stopped and disabled on VM 301 (`vm300_sql_on: false` in `playbooks/group_vars/vm301.yml`); set it to `true` and run the playbook with `--tags sql` before any TRZ step there.
 
 What TRZ reads:
 
