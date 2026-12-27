@@ -813,17 +813,22 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
                   | while read -r u; do
                       mysql -u root --host $H -N -e "SHOW CREATE USER $u" | sed 's/$/;/'
                       mysql -u root --host $H -N -e "SHOW GRANTS FOR $u" | sed 's/$/;/'
-                    done | gzip -9 > /backup/grants_$now.sql.gz
+                    done | gzip -9 > /backup/grants_$now.sql.gz.part
+                # Every file is written as <name>.part and renamed when complete, so
+                # nothing that copies /backup sees a dump still being written:
+                # nfs-mirror skips *.part (scripts/nfs-mirror.sh).
+                mv /backup/grants_$now.sql.gz.part /backup/grants_$now.sql.gz
                 dbs=$(mysql -u root --host $H -N -e \
                   "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('mysql','information_schema','performance_schema','sys','mysql_innodb_cluster_metadata');")
                 total=0; ok=0; failed=0
                 for db in $dbs; do
                   total=$((total + 1))
                   mkdir -p "/backup/per-db/$db"
-                  if mysqldump -u root --host $H --single-transaction --set-gtid-purged=OFF --routines --events "$db" | gzip -9 > "/backup/per-db/$db/dump_$now.sql.gz"; then
-                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "/backup/per-db/$db/dump_$now.sql.gz") / 1024 )) KiB"
+                  out="/backup/per-db/$db/dump_$now.sql.gz"
+                  if mysqldump -u root --host $H --single-transaction --set-gtid-purged=OFF --routines --events "$db" | gzip -9 > "$out.part" && mv "$out.part" "$out"; then
+                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "/backup/per-db/$db/dump_$now.sql.gz"
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part" "$out"
                   fi
                 done
 
@@ -834,6 +839,8 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
                 find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
                 find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
                 find /backup/per-db -name "dump_*.sql.gz" -type f -mtime +14 -delete
+                # A .part left by a run whose pod was killed mid-dump.
+                find /backup -name "*.part" -type f -mtime +1 -delete
 
                 _dur=$(($(date +%s) - _t0))
                 _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
@@ -2596,7 +2603,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 # dumps go (stacks/cloud). They never mount /backup/per-db.
                 # cloud-manual belongs to uid 999, the postgres user of the image
                 # Cloud's Jobs run as, because only those Jobs write there.
-                pg_dumpall --globals-only -h postgresql.dbaas -U postgres | gzip -9 > /backup/globals_$now.sql.gz
+                # Every file is written as <name>.part and renamed when complete, so
+                # nothing that copies /backup sees a dump still being written:
+                # nfs-mirror skips *.part (scripts/nfs-mirror.sh). On 2026-12-27 it
+                # started while this job still wrote wrongmove's dump in place.
+                pg_dumpall --globals-only -h postgresql.dbaas -U postgres | gzip -9 > /backup/globals_$now.sql.gz.part
+                mv /backup/globals_$now.sql.gz.part /backup/globals_$now.sql.gz
                 mkdir -p /backup/per-db /backup/cloud-per-db
                 install -d -o 999 -g 999 -m 0750 /backup/cloud-manual
                 dbs=$(psql -h postgresql.dbaas -U postgres -t -A -c \
@@ -2618,10 +2630,10 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                   else
                     dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
                   fi
-                  if dump > "$out"; then
+                  if dump > "$out.part" && mv "$out.part" "$out"; then
                     ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part" "$out"
                   fi
                 done
                 # Rotate. Every dump keeps retention_days. wrongmove keeps
@@ -2638,11 +2650,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +$retention_days -delete
                 find /backup/per-db -name "dump_*.dump*" -type f -mtime +$retention_days -delete
                 find /backup/per-db/wrongmove -name "dump_*.dump*" -type f -mtime +$wrongmove_retention_days -delete
-                # Same retention_days for Cloud's nightly and on-demand dumps. A .part
-                # file is an on-demand dump whose Job died before it finished.
+                # Same retention_days for Cloud's nightly and on-demand dumps.
                 find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +$retention_days -delete
                 find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete
-                find /backup/cloud-manual -name "*.part" -type f -mtime +1 -delete
+                # A .part older than a day is a dump whose Job died before it
+                # finished: this job's, or an on-demand one in cloud-manual.
+                find /backup -name "*.part" -type f -mtime +1 -delete
                 _dur=$(($(date +%s) - _t0))
                 _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
                 _wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)

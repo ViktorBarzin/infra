@@ -18,7 +18,7 @@ Kubernetes (v0.2): `homelab k8s status|get|logs|describe|debug|pf|rollout-status
 
 ## Releasing tv by hand (v0.32, 2026-10-30)
 
-`homelab deploy tv` puts tv's landed master live from a fresh clone on the devvm. The TypeScript server: it waits for the `tv-server` image of master's server files, lands a commit that moves `ts_image_tag` in `stacks/tv/typescript.tf`, and waits until infra CI applied it and all five Deployments are ready on the new tag. The TV app: as its GitHub Actions workflow would, the APK to ghcr plus the publish pipeline. `--server` or `--tv` releases one half. It skips what is already live or already built, never moves `ts_image_tag` back, refuses a TV versionCode that is not above the live one, and runs one release at a time. `--check` prints the plan and builds nothing. The credential is Vault `secret/ci/tv-release`, readable by admins and emo (infra#153). Details: `cli/README.md`.
+`homelab deploy tv` puts tv's landed master live from a fresh clone on the devvm. The TypeScript server: when the server files changed and no `tv-server` image of them is on ghcr, it starts tv's `server-image.yml` through `ci-route` (the push no longer builds it, since v0.83) and waits for the image, then lands a commit that moves `ts_image_tag` in `stacks/tv/typescript.tf`, and waits until infra CI applied it and all five Deployments are ready on the new tag. The TV app: as its GitHub Actions workflow would, the APK to ghcr plus the publish pipeline. `--server` or `--tv` releases one half. It skips what is already live or already built, never moves `ts_image_tag` back, refuses a TV versionCode that is not above the live one, and runs one release at a time. `--check` prints the plan and builds nothing. The credential is Vault `secret/ci/tv-release`, readable by admins and emo (infra#153). Details: `cli/README.md`.
 
 ## Claude session store (v0.34, 2026-11-08)
 
@@ -72,6 +72,10 @@ Since v0.53 (the fleet manager's verbs, which its worker runs and an admin can r
 ## Who is home (v0.81, 2026-12-26)
 
 `homelab ha who [--instance sofia|london] [--json]` lists each house's Home Assistant persons that have trackers: home or away, since when in house time, and BY `Wi-Fi` (a Device registry router tracker from site-agent) or `phone app` (GPS). Read-only; the token comes from `ha token`. Setup and limits: `docs/runbooks/site-agent.md`, "Presence".
+
+## Blast radius (2026-12-27)
+
+`homelab edges --dependents <service> [--hops 1-3] [--json]` lists the Services that depend on one: one row per Dependent with `SERVICE  HOP  KINDS  VIA`, each listed once with every edge kind that links it (`observed`, `declared`, `live`). `--hops 2` or `3` adds the Dependents of the Dependents, each marked with the hop it was reached at; the default is 1. A Service is a namespace, and a dependency outside the cluster is `<kind>:<address>`, such as `nfs:192.168.1.127`. It reads the merged graph from `https://service-graph.viktorbarzin.me/v1/graph` over HTTP, not psql, so it works without cluster credentials from the home LANs. `homelab how "what depends on dbaas"` routes here. Read-only. Edge kinds, refresh and limits: `docs/runbooks/goldmane-flow-trail.md`, "Service dependency graph"; decision: ADR-0065; spec: `specs/009-service-graph/spec.md`.
 
 ## Land checks (2026-12-27)
 

@@ -10,7 +10,7 @@ require ["fileinto", "mailbox", "imap4flags"];
 # A probe that rspamd flags as spam does not match, so the global
 # spam_to_junk script files it into Junk and the probe reports a failure, as
 # before.
-if allof (header :is "to" "smoke-test@viktorbarzin.me",
+if allof (address :is "to" "smoke-test@viktorbarzin.me",
           header :contains "subject" "[E2E Monitor] e2e-probe-",
           not header :contains "X-Spam-Flag" "YES",
           not header :contains "X-Spam" "Yes") {

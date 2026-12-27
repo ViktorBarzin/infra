@@ -1,0 +1,630 @@
+{
+ "apiVersion": "v1",
+ "items": [
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "dbaas-postgresql-backup-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "dbaas-postgresql-backup-host",
+     "namespace": "dbaas"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/postgresql-backup"
+     },
+     "volumeHandle": "dbaas-postgresql-backup-host"
+    },
+    "storageClassName": "nfs-truenas"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "immich-library-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "immich-library-host",
+     "namespace": "immich"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/immich/library"
+     },
+     "volumeHandle": "immich-library-host"
+    },
+    "storageClassName": "nfs-pve"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "immich-thumbs-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "immich-thumbs-host",
+     "namespace": "immich"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs-ssd/immich/thumbs"
+     },
+     "volumeHandle": "immich-thumbs-host"
+    },
+    "storageClassName": "nfs-pve"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "monitoring-prometheus-backup-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "monitoring-prometheus-backup-host",
+     "namespace": "monitoring"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/prometheus-backup"
+     },
+     "volumeHandle": "monitoring-prometheus-backup-host"
+    },
+    "storageClassName": "nfs-pve"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "navidrome-music"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "navidrome-music",
+     "namespace": "navidrome"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.13",
+      "share": "/volume1/music"
+     },
+     "volumeHandle": "navidrome-music"
+    },
+    "storageClassName": "nfs-synology"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "nextcloud-backup-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "nextcloud-backup-host",
+     "namespace": "nextcloud"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/nextcloud-backup"
+     },
+     "volumeHandle": "nextcloud-backup-host"
+    },
+    "storageClassName": "nfs-pve"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "pvc-6f0f8a28-ea19-4a8b-b124-41827f8343c0"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "immich-postgresql-data-encrypted",
+     "namespace": "immich"
+    },
+    "csi": {
+     "driver": "csi.proxmox.sinextra.dev",
+     "volumeAttributes": {},
+     "volumeHandle": "pve/pve/sas-lvm/vm-9999-pvc-6f0f8a28-ea19-4a8b-b124-41827f8343c0"
+    },
+    "storageClassName": "proxmox-lvm-encrypted-sas"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "redis-backup-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "redis-backup-host",
+     "namespace": "redis"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/redis-backup"
+     },
+     "volumeHandle": "redis-backup-host"
+    },
+    "storageClassName": "nfs-pve"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "vault-backup-host"
+   },
+   "spec": {
+    "claimRef": {
+     "apiVersion": "v1",
+     "kind": "PersistentVolumeClaim",
+     "name": "vault-backup-host",
+     "namespace": "vault"
+    },
+    "csi": {
+     "driver": "nfs.csi.k8s.io",
+     "volumeAttributes": {
+      "server": "192.168.1.127",
+      "share": "/srv/nfs/vault-backup"
+     },
+     "volumeHandle": "vault-backup-host"
+    },
+    "storageClassName": "nfs-truenas"
+   },
+   "status": {
+    "phase": "Bound"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "dbaas-postgresql-backup-host",
+    "namespace": "dbaas"
+   },
+   "spec": {
+    "storageClassName": "nfs-truenas",
+    "volumeName": "dbaas-postgresql-backup-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "immich-library-host",
+    "namespace": "immich"
+   },
+   "spec": {
+    "storageClassName": "nfs-pve",
+    "volumeName": "immich-library-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "immich-thumbs-host",
+    "namespace": "immich"
+   },
+   "spec": {
+    "storageClassName": "nfs-pve",
+    "volumeName": "immich-thumbs-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "monitoring-prometheus-backup-host",
+    "namespace": "monitoring"
+   },
+   "spec": {
+    "storageClassName": "nfs-pve",
+    "volumeName": "monitoring-prometheus-backup-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "navidrome-music",
+    "namespace": "navidrome"
+   },
+   "spec": {
+    "storageClassName": "nfs-synology",
+    "volumeName": "navidrome-music"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "nextcloud-backup-host",
+    "namespace": "nextcloud"
+   },
+   "spec": {
+    "storageClassName": "nfs-pve",
+    "volumeName": "nextcloud-backup-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "redis-backup-host",
+    "namespace": "redis"
+   },
+   "spec": {
+    "storageClassName": "nfs-pve",
+    "volumeName": "redis-backup-host"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "vault-backup-host",
+    "namespace": "vault"
+   },
+   "spec": {
+    "storageClassName": "nfs-truenas",
+    "volumeName": "vault-backup-host"
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "authentik-email",
+    "namespace": "authentik"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "pg-cluster-v18-wal-s3",
+    "namespace": "dbaas"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "pg-wal-marker-creds",
+    "namespace": "dbaas"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-database"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "forgejo-cleanup-token",
+    "namespace": "forgejo"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "forgejo-pg-db",
+    "namespace": "forgejo"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-database"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "goldmane-client-tls",
+    "namespace": "goldmane-edge-aggregator"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "SecretStore",
+     "name": "calico-system"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "immich-redis",
+    "namespace": "immich"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "immich-secrets",
+    "namespace": "immich"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "alert-digest",
+    "namespace": "monitoring"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "grafana-pg-db-creds",
+    "namespace": "monitoring"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-database"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "nextcloud-db-creds",
+    "namespace": "nextcloud"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-database"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "nextcloud-redis",
+    "namespace": "nextcloud"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "auth-fleet-boot",
+    "namespace": "p-fleet-boot"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "SecretStore",
+     "name": "cloud-vault"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "redis-acl-seed",
+    "namespace": "redis"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "external-secrets.io/v1",
+   "kind": "ExternalSecret",
+   "metadata": {
+    "name": "auth-proxy-htpasswd",
+    "namespace": "traefik"
+   },
+   "spec": {
+    "secretStoreRef": {
+     "kind": "ClusterSecretStore",
+     "name": "vault-kv"
+    }
+   }
+  },
+  {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "annotations": {
+     "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd,dbaas-sablier-pgadmin@kubernetescrd"
+    },
+    "name": "pgadmin",
+    "namespace": "dbaas"
+   },
+   "spec": {
+    "ingressClassName": "traefik"
+   }
+  },
+  {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "annotations": {
+     "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
+    },
+    "name": "pma",
+    "namespace": "dbaas"
+   },
+   "spec": {
+    "ingressClassName": "traefik"
+   }
+  },
+  {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "annotations": {
+     "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-immich-rate-limit@kubernetescrd"
+    },
+    "name": "immich",
+    "namespace": "immich"
+   },
+   "spec": {
+    "ingressClassName": "traefik"
+   }
+  },
+  {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "annotations": {
+     "meta.helm.sh/release-name": "grafana",
+     "meta.helm.sh/release-namespace": "monitoring",
+     "traefik.ingress.kubernetes.io/router.middlewares": "traefik-grafana-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
+    },
+    "labels": {
+     "app.kubernetes.io/managed-by": "Helm"
+    },
+    "name": "grafana",
+    "namespace": "monitoring"
+   },
+   "spec": {
+    "ingressClassName": "traefik"
+   }
+  },
+  {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "annotations": {
+     "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
+    },
+    "name": "traefik",
+    "namespace": "traefik"
+   },
+   "spec": {
+    "ingressClassName": "traefik"
+   }
+  }
+ ],
+ "kind": "List",
+ "metadata": {
+  "resourceVersion": ""
+ }
+}

@@ -1,0 +1,192 @@
+{
+ "errored": false,
+ "format_version": "1.2",
+ "planned_values": {
+  "root_module": {
+   "child_modules": [
+    {
+     "address": "module.monitoring",
+     "child_modules": [
+      {
+       "address": "module.monitoring.module.nfs_prometheus_backup_host",
+       "resources": [
+        {
+         "address": "module.monitoring.module.nfs_prometheus_backup_host.kubernetes_persistent_volume.this",
+         "mode": "managed",
+         "name": "this",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_persistent_volume",
+         "values": {
+          "metadata": [
+           {
+            "name": "monitoring-prometheus-backup-host"
+           }
+          ],
+          "spec": [
+           {
+            "claim_ref": [
+             {
+              "name": "monitoring-prometheus-backup-host",
+              "namespace": "monitoring"
+             }
+            ],
+            "persistent_volume_source": [
+             {
+              "csi": [
+               {
+                "driver": "nfs.csi.k8s.io",
+                "volume_attributes": {
+                 "server": "192.168.1.127",
+                 "share": "/srv/nfs/prometheus-backup"
+                },
+                "volume_handle": "monitoring-prometheus-backup-host"
+               }
+              ],
+              "host_path": [],
+              "nfs": []
+             }
+            ],
+            "storage_class_name": "nfs-pve"
+           }
+          ]
+         }
+        },
+        {
+         "address": "module.monitoring.module.nfs_prometheus_backup_host.kubernetes_persistent_volume_claim.this",
+         "mode": "managed",
+         "name": "this",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_persistent_volume_claim",
+         "values": {
+          "metadata": [
+           {
+            "name": "monitoring-prometheus-backup-host",
+            "namespace": "monitoring"
+           }
+          ],
+          "spec": [
+           {
+            "storage_class_name": "nfs-pve",
+            "volume_name": "monitoring-prometheus-backup-host"
+           }
+          ]
+         }
+        }
+       ]
+      },
+      {
+       "address": "module.monitoring.module.prometheus-query-ingress",
+       "resources": [
+        {
+         "address": "module.monitoring.module.prometheus-query-ingress.kubernetes_ingress_v1.proxied-ingress",
+         "mode": "managed",
+         "name": "proxied-ingress",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_ingress_v1",
+         "values": {
+          "metadata": [
+           {
+            "annotations": {
+             "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-ai-bot-block@kubernetescrd,traefik-anti-ai-headers@kubernetescrd,traefik-local-only@kubernetescrd"
+            },
+            "name": "prometheus-query",
+            "namespace": "monitoring"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     ],
+     "resources": [
+      {
+       "address": "module.monitoring.kubernetes_manifest.external_secret[\"alert_digest\"]",
+       "index": "alert_digest",
+       "mode": "managed",
+       "name": "external_secret",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_manifest",
+       "values": {
+        "manifest": {
+         "apiVersion": "external-secrets.io/v1",
+         "kind": "ExternalSecret",
+         "metadata": {
+          "name": "alert-digest",
+          "namespace": "monitoring"
+         },
+         "spec": {
+          "data": [
+           {
+            "remoteRef": {
+             "key": "platform"
+            },
+            "secretKey": "SLACK_WEBHOOK_URL"
+           }
+          ],
+          "secretStoreRef": {
+           "kind": "ClusterSecretStore",
+           "name": "vault-kv"
+          }
+         }
+        }
+       }
+      },
+      {
+       "address": "module.monitoring.kubernetes_manifest.grafana_pg_db_creds",
+       "mode": "managed",
+       "name": "grafana_pg_db_creds",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_manifest",
+       "values": {
+        "manifest": {
+         "apiVersion": "external-secrets.io/v1",
+         "kind": "ExternalSecret",
+         "metadata": {
+          "name": "grafana-pg-db-creds",
+          "namespace": "monitoring"
+         },
+         "spec": {
+          "data": [
+           {
+            "remoteRef": {
+             "key": "static-creds/pg-grafana"
+            },
+            "secretKey": "password"
+           }
+          ],
+          "secretStoreRef": {
+           "kind": "ClusterSecretStore",
+           "name": "vault-database"
+          }
+         }
+        }
+       }
+      },
+      {
+       "address": "module.monitoring.kubernetes_namespace.monitoring",
+       "mode": "managed",
+       "name": "monitoring",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_namespace",
+       "values": {
+        "metadata": [
+         {
+          "labels": {
+           "goldilocks.fairwinds.com/vpa-update-mode": "off",
+           "istio-injection": "disabled",
+           "resource-governance/custom-quota": "true",
+           "restart-group": "2-must-have",
+           "tier": "1-cluster"
+          },
+          "name": "monitoring"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "terraform_version": "1.13.9"
+}

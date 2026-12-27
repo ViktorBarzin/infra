@@ -196,6 +196,96 @@ class TestBuildReport(unittest.TestCase):
         self.assertNotIn("state unknown", text.lower())
 
 
+LIVE_ONLY = {"stack": "immich", "side": "live-only", "src": "immich", "dst": "vault",
+             "via": "vault", "provenance": "ExternalSecret/immich/by-hand"}
+DECLARED_ONLY = {"stack": "monitoring", "side": "declared-only", "src": "monitoring",
+                 "dst": "vault", "via": "vault",
+                 "provenance": 'stacks/monitoring: module.monitoring.kubernetes_manifest.external_secret["alert_digest"]'}
+UNOWNED = {"stack": "(unowned)", "side": "live-only", "src": "stray", "dst": "vault",
+           "via": "vault", "provenance": "ExternalSecret/stray/x"}
+
+
+class TestEdgeDrift(unittest.TestCase):
+    """Edge drift from scripts/service-graph/extract.py drift (spec 009)."""
+
+    def test_drift_alert_edge_drift_marks_the_owning_stack_drifted_in_results(self):
+        """drift.alert (US5 scenario 3): the results file the metrics are built
+        from counts a clean stack with Edge drift as drifted, and unowned
+        findings as the pseudo-stack _edges, so drift_stack_age_hours and
+        DriftUnaddressed cover them."""
+        results = "immich 0\nmonitoring 0\nbroken 1\ndbaas 2\n"
+        got = dr.mark_results(results, [LIVE_ONLY, UNOWNED])
+        self.assertEqual(got, "immich 2\nmonitoring 0\nbroken 1\ndbaas 2\n_edges 2\n")
+
+    def test_drift_compare_live_only_edge_is_listed_with_its_object(self):
+        """drift.compare (US5 scenario 1): a clean plan with a live-only edge is
+        reported as drift, naming the object that made the edge."""
+        entries, edges = dr.merge_edge_drift([("immich", 0, BARE_CLEAN), ("ok", 0, BARE_CLEAN)], [LIVE_ONLY])
+        text = dr.build_report(entries, edge_findings=edges)
+        self.assertIn("1 differ, 1 clean", text)
+        self.assertIn("immich", text)
+        self.assertIn("live-only: immich -> vault (vault) ExternalSecret/immich/by-hand", text)
+
+    def test_drift_compare_declared_only_edge_is_listed_with_its_address(self):
+        """drift.compare (US5 scenario 2): a declared-only edge names its
+        resource address, beside the stack's plan changes."""
+        entries, edges = dr.merge_edge_drift([("monitoring", 2, TERRAGRUNT_DRIFT)], [DECLARED_ONLY])
+        text = dr.build_report(entries, edge_findings=edges)
+        self.assertIn("module.tls_secret.kubernetes_secret.tls_secret", text)
+        self.assertIn('declared-only: monitoring -> vault (vault) stacks/monitoring: '
+                      'module.monitoring.kubernetes_manifest.external_secret["alert_digest"]', text)
+
+    def test_unowned_findings_go_under_the_edges_pseudo_stack(self):
+        """drift.compare: an edge in a namespace no stack owns is reported under _edges."""
+        entries, edges = dr.merge_edge_drift([("a", 0, BARE_CLEAN)], [UNOWNED])
+        self.assertIn(("_edges", 2, ""), entries)
+        text = dr.build_report(entries, edge_findings=edges)
+        self.assertIn("_edges", text)
+        self.assertIn("ExternalSecret/stray/x", text)
+
+    def test_refresh_never_blocks_ci_missing_or_broken_edge_drift_changes_nothing(self):
+        """refresh.never-blocks-ci: with no edge-drift.json, or a broken one,
+        the results and the report are what the plans alone give."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(dr.load_edge_drift(d), [])
+            with open(os.path.join(d, "edge-drift.json"), "w") as fh:
+                fh.write('{"findings": [')
+            self.assertEqual(dr.load_edge_drift(d), [])
+            with open(os.path.join(d, "edge-drift.json"), "w") as fh:
+                fh.write('{"findings": [{"stack": 3}]}')
+            self.assertEqual(dr.load_edge_drift(d), [])
+        self.assertEqual(dr.mark_results("a 0\n", []), "a 0\n")
+
+    def test_drift_alert_cli_marks_results_and_exits_2_on_edge_drift_alone(self):
+        """drift.alert: --mark-results rewrites the results file from
+        edge-drift.json, and the report run exits 2 when the only drift is
+        Edge drift."""
+        import json
+        import subprocess
+        import sys
+        import tempfile
+
+        script = os.path.join(_HERE, "drift-report.py")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "immich.exit"), "w") as fh:
+                fh.write("0\n")
+            with open(os.path.join(d, "edge-drift.json"), "w") as fh:
+                json.dump({"findings": [LIVE_ONLY]}, fh)
+            results = os.path.join(d, "results")
+            with open(results, "w") as fh:
+                fh.write("immich 0\n")
+            mark = subprocess.run([sys.executable, script, d, "--mark-results", results],
+                                  capture_output=True, text=True)
+            self.assertEqual(mark.returncode, 0, mark.stderr)
+            with open(results) as fh:
+                self.assertEqual(fh.read(), "immich 2\n")
+            report = subprocess.run([sys.executable, script, d], capture_output=True, text=True)
+        self.assertEqual(report.returncode, 2, report.stderr)
+        self.assertIn("ExternalSecret/immich/by-hand", report.stdout)
+
+
 class TestSlackPayload(unittest.TestCase):
     def test_payload_is_valid_json_with_channel_and_text(self):
         import json

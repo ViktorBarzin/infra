@@ -82,6 +82,10 @@ storing the correction and linking it.
 `homelab services` lists what we self-host and the verb that reaches it — check
 it before assuming something is not available here.
 
+`homelab edges --dependents <service> [--hops 2]` lists the Services that
+depend on one, across traffic, Terraform and live config. Run it before you
+change a shared Service, and when a fault in one Service may come from another.
+
 ### Talking to Forgejo
 
 > **Build a JSON body in a file, never inline.** Putting a comment body

@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, and device identity across sites; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, and the service dependency graph; add other areas as their terms settle.
 
 ## Language
 
@@ -577,3 +577,33 @@ _Avoid_: London role, permission, group, VLAN
 **Device merge**:
 Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
 _Avoid_: dedupe, link (alone)
+
+### Service dependency graph
+
+**Service**:
+One node of the dependency graph: a Kubernetes namespace, or a dependency outside the cluster such as the NFS server.
+_Avoid_: stack, app, workload
+
+**Dependency edge**:
+A directed link saying one **Service** needs another to work. Each edge has exactly one kind: observed, declared or live.
+_Avoid_: link, connection
+
+**Observed edge**:
+A **Dependency edge** seen as network traffic between two **Services**. It records that they talk, not that one is declared to need the other.
+
+**Declared edge**:
+A **Dependency edge** that the Terraform code says should exist, such as a volume on the NFS server, a secret read from Vault, a database role or forward-auth through Authentik.
+
+**Live edge**:
+A **Dependency edge** that the running cluster's configuration shows exists, whoever created it.
+
+**Edge drift**:
+A **Live edge** with no matching **Declared edge**, or a **Declared edge** with no matching **Live edge**. **Observed edges** never count as edge drift.
+_Avoid_: missing dependency
+
+**Dependent**:
+A **Service** with a **Dependency edge** pointing at the Service in question; it may break when that Service breaks.
+_Avoid_: consumer, client
+
+**Blast radius**:
+The set of **Dependents** a change or outage of one **Service** can reach.

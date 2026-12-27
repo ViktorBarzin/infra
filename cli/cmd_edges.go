@@ -5,7 +5,7 @@ import "fmt"
 func edgesCommands() []Command {
 	return []Command{
 		{Path: []string{"edges"}, Tier: TierRead,
-			Summary: "who-talks-to-whom trail: edges [--ns|--src|--dst|--peers-of N] [--new-since 24h] [--denied] [--json] [--limit N]",
+			Summary: "who-talks-to-whom trail: edges [--ns|--src|--dst|--peers-of N] [--new-since 24h] [--denied] [--json] [--limit N] | edges --dependents SVC [--hops 1-3] [--json]",
 			Run:     edgesRun},
 	}
 }
@@ -22,6 +22,9 @@ func edgesRun(args []string) error {
 	o, err := parseEdgesArgs(args)
 	if err != nil {
 		return fmt.Errorf("%w\n\n%s", err, edgesUsage())
+	}
+	if o.dependents != "" {
+		return dependentsRun(o)
 	}
 	sql, err := buildEdgesQuery(o)
 	if err != nil {
@@ -56,12 +59,20 @@ Filters (AND-combined; namespace values are validated to the k8s name charset):
   --json            output a JSON array (for agents/pipelines)
   --limit N         cap rows (default 200)
 
+Dependents (reads the service graph over HTTP, not psql; no other filter combines with it):
+  --dependents SVC  Services that depend on SVC: one row per Dependent with its
+                    hop, edge kinds (declared, live, observed) and via
+  --hops N          also walk N hops out, 1 to 3 (default 1)
+  --json            the same rows as JSON
+  Graph URL: $SERVICE_GRAPH_URL, default https://service-graph.viktorbarzin.me/v1/graph
+
 Examples:
   homelab edges --ns immich                # everything immich talks to / is talked to by
   homelab edges --peers-of authentik       # authentik's peer namespaces
   homelab edges --src recruiter-responder  # that namespace's egress peers
   homelab edges --new-since 24h            # edges first seen in the last day
   homelab edges --denied --json            # blocked flows, machine-readable
+  homelab edges --dependents dbaas --hops 2  # blast radius of dbaas (ADR-0064)
 
 Read-only SELECT against CNPG DB goldmane_edges via the dbaas primary pod.
 `
