@@ -138,8 +138,8 @@ def test_codex_renders_only_codex_hook_entries():
     for script in ("scan-guard", "rm-guard"):
         assert script in " ".join(names["PreToolUse"])
     assert "fixer-suggest" in " ".join(names["PostToolUse"])
-    # Claude-only: zsh-guard, presence tag-agent, claude-tmux-state.
-    for claude_only in ("zsh-guard", "tag-agent", "claude-tmux-state"):
+    # Claude-only: presence tag-agent, claude-tmux-state.
+    for claude_only in ("tag-agent", "claude-tmux-state"):
         assert claude_only not in flat
 
 
@@ -215,13 +215,11 @@ def test_pi_subagent_stop_is_an_extension_event():
 
 
 def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
-    """Claude Code keeps only the last PreToolUse hook's updatedInput, so the
-    hook that rewrites last must carry every rewrite: tag-agent applies
-    zsh-guard's rewrite under its own (presence-tag-agent), and must come
-    after zsh-guard, or zsh-guard's input would drop tag-agent's export."""
+    """Claude Code keeps only the last PreToolUse hook's updatedInput, so a
+    hook that rewrites must come last, or a later hook's answer would drop
+    tag-agent's export."""
     groups = render.claude_hooks(render.load_manifest(MANIFEST))["PreToolUse"]
     bash = [h["command"] for g in groups if g.get("matcher") == "Bash" for h in g["hooks"]]
-    assert "zsh-guard.py" in bash[0]
     assert "claude-presence/tag-agent" in bash[-1]
 
 
@@ -362,7 +360,7 @@ def test_check_fails_on_drift_and_write_repairs_it(tmp_path):
 def test_committed_claude_hooks_name_every_claude_hook():
     hooks = json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
     commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
-    for script in ("zsh-guard.py", "scan-guard.py", "rm-guard.py", "fixer-suggest.py",
+    for script in ("scan-guard.py", "rm-guard.py", "fixer-suggest.py",
                    "auto-learn.py", "claude-presence/tag-agent", "claude-presence/heartbeat",
                    "claude-presence/release", "claude-tmux-state clear"):
         assert any(script in c for c in commands), script

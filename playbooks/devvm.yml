@@ -1818,6 +1818,8 @@
     #     they called the memory API with curl and, with no env key, fell back
     #     to a June memory.db
     #   unwire-user-hooks.py  retired 2026-12-19, its job done in every home
+    #   zsh-guard.py  retired 2026-12-27: Claude's Bash tool runs bash
+    #     (CLAUDE_CODE_SHELL), where its ${=VAR} rewrite is a bad substitution
     - name: Remove retired agent hook scripts
       ansible.builtin.file:
         path: "{{ item }}"
@@ -1826,6 +1828,7 @@
         - /usr/local/libexec/agent-hooks/pre-compact-backup.sh
         - /usr/local/libexec/agent-hooks/post-compact-recovery.sh
         - /usr/local/libexec/agent-hooks/unwire-user-hooks.py
+        - /usr/local/libexec/agent-hooks/zsh-guard.py
       tags: [agent-hooks]
 
     # Each user's MCP server list is ~/.agents/mcp.json; the copies in
@@ -2321,6 +2324,57 @@
         owner: root
         group: root
       tags: [devpg]
+
+    # plocate (packages.txt) answers "where is file X" from a nightly index, so
+    # agents stop walking / with find, which scan-guard blocks: 265 of its 526
+    # blocks in the 30 days to 2026-12-27 were one file hunted by a known name.
+    # updatedb.conf skips container storage, /var/tmp, T3's data and network
+    # filesystems; devvm-updatedb adds each home's transcripts at run time.
+    # The drop-ins run it once a night at 01:30 UTC, idle IO class, at most
+    # 100 reads/s. Test: sudo systemctl start plocate-updatedb.service.
+    - name: Create the plocate unit drop-in directories
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.d"
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      loop: [plocate-updatedb.service, plocate-updatedb.timer]
+      tags: [plocate]
+
+    - name: Configure the plocate index
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode }}"
+        owner: root
+        group: root
+      loop:
+        - {src: updatedb.conf, dest: /etc/updatedb.conf, mode: "0644"}
+        - {src: devvm-updatedb, dest: /usr/local/libexec/devvm-updatedb, mode: "0755"}
+        - {src: plocate-updatedb.service.conf, dest: /etc/systemd/system/plocate-updatedb.service.d/50-devvm.conf, mode: "0644"}
+        - {src: plocate-updatedb.timer.conf, dest: /etc/systemd/system/plocate-updatedb.timer.d/50-devvm.conf, mode: "0644"}
+      loop_control:
+        label: "{{ item.dest }}"
+      notify: reload systemd
+      tags: [plocate]
+
+    - name: Check that plocate's timer unit is on the box
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/system/plocate-updatedb.timer
+      register: devvm_plocate_timer
+      tags: [plocate]
+
+    - name: Run the plocate index every night
+      ansible.builtin.systemd_service:
+        name: plocate-updatedb.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      # In --check before the first apply the package, and so the unit, is
+      # not on the box yet.
+      when: devvm_plocate_timer.stat.exists or not ansible_check_mode
+      tags: [plocate]
 
     # tmux-persist saves and restores lobby sessions, and tl-session-watch calls
     # its restore-one to bring back a conversation the pane memory cap killed.

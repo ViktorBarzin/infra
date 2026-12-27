@@ -135,6 +135,8 @@ T3_LOGS_MSG = (
 )
 WIDE_MSG = (
     "{what}\n"
+    "Looking for a file by name? `plocate NAME` reads a nightly index of the\n"
+    "whole box. A program: `command -v NAME` or `type -a NAME`.\n"
     "This walks a whole filesystem on a disk shared with the Kubernetes control\n"
     "plane; `find /` and `du` runs were part of the 2026-10-11 etcd stall.\n"
     "Instead, narrow the path to the directory you mean, or for find add\n"
