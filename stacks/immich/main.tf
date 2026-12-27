@@ -3,6 +3,9 @@ variable "tls_secret_name" {
   sensitive = true
 }
 locals {
+  # The Immich Postgres server image. The weekly base backup runs the same
+  # image and records it: a physical base restores only on the same build.
+  immich_postgres_image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
   # Immich owner ids. Used by the thumbnail reconciler, which has to route each
   # repair to its owner's API key: POST /api/assets/jobs checks asset.update per
   # asset and admin does not inherit that across users.
@@ -125,6 +128,29 @@ resource "kubernetes_config_map" "immich_postgresql_archive" {
   }
   data = {
     "archive-wal.sh" = file("${path.module}/files/archive-wal.sh")
+  }
+}
+
+# Weekly physical base backups of the Immich Postgres (2026-12-27), one
+# directory per base, written by files/base-backup.sh. Made by hand once:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-base && chown 999:33 /srv/nfs/immich/postgresql-base && chmod 2770 /srv/nfs/immich/postgresql-base'
+module "nfs_postgresql_base" {
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-postgresql-base"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich/postgresql-base"
+}
+
+# A ConfigMap of its own, so a change to the base script does not restart
+# the Postgres pod that mounts immich-postgresql-archive.
+resource "kubernetes_config_map" "immich_postgresql_base" {
+  metadata {
+    name      = "immich-postgresql-base"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  data = {
+    "base-backup.sh" = file("${path.module}/files/base-backup.sh")
   }
 }
 
@@ -1058,7 +1084,7 @@ resource "kubernetes_deployment" "immich-postgres" {
       }
       spec {
         container {
-          image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
+          image = local.immich_postgres_image
           name  = "immich-postgresql"
           port {
             container_port = 5432
@@ -1935,6 +1961,107 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
               name = "postgresql-backup"
               persistent_volume_claim {
                 claim_name = module.nfs_postgresql_host.claim_name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Weekly base backup for the WAL archive (plan step 2). Outside the nightly
+# chain: Thursday 13:00 UTC, away from the Wednesday 13:00 CNPG base and the
+# Tuesday 10:00 password rotation. Runs the server's own image, as the
+# server's postgres uid, so pg_basebackup matches the server and the files
+# match the archive's owner.
+resource "kubernetes_cron_job_v1" "postgresql_base" {
+  metadata {
+    name      = "postgresql-base"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "0 13 * * 4"
+    starting_deadline_seconds     = 3600
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        # One retry: a second base is harmless, and a failed push of the
+        # success metric must show as a failed Job.
+        backoff_limit = 1
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+            }
+            container {
+              name    = "postgresql-base"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/base-backup.sh"]
+              env {
+                name  = "PGHOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name  = "PGDATABASE"
+                value = "immich"
+              }
+              env {
+                name  = "POSTGRES_IMAGE"
+                value = local.immich_postgres_image
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "100m"
+                  memory = "256Mi"
+                }
+                limits = {
+                  memory = "1Gi"
+                }
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/base"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "base"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_base.claim_name
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_base.metadata[0].name
               }
             }
           }
