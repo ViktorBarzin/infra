@@ -1,6 +1,6 @@
 #!/bin/sh
-# Reads the files containerd and the kubelet read first, as soon as the file
-# systems are mounted, so they find them in the page cache. Started by
+# Reads the files containerd and the kubelet read first, as soon as systemd
+# starts its first jobs, so they find them in the page cache. Started by
 # kubelet-boot-warm.service (playbooks/k8s-node-tuning.yml, tag boot).
 #
 # Why: at boot both read many small files one at a time, each a cold random
@@ -16,19 +16,26 @@
 
 set -u
 
-# One sequential read per binary: containerd starts first, crictl runs in
-# the kubelet's pull record prune, then the kubelet.
-for bin in /usr/bin/containerd /usr/bin/crictl /usr/bin/kubelet; do
-	[ -f "$bin" ] && cat "$bin" >/dev/null
+# One sequential read per file, in the order they are needed: containerd's
+# metadata database (its own ExecStartPre read took 13 s on node5 at boot),
+# the containerd binary, crictl for the kubelet's pull record prune, then the
+# kubelet.
+for f in /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db \
+	/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db \
+	/usr/bin/containerd /usr/bin/crictl /usr/bin/kubelet; do
+	[ -f "$f" ] && cat "$f" >/dev/null
 done &
 
 # Small files, 16 reads in flight, in inode order, which on ext4 is close to
 # the order on disk: containerd's content store (only manifests and configs
-# remain there once layers are unpacked, about 10 MB), then the pull records.
+# remain there once layers are unpacked, about 10 MB), the state files its
+# CRI plugin restores every sandbox and container from, then the pull
+# records.
 for dir in /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256 \
+	/var/lib/containerd/io.containerd.grpc.v1.cri \
 	/var/lib/kubelet/image_manager/pulled; do
 	[ -d "$dir" ] || continue
-	find "$dir" -maxdepth 1 -type f -printf '%i %p\n' | sort -n | cut -d' ' -f2- |
+	find "$dir" -type f -printf '%i %p\n' | sort -n | cut -d' ' -f2- |
 		xargs -r -d '\n' -n 16 -P 16 cat >/dev/null
 done
 
