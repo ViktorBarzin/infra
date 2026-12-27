@@ -92,9 +92,8 @@ Not stored here, because something else already brings them back:
   `auth.json.lock` 0600 too. `codex-shared-perms.path` puts group
   `codex-shared` and mode 0660 back on both files after every change, so the
   login stays usable by every user in the group (signin.group-readable). The
-  login is Anca's ChatGPT Plus account. She is its **Owner**, and every other
-  user borrows it within the Codex budget:
-  [codex-budget](../architecture/codex-budget.md).
+  login is Anca's ChatGPT Plus account; wizard and emo use it too, and its
+  usage is recorded: [codex-budget](../architecture/codex-budget.md).
 - Each person's chrome hub config, `/etc/t3-serve/chrome-hub-<user>.json`:
   `stage_shared_auth` runs `stage-chrome-hubs.sh` when one is missing, and
   `install_chrome_hub` copies it to `~/.config/chrome-hub/hub.json`.

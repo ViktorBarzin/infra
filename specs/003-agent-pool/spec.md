@@ -8,7 +8,7 @@
 
 **Input**: User description: "Set up CLIProxyAPI so that we decouple from my current plan and make it easy to switch later. We add subscriptions and all the agents share them, so people are decoupled from subscriptions, because subscriptions come and go. I don't want to change my setup based on the number of subscriptions. All clients including Codex. One place to track all usage and subscriptions."
 
-Terms in bold are defined in `GLOSSARY.md`, under "The agent pool" and "Borrowing Anca's Codex account".
+Terms in bold are defined in `GLOSSARY.md`, under "The agent pool" and "Anca's shared Codex account".
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -78,19 +78,18 @@ The **Pool** is one pod. When it is down, every client fails at once. Viktor get
 
 ---
 
-### User Story 5 - The Owner's Codex reserve still holds (Priority: P2)
+### User Story 5 - The Codex usage Readings still work (Priority: P2)
 
-Codex on the devvm goes through the **Pool**, which holds the **Shared Codex account**'s sign-in. The Codex budget gate keeps its rules. Its **Readings** come from the **Pool**'s stored sign-in, and **Borrower** use comes from the **Pool**'s usage records.
+Codex on the devvm goes through the **Pool**, which holds the **Shared Codex account**'s sign-in. The usage **Readings** of `specs/001-codex-budget` come from the **Pool**'s stored sign-in.
 
 **Why this priority**: The Codex sign-in rotates its refresh token, so only one place may hold it. That place becomes the **Pool**.
 
-**Independent Test**: Take a **Reading** through the **Pool** and compare it with `homelab codex budget`. Send a Codex prompt as wizard and check that the gate counts it as **Borrower** use.
+**Independent Test**: Take a **Reading** through the **Pool** and compare it with `homelab codex budget`.
 
 **Acceptance Scenarios**:
 
-1. **Given** Codex is switched to the **Pool**, **When** wizard starts a new Codex session, **Then** the prompt is gated as before and answered through the **Pool**.
+1. **Given** Codex is switched to the **Pool**, **When** wizard starts a new Codex session, **Then** the prompt is answered through the **Pool**.
 2. **Given** the **Pool** holds the **Shared Codex account**, **When** the reader takes a **Reading**, **Then** it uses the **Pool**'s stored sign-in and never renews it.
-3. **Given** a Codex request from an in-cluster agent raised the account total, **When** the gate looks for **Owner** use, **Then** that rise counts as **Borrower** use, because the **Pool**'s usage records show it.
 
 ### User Story 6 - Simulated plan limits show who would be stopped and how many seats the Pool needs (Priority: P2)
 
@@ -200,7 +199,7 @@ Viktor asked on 2026-12-24 that harnesses skip the **Pool** when it is unavailab
 - **ops.fenced**: Only Traefik, the in-cluster clients and the health monitor MUST reach the **Pool**'s port. The API host MUST serve only `/v1` and `/healthz`.
 - **ops.no-open-relay**: The **Pool** MUST NOT start unless every **Client key** is in its config, because an empty key list lets every request through.
 - **ops.no-transient-lockout**: One upstream 5xx MUST NOT cool an **Agent subscription** down for other clients.
-- **codex.gate-kept**: The Codex budget gate MUST keep the rules in `specs/001-codex-budget/spec.md`. Its inputs change as that spec states.
+- **codex.readings-kept**: The Codex usage **Readings** MUST keep the rules in `specs/001-codex-budget/spec.md`. Their sign-in comes from the **Pool**.
 
 ### Key Entities
 

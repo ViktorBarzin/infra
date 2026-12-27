@@ -25,7 +25,7 @@ sequenceDiagram
     HA->>B: poll /snapshot.jpg every 5 s (only while the toggle is on) until 200 = video is live
     HA-->>U: conditional live card appears
     Note over HA,K: off, 10 min auto-off, or HA start -> replicas=0
-    Note over K: camera-cap CronJob (every 15 min) forces 0 once a pod has run 15 min
+    Note over K: HA misses the stop -> YikoCameraLeftOn after 25 min
 ```
 
 - The bridge is the unmodified third-party image
@@ -43,7 +43,7 @@ sequenceDiagram
 
 | Piece | Where |
 |---|---|
-| Bridge Deployment, LB Service (10.0.20.200:8554 RTSP, :8080 HTTP), RBAC, camera-cap CronJob | `stacks/ecovacs-video-proxy/main.tf` |
+| Bridge Deployment, LB Service (10.0.20.200:8554 RTSP, :8080 HTTP), RBAC | `stacks/ecovacs-video-proxy/main.tf` |
 | Bridge secrets (env vars, one key per variable) | Vault `secret/ecovacs-video-proxy` |
 | Alerts `YikoCameraLeftOn`, `YikoCameraStartFailed` | `stacks/monitoring/modules/monitoring/alert_rules/yiko-camera.yaml` (group "Yiko camera") |
 | HA side, YAML (needs an HA restart to change) | `/config/configuration.yaml`: `rest_command.yiko_camera_scale` (PATCH replicas), `command_line` `binary_sensor.yiko_camera_ready` (curl /snapshot.jpg, on when 200; its own `scan_interval` is 3600 s, and the automation below refreshes it every 5 s while the camera is on). Secrets in `/config/secrets.yaml`: `k8s_yiko_camera_bearer`, `yiko_rtsp_password`, `yiko_camera_ready_cmd` |

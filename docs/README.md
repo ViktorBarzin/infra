@@ -30,7 +30,7 @@ This repository contains the configuration and documentation for a homelab Kuber
 | [Compute](architecture/compute.md) | Proxmox VMs, GPU passthrough, K8s resource management, and VPA |
 | [Databases](architecture/databases.md) | PostgreSQL, MySQL, Redis, and database operators |
 | [Multi-tenancy](architecture/multi-tenancy.md) | Namespace isolation, tier system, and resource quotas |
-| [Codex budget](architecture/codex-budget.md) | How Borrowers share Anca's Codex account on the devvm: Reserve, Allowance, Yield and the prompt gate |
+| [Codex budget](architecture/codex-budget.md) | Usage Readings of Anca's shared Codex account on the devvm, every 30 minutes, and the view that shows them |
 
 ## Operations
 

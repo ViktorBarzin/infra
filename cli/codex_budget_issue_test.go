@@ -105,7 +105,7 @@ func TestCodexBudget_issue(t *testing.T) {
 		if strings.Contains(body, "expired") {
 			t.Fatalf("401 issue blames an expired sign-in, but expired ones send no request:\n%s", body)
 		}
-		for _, want := range []string{"no longer valid", "Owner", "last_refresh"} {
+		for _, want := range []string{"no longer valid", "Anca", "last_refresh"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("401 issue lacks %q:\n%s", want, body)
 			}

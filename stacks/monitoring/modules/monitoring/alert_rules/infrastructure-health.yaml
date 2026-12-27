@@ -1023,6 +1023,30 @@ groups:
             `[crowdsec-bouncer] action=refresh-failed`, and that the plugin
             loaded at all: one broken Traefik plugin disables ALL of them, so
             confirm `Plugins loaded.` lists crowdsec.
+      # crowdsec-reconciler (stacks/crowdsec, since 2026-12-27; two */5
+      # CronJobs before) runs the LAPI reconcile and the IPv6 ban widener
+      # every 5 minutes and pushes one timestamp per task after a successful
+      # run. 20 minutes is three missed runs plus a run's 3-minute retries.
+      # A stale lapi-reconcile means a list ban on the home IP or a new
+      # Valchedrym address is no longer cleared; a stale ipv6-ban-widen means
+      # IPv6 bans stay per address.
+      - alert: CrowdSecReconcilerStale
+        expr: |
+          (time() - crowdsec_reconciler_last_success_timestamp{job="crowdsec-reconciler"}) > 1200
+          or label_replace(absent(crowdsec_reconciler_last_success_timestamp{job="crowdsec-reconciler",task="lapi-reconcile"}), "task", "lapi-reconcile", "", "")
+          or label_replace(absent(crowdsec_reconciler_last_success_timestamp{job="crowdsec-reconciler",task="ipv6-ban-widen"}), "task", "ipv6-ban-widen", "", "")
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "crowdsec-reconciler task {{ $labels.task }} has not succeeded for 20m"
+          description: >-
+            Read `kubectl -n crowdsec logs deploy/crowdsec-reconciler`: each
+            task logs its attempts and why it gave up (no Ready LAPI or agent
+            pod, cscli login refused while LAPI restarts, infra#331). The
+            container exits 0 about hourly on purpose (leak guard); that is
+            not this alert.
       # Network IDS phase 3 (docs/runbooks/network-ids.md). The OPNsense
       # agent heartbeats every 30s, so 15 minutes with no request from it
       # while LAPI is up means the box stopped reporting Suricata alerts.

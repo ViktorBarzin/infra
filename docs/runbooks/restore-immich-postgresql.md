@@ -52,8 +52,8 @@ scratch test below ran, pointed at `immich-postgresql`.
    kubectl -n immich scale deployment immich-api immich-worker --replicas=0
    ```
    Do not run the restore across 00:00 UTC (the backup CronJob). The
-   `immich-search-probe` CronJob (every 5 minutes) fails while the database
-   is gone, so `ImmichSmartSearch*` alerts can fire during the window.
+   `immich-search-probe` CronJob (every 4 hours) fails if it runs while the
+   database is gone, so `ImmichSmartSearch*` alerts can fire after the window.
 4. Drop the old database. This is the destructive step; it needs step 2 or a
    known-good dump.
    ```bash
@@ -174,8 +174,8 @@ base. The `restore` init container mounts every copy read-only and:
   (`scripts/immich-synology-pull.sh`, 12:00 UTC that day) pulls back over
   SSH into `/srv/nfs/immich-synology-copy/` (the cluster cannot mount the
   Synology's Backup share: its NFS export squashes every uid);
-- picks the newest marker of CronJob `postgresql-archive-probe` (every
-  15 min, database `verify_probe`) that was written after the base and whose
+- picks the newest marker of CronJob `postgresql-archive-probe` (hourly,
+  database `verify_probe`) that was written after the base and whose
   WAL segment is in that copy, and replays to its xid with
   `archive_mode=off` and `recovery_target_timeline=current`;
 - checks that the marker is there and no later one is, that `count(*)` of

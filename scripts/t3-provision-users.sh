@@ -362,24 +362,22 @@ sync_tmux_persist() {
 # Codex runs a hook as `$SHELL -c '<command>'` with the session's environment,
 # or as `$SHELL -lc` when the turn has no shell of its own (codex-rs hooks
 # command_runner.rs, build_command). The shell's startup files run first and
-# write to the same stdout as the hook. If one of them prints, the gate's JSON
-# is no longer the whole stdout: Codex then reads the text as model context and
-# runs the prompt, so the gate fails open for that Borrower. Each Borrower's
-# shell is started the same two ways with `true`, and a shell that prints is
-# named in a WARN line. The Owner is exempt from the gate and is not probed.
-# Only the byte count is logged, because startup output can hold anything.
+# write to the same stdout as the hook. If one of them prints, a hook's JSON
+# answer is no longer the whole stdout: Codex then reads the text as model
+# context, so a guard's deny (rm-guard, scan-guard) fails open for that user.
+# Each Codex user's shell is started the same two ways with `true`, and a
+# shell that prints is named in a WARN line. Only the byte count is logged,
+# because startup output can hold anything.
 check_codex_hook_shells() {
-  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] || return 0
-  local owner="${CODEX_BUDGET_OWNER:-ancamilea}" u home sh flag out
+  local u home sh flag out
   for u in $(getent group codex-shared | cut -d: -f4 | tr , ' '); do
-    [[ "$u" == "$owner" ]] && continue
     IFS=: read -r _ _ _ _ _ home sh < <(getent passwd "$u") || continue
     for flag in -c -lc; do
       out="$(cd "$home" 2>/dev/null && timeout 10 runuser -u "$u" -- env -i HOME="$home" USER="$u" \
         LOGNAME="$u" SHELL="$sh" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         "$sh" "$flag" true </dev/null 2>/dev/null || true)"
       out="${out//[[:space:]]/}"   # Codex trims stdout, so whitespace is harmless
-      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; the Codex budget gate fails open for $u until it is silent"
+      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; Codex hook answers fail open for $u until it is silent"
     done
   done
   return 0
@@ -1930,8 +1928,7 @@ install_pi_packages() {
 #
 #   extensions/agent-hooks.js -> $AGENT_HOOKS_DIR/pi-extension.js. It runs the
 #     hooks.json hooks assigned to Pi's extension (the fixer reminder, presence
-#     heartbeat and release, auto-learn, and the Codex budget gate and turn-end
-#     for openai-codex models). Same rule as terminal-lobby's link: a
+#     heartbeat and release, auto-learn). Same rule as terminal-lobby's link: a
 #     link into $AGENT_HOOKS_DIR is ours and is repointed; any other link, or a
 #     file, is the user's and is left alone.
 #   "shellPath": "$AGENT_HOOKS_DIR/agent-shell" in ~/.pi/agent/settings.json.
@@ -2632,8 +2629,8 @@ python3 "$ENGINE" derive --roster "$ROSTER" --ports-json "$ports_file" --playwri
 jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced invalid JSON" >&2; exit 1; }
 
 # 3b) the org policy and the agent hooks for Claude Code, Codex and Pi are
-#     playbooks/devvm.yml's (2026-12-19). This only warns about a Borrower
-#     shell that would open the Codex budget gate.
+#     playbooks/devvm.yml's (2026-12-19). This only warns about a Codex
+#     user's shell that would corrupt the hooks' answers.
 check_codex_hook_shells
 # 3c) machine-wide tmux-persist binary (repo -> /usr/local/bin; units enabled in step 5b)
 sync_tmux_persist
