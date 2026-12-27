@@ -49,6 +49,13 @@ locals {
 # missing Middleware fails at plan instead of breaking every websecure router.
 # The failed stack stays pending, and the next pipeline applies it once
 # cloudflared has created the Middleware.
+# Spec 009 rollout switch: true puts the error-page plugin on the websecure
+# entrypoint. Flip it only after stacks/cloudflared has created the Middleware;
+# the precondition on helm_release.traefik checks that whenever this is true.
+locals {
+  error_page_on_entrypoint = false
+}
+
 data "kubernetes_resources" "error_page_middleware" {
   api_version    = "traefik.io/v1alpha1"
   kind           = "Middleware"
@@ -278,7 +285,7 @@ resource "helm_release" "traefik" {
           # this reference is added, and `entryPoints` is STATIC config — changing
           # it is a helm upgrade plus a 3-replica roll, not an annotation edit, so
           # a rollback here costs minutes rather than seconds.
-          middlewares = [
+          middlewares = concat([
             # First, so every answer carries X-Homelab-Origin, crowdsec's and
             # Traefik's own 502-504 included; the outage Worker treats a
             # 502-504 without it as an unreachable cluster (middleware.tf
@@ -290,6 +297,19 @@ resource "helm_release" "traefik" {
             # router, so only forward auth can set them (2026-11-12 audit,
             # middleware.tf strip-client-identity). Created by an earlier apply.
             "traefik-strip-client-identity@kubernetescrd",
+            ], local.error_page_on_entrypoint ? [
+            # Spec 009: swaps a 500-504, and the network-block 403, for the
+            # shared Error page on browser page loads (error-page-plugin/).
+            # After crowdsec, so a CrowdSec ban (403) never reaches it and is
+            # never swapped. Before compress, so compress sits inside it: the
+            # plugin drops the app's body and its Content-Encoding and writes
+            # its page uncompressed (a few KB), and analytics-inject never
+            # edits that page. The Middleware lives in stacks/cloudflared
+            # (error_page_middleware.tf, with the site list) and must exist
+            # before this reference is applied, or every websecure router
+            # breaks; the precondition on this helm_release enforces that.
+            "traefik-error-page@kubernetescrd",
+            ] : [], [
             "traefik-compress@kubernetescrd",
             # After compress: compress reads the browser's Accept-Encoding on
             # the way in, then analytics-inject drops it for HTML pages it may
@@ -298,7 +318,7 @@ resource "helm_release" "traefik" {
             # Middleware (middleware.tf). The Middleware was created by an
             # earlier apply; it must exist before this reference does.
             "traefik-analytics-inject@kubernetescrd",
-          ]
+          ])
           # CVE-2026-88879: a header whose name aliases another one (X_Foo vs
           # X-Foo) could slip past header-based checks. delete drops any request
           # header whose name holds a character other than a letter, digit or
@@ -759,7 +779,7 @@ resource "helm_release" "traefik" {
     # stacks/cloudflared has created it with its plugin config
     # (data.kubernetes_resources.error_page_middleware above).
     precondition {
-      condition = anytrue([
+      condition = !local.error_page_on_entrypoint || anytrue([
         for m in coalesce(try(data.kubernetes_resources.error_page_middleware.objects, null), []) :
         can(m.spec.plugin["error-page"].mode)
       ])
