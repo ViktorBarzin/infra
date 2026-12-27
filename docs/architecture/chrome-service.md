@@ -649,7 +649,10 @@ capacity". Sending a DELETE on every refused retry once fired `K8sMassDelete`
 answer (an apiserver restart), any call answers **503** with the reason, and a
 broker fault answers 500 (`handler_failure`). Before 2026-12-27 the handler's
 exception closed the socket with no answer, which tv logged as `ECONNRESET`
-(infra#317). The broker's deletes of its own `chrome-worker-*` pods are excluded
+(infra#317). The broker Deployment runs at `tier-3-edge`, above the
+namespace's `tier-4-aux`: it is the one pod every tv lease goes through, and at
+`tier-4-aux` the scheduler preempted it whenever memory got tight, leaving tv
+with refused connections until a replacement found room. The broker's deletes of its own `chrome-worker-*` pods are excluded
 from that rule (K5 in `docs/runbooks/security-incident.md`). Both worker kinds set
 `priorityClassName: tier-4-aux` themselves, because Kyverno's tier injection fails
 open and `post-boot-reconcile` never recycles bare pods. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
