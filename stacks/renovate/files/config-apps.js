@@ -131,7 +131,9 @@ module.exports = {
   automergeType: 'branch',
   ignoreTests: true,
   rebaseWhen: 'behind-base-branch',
-  dependencyDashboard: true,
+  // No Dependency Dashboard issue in the app repos (Viktor, 2026-12-27). The
+  // title stays so Renovate closes each repo's old "Renovate dashboard" issue.
+  dependencyDashboard: false,
   dependencyDashboardTitle: 'Renovate dashboard',
   separateMajorMinor: true,
   commitBody:

@@ -21,6 +21,11 @@ vm300_installs_skip:
   - Viber for wizard
   - Viber for Emo
 
+# SQL Server stays installed but stopped and disabled: Viktor does not need it
+# on VM 301 (2026-12-27). Microinvest TRZ Pro cannot open its databases while
+# it is off; set this to true to bring it back.
+vm300_sql_on: false
+
 # iVMS-4200, LocalServiceComponents and BabyWare are installed in a later
 # step of the move, so their missing installs are listed, not a stop.
 vm300_manual_installs_stop: false

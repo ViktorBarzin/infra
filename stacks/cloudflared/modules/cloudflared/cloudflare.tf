@@ -33,6 +33,13 @@ terraform {
       source  = "cloudflare/cloudflare"
       version = "~> 5"
     }
+    # For the error-page Middleware (error_page_middleware.tf). Without it
+    # kubectl_manifest resolves to the nonexistent hashicorp/kubectl; the
+    # root providers.tf configures it, as for stacks/traefik.
+    kubectl = {
+      source  = "gavinbunney/kubectl"
+      version = "~> 1.14"
+    }
   }
 }
 # The cloudflare provider comes from the root terragrunt.hcl (ephemeral read

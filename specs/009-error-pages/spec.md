@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-27
 
-**Status**: Draft
+**Status**: Approved
 
 **Input**: User description: "can we use the same template for errors everywhere?" Settled in the grilling session of 2026-12-27, after the OPNsense restart showed Cloudflare's own error page on tv and the screenshots of every failure case showed two unrelated designs.
 
@@ -39,8 +39,8 @@ A site's own JavaScript calls its API, and the API answers an error. The call ge
 
 **Acceptance Scenarios**:
 
-1. **Given** an app API call (no page load), **When** the app answers 500-504, **Then** the caller gets the app's status, body and headers unchanged.
-2. **Given** the same host, **When** a person loads a page that gets 500-504, **Then** they get the **Error page**.
+1. **Given** an app API call (no page load), **When** the app answers 500, 502, 503 or 504, **Then** the caller gets the app's status, body and headers unchanged.
+2. **Given** the same host, **When** a person loads a page that gets 500, 502, 503 or 504, **Then** they get the **Error page**.
 3. **Given** a WebSocket upgrade or a POST, **When** the app answers 502, **Then** the answer is unchanged.
 
 ---
@@ -62,7 +62,7 @@ The cluster cannot be reached, or an app answers 502 or 504 through Cloudflare. 
 
 ### User Story 4 - A saved copy says that it is saved (Priority: P2)
 
-A visitor opens a page during an outage and gets a **Saved page**. A bar at the top says when the copy was made and that the site cannot be reached.
+A visitor opens a page during an outage and gets a **Saved page**. A small card in the bottom corner says when the copy was made and that the site cannot be reached. The visitor can close it.
 
 **Why this priority**: Today a **Saved page** looks live, so a visitor clicks buttons that cannot work and does not know the site is down.
 
@@ -70,7 +70,7 @@ A visitor opens a page during an outage and gets a **Saved page**. A bar at the 
 
 **Acceptance Scenarios**:
 
-1. **Given** a **Saved page** stored at 14:02 on 26 Dec, **When** it is served, **Then** the page starts with the bar "Saved copy from 26 Dec, 14:02. <Site> can't be reached right now, so this page may be out of date and its buttons may not work." and the rest of the page is unchanged.
+1. **Given** a **Saved page** stored at 14:02 on 26 Dec, **When** it is served, **Then** a closable card in the bottom corner says "Saved copy from 26 Dec, 14:02. <Site> can't be reached right now, so this page may be out of date and its buttons may not work." and the rest of the page is unchanged.
 
 ---
 
@@ -99,7 +99,7 @@ A visitor types a host that does not exist, or opens a home-only site from outsi
 
 ### Functional Requirements
 
-- **look.one-template**: Every **Error page** (cluster 5xx, network-block 403, unknown-host 404, the **Outage page** and mx2's copy) and the **Saved page** bar MUST come from one template in the repo.
+- **look.one-template**: Every **Error page** (cluster 5xx, network-block 403, unknown-host 404, the **Outage page** and mx2's copy) and the **Saved page** notice MUST come from one template in the repo.
 - **look.code-and-time**: Every **Error page** MUST show its status code and the time it was made in small print.
 - **words.per-cause**: The headline, body and dot colour MUST follow this table (`<Site>` is the site name):
 
@@ -117,26 +117,26 @@ A visitor types a host that does not exist, or opens a home-only site from outsi
 - **words.english**: **Error pages** MUST be in English only.
 - **site.named**: An **Error page** MUST show the site's name and description from its ingress homepage annotations. The cluster and the Cloudflare Worker MUST use one site list built from the live ingresses.
 - **site.fallback**: A host with no name MUST show the shared name `viktorbarzin.me` and no description. The unknown-host page MUST show the host as typed.
-- **status.list-on-5xx**: The **Outage page** and every 500-504 **Error page** MUST show the live service list from status.viktorbarzin.me. 403 and 404 pages MUST NOT.
+- **status.list-on-5xx**: The **Outage page** and every 500, 502, 503 and 504 **Error page** MUST show the live service list from status.viktorbarzin.me. 403 and 404 pages MUST NOT.
 - **swap.page-loads-only**: The cluster MUST swap an error for an **Error page** only on a browser page load: GET or HEAD with `Sec-Fetch-Mode: navigate`, or with no `Sec-Fetch-Mode` and `Accept` naming `text/html`. Every other request MUST get the app's status, body and headers unchanged.
-- **swap.statuses**: On a page load the cluster MUST swap every 500-504, and a 403 only when the home-network allow-list produced it. It MUST NOT swap an app's own 403, 404 or any other status.
+- **swap.statuses**: On a page load the cluster MUST swap every 500, 502, 503 and 504, and a 403 only when the home-network allow-list produced it. It MUST NOT swap an app's own 403, 404 or any other status.
 - **swap.keeps-status**: A swapped answer MUST keep the original status code and carry `x-homelab-origin` (spec 004 serve.edge-5xx-unreachable).
 - **swap.every-host**: The swap MUST cover every host on the websecure entrypoint and MUST NOT have a per-host switch to turn it off.
 - **swap.unknown-host**: An unrouted `*.viktorbarzin.me` host MUST answer 404 with the unknown-host **Error page**.
-- **saved.bar**: A served **Saved page** MUST start with a bar that names the site and the time the copy was stored, in the shared design, and MUST leave the rest of the page unchanged.
+- **saved.bar**: A served **Saved page** MUST show a closable card in a bottom corner that names the site and the time the copy was stored, in the shared design. The card floats over the page and MUST leave the page's own content and layout unchanged; until closed it may cover part of the page's bottom edge.
 - **mx2.same-page**: The page mx2 serves at `/error.html` MUST be the **Outage page** with the shared name, from the same template.
 
 ### Key Entities
 
 - **Error page**: cause, status code, site name and description, the time it was made, whether it shows the service list.
 - **Site entry**: host, name, description; one list built from the live ingresses, shared by the cluster and the Worker.
-- **Saved page bar**: site name, the time the **Saved page** was stored.
+- **Saved page notice**: site name, the time the **Saved page** was stored.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
-- **outcome.one-design**: Screenshots of all nine cases (500, 502, 503, 504, 403, unknown host, **Outage page**, mx2's copy, the **Saved page** bar), from home and through Cloudflare where both apply, show the same design and the words in words.per-cause.
+- **outcome.one-design**: Screenshots of all nine cases (500, 502, 503, 504, 403, unknown host, **Outage page**, mx2's copy, the **Saved page** notice), from home and through Cloudflare where both apply, show the same design and the words in words.per-cause.
 - **outcome.fetch-keeps-errors**: On each of the nine hosts that turned the swap off before, a cross-origin `fetch()` that gets 502 reads the app's own status, body and CORS headers.
 - **outcome.no-regression**: Before and after rollout, the same 40 page loads across 20 hosts return the same status codes, and no healthy page changes.
 

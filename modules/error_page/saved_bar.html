@@ -1,0 +1,24 @@
+<style>
+#saved-copy-bar,#saved-copy-bar *{all:initial !important}
+/* A closable card fixed to the bottom corner (spec 009 saved.bar). It floats over the page and never changes the page's own layout, so a saved copy of any app keeps its scroll, header and footer. Until it is closed it may cover part of a bottom menu; the x removes it. */
+#saved-copy-bar{position:fixed !important;right:12px !important;bottom:12px !important;z-index:2147483647 !important;display:flex !important;align-items:flex-start !important;gap:10px !important;box-sizing:border-box !important;max-width:min(360px,calc(100vw - 24px)) !important;padding:12px 14px !important;background:#ffffff !important;color:#1c1e21 !important;border:1px solid #e3e6ea !important;border-radius:12px !important;box-shadow:0 6px 24px rgba(0,0,0,.18) !important;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif !important;text-align:left !important}
+#saved-copy-bar span,#saved-copy-bar b{display:inline !important;font:inherit !important;color:inherit !important}
+#saved-copy-bar b{font-weight:600 !important}
+#saved-copy-bar .saved-copy-dot{display:inline-block !important;flex:none !important;width:9px !important;height:9px !important;margin-top:6px !important;border-radius:50% !important;background:#d98a00 !important}
+#saved-copy-bar .saved-copy-text{display:block !important;flex:1 1 auto !important;min-width:0 !important}
+#saved-copy-bar button{display:block !important;flex:none !important;cursor:pointer !important;padding:0 2px !important;margin:-2px -4px 0 0 !important;background:none !important;border:0 !important;color:#5f6570 !important;font:20px/1 system-ui,sans-serif !important}
+@media (prefers-color-scheme:dark){#saved-copy-bar{background:#181b1f !important;color:#e8eaed !important;border-color:#262a30 !important}#saved-copy-bar .saved-copy-dot{background:#f0a830 !important}#saved-copy-bar button{color:#9aa1ab !important}}
+</style>
+<div id="saved-copy-bar" data-at="{{saved_at}}" role="status"><span class="saved-copy-dot"></span><span class="saved-copy-text"><b>Saved copy.</b> {{site}} can't be reached right now, so this page may be out of date and its buttons may not work.</span><button type="button" aria-label="Close">&times;</button></div>
+<script>
+(function(){
+  var bar=document.getElementById('saved-copy-bar');
+  if(!bar){return}
+  var at=bar.getAttribute('data-at');
+  var saved=at?new Date(at):null;
+  if(saved&&!isNaN(saved.getTime())){
+    bar.getElementsByTagName('b')[0].textContent='Saved copy from '+saved.toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'.';
+  }
+  bar.getElementsByTagName('button')[0].addEventListener('click',function(){bar.parentNode.removeChild(bar)});
+})();
+</script>

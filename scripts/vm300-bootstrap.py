@@ -31,14 +31,26 @@ def ensure_admin(g):
     # The password travels in the command line, seen only by SYSTEM and admins.
     # Errors echo that line, so they are reported without it.
     pw = vault(ADMIN_VAULT, "password").replace("'", "''")
+    # The account keeps VM 300's password, so a profile copied from VM 300
+    # keeps its sign-ins. Windows Server checks password complexity by default
+    # (Windows 10 does not) and rejects that password, so complexity is off
+    # only while the account is created and is always switched back on.
     rc, out, err = g.exec_ps(
-        f"$ErrorActionPreference = 'Stop'; try {{"
-        f" New-LocalUser '{ADMIN}' -Password (ConvertTo-SecureString '{pw}' -AsPlainText -Force) -PasswordNeverExpires | Out-Null;"
-        f" Add-LocalGroupMember -SID S-1-5-32-544 -Member '{ADMIN}' }}"
-        f" catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}")
+        f"$ErrorActionPreference = 'Stop'; $db = \"$env:TEMP\\vm300-bootstrap-secpol\";"
+        f" function Set-Complexity($v) {{"
+        f"  secedit /export /cfg \"$db.inf\" /areas SECURITYPOLICY | Out-Null;"
+        f"  (Get-Content \"$db.inf\") -replace '^PasswordComplexity = \\d', \"PasswordComplexity = $v\" | Set-Content \"$db.inf\";"
+        f"  secedit /configure /db \"$db.sdb\" /cfg \"$db.inf\" /areas SECURITYPOLICY | Out-Null;"
+        f"  Remove-Item \"$db.inf\",\"$db.sdb\" -ErrorAction SilentlyContinue }}"
+        f" secedit /export /cfg \"$db.inf\" /areas SECURITYPOLICY | Out-Null;"
+        f" $was = [bool](Select-String -Path \"$db.inf\" -Pattern '^PasswordComplexity = 1' -Quiet);"
+        f" try {{ if ($was) {{ Set-Complexity 0 }}"
+        f"  New-LocalUser '{ADMIN}' -Password (ConvertTo-SecureString '{pw}' -AsPlainText -Force) -PasswordNeverExpires | Out-Null;"
+        f"  Add-LocalGroupMember -SID S-1-5-32-544 -Member '{ADMIN}' }}"
+        f" catch {{ [Console]::Error.WriteLine($_.Exception.Message); $failed = $true }}"
+        f" finally {{ if ($was) {{ Set-Complexity 1 }} }}"
+        f" if ($failed) {{ exit 1 }}")
     if rc != 0:
-        # InvalidPasswordException: the password breaks the machine's password
-        # rules (Windows Server checks complexity by default; Windows 10 does not).
         sys.exit(f"creating {ADMIN} failed: {err.replace(pw, '***').strip()}")
     print(f"created local admin {ADMIN}")
 
