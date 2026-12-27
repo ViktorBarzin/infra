@@ -28,7 +28,7 @@ resource "kubernetes_namespace" "trivy_system" {
       # under memory pressure) and the aux ResourceQuota (2 CPU / 3Gi
       # requests, 20 pods), which fits the operator, server and 3 scan jobs.
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

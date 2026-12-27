@@ -259,7 +259,7 @@ resource "kubernetes_namespace" "tripit" {
       # (chrome-service-ws-ingress) — the fare scrape (#18) drives the
       # shared browser on :9222.
       "chrome-service.viktorbarzin.me/client" = "true"
-      "restart-group"                         = "4-nice-to-have"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {

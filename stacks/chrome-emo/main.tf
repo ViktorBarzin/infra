@@ -46,7 +46,7 @@ resource "kubernetes_namespace" "chrome_emo" {
       # The tier-4-aux quota (3Gi requests) cannot fit the hub plus pool workers
       # at 2Gi each; the quota below replaces it.
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "4-nice-to-have"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {

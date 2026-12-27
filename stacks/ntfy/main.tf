@@ -11,7 +11,7 @@ resource "kubernetes_namespace" "ntfy" {
     name = "ntfy"
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "2-must-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

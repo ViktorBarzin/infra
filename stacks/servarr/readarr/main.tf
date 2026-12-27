@@ -5,7 +5,7 @@ resource "kubernetes_namespace" "readarr" {
   metadata {
     name = "readarr"
     labels = {
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
     # labels = {
     #   "istio-injection" : "enabled"

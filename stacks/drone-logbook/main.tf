@@ -13,7 +13,7 @@ resource "kubernetes_namespace" "drone_logbook" {
     name = "drone-logbook"
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

@@ -10,7 +10,7 @@ resource "kubernetes_namespace" "whisper" {
     name = "whisper"
     labels = {
       tier            = local.tiers.gpu
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

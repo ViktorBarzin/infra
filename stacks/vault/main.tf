@@ -2359,7 +2359,7 @@ resource "kubernetes_namespace" "user_namespace" {
       tier                               = "4-aux"
       "resource-governance/custom-quota" = "true"
       "managed-by"                       = "vault-user-onboarding"
-      "restart-group"                    = "4-nice-to-have"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {

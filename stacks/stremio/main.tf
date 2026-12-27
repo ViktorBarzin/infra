@@ -40,7 +40,7 @@ resource "kubernetes_namespace" "stremio" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "3-user-facing"
+      "restart-group"   = "2-user-facing"
     }
   }
   lifecycle {

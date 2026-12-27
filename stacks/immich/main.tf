@@ -153,7 +153,7 @@ resource "kubernetes_namespace" "immich" {
       # so this stack can own the tier-quota with a higher memory cap.
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.gpu
-      "restart-group"                    = "3-user-facing"
+      "restart-group"                    = "2-user-facing"
     }
   }
   lifecycle {

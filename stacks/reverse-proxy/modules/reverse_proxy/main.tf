@@ -10,7 +10,7 @@ resource "kubernetes_namespace" "reverse-proxy" {
       # module and the generated local.tiers lives in the stack root. Without
       # a tier label Kyverno injects no priority class (found 2026-10-02).
       tier            = "3-edge"
-      "restart-group" = "2-must-have"
+      "restart-group" = "1-critical"
     }
     name = "reverse-proxy"
   }

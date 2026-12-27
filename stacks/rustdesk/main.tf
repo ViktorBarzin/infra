@@ -28,7 +28,7 @@ resource "kubernetes_namespace" "rustdesk" {
     name = "rustdesk"
     labels = {
       tier            = local.tiers.edge
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

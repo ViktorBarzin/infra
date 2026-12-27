@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// `homelab restart hold`: annotate the namespaces of groups 2 to 4 so
+// `homelab restart hold`: annotate the namespaces of groups 2 and 3 so
 // GoKubeDownscaler holds their workloads at 0 until a time, and wait until
 // it has.
 
@@ -106,7 +106,7 @@ func rsWait(ctx context.Context, env rsEnv, timeout time.Duration, cond func(con
 }
 
 // rsTargets picks the namespaces hold acts on. With no names, every
-// namespace in groups 2 to 4, refused while any namespace has no group
+// namespace in groups 2 and 3, refused while any namespace has no group
 // (check.labels). With names, those only, each refused when it is group
 // 1, Cloud, missing or has no group (cli.namespace).
 func rsTargets(st rsState, names []string) (targets []rsNamespace, refusals []string) {
@@ -245,7 +245,7 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) (extended bool, err er
 		return false, fmt.Errorf("%w: %d problem(s); `homelab restart check` lists them", errRsRefused, len(refusals))
 	}
 	if len(targets) == 0 {
-		fmt.Fprintln(out, "No namespace is in groups 2 to 4, so there is nothing to hold.")
+		fmt.Fprintln(out, "No namespace is in groups 2 and 3, so there is nothing to hold.")
 		return false, nil
 	}
 	var unheldErr error
