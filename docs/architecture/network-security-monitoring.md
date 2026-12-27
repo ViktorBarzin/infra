@@ -230,7 +230,7 @@ flowchart TD
   LAPI -->|type c2-block| MIRROR["crowdsec-c2-mirror<br/>10.0.20.212:41412"]
   MIRROR -->|every 60 s| C2SET["Sofia Flint ipsets sofia_c2<br/>reject all forwarded traffic to them"]
   LAPI -->|c2-block only, grouped 10 min| SLACK["Slack #alerts"]
-  CH[("netsec.eve")] --> JOB["CronJob netsec-alerts<br/>every minute"] -->|lane=security| AM["Alertmanager"] --> SLACK
+  CH[("netsec.eve")] --> JOB["netsec-alerts container<br/>in netsec-agh, every 15 min"] -->|lane=security| AM["Alertmanager"] --> SLACK
 ```
 
 - **Agent** (`playbooks/tasks/opnsense/crowdsec.yml`, files in
@@ -280,7 +280,10 @@ flowchart TD
   The ban profiles send nothing since 2026-11-11: bans are enforced silently and
   reviewed with `cscli alerts list` and `cscli decisions list` on the LAPI.
 - **`netsec-alerts`** (`stacks/netsec`, `files/alerts.sql`, test
-  `files/alerts_test.sh`): every minute, malware and C2 alerts that involve one
+  `files/alerts_test.sh`): every 15 minutes (a loop in the `alerts` container
+  of Deployment `netsec-agh` since 2026-12-27, a CronJob before; heartbeat
+  `netsec_alerts_last_success_timestamp`, alert `NetsecAlertsStale` after
+  45 minutes without a successful run), malware and C2 alerts that involve one
   of our hosts (abuse.ch, `ET MALWARE`, `ET TROJAN`, `ET MOBILE_MALWARE`,
   `ET CNC`, outbound `ET COMPROMISED`) go to Alertmanager as
   `NetsecHomeHostMalware` with `lane=security`. Excluded: a k8s node to
@@ -457,7 +460,9 @@ flowchart TD
 - **Technitium query log**: the home LAN (192.168.1.x, behind the home router) and
   hosts on VLAN 20 reach Technitium (10.0.20.201) without crossing OPNsense,
   so Suricata never sees their lookups. CronJob `netsec-technitium`
-  (`stacks/netsec`, every 15 minutes) has the ClickHouse server read new rows
+  (`stacks/netsec`, every 6 hours since 2026-12-27, every 15 minutes before;
+  it copies 500,000 rows a round, up to 16 rounds, until it reaches the tail)
+  has the ClickHouse server read new rows
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already

@@ -135,17 +135,33 @@ groups:
           summary: "No HAProxy mail connections written to netsec.haproxy for 1h"
       - alert: NetsecTechnitiumStale
         # netsec-technitium (stacks/netsec) copies Technitium's Postgres query
-        # log every 15 minutes and pushes the newest copied row's time. Sofia
-        # makes hundreds of lookups a minute, so 30 minutes without a newer
-        # row (two missed runs) means the job, Postgres logging or ClickHouse is stuck
-        # (docs/runbooks/network-ids.md, "Technitium query log").
-        expr: (time() - max(netsec_technitium_newest_row_timestamp)) > 1800 or absent(netsec_technitium_newest_row_timestamp)
+        # log every 6 hours (every 15 minutes until 2026-12-27) and pushes the
+        # newest copied row's time. Technitium logs thousands of lookups an
+        # hour, so 13 hours without a newer row (two missed runs) means the
+        # job, Postgres logging or ClickHouse is stuck. Postgres keeps one day
+        # (maxLogDays=1), so rows start to be lost about 11 hours after this
+        # fires (docs/runbooks/network-ids.md, "Technitium query log").
+        expr: (time() - max(netsec_technitium_newest_row_timestamp)) > 46800 or absent(netsec_technitium_newest_row_timestamp)
         for: 15m
         labels:
           severity: warning
           lane: security
         annotations:
-          summary: "No new Technitium lookups copied to netsec.technitium for 30m"
+          summary: "No new Technitium lookups copied to netsec.technitium for 13h; Postgres keeps them one day"
+      - alert: NetsecAlertsStale
+        # netsec-alerts, the `alerts` container of the netsec-agh Deployment
+        # (stacks/netsec, a CronJob until 2026-12-27), posts home-host
+        # Suricata malware and C2 hits to Alertmanager every 15 minutes and
+        # pushes this timestamp after each successful run. 45 minutes is
+        # three missed runs: the security path that reports an infected home
+        # host is down (ClickHouse, the netsec_alerts login or the container).
+        expr: (time() - netsec_alerts_last_success_timestamp{job="netsec-alerts"}) > 2700 or absent(netsec_alerts_last_success_timestamp{job="netsec-alerts"})
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "netsec-alerts has not finished a run for 45m: home-host malware and C2 hits are not reaching Slack. kubectl -n netsec logs deploy/netsec-agh -c alerts"
       - alert: NetsecAghStale
         # netsec-agh (stacks/netsec) copies the Sofia Flint's AdGuard Home
         # query log into netsec.technitium every minute; AGH answers the
