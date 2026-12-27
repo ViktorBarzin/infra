@@ -562,14 +562,37 @@ cj_location() { # ns cj
     done | paste -sd, -
 }
 
+# A snapshot Job an earlier pipeline already started from this CronJob for this
+# commit, running or complete (not failed): its name, or nothing. Every push
+# pipeline runs the rails, and until the first one moves the marker each of
+# them sees the same Renovate commit as pending. Starting one more Job per
+# pipeline ran four garage-backup copies on one /backup at once on
+# 2026-12-27: they shared .staging and the retention pass, and one died in
+# its rm (JobFailed garage/rails-garage-backup-0e592ce-5096).
+existing_snapshot() { # ns job-name-prefix sha
+  kc get job -n "$1" -l "renovate-rails/commit=${3:0:40}" -o json 2>/dev/null |
+    jq -r --arg p "$2" '[.items[] | select(.metadata.name | startswith($p))
+      | select([.status.conditions[]? | select(.status == "True") | .type] | index("Failed") | not)]
+      | sort_by(.metadata.creationTimestamp) | last | .metadata.name // empty'
+}
+
 # Run each backup CronJob once as a Job and wait. Writes .rails_snapshots.
+# A Job another pipeline started for the same commit is waited on, not
+# duplicated (existing_snapshot).
 run_snapshots() { # sha targets...
-  local sha=$1 t ns cj job jobs=() rc=0 deadline st
+  local sha=$1 t ns cj job prefix jobs=() rc=0 deadline st
   shift
   : >.rails_snapshots
   for t in "$@"; do
     ns=${t%/*} cj=${t#*/}
-    job=$(printf 'rails-%s' "$cj" | cut -c1-48)-${sha:0:7}-$(date +%s | tail -c 5)
+    prefix=$(printf 'rails-%s' "$cj" | cut -c1-48)-${sha:0:7}-
+    job=$(existing_snapshot "$ns" "$prefix" "$sha")
+    if [ -n "$job" ]; then
+      log "snapshot: $ns/$job from CronJob $cj was started by another pipeline for this commit; waiting on it"
+      jobs+=("$ns/$job/$cj")
+      continue
+    fi
+    job=$prefix$(date +%s | tail -c 5)
     if kc create job -n "$ns" "$job" --from="cronjob/$cj" --dry-run=client -o json |
       jq --arg c "$sha" '.spec.ttlSecondsAfterFinished = 86400 | .metadata.labels["renovate-rails/commit"] = $c[0:40]' |
       kc create -f - >/dev/null; then

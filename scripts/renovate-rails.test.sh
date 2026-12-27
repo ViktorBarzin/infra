@@ -151,6 +151,33 @@ got=$(
   snapshot_targets 0 dbaas | tr '\n' ' '
 )
 eq "snapshots: nightly-chain backups count though suspended, retired ones do not" "dbaas/live-backup dbaas/postgresql-backup " "$got"
+# Several push pipelines see the same pending Renovate commit; the second
+# must wait on the first one's snapshot Job, not start another copy.
+SHA=0e592ce59aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+got=$(
+  kc() {
+    case "$*" in
+      "get job -n garage -l renovate-rails/commit=$SHA -o json") echo '{"items":[
+        {"metadata":{"name":"rails-garage-backup-0e592ce-5096","creationTimestamp":"2026-12-27T01:31:36Z"},"status":{"conditions":[{"type":"Failed","status":"True"}]}},
+        {"metadata":{"name":"rails-garage-backup-0e592ce-4806","creationTimestamp":"2026-12-27T01:26:46Z"},"status":{}},
+        {"metadata":{"name":"rails-other-backup-0e592ce-1111","creationTimestamp":"2026-12-27T01:40:00Z"},"status":{}}]}' ;;
+      "get job -n garage rails-garage-backup-0e592ce-4806 "*) echo "Complete " ;;
+      "create "*) echo "CREATED" >>"$T/created" ;;
+      *) : ;;
+    esac
+  }
+  cj_location() { echo nfs:/x; }
+  log() { :; }
+  cd "$T" && rm -f created && run_snapshots "$SHA" garage/garage-backup >/dev/null
+  echo "rc=$? $(cat .rails_snapshots | cut -d' ' -f1) created=$(cat created 2>/dev/null | wc -l)"
+)
+eq "snapshots: a Job another pipeline started for the commit is reused, a failed one is not" "rc=0 garage/rails-garage-backup-0e592ce-4806 created=0" "$got"
+got=$(
+  kc() { case "$*" in "get job -n garage -l "*) echo '{"items":[]}' ;; *) : ;; esac; }
+  log() { :; }
+  existing_snapshot garage rails-garage-backup-0e592ce- "$SHA"
+)
+eq "snapshots: no earlier Job -> nothing to reuse" "" "$got"
 printf 'VERIFY_NAMESPACES="traefik"\n' >stacks/app/verify.sh
 eq "namespaces: verify.sh wins" "traefik" "$(stack_namespaces app)"
 

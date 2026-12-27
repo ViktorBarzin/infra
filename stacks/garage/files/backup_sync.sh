@@ -97,7 +97,9 @@ done
 ls -1 "$BACKUP_ROOT" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | sort -r \
   | awk -v keep="$KEEP" 'NR > keep' | while IFS= read -r old; do
     echo "== removing $old (older than the newest $KEEP)"
-    rm -rf "${BACKUP_ROOT:?}/$old"
+    # Another run pruning the same directory at once makes rm report files
+    # that vanished under it; what is left goes at the next run.
+    rm -rf "${BACKUP_ROOT:?}/$old" 2>/dev/null || echo "WARN: $old not fully removed"
   done
 
 END=$(date +%s)
