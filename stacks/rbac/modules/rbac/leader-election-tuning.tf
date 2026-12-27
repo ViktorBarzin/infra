@@ -20,6 +20,19 @@
 # A crashed process is replaced by the kubelet straight away, and the new one
 # starts work without waiting out a lease (it used to wait up to 60 s).
 #
+# NODE GRACE PERIOD 100 s (2026-12-27, same request). The controller-manager
+# marks a node NotReady when its kubelet has not renewed the node Lease for
+# --node-monitor-grace-period (default 50 s). The kubelets renew every
+# nodeLeaseDurationSeconds / 4, and that goes from 40 s to 80 s (renew every
+# 20 s instead of 10 s; playbooks/k8s-node-tuning.yml and
+# kubelet-config-tuning.tf), which halves the six node Lease writes. 100 s keeps
+# five renewals of slack, as 50 s did at 10 s. It must be live BEFORE any kubelet
+# moves to 80 s, and it must never fall below 4x the renew interval:
+# scripts/check-node-kubelet-tune fails (alert K8sNodeKubeletTuneDrift) when the
+# live flag is under that. Cost: a node that dies hard is marked NotReady after
+# up to 100 s instead of 50 s. Pods are evicted 1800 s after that either way
+# (apiserver-eviction-tuning.tf), and a planned reboot drains first.
+#
 # This file patches the manifests AND writes the same flags into the
 # kubeadm-config ClusterConfiguration (controllerManager.extraArgs and
 # scheduler.extraArgs), because `kubeadm upgrade` regenerates both manifests from
@@ -51,7 +64,8 @@ locals {
       manifest = "kube-controller-manager"
       port     = 10257
       set = {
-        "leader-elect" = "false"
+        "leader-elect"              = "false"
+        "node-monitor-grace-period" = "100s"
       }
     }
     scheduler = {
