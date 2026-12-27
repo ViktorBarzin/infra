@@ -1,10 +1,11 @@
 # Devvm disk guard
 
-The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. Two pieces keep agent disk scans from stalling it:
+The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. These pieces keep agent disk work from stalling it:
 
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
 - `scan-guard.py`, a hook that runs before each shell command of Claude Code and Pi and blocks the known whole-disk, whole-transcript and whole-T3-log scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
+- iocost, the kernel's IO cost controller, switched on by `devvm-iocost.service` on 2026-12-27, so cgroup IO weights decide who gets the disk when it is saturated.
 - Two 1 GiB RAM disks that hold the Go builds of agent-evals runs, added on 2026-12-26: [devvm-agent-evals-scratch.md](devvm-agent-evals-scratch.md).
 
 Both were added on 2026-10-11. The guard logged without acting until 2026-10-12, when it was switched to enforcing after about 5 hours of log-only data instead of the three days first planned. Setting `devvm_io_guard_dry_run: 1` in `playbooks/devvm.yml` puts it back in log-only mode.
@@ -32,6 +33,30 @@ flowchart LR
   F["devvm-io-fairshare (2 min timer)"] -.reads /run/devvm-io-guard/clamp.-> T
   H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript and T3 log scans,<br/>du/find/grep -r on /, ~ or a home,<br/>also through loops and scripts,<br/>NAS walks of /volume1 over ssh,<br/>docker run postgres"]
 ```
+
+## iocost
+
+Source: `playbooks/files/devvm/devvm-iocost`, unit `devvm-iocost.service` (oneshot, `RemainAfterExit`). At start it finds the whole disk under `/` (dm-0, then sda3, then sda, `8:0`) and writes two root cgroup files:
+
+```
+io.cost.model  8:0 ctrl=auto
+io.cost.qos    8:0 enable=1 ctrl=user rpct=95.00 rlat=100000 wpct=95.00 wlat=200000 min=50.00 max=100.00
+```
+
+The kernel's auto model for this disk is `rrandiops=370 wrandiops=378`. With the target set, the kernel slows the whole disk to as low as 50% of the model's rate while the 95th percentile read takes over 100 ms or write over 200 ms, and divides what is left by `io.weight`. It works with the `none` scheduler; BFQ, the other path that reads weights, was 2.5x worse on reads here.
+
+| cgroup | IOWeight | set by |
+|---|---|---|
+| `system.slice` | 200 | `50-devvm-priority.conf` |
+| a person's tmux pane, other user processes | 100 | systemd default |
+| an agent's command scope | 50 | `claude-command-scope`, `agent-shell` (`-p IOWeight=50`) |
+| `docker.slice` | 50 | `docker.slice.j2` |
+
+iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights.
+
+An A/B on 2026-12-27 used ten heavy fio jobs and one light reader in separate cgroups, with `rlat=50ms min=25`. The light reader's p95 went from 597 ms to 219 ms and its max from 1,780 ms to 376 ms, and the heavy jobs fell from 426 to 44 IOPS. The box's IO full stall stayed at 72-77%: iocost decides who waits, but cannot cut the total wait when too much heavy work runs at once. Spec 010 (`specs/010-build-gate/`) limits how many heavy jobs run.
+
+Rollback: `sudo systemctl stop devvm-iocost` writes `enable=0`. Tests: `bash playbooks/files/devvm/devvm-iocost-test.sh` (against a fake sysfs).
 
 ## devvm-io-guard
 

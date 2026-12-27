@@ -1,0 +1,45 @@
+#!/bin/sh
+# devvm-iocost: turn on the kernel's iocost controller for the disk under /,
+# so cgroup io.weight decides who gets the disk when it is saturated.
+# Weights (systemd IOWeight): system.slice 200, a person's tmux pane 100,
+# an agent's command scope 50, docker.slice 50. See
+# docs/architecture/devvm-io-guard.md, "iocost".
+#   start  write the cost model (auto) and the latency target
+#   stop   turn iocost off (the rollback)
+set -eu
+action="${1:-}"
+sys="${DEVVM_IOCOST_SYSFS:-/sys}"
+cg="${DEVVM_IOCOST_CGROUP:-/sys/fs/cgroup}"
+
+name="${DEVVM_IOCOST_ROOT_DEV:-}"
+if [ -z "$name" ]; then
+  name=$(basename "$(readlink -f "$sys/dev/block/$(mountpoint -d /)")")
+fi
+# Device mapper or md: follow the single lower device down.
+while [ -d "$sys/block/$name/slaves" ]; do
+  set -- "$sys/block/$name/slaves"/*
+  if [ "$#" -ne 1 ] || [ ! -e "$1" ]; then
+    echo "devvm-iocost: $name has $# lower devices, need 1" >&2; exit 1
+  fi
+  name=$(basename "$1")
+done
+# A partition: iocost works on the whole disk.
+if [ -e "$sys/class/block/$name/partition" ]; then
+  name=$(basename "$(dirname "$(readlink -f "$sys/class/block/$name")")")
+fi
+[ -r "$sys/block/$name/dev" ] || { echo "devvm-iocost: no whole disk found for $name" >&2; exit 1; }
+dev=$(cat "$sys/block/$name/dev")
+
+case "$action" in
+  start)
+    echo "$dev ctrl=auto" > "$cg/io.cost.model"
+    # Reads: 95% within 100 ms; writes: 95% within 200 ms. Below target the
+    # disk runs at 50-100% of the model's rate, so a lone job is never slowed
+    # to a crawl.
+    echo "$dev enable=1 ctrl=user rpct=95.00 rlat=100000 wpct=95.00 wlat=200000 min=50.00 max=100.00" > "$cg/io.cost.qos"
+    echo "devvm-iocost: on for $name ($dev)" ;;
+  stop)
+    echo "$dev enable=0" > "$cg/io.cost.qos"
+    echo "devvm-iocost: off for $name ($dev)" ;;
+  *) echo "usage: devvm-iocost start|stop" >&2; exit 2 ;;
+esac

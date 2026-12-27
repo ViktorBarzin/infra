@@ -14,4 +14,6 @@ MemorySwapMax=0
 CPUAccounting=yes
 CPUWeight=100
 IOAccounting=yes
-IOWeight=100
+# 50: under iocost (devvm-iocost.service) a build container yields the disk
+# to a person (100) and to system services (200) when they want it.
+IOWeight=50

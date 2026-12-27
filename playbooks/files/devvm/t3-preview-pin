@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Keeps T3's preview browser locked in page cache, so html_preview starts
+# without reading the devvm disk (infra#350).
+#
+# T3 gives html_preview a fixed 20 s. When the disk is saturated (root reads
+# at 130-150 ms instead of ~10 ms) a cold chrome-headless-shell spends most of
+# that blocked loading its binary, .pak files, libraries and fonts, and the
+# preview times out. This locks, with `vmtouch -l`, what a start reads: the
+# newest chrome-headless-shell each user has, the libraries it links, the
+# fontconfig config and caches, and the TrueType fonts. That is about 350 MB
+# of RAM per installed browser version on a 31 GB box.
+#
+# Every INTERVAL seconds it recomputes the list and re-locks when it changed,
+# so a browser T3 downloads later, or a new user's first one, is picked up.
+#
+#   t3-preview-pin          run (as root, from t3-preview-pin.service)
+#   t3-preview-pin --list   print the paths it would lock
+set -euo pipefail
+
+HOME_ROOT=${T3_PREVIEW_PIN_HOME_ROOT:-/home}
+SYSTEM_PATHS=${T3_PREVIEW_PIN_SYSTEM_PATHS:-/etc/fonts /usr/share/fontconfig /var/cache/fontconfig /usr/share/fonts/truetype}
+INTERVAL=${T3_PREVIEW_PIN_INTERVAL:-300}
+
+targets() {
+  local platform newest path
+  for platform in "$HOME_ROOT"/*/.t3/tools/chrome-headless-shell/*/; do
+    [ -d "$platform" ] || continue
+    # T3 starts the newest version it has; older ones stay on disk unused.
+    newest=$(find "$platform" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V | tail -n 1)
+    [ -n "$newest" ] || continue
+    printf '%s\n' "${platform%/}/$newest"
+    if [ -x "${platform%/}/$newest/chrome-headless-shell" ]; then
+      ldd "${platform%/}/$newest/chrome-headless-shell" 2>/dev/null \
+        | awk '$3 ~ /^\// {print $3}' | xargs -r readlink -f
+    fi
+  done
+  for path in "$HOME_ROOT"/*/.cache/fontconfig; do
+    [ -d "$path" ] && printf '%s\n' "$path"
+  done
+  for path in $SYSTEM_PATHS; do
+    [ -e "$path" ] && printf '%s\n' "$path"
+  done
+  return 0
+}
+
+if [ "${1:-}" = "--list" ]; then
+  targets | sort -u
+  exit 0
+fi
+
+locked=""
+pid=""
+stop() {
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
+  exit 0
+}
+trap stop TERM INT
+
+while true; do
+  wanted=$(targets | sort -u)
+  if [ "$wanted" != "$locked" ] || ! kill -0 "$pid" 2>/dev/null; then
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+    pid=""
+    if [ -n "$wanted" ]; then
+      mapfile -t paths <<<"$wanted"
+      # -l reads every page in, locks it with mlock and stays running until
+      # it is signalled; the lock goes with the process.
+      vmtouch -q -l "${paths[@]}" &
+      pid=$!
+      echo "locking ${#paths[@]} paths: ${paths[*]}"
+    fi
+    locked=$wanted
+  fi
+  sleep "$INTERVAL" &
+  wait $! || true
+done

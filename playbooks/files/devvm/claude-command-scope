@@ -70,7 +70,9 @@ case "$1" in
     # but the command still runs.
     run_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -e "$run_dir/bus" ] && command -v systemd-run >/dev/null 2>&1; then
-      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -- "${SHELL:-/bin/bash}" -c "$1"
+      # IOWeight=50: iocost (devvm-iocost) serves a person's tmux pane (default
+      # 100) before an agent's command when both want the disk.
+      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -p IOWeight=50 -- "${SHELL:-/bin/bash}" -c "$1"
     fi
     exec "${SHELL:-/bin/bash}" -c "$1"
     ;;

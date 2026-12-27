@@ -1,0 +1,59 @@
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata:
+  name: inject-priority-class-from-restart-group
+  annotations:
+    policies.kyverno.io/title: Inject PriorityClass from restart group
+    policies.kyverno.io/description: "Sets priorityClassName from the namespace's restart-group label on pods that set none. A pod that requests a GPU gets its group's -gpu class (docs/plans/2026-12-27-priority-follows-restart-group.md)."
+spec:
+  # Ignore: when Kyverno is down a pod still starts, with no class, and
+  # post-boot-reconcile recycles it once Kyverno is back (Viktor, 2026-12-27).
+  failurePolicy: Ignore
+  # No pod-controller variants. MutatingPolicy autogen is on by default for
+  # pod policies, and it does not rewrite JSONPatch paths, so a variant would
+  # write /spec/... onto the Deployment itself (seen with kyverno-cli 1.19.1).
+  autogen:
+    podControllers:
+      controllers: []
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ${exclude}
+  matchConditions:
+    - name: no-priority-class
+      expression: "object.spec.?priorityClassName.orValue('') == ''"
+  variables:
+    - name: ns
+      expression: "namespaceObject.metadata.name"
+    - name: group
+      expression: "namespaceObject.metadata.?labels.orValue({})[?'restart-group'].orValue('')"
+    # The old label values map too, so the relabel can land one stack at a
+    # time. A namespace with no restart-group counts as group 1, as it does
+    # for restart waves (docs/agents/new-app.md).
+    - name: base
+      expression: >-
+        variables.ns.startsWith('p-') ? 'guest' :
+        variables.ns == 'woodpecker' ? 'ci' :
+        variables.group in ${user_facing_groups} ? 'user-facing' :
+        variables.group in ${nice_to_have_groups} ? 'nice-to-have' :
+        'critical'
+    - name: gpu
+      expression: >-
+        object.spec.containers.exists(c,
+          'nvidia.com/gpu' in c.?resources.?requests.orValue({}) ||
+          'nvidia.com/gpu' in c.?resources.?limits.orValue({}))
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          (has(object.spec.priority) ? [JSONPatch{op: 'remove', path: '/spec/priority'}] : []) +
+          (has(object.spec.preemptionPolicy) ? [JSONPatch{op: 'remove', path: '/spec/preemptionPolicy'}] : []) +
+          [JSONPatch{op: 'add', path: '/spec/priorityClassName', value:
+            (variables.gpu && variables.base in ['critical', 'user-facing', 'nice-to-have']) ? variables.base + '-gpu' : variables.base}]

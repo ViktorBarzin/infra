@@ -184,9 +184,11 @@ resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
                 done
               EOT
               ]
+              # kubectl peaked at 98% of a 64Mi limit and then re-read its own
+              # binary from the node disk (993 reads/s for 27 min on 2026-12-25).
               resources {
                 requests = { cpu = "10m", memory = "64Mi" }
-                limits   = { memory = "64Mi" }
+                limits   = { memory = "128Mi" }
               }
             }
           }

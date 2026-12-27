@@ -18,7 +18,7 @@ You run as your own OS user on a SHARED devvm. These rules apply to every user a
 - **In T3 Code** (T3's tools such as `t3_background_wait` are attached; T3's own instructions arrive with them and still apply):
   - T3 stops an idle session about 30 minutes after the last turn opened, which kills every background Workflow, subagent and shell. Hold the turn until they finish, then report.
   - `t3_background_wait` holds the turn for a background shell or Monitor. For a Workflow, start a Monitor that tails the run's `journal.jsonl` and wait on that.
-  - When a T3 restart cancels a background subagent, resume it with SendMessage to its id; its context is intact.
+  - When a T3 restart cancels a background subagent, resume it with SendMessage to its id; its context is intact. A cut-off Workflow does not answer SendMessage: stop the prior run, then call Workflow with the same `scriptPath` and `resumeFromRunId` set to its run id, in the same session.
   - The first message of a new thread can run twice. On duplicate side effects in a first turn, clean up; never re-run.
 - A broken service, or a wall your account can't pass (a 403, a missing permission): file it with the `file-issue` skill. A `broken` issue dispatches the fixer.
 - Show diagrams, charts, decks and other visuals in the thread when the harness can: in T3, `html_render`, or an image by its file path. Publish at pages.viktorbarzin.me only when the user asks, someone else must open it, or it must outlive the thread. Never as claude.ai Artifacts: those publish under one shared account, so their links don't open for anyone else.
