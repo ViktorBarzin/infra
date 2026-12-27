@@ -571,7 +571,7 @@ Single PVCs that rebuild themselves are excluded too, by `LVM_SNAP_EXCLUDE_PVC_R
 
 The hand-managed Linux VMs are **intentionally not in Terraform** (telmate/bpg provider bugs — see `compute.md`) and were historically **not imaged at all**: nothing took a whole-disk backup of the VM itself. For most that is acceptable — k8s nodes are reprovisioned from cloud-init and their data lives in PVCs covered above. But **devvm** (the shared multi-user Claude Code workstation, VMID 102) holds irreplaceable state that lives nowhere else: per-user home dirs (`~/.claude`, `~/.t3`, shell history), manually-installed tooling, and **local-only git repos** — the monorepo root at `/home/wizard/code` has no git remote. A lost devvm disk = unrecoverable.
 
-**Script**: `/usr/local/bin/vzdump-vms` on PVE host (source: `infra/scripts/vzdump-vms.sh`). Deploy: push to master — `.woodpecker/pve-scripts-sync.yml` copies the script and its units to the host (see "Deploying the PVE host scripts" below). It was `scp` by hand until 2026-09-03.
+**Script**: `/usr/local/bin/vzdump-vms` on PVE host (source: `infra/scripts/vzdump-vms.sh`). Deploy: land it on master; the next infra apply run (ADR-0064) starts `.woodpecker/pve-scripts-sync.yml`, which copies the script and its units to the host (see "Deploying the PVE host scripts" below). It was `scp` by hand until 2026-09-03.
 **Schedule**: **Weekly, Sunday 01:00** via systemd timer — ahead of the other backup jobs so a fresh image is on sda before offsite-sync runs. Nightly until 2026-08-16, when a full `.vma` re-reading devvm's whole 228 GiB disk every night turned out to be ~40% of all reads on sdc; `devvm-home-backup` took over the daily job.
 **Mode**: `vzdump --mode snapshot` — live, no downtime. devvm has the qemu guest agent enabled (`agent: 1`), so the snapshot is **filesystem-consistent** (fs-freeze) rather than merely crash-consistent. Runs `Nice=10` + `IOSchedulingClass=idle` + `--ionice 7` so it never starves etcd on the contended sdc IO domain.
 **Scope**: VMIDs in `VZDUMP_VMIDS` (default `102` = devvm). Add VMIDs there to image other hand-managed VMs.
@@ -1099,13 +1099,14 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 
 `lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`, `devvm-home-backup`,
 `vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull` and
-`vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Push a change to any of their files under
-`infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
-`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
+`vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Land a change to any of their files under
+`infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) on master, and the next
+infra apply run (the hourly Scheduled run or a Run now, ADR-0064) starts
+`.woodpecker/pve-scripts-sync.yml`, which copies the script to `/usr/local/bin/<name>.new`, runs
 `bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
 `/etc/systemd/system/`, then runs `systemctl daemon-reload` and prints the timer list.
 Failures post to Slack. The rename leaves a job that is running on the old file, so a
-push during the nightly chain no longer breaks the step in progress; the next run picks
+deploy during the nightly chain no longer breaks the step in progress; the next run picks
 up the new script.
 
 The pipeline follows `pve-nfs-exports-sync.yml` and uses the same `pve_ssh_key` repo
@@ -1159,7 +1160,7 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/.changed-files` | sync manifest: files written to sda since the last successful offsite-sync run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
 | `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
-| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also on every push by `.woodpecker/pve-scripts-sync.yml`) |
+| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also by `.woodpecker/pve-scripts-sync.yml` when an infra apply run sees them change) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite-sync Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |

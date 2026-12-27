@@ -27,7 +27,9 @@
 # byte-identical between repo and host, and the script was run by hand against
 # the live host — three timers listed healthy, nothing changed.
 #
-# Trigger: push to master touching any of the listed files.
+# Trigger: the hourly Scheduled run (scripts/ci-jobs, ADR-0064) starts it when one of
+# the files in variables.job_paths changed since its last successful run, or
+# a manual run with PIPELINE=pve-scripts-sync on repo 1.
 #
 # Credentials:
 #   - pve_ssh_key: Woodpecker repo-secret, the same ed25519 keypair
@@ -36,7 +38,7 @@
 
 # variables.job_paths: the files this job deploys. A Scheduled run
 # (scripts/ci-jobs, ADR-0064) starts the job when one of them changed since
-# its last successful run; the push trigger reads the same list.
+# its last successful run.
 variables:
   job_paths: &job_paths
     - 'scripts/ci/pve-scripts-sync.sh'
@@ -74,9 +76,6 @@ variables:
     - 'scripts/vm300-restic-prune.timer'
 
 when:
-  - event: push
-    branch: master
-    path: *job_paths
     # A bare `event: manual` matches EVERY manual pipeline, so a trigger meant
     # for another workflow would run this one too. Same guard the sibling
     # pipelines carry. An undefined variable compares as empty, so a bare
