@@ -514,6 +514,10 @@ push C ──> C waits for the lock ──────────────�
   repo's 120-minute timeout) and fails the step; a verify pipeline after 30.
 - The verify pipeline's revert takes the same lock, so it waits for a running
   push apply as before.
+- The holder is `<namespace>/<pod>`, the pod found by its IP. The step
+  hostname (`apply`) is the same in every pipeline and names no pod, so a
+  holder written with it looked gone to every waiter, which took the lock
+  over at once; that was fixed on 2026-12-27, the day pushes started to queue.
 
 Tests: the `queue:` and `sync:` cases in `bash scripts/renovate-rails.test.sh`.
 

@@ -24,7 +24,7 @@ bun test stacks/cloudflared/modules/cloudflared/worker_failover.test.js
 | Check | Expect |
 |---|---|
 | `test-failover.viktorbarzin.me` | 503, Outage page, shared name |
-| primed canary page, origin 502 | 200, `x-failover: saved`, page starts with the Saved bar |
+| primed canary page, origin 502 | 200, `x-failover: saved`, page shows the closable Saved page notice in the bottom corner |
 
 ## Screenshots (outcome.one-design)
 

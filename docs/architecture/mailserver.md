@@ -320,8 +320,8 @@ anvil_rate_time_unit = 60s
 ### E2E Roundtrip Probe
 CronJob `email-roundtrip-monitor` (every 20 min, `*/20 * * * *`):
 1. Sends test email via **Brevo HTTP API** to `smoke-test@viktorbarzin.me` (Brevo delivers it to our MX over the public internet, exercising the full external-ingress path).
-2. Email hits WAN → OPNsense HAProxy → k8s-node:30125 → pod :12525 postscreen (PROXY v2) → Postfix → catch-all delivers to `spam@` mailbox.
-3. Verifies delivery via IMAP — connects to `mailserver.mailserver.svc.cluster.local:993` (intra-cluster path, no PROXY), searches by UUID marker.
+2. Email hits WAN → OPNsense HAProxy → k8s-node:30125 → pod :12525 postscreen (PROXY v2) → Postfix → catch-all delivers to `spam@` mailbox. spam@'s sieve (`extra/spam-at-viktorbarzin.me.dovecot.sieve`) files the probe, read, into the `E2E` folder. `E2E` is not shared with me@, so the 72 probes a day do not notify Viktor's devices the way the shared spam@ INBOX does. A probe that rspamd flags as spam is not matched and goes to Junk, which the probe reports as a failure.
+3. Verifies delivery via IMAP — connects to `mailserver.mailserver.svc.cluster.local:993` (intra-cluster path, no PROXY), searches the `E2E` folder by UUID marker.
 4. Deletes test email, pushes metrics to Pushgateway + Uptime Kuma.
 
 Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from ExternalSecret `mailserver-probe-secrets` (synced from Vault `secret/viktor` + `secret/platform.mailserver_accounts`) — see code-39v.
