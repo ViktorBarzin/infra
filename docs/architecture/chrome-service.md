@@ -282,6 +282,15 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
     `traefik` namespace.
   - **TCP/8088** (snapshot-server): only the `traefik` namespace
     (bearer-token check happens in `snapshot_server.py`).
+- **`kubernetes_network_policy_v1.worker_ingress`** (`pool.tf`, since
+  2026-12-27, infra#225) selects every pool worker (`app=chrome-worker`: the
+  warm pod and the broker's bare burst pods). It admits TCP/9222 from the
+  `chrome-broker` pod and the `tv` namespace only, the two callers in the
+  Goldmane trail, and closes every other port, Xvfb's unauthenticated TCP
+  display (6099) included. Before it, any pod in the cluster could drive a
+  pooled Chrome. A new in-cluster pool caller needs a rule here as well as the
+  broker's `chrome-broker-ingress`. The devvm CLI's port-forward is not
+  subject to it.
 - **CDP port 9222** is internal-only (no ingress, no Cloudflare DNS).
 - **WebRTC media needs no ingress rule.** It relays through coturn over the
   allocation neko opens outbound, which is stateful return traffic.
