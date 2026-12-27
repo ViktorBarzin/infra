@@ -103,6 +103,31 @@ module "nfs_postgresql_host" {
   nfs_path   = "/srv/nfs/immich/postgresql"
 }
 
+# WAL archive of the Immich Postgres (2026-12-27). Postgres's archive_command,
+# files/archive-wal.sh, writes each finished WAL segment here compressed; the
+# weekly base backup and this archive replace the nightly pg_dumpall
+# (docs/plans/2026-12-27-mysql-immich-delta-backups.md). Under /srv/nfs/immich/,
+# so it reaches the Synology straight from NFS like the dumps, skipping sda.
+# The directory is made by hand once, owned by the image's postgres uid:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-wal && chown 999:33 /srv/nfs/immich/postgresql-wal && chmod 2770 /srv/nfs/immich/postgresql-wal'
+module "nfs_postgresql_wal" {
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-postgresql-wal"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich/postgresql-wal"
+}
+
+resource "kubernetes_config_map" "immich_postgresql_archive" {
+  metadata {
+    name      = "immich-postgresql-archive"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  data = {
+    "archive-wal.sh" = file("${path.module}/files/archive-wal.sh")
+  }
+}
+
 # Migrated 2026-04-25: PG live data moved off NFS to LUKS-encrypted block.
 # WAL fsync per commit on NFS contributed to the 2026-04-22 NFS writeback storm
 # (see post-mortems/2026-04-22-vault-raft-leader-deadlock.md).
@@ -1065,6 +1090,15 @@ resource "kubernetes_deployment" "immich-postgres" {
             name       = "postgresql-persistent-storage"
             mount_path = "/var/lib/postgresql/data"
           }
+          volume_mount {
+            name       = "wal-archive"
+            mount_path = "/wal-archive"
+          }
+          volume_mount {
+            name       = "archive-script"
+            mount_path = "/scripts"
+            read_only  = true
+          }
           lifecycle {
             post_start {
               exec {
@@ -1139,7 +1173,18 @@ resource "kubernetes_deployment" "immich-postgres" {
             shared_preload_libraries = 'vchord.so, vectors.so, pg_prewarm'
             pg_prewarm.autoprewarm = on
             pg_prewarm.autoprewarm_interval = 300
+            # WAL archive (2026-12-27): each finished segment goes to the NFS
+            # archive; a quiet database still closes a segment every 15 min,
+            # so at most 15 min of commits are outside the archive.
+            archive_mode = on
+            archive_command = 'sh /scripts/archive-wal.sh %p %f'
+            archive_timeout = 15min
             PGCONF
+            # pg_basebackup for the weekly base backup connects over the pod
+            # network as immich; the image's pg_hba allows replication only
+            # from localhost. pg_hba.conf lives in PGDATA, so add the line here.
+            grep -q '^host replication immich all scram-sha-256$' /data/pg_hba.conf \
+              || echo 'host replication immich all scram-sha-256' >> /data/pg_hba.conf
           EOT
           ]
           volume_mount {
@@ -1151,6 +1196,18 @@ resource "kubernetes_deployment" "immich-postgres" {
           name = "postgresql-persistent-storage"
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim.immich_postgresql_encrypted.metadata[0].name
+          }
+        }
+        volume {
+          name = "wal-archive"
+          persistent_volume_claim {
+            claim_name = module.nfs_postgresql_wal.claim_name
+          }
+        }
+        volume {
+          name = "archive-script"
+          config_map {
+            name = kubernetes_config_map.immich_postgresql_archive.metadata[0].name
           }
         }
       }
