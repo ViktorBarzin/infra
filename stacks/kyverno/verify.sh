@@ -41,7 +41,7 @@ _mutates() {
   p=$(jq -r '.spec.priorityClassName // "none"' <<<"$out" 2>/dev/null)
   d=$(jq -r '[.spec.dnsConfig.options[]? | select(.name=="ndots") | .value][0] // "none"' <<<"$out" 2>/dev/null)
   echo "priorityClassName=$p ndots=$d"
-  [ "$p" = "tier-4-aux" ] && [ "$d" = "2" ]
+  [ "$p" = "nice-to-have" ] && [ "$d" = "2" ]
 }
 
 _mutates_dnsconfig_without_options() {
@@ -79,7 +79,7 @@ verify_component() {
   check "every CEL policy is Ready" _policies_ready
   check "no kyverno.io ClusterPolicy, cleanup policy or exception is left" _no_legacy_policies
   check "a privileged pod is denied (dry run)" _denies_privileged
-  check "a plain pod gets the tier priority and ndots=2 (dry run)" _mutates
+  check "a plain pod gets its restart group's priority class and ndots=2 (dry run)" _mutates
   check "a pod with dnsConfig but no options gets ndots=2 (dry run)" _mutates_dnsconfig_without_options
   check "policy reports stay off" _reports_off
   check "background update requests are bounded" _updaterequests_bounded

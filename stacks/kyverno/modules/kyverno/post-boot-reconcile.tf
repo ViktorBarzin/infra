@@ -1,8 +1,8 @@
 # =============================================================================
 # Post-boot dependency-init reconcile — restart pods that MISSED Kyverno injection
 # =============================================================================
-# SECOND CHECK, added 2026-10-02: pods with NO priority class in a tiered
-# namespace. `inject-priority-class-from-tier` has the same CREATE-only +
+# SECOND CHECK, added 2026-10-02: pods with NO priority class in a covered
+# namespace. `inject-priority-class-from-restart-group` has the same CREATE-only +
 # failurePolicy=Ignore shape, so any Kyverno restart leaves pods preemptible
 # (loki-0 was preempted in a kured reboot; vault-1 ran without tier-0-core;
 # wt-tracker was created the second a Kyverno pod was shutting down). Same
@@ -21,7 +21,7 @@
 # auth-proxy, technitium-secondary and every kured/tetragon/alloy/node-exporter
 # DaemonSet pod recreated at the 07:44 boot, ran at priority 0 all day
 # (PodWithoutPriorityClass). Before deleting anything the job now creates a
-# pod with dryRun=All in PROBE_NAMESPACE (tiered, so Kyverno must give it a
+# pod with dryRun=All in PROBE_NAMESPACE (covered, so Kyverno must give it a
 # class; the webhooks are sideEffects NoneOnDryRun, so they run on a dry run)
 # and acts only when the answer carries a priorityClassName. Nothing is
 # persisted by a dry run. RBAC for it is a Role in that one namespace.
@@ -164,13 +164,13 @@ resource "kubernetes_role" "post_boot_reconcile_state" {
   }
 }
 
-# Injection probe (2026-12-26): the job dry-run-creates one pod in this tiered
+# Injection probe (2026-12-26): the job dry-run-creates one pod in this covered
 # namespace to check that Kyverno is mutating before it recycles anything. The
 # script only ever sends dryRun=All, and the grant is limited to this namespace.
 variable "reconcile_probe_namespace" {
   type        = string
   default     = "monitoring"
-  description = "Tiered namespace (has a tier label and a LimitRange) where the injection probe dry-run-creates a pod. Must not be one the priority policy excludes."
+  description = "Namespace with a LimitRange that inject-priority-class-from-restart-group covers, where the injection probe dry-run-creates a pod."
 }
 
 resource "kubernetes_role" "post_boot_reconcile_probe" {
@@ -248,9 +248,9 @@ Two checks, same safety gates:
 1. dependency-init: `inject-dependency-init-containers` is CREATE-only +
    failurePolicy=Ignore, so a pod created while the Kyverno webhook is down
    starts WITHOUT its wait-for-<host> initContainer and wedges.
-2. priority class (added 2026-10-02): `inject-priority-class-from-tier` is the
+2. priority class (added 2026-10-02): `inject-priority-class-from-restart-group` is the
    same shape, so a pod created during a Kyverno restart runs with NO priority
-   class and is preemptible by any tiered pod. Seen live: loki-0 was preempted
+   class and is preemptible by any other pod. Seen live: loki-0 was preempted
    during a kured reboot, vault-1 ran without tier-0-core, and wt-tracker was
    created in the very second a Kyverno pod was shutting down.
 
@@ -291,7 +291,7 @@ PUSHGATEWAY_URL = os.environ.get(
 )
 PUSH_JOB = os.environ.get("PUSH_JOB", "post-boot-reconcile")
 WAIT_FOR_ANNOTATION = "dependency.kyverno.io/wait-for"
-# Namespaces inject-priority-class-from-tier excludes: pods there never get a
+# Namespaces inject-priority-class-from-restart-group excludes: pods there never get a
 # class from Kyverno, so they are never priority candidates.
 PRIORITY_EXCLUDED = {
     ns.strip()
@@ -301,10 +301,9 @@ PRIORITY_EXCLUDED = {
     ).split(",")
     if ns.strip()
 }
-KNOWN_TIERS = {"0-core", "1-cluster", "2-gpu", "3-edge", "4-aux"}
 STATE_CONFIGMAP = os.environ.get("STATE_CONFIGMAP", "post-boot-reconcile-state")
 STATE_TTL_SECONDS = int(os.environ.get("STATE_TTL_SECONDS", "86400"))
-# A tiered namespace the injection probe dry-run-creates a pod in.
+# A covered namespace the injection probe dry-run-creates a pod in.
 PROBE_NAMESPACE = os.environ.get("PROBE_NAMESPACE", "monitoring")
 
 TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
@@ -360,7 +359,7 @@ def probe_pod():
 
 def injection_works():
     """True only when Kyverno actually mutates a new pod right now: a
-    dryRun=All create in the tiered PROBE_NAMESPACE must come back with a
+    dryRun=All create in the covered PROBE_NAMESPACE must come back with a
     priorityClassName. Nothing is stored. Any error counts as not working
     (fail-safe: never recycle into a webhook that is not injecting)."""
     path = "/api/v1/namespaces/%s/pods?dryRun=All" % PROBE_NAMESPACE
@@ -409,24 +408,25 @@ def missed_injection(pod):
     return not any((c.get("name") or "").startswith("wait-for-") for c in inits)
 
 
-def tiered_namespaces(namespaces):
-    """{namespace: tier} for namespaces carrying a known tier label."""
-    out = {}
+def covered_namespaces(namespaces):
+    """The namespaces inject-priority-class-from-restart-group covers: every
+    namespace it does not exclude. Since 2026-12-27 the class comes from the
+    restart-group label, and a namespace without one counts as group 1, so
+    every covered namespace gets a class."""
+    out = set()
     for ns in namespaces:
-        md = ns.get("metadata", {}) or {}
-        tier = (md.get("labels") or {}).get("tier", "")
-        if tier in KNOWN_TIERS:
-            out[md.get("name", "")] = tier
+        name = (ns.get("metadata", {}) or {}).get("name", "")
+        if name and name not in PRIORITY_EXCLUDED:
+            out.add(name)
     return out
 
 
-def missed_priority(pod, tiered):
+def missed_priority(pod, covered):
     """True when Kyverno should have given this pod a priority class and did not:
-    its namespace has a tier, the policy does not exclude it, and the pod has
-    no priorityClassName at all."""
+    the policy covers its namespace and the pod has no priorityClassName at all."""
     md = pod.get("metadata", {}) or {}
     ns = md.get("namespace", "")
-    if ns not in tiered or ns in PRIORITY_EXCLUDED:
+    if ns not in covered:
         return False
     return not (pod.get("spec", {}) or {}).get("priorityClassName")
 
@@ -600,14 +600,14 @@ def main():
                  prio_stuck=prio_stuck)
 
 
-def select_priority_candidates(pods, tiered, state, now, unsafe_namespaces=frozenset()):
+def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=frozenset()):
     """Split missed-priority pods into (delete candidates, stuck, found count).
     A pod whose owner was already recycled within STATE_TTL_SECONDS is stuck:
     Kyverno failed it twice, so deleting again would only loop. Pods in
     unsafe_namespaces (quota but no LimitRange) are left alone."""
     candidates, stuck, found = [], [], 0
     for pod in pods:
-        if not missed_priority(pod, tiered):
+        if not missed_priority(pod, covered):
             continue
         found += 1
         md = pod.get("metadata", {}) or {}
@@ -629,7 +629,7 @@ def select_priority_candidates(pods, tiered, state, now, unsafe_namespaces=froze
 
 
 def priority_pass(pods, budget):
-    tiered = tiered_namespaces((api("GET", "/api/v1/namespaces") or {}).get("items", []))
+    covered = covered_namespaces((api("GET", "/api/v1/namespaces") or {}).get("items", []))
     now = time.time()
     state, exists = load_state()
     state = prune_state(state, now)
@@ -637,7 +637,7 @@ def priority_pass(pods, budget):
         (api("GET", "/api/v1/resourcequotas") or {}).get("items", []),
         (api("GET", "/api/v1/limitranges") or {}).get("items", []))
     candidates, stuck, found = select_priority_candidates(
-        pods, tiered, state, now, unsafe_namespaces=unsafe)
+        pods, covered, state, now, unsafe_namespaces=unsafe)
     for ns, name in stuck:
         print("STUCK %s/%s: still no priority class after a recycle in the last %ds; "
               "not deleting again" % (ns, name, STATE_TTL_SECONDS), flush=True)
