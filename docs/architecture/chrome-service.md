@@ -567,8 +567,8 @@ worker one person used is never handed to another.
   (`stacks/authentik/forward-auth-apps.json`: `vbarzin@gmail.com` and his agents'
   `svc-agent`), so Home Server Admins membership no longer reaches them.
 - emo: the `emo-browser` ServiceAccount (still in `chrome-service`, where the
-  provisioner finds it) has cluster read-only and `pods/portforward` only in
-  `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
+  provisioner finds it) has cluster read-only, admin in his namespace `emo`
+  (`stacks/emo`), and `pods/portforward` only in `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
 
 **Known limits.**
 
