@@ -7258,6 +7258,34 @@ serverFiles:
             annotations:
               summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its CronJob has not been suspended in that time"
               description: "renovate_last_run_exit_code shows the last outcome (75 = skipped because a Woodpecker pipeline was running, 1 = Renovate exited non-zero or a repository aborted with external-host-error). kubectl -n renovate get jobs; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md"
+          # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
+          # bump's verify to a manual-event pipeline through a ConfigMap
+          # woodpecker/renovate-rails-<n>, which the verify deletes after its
+          # verdict. The hourly cron renovate-rails-redispatch (Woodpecker
+          # repo 1) restarts verifies that ended early and pushes these
+          # metrics (job="renovate-rails-redispatch", scripts/renovate-rails
+          # handoff_metrics). A verify takes 10-60 minutes, so a hand-off
+          # older than 4h has failed several redispatches: the bump is live
+          # and nobody has judged it. Runbook: docs/runbooks/renovate.md "Rails".
+          - alert: RenovateRailsHandoffStuck
+            expr: max(renovate_rails_handoff_oldest_age_seconds{job="renovate-rails-redispatch"}) > 14400
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "A Renovate rails hand-off has had no verdict for {{ $value | humanizeDuration }}"
+              description: "kubectl -n woodpecker get cm -l renovate-rails/handoff=true -L verify_pipeline names it and its last verify pipeline (ci.viktorbarzin.me/repos/1/pipeline/<n>). Read that pipeline's verify step; each failed run also posted to Slack. Runbook: docs/runbooks/renovate.md, Rails."
+          - alert: RenovateRailsRedispatchStale
+            expr: |
+              (time() - max(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})) > 10800
+              or
+              absent(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The hourly Renovate rails redispatch has not reported for 3h"
+              description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
           # The renovate-cloud-apps CronJob (Cloud Users' App repos, Cloud B13)
           # runs every 2 hours, so 7h is three runs in a row that did not
           # succeed (the etcd calm gate skips count as not succeeding). Quiet
