@@ -871,6 +871,15 @@ resource "vault_policy" "ci" {
     path "secret/metadata/redis/users" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/headscale writes the base tailnet policy here (base_policy,
+    # from acl.hujson; modules/headscale vault_kv_secret_v2.base_policy),
+    # which the device registry reads. Same shape as redis/users above.
+    path "secret/data/headscale" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/headscale" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/garage writes Garage's own credentials (secret/garage) and the
     # admin token copy Cloud's reconciler reads (secret/cloud/garage), from
     # random values (cloud B25). Same shape as redis/users above.
@@ -1517,7 +1526,8 @@ resource "vault_policy" "terraform_state" {
   # admin/root secrets are under secret/data/vault — now explicitly DENIED
   # below (2026-06-04, Viktor's choice) so they stay out of the pod's reach.
   # No write/delete on secret/ or database/, except secret/generated/*
-  # (2026-12-07, ADR-0046), where generated secrets live.
+  # (2026-12-07, ADR-0046), where generated secrets live, and the two exact
+  # paths secret/plotting-book/telemetry and secret/headscale below.
   policy = <<-EOT
     path "database/static-creds/*" {
       capabilities = ["read"]
@@ -1619,8 +1629,9 @@ resource "vault_policy" "terraform_state" {
     }
     # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
     # writes ephemeral random values here with data_json_wo, so no state
-    # holds them. One module call owns one path below this prefix. This and
-    # plotting-book/telemetry below are the only KV writes the policy grants;
+    # holds them. One module call owns one path below this prefix. This,
+    # plotting-book/telemetry and headscale below are the only KV writes the
+    # policy grants;
     # delete, so removing a call can destroy its secret instead of failing on
     # 403.
     path "secret/data/generated/*" {
@@ -1636,6 +1647,15 @@ resource "vault_policy" "terraform_state" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/headscale writes the base tailnet policy here (base_policy,
+    # from acl.hujson), which the device registry reads. Same shape as
+    # plotting-book/telemetry above.
+    path "secret/data/headscale" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/headscale" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT

@@ -383,6 +383,12 @@ alertmanager:
         target_matchers:
           - alertname = SiteAgentSyncStale
           - site = london
+      # The device registry cannot push the tailnet policy while Headscale
+      # is down; HeadscaleDown already says so.
+      - source_matchers:
+          - alertname = HeadscaleDown
+        target_matchers:
+          - alertname =~ "HeadscalePolicyPushStale|HeadscalePolicyPushFailing"
       - source_matchers:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
         target_matchers:
@@ -1028,7 +1034,9 @@ serverFiles:
           # wealth_.+ is the wealth app's job processes (stacks/wealth jobs.tf): queue
           # state, job runs and connector runs, read by the Wealth alert group.
           # wifi_.+ is the device registry's (stacks/wifi), read by
-          # SiteAgentSyncStale.
+          # SiteAgentSyncStale and the Device registry tailnet group
+          # (HeadscalePolicyPushStale, HeadscalePolicyPushFailing,
+          # HeadscalePolicyDrift, HeadscaleApiKeyExpiring).
           # cloud_.+ is Cloud's (stacks/cloud): the reconciler's reconcile, queue and
           # Postgres size series and the console's, read by the Cloud alert group.
           # alert_fixer_.+ is the alert fixer's in claude-agent-service (poll, queue,
@@ -3377,6 +3385,20 @@ serverFiles:
               subsystem: vpn
             annotations:
               summary: "Tailscale subnet-router probe has not reported in {{ $value | printf \"%.0f\" }}s (>2 missed runs) — the probe CronJob or its tag:probe pre-auth key may be broken; LAN reachability is UNVERIFIED, not necessarily broken"
+          - alert: TailscaleProbeReachesApiServer
+            # The negative check (stacks/headscale/subnet-router-probe.tf):
+            # the role-less tag:probe node must not reach the k8s API server.
+            # Since the device registry pushes Device role grants into the
+            # policy (ADR-0059 phase 2), a 1 means a grant leaked to a node
+            # without that role. Tests: tests/device-registry-tailnet-alerts.test.sh.
+            expr: tailscale_probe_apiserver_reachable{job="tailscale-subnet-router-probe"} == 1
+            for: 10m
+            labels:
+              severity: critical
+              subsystem: vpn
+            annotations:
+              summary: "A role-less tailnet node reached the k8s API server"
+              description: "The tailscale-subnet-router-probe node (tag:probe, no Device role) got an answer from 10.0.20.100:6443 through the tailnet. Either a Device role grant reaches nodes without that role, or the base policy opened the API server to tag:probe. Turn the registry push off (TAILNET_PUSH=off in stacks/wifi), load the base from Vault, then compare the live policy with the base and the role table. Runbook: docs/runbooks/headscale-policy.md."
       # Alerts on Home Assistant sensors at ha-sofia (the Sofia home). emo builds
       # the sensors in Home Assistant; Prometheus scrapes every HA entity as
       # haos_* metrics with an `entity` label (job haos), and the alert rules
@@ -10044,6 +10066,59 @@ serverFiles:
             annotations:
               summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
               description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on devices.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
+      # The device registry (stacks/wifi) is the only writer of the Headscale
+      # policy: the base from Vault secret/headscale plus one grant per Device
+      # role (ADR-0059 phase 2). It compares the live policy with the one it
+      # wants every minute and pushes on a difference. The wifi app exports
+      # these gauges only while TAILNET_PUSH is on.
+      # Runbook: docs/runbooks/headscale-policy.md.
+      # Tests: tests/device-registry-tailnet-alerts.test.sh.
+      - name: Device registry tailnet
+        rules:
+          - alert: HeadscalePolicyPushStale
+            # The gauge is 0 until the first sync, so a registry that never
+            # matched the live policy fires too. HeadscaleDown inhibits it.
+            expr: time() - wifi_tailnet_policy_last_in_sync_timestamp_seconds > 3600
+            for: 5m
+            labels:
+              severity: warning
+              subsystem: vpn
+            annotations:
+              summary: "The device registry has not matched the Headscale policy for over an hour"
+              description: "The live tailnet policy may lack recent Device role or link changes, or still hold old ones; the last good policy stays in force. wifi_tailnet_sync_ok and the app log say why: homelab logs query '{namespace=\"wifi\"} |= \"tailnet\"'. Unauthorized means the key in Vault secret/wifi headscale_api_key is wrong or expired; refused means Headscale's check rejected the base or a role grant. Runbook: docs/runbooks/headscale-policy.md."
+          - alert: HeadscalePolicyPushFailing
+            # Headscale checks the whole policy, so one role grant that breaks
+            # a base `tests` entry refuses the push for every device. 10m rides
+            # out a Headscale restart (Recreate) without waiting the hour
+            # PushStale does. HeadscaleDown inhibits it.
+            expr: wifi_tailnet_sync_ok == 0
+            for: 10m
+            labels:
+              severity: warning
+              subsystem: vpn
+            annotations:
+              summary: "The device registry's tailnet push has failed for 10 minutes"
+              description: "Every pass in the last 10 minutes failed, so no Device role or link change reaches the tailnet; the last good policy stays in force. The /admin page at devices.viktorbarzin.me shows the reason. Refused means Headscale's check rejected the policy, usually a role grant that breaks a tests entry in stacks/headscale/acl.hujson: change the role, the link or the base test. Unauthorized means the key in Vault secret/wifi headscale_api_key is wrong or expired. Runbook: docs/runbooks/headscale-policy.md."
+          - alert: HeadscalePolicyDrift
+            # The registry counts each tick where the live policy matched
+            # neither what it wants nor what it last pushed, and writes its
+            # own back. delta, not increase: the count comes from Postgres,
+            # so a pod restart does not reset it.
+            expr: delta(wifi_tailnet_policy_drift_count[1h]) > 0
+            labels:
+              severity: warning
+              subsystem: vpn
+            annotations:
+              summary: "Something other than the device registry wrote the Headscale policy"
+              description: "The live tailnet policy differed from what the registry last pushed, and the registry put its own back within a minute. The registry is the only writer, so find the other one: kubectl -n headscale logs deploy/headscale -c headscale | grep -i policy, and who used headscale-ui or an API key. Change the base in stacks/headscale/acl.hujson and apply instead. Runbook: docs/runbooks/headscale-policy.md."
+          - alert: HeadscaleApiKeyExpiring
+            expr: wifi_headscale_api_key_expiry_timestamp_seconds - time() < 14 * 86400
+            labels:
+              severity: warning
+              subsystem: vpn
+            annotations:
+              summary: "The device registry's Headscale API key expires within 14 days"
+              description: "Once it expires the registry cannot push the tailnet policy and HeadscalePolicyPushStale follows. Rotate it: mint a key with kubectl -n headscale exec deploy/headscale -c headscale -- headscale apikeys create --expiration 365d, store it with vault kv patch secret/wifi headscale_api_key=-, force the sync with kubectl -n wifi annotate externalsecret wifi-secrets force-sync=$(date +%s) --overwrite, and expire the old key after the next push succeeds. Runbook: docs/runbooks/headscale-policy.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown

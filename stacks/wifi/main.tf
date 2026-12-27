@@ -32,6 +32,17 @@ variable "cloudflare_zone_id" { type = string }
 #                                              GET /api/registry/macs.tsv
 #   mqtt_london_agent, mqtt_london_ha,         Mosquitto passwords on the site
 #   mqtt_sofia_agent, mqtt_sofia_bridge        routers (provision.sh)
+#   headscale_api_key                          the registry's Headscale API key
+#                                              (`headscale apikeys create
+#                                              --expiration 365d`). Headscale
+#                                              0.29 keys are all-access, so it
+#                                              lives only here.
+#
+# Tailnet roles (ADR-0059 phase 2): the registry pushes the Headscale policy,
+# base plus Device roles, through the in-cluster API. The base comes from
+# Vault secret/headscale base_policy, which stacks/headscale writes from
+# acl.hujson. TAILNET_PUSH=off stops the push and leaves the last policy in
+# force. Runbook: docs/runbooks/headscale-policy.md.
 locals {
   # Dedicated MetalLB IP with externalTrafficPolicy Local, so the proxy sees
   # each London device's own address (nothing NATs London traffic to 10/8).
@@ -113,7 +124,19 @@ module "app" {
     ROUTER_TOKEN_SOFIA        = "router_token_sofia"
     REGISTRY_TOKEN_PHPIPAM    = "registry_token_phpipam"
     REGISTRY_TOKEN_CLICKHOUSE = "registry_token_clickhouse"
+    HEADSCALE_API_KEY         = "headscale_api_key"
   }
+
+  extra_env = [
+    { name = "HEADSCALE_API_URL", value = "http://headscale.headscale.svc.cluster.local:8080" },
+    { name = "TAILNET_PUSH", value = "on" },
+  ]
+  # The base policy, from the stack-owned ExternalSecret below. A change
+  # restarts the pod (the module's Reloader annotation names this Secret),
+  # and the registry pushes the new base on its next tick.
+  secret_env = [
+    { name = "HEADSCALE_BASE_POLICY", secret = "headscale-base-policy", key = "base_policy" },
+  ]
 
   # The groups are the roles: admins = london-admin (all of Sofia), users =
   # london-storage (the 192.168.1.13 share). The app maps them itself.
@@ -139,6 +162,43 @@ module "app" {
     homepage_description = "Device registry: names, owners and roles"
     homepage_icon        = "mdi-wifi-lock"
     homepage_group       = "Infrastructure"
+  }
+}
+
+# The tailnet base policy, copied from secret/headscale (written by
+# stacks/headscale). refreshInterval 5m bounds how long an acl.hujson apply
+# takes to reach the registry.
+resource "kubernetes_manifest" "headscale_base_policy" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "headscale-base-policy"
+      namespace = module.app.namespace
+    }
+    spec = {
+      refreshInterval = "5m"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "headscale-base-policy"
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        { secretKey = "base_policy", remoteRef = { key = "headscale", property = "base_policy" } },
+      ]
+    }
   }
 }
 

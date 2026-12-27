@@ -362,7 +362,9 @@ step. Run each check before the next step.
 
 - **A role's grants**: `ROLE_GRANTS` or `EVERYONE_GRANTS` in the wifi app
   (`src/lib/roles.ts`), deployed like any app change. The routers apply the
-  new table on their next poll.
+  new table on their next poll. The registry also pushes `ROLE_GRANTS` to the
+  Headscale policy for devices linked to a tailnet node, within a minute
+  (`EVERYONE_GRANTS` stay site-only): [`headscale-policy.md`](headscale-policy.md).
 - **A site's mode** (`log` or `enforce`) and its manage switch: the
   registry's sites admin page. An observed site stays without rules whatever
   its mode. `/etc/site-agent.force-log` on the router turns enforce into log.
@@ -395,6 +397,7 @@ All in `secret/wifi`, seeded by hand before the first apply that reads them
 | `mqtt_london_ha` | London broker user `ha-london` (ha-london's MQTT integration) |
 | `mqtt_sofia_agent` | Sofia broker user `site-agent` |
 | `mqtt_sofia_bridge` | the Sofia bridge's login `site-agent-sofia` on ha-sofia's broker |
+| `headscale_api_key` | the registry's Headscale API key for the tailnet policy push ([`headscale-policy.md`](headscale-policy.md), "Rotate the API key") |
 
 ## ClickHouse dictionary
 

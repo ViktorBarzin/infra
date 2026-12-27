@@ -1,0 +1,118 @@
+# promtool unit tests for the device registry's tailnet alerts (stacks/monitoring
+# prometheus_chart_values.tpl, groups "Device registry tailnet" and "Tailscale
+# subnet router"). tests/device-registry-tailnet-alerts.test.sh cuts both groups
+# out into tailnet.rules.yml and runs these with promtool. promtool starts
+# time() at 0. The wifi gauges are the registry's (wifi
+# specs/001-device-registry, contracts/consumers.md "Headscale policy push").
+rule_files:
+  - tailnet.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # outcome.role-applies-in-5min backstop. A registry that never matched the
+  # live policy exports 0, so it pages an hour (plus 5m) after the start.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_tailnet_policy_last_in_sync_timestamp_seconds{instance="wifi-pod"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: HeadscalePolicyPushStale
+        exp_alerts: []
+      - eval_time: 66m
+        alertname: HeadscalePolicyPushStale
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: vpn}
+            exp_annotations:
+              summary: "The device registry has not matched the Headscale policy for over an hour"
+              description: "The live tailnet policy may lack recent Device role or link changes, or still hold old ones; the last good policy stays in force. wifi_tailnet_sync_ok and the app log say why: homelab logs query '{namespace=\"wifi\"} |= \"tailnet\"'. Unauthorized means the key in Vault secret/wifi headscale_api_key is wrong or expired; refused means Headscale's check rejected the base or a role grant. Runbook: docs/runbooks/headscale-policy.md."
+
+  # A registry in sync every minute stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_tailnet_policy_last_in_sync_timestamp_seconds{instance="wifi-pod"}'
+        values: '0+60x180'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: HeadscalePolicyPushStale
+        exp_alerts: []
+
+  # A refused or failed push holds back every role and link change, so it
+  # warns after 10 minutes, long before the hour PushStale waits. One failed
+  # pass, a Headscale restart for example, stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_tailnet_sync_ok{instance="wifi-pod"}'
+        values: '1x10 0 1x10 0x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HeadscalePolicyPushFailing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: HeadscalePolicyPushFailing
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: HeadscalePolicyPushFailing
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: vpn}
+            exp_annotations:
+              summary: "The device registry's tailnet push has failed for 10 minutes"
+              description: "Every pass in the last 10 minutes failed, so no Device role or link change reaches the tailnet; the last good policy stays in force. The /admin page at devices.viktorbarzin.me shows the reason. Refused means Headscale's check rejected the policy, usually a role grant that breaks a tests entry in stacks/headscale/acl.hujson: change the role, the link or the base test. Unauthorized means the key in Vault secret/wifi headscale_api_key is wrong or expired. Runbook: docs/runbooks/headscale-policy.md."
+
+  # The registry restored an out-of-band write at 30m: the alert holds for the
+  # hour the step stays in the window, then clears.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_tailnet_policy_drift_count{instance="wifi-pod"}'
+        values: '0x30 1x120'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: HeadscalePolicyDrift
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: HeadscalePolicyDrift
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: vpn}
+            exp_annotations:
+              summary: "Something other than the device registry wrote the Headscale policy"
+              description: "The live tailnet policy differed from what the registry last pushed, and the registry put its own back within a minute. The registry is the only writer, so find the other one: kubectl -n headscale logs deploy/headscale -c headscale | grep -i policy, and who used headscale-ui or an API key. Change the base in stacks/headscale/acl.hujson and apply instead. Runbook: docs/runbooks/headscale-policy.md."
+      - eval_time: 95m
+        alertname: HeadscalePolicyDrift
+        exp_alerts: []
+
+  # The key expires 14 days and 1 hour after the start: quiet for the first
+  # hour, then the alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_headscale_api_key_expiry_timestamp_seconds{instance="wifi-pod"}'
+        values: '1213200x180'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: HeadscaleApiKeyExpiring
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: HeadscaleApiKeyExpiring
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: vpn}
+            exp_annotations:
+              summary: "The device registry's Headscale API key expires within 14 days"
+              description: "Once it expires the registry cannot push the tailnet policy and HeadscalePolicyPushStale follows. Rotate it: mint a key with kubectl -n headscale exec deploy/headscale -c headscale -- headscale apikeys create --expiration 365d, store it with vault kv patch secret/wifi headscale_api_key=-, force the sync with kubectl -n wifi annotate externalsecret wifi-secrets force-sync=$(date +%s) --overwrite, and expire the old key after the next push succeeds. Runbook: docs/runbooks/headscale-policy.md."
+
+  # The negative probe: 0 is the healthy value; a run that reached the API
+  # server pages after 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'tailscale_probe_apiserver_reachable{job="tailscale-subnet-router-probe", target="k8s-master:6443"}'
+        values: '0x10 1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TailscaleProbeReachesApiServer
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: TailscaleProbeReachesApiServer
+        exp_alerts:
+          - exp_labels: {job: tailscale-subnet-router-probe, target: "k8s-master:6443", severity: critical, subsystem: vpn}
+            exp_annotations:
+              summary: "A role-less tailnet node reached the k8s API server"
+              description: "The tailscale-subnet-router-probe node (tag:probe, no Device role) got an answer from 10.0.20.100:6443 through the tailnet. Either a Device role grant reaches nodes without that role, or the base policy opened the API server to tag:probe. Turn the registry push off (TAILNET_PUSH=off in stacks/wifi), load the base from Vault, then compare the live policy with the base and the role table. Runbook: docs/runbooks/headscale-policy.md."

@@ -3,6 +3,40 @@ variable "tls_secret_name" {}
 variable "tier" { type = string }
 variable "headscale_acl" {}
 variable "nfs_server" { type = string }
+variable "base_policy_json" {
+  type        = string
+  description = "acl.hujson as canonical JSON. Written to Vault secret/headscale base_policy, where the device registry (stacks/wifi) reads it."
+}
+
+locals {
+  # One pin for both images, so the policy-seed init container's CLI never
+  # opens the database with a different headscale than the server: a bypass
+  # CLI runs the schema migrations of its own version.
+  # renovate: datasource=docker depName=headscale/headscale
+  headscale_version = "v0.29.9"
+
+  # The policy-seed init container's script. In database mode an empty
+  # database means NO policy, and headscale then allows all traffic. So
+  # before the server starts, this loads the base policy (acl.yaml from the
+  # ConfigMap headscale-acl) when the database holds none, and does nothing
+  # when it holds one: the device registry (stacks/wifi) owns the live
+  # policy from then on. Any other error from `policy get` (a corrupt or
+  # unreadable database) stops the pod, so the server never starts without
+  # a policy. The bypass CLI must not run next to a server on the same
+  # database; strategy Recreate below guarantees that.
+  policy_seed_script = <<-EOT
+    set -u
+    out=$(headscale policy get --bypass-grpc-and-access-database-directly --force 2>&1) && { echo "policy stored; nothing to seed"; exit 0; }
+    case "$out" in
+      *"acl policy not found"*)
+        echo "no stored policy; loading the base policy"
+        exec headscale policy set --bypass-grpc-and-access-database-directly --force -f /etc/headscale/acl.yaml
+        ;;
+    esac
+    echo "$out" >&2
+    exit 1
+  EOT
+}
 
 resource "kubernetes_namespace" "headscale" {
   metadata {
@@ -72,6 +106,10 @@ resource "kubernetes_deployment" "headscale" {
   }
   spec {
     replicas = 1
+    # Recreate is load-bearing: the policy-seed init container opens the
+    # database with the bypass CLI, which must never run while a headscale
+    # server has it open. Recreate stops the old pod before the new one
+    # starts, so the seed always runs with headscale stopped.
     strategy {
       type = "Recreate"
     }
@@ -87,11 +125,50 @@ resource "kubernetes_deployment" "headscale" {
         }
       }
       spec {
+        # Loads the base policy into an empty database before the server
+        # starts (local.policy_seed_script). The -debug image is the same
+        # build with a shell; the main image is distroless.
+        init_container {
+          name    = "policy-seed"
+          image   = "headscale/headscale:${local.headscale_version}-debug"
+          command = ["sh", "-c", local.policy_seed_script]
+          env {
+            name  = "HEADSCALE_POLICY_MODE"
+            value = "database"
+          }
+          resources {
+            requests = {
+              cpu    = "20m"
+              memory = "64Mi"
+            }
+            limits = {
+              memory = "128Mi"
+            }
+          }
+          volume_mount {
+            name       = "config-volume"
+            mount_path = "/etc/headscale"
+          }
+          volume_mount {
+            mount_path = "/mnt"
+            name       = "nfs-config"
+          }
+        }
         container {
-          image = "headscale/headscale:v0.29.9"
-          # image   = "headscale/headscale:0.29.3-debug" # -debug is for debug images
+          image   = "headscale/headscale:${local.headscale_version}"
           name    = "headscale"
           command = ["headscale", "serve"]
+
+          # The policy lives in the database (policy.mode database), and the
+          # device registry (stacks/wifi) is its only writer: it pushes the
+          # base policy plus the Device roles through the API. This env var
+          # overrides policy.mode: file in the Vault config (secret/platform
+          # headscale_config); verified on 0.29.9. With it, policy.path is
+          # not read. Docs: docs/runbooks/headscale-policy.md.
+          env {
+            name  = "HEADSCALE_POLICY_MODE"
+            value = "database"
+          }
 
           resources {
             requests = {
@@ -467,21 +544,33 @@ resource "kubernetes_manifest" "headscale_config" {
   }
 }
 
-# The ACL policy from acl.hujson (see the stack's main.tf). It holds no
-# secret, so it stays a ConfigMap.
+# The base policy from acl.hujson (see the stack's main.tf). It holds no
+# secret, so it stays a ConfigMap. In database mode headscale does not read
+# it: the policy-seed init container loads it into an empty database, and it
+# is the break-glass copy for a return to file mode. No Reloader annotation:
+# a restart does not reload a stored policy. A change reaches the live policy
+# through Vault (below) and the registry's next push.
 resource "kubernetes_config_map" "headscale_acl" {
   metadata {
     name      = "headscale-acl"
     namespace = kubernetes_namespace.headscale.metadata[0].name
-
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
   }
 
   data = {
     "acl.yaml" = var.headscale_acl
   }
+}
+
+# The base policy for the device registry (stacks/wifi), which reads
+# secret/headscale base_policy through its ExternalSecret
+# headscale-base-policy and pushes base plus Device roles. data_json, not
+# write-only: the policy is not a credential, the ConfigMap above already
+# holds it in state, and a plan then shows any drift. The undo for a bad
+# push loads this value back (docs/runbooks/headscale-policy.md).
+resource "vault_kv_secret_v2" "base_policy" {
+  mount     = "secret"
+  name      = "headscale"
+  data_json = jsonencode({ base_policy = var.base_policy_json })
 }
 
 # The headscale-ui cookie secret and root API key.
