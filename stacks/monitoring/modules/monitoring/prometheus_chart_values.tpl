@@ -906,11 +906,17 @@ serverFiles:
             regex: 'container_tasks_state|container_memory_failures_total'
             action: drop
           - source_labels: [__name__]
-            regex: 'container_fs_.*|container_blkio_.*|container_pressure_.*|container_spec_.*|container_ulimits_soft|container_file_descriptors|container_threads|container_threads_max|container_sockets|container_processes|container_last_seen|machine_nvm_.*|machine_swap_bytes|machine_cpu_physical_cores|machine_cpu_sockets|container_network_(receive|transmit)_(errors|packets_dropped)_total|container_cpu_(load_average_10s|load_d_average_10s|system_seconds_total|user_seconds_total)|container_memory_(cache|failcnt|kernel_usage|mapped_file|rss|swap|total_active_file_bytes|total_inactive_file_bytes)'
+            regex: 'container_fs_.*|container_blkio_.*|container_pressure_(cpu|memory)_.*|container_pressure_io_waiting_seconds_total|container_spec_.*|container_ulimits_soft|container_file_descriptors|container_threads|container_threads_max|container_sockets|container_processes|container_last_seen|machine_nvm_.*|machine_swap_bytes|machine_cpu_physical_cores|machine_cpu_sockets|container_network_(receive|transmit)_(errors|packets_dropped)_total|container_cpu_(load_average_10s|load_d_average_10s|system_seconds_total|user_seconds_total)|container_memory_(cache|failcnt|kernel_usage|mapped_file|rss|swap|total_active_file_bytes|total_inactive_file_bytes)'
+            action: drop
+          # ContainerMemoryThrashing (K8s Health group) reads these two, for
+          # containers only. The pod and system-slice cgroups are dropped:
+          # about 530 series each instead of about 1,390 (2026-12-27).
+          - source_labels: [__name__, container]
+            regex: '(container_pressure_io_stalled_seconds_total|container_memory_usage_bytes);'
             action: drop
           # Whitelist: only keep essential cAdvisor metrics
           - source_labels: [__name__]
-            regex: 'container_cpu_usage_seconds_total|container_cpu_cfs_throttled_seconds_total|container_memory_working_set_bytes|container_memory_max_usage_bytes|container_network_receive_bytes_total|container_network_transmit_bytes_total|container_oom_events_total|container_spec_memory_limit_bytes|container_start_time_seconds|machine_cpu_cores|machine_memory_bytes'
+            regex: 'container_cpu_usage_seconds_total|container_cpu_cfs_throttled_seconds_total|container_memory_working_set_bytes|container_memory_usage_bytes|container_pressure_io_stalled_seconds_total|container_memory_max_usage_bytes|container_network_receive_bytes_total|container_network_transmit_bytes_total|container_oom_events_total|container_spec_memory_limit_bytes|container_start_time_seconds|machine_cpu_cores|machine_memory_bytes'
             action: keep
       - job_name: kubernetes-service-endpoints
         honor_labels: true
@@ -4746,6 +4752,58 @@ serverFiles:
           # cache by design. A pre-kill signal that works would need anon memory
           # instead. container_memory_rss is not in the cadvisor keep list above,
           # so a replacement starts by adding it there.
+
+          # A container whose memory limit is too small for the files it uses
+          # keeps re-reading them from disk: its own binary and libraries from
+          # the node's system disk, which sits on the R730's HDDs. Four such
+          # containers cost 62.6M node-disk reads in the 7 days to 2026-12-27
+          # (103 reads/s, 57% of all node system-disk reads), in bursts of 1-8
+          # hours at the 60 MiB/s QEMU read cap. The kernel files these stalls
+          # under IO pressure, not memory pressure: thrashing meet-kevin-watcher
+          # at a 256Mi limit spent 41% of 91 s stalled on IO and 0.8% on memory,
+          # because only 3.4k of its 422k file refaults counted as working
+          # set. Usage at the limit picks out the containers whose own limit is
+          # the cause: the kernel evicts a container's pages only when its usage
+          # reaches the limit. Measured 2026-12-27: the netsec-technitium pull
+          # job sat at 99.7-99.8% of 256Mi with 83% IO stall and 3,700 refaults/s;
+          # forgejo sat at 92-95% of 2Gi, never reached it (memory.events max 0),
+          # and still stalled 15-33% on slow disks. Hence 97%, not 90%. No other
+          # container at 95% or more stalled on IO for over 0.9% of a 9-minute
+          # window. kube_pod_container_resource_limits stands in for
+          # container_spec_memory_limit_bytes, which the cadvisor job drops.
+          # One alert per namespace and container, and for: 5m on a 10-minute
+          # rate, because that pull job thrashes in every 15-minute run and its
+          # pod is gone before a per-pod for: 10m completes (pending 8.5 min on
+          # 2026-12-27). keep_firing_for bridges the gap to the next pod.
+          - alert: ContainerMemoryThrashing
+            expr: |
+              max by (namespace, container) (
+                sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!=""}[10m])) > 0.2
+                and on (namespace, pod, container)
+                (
+                  max by (namespace, pod, container) (container_memory_usage_bytes{container!=""})
+                  / on (namespace, pod, container)
+                  max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
+                ) > 0.97
+              )
+            for: 5m
+            keep_firing_for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ $labels.namespace }}/{{ $labels.container }}: at its memory limit and stalled on disk reads {{ $value | humanizePercentage }} of the time"
+              description: |
+                The container is using 97% or more of its memory limit, so the
+                kernel keeps evicting the files it needs and reading them back.
+                Each re-read is a disk read: from the node's system disk on the
+                R730's HDDs for its binary and libraries (up to the 60 MiB/s cap,
+                about 900-2,100 reads/s), or from its volume. It slows the
+                container and every VM on those disks, and it lasts until the
+                limit is raised or the container is OOM-killed.
+                Fix: raise resources.limits.memory for this container in its
+                owning stack (stacks/<stack>/) above its peak usage with margin;
+                the request can stay. Usage against the limit:
+                `homelab metrics query 'container_memory_usage_bytes{namespace="{{ $labels.namespace }}",container="{{ $labels.container }}"}'`.
       # Goldmane edge-aggregator (ADR-0014 / infra #58, #61): the durable
       # who-talks-to-whom trail. The aggregator pod has NO /metrics endpoint,
       # so its health is inferred from kube-state-metrics signals — the trail
