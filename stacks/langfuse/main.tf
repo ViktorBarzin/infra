@@ -31,7 +31,7 @@ locals {
   # Its ClickHouse migrations only go forward: after a reverted bump, undo the
   # newer ones by hand (docs/runbooks/session-viewer.md, "Upgrade").
   # renovate: datasource=docker depName=langfuse/langfuse
-  langfuse_tag = "4.104.0"
+  langfuse_tag = "4.106.0"
   valkey_image = "docker.io/valkey/valkey:8.1.13-alpine"
 
   # The chart names its web Service <release>-web.
