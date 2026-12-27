@@ -26,6 +26,10 @@
 # =============================================================================
 
 variable "postgresql_host" { type = string }
+variable "tls_secret_name" {
+  type      = string
+  sensitive = true
+}
 
 # -----------------------------------------------------------------------------
 # 1. Namespace
@@ -386,12 +390,51 @@ resource "kubernetes_manifest" "slack_external_secret" {
 }
 
 # -----------------------------------------------------------------------------
+# 4b. Service graph ingest token (ADR-0064, specs/009-service-graph)
+# -----------------------------------------------------------------------------
+# CI sends Declared and Live Edges to PUT /v1/config-edges with this bearer
+# token; it reads the same value from Vault secret/goldmane-edge-aggregator,
+# property ingest_token. The value never enters Terraform state.
+resource "kubernetes_manifest" "ingest_token_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "goldmane-edges-ingest-token"
+      namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "goldmane-edges-ingest-token"
+      }
+      data = [{
+        secretKey = "INGEST_TOKEN"
+        remoteRef = {
+          key      = "goldmane-edge-aggregator"
+          property = "ingest_token"
+        }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.goldmane_edge_aggregator]
+}
+
+# -----------------------------------------------------------------------------
 # 5. aggregate — Deployment (long-running gRPC stream -> Postgres upserts)
 # -----------------------------------------------------------------------------
 resource "kubernetes_deployment" "aggregate" {
   depends_on = [
     kubernetes_job.db_init,
     kubernetes_manifest.db_external_secret,
+    kubernetes_manifest.ingest_token_external_secret,
   ]
   metadata {
     name      = "goldmane-edge-aggregator"
@@ -404,8 +447,9 @@ resource "kubernetes_deployment" "aggregate" {
       # Credential is env-injected and read only at startup; the 7-day rotation
       # must bounce the pod or it keeps the stale password and silently fails
       # DB auth (infra CLAUDE.md Reloader rule). The client cert is loaded at
-      # start too, so a Whisker cert rotation (ESO copies it) also bounces it.
-      "secret.reloader.stakater.com/reload" = "goldmane-edges-db-creds,goldmane-client-tls"
+      # start too, so a Whisker cert rotation (ESO copies it) also bounces it,
+      # and so does a new ingest token.
+      "secret.reloader.stakater.com/reload" = "goldmane-edges-db-creds,goldmane-client-tls,goldmane-edges-ingest-token"
     }
   }
   spec {
@@ -462,6 +506,47 @@ resource "kubernetes_deployment" "aggregate" {
                 key  = "DATABASE_URL"
               }
             }
+          }
+
+          # Service graph HTTP server (ADR-0064): GET /v1/graph for the
+          # devvm hook, the CLI and alert-fixer; PUT /v1/config-edges for CI;
+          # GET /healthz for the readiness probe.
+          port {
+            name           = "http"
+            container_port = 8080
+          }
+          env {
+            name  = "HTTP_ADDR"
+            value = ":8080"
+          }
+          # spec 009 edge.observed-ignore: these namespaces route to, scrape or
+          # probe nearly every Service (traefik 399 namespaces, monitoring 84,
+          # uptime-kuma 73 on 2026-12-27), so their traffic is not dependency.
+          # verify runs post-deploy checks against each stack.
+          env {
+            name  = "OBSERVED_IGNORE_SOURCES"
+            value = "traefik,monitoring,uptime-kuma,verify"
+          }
+          env {
+            name = "INGEST_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.ingest_token_external_secret.manifest.spec.target.name
+                key  = "INGEST_TOKEN"
+                # Optional: until ingest_token is in Vault the Secret does not
+                # exist, and the pod must still start and serve the flow
+                # trail. An empty token refuses every ingest with 401.
+                optional = true
+              }
+            }
+          }
+          readiness_probe {
+            http_get {
+              path = "/healthz"
+              port = 8080
+            }
+            initial_delay_seconds = 3
+            period_seconds        = 10
           }
 
           volume_mount {
@@ -521,6 +606,51 @@ resource "kubernetes_deployment" "aggregate" {
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
   }
+}
+
+# -----------------------------------------------------------------------------
+# 5b. Service graph endpoint: Service and internal ingress (ADR-0064)
+# -----------------------------------------------------------------------------
+# In-cluster readers (alert-fixer, CI ingest) use the Service; the devvm hook
+# and `homelab edges --dependents` use service-graph.viktorbarzin.me.
+resource "kubernetes_service" "aggregate" {
+  metadata {
+    name      = "goldmane-edge-aggregator"
+    namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+    labels = {
+      app = "goldmane-edge-aggregator"
+    }
+  }
+  spec {
+    selector = {
+      app = "goldmane-edge-aggregator"
+    }
+    port {
+      name        = "http"
+      port        = 8080
+      target_port = 8080
+    }
+  }
+}
+
+module "service_graph_ingress" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # Internal-only: the A record holds the internal LB IP and shadows the *
+  # wildcard, and home-lans-only drops any other source at Traefik.
+  # auth = "none": read-only service topology on the internal LB, read by the devvm hook and CLI with no browser; PUT needs the ingest token.
+  auth              = "none"
+  dns_type          = "internal"
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
+  external_monitor  = false
+  anti_ai_scraping  = false # a JSON API for agents
+  homepage_enabled  = false
+  namespace         = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+  name              = "service-graph"
+  service_name      = kubernetes_service.aggregate.metadata[0].name
+  port              = 8080
+  tls_secret_name   = var.tls_secret_name
+  # No Turnstile gate: machine-only JSON API.
+  turnstile = false
 }
 
 # -----------------------------------------------------------------------------

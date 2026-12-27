@@ -327,6 +327,8 @@ func capabilities() []capability {
 			Instead: "docker run postgres, whose data lands in a Docker volume on the disk etcd shares",
 			Synonyms: []string{"postgres", "postgresql", "test database", "throwaway", "scratch",
 				"local database", "docker", "postgis", "pgvector", "initdb", "test db"},
+			// "what depends on postgres" asks for the service graph (spec 009).
+			Unless: []string{"depends", "depend", "dependents", "blast radius"},
 			Detail: []string{
 				"Data in RAM, fsync off, a free port on 127.0.0.1; prints only the URL.",
 				"One initdb on disk costs about 2,000 fsyncs; scan-guard blocks the plain docker run.",
@@ -927,6 +929,21 @@ func capabilities() []capability {
 				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
 				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
 				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+			},
+		},
+		{
+			// Spec 009 (docs.how): the service graph answers "what depends on X"
+			// across config edges and observed traffic in one call.
+			Intent:  "see what depends on a service: its dependents and blast radius",
+			Use:     "homelab edges --dependents <service> [--hops 1-3] [--json]",
+			Instead: "grepping stacks/ for the service name, reading ExternalSecrets and PVCs by hand, or homelab edges --dst (observed traffic only)",
+			Synonyms: []string{"depends", "depend", "dependents", "dependency", "dependencies", "blast radius",
+				"downstream", "consumers", "service graph"},
+			Detail: []string{
+				"One row per Dependent: SERVICE HOP KINDS VIA. Kinds: declared (Terraform plan), live (cluster objects), observed (Goldmane traffic).",
+				"via names the shared dependency: database (dbaas), vault, authentik or nfs. Outside dependencies are keyed nfs:<server>, e.g. nfs:192.168.1.127.",
+				"Declared and Live Edges refresh on each CI apply and nightly drift detection; the footer prints the graph's age.",
+				"Docs: ADR-0064, specs/009-service-graph/spec.md.",
 			},
 		},
 	}

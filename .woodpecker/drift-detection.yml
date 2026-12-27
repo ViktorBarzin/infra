@@ -135,6 +135,35 @@ steps:
         # of it reading as real drift. (2026-08-16)
         COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 
+        # Service graph (spec 009, ADR-0064): each plan is saved with -out and
+        # turned into $PLANS/graph/<stack>.json, which is where Declared Edges
+        # come from. Only stacks that planned (exit 0 or 2) get one; a stack
+        # whose plan failed has none, so the aggregator keeps its previous
+        # Declared Edges (refresh.nightly). jq keeps planned_values only: the
+        # full JSON (prior state, config, variables) runs to 24 MB for
+        # monitoring. Nothing here can fail the step (refresh.never-blocks-ci).
+        # A `tg show` is a full terragrunt and OpenTofu start: 3.3 to 7.2 s
+        # each on the devvm (2026-12-27), about 15 minutes over 194 stacks.
+        # So each show runs in the background while the next stack plans, one
+        # at a time, and the run takes no longer than before. graph_wait
+        # joins it; the show writes nothing to stdout, so the log stays whole.
+        mkdir -p "$PLANS/graph"
+        GRAPH_PID=""
+        graph_wait() {
+          if [ -n "$GRAPH_PID" ]; then wait "$GRAPH_PID" || true; fi
+          GRAPH_PID=""
+        }
+        graph_plan_json() {
+          if [ "$2" = 0 ] || [ "$2" = 2 ]; then
+            (cd "stacks/$1" && ../../scripts/tg show -json "$PLANS/$1.tfplan" 2>/dev/null) \
+              | jq -c '{format_version, planned_values}' > "$PLANS/graph/$1.json" 2>/dev/null \
+              || rm -f "$PLANS/graph/$1.json"
+          else
+            rm -f "$PLANS/graph/$1.json"
+          fi
+          rm -f "$PLANS/$1.tfplan"
+        }
+
         for stack_dir in stacks/*/; do
           stack=$(basename "$stack_dir")
           [ -f "$stack_dir/terragrunt.hcl" ] || continue
@@ -179,10 +208,14 @@ steps:
           # writes ANSI escapes between "terraform:" and the resource marker,
           # so the diff grep below silently matched nothing on 118 drifted
           # stacks even once the pattern itself was right.
-          OUTPUT=$(cd "$stack_dir" && ../../scripts/tg plan -detailed-exitcode -input=false -no-color 2>&1) || EXIT=$?
+          rm -f "$PLANS/$stack.tfplan"
+          OUTPUT=$(cd "$stack_dir" && ../../scripts/tg plan -detailed-exitcode -input=false -no-color -out="$PLANS/$stack.tfplan" 2>&1) || EXIT=$?
           echo "$stack $EXIT" >> "$RESULTS"
           echo "$EXIT" > "$PLANS/$stack.exit"
           echo "$OUTPUT" | grep -E '(# .*(will|must) be |Plan: [0-9])' > "$PLANS/$stack.out" || true
+          graph_wait
+          graph_plan_json "$stack" "$EXIT" &
+          GRAPH_PID=$!
 
           # Metrics are NOT emitted here — see the "Emit metrics" block after
           # the confirmation pass below. Emitting inside this loop meant a
@@ -215,6 +248,8 @@ steps:
               ;;
           esac
         done
+        # The last show must finish before a re-plan or reset touches its files.
+        graph_wait
 
         # ── Confirm drift against current master ──
         # This run clones ONCE and then plans for ~40 minutes, while CI keeps
@@ -276,22 +311,66 @@ steps:
             # A stack can vanish in the reset if it was deleted upstream.
             if [ ! -f "stacks/$stack/terragrunt.hcl" ]; then
               echo "[$stack] gone from master after reset — dropping"
-              rm -f "$PLANS/$stack.out" "$PLANS/$stack.exit"
+              rm -f "$PLANS/$stack.out" "$PLANS/$stack.exit" "$PLANS/graph/$stack.json"
               continue
             fi
             echo -n "[$stack] re-planning... "
             EXIT=0
-            OUTPUT=$(cd "stacks/$stack" && ../../scripts/tg plan -detailed-exitcode -input=false -no-color 2>&1) || EXIT=$?
+            rm -f "$PLANS/$stack.tfplan"
+            OUTPUT=$(cd "stacks/$stack" && ../../scripts/tg plan -detailed-exitcode -input=false -no-color -out="$PLANS/$stack.tfplan" 2>&1) || EXIT=$?
             echo "$stack $EXIT" >> "$CONFIRMED"
             echo "$EXIT" > "$PLANS/$stack.exit"
             echo "$OUTPUT" | grep -E '(# .*(will|must) be |Plan: [0-9])' > "$PLANS/$stack.out" || true
+            graph_wait
+            graph_plan_json "$stack" "$EXIT" &
+            GRAPH_PID=$!
             case $EXIT in
               0) echo "CLEAN on current master (stale checkout, not drift)" ;;
               1) echo "ERROR on re-plan" ;;
               2) echo "DRIFT CONFIRMED" ;;
             esac
           done
+          graph_wait
           mv "$CONFIRMED" "$RESULTS"
+        fi
+
+        # ── Service graph: refresh the edges, find Edge drift (spec 009) ──
+        # Declared Edges of every stack that planned, all Live Edges from one
+        # kubectl read, then the comparison and one PUT to the edge aggregator
+        # (refresh.nightly). Edge drift (a Live Edge no stack declares, or a
+        # Declared Edge with nothing live) marks its owning stack as drifted
+        # in $RESULTS before the metrics below are built, so DriftUnaddressed
+        # covers it (drift.alert); a namespace no stack owns reports as the
+        # pseudo-stack _edges. The previous graph names the owners of stacks
+        # this run could not plan, so their namespaces are skipped rather
+        # than reported, and the push retires every stack the previous graph
+        # owns namespaces for whose directory is gone from stacks/ on master
+        # (deleted or renamed), so its Declared Edges and ownership do not
+        # outlive it. Master is fetched again right before the push: this
+        # checkout dates from the start of the run (it is reset only when the
+        # first pass drifted), and a stack that landed and applied since then
+        # is in the previous graph but not on disk.
+        # Any failure here prints a line and leaves the plan verdicts as they
+        # were (refresh.never-blocks-ci).
+        GRAPH_ARGS=$(awk -v d="$PLANS/graph" '$2 == 0 || $2 == 2 { printf " %s=%s/%s.json", $1, d, $1 }' "$RESULTS")
+        if python3 scripts/service-graph/extract.py declared -o "$PLANS/graph/declared.json" $GRAPH_ARGS \
+          && KUBECONFIG="$PWD/config" python3 scripts/service-graph/extract.py live -o "$PLANS/graph/live.json"; then
+          PREVIOUS_GRAPH=""
+          if curl -sf --max-time 20 http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/graph \
+            -o "$PLANS/graph/previous.json"; then
+            PREVIOUS_GRAPH="--previous-graph $PLANS/graph/previous.json"
+          fi
+          python3 scripts/service-graph/extract.py drift "$PLANS/graph/declared.json" "$PLANS/graph/live.json" \
+            $PREVIOUS_GRAPH -o "$PLANS/edge-drift.json" \
+            || { echo "service graph: Edge drift not computed; verdicts come from the plans only"; rm -f "$PLANS/edge-drift.json"; }
+          git fetch --depth=1 origin master >/dev/null 2>&1 \
+            || { echo "service graph: master not fetched; no stack retired"; PREVIOUS_GRAPH=""; }
+          python3 scripts/service-graph/extract.py push "$PLANS/graph/declared.json" "$PLANS/graph/live.json" \
+            $PREVIOUS_GRAPH --stacks-ref FETCH_HEAD || true
+          python3 scripts/drift-report.py "$PLANS" --mark-results "$RESULTS" \
+            || echo "service graph: Edge drift not added to the drift metrics"
+        else
+          echo "service graph: extraction failed; graph not refreshed, verdicts come from the plans only"
         fi
 
         # ── Emit metrics from the confirmed results ──

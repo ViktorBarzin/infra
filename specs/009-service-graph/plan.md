@@ -44,39 +44,44 @@ stack_namespace(stack text, namespace text, written_at timestamptz, primary key 
 graph_meta(key text primary key, value text)   -- declared_at, live_at
 ```
 
-Observed Edges stay in `edge` and are read as `src_ns -> dst_ns` where `action = 'allow'`.
+Observed Edges stay in `edge` and are read as `src_ns -> dst_ns` where `action = 'allow'` and neither end is `-`. Goldmane writes `-` for an end outside any namespace (a node, `pub`, `pvt`).
 
 ### Ingest contract (`graph.ingest`)
 
 `PUT /v1/config-edges` with `Authorization: Bearer <ingest_token>`:
 
 ```json
-{"scope": {"stacks": ["immich", "forgejo"], "live": true},
- "declared": [{"src":"immich","dst":"dbaas","via":"database","provenance":"stacks/immich: kubernetes_manifest.db_creds","stack":"immich"}],
- "live": [{"src":"immich","dst":"dbaas","via":"database","provenance":"ExternalSecret/immich/db-creds"}],
- "stack_namespaces": {"immich": ["immich"], "forgejo": ["forgejo"]}}
+{"scope": {"stacks": ["monitoring"], "live": true},
+ "declared": [{"src":"monitoring","dst":"dbaas","via":"database","provenance":"stacks/monitoring: module.monitoring.kubernetes_manifest.grafana_pg_db_creds","stack":"monitoring"}],
+ "live": [{"src":"monitoring","dst":"dbaas","via":"database","provenance":"ExternalSecret/monitoring/grafana-pg-db-creds"}],
+ "stack_namespaces": {"monitoring": ["monitoring"]}}
 ```
 
-In one transaction, the aggregator deletes the Declared Edges and the stack ownership of each stack in `scope.stacks`, and every Live Edge when `scope.live` is true. Then it inserts the body and sets `declared_at` and `live_at`. A missing or wrong token gets 401 and writes nothing.
+The full fixture and the field table are in `contracts/ingest.example.json` and `contracts/README.md`. Declared provenance is `stacks/<stack>: <address>`, with the plan JSON `address` verbatim, including module path and `for_each` keys. Live provenance is `<Kind>/<namespace>/<name>`; for NFS both sides name the PVC, because the PV has no namespace. Timestamps are RFC 3339 UTC with `Z` and whole seconds. Edges with `src == dst` are dropped by the extractor.
+
+In one transaction, the aggregator deletes the Declared Edges and the stack ownership of each stack in `scope.stacks`, and every Live Edge when `scope.live` is true. Then it inserts the body and sets `declared_at` (when `scope.stacks` is non-empty) and `live_at` (when `scope.live` is true). It answers 204. A missing or wrong token gets 401, and a body that breaks a rule gets 400: a `declared[].stack` outside `scope.stacks`, a stack in scope with no `stack_namespaces` key, a non-empty `live` with `scope.live` false, an unknown `via`, or a declared `src` in `p-*`. 400 and 401 write nothing.
 
 ### Graph contract (`graph.endpoint`)
 
 `GET /v1/graph` returns:
 
 ```json
-{"generated_at": "...", "declared_at": "...", "live_at": "...",
- "edges": [{"src":"immich","dst":"dbaas","kinds":["declared","live","observed"],"via":["database"]}],
- "stack_namespaces": {"immich": ["immich"]}}
+{"generated_at": "2026-12-27T12:16:00Z", "declared_at": "2026-12-27T11:03:55Z", "live_at": "2026-12-27T11:03:55Z",
+ "edges": [{"src":"forgejo","dst":"dbaas","kinds":["declared","live","observed"],"via":["database"]},
+           {"src":"immich","dst":"redis","kinds":["observed"],"via":[]}],
+ "stack_namespaces": {"forgejo": ["forgejo"]}}
 ```
+
+The full fixture is `contracts/graph.example.json`. `generated_at` is when the content last changed: the latest of `declared_at`, `live_at` and the newest `first_seen` among the Observed Edges included. It is not the request time; a per-request time would change the body, and so the `ETag`, on every call, and no `If-None-Match` would ever match. `declared_at` and `live_at` are null before the first ingest of each. Edges are sorted by `src`, then `dst`; `kinds`, `via`, the `stack_namespaces` keys and their values are sorted, so equal content gives equal bytes. `via` is `[]` for an observed-only pair.
 
 The `ETag` is a hash of the body. A matching `If-None-Match` gets 304. The aggregator listens on `:8080`, behind Service `goldmane-edge-aggregator.goldmane-edge-aggregator:8080`. For the devvm there is an `ingress_factory` host `service-graph.viktorbarzin.me` with `dns_type = "internal"`, `traefik-home-lans-only@kubernetescrd` and no auth. Its comment says why: read-only topology, internal LB only.
 
 ### Extractor (`scripts/service-graph/extract.py`)
 
 - `declared <stack>=<show.json>...`: reads plan or state JSON and walks `planned_values` (plan) or `values` (state) through every child module.
-  - `kubernetes_persistent_volume` with `csi[0].driver == "nfs.csi.k8s.io"`: the source is the namespace of the matching PVC, the target `nfs:<volume_attributes.server>`.
-  - `kubernetes_manifest` of kind `ExternalSecret`: the source is `manifest.metadata.namespace`. Store `vault-database` with a key under `static-creds/pg-`, or `vault-database` at all, means target `dbaas` via `database`. Any other Vault-backed store means target `vault`.
-  - `kubernetes_ingress_v1` whose `router.middlewares` annotation contains `traefik-authentik-forward-auth`: target `authentik`.
+  - `kubernetes_persistent_volume` with `spec[0].persistent_volume_source[0].csi[0].driver == "nfs.csi.k8s.io"`: the target is `nfs:<...csi[0].volume_attributes.server>`. The PV has no namespace, so the source is the namespace of the `kubernetes_persistent_volume_claim` whose `spec[0].volume_name` is the PV's `metadata[0].name` (`modules/kubernetes/nfs_volume` makes both), and the provenance is that PVC's address. Live: `spec.csi.volumeAttributes.server`, source and provenance from `spec.claimRef`. Two servers exist today: `192.168.1.127` (96 PVs) and `192.168.1.13` (navidrome).
+  - `kubernetes_manifest` of kind `ExternalSecret`: the source is `manifest.metadata.namespace`, the store `manifest.spec.secretStoreRef.name`. Store `vault-database` means target `dbaas` via `database`: its keys are `static-creds/pg-<role>` and `static-creds/mysql-<role>`, relative to the `database` mount, and both engines run in `dbaas`. Stores `vault-kv`, `vault-tenant` and `cloud-vault` mean target `vault` via `vault`. Any other store, such as the kubernetes-provider `calico-system` SecretStore, gives no edge.
+  - `kubernetes_ingress_v1` whose `traefik.ingress.kubernetes.io/router.middlewares` annotation lists `traefik-authentik-forward-auth@kubernetescrd` or `traefik-authentik-forward-auth-public@kubernetescrd`: target `authentik`.
   - `kubernetes_namespace` / `kubernetes_namespace_v1` gives stack ownership. Sources in `p-*` are dropped (`declared.no-cloud`).
 - `live`: one `kubectl get pv,pvc,externalsecrets.external-secrets.io,ingress -A -o json` and the same rules over live objects.
 - `drift <declared.json> <live.json>`: live-only and declared-only by `(src, dst, via)`. Each finding gets the owning stack from `stack_namespace`, or `(unowned)`.

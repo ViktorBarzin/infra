@@ -28,8 +28,18 @@ plan output). Writing files rather than shell variables is deliberate — see th
 pipeline comments for the Woodpecker interpolation and `set -e` problems that
 shape has already caused.
 
+It may also hold `edge-drift.json`, the Edge drift that
+`scripts/service-graph/extract.py drift` found (spec 009, drift.compare): a
+Live Edge no stack declares, or a Declared Edge with no Live Edge. A stack
+with Edge drift counts as drifted even when its plan is clean, and findings in
+a namespace no stack owns go under the pseudo-stack `_edges`. A missing or
+broken file changes nothing (refresh.never-blocks-ci).
+
 Run:  drift-report.py <plans_dir> [--commit SHA] [--pipeline-url URL]
                       [--slack-json FILE]
+      drift-report.py <plans_dir> --mark-results RESULTS
+          Rewrite the pipeline's "<stack> <exit>" results file so Edge drift
+          reaches the drift metrics (drift.alert). Prints nothing else.
 Tests: python3 scripts/drift_report_test.py
 """
 import argparse
@@ -44,6 +54,11 @@ SLACK_MAX_CHARS = 3500
 
 MAX_STACKS = 12
 MAX_RESOURCES = 6
+
+EDGE_DRIFT_FILE = "edge-drift.json"
+EDGES_STACK = "_edges"
+UNOWNED = "(unowned)"
+_FINDING_KEYS = ("stack", "side", "src", "dst", "via", "provenance")
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _PREFIX = re.compile(r"(?:tofu|terraform): ")
@@ -152,10 +167,76 @@ def _fmt_counts(p):
     return " ".join(bits) if bits else "no counted changes"
 
 
+def load_edge_drift(plans_dir):
+    """Findings from edge-drift.json, or [] when it is missing or malformed."""
+    path = os.path.join(plans_dir, EDGE_DRIFT_FILE)
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path) as fh:
+            findings = json.load(fh)["findings"]
+        if not isinstance(findings, list) or not all(
+                isinstance(f, dict) and all(isinstance(f.get(k), str) for k in _FINDING_KEYS)
+                for f in findings):
+            raise ValueError("unexpected shape")
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        print("(%s unreadable, Edge drift left out: %s)" % (EDGE_DRIFT_FILE, err), file=sys.stderr)
+        return []
+    return findings
+
+
+def _finding_stack(finding):
+    stack = finding["stack"]
+    return EDGES_STACK if stack == UNOWNED else stack
+
+
+def merge_edge_drift(entries, findings):
+    """Count each stack with Edge drift as drifted (drift.alert).
+
+    entries: (stack, exit_code, plan_output). Returns the new entries and the
+    findings grouped by stack. A clean stack with Edge drift becomes exit 2; an
+    errored one stays errored, since its plan said nothing. Unowned findings
+    add the pseudo-stack _edges."""
+    by_stack = {}
+    for f in findings:
+        by_stack.setdefault(_finding_stack(f), []).append(f)
+    out = []
+    seen = set()
+    for stack, code, output in entries:
+        seen.add(stack)
+        out.append((stack, 2 if code == 0 and stack in by_stack else code, output))
+    for stack in sorted(by_stack):
+        if stack not in seen:
+            out.append((stack, 2, ""))
+    return out, by_stack
+
+
+def mark_results(results_text, findings):
+    """Rewrite "<stack> <exit>" lines so Edge drift counts as drift."""
+    rows = []
+    for line in results_text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+            rows.append((parts[0], int(parts[1]), ""))
+    merged, _ = merge_edge_drift(rows, findings)
+    return "".join("%s %d\n" % (stack, code) for stack, code, _ in merged)
+
+
+def _edge_lines(findings, limit):
+    lines = ["    edge %s: %s -> %s (%s) %s" % (f["side"], f["src"], f["dst"], f["via"], f["provenance"])
+             for f in findings[:limit]]
+    if len(findings) > limit:
+        lines.append("    … %d more edges" % (len(findings) - limit))
+    return lines
+
+
 def build_report(entries, commit=None, pipeline_url=None,
-                 max_stacks=MAX_STACKS, max_resources=MAX_RESOURCES):
-    """entries: iterable of (stack, exit_code, plan_output)."""
+                 max_stacks=MAX_STACKS, max_resources=MAX_RESOURCES, edge_findings=None):
+    """entries: iterable of (stack, exit_code, plan_output).
+
+    edge_findings: Edge drift grouped by stack, from merge_edge_drift."""
     entries = list(entries)
+    edge_findings = edge_findings or {}
     clean = [s for s, e, _ in entries if e == 0]
     errored = [s for s, e, _ in entries if e == 1]
     drifted = [(s, o) for s, e, o in entries if e == 2]
@@ -172,8 +253,13 @@ def build_report(entries, commit=None, pipeline_url=None,
         out.append("")
         for stack, output in drifted[:max_stacks]:
             p = parse_plan(output)
-            out.append("%s — %s" % (stack, _fmt_counts(p)))
+            edges = edge_findings.get(stack, [])
+            counts = _fmt_counts(p)
+            if edges:
+                counts += ", %d edge%s" % (len(edges), "" if len(edges) == 1 else "s")
+            out.append("%s — %s" % (stack, counts))
             out.extend(collapse_resources(p["resources"], max_resources))
+            out.extend(_edge_lines(edges, max_resources))
         if len(drifted) > max_stacks:
             out.append("… and %d more stacks with drift" % (len(drifted) - max_stacks))
 
@@ -224,10 +310,23 @@ def main():
     ap.add_argument("--commit")
     ap.add_argument("--pipeline-url")
     ap.add_argument("--slack-json")
+    ap.add_argument("--mark-results")
     args = ap.parse_args()
 
-    entries = load_results(args.plans_dir)
-    report = build_report(entries, commit=args.commit, pipeline_url=args.pipeline_url)
+    findings = load_edge_drift(args.plans_dir)
+    if args.mark_results:
+        with open(args.mark_results) as fh:
+            text = mark_results(fh.read(), findings)
+        # Replace the file in one step: the metrics are built from it, and a
+        # half-written file would change verdicts (refresh.never-blocks-ci).
+        with open(args.mark_results + ".tmp", "w") as fh:
+            fh.write(text)
+        os.replace(args.mark_results + ".tmp", args.mark_results)
+        return 0
+
+    entries, edges = merge_edge_drift(load_results(args.plans_dir), findings)
+    report = build_report(entries, commit=args.commit, pipeline_url=args.pipeline_url,
+                          edge_findings=edges)
     print(report)
 
     if args.slack_json:

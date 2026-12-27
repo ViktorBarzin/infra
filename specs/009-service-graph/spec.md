@@ -98,7 +98,7 @@ Before the hook is switched on for every user, a blind evaluation shows that the
 - `p-*` namespaces belong to Cloud and do not go into Declared Edges, which come from this repo's stacks. They may appear as Observed and Live Edges.
 - A Dependent reached by several edge kinds is listed once, with every kind.
 - A cycle (A depends on B, B on A) does not loop: second-hop counting excludes the target and the direct Dependents.
-- Forgejo, roundcube and freshrss read their MySQL passwords from dbaas locals, not from Vault, so their database dependency shows only as an Observed Edge.
+- An app that gets its database password some other way than an ExternalSecret on `vault-database` has its database dependency only as an Observed Edge. On 2026-12-27 forgejo, freshrss and roundcube (in `mailserver`) all read theirs from `vault-database`.
 - A command with several targets, such as `kubectl delete ns a b`: the note covers each target.
 - `kubectl drain <node>` and `kubectl cordon <node>`: the targets are the Services with pods on that node at the time.
 
@@ -109,6 +109,7 @@ Before the hook is switched on for every user, a blind evaluation shows that the
 - **service.key**: A Service MUST be named by its namespace, the key Goldmane edges already use, so that all three edge kinds join on one key. A dependency outside the cluster MUST be named `<kind>:<address>`, such as `nfs:192.168.1.127`.
 - **edge.kinds**: Every Dependency edge MUST have one kind: `observed`, `declared` or `live`. An edge MUST record its source Service, its target Service, its kind, what it was derived from (the resource address for `declared`, the object `kind/namespace/name` for `live`), and when it was last written.
 - **edge.observed-source**: Observed Edges MUST come from the existing Goldmane edge table, unchanged, counting only `allow` flows.
+- **edge.observed-ignore**: The graph MUST drop the Observed Edges whose source is a namespace on a configured list of routers, scrapers and probers (traefik, monitoring, uptime-kuma, verify on 2026-12-27). Their traffic reaches nearly every Service and would make them a Dependent of everything. Their Declared and Live Edges, and Observed Edges to them, still count.
 - **declared.from-plan**: Declared Edges MUST come from the plan JSON that CI produces for each stack, without parsing HCL.
 - **declared.kinds**: The extractor MUST derive a Declared Edge for each: persistent volume on an NFS server (target `nfs:<server>`), ExternalSecret reading Vault (target `vault`), ExternalSecret reading `database/static-creds/pg-*` (target `dbaas`), and ingress with Authentik forward-auth (target `authentik`).
 - **declared.no-cloud**: The extractor MUST NOT record Declared Edges whose source is a `p-*` namespace.

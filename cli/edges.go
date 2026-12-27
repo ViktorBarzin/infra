@@ -18,12 +18,17 @@ type edgesOpts struct {
 	denied   bool   // action = 'deny' only
 	asJSON   bool   // wrap result as a JSON array
 	limit    int    // row cap (default 200)
+
+	dependents string // Services that depend on this one, from the service graph (cli.dependents)
+	hops       int    // walk depth for dependents, 1 to 3; 0 means the default of 1
 }
 
 // parseEdgesArgs parses the edges flag surface. Unknown flags error out so a
 // typo surfaces instead of silently dumping the whole table.
 func parseEdgesArgs(args []string) (edgesOpts, error) {
 	o := edgesOpts{limit: 200}
+	psqlFlag := "" // the first flag that only the goldmane_edges query reads
+	hopsSet := false
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -43,6 +48,12 @@ func parseEdgesArgs(args []string) (edgesOpts, error) {
 		}
 		var err error
 		switch key {
+		case "--ns", "--src", "--dst", "--peers-of", "--new-since", "--denied", "--limit":
+			if psqlFlag == "" {
+				psqlFlag = key
+			}
+		}
+		switch key {
 		case "--ns":
 			o.ns, err = needVal()
 		case "--src":
@@ -57,6 +68,18 @@ func parseEdgesArgs(args []string) (edgesOpts, error) {
 			o.denied = true
 		case "--json":
 			o.asJSON = true
+		case "--dependents":
+			if o.dependents, err = needVal(); err == nil && !serviceKeyRE.MatchString(o.dependents) {
+				err = fmt.Errorf("invalid service name: %q", o.dependents)
+			}
+		case "--hops":
+			hopsSet = true
+			var v string
+			if v, err = needVal(); err == nil {
+				if o.hops, err = strconv.Atoi(v); err != nil || o.hops < 1 || o.hops > maxDependentHops {
+					err = fmt.Errorf("--hops must be 1 to 3: %q", v)
+				}
+			}
 		case "--limit":
 			var v string
 			if v, err = needVal(); err == nil {
@@ -72,8 +95,18 @@ func parseEdgesArgs(args []string) (edgesOpts, error) {
 		}
 		i++
 	}
+	if o.dependents != "" && psqlFlag != "" {
+		return o, fmt.Errorf("--dependents reads the service graph and cannot combine with %s, which filters the goldmane_edges trail", psqlFlag)
+	}
+	if hopsSet && o.dependents == "" {
+		return o, fmt.Errorf("--hops needs --dependents")
+	}
 	return o, nil
 }
+
+// serviceKeyRE is a service-graph key: a namespace, or <kind>:<address> for a
+// dependency outside the cluster, such as nfs:192.168.1.127.
+var serviceKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9_.:-]*)?$`)
 
 // nsRE is the safe namespace-token charset (k8s names + "Global"). Used as the
 // injection guard — anything else is rejected rather than quoted-and-hoped.

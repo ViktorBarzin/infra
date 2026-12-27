@@ -1,0 +1,47 @@
+{
+  "scope": {"stacks": ["dbaas", "immich", "monitoring"], "live": true},
+  "declared": [
+    {"src": "dbaas", "dst": "authentik", "via": "authentik", "provenance": "stacks/dbaas: module.dbaas.module.ingress-pgadmin.kubernetes_ingress_v1.proxied-ingress", "stack": "dbaas"},
+    {"src": "dbaas", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "stacks/dbaas: module.dbaas.module.nfs_postgresql_backup_host.kubernetes_persistent_volume_claim.this", "stack": "dbaas"},
+    {"src": "dbaas", "dst": "vault", "via": "vault", "provenance": "stacks/dbaas: module.dbaas.kubernetes_manifest.wal_archive_s3", "stack": "dbaas"},
+    {"src": "immich", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "stacks/immich: module.nfs_library_host.kubernetes_persistent_volume_claim.this", "stack": "immich"},
+    {"src": "immich", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "stacks/immich: module.nfs_thumbs_host.kubernetes_persistent_volume_claim.this", "stack": "immich"},
+    {"src": "immich", "dst": "vault", "via": "vault", "provenance": "stacks/immich: kubernetes_manifest.external_secret", "stack": "immich"},
+    {"src": "immich", "dst": "vault", "via": "vault", "provenance": "stacks/immich: kubernetes_manifest.redis_external_secret", "stack": "immich"},
+    {"src": "monitoring", "dst": "dbaas", "via": "database", "provenance": "stacks/monitoring: module.monitoring.kubernetes_manifest.grafana_pg_db_creds", "stack": "monitoring"},
+    {"src": "monitoring", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "stacks/monitoring: module.monitoring.module.nfs_prometheus_backup_host.kubernetes_persistent_volume_claim.this", "stack": "monitoring"},
+    {"src": "monitoring", "dst": "vault", "via": "vault", "provenance": "stacks/monitoring: module.monitoring.kubernetes_manifest.external_secret[\"alert_digest\"]", "stack": "monitoring"}
+  ],
+  "live": [
+    {"src": "authentik", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/authentik/authentik-email"},
+    {"src": "dbaas", "dst": "authentik", "via": "authentik", "provenance": "Ingress/dbaas/pgadmin"},
+    {"src": "dbaas", "dst": "authentik", "via": "authentik", "provenance": "Ingress/dbaas/pma"},
+    {"src": "dbaas", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/dbaas/dbaas-postgresql-backup-host"},
+    {"src": "dbaas", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/dbaas/pg-cluster-v18-wal-s3"},
+    {"src": "forgejo", "dst": "dbaas", "via": "database", "provenance": "ExternalSecret/forgejo/forgejo-pg-db"},
+    {"src": "forgejo", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/forgejo/forgejo-cleanup-token"},
+    {"src": "immich", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/immich/immich-library-host"},
+    {"src": "immich", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/immich/immich-thumbs-host"},
+    {"src": "immich", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/immich/immich-redis"},
+    {"src": "immich", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/immich/immich-secrets"},
+    {"src": "monitoring", "dst": "authentik", "via": "authentik", "provenance": "Ingress/monitoring/grafana"},
+    {"src": "monitoring", "dst": "dbaas", "via": "database", "provenance": "ExternalSecret/monitoring/grafana-pg-db-creds"},
+    {"src": "monitoring", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/monitoring/monitoring-prometheus-backup-host"},
+    {"src": "monitoring", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/monitoring/alert-digest"},
+    {"src": "navidrome", "dst": "nfs:192.168.1.13", "via": "nfs", "provenance": "PersistentVolumeClaim/navidrome/navidrome-music"},
+    {"src": "nextcloud", "dst": "dbaas", "via": "database", "provenance": "ExternalSecret/nextcloud/nextcloud-db-creds"},
+    {"src": "nextcloud", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/nextcloud/nextcloud-backup-host"},
+    {"src": "nextcloud", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/nextcloud/nextcloud-redis"},
+    {"src": "p-fleet-boot", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/p-fleet-boot/auth-fleet-boot"},
+    {"src": "redis", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/redis/redis-backup-host"},
+    {"src": "redis", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/redis/redis-acl-seed"},
+    {"src": "traefik", "dst": "authentik", "via": "authentik", "provenance": "Ingress/traefik/traefik"},
+    {"src": "traefik", "dst": "vault", "via": "vault", "provenance": "ExternalSecret/traefik/auth-proxy-htpasswd"},
+    {"src": "vault", "dst": "nfs:192.168.1.127", "via": "nfs", "provenance": "PersistentVolumeClaim/vault/vault-backup-host"}
+  ],
+  "stack_namespaces": {
+    "dbaas": ["dbaas", "pg-restore-test"],
+    "immich": ["immich"],
+    "monitoring": ["monitoring"]
+  }
+}

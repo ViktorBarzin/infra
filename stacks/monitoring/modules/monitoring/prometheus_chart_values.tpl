@@ -9771,7 +9771,7 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "A stack has been drifted for {{ $value | printf \"%.0f\" }}h — run scripts/tg plan across stacks to identify and reconcile"
+              summary: "A stack has been drifted for {{ $value | printf \"%.0f\" }}h — read the latest drift-detection report: Terraform drift shows in scripts/tg plan <stack>, Edge drift (edge lines, or pseudo-stack _edges, which is not a stack) has a clean plan; see docs/runbooks/goldmane-flow-trail.md section 'Edge drift in the drift report'"
           - alert: DriftStacksMany
             # More than 10 stacks drifting simultaneously usually means a
             # systemic issue (cluster upgrade, new admission controller,
