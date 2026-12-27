@@ -57,6 +57,8 @@ Every app bucket carries one lifecycle rule, `abort-incomplete-multipart-uploads
 rclone sync garage:<bucket> /backup/current/<bucket> --backup-dir /backup/<YYYY-MM-DD>/<bucket>
 ```
 
+For `wrongmove`, `images/` is synced from an inventory instead (since 2026-12-27): one recursive listing with digest, size and upload time per key, compared with the receipt `/backup/.wrongmove-images` from the last good run, so only new or changed keys are copied and only vanished keys are moved to the dated directory, without a per-key HeadObject. The receipt is deleted before any change and written again only after a second listing matches the first and the files on disk match it. An unexpected key, a missing digest or a listing that changed during the run falls back to the plain `rclone sync` of the whole bucket; no receipt means a full `--checksum` sync. A failed merge of a dated directory now fails the run instead of a warning.
+
 Layout under `/srv/nfs/cloud-buckets` (a contract: Cloud's `cloud bucket restore` reads it):
 
 - `current/<bucket>/<key>`: the mirror as of the last run.

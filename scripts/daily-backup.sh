@@ -5,15 +5,22 @@
 set -euo pipefail
 
 # --- Configuration ---
-BACKUP_ROOT="/mnt/backup"
-PVC_MOUNT="/tmp/pvc-mount"
+BACKUP_ROOT="${DAILY_BACKUP_ROOT:-/mnt/backup}"
+PVC_MOUNT="${DAILY_BACKUP_PVC_MOUNT:-/tmp/pvc-mount}"
 PUSHGATEWAY="${DAILY_BACKUP_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="daily-backup"
-LOCKFILE="/run/daily-backup.lock"
+LOCKFILE="${DAILY_BACKUP_LOCKFILE:-/run/daily-backup.lock}"
 MANIFEST="${BACKUP_ROOT}/.changed-files"
 MAPPING_CACHE="${BACKUP_ROOT}/.lv-pvc-mapping.json"
 KUBECONFIG="${KUBECONFIG:-/root/.kube/config}"
 export KUBECONFIG
+# The snapshot run's inventory (format in lvm-pvc-snapshot). Step 1 copies
+# exactly the snapshots it lists, and nothing from an older run.
+SNAP_INVENTORY="${PVC_SNAP_INVENTORY:-/var/lib/lvm-pvc-snapshot/inventory}"
+# 20 h: a daytime rerun still copies last night's snapshots, but the next
+# night never copies the night before's when its own snapshot run failed.
+SNAP_MAX_AGE="${DAILY_BACKUP_SNAP_MAX_AGE:-72000}"
+RUN_START=$(date +%s)
 
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
@@ -49,21 +56,118 @@ check_manifest_size() {
 }
 
 # sqlite_copy <src> <dest>: copy the SQLite database <src>, which sits on a
-# read-only snapshot, to <dest>, with the rows still in its -wal.
+# read-only snapshot, to <dest>, with the rows still in its -wal. Sets
+# SQLITE_METHOD (vacuum or raw+wal) and SQLITE_ERROR, the text of each
+# failed attempt. Returns 1 when no checked copy could be made; <dest>, the
+# last checked copy, is then left as it was.
 #
 # VACUUM INTO, not `.backup`: on a read-only snapshot of a WAL database the
 # app had open, `.backup` copies 100 pages per step, sees the -shm as changed
 # at each step and starts again from page 1, forever. Until 2026-12-26 that
 # hit the 300 s timeout every night for calibre app.db, navidrome and
-# immich-memories (20 of daily-backup's 30 minutes), and the cp fallback then
-# copied the .db without its -wal. VACUUM INTO reads in one transaction.
-# It refuses an existing <dest>, so last night's copy and any -wal or
-# -journal left beside it go first.
+# immich-memories (20 of daily-backup's 30 minutes). VACUUM INTO reads in one
+# transaction.
+#
+# When VACUUM INTO fails, the fallback copies the .db with its -wal and
+# -journal: the snapshot is one instant, so the three are the state a power
+# cut leaves. Opening the copy read-write replays the committed WAL rows and
+# rolls back a hot journal, and journal_mode=DELETE folds them into the .db.
+# Until 2026-12-27 the fallback published the bare .db, without the rows in
+# its -wal, and its error text was thrown away (nine databases that night).
+#
+# Each copy is built in <dest>.partial and passes PRAGMA quick_check before
+# it replaces <dest>. Any -wal, -shm or -journal beside <dest> goes first: a
+# stale -wal would be replayed into the new file.
 sqlite_copy() {
-    local src=$1 dest=$2
-    rm -f "${dest}" "${dest}-wal" "${dest}-shm" "${dest}-journal"
-    timeout "${SQLITE_TIMEOUT:-300}" sqlite3 "file://${src}?mode=ro" \
-        "VACUUM INTO '${dest//\'/\'\'}'" 2>/dev/null
+    local src=$1 dest=$2 stage="$2.partial" t=${SQLITE_TIMEOUT:-300} out rc=0 sfx
+    SQLITE_METHOD="" SQLITE_ERROR=""
+    rm -f "${stage}" "${stage}-wal" "${stage}-shm" "${stage}-journal"
+    out=$(timeout "$t" sqlite3 "file://${src}?mode=ro" \
+        "VACUUM INTO '${stage//\'/\'\'}'" 2>&1 >/dev/null) || rc=$?
+    if [ "$rc" = 0 ]; then
+        SQLITE_METHOD=vacuum
+    else
+        SQLITE_ERROR="VACUUM INTO rc=${rc}: $(tr '\n' ' ' <<<"${out}" | head -c 300)"
+        rm -f "${stage}" "${stage}-wal" "${stage}-shm" "${stage}-journal"
+        rc=0 out=""
+        cp -- "${src}" "${stage}" || rc=$?
+        for sfx in -wal -journal; do
+            if [ "$rc" = 0 ] && [ -s "${src}${sfx}" ]; then
+                cp -- "${src}${sfx}" "${stage}${sfx}" || rc=$?
+            fi
+        done
+        # The copies keep the source's mode, which may be read-only.
+        [ "$rc" = 0 ] && { chmod u+w -- "${stage}"* || rc=$?; }
+        if [ "$rc" = 0 ]; then
+            out=$(timeout "$t" sqlite3 "${stage}" 'PRAGMA journal_mode=DELETE;' 2>&1) || rc=$?
+        fi
+        if [ "$rc" != 0 ] || [ "${out}" != delete ]; then
+            SQLITE_ERROR+="; raw copy rc=${rc}: $(tr '\n' ' ' <<<"${out}" | head -c 300)"
+            rm -f "${stage}" "${stage}-wal" "${stage}-shm" "${stage}-journal"
+            return 1
+        fi
+        SQLITE_METHOD=raw+wal
+    fi
+    rc=0
+    out=$(timeout "$t" sqlite3 "file://${stage}?mode=ro" 'PRAGMA quick_check;' 2>&1) || rc=$?
+    rm -f "${stage}-wal" "${stage}-shm" "${stage}-journal"
+    if [ "$rc" != 0 ] || [ "${out}" != ok ]; then
+        SQLITE_ERROR+="${SQLITE_ERROR:+; }quick_check of the ${SQLITE_METHOD} copy rc=${rc}: $(tr '\n' ' ' <<<"${out}" | head -c 300)"
+        SQLITE_METHOD=""
+        rm -f "${stage}"
+        return 1
+    fi
+    rm -f "${dest}-wal" "${dest}-shm" "${dest}-journal"
+    mv -f -- "${stage}" "${dest}"
+}
+
+# rsync_literal_bytes <rsync output>: the bytes rsync wrote, from --stats.
+# Prints nothing when the output has no stats (rsync was killed).
+rsync_literal_bytes() {
+    sed -n -E 's/^Literal data: ([0-9,]+) bytes.*/\1/p' "$1" | tr -d , | tail -1
+}
+
+# read_inventory <file> <max-age-seconds>: load the snapshot run's inventory
+# into INV_RUN, INV_AGE and INV_ENTRIES ("<state> <vg> <origin> <snap>").
+# Returns 1 with the reason in INV_ERROR, and INV_ENTRIES empty, when it is
+# missing, cut short, malformed or older than <max-age-seconds>.
+read_inventory() {
+    local file=$1 max_age=$2 body kind a b c n=0 end="" epoch="" e entries=()
+    INV_RUN="" INV_AGE="" INV_ERROR="" INV_ENTRIES=()
+    if ! body=$(cat -- "${file}" 2>/dev/null); then
+        INV_ERROR="no snapshot inventory at ${file}: the snapshot run did not finish"
+        return 1
+    fi
+    while IFS=$'\t' read -r kind a b c; do
+        case "${kind}" in
+            '#'*|'') ;;
+            run) INV_RUN=$a epoch=$b ;;
+            snap|failed|nospace) entries+=("${kind} ${a} ${b} ${c}"); n=$((n + 1)) ;;
+            end) end=$a ;;
+            *) INV_ERROR="unknown line '${kind}' in ${file}"; return 1 ;;
+        esac
+    done <<<"${body}"
+    if ! [[ "${epoch}" =~ ^[0-9]+$ ]] || [ -z "${INV_RUN}" ]; then
+        INV_ERROR="${file} has no run line"
+        return 1
+    fi
+    if [ "${end}" != "${n}" ]; then
+        INV_ERROR="${file} is cut short: ${n} entries, its end line says '${end}'"
+        return 1
+    fi
+    INV_AGE=$(( $(date +%s) - epoch ))
+    if [ "${INV_AGE}" -gt "${max_age}" ]; then
+        INV_ERROR="the snapshot inventory of run ${INV_RUN} is ${INV_AGE} s old, stale past ${max_age} s"
+        return 1
+    fi
+    for e in "${entries[@]}"; do
+        read -r kind a b c <<<"${e}"
+        if [ "${kind}" = snap ] && [ "${c}" != "${b}_snap_${INV_RUN}" ]; then
+            INV_ERROR="${file} lists ${a}/${c}, which is not from run ${INV_RUN}"
+            return 1
+        fi
+    done
+    INV_ENTRIES=("${entries[@]}")
 }
 
 # Tests source the functions above without running a backup.
@@ -113,12 +217,26 @@ for m in /dev/mapper/pvc-snap-*; do
 done
 
 # --- Metrics ---
+# daily_backup_bytes_synced is what this run wrote: rsync's literal bytes
+# for the PVC copies plus the size of each SQLite export it published.
+# Until 2026-12-27 it was `du -sb` of the whole week's pvc-data folder, a
+# walk of every file (103.86 GB reported against 7.54 GB written that night).
 push_metrics() {
     local status="${1:-0}" bytes="${2:-0}"
     cat <<EOF | curl -s --connect-timeout 5 --max-time 10 --data-binary @- "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
 daily_backup_last_run_timestamp $(date +%s)
 daily_backup_last_status ${status}
 daily_backup_bytes_synced ${bytes}
+daily_backup_duration_seconds $(( $(date +%s) - RUN_START ))
+daily_backup_rsync_bytes ${RSYNC_BYTES:-0}
+daily_backup_sqlite_bytes ${SQLITE_BYTES:-0}
+daily_backup_pvc_ok ${PVC_COUNT:-0}
+daily_backup_pvc_partial ${PVC_PARTIAL:-0}
+daily_backup_pvc_failed ${PVC_FAIL:-0}
+daily_backup_pvc_missing ${PVC_MISSING:-0}
+daily_backup_sqlite_ok ${SQLITE_OK:-0}
+daily_backup_sqlite_raw_wal ${SQLITE_RAW:-0}
+daily_backup_sqlite_failed ${SQLITE_FAIL:-0}
 EOF
 }
 
@@ -186,6 +304,9 @@ check_nfs_exports || {
 
 STATUS=0
 TOTAL_BYTES=0
+RSYNC_BYTES=0 SQLITE_BYTES=0 RSYNC_NO_STATS=""
+PVC_COUNT=0 PVC_PARTIAL=0 PVC_FAIL=0 PVC_MISSING=0
+SQLITE_OK=0 SQLITE_RAW=0 SQLITE_FAIL=0
 
 # DO NOT truncate the manifest here.
 #
@@ -230,28 +351,36 @@ if [ ! -f "${MAPPING_CACHE}" ]; then
     STATUS=1
 else
     mkdir -p "${PVC_MOUNT}"
-    PVC_COUNT=0
-    PVC_FAIL=0
 
-    # Iterate origin LVs (not snapshots) across every VG that holds Proxmox-CSI
-    # PVCs, and find the latest snapshot for each. Since 2026-11-03 there can be
-    # more than one such VG (pve on sdc, sas on the 600GB SAS pair); a VG that
-    # does not exist is skipped, so the list can name a pool before it is built.
-    # The VG must also be in lvm-pvc-snapshot's LVM_SNAP_VGS, or its PVCs have
-    # no snapshot to copy from.
-    PVC_VGS="${PVC_VGS:-pve sas}"
-    PVC_ORIGINS=$(for vg in ${PVC_VGS}; do
-        vgs "${vg}" >/dev/null 2>&1 || continue
-        # `|| true`: a VG with no PVCs yet makes grep exit 1, and under
-        # pipefail + errexit that status would abort the whole backup here.
-        lvs --noheadings -o lv_name "${vg}" 2>/dev/null | grep 'vm-9999-pvc-' | grep -v '_snap_' | tr -d ' ' | sed "s|^|${vg}/|" || true
-    done)
-    for origin in ${PVC_ORIGINS}; do
-        vg="${origin%%/*}"
-        origin_lv="${origin#*/}"
-        # Find latest snapshot for this origin
-        snap=$(lvs --noheadings -o lv_name "${vg}" 2>/dev/null | tr -d ' ' | grep "^${origin_lv}_snap_" | sort | tail -1 || true)
-        [ -z "${snap}" ] && continue
+    # Copy exactly the volumes in the last snapshot run's inventory, every VG
+    # it covered (LVM_SNAP_VGS there). Until 2026-12-27 this listed origins
+    # with lvs and took each one's newest snapshot, so a volume the snapshot
+    # run had stopped covering (the Renovate caches excluded that day) or
+    # failed to snapshot was copied from an older run, and no one was told.
+    # A volume the run meant to snapshot but could not is now "missing": its
+    # earlier copies stay and the run fails. Without a fresh inventory no
+    # volume is copied and the run fails.
+    if ! read_inventory "${SNAP_INVENTORY}" "${SNAP_MAX_AGE}"; then
+        warn "no PVC is copied: ${INV_ERROR}. Earlier copies are kept."
+        STATUS=1
+    elif [ "${#INV_ENTRIES[@]}" -eq 0 ]; then
+        warn "snapshot run ${INV_RUN} lists no volumes, so no PVC is copied"
+        STATUS=1
+    else
+        log "  snapshot run ${INV_RUN} (${INV_AGE} s ago): ${#INV_ENTRIES[@]} volume(s)"
+    fi
+    # pvc_done <result>: log one volume's time and bytes and add them up.
+    pvc_done() {
+        log "  pvc ${ns_pvc}: result=$1 seconds=$(( $(date +%s) - pvc_start )) rsync_bytes=${pvc_rsync_bytes} sqlite_bytes=${pvc_sqlite_bytes}${pvc_no_stats:+ rsync_stats=missing}"
+        RSYNC_BYTES=$((RSYNC_BYTES + pvc_rsync_bytes))
+        SQLITE_BYTES=$((SQLITE_BYTES + pvc_sqlite_bytes))
+        TOTAL_BYTES=$((RSYNC_BYTES + SQLITE_BYTES))
+        [ -z "${pvc_no_stats}" ] || RSYNC_NO_STATS=$((RSYNC_NO_STATS + 1))
+    }
+    for entry in "${INV_ENTRIES[@]}"; do
+        read -r state vg origin_lv snap <<<"${entry}"
+        # Proxmox-CSI dynamic PVCs only, as before the inventory.
+        [[ "${origin_lv}" == vm-9999-pvc-* ]] || continue
 
         # Resolve human-readable name
         ns_pvc=$(resolve_pvc_name "${origin_lv}")
@@ -332,6 +461,13 @@ else
                 continue ;;
         esac
 
+        if [ "${state}" != snap ]; then
+            warn "missing: ${ns_pvc} (${vg}/${origin_lv}) has no snapshot from run ${INV_RUN} (${state}); its earlier copies are kept"
+            PVC_MISSING=$((PVC_MISSING + 1))
+            continue
+        fi
+        pvc_start=$(date +%s) pvc_rsync_bytes=0 pvc_sqlite_bytes=0 pvc_no_stats=""
+
         # Detect LUKS-encrypted volumes and set up mount device
         LUKS_NAME=""
         MOUNT_DEV="/dev/${vg}/${snap}"
@@ -343,7 +479,7 @@ else
                 umount "/dev/mapper/${STALE_LUKS}" 2>/dev/null || true
                 cryptsetup close "${STALE_LUKS}" 2>/dev/null || true
             fi
-            LUKS_KEY="/root/.luks-backup-key"
+            LUKS_KEY="${DAILY_BACKUP_LUKS_KEY:-/root/.luks-backup-key}"
             LUKS_NAME="pvc-snap-$(echo "${snap}" | md5sum | cut -c1-12)"
             if [ -f "${LUKS_KEY}" ] && cryptsetup open --type luks --key-file "${LUKS_KEY}" --readonly "/dev/${vg}/${snap}" "${LUKS_NAME}" 2>&1; then
                 MOUNT_DEV="/dev/mapper/${LUKS_NAME}"
@@ -352,6 +488,7 @@ else
             else
                 warn "Failed to decrypt LUKS snapshot ${snap}"
                 PVC_FAIL=$((PVC_FAIL + 1))
+                pvc_done decrypt-failed
                 continue
             fi
         fi
@@ -408,15 +545,24 @@ else
             # first one wrote, so it finishes a slow night instead of starting
             # over (2026-12-08: nextcloud-data-encrypted, normally 3-4 min, hit
             # the 30 min limit once on a contended disk).
+            # --stats adds rsync's totals after the item lines; "Literal data"
+            # is the bytes it wrote, counted per volume. A killed rsync prints
+            # no totals, and the volume's bytes are then marked incomplete.
             for rsync_attempt in 1 2; do
                 rsync_rc=0
-                timeout 1800 rsync -aH --delete \
+                timeout 1800 rsync -aH --delete --stats \
                     ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
                     --out-format='%i %n' \
                     "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
                 # Listed even after a timeout or partial run: what was written is on sda.
                 sed -n -E 's/^(>f|hf|cL).{9} //p' "${RSYNC_OUT}" | \
                     sed "s|^|pvc-data/${WEEK}/${ns_pvc}/|" >> "${CHANGED_LIST}"
+                attempt_bytes=$(rsync_literal_bytes "${RSYNC_OUT}")
+                if [ -n "${attempt_bytes}" ]; then
+                    pvc_rsync_bytes=$((pvc_rsync_bytes + attempt_bytes))
+                else
+                    pvc_no_stats=1
+                fi
                 if [ "$rsync_rc" -ne 124 ] || [ "$rsync_attempt" -eq 2 ]; then
                     break
                 fi
@@ -424,60 +570,89 @@ else
             done
             if [ "$rsync_rc" -eq 0 ]; then
                 PVC_COUNT=$((PVC_COUNT + 1))
+                pvc_result=ok
             elif [ "$rsync_rc" -eq 23 ] && [ -n "${LUKS_NAME}" ]; then
-                # rsync 23 = partial transfer; expected for LUKS noload mounts
-                # (in-flight writes have corrupt metadata from skipped journal replay)
-                PVC_COUNT=$((PVC_COUNT + 1))
-                log "  partial rsync (LUKS noload) for ${ns_pvc} — OK"
+                # rsync 23 = partial transfer, seen on LUKS noload mounts
+                # (in-flight writes have corrupt metadata from skipped journal
+                # replay). The files rsync could not read keep their earlier
+                # copy (rsync deletes nothing after an I/O error), so the copy
+                # is incomplete. Until 2026-12-27 it counted as OK (redis on
+                # 12-13, 12-16, 12-18 and 12-24). rsync's own error lines,
+                # on stderr, name the files.
+                PVC_PARTIAL=$((PVC_PARTIAL + 1))
+                pvc_result=partial
+                warn "partial rsync (rc=23, LUKS noload) for ${ns_pvc}: some files keep an earlier copy"
             elif [ "$rsync_rc" -eq 124 ]; then
                 # `timeout` exit 124 = wall-clock killed the rsync. Track
                 # separately so the next run still produces a metric and
                 # doesn't pretend nothing happened.
                 warn "rsync timed out twice for ${ns_pvc} (30 min each) — moving on"
                 PVC_FAIL=$((PVC_FAIL + 1))
+                pvc_result=timeout
             else
                 warn "rsync failed for ${ns_pvc} (rc=$rsync_rc)"
                 PVC_FAIL=$((PVC_FAIL + 1))
+                pvc_result=failed
             fi
 
             # Auto-detect and safely backup SQLite databases from snapshot
             if command -v sqlite3 &>/dev/null; then
-                find "${PVC_MOUNT}" -maxdepth 3 \
-                    \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) \
-                    -size +0 -type f 2>/dev/null | while read -r dbfile; do
+                # Process substitution, not a pipe: the loop's counters must
+                # outlive it.
+                while read -r dbfile; do
                     # Verify it's actually SQLite (magic number check)
                     if head -c 15 "$dbfile" 2>/dev/null | grep -q 'SQLite format 3'; then
                         relpath="${dbfile#${PVC_MOUNT}/}"
                         dest_file="${BACKUP_ROOT}/sqlite-backup/${WEEK}/${ns_pvc}/${relpath}"
                         mkdir -p "$(dirname "${dest_file}")"
-                        # sqlite_copy caps each database at 5 minutes, the
-                        # same hang guard as the rsync above; a corrupt one
-                        # falls back to a raw copy.
+                        # sqlite_copy caps each step at 5 minutes, the same
+                        # hang guard as the rsync above, and publishes only a
+                        # copy that passed quick_check. A database it cannot
+                        # copy keeps its last checked copy and fails the run;
+                        # the raw files are in pvc-data either way.
                         if sqlite_copy "${dbfile}" "${dest_file}"; then
-                            log "    SQLite: ${ns_pvc}/${relpath}"
+                            pvc_sqlite_bytes=$((pvc_sqlite_bytes + $(stat -c %s "${dest_file}")))
+                            SQLITE_OK=$((SQLITE_OK + 1))
+                            if [ "${SQLITE_METHOD}" = vacuum ]; then
+                                log "    SQLite: ${ns_pvc}/${relpath}"
+                            else
+                                SQLITE_RAW=$((SQLITE_RAW + 1))
+                                log "    SQLite (raw copy with its WAL replayed, checked; ${SQLITE_ERROR}): ${ns_pvc}/${relpath}"
+                            fi
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
-                        elif cp "${dbfile}" "${dest_file}" 2>/dev/null; then
-                            log "    SQLite (raw copy, VACUUM INTO failed): ${ns_pvc}/${relpath}"
-                            echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
+                        else
+                            SQLITE_FAIL=$((SQLITE_FAIL + 1))
+                            if [ -f "${dest_file}" ]; then
+                                kept="kept the checked copy of $(date -r "${dest_file}" '+%Y-%m-%d %H:%M')"
+                            else
+                                kept="no copy this week; earlier weeks keep theirs"
+                            fi
+                            warn "SQLite copy failed for ${ns_pvc}/${relpath}: ${SQLITE_ERROR}; ${kept}"
                         fi
                     fi
-                done
+                done < <(find "${PVC_MOUNT}" -maxdepth 3 \
+                    \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) \
+                    -size +0 -type f 2>/dev/null)
             fi
 
             umount "${PVC_MOUNT}" 2>/dev/null || umount -l "${PVC_MOUNT}" 2>/dev/null || true
         else
             warn "Failed to mount snapshot ${snap}"
             PVC_FAIL=$((PVC_FAIL + 1))
+            pvc_result=mount-failed
         fi
 
         # Close LUKS device if we opened one
         if [ -n "${LUKS_NAME}" ]; then
             cryptsetup close "${LUKS_NAME}" 2>/dev/null || true
         fi
+        pvc_done "${pvc_result}"
     done
 
-    log "  PVC copy: ${PVC_COUNT} OK, ${PVC_FAIL} failed"
-    [ "${PVC_FAIL}" -gt 0 ] && STATUS=1
+    log "  PVC copy: ${PVC_COUNT} OK, ${PVC_PARTIAL} partial, ${PVC_FAIL} failed, ${PVC_MISSING} missing; rsync wrote ${RSYNC_BYTES} bytes${RSYNC_NO_STATS:+ (+ ${RSYNC_NO_STATS} volume(s) without stats)}; SQLite: ${SQLITE_OK} copied (${SQLITE_RAW} raw+wal), ${SQLITE_FAIL} failed, ${SQLITE_BYTES} bytes; $(( $(date +%s) - RUN_START )) s"
+    if [ $((PVC_FAIL + PVC_PARTIAL + PVC_MISSING + SQLITE_FAIL)) -gt 0 ]; then
+        STATUS=1
+    fi
 
     # Add what this run wrote to the manifest (locked append). Until
     # 2026-12-05 this added EVERY file of the week's folder (570k-870k lines a
@@ -500,9 +675,6 @@ else
     # Prune old weekly versions (keep 4)
     ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
     ls -1d "${BACKUP_ROOT}/sqlite-backup"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
-
-    PVC_BYTES=$(du -sb "${BACKUP_ROOT}/pvc-data/${WEEK}" 2>/dev/null | cut -f1 || true)
-    TOTAL_BYTES=$((TOTAL_BYTES + ${PVC_BYTES:-0}))
 fi
 
 # ============================================================
@@ -555,7 +727,7 @@ check_manifest_size
 # STEP 5: Prune LVM snapshots older than 7 days
 # ============================================================
 log "--- Step 5: Snapshot pruning (7-day retention) ---"
-/usr/local/bin/lvm-pvc-snapshot prune 2>&1 || { warn "Snapshot prune failed"; STATUS=1; }
+"${LVM_SNAP_BIN:-/usr/local/bin/lvm-pvc-snapshot}" prune 2>&1 || { warn "Snapshot prune failed"; STATUS=1; }
 
 # ============================================================
 # Done

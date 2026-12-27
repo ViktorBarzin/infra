@@ -139,6 +139,13 @@ EXCLUDES=(
 
     # ---- state files used by other backup jobs ----
     --exclude='/.changed-files'
+    --exclude='/.changed-files.lock'
+    # garage-backup's record of the Wrongmove photos it has confirmed on
+    # NFS (stacks/garage/files/backup_sync.sh). It describes that one copy;
+    # restored anywhere else it would vouch for files it never checked.
+    --exclude='/cloud-buckets/.wrongmove-images'
+    --exclude='/cloud-buckets/.wrongmove-images.new'
+    --exclude='/.force-full-sync'
     --exclude='/.last-offsite-sync'
     --exclude='/.lv-pvc-mapping.json'
     --exclude='/.nfs-changes.log'
@@ -275,6 +282,9 @@ manifest_append() {
 
 FULL_WALK=1   # until the mode is chosen
 TREE_COUNT=0
+# Bytes the main rsync sent, from its "Literal data" line. nfs_mirror_bytes
+# is the size of all of sda, so it says nothing about one night's copy.
+LITERAL_BYTES=0
 push_metrics() {
     local status="${1:-0}" bytes="${2:-0}"
     cat <<EOF | curl -s --connect-timeout 5 --max-time 10 --data-binary @- "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
@@ -283,6 +293,7 @@ nfs_mirror_last_status ${status}
 nfs_mirror_bytes ${bytes}
 nfs_mirror_full_walk ${FULL_WALK}
 nfs_mirror_trees ${TREE_COUNT}
+nfs_mirror_literal_bytes ${LITERAL_BYTES}
 EOF
 }
 
@@ -290,7 +301,6 @@ KILLED=""
 ITEMS=""
 WRITTEN=""
 cleanup() {
-    rm -f "$LOCKFILE"
     [ -n "$ITEMS" ] && rm -f "$ITEMS"
     [ -n "$WRITTEN" ] && rm -f "$WRITTEN"
     if [ -n "$KILLED" ]; then
@@ -307,8 +317,9 @@ case "${1:-}" in
     *) echo "usage: nfs-mirror [--full]" >&2; exit 2 ;;
 esac
 
-if ! ( set -o noclobber; echo $$ > "$LOCKFILE" ) 2>/dev/null; then
-    log "FATAL: another instance running (pid $(cat "$LOCKFILE" 2>/dev/null || echo unknown))"
+exec 9>"$LOCKFILE"
+if ! flock -n 9; then
+    log "FATAL: another instance running"
     exit 1
 fi
 
@@ -371,6 +382,70 @@ else
     RELATIVE=(--relative)
 fi
 
+# The producer publishes timestamped ClickHouse generations by rename.
+# Remember the identity of the completed source AND destination from the
+# last successful transfer. A missing marker, a replacement or a full walk
+# always traverses the directory. Retention is authoritative at the root:
+# no exclude is generated for a generation that disappeared.
+CH=claude-sessions-backup
+CH_STATE="$STATE_DIR/clickhouse-generations"
+generation_id() {
+    local dir=$1
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+    local -a markers=("$dir/.backup")
+    if [[ ${dir##*/} == snap-* ]]; then
+        markers=("$dir/metadata.json" "$dir/metadata.tar" "$dir/parts.tsv")
+    fi
+    local m
+    for m in "${markers[@]}"; do
+        [ -s "$m" ] && [ ! -L "$m" ] || return 1
+    done
+    stat --printf='%d:%i:%s:%y|' "$dir" "${markers[@]}"
+}
+
+declare -A BEFORE=() KNOWN=()
+ch_selected=0
+if (( FULL_WALK )) || grep -Fxq "$CH" "$CLAIMED"; then
+    ch_selected=1
+    if (( !FULL_WALK )) && [ -f "$CH_STATE" ]; then
+        while read -r name proof; do
+            if [[ $name =~ ^(full|incr|snap)-[0-9]{8}-[0-9]{6}$ ]]; then
+                KNOWN[$name]=$proof
+            fi
+        done <"$CH_STATE"
+    fi
+    donor=""
+    for dir in "$SRC$CH"/{full,incr,snap}-*; do
+        name=${dir##*/}
+        [[ $name =~ ^(full|incr|snap)-[0-9]{8}-[0-9]{6}$ ]] || continue
+        id=$(generation_id "$dir") || continue
+        BEFORE[$name]=$id
+        if [[ $name == snap-* && -n ${KNOWN[$name]:-} && $name > $donor ]]; then donor=$name; fi
+    done
+    # Keep the latest common generation, all new snapshots and unfinished
+    # donors in a single -H transfer. A gap in the donor chain costs a scan.
+    skipped=0
+    for name in "${!BEFORE[@]}"; do
+        [[ -n ${KNOWN[$name]:-} ]] || continue
+        if [[ $name == snap-* && ! $name < $donor ]]; then continue; fi
+        id=$(generation_id "$DST$CH/$name") || continue
+        [[ "${BEFORE[$name]}$id" == "${KNOWN[$name]}" ]] || continue
+        EXCLUDES+=("--exclude=/$CH/$name/")
+        ((++skipped))
+    done
+    log "skipped $skipped immutable ClickHouse generations"
+fi
+
+# A process can die after rsync writes sda but before it publishes the
+# manifest. Replaying rsync then emits nothing for already written files.
+# Require reconciliation of the second hop in that case.
+handoff="$STATE_DIR/manifest-pending"
+if [ -e "$handoff" ]; then
+    touch "${DST}.force-full-sync"
+    log "unfinished mirror handoff: requiring a full Synology sync"
+fi
+touch "$handoff"
+
 # What this run wrote, for the sync manifest. ITEMS is the main rsync's
 # itemized output; WRITTEN collects the paths to list.
 ITEMS=$(mktemp)
@@ -425,6 +500,8 @@ fi
 ITEM_RE='^([<>ch.][fdLDS].{9}|\*deleting ) '
 grep -v -E "$ITEM_RE" "$ITEMS" | tee -a "$LOG" || true
 log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
+LITERAL_BYTES=$(awk '/^Literal data: / { gsub(/[^0-9]/, "", $3); print $3; exit }' "$ITEMS")
+LITERAL_BYTES=${LITERAL_BYTES:-0}
 
 # Sync manifest: what rsync wrote on sda, from its own item lines, not
 # `find -cnewer`. Making a hard link changes the inode's ctime, so find listed
@@ -454,6 +531,21 @@ perl -ne '
 sort -u -o "$WRITTEN" "$WRITTEN"
 NEW_COUNT=$(wc -l <"$WRITTEN")
 manifest_append <"$WRITTEN"
+if (( ch_selected )); then
+    # A partial transfer cannot certify a generation. Rebuild proof from
+    # both identities only for names seen unchanged before and after rsync.
+    : >"$CH_STATE.new"
+    if (( RSYNC_RC == 0 )); then
+        for name in "${!BEFORE[@]}"; do
+            id=$(generation_id "$SRC$CH/$name") || continue
+            [[ $id == "${BEFORE[$name]}" ]] || continue
+            other=$(generation_id "$DST$CH/$name") || continue
+            printf '%s %s%s\n' "$name" "$id" "$other" >>"$CH_STATE.new"
+        done
+    fi
+    mv "$CH_STATE.new" "$CH_STATE"
+fi
+rm -f "$handoff"
 
 DST_BYTES=$(df -B1 --output=used "$DST" | tail -1)
 
