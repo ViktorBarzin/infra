@@ -34,6 +34,12 @@ _denies_privileged() {
     "spec":{"containers":[{"name":"c","image":"docker.io/library/busybox:1.36","securityContext":{"privileged":true}}]}}' 'deny-privileged-containers'
 }
 
+_denies_wrong_priority() {
+  # verify is restart group 3, so its class is nice-to-have (ADR-0066).
+  expect_dry_run_denied '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"verify-kyverno-prio","namespace":"verify"},
+    "spec":{"priorityClassName":"critical","containers":[{"name":"c","image":"docker.io/library/busybox:1.36"}]}}' 'require-priority-class-of-restart-group'
+}
+
 _mutates() {
   local out p d
   out=$(printf '%s' '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"verify-kyverno-mut","namespace":"verify"},
@@ -80,6 +86,7 @@ verify_component() {
   check "no kyverno.io ClusterPolicy, cleanup policy or exception is left" _no_legacy_policies
   check "a privileged pod is denied (dry run)" _denies_privileged
   check "a plain pod gets its restart group's priority class and ndots=2 (dry run)" _mutates
+  check "a pod naming another class than its restart group's is denied (dry run)" _denies_wrong_priority
   check "a pod with dnsConfig but no options gets ndots=2 (dry run)" _mutates_dnsconfig_without_options
   check "policy reports stay off" _reports_off
   check "background update requests are bounded" _updaterequests_bounded
