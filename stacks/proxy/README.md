@@ -323,12 +323,12 @@ Two details are what make a failure visible rather than silent:
   There is deliberately **no liveness probe** on the same check: gluetun already
   restarts the VPN itself, and killing the container mid-recovery risks
   NordVPN's ~10-minute over-limit cooldown (memory #10182).
-- **Three alerts.** All inline in
-  `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (this repo
-  has no `alerting_rules.yml`), all `severity: warning` → `#alerts`.
+- **Three alerts.** All in
+  `stacks/monitoring/modules/monitoring/alert_rules/vpn-egress.yaml`,
+  all `severity: warning` → `#alerts`.
   - `VPNEgressGatewayDown` — the `proxy-gw-1` Deployment has no available
-    replica for 10m. Endpoint-level metrics are dropped by that file's
-    `metric_relabel_configs`, so deployment availability is how "the Service has
+    replica for 10m. Endpoint-level metrics are dropped by
+    `prometheus_chart_values.tpl`'s `metric_relabel_configs`, so deployment availability is how "the Service has
     no endpoints" is expressed. Both Services select the same single pod, so one
     signal covers both halves.
   - `ProxyEgressWrongCountry` — the exit lands OUTSIDE the UK (infra#97). The

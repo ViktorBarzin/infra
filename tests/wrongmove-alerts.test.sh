@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the Wrongmove alerts offline: the Wrongmove alert group in
-# stacks/monitoring (prometheus_chart_values.tpl) passes `promtool check
+# stacks/monitoring (alert_rules/wrongmove.yaml) passes `promtool check
 # rules` and tests/wrongmove-alerts/alerts.test.yml. A schedule pages 24h
 # after its newest sighting, a blocked run and a failed scrape or alert job
 # page at once, a due job pages after an hour, and a site with no freshness
@@ -14,21 +14,14 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${WRONGMOVE_PROM_IMAGE:-prom/prometheus:v3.16.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# The rule group, cut out of the chart values. Rule groups sit at six spaces;
-# the group ends at the next one.
-awk '
-  /^      - name: Wrongmove$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/wrongmove.rules.yml"
-if ! grep -q '^- name: Wrongmove$' "$TMP/wrongmove.rules.yml"; then
-  echo "FAIL: no \"- name: Wrongmove\" rule group in $TPL"; exit 1
-fi
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Wrongmove")" || exit 1
+cp "$RULES" "$TMP/wrongmove.rules.yml"
 cp "$HERE/tests/wrongmove-alerts/alerts.test.yml" "$TMP/"
 # promtool runs as nobody in the container; mktemp -d is 0700.
 chmod 755 "$TMP" && chmod 644 "$TMP"/*.yml

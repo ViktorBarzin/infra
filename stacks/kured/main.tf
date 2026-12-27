@@ -201,7 +201,7 @@ resource "helm_release" "kured" {
       # match-only a typo fails OPEN: the name simply never matches and kured
       # reboots through a condition you meant to gate. Every one of the nine
       # below was checked to exist as `alert: <name>` in
-      # stacks/monitoring/.../prometheus_chart_values.tpl. EtcdMembersDown and
+      # stacks/monitoring/.../alert_rules/. EtcdMembersDown and
       # KubeletDown were considered and left out because neither is defined.
       # Verify existence when adding to this list.
       #

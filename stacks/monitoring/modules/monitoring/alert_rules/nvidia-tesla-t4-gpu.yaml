@@ -1,0 +1,81 @@
+groups:
+  - name: Nvidia Tesla T4 GPU
+    rules:
+      - alert: HighGPUTemp
+        # T4 slows ~85°C / shuts down ~95°C. 7-day temp p50=51 / max=66°C, so
+        # the old >65 fired on normal warmth with ~20°C of headroom unused.
+        # 80°C = genuinely dangerously close to the thermal-throttle limit
+        # (retuned 2026-07-06 from >65, calibrated on 7d DCGM data).
+        expr: nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP > 80
+        for: 3m  # bumped from 1m for global scrape_interval=2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU temp: {{ $value | printf \"%.0f\" }}°C (threshold: 80°C — throttle ~85°C)"
+      - alert: HighPowerUsage
+        # T4 TDP ~70W. 7-day power p50=33 / p99=72.75 / max=75W, so the old >50
+        # fired on any real load. >73 = at/over the power limit — the only
+        # "dangerously close to a limit" band with headroom (retuned 2026-07-06).
+        # keep_firing_for: GPU draw crosses the TDP line in bursts, giving 6
+        # fire/resolve pairs in 7 days for one sustained-load period
+        # (measured 2026-08-10).
+        expr: nvidia_tesla_t4_DCGM_FI_DEV_POWER_USAGE > 73
+        for: 30m
+        keep_firing_for: 2h
+        labels:
+          severity: info
+          subsystem: gpu
+        annotations:
+          summary: "GPU power: {{ $value | printf \"%.0f\" }}W (threshold: 73W — TDP ~70W)"
+      - alert: HighUtilization
+        # GPU is usually near-idle (7-day util p50=11%) but bursts to 100% for
+        # legit work (frigate/LLM). A single high sample is normal; SUSTAINED
+        # saturation is the "something's stuck/runaway" signal. >95% for 4h
+        # catches that without firing on normal bursts (retuned 2026-07-06 from
+        # >50%/30m). Tune the 4h window if normal heavy jobs run longer.
+        expr: nvidia_tesla_t4_DCGM_FI_DEV_GPU_UTIL > 95
+        for: 4h
+        labels:
+          severity: info
+        annotations:
+          summary: "GPU util sustained {{ $value | printf \"%.0f\" }}% for 4h (threshold: 95%) — possible stuck/runaway workload"
+      - alert: HighMemoryUsage
+        expr: nvidia_tesla_t4_DCGM_FI_DEV_FB_USED / 1024 > 14
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "VRAM used: {{ $value | printf \"%.1f\" }} GB (threshold: 14 GB)"
+      - alert: NvidiaExporterDown
+        expr: absent(nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP) == 1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NVIDIA GPU exporter is down - no GPU metrics available"
+      - alert: GPUNodeUnschedulable
+        expr: kube_node_spec_unschedulable{node="k8s-node1"} == 1
+        for: 5m
+        labels:
+          severity: critical
+          subsystem: gpu
+        annotations:
+          summary: "GPU node {{ $labels.node }} is cordoned — Frigate and GPU workloads cannot schedule"
+      # The T4 is time-sliced into 100 nvidia.com/gpu slots by the
+      # `time-slicing-config` ConfigMap, wired in through the top-level
+      # devicePlugin.config block of stacks/nvidia/modules/nvidia/values.yaml.
+      # Until 2026-10-09 that block sat under `driver:` and only a manual
+      # ClusterPolicy patch kept it live, so a gpu-operator upgrade could
+      # drop the node to 1 slot (or 0 while the driver is down).
+      # max by (node) collapses the per-kube-state-metrics-pod series.
+      # 180d of history: 224 two-minute samples below 100, i.e. real GPU
+      # outages, and 1 sample in the last 60d.
+      - alert: GPUAllocatableBelowExpected
+        expr: max by (node) (kube_node_status_allocatable{resource="nvidia_com_gpu"}) < 100
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: gpu
+        annotations:
+          summary: "GPU node {{ $labels.node }} advertises {{ $value | printf \"%.0f\" }} nvidia.com/gpu slots (expected 100)"
+          description: "Time-slicing should give 100 slots. Fewer means the device plugin lost the time-slicing config (ConfigMap nvidia/time-slicing-config, referenced by ClusterPolicy cluster-policy spec.devicePlugin.config name=time-slicing-config default=any) or the driver/device plugin is not running. Check: kubectl get clusterpolicies.nvidia.com cluster-policy -o jsonpath='{.spec.devicePlugin.config}' and the nvidia-device-plugin-daemonset pod in ns nvidia. GPU pods beyond the available slots stay Pending. See docs/architecture/compute.md (GPU Workloads)."

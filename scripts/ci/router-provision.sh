@@ -3,7 +3,7 @@
 # and push the result to the Pushgateway, job router-provision, one instance per
 # router. The alerts RouterProvisionFailing, RouterProvisionStale,
 # RouterProvisionReverted and RouterProvisionWarnings read it
-# (stacks/monitoring, prometheus_chart_values.tpl).
+# (stacks/monitoring/modules/monitoring/alert_rules/infrastructure-health.yaml).
 #
 #   sh scripts/ci/router-provision.sh sofia|london
 #

@@ -131,7 +131,7 @@ enabled, and reads the end date of the client certificate in `~/.kube/config`.
 It writes `devvm_credential_valid` and
 `devvm_credential_expiry_timestamp_seconds` (labels `user`, `credential`) to
 the textfile collector. Rules in the `DevVM` group of
-`stacks/monitoring/.../prometheus_chart_values.tpl`:
+`stacks/monitoring/.../alert_rules/devvm.yaml`:
 
 | Alert | Fires when |
 |---|---|

@@ -1,0 +1,25 @@
+groups:
+  - name: Traefik QUIC socket
+    rules:
+      # Traefik terminates HTTP/3 on ONE shared UDP socket per pod, sized by
+      # the node's net.core.rmem_max. On a node left at the Ubuntu default
+      # the socket lands at 425984 bytes, overflows under ACK bursts, and
+      # quic-go loses ACKs until transfers stall and die — 55 of 70 large
+      # downloads truncated over 7 days (2026-08-29, fixed by
+      # playbooks/k8s-node-tuning.yml).
+      #
+      # This reads the counter from INSIDE the Traefik pod's network
+      # namespace, via the quic-socket-metrics sidecar. The node-exporter
+      # DaemonSet cannot see it: it runs hostNetwork=true and sat at 0 for
+      # the whole incident while the pod's own counter was at 449.
+      #
+      # Any non-zero rate is worth knowing about — these are packets the
+      # kernel threw away, and the failure they cause is silent.
+      - alert: TraefikQUICSocketDropping
+        expr: increase(node_netstat_Udp_RcvbufErrors{service="traefik-quic-socket-metrics"}[15m]) > 0
+        for: 5m
+        keep_firing_for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traefik pod {{ $labels.instance }} dropped UDP packets on its QUIC socket ({{ $value | printf \"%.0f\" }} in 15m) — HTTP/3 downloads will truncate silently. Check net.core.rmem_max on its node against playbooks/k8s-node-tuning.yml."

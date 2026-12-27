@@ -199,7 +199,7 @@ Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia
 
 **Dashboard** — `dashboards/rpi-sofia.json` ("RPi Sofia", Hardware folder): status, undervoltage/throttle, SoC temp, load, memory, root-fs free + read-only, network.
 
-**Alerts** (group `RPi Sofia` in `prometheus_chart_values.tpl`): `RpiSofiaDown` (`up==0`), `RpiSofiaFilesystemReadonly` (`node_filesystem_readonly{mountpoint="/"}==1` — the SD-failure signature), `RpiSofiaUndervoltage` (`increase(rpi_under_voltage_occurred[1h])>0` — edge-triggered on the sticky bit; the live `rpi_under_voltage_now` bit is too transient to catch at 1-min sampling, so it fires on a *new* brown-out and auto-resolves ~1h later instead of latching until reboot), `RpiSofiaHighTemp`.
+**Alerts** (group `RPi Sofia` in `alert_rules/rpi-sofia.yaml`): `RpiSofiaDown` (`up==0`), `RpiSofiaFilesystemReadonly` (`node_filesystem_readonly{mountpoint="/"}==1` — the SD-failure signature), `RpiSofiaUndervoltage` (`increase(rpi_under_voltage_occurred[1h])>0` — edge-triggered on the sticky bit; the live `rpi_under_voltage_now` bit is too transient to catch at 1-min sampling, so it fires on a *new* brown-out and auto-resolves ~1h later instead of latching until reboot), `RpiSofiaHighTemp`.
 
 **Recovery** — a systemd hardware watchdog (`RuntimeWatchdogSec=14s`, bcm2835 max ~15s) auto-reboots the Pi on a hard hang instead of leaving it dead for hours.
 
@@ -506,10 +506,11 @@ MySQL, PostgreSQL, and Redis images carry exact pins. Renovate lands patch and m
 
 ### Key Config Files
 
-- **Monitoring Stack**: `stacks/platform/modules/monitoring/`
-  - Prometheus scrape configs and recording rules
+- **Monitoring Stack**: `stacks/monitoring/modules/monitoring/`
+  - Prometheus scrape configs (`prometheus_chart_values.tpl`)
+  - Prometheus alert and recording rules: one file per rule group in `alert_rules/`, loaded through the `prometheus-alert-rules` ConfigMap and hot-reloaded without a Helm revision (`docs/agents/monitoring.md`, "Where Prometheus alert rules live")
   - Grafana dashboard definitions
-  - Alertmanager routing and inhibition rules
+  - Alertmanager routing and inhibition rules (`prometheus_chart_values.tpl`)
   - Uptime Kuma configuration
 
 ### Prometheus Scrape Configs
@@ -685,7 +686,7 @@ Detects the inverse of the K-series alerts: a service that **must work WITHOUT A
 
 #### East-west flow observability (Goldmane edge-aggregator) — `AggregatorDown` / `DigestFailing` (ADR-0014)
 
-Health for the durable "who-talks-to-whom" trail (Calico Goldmane → `goldmane-edge-aggregator` → CNPG `goldmane_edges` → daily `#alerts` digest; full trail in security.md + [runbooks/goldmane-flow-trail.md](../runbooks/goldmane-flow-trail.md)). The aggregator pod exposes **no `/metrics`**, so health is inferred from kube-state-metrics. Alert group `Network Observability (Goldmane)` in `prometheus_chart_values.tpl`; both route the default `slack-warning` receiver → **`#alerts`**.
+Health for the durable "who-talks-to-whom" trail (Calico Goldmane → `goldmane-edge-aggregator` → CNPG `goldmane_edges` → daily `#alerts` digest; full trail in security.md + [runbooks/goldmane-flow-trail.md](../runbooks/goldmane-flow-trail.md)). The aggregator pod exposes **no `/metrics`**, so health is inferred from kube-state-metrics. Alert group `Network Observability (Goldmane)` in `alert_rules/network-observability-goldmane.yaml`; both route the default `slack-warning` receiver → **`#alerts`**.
 
 | Alert | Expr (abridged) | For | Severity |
 |---|---|---|---|

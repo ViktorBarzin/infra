@@ -1585,7 +1585,7 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                   echo "# TYPE immich_clip_index_cached_pct gauge"
                   echo "immich_clip_index_cached_pct $pct"
                   # Consumed by ImmichSmartSearchToastColdCache in
-                  # stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl.
+                  # stacks/monitoring/modules/monitoring/alert_rules/immich-smart-search.yaml.
                   # Renaming this gauge without changing that alert leaves the
                   # alert silently never firing, so the two move together.
                   echo "# HELP immich_smart_search_index_seconds Postgres-reported time of a bare ANN scan that DOES use the vchordrq index (no owner filter, no tiebreaker). Index and cache health only; not what a user waits for. -1 means the query failed."

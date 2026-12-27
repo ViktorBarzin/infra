@@ -56,7 +56,7 @@ vault kv patch secret/basket claude_agent_token="$(vault kv get -field=api_beare
 
 ## Alerts
 
-`basket_.+` is on the `kubernetes-service-endpoints` keep allowlist. The web pod reads the Source gauges from Postgres at scrape time, so they hold across restarts. Rule group `Basket` (`prometheus_chart_values.tpl`), both `warning`:
+`basket_.+` is on the `kubernetes-service-endpoints` keep allowlist. The web pod reads the Source gauges from Postgres at scrape time, so they hold across restarts. Rule group `Basket` (`stacks/monitoring/modules/monitoring/alert_rules/basket.yaml`), both `warning`:
 
 | Alert | Fires when |
 |---|---|

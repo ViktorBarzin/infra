@@ -1,0 +1,177 @@
+groups:
+  # Added 2026-09-06 alongside retiring the 117-range Meta blocklist. That
+  # removed a control that was demonstrably working (it was stopping ~99
+  # requests/hour at the moment of removal) before its Cloudflare
+  # replacement had been proven, so these exist to make the crawl visible
+  # if it returns rather than discovering it from an outage.
+  #
+  # Thresholds are ratios against each series' own recent baseline, not
+  # absolute numbers, because normal volume here varies by two orders of
+  # magnitude between hosts.
+  - name: Scrape and traffic anomalies
+    rules:
+      # TerminalApiAuthFailure moved to the Loki ruler (loki.tf, "Terminal
+      # Lobby API") on 2026-10-07: with the source-IP allowlist gone,
+      # scanners get 401s for sending no token, and only the services' own
+      # log line separates those from a caller whose token stopped working.
+      - alert: TerminalApiBlockedSurge
+        # Requests refused before auth (CrowdSec ban or AppSec, 403) at a
+        # sustained rate: someone found the hostname and is hammering it.
+        expr: |
+          sum(rate(traefik_router_requests_total{router=~"terminal-terminal-api-.*", code="403"}[5m])) > 1
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "terminal-api is refusing {{ $value | printf \"%.1f\" }} req/s (403) for 10m. CrowdSec is refusing them; check the sources in the traefik access log and `cscli decisions list` in the crowdsec LAPI pod."
+      - alert: ScrapeVolumeAnomaly
+        # Whole-edge request rate against its own 6h average. The 2026-09-02
+        # Meta crawl ran 9,300-11,000 req/hour on top of a ~10 req/s
+        # baseline, so a sustained 3x is comfortably above noise while still
+        # catching a crawl of that size. The >2 req/s floor stops a quiet
+        # night (where 3x of almost nothing is still almost nothing) from
+        # paging.
+        #
+        # 2026-12-19: load-test routes (`*-load-test-*`) and the
+        # error-pages service excluded. A load-test route admits only the
+        # devvm, for a deliberate test (wrongmove/wrongmove-load-test-devvm,
+        # stacks/real-estate-crawler/wrongmove-load-test-window.tf). The
+        # 05:13 UTC run sent 52-70 req/s to it against an 8.5 req/s 6h
+        # average, half of them 503, and each 503 went through the
+        # error-pages middleware as a second request (39 req/s), so the
+        # edge read 114 req/s and this fired on the test alone. Error-pages
+        # requests always repeat one already counted on its origin
+        # service, so a crawl still shows on that service. Over the 7 days
+        # to 2026-12-19 the unfiltered expression held in 13 five-minute
+        # samples, the filtered one in 5; the filtered peak ratio is 4.6x.
+        expr: |
+          sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m]))
+            > 3 * avg_over_time(sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m]))[6h:5m])
+          and sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m])) > 2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Edge request rate {{ $value | printf \"%.1f\" }}/s is over 3x its 6h average for 15m — possible scrape or crawl. Check `homelab logs query` for a single host or user-agent dominating."
+      # ForgejoCrawlSurge was removed 2026-11-09. Since the 2026-10-16
+      # Anubis fold its service counter covers only the backend, which
+      # internal clients dominate, and a residential-proxy crawl adds about
+      # 0.03 req/s to it. Forgejo crawls are now alerted on from the access
+      # log: ForgejoFilterCrawlReachingBackend and ForgejoExternalClientSurge
+      # in loki.tf, group "Forgejo crawl".
+      - alert: EdgeBlockSurge
+        # A sustained 403 rate means something is being refused in volume,
+        # which is the signature of a crawl meeting CrowdSec or the edge.
+        # Useful even when total volume looks normal, because blocked
+        # requests are cheap and may not move the aggregate.
+        #
+        # READS THE ENTRYPOINT COUNTER, NOT THE SERVICE ONE, and that is the
+        # whole alert. Until 2026-09-10 this was
+        # sum(rate(traefik_service_requests_total{code="403"}[5m])) > 1 and
+        # it could never fire: a CrowdSec 403 is issued by the `crowdsec`
+        # middleware on the websecure ENTRYPOINT, so the request is refused
+        # before any service is selected and the per-service counter never
+        # increments. Measured over the 24h that contained the 2026-09-09
+        # crawl:
+        #   traefik_service_requests_total{code="403"}      max 0.008 req/s
+        #   traefik_entrypoint_requests_total{code="403"}   max 147 req/s
+        # The old threshold of 1 sat 120x above the service counter's
+        # 24-hour maximum, so an alert written to catch bulk blocking read
+        # as coverage in the alert list while being structurally incapable
+        # of firing.
+        #
+        # THRESHOLD from the entrypoint counter's own distribution over that
+        # same 24h: p50 2.5, p90 10.4, p99 79.1, max 147 req/s. 30 sits
+        # about 3x above p90 and well under the crawl, and `for: 10m` keeps
+        # a brief burst of auth 403s from paging. Note the entrypoint
+        # counter includes ordinary application 403s, which is why the floor
+        # is 30 rather than the 1 that suited a counter reading near zero.
+        expr: sum(rate(traefik_entrypoint_requests_total{code="403"}[5m])) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.1f\" }} req/s being refused with 403 for 10m — something is being blocked in bulk. Identify it before deciding whether the block is right."
+
+      - alert: DistributedCrawlDetected
+        # The direct signal, added 2026-09-10. Every other crawl alert here
+        # infers a crawl from a traffic SHAPE (a rate over its own average,
+        # a 403 volume) and therefore needs a threshold that trades misses
+        # against false alarms. This one reports that the detector itself
+        # fired, so it needs no tuning and does not move when traffic does.
+        #
+        # (The paragraph that stood here claimed "cs_alerts is a LAPI
+        # counter labelled by scenario". That single wrong word was the
+        # whole bug — see the correction note below the threshold.)
+        #
+        # `> 0` is deliberate and is not a placeholder. An overflow of
+        # viktor/distributed-crawl-range means 30 distinct addresses inside
+        # one registered prefix hit us inside the leak window, which does
+        # not happen to legitimate traffic: measured over three windows of
+        # real traffic on 2026-09-09, legitimate netblocks showed 2-3
+        # distinct addresses and crawler ranges 27-338. `for: 10m` requires
+        # the crawl to be sustained rather than a single burst.
+        #
+        # It stays firing for as long as the crawl runs, which is intended.
+        # A crawl in its fourth hour is still a crawl, and the resolve is
+        # the useful part: it says the thing stopped.
+        # CORRECTED 2026-09-16. The expression below used to be
+        #   max by (reason) (rate(cs_alerts{reason=~"viktor/.*crawl.*"}[10m])) > 0
+        # and the comment above called cs_alerts a counter. It is not:
+        #
+        #   # HELP cs_alerts Number of alerts (excluding CAPI).
+        #   # TYPE cs_alerts gauge
+        #
+        # It is a cumulative gauge of the LAPI's lifetime alert count. All
+        # three replicas read the same flat value (1,628 when this was
+        # found), so rate() over it produces a number with no physical
+        # meaning, and `> 0` trips whenever the gauge last stepped rather
+        # than while a crawl runs. Measured 2026-09-16: the rule reported
+        # 13.60 "alerts/s" and 175,039 alerts over 6h while `cscli
+        # decisions list --scope Range` had NO active decisions, the
+        # entrypoint 403 rate was 0.08 req/s and the busiest service in the
+        # cluster was a Tuya bridge at 1.06 req/s. There was no crawl.
+        #
+        # THIS IS THE THIRD ALERT IN THIS FAMILY TO READ THE WRONG SERIES.
+        # EdgeBlockSurge read the per-service 403 counter when a CrowdSec
+        # 403 only ever increments the entrypoint counter, and the captcha
+        # remediation diverted four scenarios to a decision nothing
+        # enforces. In all three the metrics looked like coverage. When
+        # writing a CrowdSec alert, check the metric TYPE at the exporter
+        # (`wget -qO- 127.0.0.1:6060/metrics | grep "# TYPE <name>"`) before
+        # putting rate() around it; promtool validates syntax, not
+        # semantics, so nothing else will catch this.
+        #
+        # cs_bucket_overflowed_total IS a genuine counter, and it is the
+        # agent-side signal — the agent is where detection happens, so an
+        # overflow means the scenario actually fired. It became scrapeable
+        # on 2026-09-10 (job crowdsec-agent; the pre-existing `crowdsec`
+        # job keeps only type=lapi pods).
+        #
+        # THRESHOLD, from the real distribution rather than a guess. The
+        # crawl of 2026-09-13/14 ran for ~38 hours and its hourly overflow
+        # counts for viktor/distributed-crawl-range were:
+        #     67h..29h before 2026-09-16 17:00: 2,8,16,7,14,14,18,13,6,5,3,
+        #                                       1,16,16,13,18,14,18,19,17,
+        #                                       17,12,11,7
+        # i.e. sustained 13-19/hr with a 19/hr peak, and 0 in every hour
+        # outside it. Quiet is a flat zero, so 5/hr sits in an empty gap:
+        # it catches the whole window and cannot be reached by background.
+        # For contrast crowdsecurity/http-crawl-non_statics, the generic
+        # scenario, peaked at 7.5/hr on an ordinary day — which is why this
+        # rule scopes to viktor/* and not to every crawl scenario.
+        #
+        # sum() not max(): cs_bucket_overflowed_total is per-AGENT and each
+        # agent parses only the traefik pod on its own node, so the crawl
+        # appears on whichever agent holds the access log. Summing is
+        # correct here, unlike the LAPI series where all replicas duplicate.
+        # job="crowdsec-agent" keeps out the crowdsec-shadow instance
+        # (stacks/crowdsec shadow.tf), which counts what the home address
+        # would trigger and bans nothing.
+        expr: sum(rate(cs_bucket_overflowed_total{job="crowdsec-agent", name=~"viktor/.*crawl.*"}[1h])) * 3600 > 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A distributed crawl is in progress: {{ $value | printf \"%.0f\" }} viktor/*crawl* bucket overflows per hour (background is 0, a real crawl sustains 13-19). `cscli decisions list --scope Range` shows which prefixes are banned."

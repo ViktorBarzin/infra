@@ -18,7 +18,7 @@
 # job-runtime has python3 baked in, so nothing installs at runtime.
 # The script is ConfigMap-mounted (tests: python3 dns_digest_test.py).
 # Each successful run PUTs dns_digest_* to the Pushgateway; the DNSDigestStale
-# and DNSDigestBlind alerts (prometheus_chart_values.tpl) fire if it stops.
+# and DNSDigestBlind alerts (alert_rules/dns-anomaly-detection.yaml) fire if it stops.
 # The HaGeZi list is about 1.8M names; the run peaks at about 210 MB.
 # =============================================================================
 

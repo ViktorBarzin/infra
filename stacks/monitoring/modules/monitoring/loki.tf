@@ -1916,7 +1916,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # crowdsec-bouncer-plugin) runs under Yaegi, where Prometheus
               # counters are not cheaply available, so its decisions are
               # structured log lines and this is where they are alerted on.
-              # Liveness lives in prometheus_chart_values.tpl instead
+              # Liveness lives in alert_rules/infrastructure-health.yaml instead
               # (CrowdSecL7BouncerNotPolling, off LAPI's per-bouncer counter).
               #
               # Fail-open means a LAPI outage is NOT an availability incident —

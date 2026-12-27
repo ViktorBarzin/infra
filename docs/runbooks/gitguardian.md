@@ -15,7 +15,7 @@ alert fixer --> alert-fixer agent run --> ignore or resolve through the API, or 
 | Poller and tests | `stacks/monitoring/modules/monitoring/gitguardian.py`, `gitguardian_test.py` |
 | CronJob, ConfigMap | `stacks/monitoring/modules/monitoring/gitguardian.tf` |
 | Token | Vault `secret/gitguardian` property `api_token`, ExternalSecret `gitguardian` in `monitoring` |
-| Alerts | `GitGuardianIncidentOpen`, `GitGuardianPollStale`, group `GitGuardian` in `prometheus_chart_values.tpl` |
+| Alerts | `GitGuardianIncidentOpen`, `GitGuardianPollStale`, group `GitGuardian` in `stacks/monitoring/modules/monitoring/alert_rules/gitguardian.yaml` |
 | Agent rules | `.claude/agents/alert-fixer.md`, section "GitGuardian incidents" |
 
 The token is a personal access token on the free plan, with scopes `incidents:read` and `incidents:write`. The free plan has no service accounts. The limit is 50 requests a minute. A poll makes one request per status and one more per 100 open incidents. The token cannot read `/v1/sources` (403), because it has no `sources:read` scope.

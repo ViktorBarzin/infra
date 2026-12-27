@@ -43,16 +43,16 @@ if ! python3 -I "$HERE/tests/garage/app_buckets_test.py"; then
   echo "FAIL: app_buckets_test.py"; FAILS=$((FAILS + 1))
 fi
 
-# 2. promtool. Cut the Garage group and the garage scrape job out of the
-# chart values (a Terraform template, so `$${` becomes `${`).
+# 2. promtool. The Garage group is one file of the monitoring stack's
+# alert_rules/. Cut the garage scrape job out of the chart values (a
+# Terraform template, so `$${` becomes `${`).
 mkdir -p "$TMP/t"
-python3 - "$TPL" "$TMP" <<'PY' || { echo "FAIL: cannot cut the Garage rules out"; exit 1; }
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Garage")" || exit 1
+python3 - "$TPL" "$TMP" "$RULES" <<'PY' || { echo "FAIL: cannot read the Garage rules"; exit 1; }
 import re, sys, yaml
 text = open(sys.argv[1]).read().replace("$${", "${")
-m = re.search(r"^      - name: Garage\n        rules:\n(.*?)(?=^      - name: )", text, re.M | re.S)
-if not m:
-    sys.exit("no Garage rule group")
-group = yaml.safe_load("- name: Garage\n  rules:\n" + re.sub(r"^ {6}", "", m.group(1), flags=re.M))[0]
+group = yaml.safe_load(open(sys.argv[3]))["groups"][0]
 names = [r["alert"] for r in group["rules"]]
 want = ["GarageDown", "GarageDiskFull", "GarageBackupStale", "GarageBackupNeverRun"]
 if names != want:

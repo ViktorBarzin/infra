@@ -48,7 +48,7 @@ Escalations also have a budget: at most 3 in 24 hours. The rest wait in `pending
 | Off switch per alert | `stacks/notify/files/agent.py`, the page's **Agent** button |
 | Thread opener | `scripts/t3-escalate`, installed by `playbooks/devvm.yml` (tag `alert-fixer`) |
 | GitGuardian incidents | `GitGuardianIncidentOpen`, one instance per open incident, closed through the GitGuardian API; `docs/runbooks/gitguardian.md` |
-| Alerts on the fixer | `AlertFixerPollStale`, `AlertFixerBacklogStuck` in `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`, group "Application Health" |
+| Alerts on the fixer | `AlertFixerPollStale`, `AlertFixerBacklogStuck` in `stacks/monitoring/modules/monitoring/alert_rules/application-health.yaml` (group "Application Health") |
 
 The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://notify-adapter.notify.svc.cluster.local:8080`, the Prometheus, Loki and Alertmanager URLs, and `ALERT_FIXER_SSH_KEY`, `ALERT_FIXER_SSH_KNOWN_HOSTS`, `ALERT_FIXER_SSH_TARGET` (files under `/secrets/alert-fixer-ssh`).
 

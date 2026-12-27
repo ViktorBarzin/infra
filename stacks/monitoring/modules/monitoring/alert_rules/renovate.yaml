@@ -1,0 +1,92 @@
+groups:
+  - name: "Renovate"
+    rules:
+      # stacks/renovate pushes renovate_last_success_timestamp_seconds to
+      # Pushgateway after every run that exits 0 (job="renovate",
+      # instance="infra"; hand-started test runs use another instance).
+      # Quiet while the CronJob is suspended (the kill switch), and for 13h
+      # after it is unsuspended, so a resume gets one full window to
+      # produce a success before this fires (2026-10-19; it fired right
+      # after every unsuspend before). max_over_time rather than changes()
+      # because a kube-state-metrics restart starts a new series, which
+      # changes() would not see as a transition. Needs
+      # kube_cronjob_spec_suspend in the KSM keep regex above.
+      # Window 13h since the CronJob moved from every 10 minutes to every
+      # 6 hours (2026-10-15): it tolerates one skipped run (etcd slow or a
+      # Woodpecker pipeline running) and fires when two in a row fail.
+      # Runbook: docs/runbooks/renovate.md.
+      - alert: RenovateNotSucceeding
+        expr: |
+          (
+            (time() - max(renovate_last_success_timestamp_seconds{job="renovate", instance="infra"})) > 46800
+            or
+            absent(renovate_last_success_timestamp_seconds{job="renovate", instance="infra"})
+          )
+          unless on() (max(max_over_time(kube_cronjob_spec_suspend{namespace="renovate", cronjob="renovate"}[13h])) == 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its CronJob has not been suspended in that time"
+          description: "renovate_last_run_exit_code shows the last outcome (75 = skipped because a Woodpecker pipeline was running, 1 = Renovate exited non-zero or a repository aborted with external-host-error). kubectl -n renovate get jobs; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md"
+      # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
+      # bump's verify to a manual-event pipeline through a ConfigMap
+      # woodpecker/renovate-rails-<n>, which the verify deletes after its
+      # verdict. The hourly cron renovate-rails-redispatch (Woodpecker
+      # repo 1) restarts verifies that ended early and pushes these
+      # metrics (job="renovate-rails-redispatch", scripts/renovate-rails
+      # handoff_metrics). A verify takes 10-60 minutes, so a hand-off
+      # older than 4h has failed several redispatches: the bump is live
+      # and nobody has judged it. Runbook: docs/runbooks/renovate.md "Rails".
+      - alert: RenovateRailsHandoffStuck
+        expr: max(renovate_rails_handoff_oldest_age_seconds{job="renovate-rails-redispatch"}) > 14400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A Renovate rails hand-off has had no verdict for {{ $value | humanizeDuration }}"
+          description: "kubectl -n woodpecker get cm -l renovate-rails/handoff=true -L verify_pipeline names it and its last verify pipeline (ci.viktorbarzin.me/repos/1/pipeline/<n>). Read that pipeline's verify step; each failed run also posted to Slack. Runbook: docs/runbooks/renovate.md, Rails."
+      - alert: RenovateRailsRedispatchStale
+        expr: |
+          (time() - max(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})) > 10800
+          or
+          absent(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The hourly Renovate rails redispatch has not reported for 3h"
+          description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
+      # One-way apps (infra#189, renovate/one-way.json): when a bump of an
+      # app whose data migrates one way fails its apply or its checks, the
+      # rails keep it instead of reverting (a revert took Nextcloud and
+      # Langfuse down) and push this timestamp (scripts/renovate-rails,
+      # outcome 5). The app is live on a version that failed, so this
+      # pages Viktor (Phone, switched on at notify.viktorbarzin.me). It
+      # fires for an hour after each such run; the event lane sends it once.
+      - alert: RenovateRailsOneWayHeld
+        expr: (time() - max(renovate_rails_one_way_hold_timestamp_seconds{job="renovate-rails"})) < 3600
+        labels:
+          severity: critical
+          lane: event
+        annotations:
+          summary: "Renovate rails kept a failed bump of a one-way app instead of reverting it"
+          description: "A Renovate bump of an app in renovate/one-way.json failed its apply or verify checks. Its previous version cannot read the data the bump migrated, so the rails kept it on master and live and filed a broken issue titled 'Renovate rails kept a one-way bump that failed: <bump>' on viktor/infra; work it there. Slack #alerts has the failed checks and the snapshot taken before the apply. Fix forward; do not pin the old version again without restoring that snapshot. Runbook: docs/runbooks/renovate.md, Rails."
+      # The renovate-cloud-apps CronJob (Cloud Users' App repos, Cloud B13)
+      # runs every 2 hours, so 7h is three runs in a row that did not
+      # succeed (the etcd calm gate skips count as not succeeding). Quiet
+      # while that CronJob is suspended, as above.
+      - alert: RenovateCloudAppsNotSucceeding
+        expr: |
+          (
+            (time() - max(renovate_last_success_timestamp_seconds{job="renovate", instance="cloud-apps"})) > 25200
+            or
+            absent(renovate_last_success_timestamp_seconds{job="renovate", instance="cloud-apps"})
+          )
+          unless on() (max(max_over_time(kube_cronjob_spec_suspend{namespace="renovate", cronjob="renovate-cloud-apps"}[7h])) == 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Renovate for Cloud App repos has not completed a successful run in 7h, and its CronJob has not been suspended in that time"
+          description: "Cloud Users' dependency updates are not landing. renovate_last_run_exit_code{instance=\"cloud-apps\"} shows the last outcome. kubectl -n renovate get jobs -l app=renovate-cloud-apps; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md, Cloud App repos"

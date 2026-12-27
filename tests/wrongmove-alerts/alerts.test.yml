@@ -1,6 +1,5 @@
-# promtool unit tests for the Wrongmove alert group (stacks/monitoring
-# prometheus_chart_values.tpl, "- name: Wrongmove"). tests/wrongmove-alerts.test.sh
-# cuts the group out into wrongmove.rules.yml and runs these with promtool.
+# promtool unit tests for the Wrongmove alert group (stacks/monitoring/modules/monitoring/alert_rules/wrongmove.yaml).
+# tests/wrongmove-alerts.test.sh copies it to wrongmove.rules.yml and runs these with promtool.
 # Every web pod exports the same gauges, read from Postgres; promtool starts
 # time() at 0.
 rule_files:

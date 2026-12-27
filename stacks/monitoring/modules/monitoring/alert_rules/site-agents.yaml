@@ -1,0 +1,16 @@
+groups:
+  - name: Site agents
+    rules:
+      - alert: SiteAgentSyncStale
+        # Each site router's site-agent long-polls stacks/wifi every 50 s;
+        # the app records the last sync per site, and only for sites that
+        # have synced. No sync for 10 minutes means that router runs on its
+        # last saved state and registry changes do not reach it.
+        expr: time() - max by (site) (wifi_site_last_sync_timestamp_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: site-agent
+        annotations:
+          summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
+          description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on devices.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."

@@ -1,0 +1,37 @@
+groups:
+  # Scale-to-zero (ADR-0022): enrolled services' Uptime Kuma monitors are
+  # SHALLOW by design (Sablier's ignoreUserAgent answers probes 200 while
+  # the app sleeps), so the one deep failure mode — a wake that never
+  # becomes ready — must alert from kube-state signals instead. Scoped to
+  # deployments carrying the sablier.enable label (exported via the KSM
+  # metricLabelsAllowlist above).
+  - name: Scale-to-zero (Sablier)
+    rules:
+      # An enrolled deployment was woken (desired > 0) but has had
+      # unavailable replicas for 5m — someone knocked, the app tried to
+      # start, and it can't (bit-rotted image, dead DB creds, OOM). This
+      # is invisible to the shallow monitor, which keeps answering 200.
+      - alert: SablierWakeFailed
+        expr: |
+          kube_deployment_status_replicas_unavailable > 0
+          and on(namespace, deployment) kube_deployment_spec_replicas > 0
+          and on(namespace, deployment) kube_deployment_labels{label_sablier_enable="true"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scale-to-zero wake failed: {{ $labels.namespace }}/{{ $labels.deployment }} woke but is not becoming ready"
+          description: "The sablier-enrolled deployment was scaled up by a request but has unavailable replicas for 5m+. Its Uptime Kuma monitor stays GREEN (probe exclusion answers 200) — this alert is the only deep signal. `kubectl -n {{ $labels.namespace }} describe deploy {{ $labels.deployment }}`."
+      # Sablier itself down: failOpen means RUNNING apps stay reachable,
+      # but sleeping (parked) apps 503 on first visit until it returns —
+      # same posture as the pre-Sablier hand-parked state, so warning.
+      - alert: SablierDown
+        expr: |
+          kube_deployment_status_replicas_available{namespace="sablier",deployment="sablier"} < 1
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sablier (scale-to-zero wake layer) has no available replica — sleeping services cannot wake"
+          description: "Enrolled services that are currently running are unaffected (plugin failOpen), but parked ones 503 on first request until Sablier recovers. `kubectl -n sablier describe deploy sablier`."

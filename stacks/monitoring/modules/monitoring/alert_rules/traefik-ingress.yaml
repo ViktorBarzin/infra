@@ -1,0 +1,297 @@
+groups:
+  - name: "Traefik Ingress"
+    rules:
+      - alert: TraefikDown
+        expr: up{job="traefik"} == 0
+        # 5m (was 2m): a routine Traefik roll — Keel patch auto-upgrade or a
+        # terragrunt apply — cycles all 3 replicas in ~2min, during which a
+        # terminating pod's scrape target lingers at up==0 and tripped this
+        # critical alert every upgrade (e.g. 3.7.7->3.7.8, 2026-07-15). 5m
+        # rides out any normal rolling update; a genuine total-ingress
+        # outage persists well past 5m and still fires.
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Traefik pod {{ $labels.instance }} is down"
+
+      # Traefik healthy, and nothing able to reach it. This is the hole
+      # TraefikDown above cannot see, and the comment on it is wrong about
+      # this case: a total-ingress outage does NOT always show as up == 0.
+      # In all three outages below every Traefik pod stayed Ready and
+      # scraped fine while the LoadBalancer path on 443 refused connections.
+      #
+      # THE FAILURE MODE. websecure/TCP:443 and websecure-http3/UDP:443
+      # share a port NUMBER, and Kubernetes uses `port` as the
+      # strategic-merge key for Service.spec.ports. A helm upgrade of the
+      # traefik release corrupts the TCP entry on that key: on 2026-08-31 it
+      # was deleted outright, and on 2026-09-03 it came back with
+      # targetPort=websecure-http3, a named port the pod does not have
+      # (its ports are web/8000 and websecure/8443). Either way kube-proxy
+      # has no backend for 443 and every ingress refuses. The long comment
+      # in stacks/traefik/modules/traefik/main.tf carries the detail and the
+      # `kubectl patch --type=json` recovery, which bypasses merge keys.
+      #
+      # BACKTESTED, because a rule that exists is not a rule that fires.
+      # `max(probe_success{job="blackbox-authentik-walloff"})` over 7 days at
+      # a 1m step gives exactly three all-targets-down episodes, and each one
+      # starts within ~2 min of a traefik helm revision:
+      #
+      #   revision 72  2026-08-31 11:17:22Z -> 11:19-11:22    3 min
+      #   revision 75  2026-09-01 07:46:19Z -> 07:47-10:36  169 min, unnoticed
+      #   revision 76  2026-09-03 04:54:29Z -> 04:56-04:57    1 min, hand-patched
+      #
+      # Three upgrades, three outages. The 1-minute one is short only because
+      # somebody was watching the apply; the 169-minute one is what this
+      # costs unattended, and nothing alerted for any of them.
+      #
+      # Zero isolated false-positive samples in those 7 days (9,929 samples,
+      # 3 episodes, no singletons outside them), so `for: 2m` is affordable.
+      # It catches the 3-minute and 169-minute episodes. A 1-minute episode
+      # is deliberately allowed to pass: at 1m scrape it cannot be
+      # distinguished from one bad probe round, and an outage nobody
+      # interrupts does not stay 1 minute long.
+      #
+      # WHY THIS JOB. Its name is about the Authentik walling-off guard, but
+      # its probes are ordinary HTTPS requests through the shared 443 path,
+      # which is what makes the AGGREGATE meaningful: one target at 0 is that
+      # app's problem, every target at 0 at once is the path they share.
+      # `max()` and not `min()` for the same reason — two of these targets
+      # (insta2spotify, instagram-poster) sit at probe_success 0 in steady
+      # state, so `min()` would fire forever.
+      #
+      # REJECTED, having measured it: traefik_entrypoint_requests_total on
+      # the websecure entrypoint. It does not drop during these outages. The
+      # entrypoint listens on 8443 inside the pod and in-cluster clients
+      # (cloudflared, probes, service-to-service) reach the ClusterIP
+      # directly, so request rate stayed above 0.05/s throughout 2026-09-03
+      # with zero samples below it. Only the LoadBalancer path was broken.
+      - alert: IngressAllTargetsUnreachable
+        expr: max(probe_success{job="blackbox-authentik-walloff"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Every ingress probe target is unreachable — the shared 443 path is down"
+          description: >-
+            No blackbox target answers over HTTPS, so this is the path they
+            share rather than any one app. Traefik's pods are probably Ready
+            and TraefikDown silent. Check the Service first:
+            `kubectl get svc -n traefik traefik -o json | jq '.spec.ports'`
+            — websecure/TCP:443 must have targetPort `websecure`, and a
+            recent `helm history traefik -n traefik` revision is the usual
+            trigger. Recover with
+            `kubectl patch svc -n traefik traefik --type=json
+            -p '[{"op":"replace","path":"/spec/ports/2/targetPort","value":"websecure"}]'`
+            after confirming the index, then re-check the mapping.
+
+      # The detector going away must not read as healthy. max() over an empty
+      # selector returns NO series, so the rule above evaluates to nothing and
+      # goes silent — the same absence trap the Loki rules hit needing
+      # `or vector(0)`. If the probe job is renamed or its targets removed,
+      # this fires instead of leaving a comfortable silence.
+      - alert: IngressReachabilityProbesAbsent
+        expr: absent(up{job="blackbox-authentik-walloff"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingress reachability probes are gone — IngressAllTargetsUnreachable cannot fire"
+          description: >-
+            The blackbox-authentik-walloff scrape job has no series, so the
+            total-ingress-outage detector has nothing to evaluate. Restore
+            the job or repoint the alert at whatever replaced it.
+      # Detects a Traefik replica whose K8s Ingress informer cache has gone
+      # stale — pod reloads at a fraction of the rate of peers, returns 404
+      # for ingresses it never re-listed. Pattern observed 2026-05-12 when
+      # pod traefik-db7696fbf-k42wp came back after a SIGTERM with only 6
+      # routers vs 119 on healthy peers (11 vs 145 config reloads). Symptom:
+      # ~33% of requests to viktorbarzin.me hosts returned a Go-style
+      # "404 page not found" depending on which replica kube-proxy picked.
+      # Remediation: `kubectl -n traefik delete pod <stale-pod>` — the
+      # Deployment recreates it with a fresh informer cache. PDB
+      # minAvailable=2 keeps the other two replicas serving.
+      # 30m rate window lets stale (deleted) pod series age out quickly;
+      # `for: 1h` tolerates startup ramp-up but catches sustained drift.
+      # The `min(rate) > 0.0005` guard filters out both stale-zero series
+      # (recently-deleted pods linger with rate=0) and fresh pods that
+      # haven't accumulated samples — bug pattern rate (~0.00076 ≈ 2.75/hr
+      # in the 2026-05-12 incident) sits comfortably above the floor.
+      - alert: TraefikReplicaConfigStale
+        expr: |
+          (
+            max(rate(traefik_config_reloads_total[30m]))
+            /
+            min(rate(traefik_config_reloads_total[30m]))
+          ) > 5
+          and min(rate(traefik_config_reloads_total[30m])) > 0.0005
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traefik replica config divergence: max/min reload rate = {{ $value | printf \"%.1f\" }}x"
+          description: "One Traefik replica is reloading config much less than its peers — likely a stale K8s informer cache returning 404 for ingresses. Identify the stale pod by comparing `traefik_config_reloads_total` across pods and delete it: `kubectl -n traefik delete pod <pod-name>`."
+      # Authentik '/' router 5xx — the episodic blank-login-screen + 30s-hang
+      # signature: all 3 goauthentik-server pods go NotReady together during a
+      # PG/pgbouncer transient, so Traefik has no healthy backend → 502/503/504.
+      # Needs traefik_router_requests_total (kept by the narrowed drop-regex in
+      # extraScrapeConfigs). Router name is verified live; it changes only if the
+      # authentik '/' ingress is renamed. 5% over 5m with a 0.1 req/s traffic
+      # floor so it doesn't fire on idle/just-restarted Prometheus.
+      - alert: AuthentikRootRouter5xxHigh
+        expr: |
+          sum(rate(traefik_router_requests_total{router="authentik-authentik-authentik-viktorbarzin-me@kubernetes",code=~"50[234]"}[5m]))
+          / sum(rate(traefik_router_requests_total{router="authentik-authentik-authentik-viktorbarzin-me@kubernetes"}[5m])) * 100 > 5
+          and sum(rate(traefik_router_requests_total{router="authentik-authentik-authentik-viktorbarzin-me@kubernetes"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "authentik '/' router 5xx rate {{ $value | printf \"%.1f\" }}% — episodic backend-unavailable (blank login / 30s hang)"
+          description: "The authentik UI '/' router is returning 502/503/504 — all 3 goauthentik-server pods are likely NotReady together during a PG/pgbouncer transient. Check `kubectl -n authentik get endpointslices` (should never be empty) and CNPG health."
+      - alert: HighServiceErrorRate
+        # Load-test routes (`*-load-test-*`, a deliberate test from the
+        # devvm, stacks/real-estate-crawler/wrongmove-load-test-window.tf)
+        # are left out, as in ScrapeVolumeAnomaly and IngressTTFB. Their
+        # own service is excluded by name, but every 5xx they return is
+        # ALSO counted on traefik-error-pages-errorpage-service (the errors
+        # middleware fetches the themed page), whose ratio is always ~100%
+        # and which carries no route label. So the load-test routers' 500-504
+        # (traefik_router_requests_total keeps the route) are subtracted
+        # from the error-pages series. error-pages itself stays in: a
+        # backend with no endpoints shows its 503s ONLY there (the frigate
+        # and matrix outages of 2026-12-10/12 did; both still match).
+        # Added 2026-12-19: a Wrongmove load test at 18:30-18:45 UTC put
+        # 0.76 req/s of 503s on the load-test route (1.2% of 63 req/s) and
+        # the same 0.76 req/s on error-pages, which fired both rules.
+        expr: |
+          (
+            (
+              (sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+              or sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+            )
+            / (
+              (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+              or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+            )
+            * 100
+          ) > 10
+          and (
+            (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+            or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+          ) > 0.1
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "5xx rate on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}% (threshold: 10%)"
+      - alert: HighService4xxRate
+        # `.*catchall-error-pages.*` is excluded because that IngressRoute
+        # is the wildcard `HostRegexp(^(.+\.)?viktorbarzin\.me$)` handler
+        # — its entire purpose is to return 404 for unmatched hostnames
+        # (typos + scanner traffic), so its 4xx rate is permanently ~100%.
+        # Without this exclusion the alert is a perpetual false positive.
+        #
+        # Forgejo's 401s are left out of the numerator (other 4xx codes on
+        # it still count). Nearly all of them are Woodpecker calling
+        # /api/v1/version without credentials (47 of the 50 401s in the
+        # hour to 13:00 on 2026-09-27), plus git's normal ask-then-send-
+        # credentials handshake. They are 20-30% of Forgejo's traffic
+        # overnight, so the ratio sat on the 30% threshold and fired at
+        # 02:00 on 2026-09-27; excluding them, the 7-day backtest fires 0
+        # times for Forgejo and unchanged for every other service.
+        expr: |
+          (
+            (
+              sum(rate(traefik_service_requests_total{code=~"4..", service!~".*nextcloud.*|.*grafana.*|.*linkwarden.*|.*claude-memory.*|.*catchall-error-pages.*|.*forgejo.*"}[5m])) by (service)
+              or
+              sum(rate(traefik_service_requests_total{code=~"4..", code!="401", service=~".*forgejo.*"}[5m])) by (service)
+            )
+            / sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*grafana.*|.*linkwarden.*|.*claude-memory.*|.*catchall-error-pages.*"}[5m])) by (service)
+            * 100
+          ) > 30
+          and sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*grafana.*|.*linkwarden.*|.*claude-memory.*|.*catchall-error-pages.*"}[5m])) by (service) > 0.1
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 15m
+        # keep_firing_for: scanner/probe bursts push a low-traffic service's
+        # 4xx ratio over 30% and back — 3 fire/resolve pairs in 7 days
+        # (measured 2026-08-10).
+        keep_firing_for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "4xx rate on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}% (threshold: 30%)"
+      - alert: HighServiceLatency
+        # 2026-12-21: agent-pool (CLIProxyAPI, ADR-0052) excluded, as in
+        # IngressTTFB*. Its requests are model calls, so the mean is
+        # generation time: in the 12h to 2026-12-21 ~19:00 UTC (8.5k
+        # requests) the 5m mean had median 6.1s, max 28.8s, and sat over
+        # 10s in 39 of 720 minutes. Availability is covered by
+        # IngressUpstreamDown and Uptime Kuma `[Internal] agent-pool`.
+        expr: |
+          (
+            sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
+            / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
+          ) > 10
+          and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Avg latency on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}s (threshold: 10s)"
+      - alert: TLSCertExpiringSoon
+        expr: (traefik_tls_certs_not_after - time()) / 86400 < 7
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "TLS cert {{ $labels.cn }} expires in {{ $value | printf \"%.0f\" }} days"
+      - alert: TLSCertRenewalOverdue
+        expr: (traefik_tls_certs_not_after - time()) / 86400 < 30
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS cert {{ $labels.cn }} expires in {{ $value | printf \"%.0f\" }} days — renewal may have failed (LE certs valid 90d, renewed at 60d)"
+      # Post-quantum plan, step 1 (docs/plans/2026-12-06-post-quantum-hardening.md).
+      # Job traefik-pq-tls probes Traefik directly. The left side fires
+      # with the group Traefik chose when it is not the hybrid ML-KEM
+      # group; `or on() absent(...)` fires when the probe has no TLS
+      # answer at all (probe failing, job or exporter gone).
+      - alert: TraefikPQKeyExchangeMissing
+        expr: |
+          max by (key_exchange) (probe_tls_key_exchange_info{job="traefik-pq-tls", key_exchange!="X25519MLKEM768"})
+          or on() absent(probe_tls_key_exchange_info{job="traefik-pq-tls"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traefik TLS key exchange is {{ or $labels.key_exchange \"unknown (no TLS answer)\" }}, not X25519MLKEM768"
+          description: "The traefik-pq-tls blackbox probe of https://headscale.viktorbarzin.me/health (Traefik at 10.0.20.203, no Cloudflare) has not negotiated the hybrid post-quantum group X25519MLKEM768 for 30m. Traffic recorded now could be decrypted later by a quantum computer. A classical group (X25519, CurveP256) means Traefik stopped offering ML-KEM: Traefik has no TLSOption today and uses Go's defaults, so check for a new TLSOption whose curvePreferences leave out X25519MLKEM768, and the Traefik version. Unknown means the probe got no TLS answer: check probe_success{job=\"traefik-pq-tls\"}, the blackbox-exporter pod (it must be v0.30.0 or later to export probe_tls_key_exchange_info) and headscale. Test by hand: `openssl s_client -groups X25519MLKEM768 -connect 10.0.20.203:443 -servername headscale.viktorbarzin.me`."
+      - alert: TraefikHighOpenConnections
+        expr: sum(traefik_service_open_connections) by (service) > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} has {{ $value | printf \"%.0f\" }} open connections (threshold: 500)"
+      - alert: ForwardAuthFallbackActive
+        expr: |
+          (
+            kube_deployment_spec_replicas{namespace="poison-fountain", deployment="poison-fountain"} > 0
+            and (kube_deployment_status_replicas_available{namespace="poison-fountain", deployment="poison-fountain"} or on() vector(0)) < 1
+          ) or (
+            kube_deployment_status_replicas_available{namespace="authentik", deployment="goauthentik-server"} or on() vector(0)
+          ) < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ForwardAuth fallback active — check Poison Fountain and Authentik availability"
+      # MailServerDown, HackmdDown, PrivatebinDown moved to "Application Health" group
+      # New Tailscale client moved to "Infrastructure Health" group
