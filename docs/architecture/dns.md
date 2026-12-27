@@ -658,7 +658,7 @@ The Device registry (the wifi app, `stacks/wifi`, ADR-0059) holds one name per *
 | `technitium-zone-sync` | `*/30 * * * *` | technitium | Creates replica zones and resyncs them; keeps NOTIFY settings and the `viktorbarzin.me` SOA timers |
 | `technitium-password-sync` | `0 */6 * * *` | technitium | Vault-rotated PG password → Technitium config, configure PG logging on all three instances |
 | `technitium-blocking-sync` | `20 */6 * * *` | technitium | Copy the primary's block lists, Advanced Blocking and Drop Requests configs to the replicas; install the replicas' query-log app |
-| `dns-anomaly-monitor` | `*/30 * * * *` | technitium | Last-hour dashboard stats summed over all three instances → Pushgateway |
+| `dns-anomaly-monitor` | `25 * * * *` | technitium | Last-hour dashboard stats summed over all three instances → Pushgateway |
 | `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
 | `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
 | `technitium-static-records` | `35 * * * *` | technitium | Internal-only A records for names served by a LoadBalancer rather than an Ingress (currently `turn`) |
@@ -741,7 +741,7 @@ The zone-sync CronJob (runs every 30min) pushes the following to the Prometheus 
 
 - Since 2026-12-26 these gauges are Technitium's own load (pods, VLAN 10 and 20, AdGuard Home's forwards), about 60% of the earlier volume; household DNS volume is watched by `NetsecAghStale`.
 - `DNSQueryRateDropped`: under 10% of the median of the last 24 hours (a median, so the end of a flood does not read as a drop and a long outage keeps firing). `DNSHighErrorRate`: more than 100 SERVFAIL in the last hour that are also more than 2% of its queries (one client looking up dead domains reaches 100 at about 0.5%; real outages ran at 4.4% or more).
-- `DNSAnomalyMonitorDown` / `DNSAnomalyMonitorStale`: the monitor cannot read every instance, or has not reported for 2h.
+- `DNSAnomalyMonitorDown` / `DNSAnomalyMonitorStale`: the monitor cannot read every instance, or has not reported for 3h (it runs hourly).
 
 History. Until 2026-11-04 the monitor ran in the monitoring namespace and called `/api/stats/get` (a path Technitium 15.x no longer serves) with an empty token. jq turned the `invalid-token` reply into zeros, so it reported 0 queries for at least 180 days and none of its alerts could fire. The 2x spike rule and the 50% drop rule were removed rather than revived (Viktor): replayed over the 7 days before, they would have fired in 13 half-hour windows, none of them an outage. The top-domains "DGA" heuristic was dropped too; `dns-digest` checks every name against a threat feed instead.
 
