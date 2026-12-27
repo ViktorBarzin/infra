@@ -25,6 +25,7 @@ flowchart LR
 | Queue, cache, sessions | Postgres. `VALKEY_URL` is empty, which GlitchTip supports, so the stack does not use the shared Redis |
 | Uploads | Source maps, ProGuard mappings and debug files on `glitchtip-uploads-encrypted` (`proxmox-lvm-encrypted`, 1Gi, autoresized to 10Gi) at `/code/uploads` |
 | Retention | `GLITCHTIP_RETENTION_DAYS=90`. Events, transactions, logs, uptime checks and files inherit it |
+| Uptime monitoring | Off since 2026-12-26 (`GLITCHTIP_ENABLE_UPTIME=false`). When on, GlitchTip schedules a check every second even with no monitors, about 27 statements/s and 85% of GlitchTip's WAL with the queue in Postgres. Uptime Kuma and Gatus watch the services |
 
 ## Ingest
 
