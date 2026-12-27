@@ -34,6 +34,17 @@
       ],
       "matchNewValue": "43.4.0",
       "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-27 pipeline #8727: stack langfuse failed after this bump: its verify checks failed (scripts/verify/run exit 3) (commit 318f85ed)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "langfuse/langfuse"
+      ],
+      "matchNewValue": "4.106.0",
+      "enabled": false
     }
   ]
 }
