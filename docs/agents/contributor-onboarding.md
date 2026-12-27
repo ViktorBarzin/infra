@@ -68,3 +68,60 @@ curl -X POST -H "Authorization: token $TOK" -H 'Content-Type: application/json' 
 ```
 
 3. Leave the clone on clean `master` so the hourly refresh keeps working.
+
+## GPU jobs (emo)
+
+emo runs GPU work himself in his namespace `emo` (Viktor, 2026-12-27, infra#287:
+"He should be allowed to use the gpu"). His default kubectl context
+(`emo-browser@homelab`, a ServiceAccount token) is admin there, so his agent
+needs no browser sign-in and no one else. The rest of the cluster stays
+read-only for him.
+
+The card is one Tesla T4 (15,360 MiB) on k8s-node1, shared with frigate,
+immich, claude-memory, the tv Transcoder and llama-swap
+(`docs/adr/0016-gpu-vram-extended-resource-budget.md`). The rules that keep
+that sharing fair are enforced, not trusted:
+
+- **Declare a seat.** A pod that requests `nvidia.com/gpu: 1` must also set
+  `viktorbarzin.me/gpumem: <MiB>`, or Kyverno rejects it. The node advertises
+  15,000 MiB of seats; see what is free with
+  `kubectl describe node k8s-node1 | grep gpumem` (allocated vs 15k). A seat
+  larger than what is free leaves the pod Pending; it does not evict the
+  other `gpu-workload` tenants.
+- **Priority is fixed.** Kyverno gives every GPU pod `gpu-workload`. The
+  `priority-classes` ResourceQuota in `emo` refuses any pod at another class
+  (such as `gpu-workload-first`), so a job here cannot evict other GPU tenants.
+- **The seat is a reservation, not a cap.** A job may burst above its seat into
+  free VRAM. If the card runs short (free below 1,536 MiB, a tenant Pending on
+  gpumem, or a CUDA out-of-memory error), `gpu-vram-watchdog` deletes the pod
+  most over its seat, so a job that bursts can be killed. Check real free VRAM
+  first with `nvidia-smi` inside the pod; llama-swap is usually idle but loads
+  about 6-7 GiB when called.
+- **Run Jobs, not services.** Use a `Job` with `activeDeadlineSeconds` and
+  `ttlSecondsAfterFinished`, copy results out with `kubectl cp`, then delete
+  it. A pod that holds a seat for days blocks other tenants' rollouts; a
+  standing GPU service needs a seat in the ADR-0016 seating chart, so ask
+  Viktor.
+
+Skeleton (nodeSelector, toleration and seat are the parts that matter):
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata: {name: hunyuan3d, namespace: emo}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 7200
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: {nvidia.com/gpu.present: "true"}
+      tolerations: [{key: nvidia.com/gpu, operator: Exists}]
+      containers:
+      - name: run
+        image: <cuda image>
+        command: ["sleep", "7000"]   # then kubectl exec / kubectl cp
+        resources:
+          limits: {nvidia.com/gpu: 1, viktorbarzin.me/gpumem: 3500}
+```
