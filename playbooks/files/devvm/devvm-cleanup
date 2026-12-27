@@ -40,17 +40,30 @@ else
   echo "    docker not installed, skipped"
 fi
 
+# Paths any running process has open, as cwd, executable, mapped file or
+# argument. A cache entry listed here is never removed.
+in_use=$( (ps -eo args; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; cat /proc/[0-9]*/maps 2>/dev/null) 2>/dev/null )
+is_in_use() { printf '%s' "$in_use" | grep -qF -- "$1"; }
+
 # ------------------------------------------------------------- uv cache ----
 # uv keeps every wheel it has ever downloaded and prunes nothing on its own.
 # wizard's was 20.2 GB. Measured by last-access time: zero bytes older than
 # 90 days, so a 90-day policy would be a no-op, and roughly 12 GB older than
 # 30, which is the window chosen.
 #
-# Deleting a cached file is safe even while a venv uses it. uv hardlinks out
+# Deleting a cached entry is safe even while a venv uses it. uv hardlinks out
 # of the cache rather than copying (705,847 files carried more than one link
 # here), so removing the cache path drops one link and the venv's own link
 # keeps the data alive. That same hardlinking is why `du` and a `find` sum
 # disagree on this directory: `find` counts every link.
+#
+# An unpacked wheel in archive-v0/<id> goes WHOLE or not at all. uv takes a
+# present entry to be complete and links every new venv from it. Until
+# 2026-12-27 this rule deleted single files, which left 281 of 650 entries
+# with their metadata but without some of their code: new venvs then
+# installed packages that could not be imported (jsonschema had only its
+# dist-info). Hardlinked files share one inode, so an import from any venv
+# keeps an entry's atime fresh. The other buckets hold one record per file.
 #
 # `uv cache prune` afterwards drops entries the age pass left dangling. Both
 # run as the owning user so cache permissions stay intact.
@@ -60,8 +73,13 @@ for home in /home/*; do
   id "$u" >/dev/null 2>&1 || continue
   [ -d "$home/.cache/uv" ] || continue
   freed_before=$(avail_kb)
-  find "$home/.cache/uv" -type f -atime +"$UV_MAX_AGE_DAYS" -delete 2>/dev/null
-  find "$home/.cache/uv" -type d -empty -delete 2>/dev/null
+  find "$home/.cache/uv" -mindepth 1 -maxdepth 1 -type d ! -name 'archive-v*' -print0 2>/dev/null \
+    | xargs -0r -I{} find {} -type f -atime +"$UV_MAX_AGE_DAYS" -delete 2>/dev/null
+  find "$home/.cache/uv"/archive-v* -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while read -r e; do
+    [ -n "$(find "$e" -type f -atime -"$UV_MAX_AGE_DAYS" -print -quit 2>/dev/null)" ] && continue
+    is_in_use "$e" || rm -rf "${e:?}"
+  done
+  find "$home/.cache/uv" -mindepth 2 -type d -empty -delete 2>/dev/null
   su -s /bin/bash -c 'command -v uv >/dev/null 2>&1 && uv cache prune' "$u" >/dev/null 2>&1
   echo "    ${u}: freed $(gib $(( $(avail_kb) - freed_before ))) GiB"
 done
@@ -86,10 +104,6 @@ CACHE_DIR_MIN_MB="${CACHE_DIR_MIN_MB:-100}"
 # relatime,lazytime, not noatime (noatime from 2026-12-17 to 12-27 made these
 # rules delete by creation date). The playbook sets the mount.
 
-# Paths any running process has open, as cwd, executable, mapped file or
-# argument. A cache entry listed here is never removed.
-in_use=$( (ps -eo args; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; cat /proc/[0-9]*/maps 2>/dev/null) 2>/dev/null )
-is_in_use() { printf '%s' "$in_use" | grep -qF -- "$1"; }
 
 step "per-user tool caches"
 for home in /home/*; do
