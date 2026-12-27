@@ -34,7 +34,7 @@ The idea: write the head out as an ordinary block with the snapshot API, put tha
 
    The running Prometheus loads it within a minute (it reloads blocks every minute) and truncates its head to the block's end. Queries over that range still return data, from the block.
 
-4. Apply the change straight away (`scripts/tg apply` from the main checkout). The gap is now the time from the snapshot to the first scrape of the new pod. Opening the TSDB took 92 s on 2026-10-15 (about 35 blocks, 80 GB).
+4. Apply the change straight away (`scripts/tg apply` from the main checkout). The gap is now the time from the snapshot to the first scrape of the new pod. Opening the TSDB took 92 s on 2026-10-15 (about 35 blocks, 80 GB). The Deployment uses `Recreate`, and the old pod's `prometheus-backup` sidecar ignores SIGTERM, so the new pod starts only after the full 300 s grace period: on 2026-12-27 the gap from snapshot to first scrape was 7 min 44 s, 5 min of it that wait.
 
 5. Remove the rest of the snapshot directory with `rm -r /data/snapshots/<name>`. It holds only hard links, so this frees no space and touches no live block.
 

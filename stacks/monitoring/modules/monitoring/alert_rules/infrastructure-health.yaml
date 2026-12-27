@@ -183,6 +183,19 @@ groups:
           severity: warning
         annotations:
           summary: "Prometheus notification errors: {{ $value | printf \"%.2f\" }}/s"
+      # Prometheus refused its last config or rules reload. It then keeps the
+      # rules it had, so an edit to alert_rules/ or prometheus.yml applies
+      # cleanly in Terraform and changes nothing live. The configmap-reload
+      # sidecar retries every few seconds, so this clears on the next good
+      # file.
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful{job="prometheus"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus rejected its last config or rules reload and is still running the previous rules"
+          description: "The prometheus-server log says why: look for 'loading groups failed' or 'Error reloading config'. Check the changed file with promtool (docs/agents/monitoring.md, 'Where Prometheus alert rules live'); a Go template that does arithmetic or a scalar compared with a scalar fails the whole reload."
       # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15).
       # CronJobFailingRepeatedly covers runs that fail; this covers runs that
       # stop happening (CronJob suspended, controller not
