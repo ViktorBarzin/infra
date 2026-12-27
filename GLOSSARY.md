@@ -121,12 +121,8 @@ The set of services on the Dell Precision that serves the **Moved apps** without
 _Avoid_: standby cluster, DR site, failover cluster
 
 **Island service**:
-A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It has the highest **Island tier**.
+A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It runs in restart group `1-critical`, so no **Twin** outranks it.
 _Avoid_: platform app, core app
-
-**Island tier**:
-The rank that decides which **Twins** keep their place on the **Island** when it runs out of room. From highest: **Island services**, user-facing apps, internal apps.
-_Avoid_: priority level, class, tier-1
 
 **Twin**:
 The copy of one Deployment of a **Moved app** that runs on the **Island**, generated from that Deployment.

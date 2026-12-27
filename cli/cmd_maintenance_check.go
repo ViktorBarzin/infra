@@ -24,7 +24,7 @@ const mtCheckUsage = `usage: homelab maintenance check
 
 Reads maintenance-apps.yaml and the live cluster and works out which
 Deployments move: every one outside the excluded namespaces that passes the
-move rules. It prints each Moved app with its Island tier and memory, each
+move rules. It prints each Moved app with its restart group and memory, each
 Twin Deployment with inline env values masked, its data copies and Secret
 copies (names and keys only), and each Deployment or namespace that stays, with the reason. Then
 it lists what blocks a window. It changes nothing and exits non-zero when
@@ -190,16 +190,10 @@ func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 	}
 
 	// What the infra stacks add.
-	objs := []struct{ resource, name, label string }{{"namespaces", mtIslandNamespace, "namespace " + mtIslandNamespace}}
-	for _, t := range mtTiers {
-		objs = append(objs, struct{ resource, name, label string }{"priorityclasses", mtTierClass(t), "PriorityClass " + mtTierClass(t)})
-	}
-	for _, obj := range objs {
-		if _, err := env.kube.Get(ctx, "", obj.resource, obj.name); errors.Is(err, errMtNotFound) {
-			block(obj.label + " does not exist (stacks/opportunistic-nodes creates it)")
-		} else if err != nil {
-			block(fmt.Sprintf("%s: %v", obj.label, err))
-		}
+	if _, err := env.kube.Get(ctx, "", "namespaces", mtIslandNamespace); errors.Is(err, errMtNotFound) {
+		block("namespace " + mtIslandNamespace + " does not exist (stacks/opportunistic-nodes creates it)")
+	} else if err != nil {
+		block(fmt.Sprintf("namespace %s: %v", mtIslandNamespace, err))
 	}
 
 	// The tunnels.
@@ -337,13 +331,13 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 	}
 	fmt.Fprintf(&b, "Moved set: %d Deployments, %s of memory (the Precision has %s)\n\n", len(rep.Set.Moved), mtHumanBytes(total), mtPrecisionMemory)
 	tab := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tab, "TIER\tMOVED APP\tMEMORY\tHOSTS")
+	fmt.Fprintln(tab, "GROUP\tMOVED APP\tMEMORY\tHOSTS")
 	for _, a := range rep.Set.Moved {
 		hosts := strings.Join(a.hosts(), ", ")
 		if hosts == "" {
 			hosts = "-"
 		}
-		fmt.Fprintf(tab, "%s\t%s\t%s\t%s\n", a.Tier, a.key(), mtHumanBytes(a.MemoryBytes), hosts)
+		fmt.Fprintf(tab, "%s\t%s\t%s\t%s\n", a.Group, a.key(), mtHumanBytes(a.MemoryBytes), hosts)
 	}
 	if err := tab.Flush(); err != nil {
 		return err
@@ -352,7 +346,7 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 
 	for _, a := range rep.Apps {
 		tw := a.Twin
-		fmt.Fprintf(&b, "== %s (%s) ==\n\nTwin Deployment:\n", tw.App.key(), tw.App.Tier)
+		fmt.Fprintf(&b, "== %s (%s) ==\n\nTwin Deployment:\n", tw.App.key(), tw.App.Group)
 		y, err := mtYAML(mtMaskEnv(tw.Deployment))
 		if err != nil {
 			return err

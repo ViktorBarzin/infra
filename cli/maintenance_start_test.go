@@ -16,7 +16,8 @@ import (
 )
 
 // start.order: design section 5's steps run in order, each app in start
-// order (tier, then namespace and Deployment).
+// order (the Authentik server, then restart group, then namespace and
+// Deployment).
 func TestMaintenanceStart_StartOrder(t *testing.T) {
 	w := newWfWorld(t)
 	var out bytes.Buffer
@@ -34,7 +35,7 @@ func TestMaintenanceStart_StartOrder(t *testing.T) {
 		"apply Pod island/island-redis",
 		"apply ConfigMap island/island-proxy",
 		"apply Pod island/island-proxy",
-		// Authentik, the island tier
+		// Authentik, first of the apps
 		"apply Secret authentik/goauthentik-twin",
 		"scale authentik/goauthentik-server 0",
 		`CREATE DATABASE "authentik" OWNER "authentik"`,
@@ -123,9 +124,9 @@ func TestMaintenanceStart_StartOrder(t *testing.T) {
 	}
 }
 
-// start.db-order: start copies every moved database in tier order, highest
-// first, so Authentik's comes before the apps that sign in through it.
-func TestMaintenanceStart_StartDBOrder_TierOrder(t *testing.T) {
+// start.db-order: start copies every moved database in start order, so
+// Authentik's comes before the apps that sign in through it.
+func TestMaintenanceStart_StartDBOrder_AuthentikFirst(t *testing.T) {
 	w := newWfWorld(t)
 	if err := mtStart(context.Background(), w.env(&bytes.Buffer{})); err != nil {
 		t.Fatalf("start: %v\n%s", err, wfDump(w.log))
@@ -503,9 +504,9 @@ func TestMaintenanceStart_PreflightBlocks(t *testing.T) {
 
 func TestMaintenanceStart_PlanBlockersRefuse(t *testing.T) {
 	w := newWfWorld(t)
-	w.planBlockers = []mtBlocker{{App: mtWindowScope, Reason: "PriorityClass maintenance-internal does not exist"}}
+	w.planBlockers = []mtBlocker{{App: mtWindowScope, Reason: "namespace island does not exist"}}
 	err := mtStart(context.Background(), w.env(&bytes.Buffer{}))
-	if err == nil || !strings.Contains(err.Error(), "1 blocker(s)") || !strings.Contains(err.Error(), "maintenance-internal") {
+	if err == nil || !strings.Contains(err.Error(), "1 blocker(s)") || !strings.Contains(err.Error(), "namespace island") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(w.log) != 0 {

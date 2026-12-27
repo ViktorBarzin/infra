@@ -35,7 +35,7 @@ func islandTestApps() []mtApp {
 		return mtRoute{Host: host, Path: path, Tunnel: tun, Auth: auth, Service: svc, ServicePort: port, TargetPort: target}
 	}
 	return []mtApp{
-		{Namespace: "authentik", Deployment: "goauthentik-server", Tier: mtTierIsland,
+		{Namespace: "authentik", Deployment: "goauthentik-server",
 			Routes: []mtRoute{
 				route("authentik.viktorbarzin.me", "/", "goauthentik-server", 80, 9000, mtAuthAnonymous),
 				route("authentik.viktorbarzin.me", "/outpost.goauthentik.io", "ak-outpost-authentik-embedded-outpost", 9000, 9000, mtAuthAnonymous),
@@ -45,26 +45,26 @@ func islandTestApps() []mtApp {
 				{Service: "goauthentik-server", Port: 80, TargetPort: 9000, HostPort: 18100, HTTP: true},
 				{Service: "goauthentik-server", Port: 443, TargetPort: 9443, HostPort: 18101},
 			}},
-		{Namespace: "kms", Deployment: "kms", Tier: mtTierUserFacing,
+		{Namespace: "kms", Deployment: "kms",
 			Routes: []mtRoute{route("kms.viktorbarzin.me", "/", "kms-web-page", 80, 80, mtAuthAnonymous)},
 			Ports:  []mtPort{{Service: "kms-web-page", Port: 80, TargetPort: 80, HostPort: 18102, HTTP: true}}},
-		{Namespace: "kms", Deployment: "kms-diag", Tier: mtTierUserFacing,
+		{Namespace: "kms", Deployment: "kms-diag",
 			Routes: []mtRoute{route("kms.viktorbarzin.me", "/diag", "kms-diag", 8080, 8080, mtAuthAnonymous)},
 			Ports:  []mtPort{{Service: "kms-diag", Port: 8080, TargetPort: 8080, HostPort: 18103, HTTP: true}}},
-		{Namespace: "learn", Deployment: "learn", Tier: mtTierUserFacing,
+		{Namespace: "learn", Deployment: "learn",
 			Routes: []mtRoute{
 				route("pages.viktorbarzin.me", "/", "learn", 80, 3000, mtAuthForward),
 				route("pages.viktorbarzin.me", "/assets/", "learn", 80, 3000, mtAuthAnonymous),
 				route("pages.viktorbarzin.me", "/prep", "learn", 80, 3000, mtAuthAnonymous),
 			},
 			Ports: []mtPort{{Service: "learn", Port: 80, TargetPort: 3000, HostPort: 18104, HTTP: true}}},
-		{Namespace: "learn", Deployment: "prep-sync", Tier: mtTierInternal,
+		{Namespace: "learn", Deployment: "prep-sync",
 			Routes: []mtRoute{route("pages.viktorbarzin.me", "/prep/api", "prep-sync", 80, 8080, mtAuthAnonymous)},
 			Ports:  []mtPort{{Service: "prep-sync", Port: 80, TargetPort: 8080, HostPort: 18105, HTTP: true}}},
-		{Namespace: "stremio", Deployment: "stremio-setup", Tier: mtTierUserFacing,
+		{Namespace: "stremio", Deployment: "stremio-setup",
 			Routes: []mtRoute{route("stremio.viktorbarzin.me", "/setup", "stremio-setup", 80, 8080, mtAuthAnonymous)},
 			Ports:  []mtPort{{Service: "stremio-setup", Port: 80, TargetPort: 8080, HostPort: 18106, HTTP: true}}},
-		{Namespace: "tatkovagradina", Deployment: "tatkovagradina", Tier: mtTierUserFacing,
+		{Namespace: "tatkovagradina", Deployment: "tatkovagradina",
 			Routes: []mtRoute{
 				route("tatkovagradina.com", "/", "tatkovagradina", 80, 3000, mtAuthAnonymous),
 				route("www.tatkovagradina.com", "/", "tatkovagradina", 80, 3000, mtAuthAnonymous),
@@ -101,8 +101,8 @@ func assertIslandPod(t *testing.T, pod corev1.Pod, name string) {
 	if s.NodeSelector["kubernetes.io/hostname"] != "dell-worker" {
 		t.Errorf("%s: nodeSelector %v", name, s.NodeSelector)
 	}
-	if s.PriorityClassName != mtPriorityClass {
-		t.Errorf("%s: priorityClassName %q", name, s.PriorityClassName)
+	if s.PriorityClassName != "" {
+		t.Errorf("%s: priorityClassName %q, want none so Kyverno sets it", name, s.PriorityClassName)
 	}
 	if pod.Labels["app.kubernetes.io/managed-by"] != mtManagedBy {
 		t.Errorf("%s: labels %v", name, pod.Labels)
@@ -673,7 +673,7 @@ func TestMtIsland_MoveSiblingNames_ParsePodPools(t *testing.T) {
 // Secret, read from Secret island-proxy-auth so no hash sits in the
 // ConfigMap.
 func TestMtIsland_IslandForwardAuth_BasicAuth(t *testing.T) {
-	apps := append(islandTestApps(), mtApp{Namespace: "owntracks", Deployment: "owntracks", Tier: mtTierUserFacing,
+	apps := append(islandTestApps(), mtApp{Namespace: "owntracks", Deployment: "owntracks",
 		Routes: []mtRoute{{Host: "owntracks.viktorbarzin.me", Path: "/", Tunnel: "sof", Auth: mtAuthBasic, BasicAuthSecret: "owntracks/basic-auth-secret",
 			Service: "owntracks", ServicePort: 80, TargetPort: 8083}},
 		Ports: []mtPort{{Service: "owntracks", Port: 80, TargetPort: 8083, HostPort: 18111, HTTP: true}}})

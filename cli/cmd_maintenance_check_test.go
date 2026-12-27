@@ -45,9 +45,6 @@ func mtReady(t *testing.T, env *mtCheckEnv, kube *fakeMtKube, ha *fakeMtHA) {
 	kube.put("", "nodes", "dell-worker", []byte(`{"metadata":{"name":"dell-worker"},"spec":{"taints":[{"key":"node-role.viktorbarzin.me/opportunistic","value":"true","effect":"NoSchedule"}]},
 		"status":{"addresses":[{"type":"InternalIP","address":"192.168.8.20"}],"conditions":[{"type":"Ready","status":"True"}]}}`))
 	kube.put("", "namespaces", "island", []byte(`{"metadata":{"name":"island"}}`))
-	for _, tier := range mtTiers {
-		kube.put("", "priorityclasses", mtTierClass(tier), []byte(`{"metadata":{"name":"`+mtTierClass(tier)+`"}}`))
-	}
 }
 
 func mtRunCheck(t *testing.T, env mtCheckEnv) (mtCheckReport, string) {
@@ -86,11 +83,10 @@ func TestMaintenance_checkReadOnly_onlyThePrecisionBlocksToday(t *testing.T) {
 			t.Fatalf("check.read-only: app blocker %+v\n%s", b, out)
 		}
 	}
-	for _, want := range []string{"plug", "node dell-worker is not in the cluster", "namespace island",
-		"PriorityClass maintenance-island", "PriorityClass maintenance-user-facing", "PriorityClass maintenance-internal"} {
+	for _, want := range []string{"plug", "node dell-worker is not in the cluster", "namespace island"} {
 		mtWantCheckBlocker(t, rep.Blockers, want)
 	}
-	if len(rep.Blockers) != 6 {
+	if len(rep.Blockers) != 3 {
 		t.Fatalf("blockers %+v", rep.Blockers)
 	}
 }
@@ -139,19 +135,19 @@ func TestMaintenance_checkReadOnly_readyClusterHasNoBlockers(t *testing.T) {
 	}
 }
 
-// check.reports-set: the moved set with tier and memory, each Twin with its
+// check.reports-set: the moved set with restart group and memory, each Twin with its
 // copies, and each stay with its reason.
 func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 	env, _, _, _ := mtCheckFixture(t)
 	_, out := mtRunCheck(t, env)
 	for _, want := range []string{
 		"Moved set: 12 Deployments, 4.1 GiB of memory (the Precision has 48 GB)",
-		"island       authentik/goauthentik-server",
-		"user-facing  vaultwarden/vaultwarden        512.0 MiB  vaultwarden.viktorbarzin.me",
-		"internal     ledger/ledger",
-		"user-facing  orders/mailer                  128.0 MiB  -",
+		"GROUP          MOVED APP",
+		"no group       vaultwarden/vaultwarden        512.0 MiB  vaultwarden.viktorbarzin.me",
+		"1-critical     ledger/ledger",
+		"2-user-facing  orders/mailer                  128.0 MiB  -",
 		"kind: Deployment", "name: vaultwarden-twin", "name: tatkovagradina-twin", "name: goauthentik-server-twin",
-		"== tatkovagradina/tatkovagradina (user-facing) ==",
+		"== orders/api (2-user-facing) ==",
 		"database tatkovagradina (owner tatkovagradina, password from Secret tatkovagradina-db-creds-twin key DB_PASSWORD)",
 		"database orders (owner orders, password from Secret orders-db-twin key url)",
 		"database authentik (owner authentik, password from Secret goauthentik-twin key AUTHENTIK_POSTGRESQL__PASSWORD)",
@@ -168,7 +164,7 @@ func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 		"  orders/worker: env QUEUE_URL (container worker) calls moved sibling Service cache.orders",
 		"  pages/sync: volume data is NFS",
 		"Note: island-proxy answers 503 on these paths, whose Deployments stay: pages.viktorbarzin.me/_state, pages.viktorbarzin.me/sync",
-		"Blockers (6)",
+		"Blockers (3)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("check.reports-set: output lacks %q", want)
@@ -229,9 +225,9 @@ func TestMaintenance_checkReadOnly_windowWideBlockers(t *testing.T) {
 		{"marker store missing", func(_ *mtCheckEnv, _ *fakeMtKube, _ *fakeMtHA, m *fakeMtMarker) {
 			m.err = errors.New(`marker store missing: no Workers KV namespace titled "maintenance-marker"`)
 		}, "marker store missing"},
-		{"a PriorityClass missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
-			k.del("", "priorityclasses", "maintenance-internal")
-		}, "PriorityClass maintenance-internal does not exist"},
+		{"island namespace missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
+			k.del("", "namespaces", "island")
+		}, "namespace island does not exist"},
 		{"tunnel secret key missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
 			mtReplaceListItem(t, k, "/secrets?owner!=helm", "tatkovagradina", "tatkovagradina-tunnel", `{"metadata":{"name":"tatkovagradina-tunnel","namespace":"tatkovagradina"},"data":{}}`)
 		}, "TUNNEL_TOKEN"},
