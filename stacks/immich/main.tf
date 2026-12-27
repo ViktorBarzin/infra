@@ -142,15 +142,17 @@ module "nfs_postgresql_base" {
   nfs_path   = "/srv/nfs/immich/postgresql-base"
 }
 
-# A ConfigMap of its own, so a change to the base script does not restart
-# the Postgres pod that mounts immich-postgresql-archive.
-resource "kubernetes_config_map" "immich_postgresql_base" {
+# Scripts of the base backup and archive probe CronJobs. A ConfigMap apart
+# from immich-postgresql-archive, which the Postgres pod mounts, so changing
+# them never restarts Postgres.
+resource "kubernetes_config_map" "immich_postgresql_backup_scripts" {
   metadata {
-    name      = "immich-postgresql-base"
+    name      = "immich-postgresql-backup-scripts"
     namespace = kubernetes_namespace.immich.metadata[0].name
   }
   data = {
-    "base-backup.sh" = file("${path.module}/files/base-backup.sh")
+    "base-backup.sh"   = file("${path.module}/files/base-backup.sh")
+    "archive-probe.sh" = file("${path.module}/files/archive-probe.sh")
   }
 }
 
@@ -2061,7 +2063,86 @@ resource "kubernetes_cron_job_v1" "postgresql_base" {
             volume {
               name = "script"
               config_map {
-                name = kubernetes_config_map.immich_postgresql_base.metadata[0].name
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Every 15 min: a restore marker for the weekly restore test, and the WAL
+# archiver's state for the ImmichWal* alerts (files/archive-probe.sh).
+resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
+  metadata {
+    name      = "postgresql-archive-probe"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "*/15 * * * *"
+    starting_deadline_seconds     = 300
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 1
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit           = 0
+        active_deadline_seconds = 300
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+            }
+            container {
+              name    = "postgresql-archive-probe"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/archive-probe.sh"]
+              env {
+                name  = "PGHOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "128Mi"
+                }
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
               }
             }
           }
