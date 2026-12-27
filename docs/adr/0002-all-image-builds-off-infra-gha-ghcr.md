@@ -42,6 +42,6 @@ October 2026 used all 2,000 private minutes, and private builds and deploys stop
 - infra and cloud-builder keep their GitHub push triggers, so the images that repair the cluster never depend on it.
 
 
-## Amendment 2026-12-27: in-cluster builds only for a run now
+## Amendment 2026-12-27: realestate-crawler builds on immovika's minutes
 
-ADR-0064 moves CI to hourly scheduled runs. Once that is built, an in-cluster build runs only for a run now that someone asked for while the private minutes are used up. A scheduled build waits for the monthly reset.
+In-cluster builds wrote 284 GB to node disks from 12-13 to 12-27, 4 to 13 GB per build, and realestate-crawler wrote 140 GB of it because it forced in-cluster builds to spare the immovika org's minutes. immovika had used 43 of its 2,000 free minutes in December. Viktor decided the crawler builds on immovika's GitHub minutes. Other repos keep the in-cluster fallback while ViktorBarzin's private minutes are out. ADR-0064 moves infra applies, not app builds, to an hourly schedule.
