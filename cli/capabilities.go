@@ -602,7 +602,7 @@ func capabilities() []capability {
 			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green", "apply", "run now", "scheduled"},
 			Detail: []string{
 				"For a rollout specifically: homelab deploy wait <ns>/<deploy>.",
-				"Infra applies in an hourly Scheduled run at :07; ci status/watch there read the last good apply, and ci run starts a Run now.",
+				"Infra applies in an hourly Scheduled run at :00; ci status/watch there read the last good apply, and ci run starts a Run now.",
 			},
 		},
 		{
@@ -929,11 +929,12 @@ func capabilities() []capability {
 				"k8s-node1", "k8s-node2", "k8s-node3", "k8s-node4", "k8s-node5", "k8s-master"},
 			Unless: []string{"proxmox", "r730", "pve", "hypervisor"},
 			Detail: []string{
-				"drain claims presence node:<name>, refuses when an evicted pod fits on no other node and names it,",
+				"drain claims presence node:<name>, simulates the scheduler with preemption, refuses when a critical or user-facing pod",
+				"        has nowhere to go, lists the nice-to-have pods that go Pending,",
 				"        switches a CNPG primary on the node to a ready replica and steps Vault down, then drains.",
 				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
 				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
-				"On a cluster near its memory requests most workers fail the room check; --dry-run names the pods.",
+				"--dry-run prints the plan, the preemptions and every pod that would go Pending, and changes nothing.",
 			},
 		},
 		{

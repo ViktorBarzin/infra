@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -237,18 +238,187 @@ type ndInput struct {
 	// (a local-path volume's kubernetes.io/hostname affinity).
 	Pinned map[string]string
 	PDBs   []policyv1.PodDisruptionBudget
+	// Groups maps a namespace to its restart-group label (ADR-0066).
+	Groups map[string]string
+	// TemplateClass maps "<Kind>/<ns>/<name>" of a ReplicaSet, StatefulSet
+	// or Job to the priorityClassName its pod template names ("" for none).
+	TemplateClass map[string]string
+	// Classes are the cluster's PriorityClasses by name.
+	Classes map[string]ndClass
 }
 
-// ndMove is one evicted pod and where the check placed it.
+// ndClass is a PriorityClass's value and whether it may preempt.
+type ndClass struct {
+	Value int32
+	Never bool
+}
+
+// ndKyvernoSkips are the namespaces the inject-priority-class-from-restart-group
+// policy leaves alone (stacks/kyverno).
+var ndKyvernoSkips = []string{"kube-system", "metallb-system", "kyverno", "calico-system", "calico-apiserver"}
+
+// ndKyvernoClass is the class the policy gives a new pod with no class:
+// guest for p-*, ci for woodpecker, else by restart group, with a -gpu twin
+// for a GPU pod of the three groups.
+func ndKyvernoClass(groups map[string]string, p corev1.Pod) string {
+	ns := p.Namespace
+	base := "critical"
+	switch g := groups[ns]; {
+	case strings.HasPrefix(ns, "p-"):
+		base = "guest"
+	case ns == "woodpecker":
+		base = "ci"
+	case g == "2-user-facing" || g == "2-must-have" || g == "3-user-facing":
+		base = "user-facing"
+	case g == "3-nice-to-have" || g == "4-nice-to-have":
+		base = "nice-to-have"
+	}
+	if base == "guest" || base == "ci" {
+		return base
+	}
+	for _, c := range p.Spec.Containers {
+		_, req := c.Resources.Requests["nvidia.com/gpu"]
+		_, lim := c.Resources.Limits["nvidia.com/gpu"]
+		if req || lim {
+			return base + "-gpu"
+		}
+	}
+	return base
+}
+
+// ndOwnerKey is "<Kind>/<ns>/<name>" of the pod's controller.
+func ndOwnerKey(p corev1.Pod) string {
+	for _, o := range p.OwnerReferences {
+		if o.Controller != nil && *o.Controller {
+			return o.Kind + "/" + p.Namespace + "/" + o.Name
+		}
+	}
+	return ""
+}
+
+// ndRecreatedPriority is the priority and preemption right of the pod its
+// controller creates after the eviction: the class its template names, or
+// the one Kyverno fills from the restart group when it names none. A pod
+// whose template or class is unknown keeps what it runs with now: until
+// every pod is recycled, many still run at a pre-ADR-0066 class.
+func ndRecreatedPriority(in ndInput, p corev1.Pod) (int32, bool) {
+	cur, curPreempt := ndPriority(p), ndCanPreempt(p)
+	tc, ok := in.TemplateClass[ndOwnerKey(p)]
+	if !ok {
+		return cur, curPreempt
+	}
+	if tc == "" {
+		if ndContains(ndKyvernoSkips, p.Namespace) {
+			return 0, true
+		}
+		tc = ndKyvernoClass(in.Groups, p)
+	}
+	c, ok := in.Classes[tc]
+	if !ok {
+		return cur, curPreempt
+	}
+	return c.Value, !c.Never
+}
+
+// ndParseTemplates indexes `kubectl get rs,sts,job -A -o json` by
+// "<Kind>/<ns>/<name>" to the class each pod template names.
+func ndParseTemplates(raw []byte) (map[string]string, error) {
+	var l struct {
+		Items []struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						PriorityClassName string `json:"priorityClassName"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, fmt.Errorf("parsing pod templates: %w", err)
+	}
+	out := map[string]string{}
+	for _, it := range l.Items {
+		out[it.Kind+"/"+it.Metadata.Namespace+"/"+it.Metadata.Name] = it.Spec.Template.Spec.PriorityClassName
+	}
+	return out, nil
+}
+
+// ndClasses indexes the PriorityClasses by name.
+func ndClasses(pcs []schedulingv1.PriorityClass) map[string]ndClass {
+	out := map[string]ndClass{}
+	for _, c := range pcs {
+		out[c.Name] = ndClass{Value: c.Value, Never: c.PreemptionPolicy != nil && *c.PreemptionPolicy == corev1.PreemptNever}
+	}
+	return out
+}
+
+// ndNamespaceGroups reads each namespace's restart-group label.
+func ndNamespaceGroups(nss []corev1.Namespace) map[string]string {
+	out := map[string]string{}
+	for _, ns := range nss {
+		if g := ns.Labels[rsGroupLabel]; g != "" {
+			out[ns.Name] = g
+		}
+	}
+	return out
+}
+
+// ndGroup is the restart group of a namespace. The namespaces the restart
+// verbs count as group 1 without a label (kube-system and the like) are
+// 1-critical; Cloud's p-* namespaces run at the guest class (ADR-0066).
+func ndGroup(groups map[string]string, ns string) string {
+	if g := groups[ns]; g != "" {
+		return g
+	}
+	if ndContains(rsImplicitNamespaces, ns) {
+		return "1-critical"
+	}
+	if rsCloudNamespace(ns) {
+		return "guest"
+	}
+	return "no group"
+}
+
+// ndMustLand reports whether a pod of this group going Pending refuses the
+// drain: the two groups ADR-0066 promises room for. A namespace with no
+// group counts too, as the restart verbs refuse it.
+func ndMustLand(group string) bool {
+	return group == "1-critical" || group == "2-user-facing" || group == "no group"
+}
+
+func ndPriority(p corev1.Pod) int32 {
+	if p.Spec.Priority != nil {
+		return *p.Spec.Priority
+	}
+	return 0
+}
+
+func ndCanPreempt(p corev1.Pod) bool {
+	return p.Spec.PreemptionPolicy == nil || *p.Spec.PreemptionPolicy != corev1.PreemptNever
+}
+
+// ndMove is one pod the drain displaces and where the check placed it.
 type ndMove struct {
-	Pod  string
-	Req  ndRes
-	Node string // "" when it fits nowhere
-	Why  string // why it fits nowhere
+	Pod   string
+	Group string
+	Req   ndRes
+	Node  string // "" when it fits nowhere
+	Why   string // why it fits nowhere
+	// Preempts are the pods the scheduler would evict on Node to make room.
+	Preempts []string
+	// From is the node of a preempted pod; "" for a pod the drain evicts.
+	From string
 }
 
-// ndDrainPlan is the answer: where every evicted pod goes, which go Pending,
-// and what else stops the drain.
+// ndDrainPlan is the answer: where every evicted pod goes, which pods go
+// Pending (evicted ones and the ones they preempt), and what else stops the
+// drain.
 type ndDrainPlan struct {
 	Node    string
 	Moves   []ndMove
@@ -261,36 +431,70 @@ type ndDrainPlan struct {
 	Blocked []string
 }
 
-// ndPlanDrain simulates the scheduler for the pods a drain of target evicts:
-// largest memory request first, each on the eligible node with the most free
-// memory. It checks taints, node selectors, required node affinity, per-node
-// anti-affinity, local volume pins and the CPU, memory and pod-count room
-// left by every pod already running. It does not model preemption, so a pod
-// it calls Pending might still evict a lower-priority one; that is the
-// outage the check exists to prevent.
+// ndSimPod is a pod in the simulation.
+type ndSimPod struct {
+	pod  corev1.Pod
+	name string
+	req  ndRes
+	prio int32
+	// preempt is whether the pod, once re-created, may preempt others.
+	preempt bool
+	from    string
+}
+
+// recreated is the pod as its controller re-creates it after an eviction.
+func (sp ndSimPod) recreated(in ndInput) ndSimPod {
+	sp.prio, sp.preempt = ndRecreatedPriority(in, sp.pod)
+	return sp
+}
+
+// ndPlanDrain simulates the scheduler for the pods a drain of target evicts.
+// Like the scheduler's queue it places the highest priority first, then the
+// largest memory request. A pod goes to the eligible node with the most
+// free memory; when none has room and its preemptionPolicy allows it, it
+// preempts strictly lower-priority pods the way the scheduler does: on each
+// node remove every lower-priority pod, put back as many as fit, highest
+// priority first, and pick the node whose victims have the lowest top
+// priority, then the fewest victims. Victims join the queue and may preempt
+// in turn. Eligibility checks taints, node selector, required node
+// affinity, per-node anti-affinity, local volume pins and CPU, memory and
+// pod count. PDBs are ignored in preemption, as the scheduler only prefers
+// to respect them.
 func ndPlanDrain(target string, in ndInput) ndDrainPlan {
 	plan := ndDrainPlan{Node: target}
-	used := map[string]ndRes{}
-	podsOn := map[string][]corev1.Pod{}
+	onNode := map[string][]ndSimPod{}
+	var targetPods []corev1.Pod
 	for _, p := range in.Pods {
 		if !ndPodActive(p) {
 			continue
 		}
-		used[p.Spec.NodeName] = used[p.Spec.NodeName].add(ndPodRequests(p))
-		podsOn[p.Spec.NodeName] = append(podsOn[p.Spec.NodeName], p)
+		if p.Spec.NodeName == target {
+			targetPods = append(targetPods, p)
+			continue
+		}
+		onNode[p.Spec.NodeName] = append(onNode[p.Spec.NodeName], ndSimPod{pod: p, name: ndPodName(p), req: ndPodRequests(p), prio: ndPriority(p)})
 	}
 	var candidates []corev1.Node
-	free := map[string]ndRes{}
+	alloc := map[string]ndRes{}
 	for _, n := range in.Nodes {
 		if n.Name == target || n.Spec.Unschedulable || !ndNodeReady(n) {
 			continue
 		}
 		candidates = append(candidates, n)
-		free[n.Name] = ndAllocatable(n).sub(used[n.Name])
+		alloc[n.Name] = ndAllocatable(n)
+	}
+	free := func(node string, skip map[string]bool) ndRes {
+		r := alloc[node]
+		for _, sp := range onNode[node] {
+			if !skip[sp.name] {
+				r = r.sub(sp.req)
+			}
+		}
+		return r
 	}
 
-	var movers []corev1.Pod
-	for _, p := range podsOn[target] {
+	var queue []ndSimPod
+	for _, p := range targetPods {
 		if ndStays(p) {
 			continue
 		}
@@ -298,19 +502,24 @@ func ndPlanDrain(target string, in ndInput) ndDrainPlan {
 			plan.Bare = append(plan.Bare, ndPodName(p))
 			continue
 		}
-		movers = append(movers, p)
+		queue = append(queue, ndSimPod{pod: p, name: ndPodName(p), req: ndPodRequests(p)}.recreated(in))
 	}
-	sort.SliceStable(movers, func(i, j int) bool {
-		ri, rj := ndPodRequests(movers[i]), ndPodRequests(movers[j])
-		if ri.Mem != rj.Mem {
-			return ri.Mem > rj.Mem
-		}
-		return ndPodName(movers[i]) < ndPodName(movers[j])
-	})
 
-	for _, p := range movers {
-		req := ndPodRequests(p)
-		m := ndMove{Pod: ndPodName(p), Req: req}
+	for len(queue) > 0 {
+		sort.SliceStable(queue, func(i, j int) bool {
+			if queue[i].prio != queue[j].prio {
+				return queue[i].prio > queue[j].prio
+			}
+			if queue[i].req.Mem != queue[j].req.Mem {
+				return queue[i].req.Mem > queue[j].req.Mem
+			}
+			return queue[i].name < queue[j].name
+		})
+		sp := queue[0]
+		queue = queue[1:]
+		p := sp.pod
+		m := ndMove{Pod: sp.name, Group: ndGroup(in.Groups, p.Namespace), Req: sp.req, From: sp.from}
+
 		pin := ""
 		for _, v := range p.Spec.Volumes {
 			if v.PersistentVolumeClaim != nil {
@@ -324,9 +533,15 @@ func ndPlanDrain(target string, in ndInput) ndDrainPlan {
 			plan.Pending = append(plan.Pending, m)
 			continue
 		}
+
 		reasons := map[string]int{}
 		best := ""
+		var eligible []string
 		for _, n := range candidates {
+			pods := make([]corev1.Pod, 0, len(onNode[n.Name]))
+			for _, o := range onNode[n.Name] {
+				pods = append(pods, o.pod)
+			}
 			why := ""
 			switch {
 			case pin != "" && n.Name != pin:
@@ -335,31 +550,107 @@ func ndPlanDrain(target string, in ndInput) ndDrainPlan {
 				why = "untolerated taint"
 			case !ndNodeAllowed(p, n):
 				why = "node selector or affinity"
-			case ndAntiAffinityBlocks(p, podsOn[n.Name]):
+			case ndAntiAffinityBlocks(p, pods):
 				why = "pod anti-affinity"
-			case !req.fits(free[n.Name]):
-				why = ndShortOf(req, free[n.Name])
 			}
 			if why != "" {
 				reasons[why]++
 				continue
 			}
-			if best == "" || free[n.Name].Mem > free[best].Mem {
+			eligible = append(eligible, n.Name)
+			f := free(n.Name, nil)
+			if !sp.req.fits(f) {
+				reasons[ndShortOf(sp.req, f)]++
+				continue
+			}
+			if best == "" || f.Mem > free(best, nil).Mem {
 				best = n.Name
 			}
 		}
+
+		var victims []ndSimPod
+		if best == "" && sp.preempt {
+			best, victims = ndPickPreemption(sp, eligible, onNode, free)
+		}
 		if best == "" {
 			m.Why = ndReasonText(reasons, len(candidates))
+			if !sp.preempt {
+				m.Why += "; preemptionPolicy Never"
+			}
 			plan.Pending = append(plan.Pending, m)
 			continue
 		}
+		if len(victims) > 0 {
+			gone := map[string]bool{}
+			for _, v := range victims {
+				gone[v.name] = true
+				m.Preempts = append(m.Preempts, v.name)
+				v = v.recreated(in)
+				v.from = best
+				queue = append(queue, v)
+			}
+			var keep []ndSimPod
+			for _, o := range onNode[best] {
+				if !gone[o.name] {
+					keep = append(keep, o)
+				}
+			}
+			onNode[best] = keep
+		}
 		m.Node = best
-		free[best] = free[best].sub(req)
-		podsOn[best] = append(podsOn[best], p)
+		sp.from = ""
+		onNode[best] = append(onNode[best], sp)
 		plan.Moves = append(plan.Moves, m)
 	}
-	plan.Blocked = ndBlockedByPDB(target, podsOn[target], in.PDBs)
+	plan.Blocked = ndBlockedByPDB(target, targetPods, in.PDBs)
 	return plan
+}
+
+// ndPickPreemption finds the node where sp fits by evicting strictly
+// lower-priority pods, with the scheduler's victim choice, and returns it
+// with the victims; "" when no node works.
+func ndPickPreemption(sp ndSimPod, eligible []string, onNode map[string][]ndSimPod, free func(string, map[string]bool) ndRes) (string, []ndSimPod) {
+	best := ""
+	var bestVictims []ndSimPod
+	var bestTop int32
+	for _, node := range eligible {
+		var lower []ndSimPod
+		skip := map[string]bool{}
+		for _, o := range onNode[node] {
+			if o.prio < sp.prio && !ndStays(o.pod) {
+				lower = append(lower, o)
+				skip[o.name] = true
+			}
+		}
+		if len(lower) == 0 || !sp.req.fits(free(node, skip)) {
+			continue
+		}
+		// Reprieve: put back the highest-priority victims that still leave room.
+		sort.SliceStable(lower, func(i, j int) bool {
+			if lower[i].prio != lower[j].prio {
+				return lower[i].prio > lower[j].prio
+			}
+			return lower[i].name < lower[j].name
+		})
+		var victims []ndSimPod
+		for _, o := range lower {
+			delete(skip, o.name)
+			if !sp.req.fits(free(node, skip)) {
+				skip[o.name] = true
+				victims = append(victims, o)
+			}
+		}
+		var top int32
+		for _, v := range victims {
+			if v.prio > top {
+				top = v.prio
+			}
+		}
+		if best == "" || top < bestTop || (top == bestTop && len(victims) < len(bestVictims)) {
+			best, bestVictims, bestTop = node, victims, top
+		}
+	}
+	return best, bestVictims
 }
 
 func ndNodeTolerated(p corev1.Pod, n corev1.Node) bool {
@@ -439,14 +730,29 @@ func ndPinnedVolumes(pvs []corev1.PersistentVolume) map[string]string {
 	return out
 }
 
-// ndRefusal is why the plan refuses a drain, "" when it does not. force
-// lets the drain delete bare pods.
+func ndPendingLine(m ndMove) string {
+	s := fmt.Sprintf("  %s [%s] (%d MiB, %dm CPU): %s", m.Pod, m.Group, ndMiB(m.Req.Mem), m.Req.CPU, m.Why)
+	if m.From != "" {
+		s += fmt.Sprintf(" (preempted on %s)", m.From)
+	}
+	return s + "\n"
+}
+
+// refusal is why the plan refuses a drain, "" when it does not: a pod of a
+// group that must land has nowhere to go, a PDB would make kubectl drain
+// loop, or, without force, a bare pod would be deleted for good.
 func (p ndDrainPlan) refusal(force bool) string {
 	var b strings.Builder
-	if len(p.Pending) > 0 {
-		fmt.Fprintf(&b, "%d pod(s) would go Pending: no other node has room for their requests:\n", len(p.Pending))
-		for _, m := range p.Pending {
-			fmt.Fprintf(&b, "  %s (%d MiB, %dm CPU): %s\n", m.Pod, ndMiB(m.Req.Mem), m.Req.CPU, m.Why)
+	var must []ndMove
+	for _, m := range p.Pending {
+		if ndMustLand(m.Group) {
+			must = append(must, m)
+		}
+	}
+	if len(must) > 0 {
+		fmt.Fprintf(&b, "%d critical or user-facing pod(s) would go Pending, even preempting lower-priority pods:\n", len(must))
+		for _, m := range must {
+			b.WriteString(ndPendingLine(m))
 		}
 	}
 	if len(p.Blocked) > 0 {
@@ -464,25 +770,36 @@ func (p ndDrainPlan) refusal(force bool) string {
 	return b.String()
 }
 
-// summary is the plan's one-paragraph report for a drain that goes ahead.
+// summary is the plan's report for a drain that goes ahead, naming every
+// pod that goes Pending.
 func (p ndDrainPlan) summary() string {
 	var b strings.Builder
 	var mem int64
 	to := map[string]int{}
+	preempts := 0
 	for _, m := range p.Moves {
-		mem += m.Req.Mem
+		if m.From == "" {
+			mem += m.Req.Mem
+		}
 		to[m.Node]++
+		preempts += len(m.Preempts)
 	}
 	var dest []string
 	for n, c := range to {
 		dest = append(dest, fmt.Sprintf("%s %d", n, c))
 	}
 	sort.Strings(dest)
-	fmt.Fprintf(&b, "%d pod(s) move off %s (%d MiB of requests); all fit: %s", len(p.Moves), p.Node, ndMiB(mem), strings.Join(dest, ", "))
+	fmt.Fprintf(&b, "%d pod(s) land elsewhere (%d MiB of %s's requests): %s; %d preemption(s)", len(p.Moves), ndMiB(mem), p.Node, strings.Join(dest, ", "), preempts)
 	if len(p.Bare) > 0 {
 		fmt.Fprintf(&b, "; %d bare pod(s) are deleted (--force)", len(p.Bare))
 	}
-	return b.String()
+	if len(p.Pending) > 0 {
+		fmt.Fprintf(&b, "\n%d lower-group pod(s) will go Pending until room frees up:\n", len(p.Pending))
+		for _, m := range p.Pending {
+			b.WriteString(ndPendingLine(m))
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // ---- single-primary stores --------------------------------------------------

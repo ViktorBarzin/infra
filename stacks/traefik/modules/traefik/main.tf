@@ -53,7 +53,7 @@ locals {
 # entrypoint. Flip it only after stacks/cloudflared has created the Middleware;
 # the precondition on helm_release.traefik checks that whenever this is true.
 locals {
-  error_page_on_entrypoint = false
+  error_page_on_entrypoint = true
 }
 
 data "kubernetes_resources" "error_page_middleware" {

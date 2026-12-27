@@ -129,7 +129,7 @@ pipeline reverts it. Apply runs and verify reverts take the ConfigMap lock
 master ends in a commit with the CI skip marker.
 
 **An infra push starts nothing** (ADR-0064, 2026-12-27). The hourly Scheduled
-run (cron `ci-scheduled`, :07, repo 1) applies the stacks changed since the
+run (cron `ci-scheduled`, :00, repo 1) applies the stacks changed since the
 last good apply (ConfigMap `woodpecker/infra-last-applied`,
 `scripts/ci-apply-marker`) plus the stacks still pending there; a Run now
 (`homelab ci run`, `homelab work land --now`, the fixer, emo's "Run pipeline"

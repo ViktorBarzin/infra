@@ -111,28 +111,28 @@ cause in each would cost megabytes.
   websecure, after `crowdsec` (a CrowdSec ban is a 403 that must never be
   swapped) and `strip-client-identity`, and after `origin-stamp`, which is
   outermost and stamps `X-Homelab-Origin` on what this plugin writes.
-- **Unknown hosts** (plan stage 4, not wired yet): the catch-all route will
-  use a second Middleware with `mode: unknown-host` and the service
-  `noop@internal`. Until then `error-pages.tf` serves the catch-all 404.
+- **Unknown hosts**: the catch-all route in `../error-pages.tf` uses a
+  second Middleware, `error-page-unknown-host`, with `mode: unknown-host`
+  and the service `noop@internal`.
 
 The Middleware must exist before the entrypoint names it: an entrypoint
 middleware that does not resolve invalidates every router on websecure. One
 plugin that fails to load under Yaegi disables every plugin, so run the gate
 before any apply that changes this folder.
 
-## Rollout
+## Trying a risky change
 
-1. Apply `stacks/cloudflared` with `includeHosts` set to
-   `failover-canary.viktorbarzin.me` and `echo.viktorbarzin.me`, then apply
-   `stacks/traefik` for the plugin code and the entrypoint reference.
-2. Check both hosts from home with the rows of
-   `specs/009-error-pages/quickstart.md`, and the 40-load regression set.
-   Before step 3, add one first-party host that streams server-rendered HTML
-   (`tv.viktorbarzin.me`) to `includeHosts` and check that its shell still
-   paints before its slow loader: `curl -N` shows the first chunk at once.
-3. Set `includeHosts` to `[]` (every host), retire the old `errors`
-   middlewares, and move the catch-all route to unknown-host mode (plan
-   stages 4 and 6).
+`includeHosts` limits swapping to a few hosts, so a risky change can run on a
+canary first:
+
+1. Set `includeHosts` in `stacks/cloudflared/modules/cloudflared/error_page_middleware.tf`
+   to `failover-canary.viktorbarzin.me` (it answers any status on request
+   with `x-set-response-status-code`) and apply `stacks/cloudflared`, then
+   apply `stacks/traefik` for the plugin code.
+2. Check it from home with the rows of `specs/009-error-pages/quickstart.md`.
+   For a change to the writer, also check a host that streams server-rendered
+   HTML: `curl -N` must still show its first chunk at once.
+3. Remove `includeHosts` again (every host) and apply `stacks/cloudflared`.
 
 ## Yaegi notes
 

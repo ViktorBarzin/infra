@@ -5,7 +5,7 @@ Infra applies in an hourly **Scheduled run** (ADR-0064). `InfraCIRed` fires when
 ## How it works
 
 ```
-cron ci-scheduled (Woodpecker repo 1, 7 * * * *) --> .woodpecker/default.yml
+cron ci-scheduled (Woodpecker repo 1, 0 * * * *) --> .woodpecker/default.yml
   --after the marker save: PUT /metrics/job/infra-ci-pending--> Pushgateway
 CronJob infra-ci-status (ns ci-pipeline-health, */30)
   --GET /api/repos/1/pipelines?branch=master&event=cron--> woodpecker-server (in-cluster)

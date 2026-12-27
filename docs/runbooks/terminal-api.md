@@ -52,8 +52,8 @@ cluster-admin kubeconfig and a Vault token on the devvm (Viktor's decision, 2026
 Not exposed: ttyd (`/`, `/ws`, `/token`, an interactive shell), clipboard-upload (it parses the
 upload body before checking auth), static assets, build stamps, agent-api `/health` and agent-api
 `/metrics`.
-Unmatched paths get Traefik's catch-all error page, which answers `GET /health` with 200, so a 200
-there says nothing about agent-api. Check a real route instead: `/openapi.json` with no token.
+Unmatched paths reach the catch-all route, which answers every path with 404, `GET /health`
+included. Check a real route instead: `/openapi.json` with no token.
 
 ## Calling it
 
