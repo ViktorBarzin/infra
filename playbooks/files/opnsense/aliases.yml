@@ -123,6 +123,16 @@ aliases:
   - entrance panel
   - entrance panel
   - back-door terminal DS-K1T805MBFWX
+# infra#176 (2026-12-27): the NVR's own log, copied daily by the nvr-log-archive
+# CronJob in stacks/vermont-access. filter.yml admits vermont_acs_pollers to it
+# on TCP 81 (ISAPI) only.
+- name: vermont_nvr
+  type: host
+  content:
+  - 10.77.1.150
+  description: Vermont NVR on the complex alias, ISAPI log search (infra#176)
+  content_descriptions:
+  - NVR DS-7632NXI-K2
 - name: vermont_complex_alias
   type: network
   content:

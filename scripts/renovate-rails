@@ -854,10 +854,10 @@ superseded_by() {
 # fast-forwards to the newest master and picks its stacks there, so it never
 # applies a tree older than master: master may have gained a verify
 # pipeline's revert, a state push, or newer pushes, and the Renovate rails
-# and the apply range see them all. .apply_head is the commit applied; the
-# last good apply moves there.
+# and the apply range see them all. .run_sha is the commit applied: the
+# last good apply and the rails marker move there.
 stage_sync() {
-  rm -f .superseded .apply_head
+  rm -f .superseded .run_sha
   apply_lock superseded_by || return 1
   if [ -s .superseded ]; then
     log "push pipeline #$(cat .superseded) is newer and still to run; it applies this push's changes too, so this pipeline stops here"
@@ -872,7 +872,7 @@ stage_sync() {
     git merge -q --ff-only origin/master || { log "ERROR: could not move to the newest master"; return 1; }
     log "master gained $(git rev-list --count "${CI_COMMIT_SHA:-HEAD}..HEAD") commit(s) since this push; applying the newest master, $(git rev-parse --short HEAD)"
   fi
-  git rev-parse HEAD >.apply_head
+  git rev-parse HEAD >.run_sha
   return 0
 }
 
@@ -1211,19 +1211,12 @@ stage_owned() {
   return 0
 }
 
-# The master commit this push pipeline applied: .apply_head from stage_sync
-# (the newest master when it took the lock), else the pushed commit. Never
-# HEAD itself, which can hold local hold reverts that are not on master yet.
-applied_head() { # fallback
-  if [ -s .apply_head ]; then cat .apply_head; else echo "${CI_COMMIT_SHA:-$1}"; fi
-}
-
 # Push pipeline, after the apply loops: everything but the verify, which the
 # hand-off carries to the verify pipeline after the state push.
 stage_settle() {
   local mode head c
   mode=$(cat .rails_mode 2>/dev/null || echo none)
-  head=$(applied_head "$(git rev-parse HEAD)")
+  head=${CI_COMMIT_SHA:-$(git rev-parse HEAD)}
   case "$mode" in
     none | empty)
       set_marker "$head"
@@ -1546,7 +1539,7 @@ stage_handoff() {
       return 1
     fi
     log "hand-off $MARKER_NS/$name: $(wc -l <.rails_commits | tr -d ' ') commit(s), stacks $(paste -sd' ' .rails_stacks), pinned to ${sha:0:8}"
-    set_marker "$(applied_head "$sha")"
+    set_marker "${CI_COMMIT_SHA:-$sha}"
     dispatch "$name" || rc=1
   fi
   # Older hand-offs whose verify pipeline is gone. The hourly cron does the

@@ -20,7 +20,9 @@
 #   ci-apply-marker base <fallback> <head>  the commit to diff from: the marker
 #                          when it is an ancestor of <head>, else <fallback>
 #                          (the previous push); fails when the API does not
-#                          answer or a fetch fails
+#                          answer or a fetch fails. <fallback> "none" (a
+#                          Scheduled run or Run now, which has no previous
+#                          push) fails instead of falling back
 #   ci-apply-marker changed <base> <head>   files changed in base..head: the
 #                          tree diff plus every file a commit in the range
 #                          touched, so a change a killed run applied and a later
@@ -35,9 +37,15 @@
 #   ci-apply-marker save <sha>              after the hand-off: marker -> sha,
 #                          pending = failed (.platform_failed, .app_failed; not
 #                          the ones the Renovate rails own) + held (.held_stacks);
-#                          pending_since = "<stack> <base>" per pending stack,
-#                          the apply base (.apply_base) of the run it first
-#                          failed in
+#                          pending_since = "<stack> <base> <epoch>" per pending
+#                          stack: the apply base (.apply_base) of the run it
+#                          first failed in, and when
+#   ci-apply-marker metrics                 Pushgateway lines: ci_pending_stacks,
+#                          ci_oldest_pending_seconds
+#   ci-apply-marker unapplied <head>        stacks not yet applied at <head>:
+#                          the pending ones plus those marker..head changes,
+#                          directly or through a module; drift-detection
+#                          leaves them out
 #
 # Docs: docs/architecture/ci-cd.md, "Which stacks a push applies".
 # Unit tests: scripts/ci-apply-marker.test.sh.
@@ -115,6 +123,9 @@ stage_base() { # fallback head
   if [ -n "$sha" ]; then
     log "diffing from the last good apply ${sha:0:9} (pipeline #$(jq -r '.pipeline // "?"' <<<"$data"))"
     echo "$sha"
+  elif [ "$fallback" = none ]; then
+    log "ERROR: no last-applied marker that is an ancestor of ${head:0:9}, and a run with no previous push has no other base; set sha in $MARKER_NS/$MARKER_CM to the last commit applied"
+    return 1
   elif [ -z "$(jq -r '.sha // empty' <<<"$data")" ]; then
     log "no last-applied marker yet; diffing from the previous push ${fallback:0:9}"
     echo "$fallback"
@@ -242,12 +253,13 @@ stage_save() { # sha
   # The base each pending stack has been pending since: kept from the marker
   # when it was pending already, else this run's apply base. The followers of
   # a pending stack read its change from there (stage_followers).
-  local old_since base since=""
+  local old_since base since="" now
   old_since=$(jq -r '.pending_since // ""' <<<"$data")
   base=$(cat .apply_base 2>/dev/null || echo "$cur")
+  now=$(date +%s)
   for s in $pending; do
-    sb=$(awk -v s="$s" '$1 == s {print $2; exit}' <<<"$old_since")
-    since+="$s ${sb:-$base}"$'\n'
+    sb=$(awk -v s="$s" -v now="$now" '$1 == s && $2 != "" {print $2 " " ($3 == "" ? now : $3); exit}' <<<"$old_since")
+    since+="$s ${sb:-$base $now}"$'\n'
   done
   since=${since%$'\n'}
   kc -n "$MARKER_NS" create configmap "$MARKER_CM" \
@@ -260,6 +272,43 @@ stage_save() { # sha
   log "last good apply -> ${sha:0:9}${pending:+; still pending: $pending}"
 }
 
+# Pushgateway lines (job infra-ci-pending): how many stacks are pending and
+# how long the oldest has been. InfraCIRed fires on a stack pending over 2 h.
+stage_metrics() { # now-epoch
+  local now=$1 data
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
+  jq -r --argjson now "$now" '
+    (.pending // "" | [splits(" +")] | map(select(. != ""))) as $p
+    | ([.pending_since // "" | splits("\n") | split(" ") | select(length >= 3 and (.[0] as $s | $p | index($s))) | .[2] | tonumber]) as $t
+    | "# TYPE ci_pending_stacks gauge",
+      "ci_pending_stacks \($p | length)",
+      "# TYPE ci_oldest_pending_seconds gauge",
+      "ci_oldest_pending_seconds \(if ($t | length) > 0 then $now - ($t | min) else 0 end)"' <<<"$data"
+}
+
+# Stacks not applied yet at <head>: the marker's pending stacks, plus the
+# stacks whose files changed in marker..head, directly or through a module
+# root their HCL names (the fan-out default.yml applies). The next Scheduled
+# run applies them, so drift-detection does not report them as drift.
+stage_unapplied() { # head
+  local head=$1 data sha mroot
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
+  sha=$(usable_marker "$data" "$head") || return 1
+  {
+    stage_pending "$head" || return 1
+    if [ -n "$sha" ]; then
+      local files
+      files=$(changed_files "$sha" "$head") || return 1
+      grep '^stacks/' <<<"$files" | cut -d/ -f2
+      for mroot in $(grep '^modules/' <<<"$files" | awk -F/ 'NF>=3 {print $1"/"$2"/"$3} NF>=2 {print $1"/"$2}' | sort -u); do
+        [ -d "$mroot" ] || continue
+        grep -rl "$mroot\"" stacks/ 2>/dev/null | cut -d/ -f2
+      done
+    fi
+  } | sort -u | while read -r s; do [ -f "stacks/$s/terragrunt.hcl" ] && echo "$s"; done
+  return 0
+}
+
 main() {
   set -uo pipefail
   if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
@@ -269,7 +318,9 @@ main() {
     pending) stage_pending "${2:?head}" ;;
     followers) stage_followers "${2:?base}" "${3:?head}" ;;
     save) stage_save "${2:?sha}" ;;
-    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|followers <base> <head>|save <sha>" >&2; return 2 ;;
+    metrics) stage_metrics "$(date +%s)" ;;
+    unapplied) stage_unapplied "${2:?head}" ;;
+    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|followers <base> <head>|save <sha>|metrics|unapplied <head>" >&2; return 2 ;;
   esac
 }
 

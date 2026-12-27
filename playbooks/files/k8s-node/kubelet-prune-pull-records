@@ -47,9 +47,11 @@ trap 'rm -rf "$tmp"' EXIT
 
 # A record's file name is "sha256-" and the hex SHA-256 of the image ID
 # (cacheFilename in pkg/kubelet/images/pullmanager/fs_pullrecords.go).
-printf '%s\n' "$ids" | sort -u | while IFS= read -r id; do
-	printf 'sha256-%s\n' "$(printf '%s' "$id" | sha256sum | cut -d' ' -f1)"
-done | sort >"$tmp/keep"
+# One process hashes them all: a sha256sum per image cost 9 s at boot on
+# node3, almost all of it process start-up.
+printf '%s\n' "$ids" | sort -u |
+	perl -MDigest::SHA=sha256_hex -ne 'chomp; print "sha256-", sha256_hex($_), "\n"' |
+	sort >"$tmp/keep"
 
 # The kubelet writes a record as <name>.tmp and renames it; leave those alone.
 find "$dir" -maxdepth 1 -type f -name 'sha256-*' ! -name '*.tmp' -printf '%f\n' | sort >"$tmp/have"

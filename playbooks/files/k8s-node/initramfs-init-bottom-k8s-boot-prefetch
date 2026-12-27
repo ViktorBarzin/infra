@@ -1,0 +1,35 @@
+#!/bin/sh
+# initramfs init-bottom script: reads the files in /etc/k8s-boot-prefetch
+# (written by hooks/k8s-boot-prefetch when the initrd was built) from the
+# mounted root, with sixteen reads in flight, before systemd starts. systemd
+# then finds them in the page cache instead of reading them one at a time
+# from the shared host disk. Installed as
+# /etc/initramfs-tools/scripts/init-bottom/k8s-boot-prefetch by
+# playbooks/k8s-node-tuning.yml (tag boot).
+#
+# It waits for its readers: once the root moves to /, their paths under
+# ${rootmnt} stop resolving. It only reads; a missing file is skipped.
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+lists=/etc/k8s-boot-prefetch
+[ -r "$lists/all" ] || exit 0
+start=$(date +%s)
+
+for part in "$lists"/[0-9]*; do
+	while IFS= read -r f; do
+		cat "${rootmnt}$f" 2>/dev/null
+	done <"$part" >/dev/null &
+done
+wait
+
+mkdir -p /run/initramfs
+echo "$(wc -l <"$lists/all") files in $(($(date +%s) - start)) s" >/run/initramfs/k8s-boot-prefetch.log
+exit 0

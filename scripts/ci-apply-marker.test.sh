@@ -177,13 +177,20 @@ eq "followers: a host line in the range -> cloudflared and cloud" "cloudflared c
 # Run N (base W0, head W1): web fails.
 echo "$W0" >.apply_base; echo " web" >.app_failed; : >.platform_failed; : >.held_stacks
 stage_save "$W1" >/dev/null 2>&1
-eq "save: a new pending stack records the base it is pending since" "web $W0" "$(jq -r .pending_since "$CM")"
+eq "save: a new pending stack records the base it is pending since" "web $W0" "$(jq -r .pending_since "$CM" | cut -d' ' -f1,2)"
+FIRST=$(jq -r .pending_since "$CM" | cut -d' ' -f3)
+eq "save: and when it went pending" "yes" "$([ "$FIRST" -gt 1700000000 ] 2>/dev/null && echo yes)"
 W2=$(commit stacks/a/main.tf 3 "unrelated change")
 eq "followers: a pending stack's host change since its base -> cloudflared and cloud" "cloudflared cloud" "$(stage_followers "$W1" "$W2" | tr '\n' ' ' | sed 's/ $//')"
 # Run N+1 (base W1) fails web again: it keeps its first base.
 echo "$W1" >.apply_base
 stage_save "$W2" >/dev/null 2>&1
-eq "save: a stack still pending keeps the base it first went pending at" "web $W0" "$(jq -r .pending_since "$CM")"
+sleep 1
+stage_save "$W2" >/dev/null 2>&1
+eq "save: a stack still pending keeps the base and time it first went pending at" "web $W0 $FIRST" "$(jq -r .pending_since "$CM")"
+# Metrics for the Pushgateway: how many stacks are pending, the oldest's age.
+eq "metrics: count and oldest age" "ci_pending_stacks 1
+ci_oldest_pending_seconds 100" "$(stage_metrics "$((FIRST + 100))" | grep -v '^#')"
 # web applies: nothing pending, no followers from it any more.
 : >.app_failed
 stage_save "$W2" >/dev/null 2>&1
@@ -199,6 +206,29 @@ eq "followers: a pending stack without a host change -> none" "" "$(stage_follow
 echo "{\"sha\": \"$W2\", \"pending\": \"web\"}" >"$CM"
 eq "followers: a pending stack without a recorded base -> both apply" "cloudflared cloud" "$(stage_followers "$W2" "$W3" | tr '\n' ' ' | sed 's/ $//')"
 rm -f .apply_base .app_failed .platform_failed .held_stacks
+
+eq "metrics: nothing pending -> zero" "ci_pending_stacks 0
+ci_oldest_pending_seconds 0" "$(echo '{"sha": "x", "pending": ""}' >"$CM"; stage_metrics 2000000000 | grep -v '^#')"
+
+# --- base for a scheduled run: the marker or nothing --------------------------
+mkrepo
+echo "{\"sha\": \"$A\", \"pending\": \"\"}" >"$CM"
+eq "base: no fallback, the marker is usable -> the marker" "$A" "$(stage_base none "$B" 2>/dev/null)"
+rm -f "$CM"
+eq "base: no fallback and no marker -> fails" "1" "$(stage_base none "$B" >/dev/null 2>&1; echo $?)"
+
+# --- unapplied: what drift-detection leaves out --------------------------------
+# The marker's pending stacks, plus every stack the range marker..head changes
+# directly or through a module it uses: those wait for the next scheduled run.
+mkrepo
+mkdir -p modules/kubernetes/m stacks/d
+touch stacks/d/terragrunt.hcl
+echo 'source = "../../modules/kubernetes/m"' >stacks/d/main.tf
+M0=$(commit modules/kubernetes/m/main.tf 1 "module m")
+M1=$(commit modules/kubernetes/m/main.tf 2 "module m changes")
+M2=$(commit stacks/a/main.tf 9 "a changes")
+echo "{\"sha\": \"$M0\", \"pending\": \"c\"}" >"$CM"
+eq "unapplied: pending + changed since the marker + module consumers" "a c d" "$(stage_unapplied "$M2" | tr '\n' ' ' | sed 's/ $//')"
 
 # The flow of infra#286: A's pipeline is killed (no save), B's pipeline diffs
 # from the last good apply and applies both stacks.

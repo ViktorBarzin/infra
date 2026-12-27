@@ -72,3 +72,7 @@ Since v0.53 (the fleet manager's verbs, which its worker runs and an admin can r
 ## Who is home (v0.81, 2026-12-26)
 
 `homelab ha who [--instance sofia|london] [--json]` lists each house's Home Assistant persons that have trackers: home or away, since when in house time, and BY `Wi-Fi` (a Device registry router tracker from site-agent) or `phone app` (GPS). Read-only; the token comes from `ha token`. Setup and limits: `docs/runbooks/site-agent.md`, "Presence".
+
+## Land checks (2026-12-27)
+
+`homelab work land` runs a repo's `.land-always` checks on every land, before `--verify-cmd` and despite `--no-verify`, one command per line; the first that fails stops the land. A `.land-verify` file instead replaces `--verify-cmd`. infra's `.land-always` runs `scripts/check-state-secrets.py` (ADR-0046). Details: `cli/README.md`.

@@ -549,7 +549,7 @@ Each push pipeline:
    the run where it succeeds. A pending stack with no recorded base makes both
    follow it.
 5. After the hand-off, writes `sha` = the commit it applied (the newest
-   master when it took the apply lock, `.apply_head`), `pending` = what it
+   master when it took the apply lock, `.run_sha`), `pending` = what it
    did not apply, and `pending_since` for each pending stack.
 
 A failed stack therefore stays in every later pipeline until one apply of it
@@ -562,6 +562,50 @@ log prints `Apply base:` and `Still pending from earlier pipelines:`. To make
 the next pipeline apply a range again (after a restore, say), set `sha` to the
 commit before it; deleting the ConfigMap falls back to the previous push.
 Tests: `bash scripts/ci-apply-marker.test.sh`.
+
+### Scheduled runs and Run now (ADR-0064)
+
+A **Scheduled run** applies every **Pending stack** each hour; a **Run now**
+is the same run started on request (GLOSSARY.md, "CI runs"). Both run
+`.woodpecker/default.yml` on Woodpecker repo 1 (the GitHub registration),
+where the admin token in `secret/ci/global` can start pipelines and every
+other infra cron lives:
+
+| Run | How it starts |
+|---|---|
+| Scheduled run | cron `ci-scheduled`, `7 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
+| Run now (agents, fixer) | `POST /api/repos/1/pipelines` with `{"branch": "master", "variables": {"PIPELINE": "ci-run"}}` |
+| Run now (emo) | Woodpecker's "Run pipeline" button on repo 82 (no variables) |
+
+How such a run differs from a push pipeline (`scripts/ci-run start`):
+
+1. While a Maintenance window is open it applies nothing and ends green.
+2. It takes the CI apply lock `woodpecker/infra-apply-lock` before anything
+   else. A Scheduled run that finds a live pipeline holding it ends green as
+   skipped; a Run now waits up to an hour.
+3. It checks out Forgejo master, since the GitHub mirror it cloned can lag,
+   and diffs from the marker alone (`ci-apply-marker base none`): there is no
+   previous push to fall back to, so a missing marker fails the run.
+4. After the marker save it pushes `ci_pending_stacks` and
+   `ci_oldest_pending_seconds` (Pushgateway job `infra-ci-pending`) and starts
+   the infra jobs whose files changed (`scripts/ci-jobs`): `pve-scripts-sync`,
+   `pve-nfs-exports-sync`, `registry-config-sync` and `postmortem-todos`, each
+   listing its files in its own `.yml` as `variables.job_paths`. Their state is
+   kept in the same ConfigMap as `job.<name>` (last good commit),
+   `job.<name>.run` and `job.<name>.failed`. A job whose `.yml` still starts it
+   on push is left to the push.
+
+Slack names a failed stack once, in the run where it first failed
+(`ci-run notify`); later runs that apply it again stay quiet. drift-detection
+counts a Pending stack as clean (`ci-apply-marker unapplied`), since the next
+Scheduled run applies it.
+
+A bare manual run on repo 82 starts only `default.yml`: the other workflows
+that accept a bare manual run (`router-provision`, `t3-membership-sync`,
+`breakglass-infra-ci` and the four jobs) are filtered to repo 1.
+
+Tests: `bash scripts/ci-run.test.sh`, `python3 scripts/ci_jobs_test.py`,
+`bash scripts/ci-apply-marker.test.sh`.
 
 ### Woodpecker API
 
