@@ -167,7 +167,7 @@ graph TB
 | PCIe Address | 0000:06:00.0 |
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
-| Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. GPU pods win their place by priority (gpu-workload, gpu-workload-first) |
+| Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. A GPU pod gets its restart group's `-gpu` class, which outranks non-GPU pods of the same group only (ADR-0066) |
 | Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 
@@ -190,7 +190,7 @@ the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
 |-----------|--------------|---------|
 | VPA | Goldilocks "Initial" mode | Resource recommendation (not auto-scaling) |
 | Kyverno | Policy engine | Auto-generate LimitRange + ResourceQuota per tier |
-| PriorityClass | Per tier (200K-900K) | Pod preemption during resource pressure |
+| PriorityClass | Per restart group (ADR-0066): critical 1M, user-facing 600K, ci 300K, nice-to-have 100K, guest 50K, `-gpu` twins | Pod preemption during resource pressure |
 | QoS Class | Guaranteed (0-2), Burstable (3-4) | Eviction order |
 
 ## How It Works
@@ -329,14 +329,20 @@ Kubernetes assigns QoS classes based on resource configuration:
 2. Burstable pods (tier 3-4), lowest priority first
 3. Guaranteed pods (tier 0-2), lowest priority first
 
-**Priority Classes**:
-- 0-core: 900000
-- 1-cluster: 700000
-- 2-gpu: 500000
-- 3-edge: 300000
-- 4-aux: 200000
+**Priority Classes** (since 2026-12-27, ADR-0066; the namespace's `restart-group` label picks the class, not its tier):
 
-During resource pressure, tier 4 pods are evicted before tier 3, tier 3 before tier 2, etc.
+| Class | Value | Preempts | Who |
+|---|---|---|---|
+| critical-gpu | 1,050,000 | yes | GPU pods in `1-critical` |
+| critical | 1,000,000 | yes | `1-critical`, and namespaces with no `restart-group` |
+| user-facing-gpu | 650,000 | yes | GPU pods in `2-user-facing` |
+| user-facing | 600,000 | yes | `2-user-facing` |
+| ci | 300,000 | yes | the `woodpecker` namespace |
+| nice-to-have-gpu | 150,000 | yes | GPU pods in `3-nice-to-have` |
+| nice-to-have | 100,000 | never | `3-nice-to-have` |
+| guest | 50,000 | never | Cloud `p-*` namespaces |
+
+When the scheduler needs room it preempts the lowest class first. Kubelet node-pressure eviction ranks pods by usage over requests before priority.
 
 ### Democratic-CSI Sidecar Resources
 
@@ -590,10 +596,10 @@ spec:
 
 **Rationale**:
 - **Reduced Scheduler Pressure**: Lower memory requests allow more pods to fit on nodes.
-- **Acceptable Eviction**: Tier 3-4 services are non-critical (freshrss, vaultwarden) and tolerate occasional eviction.
+- **Acceptable Eviction**: Burstable pods above their requests are evicted first under node memory pressure; their priority comes from the restart group, not the tier.
 - **Cost Efficiency**: Allows oversubscription of memory for bursty workloads.
 
-**Tradeoff**: Pods may be evicted during memory pressure. Accepted because tier 3-4 services have PriorityClass 200K-300K.
+**Tradeoff**: Pods may be evicted during memory pressure.
 
 ### Why VPA upperBound * 1.2 (or 1.3)?
 
@@ -699,11 +705,11 @@ kubectl get events --sort-by='.lastTimestamp' | grep Evicted
 kubectl top nodes  # Check node memory usage
 ```
 
-**Expected Behavior**: This is normal. Tier 3-4 use Burstable QoS and priority 200K-300K, making them first eviction candidates.
+**Expected Behavior**: This is normal. Tier 3-4 use Burstable QoS, and nice-to-have pods have the lowest priority, so they are the first eviction candidates.
 
 **Fix**:
 - If evictions are frequent: Increase node memory or reduce tier 3-4 memory limits
-- If evicted service is critical: Promote to tier 1 or 2
+- If an evicted service matters: move its namespace to restart group `2-user-facing` (docs/agents/new-app.md)
 - If node is overloaded: Check for memory leaks in tier 0-2 services
 
 ### GPU pods not scheduling on GPU node

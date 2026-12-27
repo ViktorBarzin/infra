@@ -496,8 +496,12 @@ _Avoid_: T3 disk, userdata disk
 ### Host restarts
 
 **Restart group**:
-One of four ranks that says how early a namespace's apps come back after the R730 restarts: critical, must-have, user-facing, nice-to-have.
-_Avoid_: wave, tier
+One of three ranks of a namespace: critical, user-facing, nice-to-have. It says how early the namespace's apps come back after the R730 restarts, and its **Priority class** says whose pods are evicted first when the cluster is full. It is the only ranking of a service.
+_Avoid_: wave, tier, P0
+
+**Priority class**:
+The eviction rank a pod gets from its namespace's **Restart group**: critical, user-facing or nice-to-have, a GPU twin of each that wins only inside its group, ci for CI pods and guest for Cloud Project namespaces. No workload picks its own.
+_Avoid_: tier-0-core and the other tier-* names, gpu-workload
 
 **Hold**:
 Keeping the apps of restart groups 2 to 4 stopped from before a shutdown until they are released or the hold's end time passes.
