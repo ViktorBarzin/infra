@@ -14,17 +14,6 @@
       "enabled": false
     },
     {
-      "description": "rails revert 2026-12-24 pipeline #6051: stack langfuse failed after this bump: its verify checks failed (scripts/verify/run exit 3) (commit e5445e76)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "langfuse/langfuse"
-      ],
-      "matchNewValue": "4.105.0",
-      "enabled": false
-    },
-    {
       "description": "rails revert 2026-12-24 pipeline #6062: stack traefik failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: no middleware 'does not exist' errors past 60s after pod start (15m)) (commit 684b63a4)",
       "matchDatasources": [
         "helm"
@@ -33,28 +22,6 @@
         "traefik"
       ],
       "matchNewValue": "43.4.0",
-      "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-27 pipeline #8727: stack langfuse failed after this bump: its verify checks failed (scripts/verify/run exit 3) (commit 318f85ed)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "langfuse/langfuse"
-      ],
-      "matchNewValue": "4.106.0",
-      "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-27 pipeline #8727: stack langfuse failed after this bump: its verify checks failed (scripts/verify/run exit 3) (commit 2b2698f9)",
-      "matchDatasources": [
-        "helm"
-      ],
-      "matchPackageNames": [
-        "langfuse"
-      ],
-      "matchNewValue": "2.4.3",
       "enabled": false
     }
   ]

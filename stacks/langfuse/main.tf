@@ -31,7 +31,7 @@ locals {
   # Its ClickHouse migrations only go forward: after a reverted bump, undo the
   # newer ones by hand (docs/runbooks/session-viewer.md, "Upgrade").
   # renovate: datasource=docker depName=langfuse/langfuse
-  langfuse_tag = "4.104.0"
+  langfuse_tag = "4.106.0"
   valkey_image = "docker.io/valkey/valkey:8.1.13-alpine"
 
   # The chart names its web Service <release>-web.
@@ -405,7 +405,7 @@ resource "helm_release" "langfuse" {
   namespace  = kubernetes_namespace.langfuse.metadata[0].name
   repository = "https://langfuse.github.io/langfuse-k8s"
   chart      = "langfuse"
-  version    = "2.4.1"
+  version    = "2.4.3"
 
   values = [
     templatefile("${path.module}/values.yaml", {
