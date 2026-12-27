@@ -803,6 +803,43 @@ steps:
           fi
         fi
 
+      # ── Service graph: Declared Edges of the applied stacks (spec 009) ──
+      # For each stack this pipeline applied, `tg show -json` reads its state,
+      # and the extractor sends that stack's Declared Edges, plus all Live
+      # Edges from one kubectl read, to the edge aggregator (refresh.apply,
+      # ADR-0065). A failed stack is left out and keeps its previous Declared
+      # Edges. It runs after the state push and the marker, so it never holds
+      # the CI apply lock, and nothing in it can fail the step
+      # (refresh.never-blocks-ci): the red verdict below is decided by the
+      # applies alone. jq keeps only the state values the extractor reads.
+      # A `tg show` is a full terragrunt and OpenTofu start, 3.3 to 7.2 s
+      # each (2026-12-27), so the shows run four at a time: a module change
+      # that applies 200 stacks adds about 4 minutes, not 15.
+      - |
+        FAILED_STACKS=" $(cat .platform_failed .app_failed 2>/dev/null | tr '\n' ' ') "
+        APPLIED=$(cat .platform_apply .app_apply 2>/dev/null | awk -v failed="$FAILED_STACKS" 'NF && index(failed, " " $1 " ") == 0 && !seen[$1]++ { print $1 }')
+        if [ -n "$APPLIED" ]; then
+          GRAPH=$(mktemp -d)
+          GRAPH_ARGS=""
+          RUNNING=0
+          for stack in $APPLIED; do
+            ( (cd "stacks/$stack" && ../../scripts/tg show -json 2>/dev/null) \
+              | jq -c '{format_version, values}' > "$GRAPH/$stack.json" 2>/dev/null \
+              || rm -f "$GRAPH/$stack.json" ) &
+            GRAPH_ARGS="$GRAPH_ARGS $stack=$GRAPH/$stack.json"
+            RUNNING=$((RUNNING + 1))
+            if [ "$RUNNING" -ge 4 ]; then wait; RUNNING=0; fi
+          done
+          wait
+          if python3 scripts/service-graph/extract.py declared -o "$GRAPH/declared.json" $GRAPH_ARGS \
+            && KUBECONFIG="$PWD/config" python3 scripts/service-graph/extract.py live -o "$GRAPH/live.json"; then
+            python3 scripts/service-graph/extract.py push "$GRAPH/declared.json" "$GRAPH/live.json" || true
+          else
+            echo "service graph: extraction failed; graph not refreshed"
+          fi
+          rm -rf "$GRAPH"
+        fi
+
       # ── Red when a stack failed to apply, or a bump could not be handled ──
       # Slack names a failed stack once: in the run where it first failed, not
       # in every later run that applies it again (scripts/ci-run notify).

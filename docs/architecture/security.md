@@ -966,6 +966,19 @@ refined by a `service-identity` label in the few multi-Service namespaces
    `#alerts`; the `#security` channel was abandoned 2026-06-25 because that
    webhook's Slack app isn't a member of it (a `#security` override 404s). See
    runbook.
+4. **Service dependency graph** (ADR-0065) — the same aggregator serves the
+   trail merged with two more edge kinds: **Declared Edges** from each stack's
+   plan or state JSON and **Live Edges** from the cluster's PVs, ExternalSecrets
+   and Ingresses (NFS, Vault, database and Authentik dependencies). CI writes
+   both through the token-gated `PUT /v1/config-edges` after each master apply
+   and each nightly drift-detection run; nothing polls. `GET /v1/graph` is served
+   on `service-graph.viktorbarzin.me`, an internal-only host
+   (`dns_type = "internal"` plus `traefik-home-lans-only`, no Authentik): the
+   document is read-only topology with no credentials. A Declared Edge with no
+   Live Edge, or the reverse, is Edge drift in the nightly drift report. Readers:
+   `homelab edges --dependents`, the alert-fixer prompt, and a PreToolUse hook
+   that ships switched off until its eval passes. Details:
+   [runbooks/goldmane-flow-trail.md → Service dependency graph](../runbooks/goldmane-flow-trail.md#service-dependency-graph-adr-0064).
 
 The trail is **attribution-grade, not cryptographic** (reconstructs events in a
 trusted cluster; cannot prove identity against a spoofing pod — accepted trust-model

@@ -73,6 +73,10 @@ Since v0.53 (the fleet manager's verbs, which its worker runs and an admin can r
 
 `homelab ha who [--instance sofia|london] [--json]` lists each house's Home Assistant persons that have trackers: home or away, since when in house time, and BY `Wi-Fi` (a Device registry router tracker from site-agent) or `phone app` (GPS). Read-only; the token comes from `ha token`. Setup and limits: `docs/runbooks/site-agent.md`, "Presence".
 
+## Blast radius (2026-12-27)
+
+`homelab edges --dependents <service> [--hops 1-3] [--json]` lists the Services that depend on one: one row per Dependent with `SERVICE  HOP  KINDS  VIA`, each listed once with every edge kind that links it (`observed`, `declared`, `live`). `--hops 2` or `3` adds the Dependents of the Dependents, each marked with the hop it was reached at; the default is 1. A Service is a namespace, and a dependency outside the cluster is `<kind>:<address>`, such as `nfs:192.168.1.127`. It reads the merged graph from `https://service-graph.viktorbarzin.me/v1/graph` over HTTP, not psql, so it works without cluster credentials from the home LANs. `homelab how "what depends on dbaas"` routes here. Read-only. Edge kinds, refresh and limits: `docs/runbooks/goldmane-flow-trail.md`, "Service dependency graph"; decision: ADR-0065; spec: `specs/009-service-graph/spec.md`.
+
 ## Land checks (2026-12-27)
 
 `homelab work land` runs a repo's `.land-always` checks on every land, before `--verify-cmd` and despite `--no-verify`, one command per line; the first that fails stops the land. A `.land-verify` file instead replaces `--verify-cmd`. infra's `.land-always` runs `scripts/check-state-secrets.py` (ADR-0046). Details: `cli/README.md`.

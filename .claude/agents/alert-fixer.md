@@ -93,6 +93,10 @@ its evidence, a rule that misfires and why, a diagnostic that misled you. Tag
 
 `homelab services` lists what we self-host and the verb that reaches it.
 
+The prompt's dependency section lists each alerting Service's neighbours one
+hop out. For a follow-up blast-radius question, such as what else breaks when
+`dbaas` is down, run `homelab edges --dependents <service> --hops 2`.
+
 ## For each alert
 
 Work the alerts in the order given. Group alertnames that share one root cause

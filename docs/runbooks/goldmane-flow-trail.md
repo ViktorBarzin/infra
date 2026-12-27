@@ -5,7 +5,10 @@
 > [ADR-0014](../adr/0014-service-identity-and-east-west-observability.md).
 > Glossary: `CONTEXT.md` → **Service identity**, **Goldmane / Whisker**.
 > Implements infra issues #57 (Whisker ingress), #58 (aggregator), #61
-> (monitoring), #62 (egress allowlist queries), #63 (these docs).
+> (monitoring), #62 (egress allowlist queries), #63 (these docs). The service
+> dependency graph built on top of the trail is
+> [ADR-0065](../adr/0065-service-dependency-graph-from-drift-detection.md),
+> spec `specs/009-service-graph/spec.md`; see "Service dependency graph" below.
 
 ## What the trail is
 
@@ -19,6 +22,7 @@ namespaces (`monitoring`, `kube-system`, `dbaas`) — see ADR-0014.
 | **Live map** | Calico **Goldmane** + **Whisker** | ~60-min in-memory ring buffer (lost on Goldmane restart) | `calico-system`; Whisker UI at `whisker.viktorbarzin.me` |
 | **Durable trail** | `goldmane-edge-aggregator` (`aggregate` mode) | persistent | CNPG Postgres DB `goldmane_edges`, table `edge` |
 | **Notification** | `goldmane-edges-digest` CronJob (`digest` mode) | daily | Slack `#alerts` |
+| **Dependency graph** | the same aggregator's HTTP server on `:8080` (ADR-0065) | refreshed by CI | tables `config_edge`, `stack_namespace`, `graph_meta` in `goldmane_edges`; `GET /v1/graph` |
 
 **Goldmane** aggregates identity-stamped flows (namespace / pod / workload /
 labels + allow-deny + policy-trace) streamed from Felix (the existing
@@ -247,9 +251,19 @@ A Tier-1 stack (PG state) mirroring the claude-memory pattern. `scripts/tg
 apply` from `stacks/goldmane-edge-aggregator/`. It provisions: the namespace,
 the mTLS client material, the Postgres DB-init Job, the `DATABASE_URL`
 ExternalSecret (Vault static role `pg-goldmane-edges`), the Slack ExternalSecret,
-the `aggregate` Deployment, and the `digest` CronJob. **To disable the trail
+the ingest-token ExternalSecret (`goldmane-edges-ingest-token`, from Vault
+`secret/goldmane-edge-aggregator` property `ingest_token`), the `aggregate`
+Deployment with its HTTP port 8080, the ClusterIP Service
+`goldmane-edge-aggregator:8080`, the internal ingress
+`service-graph.viktorbarzin.me`, and the `digest` CronJob. **To disable the trail
 without touching the flow plane:** scale `deployment/goldmane-edge-aggregator` to
 0 (transient) or remove the stack (permanent) — Goldmane/Whisker keep running.
+
+The pod's `INGEST_TOKEN` is an optional Secret reference: with no
+`ingest_token` in Vault the pod still starts, the flow trail works, and every
+ingest gets 401. To turn ingest on, write the token once:
+`vault kv patch secret/goldmane-edge-aggregator ingest_token="$(openssl rand -hex 32)"`.
+ESO syncs it within 1h, and Reloader restarts the pod.
 
 Image: `ghcr.io/viktorbarzin/goldmane-edge-aggregator` (PRIVATE) — the
 `goldmane-edge-aggregator` namespace must be in the `ghcr-credentials` Kyverno
@@ -436,6 +450,119 @@ is tracked under `code-8ywc`. Cross-links:
 > complete. The `first_seen` column tells you how long an edge has been known;
 > the digest surfaces brand-new ones daily.
 
+## Service dependency graph (ADR-0065)
+
+The trail above records only pod traffic. The dependency graph adds the
+dependencies that never show up as traffic between pods, and merges them with
+the trail into one document that agents read. Terms are in `GLOSSARY.md`,
+section "Service dependency graph".
+
+### The three edge kinds
+
+An edge `src -> dst` means `src` depends on `dst`. The **Dependents** of X are
+the `src` of every edge whose `dst` is X. A Service is a namespace; a dependency
+outside the cluster is `<kind>:<address>`, such as `nfs:192.168.1.127`.
+
+| Kind | Source | Written by |
+|---|---|---|
+| `observed` | the `edge` table above, `src_ns -> dst_ns` where `action = 'allow'` and neither end is `-`, minus sources in `OBSERVED_IGNORE_SOURCES` (traefik, monitoring, uptime-kuma, verify: they reach nearly every Service, so their traffic is not dependency) | the `aggregate` stream, unchanged |
+| `declared` | plan or state JSON of each stack (`tofu show -json`), no HCL parsing | CI, through `PUT /v1/config-edges` |
+| `live` | the running cluster's PVs, PVCs, ExternalSecrets and Ingresses | CI, through `PUT /v1/config-edges` |
+
+Declared and Live Edges each carry a `via`:
+
+| `via` | Target | Comes from |
+|---|---|---|
+| `nfs` | `nfs:<server>` | a PVC bound to a PV with CSI driver `nfs.csi.k8s.io` |
+| `database` | `dbaas` | an ExternalSecret on store `vault-database` (`static-creds/pg-*`, `static-creds/mysql-*`) |
+| `vault` | `vault` | an ExternalSecret on store `vault-kv`, `vault-tenant` or `cloud-vault` |
+| `authentik` | `authentik` | an Ingress whose router middlewares list `traefik-authentik-forward-auth@kubernetescrd` or `...-public@kubernetescrd` |
+
+Declared Edges never start in a `p-*` namespace: those objects belong to
+Cloud, not to this repo. An app that gets its database password some other
+way than an ExternalSecret on `vault-database` has its database dependency as an
+Observed Edge only. The extractor is `scripts/service-graph/extract.py`; the
+JSON shapes are in `specs/009-service-graph/contracts/`.
+
+### Endpoints
+
+| Endpoint | Who calls it | Notes |
+|---|---|---|
+| `GET /v1/graph` | `homelab edges --dependents`, the blast-radius hook, alert-fixer | Merged graph, sorted, so equal content gives equal bytes. `ETag` is a hash of the body; a matching `If-None-Match` gets 304. `generated_at` is when the content last changed, not the request time; `declared_at` and `live_at` are null before the first ingest of each |
+| `PUT /v1/config-edges` | CI only | `Authorization: Bearer <ingest_token>`. In one transaction it replaces the Declared Edges and stack ownership of each stack in `scope.stacks`, and every Live Edge when `scope.live` is true. 204 on success, 401 for a missing or wrong token, 400 for a body that breaks a contract rule; 400 and 401 write nothing |
+| `GET /healthz` | the readiness probe | |
+
+Addresses: in-cluster `http://goldmane-edge-aggregator.goldmane-edge-aggregator:8080`;
+from the devvm and the home LANs `https://service-graph.viktorbarzin.me`
+(`dns_type = "internal"`, so the A record holds the internal LB IP, plus
+`traefik-home-lans-only`). The host has no Authentik: the graph is read-only
+topology, holds no credentials, and its readers are a CLI and a hook with no
+browser. The only write is token-gated.
+
+```sh
+curl -s https://service-graph.viktorbarzin.me/v1/graph | jq '.generated_at, .declared_at, .live_at, (.edges | length)'
+homelab edges --dependents dbaas --hops 2
+```
+
+### Refresh: CI, never a timer
+
+Infra changes go through CI, so CI is the only refresh trigger
+(`refresh.no-poll`). Observed Edges keep streaming as before.
+
+- **Master apply** (`.woodpecker/default.yml`): after the apply loop, for each
+  applied stack, `scripts/tg show -json` (state) feeds `extract.py declared`,
+  then `extract.py live` reads the cluster, then `extract.py push` sends both
+  with those stacks in scope and `live: true`.
+- **Nightly drift-detection** (`.woodpecker/drift-detection.yml`): each plan
+  is saved with `-out` and shown as JSON for every stack whose plan exited 0
+  or 2. After the loop the run extracts declared and live, compares them, and
+  pushes with every planned stack in scope. A stack whose plan failed keeps
+  its previous Declared Edges.
+- A failure in the graph step prints one line and exits 0: it never fails an
+  apply or changes a stack's drift verdict (`refresh.never-blocks-ci`). The
+  token comes from `vault kv get -field=ingest_token secret/goldmane-edge-aggregator`
+  with the `ci` role.
+
+The graph's age is `generated_at`; with no infra change for days it stays old,
+which is expected.
+
+### Edge drift in the drift report
+
+The nightly run compares Declared and Live Edges by `(src, dst, via)`. A
+live-only edge (for example an ExternalSecret created by hand) or a
+declared-only edge goes into the owning stack's section of the drift report,
+with its provenance (`<Kind>/<namespace>/<name>` or the resource address), and
+counts that stack as drifted. The existing `drift_stack_age_hours` gauge, and
+so `DriftUnaddressed`, then alerts on it like Terraform drift. The owning stack
+comes from `stack_namespace`; a finding in a namespace no stack owns is
+reported under the pseudo-stack `_edges`. Observed Edges never count as drift.
+
+To clear it: declare the object in its stack, or delete the hand-made one.
+The next nightly run drops the finding. `scripts/tg plan <stack>` shows
+"No changes" for Edge drift, so a clean plan does not mean the alert is stale,
+and `_edges` has no plan at all.
+
+### Readers
+
+- **`homelab edges --dependents <service> [--hops 1-3] [--json]`**: one row per
+  Dependent with its hop, edge kinds and `via` (`docs/agents/homelab-cli.md`).
+- **alert-fixer prompt**: claude-agent-service adds each alerting namespace's
+  dependencies and Dependents, one hop each, with the graph's age. On a fetch
+  failure it logs and builds the prompt without the section.
+- **Blast-radius hook** (`scripts/workstation/agent-hooks/blast-radius.py`,
+  PreToolUse on `Bash`, Claude Code and Codex): before `homelab tf` or
+  `scripts/tg` `apply|destroy`, `kubectl delete|rollout restart|scale|drain|cordon`,
+  `helm install|upgrade|uninstall`, `homelab restart hold|release` and
+  `homelab maintenance start|end`, it adds a note naming the target, up to 15
+  direct Dependents with their kinds, the count of the rest and of second-hop
+  Dependents, and the graph's age. It never blocks. It fetches with
+  `If-None-Match` from `$SERVICE_GRAPH_URL` (2 s limit) and keeps the last
+  good copy in `$XDG_CACHE_HOME/agent-hooks/service-graph.json`. **It ships
+  switched off**: its `hooks.json` entry lands only in the commit that records
+  a passing blind eval (`docs/benchmarks/service-graph-eval/`, at least 4 of
+  20 more correct answers with the graph; `eval.threshold`). Until then only
+  the CLI and the prompt section reach agents.
+
 ## Monitoring & health (infra #61)
 
 The aggregator pod has **no `/metrics` endpoint** — health is inferred from
@@ -522,7 +649,15 @@ ExternalSecret resolved. A dry run / smoke test: run the image with `args:
 completed; confirm the aggregator pod is `Running` and not `ImagePullBackOff`
 (ghcr allowlist).
 
+**Service graph empty or old.** `curl -s https://service-graph.viktorbarzin.me/v1/graph | jq .declared_at,.live_at`.
+Null means no ingest has landed: read the graph step in the last `default.yml`
+or drift-detection pipeline, which prints one line on failure. A 401 there
+means the `ingest_token` in Vault and the pod's `INGEST_TOKEN` differ; the
+pod picks up a new token through Reloader. A 403 from the host means the
+caller is outside the home LANs.
+
 ## Related
+- [ADR-0065 — Service dependency graph](../adr/0065-service-dependency-graph-from-drift-detection.md)
 - [ADR-0014 — Service identity & east-west observability](../adr/0014-service-identity-and-east-west-observability.md)
 - [security.md — NetworkPolicy Default-Deny Egress + east-west flow observability](../architecture/security.md)
 - [monitoring.md — east-west flow observability + alerts](../architecture/monitoring.md)
