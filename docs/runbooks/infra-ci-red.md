@@ -43,7 +43,7 @@ Why it exists: from 2026-11-26 12:08, every repo-82 pipeline ended `error` at li
 | `.errors` is not empty, no workflows | Lint or config error. Nothing ran. | Fix the `.woodpecker/*.yml` file or the repo setting named in the message. Woodpecker lints every file in `.woodpecker/` on every pipeline. Repo settings are not in Terraform: `docs/architecture/ci-cd.md`, "Routing builds through Woodpecker". |
 | `could not load config from forge` or `pipeline definition not found` | The config fetch from Forgejo failed. | Woodpecker's Forgejo login or the network to Forgejo: `docs/agents/known-issues.md` (infra#116) and `docs/runbooks/woodpecker-onboard-forgejo-repo.md`. A pipeline that never fetched its config cannot be restarted; push again. |
 | A step failed | A stack apply failed. | Read the step log: `GET /api/repos/82/logs/<n>/<step id>`, where the step id is `.workflows[].children[].id`. The log lists `=== FAILED STACKS`. |
-| `killed` | It timed out (a kill by a newer push is not counted). | Read the step log for the stack that hung. A killed apply can leave its stacks unapplied: plan them. |
+| `killed` | It timed out (a kill by a newer push is not counted). | Read the step log for the stack that hung. A pipeline killed by a newer push loses nothing: the next one applies from the last good apply (`docs/architecture/ci-cd.md`, "Which stacks a push applies"). |
 
 3. While CI is red, apply by hand from the main checkout (`homelab tf apply <stack>`) for anything urgent, and commit as usual.
 

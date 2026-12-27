@@ -126,8 +126,11 @@ the ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
 pipeline reverts it. Push pipelines and verify reverts take the ConfigMap lock
 `woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
-master ends in a commit with the CI skip marker, and the push pipeline's diff base is the previous push pipeline's
-commit. Runbook: `docs/runbooks/renovate.md` ("Rails").
+master ends in a commit with the CI skip marker. A push pipeline applies the
+stacks changed since the last good apply (ConfigMap
+`woodpecker/infra-last-applied`, `scripts/ci-apply-marker`) plus the stacks
+still pending there, so a pipeline a later push killed loses nothing
+(`docs/architecture/ci-cd.md`, "Which stacks a push applies"). Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
