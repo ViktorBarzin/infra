@@ -1,0 +1,40 @@
+[Unit]
+Description=devvm build gate: at most 3 heavy agent builds and tests at once
+# Design: specs/010-build-gate in the infra repo.
+Documentation=https://github.com/ViktorBarzin/infra/blob/master/docs/architecture/devvm-build-gate.md
+# Agent roots are marked at exec, so start before user sessions and their
+# T3 and claude-agent processes. Running agents found at the first load are
+# marked by a /proc walk instead.
+Before=systemd-user-sessions.service
+ConditionPathExists=/sys/kernel/btf/vmlinux
+
+[Service]
+# READY=1 once the programs are attached and the socket listens; WATCHDOG=1
+# from the event loop's 1 s tick.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/build-gate run
+# Runs after every stop, a crash included: zero the dead-man stamp so the
+# kernel holds nothing more, and resume every held process (safety.fail-open).
+ExecStopPost=/usr/local/bin/build-gate release-all
+Restart=always
+RestartSec=1
+# A hung event loop stops stamping the dead-man time; after 5 s the kernel
+# holds nothing new, and after 10 s the watchdog kills the daemon. SIGKILL,
+# not the default SIGABRT, and no core: a core dump on the slow disk would
+# keep the daemon's fds open for its whole length (safety.dead-man).
+WatchdogSec=10
+WatchdogSignal=SIGKILL
+LimitCORE=0
+# The daemon mlockall()s so its pages are never read back from the slow
+# disk while commands wait on it (safety.no-disk-stall).
+LimitMEMLOCK=infinity
+OOMScoreAdjust=-1000
+RuntimeDirectory=build-gate
+RuntimeDirectoryMode=0755
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=build-gate
+
+[Install]
+WantedBy=multi-user.target

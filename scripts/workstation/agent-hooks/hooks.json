@@ -29,6 +29,15 @@
       "harnesses": {"claude": "hook"}
     },
     {
+      "name": "build-gate",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "requires": "/usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
       "name": "presence-tag-agent",
       "event": "PreToolUse",
       "matcher": "Bash",

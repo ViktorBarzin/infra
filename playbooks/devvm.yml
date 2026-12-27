@@ -4357,6 +4357,74 @@
         daemon_reload: true
       when: not (ansible_check_mode and devvm_iocost_unit.changed)
 
+    # The build gate: at most 3 heavy builds and tests from agents' process
+    # trees at once (specs/010-build-gate, docs/architecture/devvm-build-gate.md).
+    # iocost decides who waits for the disk; this decides how much heavy work
+    # runs at all. Added after the 2026-12-27 agent IO stall. Built from the
+    # repo source as t3-dispatch is; the BPF object is committed, so no clang.
+    # Rollback: systemctl stop build-gate (resumes every held command).
+    - name: Make a build directory for build-gate
+      tags: [build-gate]
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: build-gate
+      register: devvm_build_gate_build
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false   # scratch on the controller, not state on the box
+
+    - name: Build build-gate from the repo source
+      tags: [build-gate]
+      ansible.builtin.command:
+        cmd: go build -trimpath -buildvcs=false -ldflags=-buildid= -o {{ devvm_build_gate_build.path }}/build-gate .
+        chdir: "{{ playbook_dir }}/../scripts/build-gate"
+      environment:
+        CGO_ENABLED: "0"
+        GOTOOLCHAIN: local
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+
+    - name: Install build-gate
+      tags: [build-gate]
+      ansible.builtin.copy:
+        src: "{{ devvm_build_gate_build.path }}/build-gate"
+        dest: /usr/local/bin/build-gate
+        mode: "0755"
+        owner: root
+        group: root
+      notify: restart build-gate
+
+    - name: Remove the build-gate build directory
+      tags: [build-gate]
+      ansible.builtin.file:
+        path: "{{ devvm_build_gate_build.path }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+
+    - name: Install the build-gate unit
+      tags: [build-gate]
+      ansible.builtin.copy:
+        src: files/devvm/build-gate.service
+        dest: /etc/systemd/system/build-gate.service
+        mode: "0644"
+      register: devvm_build_gate_unit
+      notify: restart build-gate
+
+    # In --check the unit file is not written, so systemd cannot find a unit
+    # that this run would install.
+    - name: Enable the build gate
+      tags: [build-gate]
+      ansible.builtin.systemd_service:
+        name: build-gate.service
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not (ansible_check_mode and devvm_build_gate_unit.changed)
+
     # Fairshare divides the disk between people; it cannot tell a scan from a
     # build, and a lone user is uncapped. On 2026-10-11 that let one agent's
     # transcript grep, and later ~80 parallel sessions, push etcd's WAL fsync
@@ -6404,6 +6472,14 @@
     - name: restart t3-dispatch
       ansible.builtin.systemd_service:
         name: t3-dispatch
+        state: restarted
+        daemon_reload: true
+
+    # A restart resumes every held command (ExecStopPost) and the new daemon
+    # counts the heavy ones as holders, so nothing is left stopped.
+    - name: restart build-gate
+      ansible.builtin.systemd_service:
+        name: build-gate
         state: restarted
         daemon_reload: true
 
