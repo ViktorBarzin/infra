@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# The infra apply pipeline's "last good apply" marker (infra#286).
+#
+# Woodpecker cancels a running push pipeline when the next push arrives. The
+# apply step used to diff only from the previous push, so the stacks of a
+# killed pipeline were never applied. Now each push pipeline diffs from the
+# last commit whose apply finished, and stacks that failed there stay pending
+# until an apply of them succeeds. Both live in one ConfigMap,
+# woodpecker/infra-last-applied:
+#
+#   sha      the last commit whose push pipeline got through its apply loops,
+#            its state push and the Renovate hand-off (written only then, so a
+#            killed pipeline never moves it)
+#   pending  stacks that pipeline did not apply: they failed, the maintenance
+#            gate held them, or the Renovate rails took a bump they could not
+#            revert off the lists; the next pipeline applies them again
+#
+# Called from .woodpecker/default.yml:
+#   ci-apply-marker base <fallback> <head>  the commit to diff from: the marker
+#                          when it is an ancestor of <head>, else <fallback>
+#                          (the previous push); fails when the API does not
+#                          answer or a fetch fails
+#   ci-apply-marker changed <base> <head>   files changed in base..head: the
+#                          tree diff plus every file a commit in the range
+#                          touched, so a change a killed run applied and a later
+#                          commit undid is applied again
+#   ci-apply-marker pending <head>          pending stacks that still exist,
+#                          when the marker is an ancestor of <head>
+#   ci-apply-marker save <sha>              after the hand-off: marker -> sha,
+#                          pending = failed (.platform_failed, .app_failed; not
+#                          the ones the Renovate rails own) + held (.held_stacks)
+#
+# Docs: docs/architecture/ci-cd.md, "Which stacks a push applies".
+# Unit tests: scripts/ci-apply-marker.test.sh.
+
+CI_APPLY_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+MARKER_NS=${CI_APPLIED_NS:-woodpecker}
+MARKER_CM=${CI_APPLIED_CM:-infra-last-applied}
+
+log() { echo "[apply-marker] $*" >&2; }
+kc() { kubectl "$@"; }
+
+# The marker ConfigMap's .data as JSON, "{}" when it does not exist. Fails
+# when the API does not answer: guessing a base there could skip stacks.
+marker_data() {
+  local out
+  out=$(kc -n "$MARKER_NS" get configmap "$MARKER_CM" --ignore-not-found -o json) || return 1
+  if [ -z "$out" ]; then echo '{}'; else jq -c '.data // {}' <<<"$out"; fi
+}
+
+# The clone is shallow (depth 2): fetch more of master until <sha> is there.
+# 0 found, 1 not in master's newest 5000 commits, 2 a fetch failed.
+have_commit() { # sha
+  local depth
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  for depth in 50 500 5000; do
+    git fetch -q --depth="$depth" origin master 2>/dev/null || return 2
+    git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# True when a shallow boundary commit lies in base..head. Git shows such a
+# commit as a root, so its file list would be the whole tree (a merge pushed
+# into a depth-2 clone brings its side parent in that way).
+shallow_in_range() { # base head
+  local sf
+  sf=$(git rev-parse --git-path shallow)
+  [ -s "$sf" ] || return 1
+  git rev-list "$1..$2" | grep -qxFf "$sf"
+}
+
+# Fetch more history until base..head has no shallow boundary commit.
+deepen_range() { # base head
+  local d
+  for d in 100 1000 10000; do
+    shallow_in_range "$1" "$2" || return 0
+    git fetch -q --deepen="$d" origin master 2>/dev/null || { log "ERROR: git fetch failed while deepening ${1:0:9}..${2:0:9}"; return 1; }
+  done
+  if shallow_in_range "$1" "$2"; then
+    log "ERROR: ${1:0:9}..${2:0:9} still reaches a shallow boundary"
+    return 1
+  fi
+}
+
+# The marker's sha when it is an ancestor of <head>, else nothing. Fails when
+# a fetch fails: guessing could skip stacks.
+usable_marker() { # data-json head
+  local sha rc
+  sha=$(jq -r '.sha // empty' <<<"$1")
+  [ -n "$sha" ] || return 0
+  have_commit "$sha"
+  rc=$?
+  if [ "$rc" = 2 ]; then
+    log "ERROR: git fetch failed while looking for the last-applied commit ${sha:0:9}"
+    return 1
+  fi
+  if [ "$rc" = 0 ] && git merge-base --is-ancestor "$sha" "$2" 2>/dev/null; then echo "$sha"; fi
+  return 0
+}
+
+stage_base() { # fallback head
+  local fallback=$1 head=$2 data sha
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM; not guessing a diff base"; return 1; }
+  sha=$(usable_marker "$data" "$head") || return 1
+  if [ -n "$sha" ]; then
+    log "diffing from the last good apply ${sha:0:9} (pipeline #$(jq -r '.pipeline // "?"' <<<"$data"))"
+    echo "$sha"
+  elif [ -z "$(jq -r '.sha // empty' <<<"$data")" ]; then
+    log "no last-applied marker yet; diffing from the previous push ${fallback:0:9}"
+    echo "$fallback"
+  else
+    log "the last-applied commit $(jq -r '.sha[0:9]' <<<"$data") is not an ancestor of ${head:0:9} (an older pipeline restarted, or history was rewritten); diffing from the previous push ${fallback:0:9}"
+    echo "$fallback"
+  fi
+}
+
+changed_files() { # base head
+  local out
+  deepen_range "$1" "$2" || return 1
+  out=$(git diff --name-only "$1" "$2" && git log --no-merges --format= --name-only "$1..$2") || return 1
+  awk 'NF' <<<"$out" | sort -u
+}
+
+# Pending stacks that still exist. None when the marker is not an ancestor of
+# <head>: a restarted older pipeline must not apply them from its stale tree.
+stage_pending() { # head
+  local data sha s
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
+  sha=$(usable_marker "$data" "$1") || return 1
+  [ -n "$sha" ] || return 0
+  for s in $(jq -r '.pending // ""' <<<"$data"); do
+    [ -f "stacks/$s/terragrunt.hcl" ] && echo "$s"
+  done
+  return 0
+}
+
+# Stacks whose failed apply the Renovate rails handle (revert and rollback in
+# the verify pipeline), so they do not stay pending here.
+owned_stacks() { bash "$CI_APPLY_HOME/renovate-rails" owned; }
+
+stage_save() { # sha
+  local sha=$1 data cur owned pending s
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM; the marker stays, so the next pipeline applies this range again"; return 1; }
+  cur=$(jq -r '.sha // empty' <<<"$data")
+  if [ -n "$cur" ] && [ "$cur" != "$sha" ] && git cat-file -e "$cur^{commit}" 2>/dev/null &&
+    ! git merge-base --is-ancestor "$cur" "$sha" 2>/dev/null; then
+    log "the marker ${cur:0:9} is not an ancestor of ${sha:0:9} (an older pipeline restarted); leaving it"
+    return 0
+  fi
+  owned=" $(owned_stacks | tr '\n' ' ') "
+  pending=$({
+    for s in $(cat .platform_failed .app_failed 2>/dev/null); do
+      case "$owned" in *" $s "*) continue ;; esac
+      echo "$s"
+    done
+    cat .held_stacks 2>/dev/null
+    # The rails could not revert a held bump and took its stacks off the
+    # apply lists. They stay pending; the next pipeline's rails prepare
+    # decides about the bump again.
+    if [ "$(cat .rails_mode 2>/dev/null)" = stuck ]; then cat .rails_stacks; fi
+  } | awk 'NF && !seen[$0]++' | paste -sd' ' -)
+  kc -n "$MARKER_NS" create configmap "$MARKER_CM" \
+    --from-literal=sha="$sha" \
+    --from-literal=pending="$pending" \
+    --from-literal=pipeline="${CI_PIPELINE_NUMBER:-}" \
+    --from-literal=updated="$(date -u +%FT%TZ)" \
+    --dry-run=client -o json | kc apply -f - >/dev/null || { log "ERROR: could not write ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
+  log "last good apply -> ${sha:0:9}${pending:+; still pending: $pending}"
+}
+
+main() {
+  set -uo pipefail
+  if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
+  case "${1:-}" in
+    base) stage_base "${2:?fallback}" "${3:?head}" ;;
+    changed) changed_files "${2:?base}" "${3:?head}" ;;
+    pending) stage_pending "${2:?head}" ;;
+    save) stage_save "${2:?sha}" ;;
+    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|save <sha>" >&2; return 2 ;;
+  esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

@@ -68,6 +68,9 @@ when:
       - scripts/t3-state-pull.sh
       - scripts/t3-state-pull.service
       - scripts/t3-state-pull.timer
+      - scripts/vm300-restic-prune.sh
+      - scripts/vm300-restic-prune.service
+      - scripts/vm300-restic-prune.timer
     # A bare `event: manual` matches EVERY manual pipeline, so a trigger meant
     # for another workflow would run this one too. Same guard the sibling
     # pipelines carry. An undefined variable compares as empty, so a bare

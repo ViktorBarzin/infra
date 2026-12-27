@@ -238,15 +238,35 @@ steps:
           fi
         fi
         echo "Diff base: $DIFF_BASE"
+        # Apply range (infra#286): from the last commit whose push pipeline
+        # applied its whole range, kept in ConfigMap woodpecker/infra-last-applied
+        # (scripts/ci-apply-marker), not from the previous push. Woodpecker
+        # cancels a running push pipeline on each push, and a range from the
+        # previous push left the killed pipeline's stacks unapplied for good
+        # (pipeline #6234, sealed-secrets and traefik, 2026-12-26). DIFF_BASE
+        # stays the push range for the Renovate rails (.diff_base below).
+        APPLY_BASE=$(bash scripts/ci-apply-marker base "$DIFF_BASE" HEAD)
+        echo "Apply base: $APPLY_BASE"
+        bash scripts/ci-apply-marker changed "$APPLY_BASE" HEAD > .changed_files
+        # Stacks the last finished pipeline did not apply (failed, or held by
+        # the maintenance gate) are applied again until one apply succeeds.
+        bash scripts/ci-apply-marker pending HEAD > .pending_stacks
+        if [ -s .pending_stacks ]; then
+          echo "Still pending from earlier pipelines: $(paste -sd' ' .pending_stacks)"
+        fi
+        : > .held_stacks
 
         # If still no parent, apply all platform stacks as a safe fallback
         if ! git rev-parse HEAD~1 >/dev/null 2>&1; then
           echo "Cannot determine changed files — applying ALL platform stacks"
           echo "$PLATFORM_STACKS" | tr ' ' '\n' > .platform_apply
           > .app_apply
+          while read -r stack; do
+            echo " $PLATFORM_STACKS " | grep -qF " $stack " || echo "$stack" >> .app_apply
+          done < .pending_stacks
         else
           # Check if global files changed (triggers full platform apply)
-          GLOBAL_CHANGED=$(git diff --name-only "$DIFF_BASE" HEAD | grep -E '^(modules/|config\.tfvars|terragrunt\.hcl)' || true)
+          GLOBAL_CHANGED=$(cat .changed_files | grep -E '^(modules/|config\.tfvars|terragrunt\.hcl)' || true)
 
           if [ -n "$GLOBAL_CHANGED" ]; then
             echo "Global files changed — applying ALL platform stacks"
@@ -257,7 +277,7 @@ steps:
             # Terraform, so editing only that file applies nothing. Without
             # this filter, adding verify scripts to 32 stacks would re-apply
             # all 32 (docs/runbooks/verify-jobs.md).
-            git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u > .all_changed
+            cat .changed_files | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u > .all_changed
             > .platform_apply
             while read -r stack; do
               if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
@@ -268,7 +288,7 @@ steps:
 
           # Detect app stacks that changed
           > .app_apply
-          git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u | while read -r stack; do
+          cat .changed_files | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u | while read -r stack; do
             if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
               continue  # Skip platform stacks
             fi
@@ -277,6 +297,13 @@ steps:
             fi
             echo "$stack" >> .app_apply
           done
+          while read -r stack; do
+            if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
+              echo "$stack" >> .platform_apply
+            else
+              echo "$stack" >> .app_apply
+            fi
+          done < .pending_stacks
 
           # ── Fan a SHARED-MODULE change out to the app stacks that consume it ──
           #
@@ -302,7 +329,7 @@ steps:
           # Module roots are taken at BOTH two and three path segments, because
           # modules/ holds both shapes (modules/kubernetes/ingress_factory and
           # modules/create-template-vm).
-          MODULE_ROOTS=$(git diff --name-only "$DIFF_BASE" HEAD | grep '^modules/' \
+          MODULE_ROOTS=$(cat .changed_files | grep '^modules/' \
             | awk -F/ 'NF>=3 {print $1"/"$2"/"$3} NF>=2 {print $1"/"$2}' | sort -u || true)
           if [ -n "$MODULE_ROOTS" ]; then
             echo "Shared module(s) changed — fanning out to consuming app stacks:"
@@ -332,7 +359,7 @@ steps:
           # scripts/kured-lock.sh and k8s-version-upgrade's script ConfigMap
           # stayed stale for 93h. Match is on the "/../<path>" form only, so a
           # comment naming the file does not trigger an apply.
-          ROOT_FILES=$(git diff --name-only "$DIFF_BASE" HEAD | grep -vE '^(stacks|modules)/' || true)
+          ROOT_FILES=$(cat .changed_files | grep -vE '^(stacks|modules)/' || true)
           for rf in $ROOT_FILES; do
             grep -rlF --include='*.tf' "/../$rf\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
               [ -f "stacks/$stack/terragrunt.hcl" ] || continue
@@ -378,15 +405,21 @@ steps:
           # each cloudflared apply refreshes about 330 Cloudflare routes, so it
           # must not run on every push.
           CF_REASON=""
-          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' 'stacks/**/*.yaml' 'stacks/**/*.tftpl' ':(exclude)stacks/cloudflared/**' \
+          if git diff "$APPLY_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' 'stacks/**/*.yaml' 'stacks/**/*.tftpl' ':(exclude)stacks/cloudflared/**' \
               | grep -qE '^[+-][^+-].*(ingress_factory|kubernetes_ingress|IngressRoute|Middleware|[^a-z_]auth[[:space:]]*=|dns_type|allow_local_access_only|[^a-z_](host|hosts|host_name)[[:space:]]*=)'; then
             CF_REASON="routing lines changed"
+          fi
+          # cloudflared pending from an earlier pipeline (held by the gate, or
+          # failed) still goes after the app stacks that create routes.
+          if [ -z "$CF_REASON" ] && grep -qx cloudflared .pending_stacks; then
+            CF_REASON="cloudflared is pending from an earlier pipeline"
           fi
           # While a Maintenance window is open, scripts/tg refuses cloudflared
           # (gate.window-wide). Skip it here instead of failing the
           # pipeline; the runbook applies cloudflared after end.
           if [ -n "$CF_REASON" ] && ! python3 scripts/maintenance-gate.py stack cloudflared >/dev/null 2>&1; then
-            echo "cloudflared held by the maintenance gate: not applying it this push"
+            echo "cloudflared held by the maintenance gate: not applying it this push (it stays pending)"
+            echo cloudflared >> .held_stacks
             grep -vx cloudflared .platform_apply > .platform_apply.tmp || true
             mv .platform_apply.tmp .platform_apply
             grep -vx cloudflared .app_apply > .app_apply.tmp || true
@@ -413,9 +446,9 @@ steps:
           # line outside stacks/cloud, cloud goes to the END of the app list,
           # after the stacks that create the routes. A new stack counts, since
           # all its lines are added.
-          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' ':(exclude)stacks/cloud/**' \
-              | grep -qiE '^[+-][^+-].*(host|ingress)'; then
-            echo "Hosts or ingresses changed outside stacks/cloud: re-applying cloud last"
+          if git diff "$APPLY_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' ':(exclude)stacks/cloud/**' \
+              | grep -qiE '^[+-][^+-].*(host|ingress)' || grep -qx cloud .pending_stacks; then
+            echo "Hosts or ingresses changed outside stacks/cloud, or cloud is pending: applying cloud last"
             grep -vx cloud .app_apply > .app_apply.tmp || true
             echo cloud >> .app_apply.tmp
             mv .app_apply.tmp .app_apply
@@ -678,6 +711,14 @@ steps:
       # one too (the hourly redispatch cron does the same).
       - |
         bash scripts/renovate-rails handoff
+
+      # ── Last good apply (infra#286) ──
+      # Every stack in this pipeline's range was applied (or failed, and stays
+      # pending) and the state is pushed: the next pipeline diffs from this
+      # commit. A pipeline killed before here leaves the marker where it was,
+      # so the next one applies this range again.
+      - |
+        bash scripts/ci-apply-marker save "$CI_COMMIT_SHA"
 
       # ── Red when a stack failed to apply, or a bump could not be handled ──
       - |

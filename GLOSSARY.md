@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, and device identity across sites; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, and device identity across sites; add other areas as their terms settle.
 
 ## Language
 
@@ -507,6 +507,24 @@ _Avoid_: grace period, boot phase
 **Boot report**:
 The running account of one boot of the R730: each milestone and fix as it happens, in one thread, and an issue for each fix.
 _Avoid_: restart timeline, boot log
+
+### CI runs
+
+**Scheduled run**:
+The hourly CI run that applies every **Pending stack** and builds and deploys every app whose master has moved since its last build.
+_Avoid_: batch, periodic CI, nightly build
+
+**Pending stack**:
+A stack whose code has changed since its last successful apply. It stays pending until an apply of it succeeds, whichever run that is.
+_Avoid_: changed stack (it says nothing about whether it was applied)
+
+**Run now**:
+A **Scheduled run** for one repo, started on request instead of at the next hour.
+_Avoid_: early release (a **Release** is the return of held apps), manual build, hotfix deploy
+
+**In-cluster build**:
+An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, allowed only for a **Run now** while the month's free GitHub minutes are used up.
+_Avoid_: fallback runner, self-hosted build
 
 ### Device identity across sites
 
