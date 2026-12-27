@@ -507,6 +507,16 @@
         imagefs.available: 15%
         imagefs.inodesFree: 5%
 
+      # A container in CrashLoopBackOff waits at most 60 s between restarts
+      # instead of 300 s, so after a host restart a pod that started before its
+      # database or the API retries soon after they are back (Viktor,
+      # 2026-12-27). Needs the gate KubeletCrashLoopBackOffMax, BETA and on by
+      # default in 1.35 (each kubelet's metrics say so), and checked below. The
+      # gate is deliberately not set in featureGates: once Kubernetes removes it
+      # after GA, a kubelet whose config still names it refuses to start.
+      crashLoopBackOff:
+        maxContainerRestartPeriod: 60s
+
     # DELIBERATELY NOT DECLARED — bead code-eu6l.
     #
     #   systemReserved:  {memory: 512Mi, cpu: 200m}
@@ -670,13 +680,15 @@
           - "'NodeSwap' in kubelet_gates_on"
           - "'ImageMaximumGCAge' in kubelet_gates_on"
           - "'GracefulNodeShutdownBasedOnPodPriority' in kubelet_gates_on"
+          - "'KubeletCrashLoopBackOffMax' in kubelet_gates_on"
         success_msg: >-
-          {{ k8s_node_name }}: NodeSwap, ImageMaximumGCAge and
-          GracefulNodeShutdownBasedOnPodPriority all enabled
+          {{ k8s_node_name }}: NodeSwap, ImageMaximumGCAge,
+          GracefulNodeShutdownBasedOnPodPriority and KubeletCrashLoopBackOffMax
+          all enabled
         fail_msg: >-
-          {{ k8s_node_name }} does not report all three required feature gates as
+          {{ k8s_node_name }} does not report all four required feature gates as
           enabled (NodeSwap, ImageMaximumGCAge,
-          GracefulNodeShutdownBasedOnPodPriority). Writing the declared keys would
+          GracefulNodeShutdownBasedOnPodPriority, KubeletCrashLoopBackOffMax). Writing the declared keys would
           make kubelet fail its own config validation and refuse to start at the
           next reboot, with console-only recovery. Refusing.
       when: kubelet_require_gate_check | default(true) | bool
@@ -2005,6 +2017,15 @@
 #     (kubernetes/kubernetes#145408): node3 spent 190 s and node5 about 490 s
 #     on that read. A kubelet ExecStartPre deletes the records whose image is
 #     gone (playbooks/files/k8s-node/kubelet-prune-pull-records).
+#   * Cold reads one file at a time (2026-12-27). kubelet-boot-warm reads the
+#     containerd and kubelet files early with 16 reads in flight; an initramfs
+#     hook does the same for systemd's own files before systemd starts. The
+#     initrd holds only this VM's drivers (MODULES=dep), so GRUB reads a
+#     quarter of the bytes. AppArmor profiles of absent programs are diverted
+#     out of /etc/apparmor.d, more unused services are masked, GRUB never waits
+#     at its menu, /boot mounts on first use, and k8s-master waits for IPv4
+#     before its kubelet starts. Details and measurements: docs/agents/
+#     nodes.md, "Boot path".
 #
 # Nothing here restarts a running service except the masked ones, which stop.
 # The waits change at the next boot.
@@ -2038,6 +2059,32 @@
       - apport-forward.socket
       - multipathd.service
       - multipathd.socket
+      # Desktop, VMware, firmware and Ubuntu Pro services with nothing to do on
+      # a Proxmox k8s VM. Each reads its program and libraries from the cold
+      # host disk at boot (accounts-daemon took 26 s on node3, fwupd 21 s and
+      # fwupd-refresh 37 s on node5).
+      - accounts-daemon.service
+      - fwupd.service
+      - fwupd-refresh.service
+      - fwupd-refresh.timer
+      - open-vm-tools.service
+      - vgauth.service
+      - update-notifier-download.service
+      - update-notifier-download.timer
+      - update-notifier-motd.service
+      - update-notifier-motd.timer
+      - motd-news.service
+      - motd-news.timer
+      - networkd-dispatcher.service
+      - ubuntu-advantage.service
+      - ua-reboot-cmds.service
+      - keyboard-setup.service
+      - console-setup.service
+      - setvtrgb.service
+    # VM nodes only: no VM node has an LVM volume group, and lvm2-monitor runs
+    # before local-fs.target (8 to 15 s on node3, node4 and node5).
+    boot_unused_vm_units:
+      - lvm2-monitor.service
     boot_docker_packages:
       - docker-ce
       - docker-ce-cli
@@ -2054,6 +2101,16 @@
       - logrotate
 
   handlers:
+    # Rebuilds the initrd of the newest installed kernel, the one the next
+    # boot uses. Ordered before Update GRUB.
+    - name: Update the initrd
+      ansible.builtin.command: update-initramfs -u
+      changed_when: true
+
+    - name: Update GRUB
+      ansible.builtin.command: update-grub
+      changed_when: true
+
     - name: Reload systemd
       ansible.builtin.systemd_service:
         daemon_reload: true
@@ -2095,9 +2152,16 @@
           # reaches the API by IP and needs only a routable IPv4 address. -4
           # matters: every node also has a static IPv6 address, which alone
           # makes the link routable before DHCP has given it IPv4.
+          {% if k8s_node_name | default('') == 'k8s-master' %}
+          # k8s-master waits up to 15 min instead of the default 2: etcd binds
+          # 10.0.20.100, so a kubelet started before DHCP answers puts etcd
+          # in CrashLoopBackOff, and on 2026-12-26 etcd then started 263 s
+          # after the address came.
+          {% endif %}
           [Service]
           ExecStart=
-          ExecStart=/usr/lib/systemd/systemd-networkd-wait-online -4 -i {{ boot_default_iface.stdout }}:routable
+          ExecStart=/usr/lib/systemd/systemd-networkd-wait-online -4 -i {{ boot_default_iface.stdout }}:routable{% if k8s_node_name | default('') == 'k8s-master' %} --timeout=900{% endif %}
+
         owner: root
         group: root
         mode: "0644"
@@ -2157,6 +2221,54 @@
       notify: Reload systemd
       tags: boot
 
+    - name: Install the kubelet warm-up
+      ansible.builtin.copy:
+        src: files/k8s-node/kubelet-boot-warm
+        dest: /usr/local/sbin/kubelet-boot-warm
+        owner: root
+        group: root
+        mode: "0755"
+      tags: boot
+
+    - name: The warm-up unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet-boot-warm.service
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          [Unit]
+          Description=Read the kubelet's first files into the page cache
+          # It starts once the file systems are mounted, beside containerd.
+          # Nothing waits for it: a slow or failed warm-up never holds the
+          # kubelet back.
+          DefaultDependencies=no
+          After=local-fs.target
+          Conflicts=shutdown.target
+          Before=shutdown.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/kubelet-boot-warm
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+      tags: boot
+
+    - name: The kubelet pulls in the warm-up
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet.service.d/50-boot-warm.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          # Wants without After: the warm-up runs beside containerd and the
+          # kubelet does not wait for it.
+          [Unit]
+          Wants=kubelet-boot-warm.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+      tags: boot
+
     - name: Timer drop-in directories
       ansible.builtin.file:
         path: "/etc/systemd/system/{{ item }}.timer.d"
@@ -2200,6 +2312,129 @@
       when: >-
         boot_unit_files.stdout_lines
         | map('split') | map('first') | select('equalto', item) | list | length > 0
+      tags: boot
+
+    - name: Unused VM services are masked
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+        masked: true
+        state: stopped
+      loop: "{{ boot_unused_vm_units }}"
+      when: >-
+        not (physical_node | default(false) | bool)
+        and boot_unit_files.stdout_lines
+        | map('split') | map('first') | select('equalto', item) | list | length > 0
+      tags: boot
+
+    # apparmor.service parses every profile before sysinit.target (13.7 s on
+    # node3 at boot). Most profiles only let an absent desktop program use
+    # user namespaces: 87 of 102 files on node4, 73 of 155 on node2.
+    # apparmor_parser ignores disable/ links when it loads the directory, so
+    # the files move out with dpkg-divert, which package upgrades respect.
+    - name: List the user-namespace profiles of absent programs
+      ansible.builtin.script:
+        cmd: files/k8s-node/apparmor-unused-userns
+        executable: /usr/bin/python3
+      register: boot_unused_apparmor
+      changed_when: false
+      check_mode: false
+      tags: boot
+
+    - name: Directory for the moved profiles
+      ansible.builtin.file:
+        path: /var/lib/apparmor-unused
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: boot
+
+    - name: Those profiles move out of /etc/apparmor.d
+      ansible.builtin.command: >-
+        dpkg-divert --local --rename
+        --divert /var/lib/apparmor-unused/{{ item }}
+        --add /etc/apparmor.d/{{ item }}
+      loop: "{{ boot_unused_apparmor.stdout_lines }}"
+      changed_when: true
+      tags: boot
+
+    # GRUB reads the kernel and initrd through the BIOS in 64 KB pieces, each
+    # a host-disk round trip: node5 took 42.0 s for 46 MB under load. With
+    # MODULES=dep the initrd holds only this VM's drivers: 84 MB -> 20.6 MB on
+    # 26.04 (about 58 s less under load, 12 s on a quiet host). After any change
+    # to a VM's disk controller, set MODULES=most and run update-initramfs -u
+    # BEFORE the change, or the VM cannot find its root disk.
+    - name: The initrd holds only this VM's drivers
+      ansible.builtin.copy:
+        dest: /etc/initramfs-tools/conf.d/90-k8s-boot.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          MODULES=dep
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Update the initrd
+      tags: boot
+
+    # Before systemd starts, read the files it reads first (unit files,
+    # generators, libraries, udev, AppArmor, module indexes), sixteen at a
+    # time. systemd spent 45 s on them one at a time on node3. The hook
+    # writes the list at each initrd build; the init-bottom script reads it.
+    - name: Install the initramfs prefetch hook
+      ansible.builtin.copy:
+        src: files/k8s-node/initramfs-hook-k8s-boot-prefetch
+        dest: /etc/initramfs-tools/hooks/k8s-boot-prefetch
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Update the initrd
+      tags: boot
+
+    - name: Install the initramfs prefetch reader
+      ansible.builtin.copy:
+        src: files/k8s-node/initramfs-init-bottom-k8s-boot-prefetch
+        dest: /etc/initramfs-tools/scripts/init-bottom/k8s-boot-prefetch
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Update the initrd
+      tags: boot
+
+    # GRUB waits 30 s at its menu after a boot that did not finish
+    # (recordfail). The cloud-image nodes (node4, node5) already set 0.
+    - name: GRUB never waits at its menu
+      ansible.builtin.copy:
+        dest: /etc/default/grub.d/99-k8s-boot.cfg
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          GRUB_RECORDFAIL_TIMEOUT=0
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Update GRUB
+      tags: boot
+
+    # node4 and node5 (cloud image) mount /boot and /boot/efi from their own
+    # partitions, and local-fs.target waited for them: node5 waited about
+    # 30 s for udev to find the UEFI label. Mounted on first use instead, and
+    # without a boot-time fsck. Only kernel and GRUB updates use them.
+    - name: /boot is mounted on first use
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^LABEL=BOOT\s+/boot\s'
+        line: "LABEL=BOOT /boot ext4 defaults,noauto,x-systemd.automount 0 0"
+        backrefs: true
+      notify: Reload systemd
+      tags: boot
+
+    - name: /boot/efi is mounted on first use
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^LABEL=UEFI\s+/boot/efi\s'
+        line: "LABEL=UEFI /boot/efi vfat umask=0077,noauto,x-systemd.automount 0 0"
+        backrefs: true
+      notify: Reload systemd
       tags: boot
 
     - name: List the packages marked as installed only as a dependency

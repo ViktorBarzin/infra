@@ -1,5 +1,6 @@
 variable "tier" { type = string }
 variable "tls_secret_name" {}
+variable "kube_config_path" { type = string }
 resource "kubernetes_namespace" "traefik" {
   metadata {
     name = "traefik"
