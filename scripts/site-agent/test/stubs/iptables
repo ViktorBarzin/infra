@@ -32,6 +32,9 @@ elif op in ("-F", "-X", "-A", "-I", "-D", "-C") and chain not in chains:
 elif op == "-F":
     chains[chain] = []
 elif op == "-X":
+    if any(r.endswith("-j " + chain) for rs in chains.values() for r in rs):
+        sys.stderr.write("iptables: Too many links.\n")
+        sys.exit(1)
     del chains[chain]
 elif op == "-A":
     chains[chain].append(rule)
@@ -48,6 +51,9 @@ elif op == "-D":
 elif op == "-C":
     sys.exit(0 if rule in chains[chain] else 1)
 elif op == "-S":
+    if chain and chain not in chains:
+        sys.stderr.write("iptables: No chain/target/match by that name.\n")
+        sys.exit(1)
     for name in [chain] if chain else list(chains):
         print("-N " + name)
         for r in chains.get(name, []):

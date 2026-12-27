@@ -95,8 +95,10 @@ connections a device may open to Sofia. Sofia can still open connections to
 every device, because replies are ESTABLISHED and never reach the role check.
 Roles belong to the Known device, not to one MAC, and are the same at every
 site (`GLOSSARY.md`, "Device identity across sites"). London is the one site
-that enforces them: it is a managed site in enforce mode, and Sofia is
-observed only (`docs/architecture/networking.md`, "Sofia home router").
+that enforces them: it is a managed site in enforce mode. Sofia's agent runs
+with a manage conf and follows the registry: no rules while the site is at
+observe, log mode (counted, nothing blocked) once an admin flips it to manage
+(`docs/architecture/networking.md`, "Sofia home router").
 Decisions: ADR-0059; the London roles themselves came from
 `docs/plans/2026-11-22-london-network-roles-design.md`. Spec: Forgejo
 `viktor/wifi`, `specs/001-device-registry/`. Operations:
@@ -115,7 +117,7 @@ flowchart TD
   agent --> state["/etc/site-agent.state"]
   state --> inc["firewall include<br/>/etc/firewall.site-agent"]
   inc --> sets["ipsets sa_admin, sa_storage, sa_iot,<br/>sa_infra_ha, sa_infra_k8s, sa_media"]
-  sets --> chain["chain site_agent<br/>(one jump: lan to wgclient1)"]
+  sets --> chain["chain site_agent<br/>(one jump: 192.168.8.0/24 to wgclient1)"]
   agent --> hosts["dhcp host sections by MAC<br/>(names, Site reservations)"]
   hosts --> dns["phpipam-import:<br/>name.viktorbarzin.lan"]
   agent -->|"presence, retained"| mq["Mosquitto on the Flint<br/>192.168.8.1:1883"]
@@ -184,12 +186,17 @@ nothing delivered without it.
 
 **One jump, only while the agent runs.** The firewall include rebuilds the
 sets and the chain from `/etc/site-agent.state` on every reload, then adds
-exactly one jump from `forwarding_lan_rule` for traffic leaving by
-`wgclient1`, and only while the pid in `/var/run/site-agent.pid` is alive.
-The agent removes the jump when it stops. With no live agent the main LAN is
-unenforced rather than every device a guest (`role.agent-down-fails-open`);
-the guest network stays closed by its own rules. `provision.sh` reports the
-agent as missing unless there is exactly one jump.
+exactly one jump from `forwarding_lan_rule`,
+`-s 192.168.8.0/24 -o wgclient1 -j site_agent`, for connections a main-LAN
+device starts into the tunnel, and only while the pid in
+`/var/run/site-agent.pid` is alive. It first deletes every jump to
+`site_agent` it finds, whatever its spec. The agent removes the jump when it
+stops. With no live agent the main LAN is unenforced rather than every device
+a guest (`role.agent-down-fails-open`); the guest network stays closed by its
+own rules. `provision.sh` reports the agent as missing unless
+`site-agent status` shows log or enforce with `jumps=1`. While
+`/etc/site-agent.force-log` exists, enforce is applied as log
+(`docs/runbooks/site-agent.md`, "Effective mode").
 
 **iot is only a label.** The closed MediaTek driver drops client-to-client
 frames inside the radio when isolation is on (`iwpriv ra0 set NoForwarding=1`),
@@ -209,6 +216,8 @@ devices away from laptops on one SSID (`role.leaves-lan-only`).
 | `/etc/site-agent.conf` | `SA_SITE=london`, `SA_URL`, `SA_MANAGE=manage`, `SA_EGRESS=wgclient1`, `SA_LAN_CIDR=192.168.8.0/24`, `SA_HOMELAB_NETS`, `SA_PRESENCE=1`, `SA_MQTT_HOST` |
 | `/etc/site-agent.token` | bearer token (mode 600), from Vault `secret/wifi` `router_token_london` |
 | `/etc/site-agent.state` | the last applied `mode`, `all`, `role`, `dev` and `own` lines; the include rebuilds the rules from it at boot, before the first poll |
+| `/etc/site-agent.hosts` | the host lines of the last good reservation apply; a MAC the registry later drops leaves its section |
+| `/etc/site-agent.force-log` | absent; present, it holds log mode whatever the registry says |
 | `/etc/site-agent.presence` | the trackers published, so a reboot does not leave a stale one |
 | `/etc/site-agent.mqtt/mosquitto_pub` | the agent's MQTT login as a `mosquitto_pub` options file, so the password is never on a command line |
 | `/etc/rc.d/S99site-agent` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
@@ -223,6 +232,9 @@ is here, associated or a live (`REACHABLE`, `DELAY`, `PROBE`) neighbour, so a
 lease left by a device that has gone is not a sighting (`device.sightings`). It goes when the registry answers `set needed`, after a
 DHCP event, and at least every 5 minutes. The poll carries a hash of the
 router's host sections, so the registry sees a reservation made in GL's UI.
+On `set needed` the agent reports before it applies the body's host lines,
+so the registry imports that edit before its own lines could overwrite it
+(`docs/runbooks/site-agent.md`, "What it does").
 When the app or the tunnel is down, the agent keeps its last state and
 retries every 5 to 60 seconds. `SiteAgentSyncStale{site="london"}` fires after
 10 minutes without a sync, held back while `LondonTunnelDown` fires.
@@ -233,9 +245,12 @@ reservation**, one per MAC). Viktor sets them on the registry's admin pages;
 an owner renames their own devices, and a signed-in person claims an
 unowned device from the page for the device they are on
 (`edit.claim-unowned`). Each `host` line
-the registry sends is applied to the section that already holds that MAC,
-whatever its name: the old `lr_<mac hex>` sections and GL's anonymous ones
-stay and are edited. A MAC with no section gets `dr_<mac hex>`. The agent
+the registry sends (`host <mac>[,<mac>...] <ip> <name|->`) is applied to the
+section that already holds one of its MACs, whatever its name: the old
+`lr_<mac hex>` sections and GL's anonymous ones stay and are edited. A line
+with no section gets `dr_<first mac hex>`. A MAC that the last applied set
+(`/etc/site-agent.hosts`) held and the registry dropped leaves its section;
+a MAC the registry never sent stays. The agent
 stages the change, renders it into a copy of each dnsmasq config and runs
 `dnsmasq --test`; a failure rolls the change back and is reported, because
 dnsmasq 2.85 does not start with two reservations of one address
@@ -280,10 +295,9 @@ ha-london's MQTT integration uses. The WAN and guest zones drop 1883.
 so a hashed line from `mosquitto_passwd` never matches.
 
 **Checks.** On the router: `logread -e site-agent | tail`,
-`/etc/init.d/site-agent status`, `cat /etc/site-agent.state`,
-`ipset list sa_admin`, `iptables -S site_agent`,
-`iptables -S forwarding_lan_rule | grep -c site_agent` (1 while the agent
-runs), `uci show dhcp | grep -e lr_ -e dr_`. `provision.sh` checks the agent,
+`/usr/bin/site-agent status` (`mode=enforce jumps=1` while the agent runs),
+`cat /etc/site-agent.state`, `ipset list sa_admin`, `iptables -S site_agent`,
+`iptables -S forwarding_lan_rule`, `uci show dhcp | grep -e lr_ -e dr_`. `provision.sh` checks the agent,
 its single jump, the guest rules and Mosquitto at the end of every run. In
 the app: `/` shows the device you are on, and `/admin` lists every device.
 More in `docs/runbooks/site-agent.md`.

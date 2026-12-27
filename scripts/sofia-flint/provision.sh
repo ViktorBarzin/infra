@@ -130,15 +130,20 @@ done | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-bgwg.peers"
 vault kv get -field=sofia_router_authkey secret/breakglass |
 	ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/sofia-ts.authkey"
 
-# site-agent, observe only (infra ADR-0059, phase 1; scripts/site-agent/): it
-# reports this router's leases and reservations to the Device registry and
-# runs presence, and writes no reservation and no firewall rule here
-# (SA_MANAGE=observe, a guard inside the agent). Presence goes to a Mosquitto
-# on this router, bridged out only to ha-sofia's broker (192.168.1.8:1883, the
-# HAOS Mosquitto add-on, which also carries the Paradox alarm), and only the
-# tracker topics. Secrets from Vault secret/wifi; each lands with umask 077.
+# site-agent (infra ADR-0059, phase 2; scripts/site-agent/): it reports this
+# router's leases and reservations to the Device registry and runs presence.
+# The conf says manage, and the registry's site setting decides the rest:
+# while /admin/sites has Sofia at observe, the agent adds no rule and writes
+# no reservation; at manage it checks only connections a Sofia LAN device
+# starts toward the homelab (log mode counts them, step 2) and keeps the
+# reservations in sync. /etc/site-agent.force-log on the router keeps it in
+# log whatever the registry says; this script never creates or removes it.
+# Presence goes to a Mosquitto on this router, bridged out only to ha-sofia's
+# broker (192.168.1.8:1883, the HAOS Mosquitto add-on, which also carries the
+# Paradox alarm), and only the tracker topics. Secrets from Vault
+# secret/wifi; each lands with umask 077.
 SA_DIR="$HERE/../site-agent"
-for f in site-agent.sh site-agent.init site-agent.hotplug; do
+for f in site-agent.sh site-agent.init site-agent.hotplug site-agent.firewall; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$SA_DIR/$f"
 done
 vault kv get -field=router_token_sofia secret/wifi | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/site-agent.token"
@@ -627,8 +632,10 @@ for svc in miniupnpd ddns; do
 	/etc/init.d/$svc enabled || echo "WARNING $svc: not enabled at boot (/etc/init.d/$svc enable)"
 done
 
-# site-agent, observe only: no firewall include, no reservation writes; the
-# agent refuses them itself under SA_MANAGE=observe.
+# site-agent: Mosquitto for presence, the agent, its conf and its firewall
+# include. The transit link to OPNsense is on br-lan, so the egress is br-lan
+# and the jump matches only the homelab nets (SA_EGRESS_DST); 10.77.1.0/24
+# goes via rpi-sofia, not the homelab, so it is a hole in them.
 missing=
 for p in libmosquitto-nossl mosquitto-nossl mosquitto-client-nossl; do
 	opkg list-installed | grep -q "^$p " || missing="$missing $p"
@@ -657,20 +664,35 @@ chmod 700 /etc/site-agent.mqtt
 install /tmp/site-agent.sh /usr/bin/site-agent
 install /tmp/site-agent.init /etc/init.d/site-agent
 install /tmp/site-agent.hotplug /etc/hotplug.d/dhcp/90-site-agent 644
+install /tmp/site-agent.firewall /etc/firewall.site-agent 755
 install /tmp/site-agent.token /etc/site-agent.token 600
 install /tmp/site-agent.mqtt /etc/site-agent.mqtt/mosquitto_pub 600
 cat >/tmp/site-agent.conf <<'CONF'
 SA_SITE=sofia
 SA_URL=https://wifi.viktorbarzin.me
-SA_MANAGE=observe
+SA_MANAGE=manage
+SA_EGRESS=br-lan
 SA_LAN_CIDR=192.168.1.0/24
+SA_HOMELAB_NETS="10.0.0.0/8 172.31.255.2/32 192.168.0.0/24 192.168.3.0/24 192.168.8.0/24 192.168.9.0/24 192.168.10.0/24"
+SA_EGRESS_DST="$SA_HOMELAB_NETS !10.77.1.0/24"
 SA_PRESENCE=1
 SA_MQTT_HOST=127.0.0.1
 CONF
 install /tmp/site-agent.conf /etc/site-agent.conf 644
-for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/; do
+for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/ /etc/site-agent.hosts /etc/site-agent.force-log; do
 	grep -qxF "$f" /etc/sysupgrade.conf || echo "$f" >>/etc/sysupgrade.conf
 done
+# The include rebuilds the agent's rules after every firewall reload; with
+# the site at observe it removes them. No reload here: the agent builds its
+# rules itself when it starts.
+if [ "$(uci -q get firewall.site_agent.path)" != /etc/firewall.site-agent ]; then
+	uci set firewall.site_agent=include
+	uci set firewall.site_agent.type='script'
+	uci set firewall.site_agent.path='/etc/firewall.site-agent'
+	uci set firewall.site_agent.reload='1'
+	uci commit firewall
+	echo "changed: firewall include /etc/firewall.site-agent"
+fi
 
 # A service restarts only when one of its files changed, and starts when it
 # is not running, as after a firmware upgrade.
@@ -743,13 +765,25 @@ for want in '@.RouteAll=false' '@.CorpDNS=false' '@.NetfilterMode=0' '@.Advertis
 	[ "$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)" = "${want#*=}" ] ||
 		echo "WARNING tailscale: preference ${want%=*} is '$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)', want ${want#*=} (sofia-tailscale debug prefs)"
 done
-# site-agent: running and synced at least once; observe only, so no rules.
+# site-agent: running and synced at least once, and its jumps fit its mode:
+# observe none, log and enforce exactly one (site-agent status says
+# rule-mismatch otherwise). A restart above may still be rebuilding, so wait.
 if /usr/bin/site-agent alive && [ -s /etc/site-agent.state ]; then
-	echo "site-agent: running, observe only, last sync $(cat /tmp/site-agent/lastsync 2>/dev/null || echo never)"
+	i=0
+	sa_status=$(/usr/bin/site-agent status 2>/dev/null || true)
+	while [ "$i" -lt 15 ] && case " $sa_status " in *" rule-mismatch "*) true ;; *) false ;; esac; do
+		sleep 1
+		i=$((i + 1))
+		sa_status=$(/usr/bin/site-agent status 2>/dev/null || true)
+	done
+	case " $sa_status " in
+	*" rule-mismatch "*) echo "WARNING site-agent: $sa_status; observe needs no jump, log and enforce exactly one (iptables -S forwarding_lan_rule; logread -e site-agent)" ;;
+	*" mode="*) echo "site-agent: $sa_status" ;;
+	*) echo "WARNING site-agent: no status (site-agent status; logread -e site-agent)" ;;
+	esac
 else
 	echo "WARNING site-agent: not running or never synced (logread -e site-agent)"
 fi
-[ -z "$(iptables -S 2>/dev/null | grep -e site_agent -e 'match-set sa_')" ] || echo "WARNING site-agent: firewall rules found at an observed site (iptables -S | grep site_agent)"
 if pgrep -x mosquitto >/dev/null; then
 	echo "mosquitto: running, bridged out to ha-sofia"
 else

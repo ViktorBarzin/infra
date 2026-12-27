@@ -11,28 +11,45 @@
 #   site-agent report       send the report now (DHCP hotplug)
 #   site-agent presence     presence loop (procd instance presence, SA_PRESENCE=1)
 #   site-agent firewall     rebuild the sets and the chain from the state file (firewall include)
+#   site-agent status       one line: site, mode, forced, jumps, version, lastsync
 #   site-agent report-body | set-hash | alive
 #
-# What it applies, by SA_MANAGE in /etc/site-agent.conf:
-# - manage: the role rules (ipsets sa_<role>, chain site_agent, one jump from
-#   forwarding_lan_rule for traffic leaving by SA_EGRESS), the reservations
-#   (uci dhcp host sections, checked with dnsmasq --test), conntrack flushes.
-# - observe: nothing on the router. This is a local hard guard: whatever the
-#   server sends, an observe agent never writes uci, iptables, ipset or
-#   conntrack (site.observe-only). It still reports and runs presence.
+# The effective mode (mode_now) decides what it applies:
+# - observe: SA_MANAGE is not manage in /etc/site-agent.conf, or there is no
+#   state yet, or the state has no `all` line (the registry sends none while
+#   the site is manage=observe on /admin/sites). Nothing is added: under an
+#   observe conf the agent never writes uci, iptables, ipset or conntrack, a
+#   local hard guard (site.observe-only); under a manage conf it removes its
+#   own jump, chain and sets and forgets the applied reservations, and leaves
+#   the reservations on the router as they are. It still reports and runs
+#   presence.
+# - log or enforce, the state's mode: the role rules (ipsets sa_<role>, chain
+#   site_agent, one jump from forwarding_lan_rule for connections a LAN device
+#   starts, leaving by SA_EGRESS and, with SA_EGRESS_DST, only toward those
+#   nets) and the reservations (uci dhcp host sections, checked with dnsmasq
+#   --test). Enforce also cuts a changed device's connections. While
+#   /etc/site-agent.force-log exists, enforce is applied as log.
+#
+# On `set needed` at log or enforce the agent reports before it applies the
+# body's host lines, so the registry imports a router-side edit before its
+# own lines could overwrite it (poll_once).
 #
 # Files: the applied state (mode, all, role, dev, own lines) in
-# /etc/site-agent.state, rewritten only when it changes; runtime files in
-# /tmp/site-agent; the bearer token in /etc/site-agent.token (mode 600); the
-# MQTT login as a mosquitto_pub options file in /etc/site-agent.mqtt, so the
-# password is never on a command line. Installed by
-# scripts/{london,sofia}-flint/provision.sh; tests in scripts/site-agent/test.sh.
+# /etc/site-agent.state and the applied host lines in /etc/site-agent.hosts,
+# each rewritten only when it changes; runtime files in /tmp/site-agent; the
+# bearer token in /etc/site-agent.token (mode 600); the MQTT login as a
+# mosquitto_pub options file in /etc/site-agent.mqtt, so the password is never
+# on a command line. A heartbeat line (logger -t site-agent "heartbeat ...")
+# every SA_HEARTBEAT_SECONDS. Installed by scripts/{london,sofia}-flint/provision.sh;
+# tests in scripts/site-agent/test.sh.
 set -u
 
 SA_ROOT=${SA_ROOT:-}
 SA_CONF=${SA_CONF:-$SA_ROOT/etc/site-agent.conf}
 SA_TOKEN_FILE=$SA_ROOT/etc/site-agent.token
 SA_STATE=$SA_ROOT/etc/site-agent.state
+SA_HOSTS=$SA_ROOT/etc/site-agent.hosts
+SA_FORCE_LOG=$SA_ROOT/etc/site-agent.force-log
 SA_PUBLISHED=$SA_ROOT/etc/site-agent.presence
 SA_MQTT_CONFIG=$SA_ROOT/etc/site-agent.mqtt
 SA_RUN=$SA_ROOT/tmp/site-agent
@@ -49,6 +66,9 @@ SA_SITE=
 SA_URL=https://wifi.viktorbarzin.me
 SA_MANAGE=observe
 SA_EGRESS=
+# Destination nets the jump checks (hash:net set sa_egress); `!net` is a
+# hole in them (nomatch). Empty: every destination behind SA_EGRESS.
+SA_EGRESS_DST=
 SA_LAN_CIDR=
 SA_DHCP_SECTION=lan
 SA_HOMELAB_NETS=10.0.0.0/8
@@ -59,6 +79,7 @@ SA_AWAY_SECONDS=600
 SA_PRESENCE_INTERVAL=30
 SA_REFRESH_SECONDS=300
 SA_REPORT_SECONDS=300
+SA_HEARTBEAT_SECONDS=300
 # shellcheck disable=SC1090 # the config file is the router's own
 [ -f "$SA_CONF" ] && . "$SA_CONF"
 
@@ -68,6 +89,20 @@ ROLES="admin storage infra-ha infra-k8s media iot"
 log() { "$SA_LOGGER" -t site-agent "$*"; }
 
 manage() { [ "$SA_MANAGE" = manage ]; }
+
+# The mode the rules follow: observe, log or enforce (see the header).
+mode_now() {
+	if ! manage || [ ! -f "$SA_STATE" ] || ! grep -q '^all ' "$SA_STATE"; then
+		echo observe
+		return 0
+	fi
+	m=$(awk '$1 == "mode" { print $2 }' "$SA_STATE")
+	if [ "$m" = enforce ] && [ -e "$SA_FORCE_LOG" ]; then
+		echo log
+	else
+		echo "$m"
+	fi
+}
 
 # The only ways this script writes to the router's network config. Each one
 # refuses unless the site is managed.
@@ -196,7 +231,7 @@ pool_line() {
 # counting set is swapped for an empty one, so no connection is lost between
 # reading and clearing it. Kept in $SA_RUN/blocks until a report goes through.
 drain_blocks() {
-	manage || return 0
+	[ "$(mode_now)" != observe ] || return 0
 	ipset list -n sa_wb >/dev/null 2>&1 || return 0
 	ips create sa_wb_r hash:ip,port,ip counters timeout 3600 -exist || return 0
 	ips flush sa_wb_r
@@ -209,9 +244,16 @@ drain_blocks() {
 		/^Members:/ { members = 1; next }
 		!members || NF < 3 { next }
 		{
-			split($1, f, ","); src = f[1]; split(f[2], p, ":"); dst = f[3]
+			split($1, f, ","); src = f[1]; dst = f[3]
+			# ipset prints proto:port, the port of ICMP as type/code or a
+			# type name, and a protocol with no name as its number. The
+			# contract wants <proto>/<port>: icmp:8/0 is icmp/8-0, 50:0 is ip50/0.
+			c = index(f[2], ":"); pr = tolower(substr(f[2], 1, c - 1)); pt = tolower(substr(f[2], c + 1))
+			gsub(/[^a-z0-9]/, "", pr); if (pr ~ /^[0-9]/) pr = "ip" pr
+			gsub(/\//, "-", pt); gsub(/[^0-9a-z-]/, "", pt)
+			if (c == 0 || pr !~ /^[a-z]/ || length(pr) > 16 || pt == "" || length(pt) > 32) next
 			n = 0; for (i = 2; i < NF; i++) if ($i == "packets") n = $(i + 1)
-			if ((src in mac) && n > 0) print mac[src], dst, p[1] "/" p[2], n
+			if ((src in mac) && n > 0) print mac[src], dst, pr "/" pt, n
 		}
 	' "$SA_RUN/clients" "$SA_RUN/wb.list" >>"$SA_RUN/blocks"
 }
@@ -298,9 +340,13 @@ valid_body() { # file
 			next
 		}
 		$1 == "host" {
-			if (NF != 4 || !ismac($2) || !hostip($3) || !label($4)) bad("bad host")
-			else if (($2 in hmac) || ($3 in hip)) bad("duplicate host")
-			hmac[$2] = 1; hip[$3] = 1; next
+			n = split($2, ms, ",")
+			ok = NF == 4 && hostip($3) && label($4)
+			for (i = 1; i <= n; i++) if (!ismac(ms[i])) ok = 0
+			if (!ok) { bad("bad host"); next }
+			if ($3 in hip) bad("duplicate host")
+			for (i = 1; i <= n; i++) { if (ms[i] in hmac) bad("duplicate host"); hmac[ms[i]] = 1 }
+			hip[$3] = 1; next
 		}
 		$1 == "own" {
 			if (NF != 5 || $2 !~ /^[A-Za-z0-9_-]+$/ || !label($3) || $4 ~ /["\\]/) { bad("bad own"); next }
@@ -340,34 +386,85 @@ match_args() {
 	esac
 }
 
+# The rules of every jump to the chain in forwarding_lan_rule, whatever its
+# spec, one per line, so a jump an older agent added goes too.
+jump_rules() {
+	iptables -w -S forwarding_lan_rule 2>/dev/null | sed -n 's/^-A forwarding_lan_rule \(.* -j site_agent\)$/\1/p'
+}
+
+remove_jumps() {
+	jump_rules >"$SA_RUN/jumps"
+	# shellcheck disable=SC2086 # each line is a list of arguments
+	while read -r rule; do
+		ipt -D forwarding_lan_rule $rule
+	done <"$SA_RUN/jumps"
+}
+
+# Conf manage, site observed: the jump, the chain and every sa_ set go. Each
+# step runs only for what is there, so an already clean router sees no write.
+firewall_clear() {
+	remove_jumps
+	if iptables -w -S site_agent >/dev/null 2>&1; then
+		ipt -F site_agent
+		ipt -X site_agent
+	fi
+	for s in $(ipset list -n 2>/dev/null | grep '^sa_'); do
+		ips destroy "$s"
+	done
+	return 0
+}
+
+# set_swap SET TYPE MEMBERS...: SET holds exactly MEMBERS, swapped in whole.
+# A member "!net" is added as nomatch, a hole in the nets around it.
+set_swap() {
+	sname=$1
+	type=$2
+	shift 2
+	ips create "$sname" "$type" -exist
+	ips create "${sname}_new" "$type" -exist
+	ips flush "${sname}_new"
+	for m in "$@"; do
+		case $m in
+		!*) ips add "${sname}_new" "${m#!}" nomatch -exist ;;
+		*) ips add "${sname}_new" "$m" -exist ;;
+		esac
+	done
+	ips swap "${sname}_new" "$sname"
+	ips destroy "${sname}_new"
+}
+
 # Rebuilds the role sets and the site_agent chain from the state file, then
 # leaves exactly one jump to it, and only while the agent runs. GL reloads
 # the firewall on every WAN lease renewal; the include calls this each time.
 # With no live agent there is no jump, so the main LAN is unenforced rather
-# than every device a guest (role.agent-down-fails-open). Caller holds the
-# firewall lock.
+# than every device a guest (role.agent-down-fails-open). The jump matches
+# only connections a LAN device starts (-s SA_LAN_CIDR): connections the
+# homelab starts toward the LAN stay open. Caller holds the firewall lock.
 firewall_rebuild() {
 	manage || { log "observe mode: no firewall rules"; return 0; }
+	runtime
+	mode=$(mode_now)
+	echo "$mode" >"$SA_RUN/applied-mode"
+	if [ "$mode" = observe ]; then
+		firewall_clear
+		return 0
+	fi
 	[ -n "$SA_EGRESS" ] || { log "SA_EGRESS is not set: no firewall rules"; return 1; }
 	for role in $ROLES; do
-		s=$(set_name "$role")
-		ips create "$s" hash:mac -exist
-		ips create "${s}_new" hash:mac -exist
-		ips flush "${s}_new"
-		[ -f "$SA_STATE" ] && awk -v r="$role" '$1 == "dev" && $3 == r { print $2 }' "$SA_STATE" | while read -r mac; do
-			ips add "${s}_new" "$mac" -exist
-		done
-		ips swap "${s}_new" "$s"
-		ips destroy "${s}_new"
+		# shellcheck disable=SC2046 # one MAC per word
+		set_swap "$(set_name "$role")" hash:mac $(awk -v r="$role" '$1 == "dev" && $3 == r { print $2 }' "$SA_STATE")
 	done
 	ips create sa_changed hash:mac timeout 3600 -exist
 	ips create sa_wb hash:ip,port,ip counters timeout 3600 -exist
+	jump="-s $SA_LAN_CIDR -o $SA_EGRESS"
+	if [ -n "$SA_EGRESS_DST" ]; then
+		# shellcheck disable=SC2086 # a list of nets
+		set_swap sa_egress hash:net $SA_EGRESS_DST
+		jump="$jump -m set --match-set sa_egress dst"
+	fi
 	ipt -N site_agent 2>/dev/null
 	ipt -F site_agent
-	while ipt -D forwarding_lan_rule -o "$SA_EGRESS" -j site_agent 2>/dev/null; do :; done
-	# No state yet (a new router, or the file lost): no rules and no jump.
-	[ -f "$SA_STATE" ] || return 0
-	mode=$(awk '$1 == "mode" { print $2 }' "$SA_STATE")
+	remove_jumps
 	# Connections already open. A firewall reload loses conntrack state, and
 	# the next packet of an open connection then arrives as NEW. Only a SYN
 	# opens a TCP connection, so every other TCP packet passes, except from a
@@ -391,7 +488,8 @@ firewall_rebuild() {
 		ipt -A site_agent -m set --match-set sa_wb src,dst,dst -j RETURN
 	fi
 	if agent_alive; then
-		ipt -I forwarding_lan_rule -o "$SA_EGRESS" -j site_agent
+		# shellcheck disable=SC2086 # a list of arguments
+		ipt -I forwarding_lan_rule $jump -j site_agent
 	fi
 }
 firewall() { locked firewall firewall_rebuild; }
@@ -407,6 +505,7 @@ cut_connections() { # file of macs
 		ips add sa_changed "$mac" -exist
 		for ip in $(ips_of "$mac"); do
 			for net in $SA_HOMELAB_NETS; do
+				case $net in !*) continue ;; esac
 				ct -D -s "$ip" -d "$net" >/dev/null 2>&1
 			done
 		done
@@ -414,20 +513,29 @@ cut_connections() { # file of macs
 	done <"$1"
 }
 
-# Reservations (R3, manage only). For each host line, edit the host section
-# that already holds the MAC, whatever its name (GL's UI makes anonymous
-# ones); a MAC in a section with other MACs leaves it for a section of its
-# own; a MAC with no section gets dr_<mac hex>. Sections of MACs the registry
-# dropped go only when they are ours (dr_, lr_). The change is staged in a
-# private uci save directory, rendered into a copy of every running dnsmasq
-# config and checked with dnsmasq --test; a failure drops the staged change
-# and is reported (sync.never-breaks-dhcp). Caller holds the dhcp lock.
+# Reservations (R3, log and enforce only). A host line "host <macs> <ip>
+# <name|->" is one reservation, its MACs one section. Each line takes the
+# first main-LAN host section that holds any of its MACs, whatever the
+# section's name (GL's UI makes anonymous ones, the phpipam import
+# sofia_h_*), and that section's MACs become the line's, plus any MAC in it
+# the registry never sent; other sections lose the line's MACs. A line with no
+# section gets dr_<first mac hex>. Only mac, ip and name are written, so
+# options such as broadcast stay; a name of - leaves the section's name.
+# Deletes follow the applied set: a MAC that was in /etc/site-agent.hosts and
+# is not in the new lines leaves its section, and a section left with no MAC
+# goes. A MAC the registry never sent (a router-side edit not imported yet)
+# is never touched, so with no file nothing goes. MACs compare without case.
+# The change is staged in a private uci save directory, rendered into a copy
+# of every running dnsmasq config and checked with dnsmasq --test; a failure
+# drops the staged change and is reported (sync.never-breaks-dhcp), and the
+# applied set stays as it was. Caller holds the dhcp lock.
 apply_hosts() { # file of host lines
 	guard reservations || return 1
 	stage=$SA_RUN/uci
 	rm -rf "$stage"
 	mkdir -p "$stage"
 	uci -q -X show dhcp >"$SA_RUN/dhcp.show" || { log "dhcp unreadable: reservations not applied"; return 1; }
+	if [ -f "$SA_HOSTS" ]; then cp "$SA_HOSTS" "$SA_RUN/hosts.applied"; else : >"$SA_RUN/hosts.applied"; fi
 	awk -v cidr="$SA_LAN_CIDR" "$AWKLIB"'
 		FILENAME == ARGV[1] {
 			eq = index($0, "="); key = substr($0, 1, eq - 1); val = substr($0, eq + 1)
@@ -438,47 +546,63 @@ apply_hosts() { # file of host lines
 			opt[k[2], k[3]] = val; has[k[2], k[3]] = 1
 			next
 		}
-		$1 == "host" { want[$2] = $3 " " $4; wanted[++nw] = $2 }
+		FILENAME == ARGV[2] { if ($1 == "host") { n = split($2, ms, ","); for (a = 1; a <= n; a++) applied[ms[a]] = 1 }; next }
+		$1 == "host" {
+			nl++; lip[nl] = $3; lname[nl] = $4; lmacs[nl] = $2
+			n = split($2, ms, ","); for (a = 1; a <= n; a++) lineof[ms[a]] = nl
+		}
 		BEGIN { lanset(cidr) }
 		END {
+			# The main-LAN host sections (a section with no ip counts) and
+			# their MACs, lowercase.
 			for (i = 1; i <= ns; i++) {
 				s = sec[i]
 				if (has[s, "ip"] && !inlan(opt[s, "ip"])) continue
-				m = split(tolower(opt[s, "mac"]), ms, " ")
-				ours = s ~ /^(dr|lr)_/
-				if (m == 1) {
-					x = ms[1]
-					if (!(x in want) || (x in done)) { if (ours) print "drop|" s; continue }
-					split(want[x], w, " ")
-					if (opt[s, "ip"] != w[1]) print "set|" s "|ip|" w[1]
-					if (w[2] == "-") { if (has[s, "name"]) print "del|" s "|name" }
-					else if (opt[s, "name"] != w[2]) print "set|" s "|name|" w[2]
-					if (opt[s, "mac"] != x) print "mac|" s "|" x
-					done[x] = 1
-					continue
-				}
-				rest = ""; moved = 0
-				for (a = 1; a <= m; a++) {
-					if (ms[a] in want) moved = 1
-					else rest = rest (rest == "" ? "" : " ") ms[a]
-				}
-				if (!moved) continue
-				if (rest == "") print "drop|" s
-				else print "mac|" s "|" rest
+				nm[s] = split(tolower(opt[s, "mac"]), ms, " ")
+				for (a = 1; a <= nm[s]; a++) m[s, a] = ms[a]
+				cons[++nc] = s
 			}
-			for (i = 1; i <= nw; i++) {
-				x = wanted[i]
-				if (x in done) continue
-				split(want[x], w, " "); hex = x; gsub(/:/, "", hex)
-				print "new|dr_" hex "|" x "|" w[1] "|" w[2]
+			# Each line takes the first unclaimed section holding one of its MACs.
+			for (l = 1; l <= nl; l++) {
+				for (i = 1; i <= nc && !(l in claim); i++) {
+					s = cons[i]
+					if (s in owner) continue
+					for (a = 1; a <= nm[s]; a++) if ((m[s, a] in lineof) && lineof[m[s, a]] == l) { claim[l] = s; owner[s] = l; break }
+				}
+			}
+			for (i = 1; i <= nc; i++) {
+				s = cons[i]; l = (s in owner) ? owner[s] : 0
+				# Kept: the MACs of this line, and those the registry never
+				# sent. Gone: those of another line, and those it dropped.
+				list = ""; cnt = 0
+				for (a = 1; a <= nm[s]; a++) {
+					x = m[s, a]
+					if (x in lineof) { if (lineof[x] != l) continue }
+					else if (x in applied) continue
+					list = list (cnt++ ? " " : "") x; seen[s, x] = 1
+				}
+				if (l) {
+					n = split(lmacs[l], ms, ",")
+					for (a = 1; a <= n; a++) if (!((s, ms[a]) in seen)) list = list (cnt++ ? " " : "") ms[a]
+				}
+				if (cnt == 0) { if (nm[s] > 0) print "drop|" s; continue }
+				if (list != tolower(opt[s, "mac"])) print "mac|" s "|" list
+				if (!l) continue
+				if (opt[s, "ip"] != lip[l]) print "set|" s "|ip|" lip[l]
+				if (lname[l] != "-" && opt[s, "name"] != lname[l]) print "set|" s "|name|" lname[l]
+			}
+			for (l = 1; l <= nl; l++) {
+				if (l in claim) continue
+				list = lmacs[l]; gsub(/,/, " ", list)
+				hex = substr(lmacs[l], 1, 17); gsub(/:/, "", hex)
+				print "new|dr_" hex "|" list "|" lip[l] "|" lname[l]
 			}
 		}
-	' "$SA_RUN/dhcp.show" "$1" >"$SA_RUN/dhcp.plan"
-	[ -s "$SA_RUN/dhcp.plan" ] || return 0
+	' "$SA_RUN/dhcp.show" "$SA_RUN/hosts.applied" "$1" >"$SA_RUN/dhcp.plan"
+	[ -s "$SA_RUN/dhcp.plan" ] || { keep_applied "$1"; return 0; }
 	while IFS='|' read -r op s a b c; do
 		case $op in
 		set) uci_stage set "dhcp.$s.$a=$b" ;;
-		del) uci_stage delete "dhcp.$s.$a" ;;
 		mac) uci_stage set "dhcp.$s.mac=$a" ;;
 		drop) uci_stage delete "dhcp.$s" ;;
 		new)
@@ -530,13 +654,25 @@ apply_hosts() { # file of host lines
 		return 1
 	fi
 	rm -rf "$stage"
+	keep_applied "$1"
 	"$SA_DNSMASQ_INIT" reload
 	log "reservations updated ($(wc -l <"$SA_RUN/dhcp.plan") changes)"
 }
 
+# The host lines now on the router, on flash for the next delete. Rewritten
+# only when they change; no lines and no file stay no file.
+keep_applied() { # file of host lines
+	[ -s "$1" ] || [ -f "$SA_HOSTS" ] || return 0
+	cmp -s "$1" "$SA_HOSTS" && return 0
+	cp "$1" "$SA_HOSTS.tmp"
+	mv "$SA_HOSTS.tmp" "$SA_HOSTS"
+}
+
 # Applies a checked body: the state file, then the rules built from it, then
-# the connection cuts, then the reservations.
-apply_body() { # body-file
+# the connection cuts (enforce only: a role edit during a log-mode review
+# keeps every flow), then the reservations. An observed body (no `all` line)
+# clears the rules and forgets the applied set, and touches no reservation.
+apply_body() { # body-file version
 	awk '$1 == "mode" || $1 == "all" || $1 == "role" || $1 == "dev" || $1 == "own"' "$1" >"$SA_RUN/state.new"
 	awk '$1 == "host"' "$1" >"$SA_RUN/hosts.new"
 	if ! cmp -s "$SA_RUN/state.new" "$SA_STATE"; then
@@ -549,24 +685,42 @@ apply_body() { # body-file
 		mv "$SA_STATE.tmp" "$SA_STATE"
 		if manage; then
 			firewall
-			cut_connections "$SA_RUN/changed"
+			[ "$(mode_now)" = enforce ] && cut_connections "$SA_RUN/changed"
 		fi
 		log "sync ok: $SA_SITE state now at version $2"
-	fi
-	if manage; then
-		locked dhcp apply_hosts "$SA_RUN/hosts.new"
 	fi
 	return 0
 }
 
-# One poll. WAIT 1 long-polls; 0 asks for an answer at once.
+# The reservations of an applied body: none at observe, where the applied
+# set is forgotten.
+apply_body_hosts() { # file of host lines
+	manage || return 0
+	if [ "$(mode_now)" = observe ]; then
+		[ -f "$SA_HOSTS" ] && rm -f "$SA_HOSTS"
+	else
+		locked dhcp apply_hosts "$1"
+	fi
+	return 0
+}
+
+# `set needed` at a managed site: the router's set is not the one the
+# registry holds, so a section was edited here (or the registry has never
+# seen this set). The report goes first and the body's host lines wait: the
+# registry imports the edit (research R3), and its next answer carries
+# reservations that include it. The held lines are applied when that answer
+# is `unchanged` (nothing imported); a new version brings its own. When the
+# registry asks again for the set this agent already reported at this
+# version, it kept that set out (a mass delete held for an admin), and its
+# own lines are applied as they are.
 poll_once() { # wait
 	runtime
 	since=$(cat "$SA_RUN/version" 2>/dev/null)
 	[ -f "$SA_STATE" ] || since=0
 	hash=$(set_hash)
 	q="format=3&since=${since:-0}&set=$hash"
-	[ "$1" = 1 ] || q="$q&wait=0"
+	# Held lines are applied on the next answer; it need not wait.
+	if [ "$1" != 1 ] || [ -f "$SA_RUN/hosts.held" ]; then q="$q&wait=0"; fi
 	code=$(http GET "/api/router/state?$q")
 	if [ "$code" != 200 ]; then
 		log "poll failed: HTTP $code $(head -c 200 "$SA_RUN/resp" 2>/dev/null)$(head -c 200 "$SA_RUN/curl.err" 2>/dev/null)"
@@ -574,17 +728,39 @@ poll_once() { # wait
 	fi
 	tr -d '\r' <"$SA_RUN/resp" >"$SA_RUN/body"
 	head1=$(sed -n 1p "$SA_RUN/body")
+	needed=0
+	grep -qx 'set needed' "$SA_RUN/body" && needed=1
 	case "$head1" in
 	"unchanged "*)
-		echo "${head1#unchanged }" >"$SA_RUN/version"
+		ver=${head1#unchanged }
+		echo "$ver" >"$SA_RUN/version"
+		if [ -f "$SA_RUN/hosts.held" ]; then
+			[ "$(cat "$SA_RUN/held-version" 2>/dev/null)" = "$ver" ] && apply_body_hosts "$SA_RUN/hosts.held"
+			rm -f "$SA_RUN/hosts.held" "$SA_RUN/held-version"
+		fi
 		;;
 	"version "*)
 		if ! why=$(valid_body "$SA_RUN/body"); then
 			log "refused the registry's state ($head1): $why; kept the last one"
 			return 3
 		fi
-		apply_body "$SA_RUN/body" "${head1#version }"
-		echo "${head1#version }" >"$SA_RUN/version"
+		ver=${head1#version }
+		rm -f "$SA_RUN/hosts.held" "$SA_RUN/held-version"
+		# A section edited during the long poll: report it before applying.
+		now=$(set_hash) && [ "$now" != "$hash" ] && { hash=$now; needed=1; }
+		apply_body "$SA_RUN/body" "$ver"
+		echo "$ver" >"$SA_RUN/version"
+		if [ "$needed" = 1 ] && [ "$(mode_now)" != observe ] &&
+			[ "$(cat "$SA_RUN/reported" 2>/dev/null)" != "$ver $hash" ]; then
+			if report; then
+				echo "$ver $hash" >"$SA_RUN/reported"
+				cp "$SA_RUN/hosts.new" "$SA_RUN/hosts.held"
+				echo "$ver" >"$SA_RUN/held-version"
+			fi
+			needed=0
+		else
+			apply_body_hosts "$SA_RUN/hosts.new"
+		fi
 		;;
 	*)
 		log "unexpected reply: $head1"
@@ -592,11 +768,12 @@ poll_once() { # wait
 		;;
 	esac
 	date +%s >"$SA_RUN/lastsync"
-	if grep -qx 'set needed' "$SA_RUN/body"; then
+	if [ "$needed" = 1 ]; then
 		report || true
 	fi
 	return 0
 }
+
 once() { locked poll poll_once "$1"; }
 
 due_report() {
@@ -609,8 +786,34 @@ due_report() {
 # no jump.
 stop_run() {
 	rm -f "$SA_PIDFILE"
-	manage && [ -n "$SA_EGRESS" ] && firewall
+	manage && firewall
 	exit 0
+}
+
+# site=<site> mode=<observe|log|enforce> forced=<0|1> jumps=<n> version=<v>
+# lastsync=<epoch>, and rule-mismatch when the jumps do not fit the mode:
+# log and enforce need exactly one, observe none.
+status_line() {
+	mode=$(mode_now)
+	forced=0
+	[ -e "$SA_FORCE_LOG" ] && forced=1
+	jumps=$(jump_rules | wc -l | tr -d ' ')
+	line="site=$SA_SITE mode=$mode forced=$forced jumps=$jumps version=$(cat "$SA_RUN/version" 2>/dev/null || echo -) lastsync=$(cat "$SA_RUN/lastsync" 2>/dev/null || echo -)"
+	if { [ "$mode" = observe ] && [ "$jumps" != 0 ]; } || { [ "$mode" != observe ] && [ "$jumps" != 1 ]; }; then
+		line="$line rule-mismatch"
+	fi
+	echo "$line"
+}
+
+# A heartbeat in the log, so Loki shows a stale or missing rule. When the
+# effective mode is not the one the last rebuild made (force-log added or
+# removed), the rules are rebuilt first.
+heartbeat() {
+	if manage && [ "$(mode_now)" != "$(cat "$SA_RUN/applied-mode" 2>/dev/null)" ]; then
+		firewall
+	fi
+	log "heartbeat $(status_line)"
+	beat=$(date +%s)
 }
 
 run() {
@@ -619,6 +822,7 @@ run() {
 	echo $$ >"$SA_PIDFILE"
 	trap stop_run TERM INT
 	manage && firewall
+	heartbeat
 	report || true
 	wait_s=5
 	while :; do
@@ -633,6 +837,7 @@ run() {
 			[ "$wait_s" -gt 60 ] && wait_s=60
 		fi
 		due_report && { report || true; }
+		[ $(($(date +%s) - beat)) -ge "$SA_HEARTBEAT_SECONDS" ] && heartbeat
 	done
 }
 
@@ -745,11 +950,12 @@ report) report ;;
 presence) presence ;;
 presence-once) presence_once ;;
 firewall) firewall ;;
+status) runtime && status_line ;;
 report-body) runtime && report_body ;;
 set-hash) set_hash ;;
 alive) agent_alive ;;
 *)
-	echo "usage: site-agent run|once|report|presence|firewall|report-body|set-hash|alive" >&2
+	echo "usage: site-agent run|once|report|presence|firewall|status|report-body|set-hash|alive" >&2
 	exit 64
 	;;
 esac

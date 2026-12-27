@@ -32,6 +32,10 @@ if op == "create":
         sets[args[1]] = {"type": args[2], "opts": args[3:], "members": {}}
 elif op == "list":
     names = [a for a in args[1:] if a != "-n"]
+    if not names and "-n" in args:
+        for name in sets:
+            print(name)
+        sys.exit(0)
     s = sets.get(names[0])
     if s is None:
         fail("The set with the given name does not exist")
@@ -57,6 +61,9 @@ elif op == "swap":
         fail("The set with the given name does not exist")
     sets[args[1]], sets[args[2]] = sets[args[2]], sets[args[1]]
 elif op == "destroy":
+    used = json.load(open(root + "/state/iptables.json")) if os.path.exists(root + "/state/iptables.json") else {}
+    if any("--match-set %s " % args[1] in r or r.endswith("--add-set " + args[1] + " src,dst,dst") for rs in used.values() for r in rs):
+        fail("Set cannot be destroyed: it is in use by a kernel component")
     del sets[args[1]]
 elif op == "test":
     sys.exit(0 if args[2] in sets[args[1]]["members"] else 1)

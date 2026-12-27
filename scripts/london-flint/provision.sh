@@ -424,7 +424,7 @@ SA_PRESENCE=1
 SA_MQTT_HOST=127.0.0.1
 CONF
 place /tmp/site-agent.conf.new /etc/site-agent.conf 644
-for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/; do
+for f in /etc/site-agent.state /etc/site-agent.presence /etc/site-agent.mqtt/ /etc/site-agent.hosts /etc/site-agent.force-log; do
 	grep -qxF "$f" /etc/sysupgrade.conf || echo "$f" >>/etc/sysupgrade.conf
 done
 # The first sync must work before london-roles goes: it writes the state the
@@ -458,8 +458,11 @@ grep -qxF /etc/rc.d/S99site-agent /etc/sysupgrade.conf || echo /etc/rc.d/S99site
 if [ "$changed" = 1 ] || ! /usr/bin/site-agent alive; then
 	/etc/init.d/site-agent restart
 	echo "changed: site-agent service (re)started"
+	# Up with its rules: site-agent status shows log or enforce (the
+	# registry's setting, or log under /etc/site-agent.force-log) and
+	# exactly one jump.
 	i=0
-	until /usr/bin/site-agent alive && iptables -C forwarding_lan_rule -o wgclient1 -j site_agent 2>/dev/null; do
+	until /usr/bin/site-agent alive && /usr/bin/site-agent status | grep -Eq ' mode=(log|enforce) .*jumps=1 '; do
 		i=$((i + 1))
 		if [ "$i" -ge 15 ]; then
 			if [ -x /etc/init.d/london-roles ]; then /etc/init.d/london-roles start; fi
@@ -652,10 +655,11 @@ auth=$(ssh -v -o BatchMode=yes -o PubkeyAuthentication=no $SSH_OPTS "$ROUTER" tr
 bans=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'ip6tables -C input_wan_rule -j wan_bruteforce && iptables -C input_wan_rule -j wan_bruteforce && echo loaded || echo missing')
 echo "drop probe: $probe"
 echo "WAN brute-force bans: $bans"
-# site-agent: alive, synced, and exactly one jump to its chain.
+# site-agent: alive, synced, managed (log or enforce) with exactly one jump.
 # shellcheck disable=SC2086
-agent=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" '/usr/bin/site-agent alive && [ -s /etc/site-agent.state ] && [ "$(iptables -S forwarding_lan_rule | grep -c -- "-o wgclient1 -j site_agent")" = 1 ] && echo running || echo missing')
-echo "site-agent: $agent"
+agent=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" '/usr/bin/site-agent alive && [ -s /etc/site-agent.state ] && /usr/bin/site-agent status | grep -Eq " mode=(log|enforce) .*jumps=1 " && echo running || echo missing')
+# shellcheck disable=SC2086
+echo "site-agent: $agent ($(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" '/usr/bin/site-agent status' 2>/dev/null))"
 # The guest network's own rules, the sign-in ACCEPT ahead of the REJECT.
 # shellcheck disable=SC2086
 guest=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -S zone_guest_forward | awk "/Guest-to-sign-in-page/ { a = NR } /Guest-no-tunnel/ { r = NR } END { print (a && r && a < r) ? \"closed\" : \"open\" }"')
