@@ -13,6 +13,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 )
 
 const (
@@ -32,7 +33,7 @@ const (
 func nodeCommands() []Command {
 	return []Command{
 		{Path: []string{"node", "drain"}, Tier: TierWrite,
-			Summary: "drain <node> safely: claims node:<name>, refuses if evicted pods would go Pending, switches CNPG/Vault primaries off first [--dry-run] [--force]", Run: nodeDrainCmd},
+			Summary: "drain <node> safely: claims node:<name>, refuses if a critical or user-facing pod would go Pending, switches CNPG/Vault primaries off first [--dry-run] [--force]", Run: nodeDrainCmd},
 		{Path: []string{"node", "test-reboot"}, Tier: TierWrite,
 			Summary: "drain <node>, reboot its VM, wait Ready, uncordon, release the claim", Run: nodeTestRebootCmd},
 		{Path: []string{"node", "uncordon"}, Tier: TierWrite,
@@ -92,6 +93,10 @@ func ndReadInput(ctx context.Context) (ndInput, error) {
 	var pods corev1.PodList
 	var pvs corev1.PersistentVolumeList
 	var pdbs policyv1.PodDisruptionBudgetList
+	var nss corev1.NamespaceList
+	if err := ndGetJSON(ctx, &nss, "get", "namespaces"); err != nil {
+		return in, err
+	}
 	if err := ndGetJSON(ctx, &nodes, "get", "nodes"); err != nil {
 		return in, err
 	}
@@ -106,6 +111,19 @@ func ndReadInput(ctx context.Context) (ndInput, error) {
 	}
 	in.Nodes, in.Pods, in.PDBs = nodes.Items, pods.Items, pdbs.Items
 	in.Pinned = ndPinnedVolumes(pvs.Items)
+	in.Groups = ndNamespaceGroups(nss.Items)
+	var pcs schedulingv1.PriorityClassList
+	if err := ndGetJSON(ctx, &pcs, "get", "priorityclasses"); err != nil {
+		return in, err
+	}
+	in.Classes = ndClasses(pcs.Items)
+	raw, err := ndKubectl(ctx, "get", "replicasets,statefulsets,jobs", "-A", "-o", "json")
+	if err != nil {
+		return in, err
+	}
+	if in.TemplateClass, err = ndParseTemplates(raw); err != nil {
+		return in, err
+	}
 	return in, nil
 }
 
