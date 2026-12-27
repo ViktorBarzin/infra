@@ -88,7 +88,7 @@
 #     secret, projected and downwardAPI volumes; sets no runtimeClassName,
 #     nodeName, nodeSelector, affinity, extra tolerations, host network, PID
 #     or IPC, shared process namespace, service account other than default,
-#     priority class other than tier-4-aux, or prometheus.io/* annotation;
+#     priority class other than guest (or tier-4-aux until step 7 of the 2026-12-27 priority plan), or prometheus.io/* annotation;
 #     sets topologySpreadConstraints only on an App pod, and then exactly
 #     one soft spread over its own App's pods on kubernetes.io/hostname;
 #     requests no GPU or other extended resource; and limits the ephemeral
@@ -892,9 +892,11 @@ locals {
   # and the apply fails.
   cloud_taken_hosts_marker = "@TAKEN_HOSTS@"
 
-  # The only priority class a Project pod may carry; Kyverno injects it from
-  # the namespace's tier=4-aux label when a pod has none.
-  cloud_priority_class = "tier-4-aux"
+  # The priority classes a Project pod may carry. Kyverno injects guest by the
+  # p-* namespace name when a pod has none (inject-priority-class-from-restart-group).
+  # tier-4-aux stays allowed until the old classes are deleted
+  # (docs/plans/2026-12-27-priority-follows-restart-group.md, step 7).
+  cloud_priority_classes = ["guest", "tier-4-aux"]
 
   # Pod volumes and resources Cloud renders. Pod Security restricted already
   # refuses hostPath and the other node volumes.
@@ -1506,8 +1508,8 @@ locals {
     {
       # The class name is enough: the Priority admission plugin refuses a
       # pod whose priority or preemptionPolicy differs from its class.
-      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName == '${local.cloud_priority_class}'${local.cloud_gpu == null ? "" : " || ((@GPU) && @S.priorityClassName == '${local.cloud_gpu.priorityClass}')"}"
-      message    = "in a Cloud namespace, a pod may use only priority class ${local.cloud_priority_class}${local.cloud_gpu == null ? "" : ", and a GPU pod ${local.cloud_gpu.priorityClass}"}"
+      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName in ${jsonencode(local.cloud_priority_classes)}${local.cloud_gpu == null ? "" : " || ((@GPU) && @S.priorityClassName == '${local.cloud_gpu.priorityClass}')"}"
+      message    = "in a Cloud namespace, a pod may use only priority class ${join(" or ", local.cloud_priority_classes)}${local.cloud_gpu == null ? "" : ", and a GPU pod ${local.cloud_gpu.priorityClass}"}"
     },
     {
       # cloud-secrets is the SecretStore's Vault identity; a pod running as it
