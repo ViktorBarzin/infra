@@ -745,7 +745,17 @@ lock_me() {
   fi
   ns=$(cat "$sa/namespace")
   ip=${RAILS_POD_IP:-$(hostname -i 2>/dev/null | awk '{print $1}')}
-  pod=$(kc -n "$ns" get pods --field-selector "status.podIP=$ip,status.phase=Running" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+  # An API error (a 500 or 429 under load) says nothing about which pod this
+  # is: return 3, and the lock waiter asks again on its next poll. Only an
+  # answer that names no pod, or several, is fatal.
+  local err
+  err=$(mktemp)
+  if ! pod=$(kc -n "$ns" get pods --field-selector "status.podIP=$ip,status.phase=Running" -o jsonpath='{.items[*].metadata.name}' 2>"$err"); then
+    log "WARN: the pod lookup for IP ${ip:-?} failed: $(head -c 200 "$err")" >&2
+    rm -f "$err"
+    return 3
+  fi
+  rm -f "$err"
   case "$pod" in
     "" | *" "*)
       log "ERROR: cannot tell which pod this is: IP ${ip:-?} matched '${pod}'" >&2
@@ -762,11 +772,15 @@ holder_gone() { # <namespace>/<pod>: true only when the API says the pod does no
 }
 
 # One attempt at the lock: 0 when this pod holds it (taken now, held already,
-# or taken over from a pod that is gone), 1 when a live holder has it, 2 when
-# this pod cannot name itself.
+# or taken over from a pod that is gone), 1 when a live holder has it or the
+# API did not answer who this pod is, 2 when this pod cannot name itself.
 try_lock() {
-  local me cur holder
-  me=$(lock_me) || return 2
+  local me cur holder rc
+  me=$(lock_me) || {
+    rc=$?
+    [ "$rc" = 3 ] && { LOCK_HELD_BY="? (this pod's own lookup failed; asking again)"; return 1; }
+    return 2
+  }
   if jq -n --arg n "$APPLY_LOCK" --arg ns "$MARKER_NS" --arg h "$me" --arg p "${CI_PIPELINE_URL:-local}" --arg t "$(date -u +%FT%TZ)" \
     '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns}, data: {holder: $h, pipeline: $p, since: $t}}' |
     kc -n "$MARKER_NS" create -f - >/dev/null 2>&1; then

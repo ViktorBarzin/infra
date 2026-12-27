@@ -597,6 +597,12 @@ kc() {
         case " ${PODS:-} " in *" $2 "*) echo "pod/$2" ;; esac; return 0
       fi
       if [ "$1" = pods ]; then # --field-selector status.podIP=<ip>,... -> names from POD_IPS="<ip>=<pod> ..."
+        # PODS_API_ERRORS=<file holding n>: the next n lookups fail like an API 500.
+        if [ -n "${PODS_API_ERRORS:-}" ] && [ "$(cat "$PODS_API_ERRORS")" -gt 0 ]; then
+          echo $(($(cat "$PODS_API_ERRORS") - 1)) >"$PODS_API_ERRORS"
+          echo "Error from server (InternalError): an error on the server has prevented the request from succeeding" >&2
+          return 1
+        fi
         local ip=${3#status.podIP=} e
         ip=${ip%%,*}
         for e in ${POD_IPS:-}; do [ "${e%%=*}" = "$ip" ] && printf '%s' "${e#*=}"; done
@@ -828,6 +834,13 @@ eq "lock: the second pipeline does not release the first one's lock" "woodpecker
 HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null
 eq "lock: taken over once the first pod is gone" "woodpecker/wp-two" "$(cm_field infra-apply-lock holder)"
 eq "lock: a pod that cannot name itself fails at once" "1" "$(HOSTNAME=apply RAILS_POD_IP=10.9.9.9 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=60 apply_lock >/dev/null 2>&1; echo $?)"
+# An API error on the pod lookup says nothing about which pod this is; the
+# waiter keeps waiting (pipeline 8856 on 2026-12-27 died on one HTTP 500
+# after 40 minutes in the queue).
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" apply_unlock >/dev/null
+echo 1 >"$T/pods_api_errors"
+eq "lock: a failed pod lookup while waiting is retried, not fatal" "0" "$(HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" PODS_API_ERRORS="$T/pods_api_errors" RAILS_APPLY_LOCK_WAIT=60 RAILS_APPLY_LOCK_POLL=0 apply_lock >/dev/null 2>&1; echo $?)"
+eq "lock: taken after the failed lookup" "woodpecker/wp-two" "$(cm_field infra-apply-lock holder)"
 unset RAILS_SA_DIR POD_IPS
 
 unset -f kc wp_api git_auth
