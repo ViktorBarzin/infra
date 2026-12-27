@@ -513,19 +513,21 @@ groups:
         annotations:
           summary: "Bank sync (instance {{ $labels.instance }}) took {{ $value }}s (normal is 30-95s). Check the http-api for the slow budget-download path."
       - alert: EmailRoundtripFailing
+        # The probe runs hourly (:53) since 2026-12-27. 65m needs the next
+        # run to fail too: two failed round trips in a row.
         expr: email_roundtrip_success{job="email-roundtrip-monitor"} == 0
-        for: 60m
+        for: 65m
         labels:
           severity: warning
         annotations:
           summary: "Email round-trip probe failing. Check MX DNS, Postfix, Mailgun API, and IMAP."
       - alert: EmailRoundtripStale
-        expr: (time() - email_roundtrip_last_success_timestamp{job="email-roundtrip-monitor"}) > 3600
+        expr: (time() - email_roundtrip_last_success_timestamp{job="email-roundtrip-monitor"}) > 7200
         for: 20m
         labels:
           severity: warning
         annotations:
-          summary: "Email round-trip probe has not succeeded in >60 min"
+          summary: "Email round-trip probe (hourly) has not succeeded in >2 h"
       - alert: EmailRoundtripNeverRun
         expr: absent(email_roundtrip_success{job="email-roundtrip-monitor"})
         for: 60m
