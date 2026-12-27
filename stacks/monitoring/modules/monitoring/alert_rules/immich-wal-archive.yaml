@@ -58,3 +58,39 @@ groups:
         annotations:
           summary: "The Immich Postgres has no base backup newer than 8 days (weekly, Thursday 13:00 UTC)"
           description: "CronJob immich/postgresql-base did not store a base. The WAL to replay keeps growing and old WAL cannot be pruned. Read the last Job's log and check /srv/nfs/immich/postgresql-base for a .partial. Runbook: docs/runbooks/restore-immich-postgresql.md."
+      - alert: ImmichRestoreTestFailed
+        # CronJob immich/postgresql-restore-test (Friday 13:00 UTC) pushes
+        # immich_pg_restore_test_success 1 or 0 per source (host or
+        # synology) on every run.
+        expr: immich_pg_restore_test_success{job="immich-postgresql-restore-test"} == 0
+        for: 0m
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres restore test from the {{ $labels.source }} copy failed"
+          description: "The newest base did not restore and replay to the probe's marker, or the restored data failed a check (marker, asset count, clip_index query, pg_amcheck). Old bases and WAL are not pruned until it passes. Read the restore container's log: kubectl -n immich logs job/<latest postgresql-restore-test job> -c restore. Runbook: docs/runbooks/restore-immich-postgresql.md, \"Restore test\"."
+      - alert: ImmichRestoreTestStale
+        # Host copy weekly: 8 days. Synology copy monthly (first Friday):
+        # 36 days.
+        expr: |
+          (time() - immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test", source="host"}) > 691200
+          or (time() - immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test", source="synology"}) > 3110400
+        for: 0m
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres restore test from the {{ $labels.source }} copy last passed {{ $value | humanizeDuration }} ago"
+          description: "Nobody has proved recently that the Immich WAL archive restores from the {{ $labels.source }} copy. Check CronJob immich/postgresql-restore-test and its last Job. Runbook: docs/runbooks/restore-immich-postgresql.md, \"Restore test\"."
+      - alert: ImmichRestoreTestNeverRun
+        expr: |
+          absent(immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test", source="host"})
+          or absent(immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test", source="synology"})
+        for: 48h
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres restore test has never passed from the {{ $labels.source }} copy"
+          description: "Pushgateway has no immich_pg_restore_test_last_success_timestamp for source {{ $labels.source }}. Run the test by hand for that source (docs/runbooks/restore-immich-postgresql.md, \"Restore test\") and read its log."

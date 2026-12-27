@@ -1,11 +1,12 @@
 # Restore the Immich database
 
-Last updated: 2026-10-20 (restore of the nightly dump tested into a scratch server)
+Last updated: 2026-12-27 (WAL archive, weekly base and restore test added)
 
 Immich keeps its metadata (assets, albums, people, faces, CLIP embeddings) in
 its own Postgres, Deployment `immich-postgresql` in namespace `immich`, not in
 the shared CNPG cluster. Photos and videos live on NFS and are not in this
-database. This runbook restores the database from the nightly `pg_dumpall`.
+database. This runbook restores the database from the nightly `pg_dumpall`,
+or to a point in time from the WAL archive and a weekly base backup.
 
 ## What is backed up
 
@@ -124,6 +125,79 @@ scratch test below ran, pointed at `immich-postgresql`.
 Assets uploaded after the dump was taken keep their files on NFS but have no
 rows in the restored database, so they are missing from the timeline until
 they are imported again.
+
+## Point-in-time restore from the WAL archive
+
+Use this to reach a moment between dumps, for example just before a bad
+change. The weekly restore test below runs the same steps every Friday into a
+scratch volume; `stacks/immich/files/restore-test.sh` is the working
+reference.
+
+1. Pick the newest base in `/srv/nfs/immich/postgresql-base/` that finished
+   before the target time (`meta` modification time). Run the restore with the
+   image named in its `meta`; a different vchord or pgvecto.rs build does not
+   start on it.
+2. Do steps 1 to 3 of "Restore into the live server" above, then scale
+   `immich-postgresql` to 0 and move its data directory aside on the
+   `immich-postgresql-encrypted` volume (do not delete it until Immich works).
+3. Into the empty data directory, as uid 999: `tar -xzf base.tar.gz`, then
+   `tar -xzf pg_wal.tar.gz -C pg_wal`, then `touch recovery.signal`.
+4. Append to `postgresql.auto.conf` in the data directory (the init
+   container rewrites `postgresql.override.conf` on every start, but not this
+   file, and it is read last):
+   ```
+   restore_command = 'test -f /wal-archive/%f.zst && zstd -q -dc /wal-archive/%f.zst > %p'
+   recovery_target_time = '<UTC time>'
+   recovery_target_timeline = 'current'
+   recovery_target_action = 'promote'
+   ```
+   `recovery_target_timeline` is explicit so that replay never follows a
+   timeline left by an earlier restore. Archiving stays on: the server
+   archives nothing while it replays, and after the promotion it archives the
+   new timeline, whose file names do not collide with the old one's.
+5. Scale `immich-postgresql` to 1 and follow its log to `selected new
+   timeline ID` and `archive recovery complete`. Then remove the four
+   settings: `ALTER SYSTEM RESET restore_command;` and the same for the three
+   `recovery_target_*` settings, then `SELECT pg_reload_conf();`.
+6. Take a base at once
+   (`kubectl -n immich create job --from=cronjob/postgresql-base base-after-restore`):
+   the new timeline has no base yet. Then do steps 6 to 8 of "Restore into
+   the live server" (check, restart Postgres, start Immich).
+
+## Restore test of the WAL archive (weekly)
+
+CronJob `immich/postgresql-restore-test`, Friday 13:00 UTC, the day after the
+base. The `restore` init container mounts every copy read-only and:
+
+- takes the newest complete base from the host copy, or from the Synology
+  copy (`/volume1/Backup/Viki/nfs/immich`) on the first Friday of a month;
+- picks the newest marker of CronJob `postgresql-archive-probe` (every
+  15 min, database `verify_probe`) that was written after the base and whose
+  WAL segment is in that copy, and replays to its xid with
+  `archive_mode=off` and `recovery_target_timeline=current`;
+- checks that the marker is there and no later one is, that `count(*)` of
+  `asset` equals the marker's, that a nearest-neighbour query on
+  `smart_search` uses `clip_index`, and that `pg_amcheck` passes;
+- pushes `immich_pg_restore_test_*` with label `source` (`host` or
+  `synology`).
+
+Only after a pass does the `prune` container delete bases older than the one
+before the tested base, and with `pg_archivecleanup` the WAL before that
+base. Alerts: `ImmichRestoreTestFailed`, `ImmichRestoreTestStale` (host 8
+days, Synology 36 days), `ImmichRestoreTestNeverRun`.
+
+Run it by hand:
+
+```bash
+kubectl -n immich create job --from=cronjob/postgresql-restore-test restore-test-manual
+kubectl -n immich logs -f job/restore-test-manual -c restore
+```
+
+To test the Synology copy on another day, create the Job from the CronJob's
+template with `SOURCE=synology` added to the `restore` container's env
+(`kubectl -n immich get cronjob postgresql-restore-test -o json`, edit, `kubectl create -f -`).
+A failed run leaves its log in the Job until the next run replaces it; the
+scratch volume is deleted with the pod.
 
 ## Restore test (2026-10-20)
 

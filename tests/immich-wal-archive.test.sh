@@ -21,7 +21,8 @@ import sys, yaml
 group = yaml.safe_load(open(sys.argv[1]))["groups"][0]
 names = [r["alert"] for r in group["rules"]]
 want = ["ImmichWalArchivingFailing", "ImmichPgWalLarge",
-        "ImmichWalArchiveProbeStale", "ImmichBaseBackupStale"]
+        "ImmichWalArchiveProbeStale", "ImmichBaseBackupStale",
+        "ImmichRestoreTestFailed", "ImmichRestoreTestStale", "ImmichRestoreTestNeverRun"]
 if names != want:
     sys.exit(f"rules are {names}, expected {want}")
 out = sys.argv[2]

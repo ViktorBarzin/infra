@@ -90,3 +90,36 @@ tests:
         alertname: ImmichBaseBackupStale
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-base}
+  # Restore test: failed run fires at once; host passed 9 days ago is stale;
+  # synology passed 20 days ago is not.
+  - interval: 1h
+    input_series:
+      - series: 'immich_pg_restore_test_success{job="immich-postgresql-restore-test",source="host"}'
+        values: '0x3'
+      - series: 'immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test",source="host"}'
+        values: '-777600x3'
+      - series: 'immich_pg_restore_test_success{job="immich-postgresql-restore-test",source="synology"}'
+        values: '1x3'
+      - series: 'immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test",source="synology"}'
+        values: '-1728000x3'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: ImmichRestoreTestFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-restore-test, source: host}
+      - eval_time: 1h
+        alertname: ImmichRestoreTestStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-restore-test, source: host}
+      - {eval_time: 1h, alertname: ImmichRestoreTestNeverRun, exp_alerts: []}
+  # Never passed from the synology copy: fires after 48 hours.
+  - interval: 1h
+    input_series:
+      - series: 'immich_pg_restore_test_last_success_timestamp{job="immich-postgresql-restore-test",source="host"}'
+        values: '0x60'
+    alert_rule_test:
+      - {eval_time: 47h, alertname: ImmichRestoreTestNeverRun, exp_alerts: []}
+      - eval_time: 49h
+        alertname: ImmichRestoreTestNeverRun
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-restore-test, source: synology}

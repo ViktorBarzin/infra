@@ -142,7 +142,20 @@ module "nfs_postgresql_base" {
   nfs_path   = "/srv/nfs/immich/postgresql-base"
 }
 
-# Scripts of the base backup and archive probe CronJobs. A ConfigMap apart
+# The Synology's copy of /srv/nfs/immich (offsite-sync Step 2), read-only,
+# for the monthly restore test from the off-host copy. /volume1/Backup is
+# exported to the node subnet; the copied files are mode 777.
+module "nfs_synology_immich_copy" {
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "immich-synology-copy"
+  namespace          = kubernetes_namespace.immich.metadata[0].name
+  nfs_server         = "192.168.1.13"
+  nfs_version        = "4"
+  nfs_path           = "/volume1/Backup/Viki/nfs/immich"
+  storage_class_name = "nfs-synology"
+}
+
+# Scripts of the base backup, archive probe and restore test CronJobs. A ConfigMap apart
 # from immich-postgresql-archive, which the Postgres pod mounts, so changing
 # them never restarts Postgres.
 resource "kubernetes_config_map" "immich_postgresql_backup_scripts" {
@@ -153,6 +166,7 @@ resource "kubernetes_config_map" "immich_postgresql_backup_scripts" {
   data = {
     "base-backup.sh"   = file("${path.module}/files/base-backup.sh")
     "archive-probe.sh" = file("${path.module}/files/archive-probe.sh")
+    "restore-test.sh"  = file("${path.module}/files/restore-test.sh")
   }
 }
 
@@ -2143,6 +2157,181 @@ resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
               name = "script"
               config_map {
                 name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Weekly restore test of the WAL archive (files/restore-test.sh, plan step
+# 5), Friday 13:00 UTC, the day after the base. The init container restores
+# the newest base and replays the archive to a marker of
+# postgresql-archive-probe, with every source mounted read-only; the host
+# copy on most Fridays, the Synology copy on the first Friday of a month.
+# Only after it passes does the prune container delete bases older than the
+# one before the tested base, and the WAL before that.
+resource "kubernetes_cron_job_v1" "postgresql_restore_test" {
+  metadata {
+    name      = "postgresql-restore-test"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "0 13 * * 5"
+    starting_deadline_seconds     = 3600
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit           = 0
+        active_deadline_seconds = 14400
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+              fs_group     = 999
+            }
+            init_container {
+              name    = "restore"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/restore-test.sh", "restore"]
+              env {
+                name  = "LIVE_HOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name  = "POSTGRES_IMAGE"
+                value = local.immich_postgres_image
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "200m"
+                  memory = "1Gi"
+                }
+                limits = {
+                  memory = "2Gi"
+                }
+              }
+              volume_mount {
+                name       = "scratch"
+                mount_path = "/scratch"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/src/host/postgresql-base"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "wal"
+                mount_path = "/src/host/postgresql-wal"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "synology"
+                mount_path = "/src/synology"
+                read_only  = true
+              }
+            }
+            container {
+              name    = "prune"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/restore-test.sh", "prune"]
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "128Mi"
+                }
+              }
+              volume_mount {
+                name       = "scratch"
+                mount_path = "/scratch"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/prune/postgresql-base"
+              }
+              volume_mount {
+                name       = "wal"
+                mount_path = "/prune/postgresql-wal"
+              }
+            }
+            volume {
+              name = "scratch"
+              ephemeral {
+                volume_claim_template {
+                  metadata {}
+                  spec {
+                    access_modes       = ["ReadWriteOnce"]
+                    storage_class_name = "proxmox-lvm-encrypted-sas"
+                    resources {
+                      requests = {
+                        storage = "10Gi"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+            volume {
+              name = "base"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_base.claim_name
+              }
+            }
+            volume {
+              name = "wal"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_wal.claim_name
+              }
+            }
+            volume {
+              name = "synology"
+              persistent_volume_claim {
+                claim_name = module.nfs_synology_immich_copy.claim_name
+                read_only  = true
               }
             }
           }
