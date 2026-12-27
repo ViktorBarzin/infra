@@ -2237,11 +2237,11 @@
           # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
           [Unit]
           Description=Read the kubelet's first files into the page cache
-          # It starts once the file systems are mounted, beside containerd.
-          # Nothing waits for it: a slow or failed warm-up never holds the
-          # kubelet back.
+          # It starts with systemd's first jobs (the root file system is
+          # already mounted, read-only, which is all it needs) and runs beside
+          # everything else. Nothing waits for it: a slow or failed warm-up
+          # never holds containerd or the kubelet back.
           DefaultDependencies=no
-          After=local-fs.target
           Conflicts=shutdown.target
           Before=shutdown.target
 
