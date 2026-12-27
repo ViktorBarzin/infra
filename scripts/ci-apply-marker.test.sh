@@ -161,6 +161,45 @@ echo "{\"sha\": \"$OLD\", \"pending\": \"\"}" >"$CM"
 eq "shallow: a failed fetch for the marker fails, never falls back" "1" "$(stage_base "$M" "$M" >/dev/null 2>&1; echo $?)"
 eq "shallow: a failed fetch while deepening fails" "1" "$(changed_files "$OLD" "$M" >/dev/null 2>&1; echo $?)"
 
+# --- followers: cloudflared and cloud follow a pending stack's host change ----
+# Run N changes a host in stack web and applies cloudflared and cloud after
+# it, but web fails and stays pending. Run N+1 diffs from N's commit, so the
+# host line is outside its range; when web applies there, cloudflared and
+# cloud must follow it again (they read the live Ingresses).
+mkrepo
+owned_stacks() { echo ""; }
+mkdir -p stacks/web stacks/cloud stacks/cloudflared
+touch stacks/web/terragrunt.hcl stacks/cloud/terragrunt.hcl stacks/cloudflared/terragrunt.hcl
+W0=$(commit stacks/web/main.tf 'name = "web"' "web stack")
+W1=$(commit stacks/web/main.tf '  host = "web.example.com"' "web: new host")
+echo "{\"sha\": \"$W0\", \"pending\": \"\"}" >"$CM"
+eq "followers: a host line in the range -> cloudflared and cloud" "cloudflared cloud" "$(stage_followers "$W0" "$W1" | tr '\n' ' ' | sed 's/ $//')"
+# Run N (base W0, head W1): web fails.
+echo "$W0" >.apply_base; echo " web" >.app_failed; : >.platform_failed; : >.held_stacks
+stage_save "$W1" >/dev/null 2>&1
+eq "save: a new pending stack records the base it is pending since" "web $W0" "$(jq -r .pending_since "$CM")"
+W2=$(commit stacks/a/main.tf 3 "unrelated change")
+eq "followers: a pending stack's host change since its base -> cloudflared and cloud" "cloudflared cloud" "$(stage_followers "$W1" "$W2" | tr '\n' ' ' | sed 's/ $//')"
+# Run N+1 (base W1) fails web again: it keeps its first base.
+echo "$W1" >.apply_base
+stage_save "$W2" >/dev/null 2>&1
+eq "save: a stack still pending keeps the base it first went pending at" "web $W0" "$(jq -r .pending_since "$CM")"
+# web applies: nothing pending, no followers from it any more.
+: >.app_failed
+stage_save "$W2" >/dev/null 2>&1
+eq "save: nothing pending -> no pending_since" "" "$(jq -r .pending_since "$CM")"
+eq "followers: none once nothing is pending" "" "$(stage_followers "$W2" "$W2")"
+# A pending stack whose change since its base touched no route or host.
+echo " a" >.app_failed; echo "$W2" >.apply_base
+stage_save "$W2" >/dev/null 2>&1
+W3=$(commit stacks/a/main.tf 4 "a again")
+eq "followers: a pending stack without a host change -> none" "" "$(stage_followers "$W2" "$W3")"
+# A pending stack with no recorded base (a marker from before pending_since):
+# its change cannot be read, so the followers apply.
+echo "{\"sha\": \"$W2\", \"pending\": \"web\"}" >"$CM"
+eq "followers: a pending stack without a recorded base -> both apply" "cloudflared cloud" "$(stage_followers "$W2" "$W3" | tr '\n' ' ' | sed 's/ $//')"
+rm -f .apply_base .app_failed .platform_failed .held_stacks
+
 # The flow of infra#286: A's pipeline is killed (no save), B's pipeline diffs
 # from the last good apply and applies both stacks.
 mkrepo

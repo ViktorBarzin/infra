@@ -476,6 +476,7 @@ the previous push, so the stacks of a killed pipeline were never applied: on
 |---|---|
 | `sha` | The last commit whose push pipeline got through its apply loops, its state push and the Renovate hand-off. Written as the last step before the red/green verdict, so a pipeline killed earlier leaves it where it was. |
 | `pending` | Stacks that pipeline did not apply: they failed (not ones the Renovate rails own; the verify pipeline handles those), the maintenance gate held `cloudflared` back, or the rails took a bump they could not revert off the lists (mode `stuck`; the next rails prepare decides again). |
+| `pending_since` | One line `<stack> <commit>` per pending stack: the apply base of the run it first failed in. A stack still pending keeps its first base. |
 | `pipeline`, `updated` | Which pipeline wrote it, and when. |
 
 Each push pipeline:
@@ -495,8 +496,15 @@ Each push pipeline:
    ancestor of the pushed commit (a restarted older pipeline must not apply
    them from its stale tree). A pending `cloudflared` or `cloud` still goes
    after the app stacks.
-4. After the hand-off, writes `sha` = its own commit and `pending` = what it
-   did not apply.
+4. Applies the followers after the app stacks (`ci-apply-marker followers`):
+   `cloudflared` when a route line changed, `cloud` when a host line changed,
+   either in the range or in a pending stack since its `pending_since` base.
+   A stack that failed in the run that changed its host had both followers
+   applied after it while live still lacked the host, so they apply again in
+   the run where it succeeds. A pending stack with no recorded base makes both
+   follow it.
+5. After the hand-off, writes `sha` = its own commit, `pending` = what it
+   did not apply, and `pending_since` for each pending stack.
 
 A failed stack therefore stays in every later pipeline until one apply of it
 succeeds, and each of those pipelines goes red. Re-applying a stack that a

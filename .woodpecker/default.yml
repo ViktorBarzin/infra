@@ -247,6 +247,7 @@ steps:
         # stays the push range for the Renovate rails (.diff_base below).
         APPLY_BASE=$(bash scripts/ci-apply-marker base "$DIFF_BASE" HEAD)
         echo "Apply base: $APPLY_BASE"
+        echo "$APPLY_BASE" > .apply_base
         bash scripts/ci-apply-marker changed "$APPLY_BASE" HEAD > .changed_files
         # Stacks the last finished pipeline did not apply (failed, or held by
         # the maintenance gate) are applied again until one apply succeeds.
@@ -388,6 +389,14 @@ steps:
             echo k8s-dashboard >> .app_apply
           fi
 
+          # Followers (scripts/ci-apply-marker followers): cloudflared and
+          # cloud read the live routes and hosts at plan time, so they apply
+          # after the stacks that change them. They follow a route or host
+          # line changed in this range, and one a pending stack changed since
+          # it went pending: that stack failed in the run that applied them,
+          # so they must apply again once it succeeds.
+          bash scripts/ci-apply-marker followers "$APPLY_BASE" HEAD > .followers
+
           # ── Apply stacks/cloudflared after the app stacks when routing changes ──
           #
           # The outage Worker's routes and host classes
@@ -404,10 +413,10 @@ steps:
           # a Middleware, or a host argument. The match is narrow on purpose:
           # each cloudflared apply refreshes about 330 Cloudflare routes, so it
           # must not run on every push.
+          # The line patterns live in scripts/ci-apply-marker (ROUTING_LINE_RE).
           CF_REASON=""
-          if git diff "$APPLY_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' 'stacks/**/*.yaml' 'stacks/**/*.tftpl' ':(exclude)stacks/cloudflared/**' \
-              | grep -qE '^[+-][^+-].*(ingress_factory|kubernetes_ingress|IngressRoute|Middleware|[^a-z_]auth[[:space:]]*=|dns_type|allow_local_access_only|[^a-z_](host|hosts|host_name)[[:space:]]*=)'; then
-            CF_REASON="routing lines changed"
+          if grep -qx cloudflared .followers; then
+            CF_REASON="routing lines changed, in this range or in a pending stack"
           fi
           # cloudflared pending from an earlier pipeline (held by the gate, or
           # failed) still goes after the app stacks that create routes.
@@ -446,9 +455,10 @@ steps:
           # line outside stacks/cloud, cloud goes to the END of the app list,
           # after the stacks that create the routes. A new stack counts, since
           # all its lines are added.
-          if git diff "$APPLY_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' ':(exclude)stacks/cloud/**' \
-              | grep -qiE '^[+-][^+-].*(host|ingress)' || grep -qx cloud .pending_stacks; then
-            echo "Hosts or ingresses changed outside stacks/cloud, or cloud is pending: applying cloud last"
+          # A pending stack's host change counts too (.followers above); the
+          # line pattern lives in scripts/ci-apply-marker (HOST_LINE_RE).
+          if grep -qx cloud .followers || grep -qx cloud .pending_stacks; then
+            echo "Hosts or ingresses changed outside stacks/cloud (in this range or in a pending stack), or cloud is pending: applying cloud last"
             grep -vx cloud .app_apply > .app_apply.tmp || true
             echo cloud >> .app_apply.tmp
             mv .app_apply.tmp .app_apply

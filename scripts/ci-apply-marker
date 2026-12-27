@@ -26,9 +26,17 @@
 #                          commit undid is applied again
 #   ci-apply-marker pending <head>          pending stacks that still exist,
 #                          when the marker is an ancestor of <head>
+#   ci-apply-marker followers <base> <head> the stacks that follow route and
+#                          host changes (cloudflared, cloud) and must apply
+#                          after the others: when base..head changes a route or
+#                          host line, or a pending stack changed one since it
+#                          went pending
 #   ci-apply-marker save <sha>              after the hand-off: marker -> sha,
 #                          pending = failed (.platform_failed, .app_failed; not
-#                          the ones the Renovate rails own) + held (.held_stacks)
+#                          the ones the Renovate rails own) + held (.held_stacks);
+#                          pending_since = "<stack> <base>" per pending stack,
+#                          the apply base (.apply_base) of the run it first
+#                          failed in
 #
 # Docs: docs/architecture/ci-cd.md, "Which stacks a push applies".
 # Unit tests: scripts/ci-apply-marker.test.sh.
@@ -115,6 +123,76 @@ stage_base() { # fallback head
   fi
 }
 
+# Lines whose change moves a route or its class: cloudflared's outage Worker
+# reads the live Ingresses, IngressRoutes and Middlewares at plan time
+# (stacks/cloudflared/modules/cloudflared/host_classes.tf). Narrow on purpose:
+# each cloudflared apply refreshes about 330 Cloudflare routes.
+ROUTING_LINE_RE='^[+-][^+-].*(ingress_factory|kubernetes_ingress|IngressRoute|Middleware|[^a-z_]auth[[:space:]]*=|dns_type|allow_local_access_only|[^a-z_](host|hosts|host_name)[[:space:]]*=)'
+# Lines whose change adds or removes a host: stacks/cloud/taken_hosts.tf
+# reads every live Ingress and IngressRoute at plan time. Case-insensitive.
+HOST_LINE_RE='^[+-][^+-].*(host|ingress)'
+
+# The pathspecs a follower's check reads: every stack, or the given ones.
+follower_paths() { # follower exts stack...
+  local f=$1 exts=$2 s e
+  shift 2
+  if [ $# -eq 0 ]; then
+    for e in $exts; do echo "stacks/*.$e"; echo "stacks/**/*.$e"; done
+  else
+    for s in "$@"; do for e in $exts; do echo "stacks/$s/*.$e"; echo "stacks/$s/**/*.$e"; done; done
+  fi
+  echo ":(exclude)stacks/$f/**"
+}
+
+# True when base..head changes a line that cloudflared (routing) or cloud
+# (hosts) follows, in every stack or in the given ones, outside the follower.
+follows_change() { # follower base head [stack...]
+  local f=$1 base=$2 head=$3 paths
+  shift 3
+  case "$f" in
+    cloudflared)
+      mapfile -t paths < <(follower_paths cloudflared "tf yaml tftpl" "$@")
+      git diff "$base" "$head" -- "${paths[@]}" | grep -qE "$ROUTING_LINE_RE" ;;
+    cloud)
+      mapfile -t paths < <(follower_paths cloud "tf" "$@")
+      git diff "$base" "$head" -- "${paths[@]}" | grep -qiE "$HOST_LINE_RE" ;;
+  esac
+}
+
+# Followers to apply after the other stacks: those whose lines changed in
+# base..head, and those a pending stack changed since it went pending. A
+# pending stack that failed in the run that changed its host had cloudflared
+# and cloud applied after it while live still lacked the host; when it applies
+# later, they must follow it again. A pending stack with no recorded base
+# (older marker) cannot be read, so both follow it.
+stage_followers() { # base head
+  local base=$1 head=$2 data since f s sb rc
+  data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
+  since=$(jq -r '.pending_since // ""' <<<"$data")
+  for f in cloudflared cloud; do
+    if follows_change "$f" "$base" "$head"; then echo "$f"; continue; fi
+    for s in $(stage_pending "$head"); do
+      [ "$s" = "$f" ] && continue
+      sb=$(awk -v s="$s" '$1 == s {print $2; exit}' <<<"$since")
+      if [ -z "$sb" ]; then
+        log "pending stack $s has no recorded base: $f follows it"
+        echo "$f"; break
+      fi
+      have_commit "$sb"; rc=$?
+      if [ "$rc" = 2 ]; then log "ERROR: git fetch failed while looking for ${sb:0:9}"; return 1; fi
+      if [ "$rc" = 1 ] || ! git merge-base --is-ancestor "$sb" "$head" 2>/dev/null; then
+        log "pending stack $s: its base ${sb:0:9} is not an ancestor of ${head:0:9}; $f follows it"
+        echo "$f"; break
+      fi
+      if follows_change "$f" "$sb" "$head" "$s"; then
+        log "pending stack $s changed lines $f follows since ${sb:0:9}"
+        echo "$f"; break
+      fi
+    done
+  done
+  return 0
+}
+
 changed_files() { # base head
   local out
   deepen_range "$1" "$2" || return 1
@@ -140,7 +218,7 @@ stage_pending() { # head
 owned_stacks() { bash "$CI_APPLY_HOME/renovate-rails" owned; }
 
 stage_save() { # sha
-  local sha=$1 data cur owned pending s
+  local sha=$1 data cur owned pending s sb
   data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM; the marker stays, so the next pipeline applies this range again"; return 1; }
   cur=$(jq -r '.sha // empty' <<<"$data")
   if [ -n "$cur" ] && [ "$cur" != "$sha" ] && git cat-file -e "$cur^{commit}" 2>/dev/null &&
@@ -160,9 +238,21 @@ stage_save() { # sha
     # decides about the bump again.
     if [ "$(cat .rails_mode 2>/dev/null)" = stuck ]; then cat .rails_stacks; fi
   } | awk 'NF && !seen[$0]++' | paste -sd' ' -)
+  # The base each pending stack has been pending since: kept from the marker
+  # when it was pending already, else this run's apply base. The followers of
+  # a pending stack read its change from there (stage_followers).
+  local old_since base since=""
+  old_since=$(jq -r '.pending_since // ""' <<<"$data")
+  base=$(cat .apply_base 2>/dev/null || echo "$cur")
+  for s in $pending; do
+    sb=$(awk -v s="$s" '$1 == s {print $2; exit}' <<<"$old_since")
+    since+="$s ${sb:-$base}"$'\n'
+  done
+  since=${since%$'\n'}
   kc -n "$MARKER_NS" create configmap "$MARKER_CM" \
     --from-literal=sha="$sha" \
     --from-literal=pending="$pending" \
+    --from-literal=pending_since="$since" \
     --from-literal=pipeline="${CI_PIPELINE_NUMBER:-}" \
     --from-literal=updated="$(date -u +%FT%TZ)" \
     --dry-run=client -o json | kc apply -f - >/dev/null || { log "ERROR: could not write ConfigMap $MARKER_NS/$MARKER_CM"; return 1; }
@@ -176,8 +266,9 @@ main() {
     base) stage_base "${2:?fallback}" "${3:?head}" ;;
     changed) changed_files "${2:?base}" "${3:?head}" ;;
     pending) stage_pending "${2:?head}" ;;
+    followers) stage_followers "${2:?base}" "${3:?head}" ;;
     save) stage_save "${2:?sha}" ;;
-    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|save <sha>" >&2; return 2 ;;
+    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|followers <base> <head>|save <sha>" >&2; return 2 ;;
   esac
 }
 
