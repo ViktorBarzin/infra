@@ -48,11 +48,15 @@ resource "helm_release" "sealed_secrets" {
         cpu    = "50m"
         memory = "192Mi"
       }
-      # 384Mi, 2x the 14-day peak of 191Mi (2026-11-10). After an apiserver
-      # blip the controller re-lists every Secret in the cluster, and that
-      # spike OOM-killed it at the old 192Mi limit on 2026-11-03 and 11-08.
+      # After an apiserver blip the controller re-lists every Secret in the
+      # cluster, and that spike OOM-killed it at 192Mi (2026-11-03, 11-08) and
+      # at 384Mi (2026-12-26 18:54Z, anon-rss 369 MiB). The steady state is
+      # 160-230 MiB, but the re-list scales with the cluster's Secrets: 1959
+      # of them, 173 MB as JSON on 2026-12-26, 165 MB of it Helm release
+      # records. 768Mi covers one full re-list on top of the steady state.
+      # traefik's Helm history is capped at 10 to shrink the list.
       limits = {
-        memory = "384Mi"
+        memory = "768Mi"
       }
     }
   })]

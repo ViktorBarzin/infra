@@ -212,6 +212,8 @@ printf '#!/bin/bash\necho "stub verify $*"; exit ${STUB_VERIFY_RC:-0}\n' >script
 MARKER=$BASE SLACKED="" MARKED="" METRIC=""
 get_marker() { echo "$MARKER"; }
 set_marker() { MARKED=$1; }
+# No hand-offs open; any other kubectl call is a test bug, never the cluster.
+kc() { case "$*" in *"get configmap -l renovate-rails/handoff=true -o json") echo '{"items":[]}' ;; *) echo "unexpected kubectl $*" >&2; return 1 ;; esac; }
 gate_blocking() { echo "${STUB_GATE:-}"; }
 snapshot_targets() { :; }
 slack() { SLACKED=$1; }
@@ -228,7 +230,7 @@ eq "catch-up: mode verify" "verify" "$(cat .rails_mode)"
 eq "catch-up: owned stacks" "app" "$(stage_owned)"
 FILED=""
 CI_COMMIT_SHA=$H1 STUB_VERIFY_RC=0 stage_finish >/dev/null
-eq "catch-up: verified -> marker moves to HEAD" "$H1" "$MARKED"
+eq "catch-up: verified -> finish leaves the marker alone (it moved at the hand-off)" "" "$MARKED"
 eq "catch-up: verified -> no issue filed" "" "$FILED"
 eq "catch-up: verified -> outcome 0" "0" "$METRIC"
 eq "catch-up: verified -> no failure exit" "0" "$(stage_exit >/dev/null; echo $?)"
@@ -243,7 +245,7 @@ eq "verify fail: revert commit on top" "This reverts commit $R1." "$(git log -1 
 eq "verify fail: ignore entry for the exact version" "v1.1.0" "$(jq -r '.packageRules[0].matchNewValue' renovate/ignored-versions.json)"
 eq "verify fail: app back on the old tag" "tag: v1.0.0" "$(cat stacks/app/values.yaml)"
 case "$SLACKED" in *"reverted"*"ghcr.io/x/app v1.1.0"*) ok "verify fail: Slack names the ignored version" ;; *) bad "verify fail: Slack names the ignored version" "$SLACKED" ;; esac
-eq "verify fail: marker moves (the commit is handled)" "$H1" "$MARKED"
+eq "verify fail: finish leaves the marker alone" "" "$MARKED"
 eq "verify fail: outcome 1" "1" "$METRIC"
 eq "verify fail: pipeline exits non-zero" "1" "$(stage_exit >/dev/null; echo $?)"
 
@@ -308,7 +310,7 @@ case "$(git log -1 --format=%B)" in *"without an ignore entry"*) ok "transient a
 eq "transient apply fail: no issue filed (Renovate offers it again)" "" "$FILED"
 case "$SLACKED" in *"ignored: docker"*) bad "transient apply fail: Slack names no ignored version" "$SLACKED" ;; *"not ignored"*) ok "transient apply fail: Slack names no ignored version" ;; *) bad "transient apply fail: Slack says not ignored" "$SLACKED" ;; esac
 eq "transient apply fail: outcome 2 (held)" "2" "$METRIC"
-eq "transient apply fail: marker moves" "$R1" "$MARKED"
+eq "transient apply fail: finish leaves the marker alone" "" "$MARKED"
 eq "transient apply fail: pipeline stays green" "0" "$(stage_exit >/dev/null; echo $?)"
 
 # A stale .apply_transient from an earlier run does not survive prepare.
@@ -328,7 +330,7 @@ eq "hold: reverted before the apply" "tag: v1.0.0" "$(cat stacks/app/values.yaml
 eq "hold: no ignore entry" "0" "$(jq '.packageRules|length' renovate/ignored-versions.json)"
 eq "hold: stack still applied (reverted tree)" "app" "$(cat .app_apply)"
 eq "hold: nothing owned" "" "$(stage_owned)"
-CI_COMMIT_SHA=$R1 stage_finish >/dev/null
+CI_COMMIT_SHA=$R1 stage_settle >/dev/null
 eq "hold: outcome 2" "2" "$METRIC"
 eq "hold: pipeline stays green" "0" "$(stage_exit >/dev/null; echo $?)"
 
@@ -351,7 +353,7 @@ CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 CI_COMMIT_SHA=$H1 stage_finish >/dev/null
 eq "baseline: pre-existing failure only -> no revert" "$H1" "$(git rev-parse HEAD)"
 eq "baseline: pre-existing failure only -> outcome 0" "0" "$METRIC"
-eq "baseline: pre-existing failure only -> marker moves" "$H1" "$MARKED"
+eq "baseline: pre-existing failure only -> finish leaves the marker alone" "" "$MARKED"
 eq "baseline: pre-existing failure only -> pipeline green" "0" "$(stage_exit >/dev/null; echo $?)"
 
 # A check that passed before the apply and fails after it is the bump's fault.
@@ -399,14 +401,342 @@ eq "roll forward: rollback applied, then the bump again" " app app" "$APPLIED"
 case "$SLACKED" in *"rolled"*"forward"*"CrashLoopBackOff"*) ok "roll forward: Slack says so and names the broken pod" ;; *) bad "roll forward: Slack says so and names the broken pod" "$SLACKED" ;; esac
 eq "roll forward: outcome 4" "4" "$METRIC"
 eq "roll forward: pipeline red (a human must look)" "1" "$(stage_exit >/dev/null; echo $?)"
-eq "roll forward: marker moves (the commit is handled)" "$H1" "$MARKED"
+eq "roll forward: finish leaves the marker alone" "" "$MARKED"
 
 # No Renovate commits: nothing to do, marker moves.
 mkrepo; git reset -q --hard "$H1"; echo "$R1" >.diff_base; MARKER=$R1 MARKED=""
 CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 eq "idle: no commits" "" "$(cat .rails_commits)"
-CI_COMMIT_SHA=$H1 stage_finish >/dev/null
+CI_COMMIT_SHA=$H1 stage_settle >/dev/null
 eq "idle: marker moves" "$H1" "$MARKED"
+
+# --- locked state: the bump was never applied, so it is held -----------------
+# The apply loops wait up to 10 minutes for a state lock; a stack still locked
+# lands in .apply_locked and fails the step. The rails hold its bump.
+mkrepo; git reset -q --hard "$R1"; mkdir -p scripts/verify
+printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
+echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" FILED=""
+CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+echo app >.apply_locked
+CI_COMMIT_SHA=$R1 stage_finish >"$T/finish.out"
+out=$(cat "$T/finish.out")
+case "$out" in *SHOULD-NOT-RUN*) bad "locked: verify skipped" ;; *) ok "locked: verify skipped" ;; esac
+eq "locked: reverted" "This reverts commit $R1." "$(git log -1 --format=%B | grep '^This reverts')"
+eq "locked: no ignore entry (held)" "0" "$(jq '.packageRules|length' renovate/ignored-versions.json)"
+case "$(git log -1 --format=%B)" in *"locked"*) ok "locked: the revert says the state was locked" ;; *) bad "locked: the revert says the state was locked" "$(git log -1 --format=%B)" ;; esac
+eq "locked: outcome 2 (held)" "2" "$METRIC"
+
+# --- a revert already on master is not made twice ----------------------------
+# A verify killed after its push is dispatched again; its commits must not be
+# reverted a second time.
+mkrepo; git reset -q --hard "$H1"
+stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n' 0 1
+echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE METRIC=""
+CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+git revert --no-edit "$R1" >/dev/null
+before=$(git rev-parse HEAD)
+APPLIED=""
+CI_COMMIT_SHA=$H1 stage_finish >/dev/null
+eq "already reverted: no second revert commit" "$before" "$(git rev-parse HEAD)"
+eq "already reverted: the reverted tree is still applied (a verify killed after its push)" " app" "$APPLIED"
+
+# already_reverted reads the whole log: piped into grep -q under pipefail, a
+# match followed by a long log killed git log with SIGPIPE and read as false.
+mkrepo
+head -c 400000 /dev/zero | tr '\0' 'x' | fold -w 100 >"$T/big"
+git commit -q --allow-empty -F "$T/big"
+git revert --no-edit "$R1" >/dev/null
+eq "already_reverted: found above a long log" "yes" "$(already_reverted "$R1" && echo yes || echo no)"
+eq "already_reverted: a commit not reverted" "no" "$(already_reverted "$R2" && echo yes || echo no)"
+
+# --- prev_push_commit: the diff base skips manual and cron pipelines ----------
+list='[{"number":12,"event":"manual","branch":"master","commit":"m12"},{"number":11,"event":"cron","branch":"master","commit":"c11"},
+ {"number":10,"event":"push","branch":"master","commit":"p10"},{"number":9,"event":"push","branch":"master","commit":"p9"},
+ {"number":14,"event":"push","branch":"master","commit":"p14"}]'
+eq "prev push: newest push pipeline below this one" "p10" "$(prev_push_commit 13 <<<"$list")"
+eq "prev push: none -> empty" "" "$(prev_push_commit 9 <<<"$list")"
+
+# --- ci_push: CI SKIP head, rebase and retry ---------------------------------
+# Two writers push to master (the push pipeline's state push, the verify
+# pipeline's revert). A push that loses the race fetches, rebases and retries.
+rm -rf "$T/origin.git" "$T/w" "$T/other"
+git init -q --bare -b master "$T/origin.git"
+git clone -q "$T/origin.git" "$T/w" 2>/dev/null; cd "$T/w" || exit 1
+git config user.name Human && git config user.email human@example.com
+echo a >a && git add a && git commit -qm base && git push -q origin HEAD:master
+git clone -q "$T/origin.git" "$T/other" 2>/dev/null
+echo b >b && git add b && git commit -qm "state(dbaas): update encrypted state"
+RACES=1
+git_push_master() {
+  if [ "$RACES" -gt 0 ]; then
+    RACES=$((RACES - 1))
+    (cd "$T/other" && git -c user.name=H -c user.email=h@x commit -q --allow-empty -m "human push meanwhile" && git push -q origin HEAD:master)
+  fi
+  git push -q origin HEAD:master 2>/dev/null
+}
+ci_push "deploy" >"$T/push.out" 2>&1
+eq "ci_push: pushed after losing one race" "0" "$?"
+eq "ci_push: master has the human commit, then ours" "Woodpecker CI: deploy [CI SKIP]|state(dbaas): update encrypted state|human push meanwhile" "$(git --git-dir="$T/origin.git" log --format=%s -3 master | paste -sd'|' -)"
+case "$(git --git-dir="$T/origin.git" log -1 --format=%s master)" in *"[CI SKIP]"*) ok "ci_push: the pushed head skips CI" ;; *) bad "ci_push: the pushed head skips CI" "$(git --git-dir="$T/origin.git" log -1 --format=%s master)" ;; esac
+grep -q 'attempt 1' "$T/push.out" && ok "ci_push: logs the retry" || bad "ci_push: logs the retry" "$(cat "$T/push.out")"
+head_before=$(git --git-dir="$T/origin.git" rev-parse master)
+ci_push "deploy" >/dev/null 2>&1
+eq "ci_push: nothing to push makes no commit" "$head_before" "$(git --git-dir="$T/origin.git" rev-parse master)"
+git -c user.name=CI -c user.email=ci@x commit -q --allow-empty -m "Woodpecker CI deploy [CI SKIP]"
+RACES=0 ci_push "deploy" >/dev/null 2>&1
+eq "ci_push: a head that already skips CI gets no extra commit" "Woodpecker CI deploy [CI SKIP]" "$(git --git-dir="$T/origin.git" log -1 --format=%s master)"
+(cd "$T/other" && git pull -q --rebase origin master && echo x >c && git add c && git commit -qm "human c" && git push -q origin HEAD:master)
+echo y >c && git add c && git commit -qm "ours c"
+RACES=0 ci_push "deploy" >/dev/null 2>&1; rc=$?
+eq "ci_push: a rebase conflict fails without pushing" "1 human c" "$rc $(git --git-dir="$T/origin.git" log -1 --format=%s master)"
+eq "ci_push: the conflict leaves no rebase in progress" "no" "$([ -d .git/rebase-merge ] || [ -d .git/rebase-apply ] && echo yes || echo no)"
+unset -f git_push_master
+git_push_master() { git push -q origin HEAD:master; }
+
+# --- hand-off: write, read, dispatch, re-dispatch, claim ---------------------
+# A fake kubectl keeps the hand-off ConfigMaps as JSON files, and a fake
+# Woodpecker API answers pipeline states and records the pipelines started.
+CMS="$T/cms" WP_POSTS="$T/wp_posts" WP_STATES="$T/wp_states" WP_NEXT="$T/wp_next"
+reset_fakes() { rm -rf "$CMS"; mkdir -p "$CMS"; : >"$WP_POSTS"; echo '{}' >"$WP_STATES"; echo 700 >"$WP_NEXT"; }
+kc() {
+  local verb=$3 name f j
+  shift 3
+  case "$verb" in
+    create)
+      j=$(cat); name=$(jq -r .metadata.name <<<"$j"); f="$CMS/$name"
+      [ -e "$f" ] && { echo "Error: configmaps \"$name\" already exists" >&2; return 1; }
+      printf '%s' "$j" >"$f" ;;
+    get)
+      if [ "$1" = pod ]; then
+        case " ${PODS:-} " in *" $2 "*) echo "pod/$2" ;; esac; return 0
+      fi
+      if [ "$2" = -l ]; then
+        if compgen -G "$CMS/renovate-rails-*" >/dev/null; then jq -s '{items: .}' "$CMS"/renovate-rails-*; else echo '{"items":[]}'; fi
+      else
+        [ ! -e "$CMS/$2" ] || cat "$CMS/$2"
+      fi ;;
+    patch)
+      f="$CMS/$2"; [ -e "$f" ] || { echo "Error: configmaps \"$2\" not found" >&2; return 1; }
+      case "$4" in
+        merge) jq --argjson p "$6" '.data += $p.data' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
+        json)
+          local key; key=$(jq -r '.[0].path | ltrimstr("/data/")' <<<"$6")
+          [ "$(jq -r --arg k "$key" '.data[$k]' "$f")" = "$(jq -r '.[0].value' <<<"$6")" ] || { echo "Error: the test operation failed" >&2; return 1; }
+          jq --arg k "$key" --arg v "$(jq -r '.[1].value' <<<"$6")" '.data[$k] = $v' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
+      esac ;;
+    delete) rm -f "$CMS/$2" ;;
+    *) echo "fake kc: unexpected $verb $*" >&2; return 1 ;;
+  esac
+}
+fake_wp_api() {
+  local n
+  case "$1 $2" in
+    "POST /repos/1/pipelines")
+      n=$(cat "$WP_NEXT"); echo $((n + 1)) >"$WP_NEXT"; echo "$3" >>"$WP_POSTS"
+      jq --arg n "$n" '.[$n] = "pending"' "$WP_STATES" >"$WP_STATES.tmp" && mv "$WP_STATES.tmp" "$WP_STATES"
+      echo "{\"number\":$n}" ;;
+    "GET /repos/1/pipelines/"*)
+      n=${2##*/}
+      jq -e --arg n "$n" 'has($n)' "$WP_STATES" >/dev/null || return 22
+      jq -c --arg n "$n" '{number: ($n|tonumber), status: .[$n]}' "$WP_STATES" ;;
+    *) echo "fake wp_api: unexpected $*" >&2; return 1 ;;
+  esac
+}
+wp_api() { fake_wp_api "$@"; }
+wp_state() { jq --arg n "$1" --arg s "$2" '.[$n] = $s' "$WP_STATES" >"$WP_STATES.tmp" && mv "$WP_STATES.tmp" "$WP_STATES"; }
+cm_field() { jq -r --arg k "$2" '.data[$k] // empty' "$CMS/$1" 2>/dev/null; }
+
+# Round trip: every workspace file finish reads comes back byte for byte.
+mkrepo; git reset -q --hard "$H1"; reset_fakes
+stub_verify_with_baseline '00:00:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n' 'VERIFY RESULT: PASS app\n'
+echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED=""
+CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+printf 'app' >.apply_transient; echo " app" >.app_failed; : >.apply_locked
+files=".rails_mode .rails_commits .rails_stacks .rails_since .rails_snapshots .rails_reason .platform_failed .app_failed .apply_transient .apply_locked .rails_baseline_app"
+manifest=$(CI_PIPELINE_NUMBER=77 handoff_manifest renovate-rails-77 "$H1")
+mkdir -p "$T/restore" && (cd "$T/restore" && handoff_restore <<<"$manifest")
+same=yes; for f in $files; do cmp -s "$f" "$T/restore/$f" || { same="no: $f"; break; }; done
+eq "hand-off: workspace files restored byte for byte" "yes" "$same"
+eq "hand-off: pinned commit" "$H1" "$(jq -r .data.sha <<<"$manifest")"
+eq "hand-off: labelled for listing" "true" "$(jq -r '.metadata.labels["renovate-rails/handoff"]' <<<"$manifest")"
+eq "hand-off: namespaces per stack" "app" "$(jq -r '.data["ns.app"]' <<<"$manifest")"
+eq "hand-off: no verify pipeline yet" "" "$(jq -r .data.verify_pipeline <<<"$manifest")"
+rm -rf "$T/restore"
+
+# stage_handoff after the state push: one ConfigMap, the marker, one dispatch.
+CI_PIPELINE_NUMBER=77 CI_COMMIT_SHA=$H1 stage_handoff >/dev/null
+eq "handoff: ConfigMap written" "renovate-rails-77" "$(ls "$CMS")"
+eq "handoff: pinned to the pushed HEAD" "$(git rev-parse HEAD)" "$(cm_field renovate-rails-77 sha)"
+eq "handoff: marker moves at dispatch" "$H1" "$MARKED"
+eq "handoff: one verify pipeline started" "1" "$(wc -l <"$WP_POSTS" | tr -d ' ')"
+eq "handoff: started with the hand-off name" "renovate-verify renovate-rails-77 master" "$(jq -r '[.variables.PIPELINE, .variables.RAILS_HANDOFF, .branch] | join(" ")' "$WP_POSTS")"
+eq "handoff: the verify pipeline is recorded" "700" "$(cm_field renovate-rails-77 verify_pipeline)"
+eq "handoff: the marker ConfigMap is not touched by it" "renovate-rails-77" "$(ls "$CMS" | paste -sd' ' -)"
+
+# The next pipeline does not prepare the handed-off commits again, even when
+# the marker did not move (pipeline killed between hand-off and marker).
+MARKER=$BASE
+CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+eq "prepare: commits in an open hand-off are not pending" "" "$(cat .rails_commits)"
+
+# Re-dispatch is idempotent: a live verify pipeline is left alone.
+: >"$WP_POSTS"
+stage_redispatch >/dev/null
+eq "redispatch: live verify pipeline -> nothing started" "0" "$(wc -l <"$WP_POSTS" | tr -d ' ')"
+wp_state 700 killed
+stage_redispatch >/dev/null
+eq "redispatch: verify ended without a verdict -> one new pipeline" "1" "$(wc -l <"$WP_POSTS" | tr -d ' ')"
+eq "redispatch: the new pipeline is recorded" "701" "$(cm_field renovate-rails-77 verify_pipeline)"
+stage_redispatch >/dev/null
+eq "redispatch: run twice -> still one" "1" "$(wc -l <"$WP_POSTS" | tr -d ' ')"
+wp_api() { case "$1" in POST) return 22 ;; *) echo '{"status":"killed"}' ;; esac; }
+eq "redispatch: a failed start fails the run" "1" "$(stage_redispatch >/dev/null 2>&1; echo $?)"
+wp_api() { fake_wp_api "$@"; }
+
+# The hourly redispatch reports how many hand-offs are open and the age of the
+# oldest, so an alert sees a hand-off no verify pipeline finishes.
+list='{"items":[{"metadata":{"name":"renovate-rails-1","creationTimestamp":"2026-12-26T10:00:00Z"}},{"metadata":{"name":"renovate-rails-2","creationTimestamp":"2026-12-26T11:00:00Z"}}]}'
+got=$(handoff_metrics "$(jq -n '"2026-12-26T12:00:00Z" | fromdateiso8601')" <<<"$list")
+eq "metrics: open count, oldest age, run time" "renovate_rails_handoffs_open 2|renovate_rails_handoff_oldest_age_seconds 7200|renovate_rails_redispatch_last_run_timestamp_seconds 1798286400" "$(paste -sd'|' <<<"$got")"
+eq "metrics: none open -> age 0" "renovate_rails_handoffs_open 0|renovate_rails_handoff_oldest_age_seconds 0" "$(handoff_metrics 100 <<<'{"items":[]}' | head -2 | paste -sd'|' -)"
+PUSHED=$(mktemp)
+pgw_push() { cat >"$PUSHED"; echo "$1" >>"$PUSHED"; }
+reset_fakes; wp_api() { fake_wp_api "$@"; }
+stage_redispatch_cron >/dev/null
+case "$(cat "$PUSHED")" in *"renovate_rails_handoffs_open 0"*renovate-rails-redispatch*) ok "redispatch cron: pushes its metrics to its own Pushgateway job" ;; *) bad "redispatch cron: pushes its metrics" "$(cat "$PUSHED")" ;; esac
+rm -f "$PUSHED"
+
+# --- stage_verify: claim, pinned checkout, verdict, delete -------------------
+# Origin has the pinned commit and one newer human commit; the verify pipeline
+# starts from a clone of origin's master.
+setup_verify() { # verify-stub-rc: build origin + a hand-off for R1 pinned to H1
+  mkrepo; git reset -q --hard "$H1"; reset_fakes
+  stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' "$( [ "$1" = 0 ] && echo 'VERIFY RESULT: PASS app\n' || echo '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n')" 0 "$1"
+  git add -A scripts && git commit -qm "verify stub"
+  PINNED=$(git rev-parse HEAD)
+  echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE
+  CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$PINNED stage_prepare >/dev/null
+  CI_PIPELINE_NUMBER=88 handoff_manifest renovate-rails-88 "$PINNED" | handoff_put >/dev/null
+  rm -rf "$T/origin.git" "$T/v"
+  git clone -q --bare . "$T/origin.git"
+  (cd "$T" && git clone -q "$T/origin.git" other2 2>/dev/null; cd other2 && echo n >newer && git add newer &&
+    git -c user.name=H -c user.email=h@x commit -qm "human: newer" && git push -q origin HEAD:master; cd .. && rm -rf other2)
+  git clone -q "$T/origin.git" "$T/v" 2>/dev/null; cd "$T/v" || exit 1
+}
+git_auth() { :; }
+setup_verify 0
+wp_state 600 running; jq '.data.verify_pipeline = "600"' "$CMS/renovate-rails-88" >"$T/x" && mv "$T/x" "$CMS/renovate-rails-88"
+out=$(RAILS_HANDOFF=renovate-rails-88 CI_PIPELINE_NUMBER=601 stage_verify 2>&1)
+case "$out" in *duplicate*) ok "verify: a second pipeline for a live hand-off stops as a duplicate" ;; *) bad "verify: a second pipeline for a live hand-off stops as a duplicate" "$out" ;; esac
+eq "verify: the duplicate leaves the hand-off" "600" "$(cm_field renovate-rails-88 verify_pipeline)"
+[ -e .rails_stacks ] && bad "verify: the duplicate restores nothing" || ok "verify: the duplicate restores nothing"
+
+wp_state 600 failure
+RAILS_HANDOFF=renovate-rails-88 CI_PIPELINE_NUMBER=602 stage_verify >"$T/v.out" 2>&1
+eq "verify pass: checked out the pinned commit" "$PINNED" "$(git rev-parse HEAD)"
+eq "verify pass: workspace restored" "app" "$(cat .rails_stacks)"
+eq "verify pass: hand-off deleted after the verdict" "" "$(ls "$CMS")"
+eq "verify pass: nothing pushed" "human: newer" "$(git --git-dir="$T/origin.git" log -1 --format=%s master)"
+eq "verify pass: green" "0" "$(stage_exit >/dev/null; echo $?)"
+
+setup_verify 1
+MARKED="" SLACKED="" METRIC=""
+tg_apply() { case "$(git --git-dir="$T/origin.git" log --format=%B master)" in *"This reverts commit $R1"*) echo pushed >>"$T/at_apply" ;; *) echo not-pushed >>"$T/at_apply" ;; esac; }
+: >"$T/at_apply"
+RAILS_HANDOFF=renovate-rails-88 CI_PIPELINE_NUMBER=603 HOSTNAME=wp-verify PODS=wp-verify stage_verify >"$T/v.out" 2>&1
+eq "verify fail: the revert is on master before the rollback apply" "pushed" "$(cat "$T/at_apply")"
+eq "verify fail: the apply lock is released" "" "$(ls "$CMS" | grep -x infra-apply-lock)"
+tg_apply() { echo "stub apply $1"; APPLIED="${APPLIED:-} $1"; }
+eq "verify fail: revert pushed on top of the newest master" "human: newer" "$(git --git-dir="$T/origin.git" log --format=%s master | grep -m1 -x 'human: newer')"
+eq "verify fail: master reverts the bump" "This reverts commit $R1." "$(git --git-dir="$T/origin.git" log --format=%B master | grep -m1 '^This reverts')"
+case "$(git --git-dir="$T/origin.git" log -1 --format=%s master)" in *"[CI SKIP]"*) ok "verify fail: the pushed head skips CI" ;; *) bad "verify fail: the pushed head skips CI" "$(git --git-dir="$T/origin.git" log -1 --format=%s master)" ;; esac
+eq "verify fail: the newer human commit is kept" "n" "$(git --git-dir="$T/origin.git" show master:newer)"
+eq "verify fail: hand-off deleted" "" "$(ls "$CMS")"
+eq "verify fail: red" "1" "$(stage_exit >/dev/null; echo $?)"
+eq "verify fail: marker not touched" "" "$MARKED"
+
+# --- window restart: another apply in the bump's namespaces -------------------
+# The first watch fails on an alert; another pipeline applied a stack sharing
+# the namespace during it. The window restarts from that apply, and the verdict
+# counts only alerts still firing at its end.
+mkrepo; git reset -q --hard "$H1"; mkdir -p scripts/verify
+cat >scripts/verify/run <<'STUB'
+#!/bin/bash
+echo "$*" >>"$RUN_LOG"
+case " $* " in
+  *" --alerts-at-end "*) echo "VERIFY RESULT: PASS app"; exit 0 ;;
+  *) echo "00:01:00 failed: floor: new firing alerts"; echo "VERIFY RESULT: FAIL app"; exit 1 ;;
+esac
+STUB
+RUN_LOG="$T/runs"; export RUN_LOG
+since=$(($(date +%s) - 100))
+: >"$RUN_LOG"; handoff_overlap() { :; }
+verify_stack app "$since"
+eq "window: no other apply -> one watch, its verdict" "1 1" "$(wc -l <"$RUN_LOG" | tr -d ' ') $(cat .verify_app.rc)"
+: >"$RUN_LOG"; handoff_overlap() { echo $((since + 50)); }
+verify_stack app "$since"
+eq "window: an apply during the watch -> watched again" "2" "$(wc -l <"$RUN_LOG" | tr -d ' ')"
+second=$(sed -n 2p "$RUN_LOG")
+case "$second" in *"--since $since "*"--alerts-at-end"*) ok "window: the second watch keeps the bump's own start and judges at the end" ;; *) bad "window: the second watch keeps the bump's own start and judges at the end" "$second" ;; esac
+w=$(sed -n 's/.*--window \([0-9]*\).*/\1/p' <<<"$second")
+[ "$w" -ge 540 ] && [ "$w" -le 550 ] && ok "window: restarts 600 s from the other apply ($w s left)" || bad "window: restarts 600 s from the other apply" "$second"
+eq "window: verdict from the restarted watch" "0" "$(cat .verify_app.rc)"
+: >"$RUN_LOG"; handoff_overlap() { echo $(($(date +%s) + 30)); }
+verify_stack app "$since"
+eq "window: an apply after the watch ended changes nothing" "1 1" "$(wc -l <"$RUN_LOG" | tr -d ' ') $(cat .verify_app.rc)"
+: >"$RUN_LOG"; handoff_overlap() { echo $((since - 50)); }
+verify_stack app "$since"
+eq "window: an apply before the bump's own changes nothing" "1" "$(wc -l <"$RUN_LOG" | tr -d ' ')"
+unset -f handoff_overlap
+unset RUN_LOG
+
+# stage_overlap records an apply on hand-offs that share a namespace.
+mkrepo; reset_fakes
+mkdir -p stacks/other && touch stacks/other/terragrunt.hcl
+printf 'VERIFY_NAMESPACES="app shared"\n' >stacks/app/verify.sh
+printf 'VERIFY_NAMESPACES="shared"\n' >stacks/other/verify.sh
+mkdir -p stacks/third && touch stacks/third/terragrunt.hcl && printf 'VERIFY_NAMESPACES="third"\n' >stacks/third/verify.sh
+echo app >.rails_stacks
+handoff_manifest renovate-rails-90 "$H1" | handoff_put >/dev/null
+stage_overlap third >/dev/null
+eq "overlap: a stack in other namespaces is not recorded" "" "$(cm_field renovate-rails-90 overlap.app)"
+rm -f .rails_open_handoffs
+t0=$(date +%s); stage_overlap other >/dev/null
+o=$(cm_field renovate-rails-90 overlap.app)
+[ -n "$o" ] && [ "$o" -ge "$t0" ] && ok "overlap: a stack sharing a namespace is recorded" || bad "overlap: a stack sharing a namespace is recorded" "$o"
+jq '.data["overlap.app"] = "1"' "$CMS/renovate-rails-90" >"$T/x" && mv "$T/x" "$CMS/renovate-rails-90"
+RAILS_HANDOFF=renovate-rails-90 stage_overlap app >/dev/null
+eq "overlap: a verify pipeline's own applies do not count" "1" "$(cm_field renovate-rails-90 overlap.app)"
+rm -f .rails_open_handoffs
+
+# --- the CI apply lock: push pipelines and verify reverts never apply at once --
+reset_fakes
+HOSTNAME=wp-a PODS="wp-a wp-b" apply_lock >/dev/null
+eq "lock: taken when free" "woodpecker/wp-a" "$(cm_field infra-apply-lock holder)"
+eq "lock: a live holder makes another wait, then fail" "1" "$(HOSTNAME=wp-b PODS="wp-a wp-b" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null 2>&1; echo $?)"
+eq "lock: still the first holder's" "woodpecker/wp-a" "$(cm_field infra-apply-lock holder)"
+HOSTNAME=wp-b PODS="wp-b" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null
+eq "lock: taken over when the holder's pod is gone (a killed pipeline)" "woodpecker/wp-b" "$(cm_field infra-apply-lock holder)"
+HOSTNAME=wp-a PODS="wp-a wp-b" apply_unlock >/dev/null
+eq "lock: release by a non-holder leaves it" "woodpecker/wp-b" "$(cm_field infra-apply-lock holder)"
+HOSTNAME=wp-b PODS="wp-b" apply_unlock >/dev/null
+eq "lock: released by its holder" "" "$(ls "$CMS")"
+
+# stage_sync: once a push pipeline holds the lock, it moves to the newest
+# master (only CI-skip commits can be there: a normal push cancels it) and
+# applies the stacks those commits change, so it never re-applies a bump that
+# a verify pipeline reverted while it waited.
+mkrepo; reset_fakes
+rm -rf "$T/origin.git" "$T/p"; git clone -q --bare . "$T/origin.git"
+git clone -q "$T/origin.git" "$T/p" 2>/dev/null
+git revert --no-edit "$R2" >/dev/null && git push -q "$T/origin.git" HEAD:master
+cd "$T/p" || exit 1
+: >.platform_apply; echo app >.app_apply; echo "" >.platform_stacks
+HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null
+eq "sync: at the newest master" "$(git --git-dir="$T/origin.git" rev-parse master)" "$(git rev-parse HEAD)"
+eq "sync: the reverted stack joins the apply list" "app chart" "$(paste -sd' ' .app_apply)"
+eq "sync: holds the lock" "woodpecker/wp-p" "$(cm_field infra-apply-lock holder)"
+unset -f kc wp_api git_auth
 
 # --- file_issue: dedupe and token handling ----------------------------------
 # Re-source to get the real file_issue (the stage tests above stub it), with

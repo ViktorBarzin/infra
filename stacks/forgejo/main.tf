@@ -392,6 +392,15 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__service__REGISTER_EMAIL_CONFIRM"
             value = "true"
           }
+          # New accounts get email only when @-mentioned. Bot accounts are
+          # made by hand and used to start on "enabled", so every issue and PR
+          # they took part in mailed their @viktorbarzin.me address, which the
+          # catch-all delivers to spam@ (about 96 a month in 2026-12). The API
+          # cannot change this per user; people can turn it on in Settings.
+          env {
+            name  = "FORGEJO__service__DEFAULT_EMAIL_NOTIFICATIONS"
+            value = "onmention"
+          }
           # Mailer: reuse the noreply@viktorbarzin.me mailserver SASL account
           # (same as Authentik). MUST use the public host mail.viktorbarzin.me,
           # NOT mailserver.mailserver.svc — the mailserver serves the

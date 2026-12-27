@@ -2,8 +2,12 @@
 # Woodpecker rails for Renovate commits (ADR-0030; software-currency design,
 # "Woodpecker rails"; runbook docs/runbooks/renovate.md, section "Rails").
 #
-# Called from the apply step of .woodpecker/default.yml:
+# Two pipelines run the rails (2026-12-26). The push pipeline
+# (.woodpecker/default.yml) prepares and applies the bump, pushes its state,
+# and hands the verify to its own manual-event pipeline
+# (.woodpecker/renovate-verify.yml), which a later push does not cancel:
 #
+#   push pipeline
 #   renovate-rails prepare   after stack detection, before any apply:
 #                            find the Renovate commits to act on, run the
 #                            upgrade gate, the pre-upgrade snapshot and a
@@ -11,20 +15,44 @@
 #                            the bump), and add their stacks to the apply lists
 #   renovate-rails owned     prints the stacks whose apply failure the rails
 #                            handle (the apply loops do not fail the step for them)
-#   renovate-rails finish    after the apply loops, before the state push:
-#                            verify each stack; when a check fails that passed
-#                            in the baseline, revert the commit, add the version
-#                            to renovate/ignored-versions.json, apply the
-#                            reverted tree, and roll forward again if the
-#                            previous version does not run; post to Slack
-#   renovate-rails exit      after the state push: non-zero when a bump failed
+#   renovate-rails sync      before the apply loops: take the CI apply lock and
+#                            move to the newest master (only CI-skip commits)
+#   renovate-rails overlap S before and after each apply of stack S: records
+#                            the time on every open hand-off whose stacks share
+#                            a namespace with S, so their alert watch restarts
+#   renovate-rails settle    after the apply loops: report a hold or a stuck
+#                            bump, move the marker when nothing is handed off
+#   renovate-rails push L    the state push: fetch, rebase, push to Forgejo
+#                            master with retries; the pushed head skips CI
+#   renovate-rails unlock    after the push: release the CI apply lock
+#   renovate-rails handoff   after the push: save the rails workspace in one
+#                            ConfigMap woodpecker/renovate-rails-<pipeline>,
+#                            pinned to the pushed commit, move the marker and
+#                            start the verify pipeline; then start one for any
+#                            older hand-off that has none running
+#   renovate-rails exit      last: non-zero when a bump could not be handled
+#   renovate-rails prev-push the commit of the previous push pipeline (diff base)
+#
+#   verify pipeline
+#   renovate-rails verify    claim the hand-off, check out its pinned commit,
+#                            restore the workspace, and run the verdict: verify
+#                            each stack; when a check fails that passed in the
+#                            baseline, revert the commit on the newest master,
+#                            add the version to renovate/ignored-versions.json,
+#                            apply the reverted tree, and roll forward again if
+#                            the previous version does not run; post to Slack;
+#                            push; delete the hand-off
+#   renovate-rails exit      non-zero when a bump failed
+#   renovate-rails redispatch  (hourly cron) start a verify pipeline for every
+#                            hand-off that has none running
 #
 # Which commits: every commit authored by renovate-bot on master after the last
 # commit the rails handled (ConfigMap woodpecker/renovate-rails, key
-# last_handled), minus the ones a later commit reverted. A human push cancels a
-# running Renovate pipeline, so the next pipeline, whoever pushed it, picks up
-# the Renovate commits that were never verified and verifies them. A pipeline
-# with no such commits does nothing here beyond moving the marker.
+# last_handled), minus the ones a later commit reverted and the ones an open
+# hand-off already holds. A human push cancels a running Renovate push
+# pipeline, so the next pipeline, whoever pushed it, picks up the Renovate
+# commits that were never handed off and prepares them. A pipeline with no
+# such commits does nothing here beyond moving the marker.
 #
 # Unit tests: scripts/renovate-rails.test.sh. Sourcing this file defines the
 # functions without running anything.
@@ -47,6 +75,31 @@ CI_EMAIL=ci@viktorbarzin.me
 EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-backup"
 # How long to watch the previous version's new pods after a rollback apply.
 ROLLBACK_WATCH=${RAILS_ROLLBACK_WATCH:-120}
+# Hand-off to the verify pipeline. The Woodpecker read API needs no token (the
+# repo is public); starting a pipeline uses secret/ci/global
+# woodpecker_api_token. That token is the GitHub-forge Woodpecker user's, and
+# Woodpecker resolves a manual pipeline's branch through the repo's forge with
+# the caller's forge token, so it can start pipelines on repo 1 (the GitHub
+# registration of this repo, where the deploy and cron pipelines already run)
+# and not on repo 82 (Forgejo). The verify pipelines run on repo 1; the push
+# pipelines stay on repo 82.
+WP_API=${RAILS_WOODPECKER_API:-http://woodpecker-server.woodpecker.svc.cluster.local/api}
+WP_REPO=${RAILS_WOODPECKER_REPO:-1}
+WP_PUSH_REPO=${RAILS_WOODPECKER_PUSH_REPO:-82}
+VERIFY_PIPELINE=renovate-verify
+HANDOFF_LABEL=renovate-rails/handoff
+# The workspace files stage_finish reads, plus the .rails_baseline_* files.
+HANDOFF_FILES=".rails_mode .rails_reason .rails_commits .rails_stacks .rails_since .rails_snapshots .platform_failed .app_failed .apply_transient .apply_locked"
+# The verify floor's alert window, and the longest the watch may run from the
+# bump's apply when other applies keep restarting it (repo 1's timeout is 120 min).
+VERIFY_WINDOW=${RAILS_VERIFY_WINDOW:-600}
+WATCH_MAX=${RAILS_WATCH_MAX:-3600}
+# Pushes to master: the first attempt plus 3 retries.
+PUSH_ATTEMPTS=${RAILS_PUSH_ATTEMPTS:-4}
+# The CI apply lock (ConfigMap woodpecker/infra-apply-lock): a push pipeline
+# holds it from its first apply to its state push, a verify pipeline from its
+# revert to its last push.
+APPLY_LOCK=infra-apply-lock
 
 log() { echo "[rails] $*"; }
 
@@ -246,6 +299,26 @@ restarted_pods() { # since-epoch
     | "\($ns)/\($w) container \(.name): \(.restartCount // 0) restarts, \(.state.waiting.reason // .state.terminated.reason // "running")"' | sort -u
 }
 
+# The commit of the newest push pipeline on master numbered below <number>, from
+# a Woodpecker pipeline list (JSON array) on stdin. CI_PREV_COMMIT_SHA is the
+# previous pipeline on the branch of ANY event (store.GetPipelineLastBefore),
+# so after a verify (manual) or redispatch (cron) pipeline it points at that
+# pipeline's commit, and a push range starting there would skip commits pushed
+# with the CI skip marker, such as a revert whose rollback apply failed.
+prev_push_commit() { # number
+  jq -r --argjson n "$1" '[.[] | select(.event == "push" and .branch == "master" and .number < $n)] | max_by(.number) | .commit // empty'
+}
+
+# True when HEAD's history after <sha> already reverts it: an earlier verify
+# of the same hand-off pushed the revert before it stopped.
+already_reverted() { # sha
+  # Read whole, not piped into grep -q: with pipefail, grep stopping at the
+  # first match kills git log with SIGPIPE and the match would read as false.
+  local msgs
+  msgs=$(git log --format=%B "$1..HEAD" 2>/dev/null)
+  grep -qx "This reverts commit $1." <<<"$msgs"
+}
+
 # The marker if it is an ancestor of head, else the pipeline's diff base.
 choose_base() { # marker diffbase head
   local marker=$1 diffbase=$2 head=$3
@@ -343,11 +416,17 @@ slack() {
 # account would be dropped by its loop guard. Nothing here fails the rails.
 FORGEJO_REPO_API=${FORGEJO_REPO_API:-https://forgejo.viktorbarzin.me/api/v1/repos/viktor/infra}
 
-forgejo_token() {
-  if [ -n "${FORGEJO_TOKEN:-}" ]; then echo "$FORGEJO_TOKEN"; return 0; fi
+# One field of secret/ci/global, read with the Vault token the CI step logged
+# in with; empty when there is none.
+ci_global() { # field
   [ -n "${VAULT_ADDR:-}" ] && [ -s "$HOME/.vault-token" ] || return 0
   curl -s --max-time 20 -H "X-Vault-Token: $(cat "$HOME/.vault-token")" "$VAULT_ADDR/v1/secret/data/ci/global" |
-    jq -r '.data.data.forgejo_repo_token // empty' 2>/dev/null
+    jq -r --arg f "$1" '.data.data[$f] // empty' 2>/dev/null
+}
+
+forgejo_token() {
+  if [ -n "${FORGEJO_TOKEN:-}" ]; then echo "$FORGEJO_TOKEN"; return 0; fi
+  ci_global forgejo_repo_token
 }
 
 forgejo_api() { # method path [json-body]; prints the response body
@@ -538,10 +617,390 @@ snapshot_text() {
 
 tg_apply() { # stack -> 0 ok
   local out rc
+  stage_overlap "$1"
   out=$(cd "stacks/$1" && ../../scripts/tg apply --non-interactive 2>&1)
   rc=$?
+  stage_overlap "$1"
   echo "$out" | tail -5
   return "$rc"
+}
+
+# ---------------------------------------------------------------------------
+# Pushing to master
+# ---------------------------------------------------------------------------
+
+# Credentials for the Forgejo canonical repo, from secret/ci/global
+# (forgejo_repo_token, user forgejo_user; forgejo_push_token is the package
+# token and gets 403 here). The token never enters the remote URL, so it
+# cannot land in a log line.
+git_auth() {
+  local user tok
+  user=$(ci_global forgejo_user)
+  tok=$(forgejo_token)
+  if [ -z "$user" ] || [ -z "$tok" ]; then
+    log "ERROR: secret/ci/global has no forgejo_user or forgejo_repo_token; nothing can be pushed"
+    return 1
+  fi
+  (umask 077 && printf 'https://%s:%s@forgejo.viktorbarzin.me\n' "$user" "$tok" >/tmp/.gitcreds)
+  git config credential.helper 'store --file=/tmp/.gitcreds'
+  git remote set-url origin https://forgejo.viktorbarzin.me/viktor/infra.git
+}
+
+git_push_master() { git push -q origin HEAD:master; }
+
+# Woodpecker skips a pipeline for a push whose head commit message holds the
+# CI skip marker anywhere. Every CI push ends in such a commit: a push from CI
+# must never start a push pipeline, which would cancel the push pipeline that
+# is running (Woodpecker cancels running push pipelines on each push). The
+# commits it carries are applied by the next push pipeline, whose diff range
+# starts at the previous push pipeline's commit and so includes them.
+ci_skip_head() { # label
+  git log -1 --format=%B | grep -qiE '\[(ci *skip|skip *ci)\]' && return 0
+  git -c user.name="$CI_NAME" -c user.email="$CI_EMAIL" commit -q --allow-empty -m "Woodpecker CI: $1 [CI SKIP]"
+}
+
+# Push HEAD's commits to master. Two CI writers push there (the push
+# pipeline's state push, the verify pipeline's revert) besides people, so a
+# rejected push fetches, rebases and tries again. A rebase conflict needs a
+# human and fails at once.
+ci_push() { # label
+  local label=$1 i
+  for ((i = 1; i <= PUSH_ATTEMPTS; i++)); do
+    if ! git fetch -q origin master; then
+      log "push attempt $i/$PUSH_ATTEMPTS: git fetch failed"
+      continue
+    fi
+    if [ -z "$(git rev-list origin/master..HEAD)" ]; then
+      log "nothing to push"
+      return 0
+    fi
+    ci_skip_head "$label" || return 1
+    if ! git rebase -q origin/master; then
+      git rebase --abort 2>/dev/null || true
+      log "ERROR: the commits do not rebase onto origin/master; a human must pull, resolve and push them:"
+      git log --oneline origin/master..HEAD 2>/dev/null | sed 's/^/  /'
+      return 1
+    fi
+    log "pushing $(git rev-list --count origin/master..HEAD) commit(s) (attempt $i/$PUSH_ATTEMPTS):"
+    git log --oneline origin/master..HEAD | sed 's/^/  /'
+    if git_push_master; then
+      log "pushed $(git rev-parse --short HEAD) to master"
+      return 0
+    fi
+    log "push attempt $i/$PUSH_ATTEMPTS was rejected: master moved; fetching again"
+  done
+  log "ERROR: the push to master failed $PUSH_ATTEMPTS times"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# The CI apply lock
+# ---------------------------------------------------------------------------
+# Push pipelines run one at a time (each push cancels the running one), but a
+# verify pipeline runs beside them, and its revert applies the stack and
+# pushes. Without a lock the two could apply the same Tier-0 stack from
+# different committed states (CI reads the Vault lock but cannot take it), or
+# a push pipeline checked out before a revert could apply the reverted bump
+# again right after the rollback. The lock is a ConfigMap made with an atomic
+# create, holding the holder's pod (<namespace>/<pod name>). A holder whose
+# pod is gone (a killed pipeline) is taken over with an atomic JSON patch.
+
+lock_me() {
+  local ns
+  ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || echo "$MARKER_NS")
+  echo "$ns/${HOSTNAME:-$(hostname)}"
+}
+
+holder_gone() { # <namespace>/<pod>: true only when the API says the pod does not exist
+  local out
+  out=$(kc -n "${1%%/*}" get pod "${1#*/}" --ignore-not-found -o name) || return 1
+  [ -z "$out" ]
+}
+
+apply_lock() {
+  local me cur holder deadline
+  me=$(lock_me)
+  deadline=$(($(date +%s) + ${RAILS_APPLY_LOCK_WAIT:-1800}))
+  while :; do
+    if jq -n --arg n "$APPLY_LOCK" --arg ns "$MARKER_NS" --arg h "$me" --arg p "${CI_PIPELINE_URL:-local}" --arg t "$(date -u +%FT%TZ)" \
+      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns}, data: {holder: $h, pipeline: $p, since: $t}}' |
+      kc -n "$MARKER_NS" create -f - >/dev/null 2>&1; then
+      log "apply lock taken"
+      return 0
+    fi
+    cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || cur=""
+    holder=$(jq -r '.data.holder // empty' <<<"$cur" 2>/dev/null)
+    [ -n "$holder" ] && [ "$holder" = "$me" ] && return 0
+    if [ -n "$holder" ] && holder_gone "$holder" &&
+      kc -n "$MARKER_NS" patch configmap "$APPLY_LOCK" --type json \
+        -p "$(jq -nc --arg o "$holder" --arg n "$me" '[{op: "test", path: "/data/holder", value: $o}, {op: "replace", path: "/data/holder", value: $n}]')" >/dev/null 2>&1; then
+      log "apply lock taken over from $holder, whose pod is gone"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "ERROR: the apply lock is still held by ${holder:-?} ($(jq -r '.data.pipeline // "?"' <<<"$cur" 2>/dev/null)) after ${RAILS_APPLY_LOCK_WAIT:-1800}s"
+      return 1
+    fi
+    log "waiting for the apply lock, held by ${holder:-?} ($(jq -r '.data.pipeline // "?"' <<<"$cur" 2>/dev/null))"
+    sleep "${RAILS_APPLY_LOCK_POLL:-15}"
+  done
+}
+
+apply_unlock() {
+  local cur holder
+  cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || { log "WARN: cannot read the apply lock; a holder whose pod is gone is taken over"; return 0; }
+  holder=$(jq -r '.data.holder // empty' <<<"$cur" 2>/dev/null)
+  [ -n "$holder" ] || return 0
+  if [ "$holder" != "$(lock_me)" ]; then
+    log "the apply lock is held by $holder, not this pipeline; left alone"
+    return 0
+  fi
+  kc -n "$MARKER_NS" delete configmap "$APPLY_LOCK" --ignore-not-found >/dev/null && log "apply lock released"
+}
+
+# Push pipeline, before the apply loops: take the apply lock, then move to the
+# newest master. Only commits pushed with the CI skip marker can be there (a
+# normal push cancels this pipeline): a verify pipeline's revert, the state
+# push of a pipeline this one replaced. Their stacks join the apply lists, so
+# this pipeline never applies a tree older than master, and local commits
+# (prepare's hold reverts) are rebased onto it.
+stage_sync() {
+  local new c s
+  apply_lock || return 1
+  git fetch -q origin master || { log "ERROR: git fetch failed"; return 1; }
+  new=$(git rev-list --reverse HEAD..origin/master)
+  [ -n "$new" ] || return 0
+  if ! git -c user.name="$CI_NAME" -c user.email="$CI_EMAIL" rebase -q origin/master; then
+    git rebase --abort 2>/dev/null || true
+    log "ERROR: this pipeline's commits do not rebase onto the newest master"
+    return 1
+  fi
+  for c in $new; do
+    log "master gained $(git log -1 --format='%h %s' "$c") meanwhile; applying its stacks too"
+    for s in $(commit_stacks "$c"); do ensure_in_apply_lists "$s"; done
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Hand-off to the verify pipeline
+# ---------------------------------------------------------------------------
+# One ConfigMap per hand-off, woodpecker/renovate-rails-<push pipeline>,
+# labelled renovate-rails/handoff=true and never the marker ConfigMap (which
+# set_marker rewrites whole). Keys: the workspace files (".rails_*" and the
+# apply results), sha (the commit the push pipeline pushed, holding its Tier-0
+# state commits), ns.<stack> (the namespaces of each stack), verify_pipeline
+# (the verify pipeline that owns it), overlap.<stack> (the newest time another
+# apply touched the stack's namespaces). The verify pipeline deletes it after
+# its verdict.
+
+handoff_list() { kc -n "$MARKER_NS" get configmap -l "$HANDOFF_LABEL=true" -o json; }
+handoff_get() { kc -n "$MARKER_NS" get configmap "$1" --ignore-not-found -o json; } # empty = gone
+handoff_put() { kc -n "$MARKER_NS" create -f -; }
+handoff_set() { # name key value
+  kc -n "$MARKER_NS" patch configmap "$1" --type merge -p "$(jq -nc --arg k "$2" --arg v "$3" '{data: {($k): $v}}')"
+}
+# Atomic: the JSON patch test fails when verify_pipeline is no longer <old>,
+# so of two pipelines claiming one hand-off only one wins.
+handoff_claim() { # name old new
+  kc -n "$MARKER_NS" patch configmap "$1" --type json \
+    -p "$(jq -nc --arg o "$2" --arg n "$3" '[{op: "test", path: "/data/verify_pipeline", value: $o}, {op: "replace", path: "/data/verify_pipeline", value: $n}]')"
+}
+handoff_delete() { kc -n "$MARKER_NS" delete configmap "$1" --ignore-not-found; }
+
+# Renovate commits held by open hand-offs.
+handoff_commits() {
+  local items
+  items=$(handoff_list) || return 1
+  jq -r '.items[].data[".rails_commits"] // empty' <<<"$items" | awk 'NF'
+}
+
+# The hand-off ConfigMap for the workspace in the current directory.
+handoff_manifest() { # name pinned-sha
+  local name=$1 sha=$2 j f s
+  j=$(jq -n --arg name "$name" --arg ns "$MARKER_NS" --arg l "$HANDOFF_LABEL" --arg sha "$sha" \
+    --arg pp "${CI_PIPELINE_NUMBER:-}" --arg url "${CI_PIPELINE_URL:-}" --arg now "$(date -u +%FT%TZ)" '
+    {apiVersion: "v1", kind: "ConfigMap",
+     metadata: {name: $name, namespace: $ns, labels: {($l): "true"}},
+     data: {sha: $sha, push_pipeline: $pp, push_pipeline_url: $url, created: $now, verify_pipeline: ""}}')
+  for f in $HANDOFF_FILES .rails_baseline_*; do
+    [ -f "$f" ] || continue
+    j=$(jq --arg k "$f" --rawfile v "$f" '.data[$k] = $v' <<<"$j")
+  done
+  for s in $(cat .rails_stacks 2>/dev/null); do
+    j=$(jq --arg k "ns.$s" --arg v "$(stack_namespaces "$s")" '.data[$k] = $v' <<<"$j")
+  done
+  echo "$j"
+}
+
+# Write the workspace files of a hand-off (ConfigMap JSON on stdin) into the
+# current directory, byte for byte.
+handoff_restore() {
+  local j k
+  j=$(cat)
+  for k in $(jq -r '.data | keys[] | select(startswith("."))' <<<"$j"); do
+    if ! [[ $k =~ ^\.[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+      log "ERROR: hand-off key '$k' is not a workspace file name"
+      return 1
+    fi
+    jq -j --arg k "$k" '.data[$k]' <<<"$j" >"$k" || return 1
+  done
+}
+
+wp_api() { # method path [json-body]
+  local args=(-sf --max-time 20 -X "$1" -H 'Content-Type: application/json') tok
+  tok=${WOODPECKER_TOKEN:-$(ci_global woodpecker_api_token)}
+  [ -n "$tok" ] && args+=(-H "Authorization: Bearer $tok")
+  [ -n "${3:-}" ] && args+=(--data "$3")
+  curl "${args[@]}" "$WP_API$2"
+}
+
+wp_status() { # pipeline number -> status; fails when Woodpecker does not answer
+  local st
+  st=$(wp_api GET "/repos/$WP_REPO/pipelines/$1" | jq -r '.status // empty' 2>/dev/null)
+  [ -n "$st" ] && echo "$st"
+}
+
+pipeline_live() { case "$1" in pending | running | blocked) return 0 ;; esac; return 1; }
+
+# Start a verify pipeline for a hand-off unless one is running. Idempotent:
+# the hand-off records its verify pipeline, and a live one is left alone.
+dispatch() { # hand-off name
+  local name=$1 cm v st num
+  cm=$(handoff_get "$name") || { log "ERROR: cannot read the hand-off $MARKER_NS/$name"; return 1; }
+  [ -n "$cm" ] || { log "hand-off $name is gone: its verify reached a verdict"; return 0; }
+  v=$(jq -r '.data.verify_pipeline // ""' <<<"$cm")
+  if [ -n "$v" ]; then
+    st=$(wp_status "$v") || { log "ERROR: cannot read verify pipeline #$v of $name; not starting another"; return 1; }
+    if pipeline_live "$st"; then
+      log "hand-off $name: verify pipeline #$v is $st"
+      return 0
+    fi
+    log "hand-off $name: verify pipeline #$v ended ($st) before its verdict; starting another"
+  fi
+  num=$(wp_api POST "/repos/$WP_REPO/pipelines" \
+    "$(jq -nc --arg p "$VERIFY_PIPELINE" --arg h "$name" '{branch: "master", variables: {PIPELINE: $p, RAILS_HANDOFF: $h}}')" |
+    jq -r '.number // empty' 2>/dev/null)
+  [ -n "$num" ] || { log "ERROR: Woodpecker did not start a verify pipeline for $name"; return 1; }
+  if handoff_claim "$name" "$v" "$num" >/dev/null 2>&1; then
+    log "hand-off $name: started verify pipeline #$num ${CI_SYSTEM_URL:-https://ci.viktorbarzin.me}/repos/$WP_REPO/pipeline/$num"
+  else
+    log "hand-off $name: started verify pipeline #$num, but another pipeline claimed the hand-off first; #$num stops as a duplicate"
+  fi
+}
+
+# Start a verify pipeline for every open hand-off (but <skip>) that has none
+# running: after a verify pipeline was killed (timeout, agent loss) or a push
+# pipeline stopped between hand-off and dispatch.
+stage_redispatch() { # [skip]
+  local items name rc=0
+  items=$(handoff_list) || { log "ERROR: cannot list the hand-offs in $MARKER_NS"; return 1; }
+  for name in $(jq -r '.items[].metadata.name' <<<"$items"); do
+    [ "$name" = "${1:-}" ] && continue
+    dispatch "$name" || rc=1
+  done
+  return "$rc"
+}
+
+# Pushgateway lines for the hourly redispatch, from a hand-off list on stdin:
+# how many hand-offs are open, the age of the oldest, and the run time.
+# Alerts RenovateRailsHandoffStuck and RenovateRailsRedispatchStale read them.
+handoff_metrics() { # now-epoch
+  jq -r --argjson now "$1" '[.items[] | .metadata.creationTimestamp | fromdateiso8601] as $t |
+    "renovate_rails_handoffs_open \($t | length)",
+    "renovate_rails_handoff_oldest_age_seconds \(if ($t | length) > 0 then $now - ($t | min) else 0 end)",
+    "renovate_rails_redispatch_last_run_timestamp_seconds \($now)"'
+}
+
+pgw_push() { # job; exposition body on stdin
+  curl -sf --max-time 20 --data-binary @- "$PGW/metrics/job/$1" >/dev/null
+}
+
+# The hourly cron (.woodpecker/renovate-redispatch.yml): redispatch, then
+# report. A failed metrics push fails the run, so its Slack step says so.
+stage_redispatch_cron() {
+  local rc=0 items
+  stage_redispatch || rc=1
+  items=$(handoff_list) || { log "ERROR: cannot list the hand-offs for the metrics"; return 1; }
+  if ! handoff_metrics "$(date +%s)" <<<"$items" | pgw_push renovate-rails-redispatch; then
+    log "ERROR: Pushgateway push failed"
+    return 1
+  fi
+  log "metrics: $(handoff_metrics "$(date +%s)" <<<"$items" | head -2 | paste -sd' ' -)"
+  return "$rc"
+}
+
+# The newest time another pipeline applied a stack in <stack>'s namespaces
+# while this hand-off was open.
+handoff_overlap() { # stack
+  [ -n "${RAILS_HANDOFF:-}" ] || return 0
+  handoff_get "$RAILS_HANDOFF" | jq -r --arg k "overlap.$1" '.data[$k] // empty' 2>/dev/null
+}
+
+# Before and after an apply of <stack>: on every open hand-off (but this
+# verify pipeline's own) with a stack that shares a namespace with <stack>,
+# record now as overlap.<that stack>. The verify watch of that stack then
+# restarts its alert window from this apply (verify_stack), so an alert that
+# this apply causes is not blamed on the bump. Push pipelines run one at a
+# time and only they create hand-offs, so the list is read once per workspace.
+stage_overlap() { # stack
+  local s=$1 now list mine name bstack bns n cur
+  now=$(date +%s)
+  if [ ! -f .rails_open_handoffs ]; then
+    if ! list=$(handoff_list); then
+      log "WARN: cannot list the hand-offs; this apply of $s is not recorded on them"
+      return 0
+    fi
+    jq -c '[.items[] | {name: .metadata.name,
+      stacks: [.data | to_entries[] | select(.key | startswith("ns.")) | {stack: (.key | ltrimstr("ns.")), ns: .value}]}]' \
+      <<<"$list" >.rails_open_handoffs
+  fi
+  [ "$(jq length .rails_open_handoffs)" -gt 0 ] || return 0
+  mine=" $(stack_namespaces "$s") "
+  while read -r name bstack bns; do
+    for n in $bns; do
+      case "$mine" in *" $n "*) ;; *) continue ;; esac
+      cur=$(handoff_get "$name" | jq -r --arg k "overlap.$bstack" '.data[$k] // "0"' 2>/dev/null)
+      [ -n "$cur" ] || break # the hand-off is gone
+      if [ "$now" -gt "$cur" ] && handoff_set "$name" "overlap.$bstack" "$now" >/dev/null 2>&1; then
+        log "apply of $s touches namespace $n of hand-off $name (stack $bstack): its alert window restarts"
+      fi
+      break
+    done
+  done < <(jq -r --arg own "${RAILS_HANDOFF:-}" '.[] | select(.name != $own) | .name as $n | .stacks[] | "\($n) \(.stack) \(.ns)"' .rails_open_handoffs)
+  return 0 # never fails the apply it brackets
+}
+
+# Verify one stack: scripts/verify/run from the bump's apply (<since>). When
+# another pipeline applied a stack in the same namespaces before the watch
+# ended (overlap.<stack> on the hand-off), the alerts seen so far may be that
+# apply's, so the window restarts: the stack is checked again with the alert
+# window ending VERIFY_WINDOW after that apply, and the verdict counts an alert
+# only if it became active after the bump's own apply and is still firing at
+# the end (--alerts-at-end). Bounded by WATCH_MAX from <since>.
+verify_stack() { # stack since -> .verify_<stack>.log, .verify_<stack>.rc
+  local s=$1 since=$2 rc ended ov handled=0 window cap last=0
+  rm -f ".verify_$s.earlier"
+  bash scripts/verify/run --since "$since" "$s" >".verify_$s.log" 2>&1
+  rc=$?
+  ended=$(date +%s)
+  while [ "$last" = 0 ]; do
+    ov=$(handoff_overlap "$s")
+    [ -n "$ov" ] && [ "$ov" -gt "$handled" ] && [ "$ov" -ge "$since" ] && [ "$ov" -le "$ended" ] || break
+    handled=$ov
+    window=$((ov + VERIFY_WINDOW - $(date +%s)))
+    cap=$((since + WATCH_MAX - $(date +%s)))
+    if [ "$window" -ge "$cap" ]; then window=$cap last=1; fi
+    [ "$window" -lt 0 ] && window=0
+    {
+      cat ".verify_$s.log"
+      echo "rails: another pipeline applied a stack in these namespaces at $(date -u -d "@$ov" +%H:%M:%SZ 2>/dev/null || echo "$ov") during this watch, so this result is set aside: the window restarts from that apply (${window}s more) and counts only alerts still firing at its end"
+    } >>".verify_$s.earlier"
+    bash scripts/verify/run --since "$since" --window "$window" --alerts-at-end "$s" >".verify_$s.log" 2>&1
+    rc=$?
+    ended=$(date +%s)
+  done
+  echo "$rc" >".verify_$s.rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -550,7 +1009,7 @@ tg_apply() { # stack -> 0 ok
 
 stage_prepare() {
   : >.rails_commits; : >.rails_stacks; echo none >.rails_mode; : >.rails_exit; : >.rails_snapshots; : >.rails_reason
-  rm -f .rails_baseline_* .baseline_*.log .apply_transient
+  rm -f .rails_baseline_* .baseline_*.log .apply_transient .apply_locked
   date +%s >.rails_since
   local head diffbase marker base pending c s mode=verify reason="" blocking waited=0 helm=0
 
@@ -572,6 +1031,18 @@ stage_prepare() {
   # (renovate.json5 commitBody); the pushed commit itself counts as well.
   if [ "${CI_COMMIT_AUTHOR:-}" = "$RENOVATE_LOGIN" ]; then
     pending=$(printf '%s\n%s\n' "$pending" "$(renovate_pushed_commits "$diffbase" "$head" "${CI_COMMIT_SHA:-}")" | awk 'NF && !seen[$0]++')
+  fi
+  # Commits an open hand-off holds have their own verify pipeline. The marker
+  # moves at dispatch, so this matters when a push pipeline stopped between
+  # writing the hand-off and moving the marker.
+  local handed
+  if ! handed=$(handoff_commits); then
+    log "ERROR: cannot list the hand-offs in $MARKER_NS; not preparing commits a verify pipeline may hold"
+    return 1
+  fi
+  if [ -n "$handed" ] && [ -n "$pending" ]; then
+    for c in $(grep -xFf <(echo "$handed") <<<"$pending"); do log "already handed off: $(git log -1 --format='%h %s' "$c")"; done
+    pending=$(grep -vxFf <(echo "$handed") <<<"$pending" || true)
   fi
   if [ -z "$pending" ]; then
     log "no Renovate commits to verify"
@@ -646,8 +1117,10 @@ stage_owned() {
   return 0
 }
 
-stage_finish() {
-  local mode head s c rc failed=() why=() modes=() verified=() incomplete=() reverted="" held="" rollback="" msg news
+# Push pipeline, after the apply loops: everything but the verify, which the
+# hand-off carries to the verify pipeline after the state push.
+stage_settle() {
+  local mode head c
   mode=$(cat .rails_mode 2>/dev/null || echo none)
   head=${CI_COMMIT_SHA:-$(git rev-parse HEAD)}
   case "$mode" in
@@ -667,13 +1140,25 @@ stage_finish() {
       set_marker "$head"
       return 0
       ;;
+    verify)
+      log "the verify of $(paste -sd' ' .rails_stacks) is handed to its own pipeline after the state push"
+      return 0
+      ;;
   esac
+}
 
-  # mode = verify
+# Verify pipeline: the verdict on a hand-off's commits.
+stage_finish() {
+  local mode s c rc failed=() why=() modes=() verified=() incomplete=() reverted="" held="" rollback="" msg news
+  mode=$(cat .rails_mode 2>/dev/null || echo none)
+  if [ "$mode" != verify ]; then
+    log "mode $mode: nothing to verify"
+    return 0
+  fi
   # Stacks are verified in parallel, up to RAILS_VERIFY_JOBS at once (default 10;
   # 6 until 2026-10-11 20:05, when a batch of 8 needed two waves): each verify watches alerts for 10 minutes, so a batch of several bumps
   # in one pipeline costs about one watch instead of one per stack, and stays
-  # inside the 60-minute Woodpecker timeout. Each stack's output is printed in
+  # inside the 120-minute repo timeout. Each stack's output is printed in
   # full after it finishes, so the log stays readable.
   local since jobs launched=() pids=()
   since=$(cat .rails_since)
@@ -682,27 +1167,29 @@ stage_finish() {
     if cat .platform_failed .app_failed 2>/dev/null | tr ' ' '\n' | grep -qx "$s"; then
       failed+=("$s")
       # The apply loops list a stack in .apply_transient when its last failure
-      # was a CI-side error they retry (provider download, Vault). The bump was
-      # never tried, so it is held: reverted without an ignore entry.
-      if grep -qx "$s" .apply_transient 2>/dev/null; then
+      # was a CI-side error they retry (provider download, Vault), and in
+      # .apply_locked when its state stayed locked for the whole wait. The
+      # bump was never tried, so it is held: reverted without an ignore entry.
+      if grep -qx "$s" .apply_locked 2>/dev/null; then
+        why+=("its state stayed locked by another apply for the whole 10-minute wait, so it was never applied"); modes+=(hold)
+      elif grep -qx "$s" .apply_transient 2>/dev/null; then
         why+=("its terragrunt apply failed on a CI-side error (provider download or Vault) after 3 attempts"); modes+=(hold)
       else
         why+=("its terragrunt apply failed"); modes+=(fail)
       fi
       continue
     fi
-    if grep -qx "$s" .apply_skipped 2>/dev/null; then
-      log "[$s] apply was skipped (state locked); left for the next pipeline"
-      incomplete+=("$s")
-      continue
-    fi
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
     log "[$s] running scripts/verify/run --since $since $s"
-    ( bash scripts/verify/run --since "$since" "$s" >".verify_$s.log" 2>&1; echo $? >".verify_$s.rc" ) &
+    verify_stack "$s" "$since" &
     launched+=("$s"); pids+=($!)
   done
   for pid in "${pids[@]}"; do wait "$pid"; done
   for s in "${launched[@]}"; do
+    if [ -f ".verify_$s.earlier" ]; then
+      log "[$s] verify output set aside (another apply restarted the window):"
+      sed "s/^/[$s] (set aside) /" ".verify_$s.earlier"
+    fi
     log "[$s] verify output:"
     sed "s/^/[$s] /" ".verify_$s.log" 2>/dev/null
     rc=$(cat ".verify_$s.rc" 2>/dev/null || echo 1)
@@ -717,8 +1204,26 @@ stage_finish() {
       news=$(new_failures ".rails_baseline_$s" ".verify_$s.log" | paste -sd';' - | cut -c1-200)
       failed+=("$s"); why+=("its verify checks failed (scripts/verify/run exit $rc${news:+; newly failing: $news})"); modes+=(fail)
     fi
-    rm -f ".verify_$s.log" ".verify_$s.rc"
+    rm -f ".verify_$s.log" ".verify_$s.rc" ".verify_$s.earlier"
   done
+
+  # In the verify pipeline the checkout is the pinned commit. Revert on the
+  # newest master instead, so the rollback apply keeps every later change to
+  # the stack (a human edit, another bump, a newer Tier-0 state commit).
+  if [ "${#failed[@]}" -gt 0 ] && [ "${RAILS_REVERT_ON_MASTER:-0}" = 1 ]; then
+    # The verdict is kept; the hand-off stays for the hourly redispatch.
+    apply_lock || return 2
+    local pinned
+    pinned=$(git rev-parse HEAD)
+    if git fetch -q origin master && git merge-base --is-ancestor "$pinned" origin/master &&
+      git checkout -q --detach origin/master; then
+      log "reverting on the newest master, $(git rev-parse --short HEAD)"
+    else
+      log "ERROR: cannot check out the newest master holding ${pinned:0:8}"
+      incomplete+=("${failed[@]}")
+      failed=()
+    fi
+  fi
 
   local i stack_why
   for i in "${!failed[@]}"; do
@@ -726,6 +1231,14 @@ stage_finish() {
     for c in $(tac .rails_commits); do
       commit_stacks "$c" | grep -qx "$s" || continue
       grep -qx "$c" <<<"$reverted" && continue
+      if already_reverted "$c"; then
+        # An earlier verify of this hand-off pushed the revert and stopped,
+        # perhaps before its rollback apply: apply and report it again.
+        log "${c:0:8} is already reverted on master (an earlier verify of this hand-off pushed it)"
+        reverted=$(printf '%s\n%s' "$reverted" "$c")
+        [ "${modes[$i]}" = hold ] && held=$(printf '%s\n%s' "$held" "$c")
+        continue
+      fi
       if revert_commit "${modes[$i]}" "$c" "$stack_why" "Snapshot:
 $(snapshot_text)"; then
         reverted=$(printf '%s\n%s' "$reverted" "$c")
@@ -737,6 +1250,18 @@ $(snapshot_text)"; then
     done
   done
   reverted=$(awk 'NF' <<<"$reverted")
+
+  # Verify pipeline: the revert reaches master before the rollback apply, so a
+  # pipeline killed in between leaves master ahead of live (the next push
+  # pipeline applies it), never live ahead of master.
+  if [ -n "$reverted" ] && [ "${RAILS_REVERT_ON_MASTER:-0}" = 1 ] && ! ci_push "Renovate rails revert"; then
+    log "ERROR: the revert did not reach master; nothing is rolled back"
+    # Drop the unpushed revert, so the final push cannot carry it to master
+    # without its rollback.
+    git reset -q --hard origin/master
+    incomplete+=("${failed[@]}")
+    failed=() reverted="" held=""
+  fi
 
   if [ -n "$reverted" ]; then
     # Apply the reverted tree now, so this pipeline confirms the rollback. Then
@@ -827,14 +1352,107 @@ What to do: find out from the pipeline log and the live cluster why this version
   fi
 
   if [ "${#incomplete[@]}" -gt 0 ]; then
-    log "not handled: ${incomplete[*]}; the marker stays so the next pipeline retries"
+    # Reported like a bump prepare could not revert: Slack, outcome 3, red.
+    slack ":warning: Renovate rails could not revert the bump in stack(s) ${incomplete[*]} after it failed: $(for c in $(cat .rails_commits); do git log -1 --format='%s' "$c"; done | paste -sd';' -). The bump is on master and live. A human needs to revert it. Pipeline: ${CI_PIPELINE_URL:-}"
+    log "not handled: ${incomplete[*]}"
     [ -n "$reverted" ] || push_metrics 3
     echo 1 >.rails_exit
     return 0
   fi
   [ -n "$reverted" ] || { log "verified: ${verified[*]}"; push_metrics 0; }
-  set_marker "$head"
   return 0
+}
+
+# Push pipeline, after the state push: hand the verify off.
+stage_handoff() {
+  local mode name sha rc=0
+  mode=$(cat .rails_mode 2>/dev/null || echo none)
+  if [ "$mode" = verify ]; then
+    name=renovate-rails-${CI_PIPELINE_NUMBER:?CI_PIPELINE_NUMBER is not set}
+    sha=$(git rev-parse HEAD)
+    if ! handoff_manifest "$name" "$sha" | handoff_put >/dev/null; then
+      log "ERROR: could not write the hand-off $MARKER_NS/$name; the marker stays, so the next pipeline prepares these commits again"
+      return 1
+    fi
+    log "hand-off $MARKER_NS/$name: $(wc -l <.rails_commits | tr -d ' ') commit(s), stacks $(paste -sd' ' .rails_stacks), pinned to ${sha:0:8}"
+    set_marker "${CI_COMMIT_SHA:-$sha}"
+    dispatch "$name" || rc=1
+  fi
+  # Older hand-offs whose verify pipeline is gone. The hourly cron does the
+  # same, so a failure here only warns.
+  stage_redispatch "${name:-}" || log "WARN: could not start a verify pipeline for every open hand-off; the hourly redispatch retries"
+  return "$rc"
+}
+
+# Verify pipeline: claim the hand-off, check out its pinned commit, restore
+# the workspace, give the verdict, push it, delete the hand-off.
+stage_verify() {
+  local name=${RAILS_HANDOFF:-} me=${CI_PIPELINE_NUMBER:-} cm v st sha
+  if [ -z "$name" ] || [ -z "$me" ]; then
+    log "ERROR: RAILS_HANDOFF and CI_PIPELINE_NUMBER must be set"
+    return 2
+  fi
+  cm=$(handoff_get "$name") || { log "ERROR: cannot read the hand-off $MARKER_NS/$name"; return 1; }
+  if [ -z "$cm" ]; then
+    log "hand-off $name is gone: an earlier verify pipeline reached its verdict"
+    return 0
+  fi
+  v=$(jq -r '.data.verify_pipeline // ""' <<<"$cm")
+  if [ "$v" != "$me" ]; then
+    if [ -n "$v" ]; then
+      st=$(wp_status "$v") || { log "ERROR: cannot read verify pipeline #$v; stopping rather than verifying twice"; return 1; }
+      if pipeline_live "$st"; then
+        log "verify pipeline #$v ($st) already verifies $name; this pipeline is a duplicate and stops"
+        return 0
+      fi
+    fi
+    handoff_claim "$name" "$v" "$me" >/dev/null || { log "ERROR: $name changed while this pipeline claimed it; stopping"; return 1; }
+  fi
+  : >.rails_exit
+  git_auth || return 1
+  handoff_restore <<<"$cm" || return 1
+  sha=$(jq -r '.data.sha // empty' <<<"$cm")
+  checkout_pinned "$sha" || return 1
+  log "hand-off $name from push pipeline #$(jq -r '.data.push_pipeline // "?"' <<<"$cm"): $(for c in $(cat .rails_commits); do git log -1 --format='%h %s' "$c"; done | paste -sd';' -); checked out ${sha:0:8}"
+  RAILS_REVERT_ON_MASTER=1 stage_finish
+  if [ $? -eq 2 ]; then
+    log "ERROR: no revert this time; the hand-off stays and the hourly redispatch verifies it again"
+    return 1
+  fi
+  if ! ci_push "Renovate rails verdict on $name"; then
+    slack ":warning: Renovate rails could not push its revert of $(for c in $(cat .rails_commits); do git log -1 --format='%s' "$c"; done | paste -sd';' -) to master. The rollback is live and master still has the bump. A human needs to push the revert. Pipeline: ${CI_PIPELINE_URL:-}"
+    push_metrics 3
+    echo 1 >.rails_exit
+  fi
+  apply_unlock
+  rm -f /tmp/.gitcreds
+  handoff_delete "$name" >/dev/null || { log "ERROR: could not delete the hand-off $name"; return 1; }
+  log "hand-off $name deleted"
+}
+
+checkout_pinned() { # sha
+  local sha=$1 depth
+  for depth in 100 1000; do
+    git cat-file -e "$sha^{commit}" 2>/dev/null && break
+    log "fetching master (depth $depth) for the pinned commit ${sha:0:8}"
+    git fetch -q --depth="$depth" origin master || { log "ERROR: git fetch failed"; return 1; }
+  done
+  git cat-file -e "$sha^{commit}" 2>/dev/null || { log "ERROR: the pinned commit $sha is not in the newest 1000 commits of master"; return 1; }
+  git checkout -q --detach "$sha"
+}
+
+stage_push() { # label
+  local rc=0
+  git_auth || return 1
+  ci_push "${1:-deploy}" || rc=1
+  rm -f /tmp/.gitcreds
+  return "$rc"
+}
+
+stage_prev_push() {
+  local list
+  list=$(wp_api GET "/repos/$WP_PUSH_REPO/pipelines?branch=master&event=push&perPage=50") || { log "ERROR: Woodpecker did not list the push pipelines" >&2; return 1; }
+  prev_push_commit "${CI_PIPELINE_NUMBER:?}" <<<"$list"
 }
 
 stage_exit() {
@@ -851,9 +1469,17 @@ main() {
   case "${1:-}" in
     prepare) stage_prepare ;;
     owned) stage_owned ;;
-    finish) stage_finish ;;
+    sync) stage_sync ;;
+    unlock) apply_unlock ;;
+    overlap) stage_overlap "${2:?stack}" ;;
+    settle) stage_settle ;;
+    push) stage_push "${2:-deploy}" ;;
+    handoff) stage_handoff ;;
+    verify) stage_verify ;;
+    redispatch) stage_redispatch_cron ;;
+    prev-push) stage_prev_push ;;
     exit) stage_exit ;;
-    *) echo "usage: renovate-rails prepare|owned|finish|exit" >&2; return 2 ;;
+    *) echo "usage: renovate-rails prepare|owned|sync|overlap <stack>|settle|push <label>|unlock|handoff|verify|redispatch|prev-push|exit" >&2; return 2 ;;
   esac
 }
 

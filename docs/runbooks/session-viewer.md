@@ -159,7 +159,7 @@ The viewer's ClickHouse data is in the claude-sessions backup since 2026-12-26 (
    ```
 
    Trace IDs are derived from the session id and the turn's user-row uuid and span IDs are random, so a resend adds a second copy of each observation to the same trace; this is safe only because the viewer's traces are gone. A live session that ends a turn now sends its whole transcript once and records it in the new state file, so the backfill then skips it.
-3. Run the backfill with the window you need (`--days`). It covers transcripts still on disk; Claude Code keeps them 180 days. pi sessions and in-cluster agent sessions cannot be rebuilt.
+3. Run the backfill with the window you need (`--days`). It covers transcripts still on disk; Claude Code keeps them 30 days. pi sessions and in-cluster agent sessions cannot be rebuilt.
 
 ## Upgrade
 

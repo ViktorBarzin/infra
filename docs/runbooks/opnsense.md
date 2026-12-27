@@ -5,11 +5,12 @@ OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `d
 | | |
 |---|---|
 | VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB `local-lvm`, `stacks/opnsense` (Terraform, bpg/proxmox) |
-| Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter (os-squid was removed on 2026-12-15; the playbook's `squid` area keeps it absent) |
+| Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter, os-qemu-guest-agent (os-squid was removed on 2026-12-15; the playbook's `squid` area keeps it absent) |
 | Addresses | WAN 172.31.255.2/30 on the transit link to the Sofia Flint (ADR-0049, since 2026-12-16; 192.168.1.2/24 before), fdfe:e989:d3ce:1::1 and the alias 2001:470:5a7f:1::2/128 (a `/64` here gets advertised to the household by radvd), IPv6 gateway `FLINT_GWv6` = the Flint's link-local fe80::2aee:52ff:fe56:8344, VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
 | GUI | https://opnsense.viktorbarzin.me (Authentik, then OPNsense login as root); on the LAN `https://10.0.10.1:8443` |
 | SSH | `root@10.0.10.1` with the Ansible key (Vault `secret/opnsense ssh_private_key`, `~/.ssh/opnsense/id_ed25519`) or any key in `authorized_keys.yml` (Ed25519 only since 2026-12-06); root's shell is csh, so pipe scripts to `/bin/sh -s` |
 | Serial console | `qm terminal 100` on the Proxmox host (login prompt on serial since the second reboot after the console change) |
+| Guest agent | `qm guest exec 100 -- sh -c '<cmd>'` on the Proxmox host, with OPNsense's network down too. Plugin and service: area `qemu_guest_agent`; VM flag: `stacks/opnsense`. Answers from the first cold start of VM 100 after 2026-12-26 (below) |
 | Secrets | Vault `secret/opnsense`: `root_password`, `api_key`, `api_secret`, `ssh_*`, `pve_api_token`, `tailscale_preauth_key`, `wireguard_tun_wg0_private_key` and `outbound_ssh_private_key` (both pfSense's), `wg_psk_<peer>` (one WireGuard preshared key per peer, `docs/architecture/vpn.md`) |
 | Config source | `playbooks/files/opnsense/*.yml` (converted from pfSense once, now edited by hand), applied by `playbooks/opnsense.yml` |
 
@@ -23,7 +24,7 @@ scripts/opnsense-verify --host 10.0.10.1 --profile production
 python3 -m pytest playbooks/filter_plugins/test_opnsense.py -q
 ```
 
-Each area is tagged (aliases, gateways, routes, filter, nat, interfaces, unbound, ntp, kea, radvd, netflow, syslog, node_exporter, suricata, netsec_eve, squid, haproxy, users, crowdsec, tailscale). After every area the playbook checks that SSH and the API answer, that no DHCP/RA daemon runs and that there is no gif or wg device in staging. The production profile refuses to run without `-e opnsense_allow_production=true`.
+Each area is tagged (aliases, gateways, routes, filter, nat, interfaces, unbound, ntp, kea, radvd, netflow, syslog, node_exporter, qemu_guest_agent, suricata, netsec_eve, squid, haproxy, users, crowdsec, tailscale). After every area the playbook checks that SSH and the API answer, that no DHCP/RA daemon runs and that there is no gif or wg device in staging. The production profile refuses to run without `-e opnsense_allow_production=true`.
 
 Monitoring: Prometheus job `opnsense-node` (10.0.20.1:9100, `ScrapeTargetDown`; `EdgeFirewallVMDown` on qemu/100), Loki `{job="syslog", host="opnsense"}` (filter log, Suricata EVE, system), daily `config.xml` copy by `scripts/daily-backup.sh` to `/mnt/backup/opnsense/`.
 
@@ -112,6 +113,22 @@ A second EVE file, `eve-meta.json` (alert, DNS responses, TLS, HTTP), feeds Clic
 
 Two trusted bulk flows never reach Suricata (kernel `bpf-filter` in `playbooks/files/opnsense/suricata-netsec-capture.yaml`, Viktor 2026-11-11): NFS to the Proxmox host (192.168.1.127, port 2049) and SSH between the devvm and the Proxmox host. Local bypass still copies every packet into Suricata before skipping it, and their bursts overflowed even the 32 MB buffer (0.46% missed per hour, e.g. 1.4M NFS packets and a 1.6 GB devvm-to-Proxmox SSH copy at 03:20 local). SSH to the host from anywhere else stays inspected.
 
+## QEMU guest agent
+
+The Proxmox host runs commands inside OPNsense through `qm guest exec 100`, which needs no network; the break-glass host's `vmexec` uses it (`docs/runbooks/breakglass-host.md`). Two parts:
+
+- **In the guest**: plugin os-qemu-guest-agent, area `qemu_guest_agent`. No RPC is blocked. Its boot hook loads `virtio_console`, and rc starts `qemu-ga` on `/dev/vtcon/org.qemu.guest_agent.0`. OPNsense's own installer (`firmware/install.sh`) refuses any plugin while the core lags the repository, so the area runs `pkg install` after a dry run that must show only new packages, then registers the plugin as `install.sh` does.
+- **On the host**: `agent { enabled = true }` in `stacks/opnsense`, with `wait_for_ip` disabled so a refresh never waits on the agent, and `reboot_after_update = false` so no apply restarts the firewall.
+
+QEMU adds the agent's virtio-serial port only when the VM process starts. The flag was set on 2026-12-26 with VM 100 running, so it sits in the VM's pending config (`qm pending 100`) and the agent answers from the next cold start: a host restart (`docs/runbooks/proxmox-host-restart.md`), or `qm shutdown 100 && qm start 100`, which takes the homelab's routing down for about a minute. A reboot from inside OPNsense keeps the old QEMU process and does not activate it. After that start:
+
+```sh
+ssh root@192.168.1.127 'qm agent 100 ping && qm guest exec 100 -- sh -c "configctl qemuguestagent status"'
+ansible-playbook -i playbooks/inventory.ini playbooks/opnsense.yml -e opnsense_allow_production=true --tags qemu_guest_agent --check   # asserts qemu-ga runs once the port exists
+```
+
+PVE uses the agent for `qm shutdown` only when it answers (`qga_check_running`), and falls back to ACPI otherwise, so a stopped agent does not block a shutdown.
+
 ## Squid (removed)
 
 os-squid decrypted HTTP and HTTPS for the machines in alias `opted_in`, which stayed empty from 2026-11-10. On 2026-12-15 the plugin, its 8 redirects, the alias, the two QUIC reject rules, the interception CAs and the Squid log shipping were removed. The `squid` area now only keeps them absent: Squid off, plugin removed, files gone, CAs out of System > Trust.
@@ -121,7 +138,7 @@ os-squid decrypted HTTP and HTTPS for the machines in alias `opted_in`, which st
 1. `cd stacks/opnsense && ../../scripts/tg apply`: uploads the nano image (signed checksum list, `scripts/opnsense-image-upload`) and creates VM 100 with every NIC disconnected (`local.nics`).
 2. `scripts/opnsense-bootstrap-config.py --out /tmp/x/config.xml`, then write it over the serial console with `scripts/opnsense-bootstrap-serial` (usage in its docstring). The box reboots into the staging addresses.
 3. Gate before any NIC connects: over serial or after connecting VLAN 10 only, check the staging addresses, `pgrep -l 'dnsmasq|kea|radvd'` prints nothing, `ifconfig -l` has no gif/wg, no global IPv6. Then flip `disconnected` to false in `local.nics` one NIC at a time: VLAN 10, VLAN 20 and 30, WAN last (after checking 192.168.1.250 is unused).
-4. Update and plugins: `configctl firmware update` (reboots), then `configctl firmware install os-crowdsec` and the other three.
+4. Update and plugins: `configctl firmware update` (reboots), then `configctl firmware install os-crowdsec` and os-haproxy, os-tailscale, os-node_exporter. The playbook's `qemu_guest_agent` area installs os-qemu-guest-agent itself.
 5. The two console settings need two reboots to reach a serial login: OPNsense regenerates `loader.conf` during boot.
 6. `ansible-playbook ... playbooks/opnsense.yml`, then `scripts/opnsense-verify`.
 7. Tailscale: create a one-time key (`headscale preauthkeys create --user 1 --expiration 1h`), store it as `tailscale_preauth_key`, run `--tags tailscale`. The plugin passes the key only when a state file exists without a profile, so the first start shows a login URL; `configctl tailscale restart` then logs in.

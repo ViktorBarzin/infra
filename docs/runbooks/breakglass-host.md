@@ -22,7 +22,7 @@ Viktor's Mac / phone ──tailscale.com tailnet──▶ breakglass (OCI Frankf
 | Public address | Ephemeral, changes on stop/start. Security list: SSH from the homelab WAN /32 only, nothing else. `terraform output breakglass_public_ip` |
 | Tailnet | Viktor's tailscale.com tailnet `tail87ee0.ts.net` (not Headscale). Node `breakglass`, `tag:breakglass`, 100.80.25.95, key expiry off |
 | T3 | `t3-serve.service`, `t3 serve` on 127.0.0.1:3773, published by Tailscale Serve at `https://breakglass.tail87ee0.ts.net/`. Not linked to T3 Connect |
-| Claude Code | native install in `~breakglass/.local/bin`, signed in with the setup-token below. `~breakglass/.claude/CLAUDE.md` links to `stacks/breakglass/agent/instructions.md` in the repo: where it is, what it reaches, the triage order and what needs Viktor's OK. Its helpers `kube` (kubectl on k8s-master) and `vmexec` (a shell in any VM with a guest agent) link to `stacks/breakglass/agent/bin/` and go through `qm guest exec` on the Proxmox host, so the cluster is reachable with OPNsense and the devvm down and no cluster credential sits on the VM. T3's project is `~breakglass` ("Break-glass", added by cloud-init with `t3 project add`), so sessions start outside `~/infra`, whose AGENTS.md describes the devvm |
+| Claude Code | native install in `~breakglass/.local/bin`, signed in with the setup-token below. `~breakglass/.claude/CLAUDE.md` links to `stacks/breakglass/agent/instructions.md` in the repo: where it is, what it reaches, the triage order and what needs Viktor's OK. Its helpers `kube` (kubectl on k8s-master) and `vmexec` (a shell in any VM with a guest agent: every running VM, OPNsense 100 and HA Sofia 103 included from their first cold start after 2026-12-26, when QEMU adds the agent's port) link to `stacks/breakglass/agent/bin/` and go through `qm guest exec` on the Proxmox host, so the cluster is reachable with OPNsense and the devvm down and no cluster credential sits on the VM. T3's project is `~breakglass` ("Break-glass", added by cloud-init with `t3 project add`), so sessions start outside `~/infra`, whose AGENTS.md describes the devvm |
 | Infra repo | `~breakglass/infra`, a clone of the public repo from GitHub, git-crypt locked (the scripts it runs are plaintext). Cloud-init clones it; `breakglass-infra-pull.timer` pulls it at boot and once a week, so an edit to the agent's instructions reaches the VM within a week of landing on master; `sudo systemctl start breakglass-infra-pull` pulls at once. The home resilience drill runs from it |
 | Other units | `keepalive-cpu` (Oracle idle reclamation), `unattended-upgrades` (reboots at 04:30 UTC when a package needs it), `breakglass-selftest.timer` (07:00 UTC) |
 
@@ -34,10 +34,12 @@ admin console are overwritten.
 | From | To |
 |---|---|
 | `tag:breakglass` | `192.168.1.0/24:*`, `tag:sofia-router:*` |
+| `tag:breakglass` | `tag:sofia-pi:*` (rpi-sofia, the second way in) |
 | `autogroup:admin` (Viktor's devices) | `tag:breakglass:*` |
 
 `192.168.1.0/24` is auto-approved when `tag:sofia-router` advertises it. Nothing
-else is allowed: the router cannot open connections into the tailnet.
+else is allowed: neither the router nor the Pi can open connections into the
+tailnet.
 
 ## What it can do
 
@@ -50,6 +52,8 @@ As user `breakglass` on the VM (`~/.ssh/config`):
 | `idrac getsysinfo`, `idrac serveraction powerup` | iDRAC racadm, one command per call | iDRAC user `breakglass` (slot 3): Login and System Control only |
 | `ssh -J pve root@10.0.20.1`, `ssh -J pve wizard@10.0.10.10` | OPNsense, devvm | through the Proxmox host |
 | `ssh nas` | NAS, through the Proxmox host | your own NAS login |
+| `ssh pi` | `pi` on rpi-sofia, over the complex line ("Second way in" below) | `~/.ssh/pi`, `from="100.64.0.0/10"` |
+| `ssh pve-via-pi`, `ssh router-via-pi`, `IDRAC_VIA=pi idrac ...` | the same targets, through rpi-sofia | the same keys; PVE accepts `pve_root` from `192.168.1.1` and `192.168.1.10` |
 
 The router source-NATs tailnet traffic to 192.168.1.1, so the LAN hosts need no
 route back to the tailnet. Its tailscaled runs with netfilter mode off, so the
@@ -61,6 +65,39 @@ runs from this VM, because the VM keeps its internet in every case: a
 transient unit `sofia-drill-<time>` runs `resilience-drill-ctl.sh run-all`
 as `breakglass` and measures this path with `ssh router true` and
 `ssh pve-selftest true` every 5 s. It does not use the `pve` key.
+
+### Second way in: rpi-sofia
+
+The router path above depends on the Flint. rpi-sofia (`192.168.1.10`, Pi 3)
+is a second tailnet node, `sofia-pi` (`tag:sofia-pi`), whose tailscaled
+leaves over the Vermont complex line, so the VM reaches the Pi while the
+Flint's routing, Wi-Fi or tailscale is down, or both its internet lines are.
+
+```
+breakglass VM ── tailnet ── complex line (2.56.52.209) ── rpi-sofia guestns eth0
+                                                              │ veth
+                                                         rpi-sofia host ── eth1 ── Flint switch ── R730, iDRAC, NAS
+```
+
+- `breakglass-path.service` (`playbooks/rpi-sofia-netmap.yml`, fourth play,
+  script `playbooks/files/rpi-sofia/breakglass-path.sh`): tailscaled marks its
+  own sockets `0x80000`; rule 5200 sends them to table 41, into netns
+  `guestns` over the veth pair; there rule 1041 (`from 10.200.1.1 iif
+  veth-guest`) sends them to the complex gateway on `eth0`, where the existing
+  MASQUERADE NATs them. Unmarked traffic, the camera DNAT, the NETMAP alias
+  and the backup WAN keep their own routes. `breakglass-path.sh status` shows
+  it; `tailscale netcheck` on the Pi shows `2.56.52.209`.
+- Beyond the Pi, the LAN still runs through the Flint's switch (the R730 is on
+  its LAN6, the NAS on LAN8). With the Flint powered off, the VM reaches the
+  Pi and nothing behind it; with the Flint up but its routing or tailscale
+  broken, `pve-via-pi`, `router-via-pi` and `IDRAC_VIA=pi idrac` work.
+- Tested 2026-12-26: with every packet on the Pi's `eth1` and `wlan0` dropped
+  for 3 min (the Pi cut off from the Flint), `ssh pi` from the VM worked on
+  every try, and `tailscale netcheck` on the Pi showed `2.56.52.209`.
+- A reset Pi rejoins with a new `tag:sofia-pi` key (`-replace
+  tailscale_tailnet_key.sofia_pi`, then `vault kv patch secret/breakglass
+  sofia_pi_authkey=...`, then the playbook) and a `tailscale lock sign` on the
+  VM.
 
 ## Credentials
 
@@ -75,6 +112,8 @@ Vault `secret/breakglass` holds every value; the VM holds copies at mode 600.
 | `pve_root_ssh_private_key`, `_public_key` | root on PVE (`playbooks/pve-host.yml`, tag `breakglass-host`) |
 | `pve_selftest_ssh_private_key`, `_public_key` | the self-test's PVE key, forced to `true` |
 | `router_root_ssh_private_key`, `_public_key` | root on the router |
+| `pi_ssh_private_key`, `_public_key` | `pi` on rpi-sofia, from the tailnet only (`playbooks/rpi-sofia-netmap.yml`) |
+| `sofia_pi_authkey` | single-use `tag:sofia-pi` auth key; spent when the Pi joined on 2026-12-26 |
 | `idrac_username`, `idrac_password` | the iDRAC user |
 | `selftest_gatus_token` | push token for gatus on mx2 |
 
@@ -147,6 +186,7 @@ each leg twice and prints one line per leg:
 | `pve` | `ssh pve-selftest true` works |
 | `router` | `ssh router true` works |
 | `idrac` | `idrac getsysinfo` prints the power status |
+| `pi` | `ssh pi` works and the Pi still routes tailscaled through table 41 |
 | `claude` | `claude -p` answers; `skipped-not-signed-in` until step 3 |
 
 The result goes to gatus on mx2, external endpoint `breakglass / daily self-test`

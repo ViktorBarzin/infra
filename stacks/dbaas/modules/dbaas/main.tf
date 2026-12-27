@@ -1554,7 +1554,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v7-sb3072-conn400-archive5min"
+    pg_params      = "v9-sb3072-conn400-archive5min-keepalive60-pgss-iotiming"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1565,6 +1565,9 @@ resource "null_resource" "pg_cluster_v18" {
     pg_hba = sha1(jsonencode(local.pg_cluster_v18_pg_hba))
     # WAL archive to Garage through the Barman Cloud plugin (wal_archive.tf).
     plugins = "barman-cloud-v1"
+    # smartShutdownTimeout (spec comment below). Not in the pod spec, so a
+    # change rolls no instance.
+    smart_shutdown = "0"
   }
 
   provisioner "local-exec" {
@@ -1593,6 +1596,17 @@ resource "null_resource" "pg_cluster_v18" {
         # (smartShutdownTimeout 180); a switchover promotes the already
         # restarted replica first, so writes pause for seconds.
         primaryUpdateMethod: switchover
+        # 0 since 2026-12-26 (was 180, the default CNPG 1.30 stored when the
+        # Cluster was created). When an instance stops, the instance manager
+        # skips the smart shutdown and goes straight to a fast one after its
+        # CHECKPOINT. A smart shutdown refuses every new connection and waits
+        # for the open ones to close, and pooled clients never close theirs,
+        # so it always ran the full 180 s: when CNPG restarted the primary in
+        # place to add the WAL-archiver sidecar, that wait was 3 of the 5
+        # minutes with no writes. CNPG 1.31 made 0 the default for this
+        # reason. Switchovers are unaffected: the old primary always gets a
+        # fast shutdown, bounded by switchoverDelay.
+        smartShutdownTimeout: 0
         # Liveness and the primary isolation check, loosened 2026-10-19 (Viktor
         # chose this over moving etcd off the shared pve HDD). The primary's
         # liveness probe asks the apiserver for this Cluster; with the 1000 ms
@@ -1645,10 +1659,25 @@ resource "null_resource" "pg_cluster_v18" {
           # local.pg_cluster_v18_pg_hba: TLS-only terraform_state, then
           # Cloud's rules. JSON is valid YAML here.
           pg_hba: ${jsonencode(local.pg_cluster_v18_pg_hba)}
+          # pg_stat_statements since 2026-12-26 (Viktor, the R730 disk IO cut):
+          # per-query counts, times and block reads, to name what keeps the
+          # disk busy. The loaded library collects with or without the
+          # extension. Listed here, with no pg_stat_statements.* parameter, on
+          # purpose: such a parameter makes CNPG run CREATE EXTENSION in every
+          # database, and `homelab maintenance start` refuses to move a
+          # database that holds any extension. Without one, CNPG runs DROP
+          # EXTENSION in every database instead (seen 2026-12-26), so the
+          # extension exists only inside a transaction that reads it and rolls
+          # back (docs/agents/databases.md, "Query statistics").
+          # Defaults: 5000 statements, top level.
           shared_preload_libraries:
             - pg_prewarm
+            - pg_stat_statements
           parameters:
             search_path: '"$user", public'
+            # On since 2026-12-26 with pg_stat_statements: read and write
+            # times per statement and in pg_stat_io. Reload only (sighup).
+            track_io_timing: "on"
             pg_prewarm.autoprewarm: "on"
             # 3600 (was 300), 2026-12-10. Each dump rewrites autoprewarm.blocks
             # (7.3 MB) on both instances: 4.2 GB/day at 300 s, 0.35 GB/day at
@@ -1710,6 +1739,24 @@ resource "null_resource" "pg_cluster_v18" {
             # to 288 segment switches a day. Reload only (sighup).
             archive_timeout: "5min"
             commit_delay: "2500"
+            # Server-side TCP keepalives, 2026-12-26 (audit phase 4,
+            # docs/plans/2026-12-26-infra-audit-followups.md). At 0 the kernel
+            # default applied: the first probe after 7200 s idle, so a pod that
+            # died without closing its sockets held its backends for over 2 h
+            # (at least 30 after the k8s-node2 reboot that day). Now an idle
+            # socket is probed after 60 s, every 10 s, and dropped after 6
+            # unanswered probes: about 2 min. tcp_user_timeout 120000 equals
+            # 60 + 6 x 10 s: with it set, Linux closes a keepalive-probed
+            # socket once that much time has passed with no reply and ignores
+            # the probe count, so a smaller value would cut the 2 min short.
+            # It also caps sends to a dead peer at 2 min instead of the ~15
+            # min of retransmits. Context user: reload only, no restart. A
+            # session applies them when it next processes a command, so a
+            # socket that was already idle keeps the kernel default.
+            tcp_keepalives_idle: "60"
+            tcp_keepalives_interval: "10"
+            tcp_keepalives_count: "6"
+            tcp_user_timeout: "120000"
           enableAlterSystem: true
         # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
         # renews the dbaas/pg-cluster-v18 Lease every retryPeriodSeconds, an
@@ -2577,17 +2624,24 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
                   fi
                 done
-                # Rotate — 14 day retention. Top-level dump_*.sql.gz are the old
-                # full dumps, which stop being written on 2026-11-03 and age out.
+                # Rotate. Every dump keeps retention_days. wrongmove keeps
+                # wrongmove_retention_days instead: its dump is about 4 GB a night
+                # (57.6 GB of the 82 GB at 14 days), and the pg-cluster-v18 WAL
+                # archive gives 14 days of point-in-time restore (Viktor, 2026-12-26).
+                # Top-level dump_*.sql.gz are the old full dumps, which stop being
+                # written on 2026-11-03 and age out.
+                retention_days=14
+                wrongmove_retention_days=7
                 cd /backup
-                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
-                find /backup/per-db -name "dump_*.dump*" -type f -mtime +14 -delete
-                # Same 14 days for Cloud's nightly and on-demand dumps. A .part
+                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +$retention_days -delete
+                find /backup/per-db -name "dump_*.dump*" -type f -mtime +$retention_days -delete
+                find /backup/per-db/wrongmove -name "dump_*.dump*" -type f -mtime +$wrongmove_retention_days -delete
+                # Same retention_days for Cloud's nightly and on-demand dumps. A .part
                 # file is an on-demand dump whose Job died before it finished.
-                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +14 -delete
-                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +14 -delete
+                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +$retention_days -delete
+                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete
                 find /backup/cloud-manual -name "*.part" -type f -mtime +1 -delete
                 _dur=$(($(date +%s) - _t0))
                 _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)

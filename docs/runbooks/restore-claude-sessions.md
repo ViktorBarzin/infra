@@ -106,7 +106,7 @@ To compare a restored copy with live, pick a cutoff before the backup started an
    ```
 
    Side files (`claude.files`) are replaced by path, so re-sending them is harmless; they are absent from the rebuilt state and get sent again. The same holds for `claude.home_files`, `claude.home_lines`, `claude.pi_lines` and `claude.codex_lines`: all are `ReplacingMergeTree` keyed by path (and offset), so their files are sent again in full and the duplicates merge away. A re-sent `.jsonl` file gets a new generation, restore reads only the newest one, and `pi_sessions` and `codex_sessions` count a repeated line once. `pi_blocks` and `codex_blocks` are plain MergeTree and keep both copies, told apart by `generation`.
-4. Start the timer again: `sudo systemctl start claude-sessions-ingest.timer`. Lines written after the backup are recovered as long as the local transcripts still hold them (kept 180 days).
+4. Start the timer again: `sudo systemctl start claude-sessions-ingest.timer`. Lines written after the backup are recovered as long as the local transcripts still hold them (kept 30 days).
 
 ## Restore a user's ~/.claude, ~/.codex and ~/.pi/agent
 

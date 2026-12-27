@@ -330,8 +330,11 @@ The restart is done when nothing that was green in the baseline is red:
 ### When the recovery stalls
 
 All VM disks share one spinning RAID-1 (`sdc`, VG `pve`). For the first
-hour after the boot it runs near 90% busy, so pods come back slowly. Three
-faults turn that slow start into a stall. `homelab restart release` finds
+hour after the boot it runs near 90% busy, so pods come back slowly.
+containerd's metadata file is read in one sequential pass before it starts
+(`docs/agents/nodes.md`, "containerd at boot"); without that pass each
+worker's containerd took 4 to 6 min at the 2026-12-26 boot. Three faults
+turn that slow start into a stall. `homelab restart release` finds
 and kills the stuck `fstrim` itself while it waits for group 1. Check for
 the others:
 

@@ -47,7 +47,7 @@ The relay serves `http://<host>:<port>` behind a bearer token (`api.token-requir
 
 Viber opens its SEE-encrypted SQLite store by running `PRAGMA hexkey='<64 hex>'`. On Windows that call goes through Qt's `QSqlQuery::exec(const QString&)`, which `Qt6Sql.dll` exports. The relay launches Viber under `frida-inject` with `hook.js`, which reads the SQL argument and prints the key on stdout; the relay reads it into memory. The key stays in the relay's RAM — never a disk file, log, Vault or the repo (`key.stays-in-app`). It is stable across Viber restarts, so the relay captures once per process life and later reads need only a store copy, not a running Viber.
 
-Scanning process memory for the `PRAGMA hexkey` string was tried first and was unreliable (the string is transient); the Qt hook replaced it. `Accounts.DeviceKey` in Viber's plain `config.db` is **not** the key — the DB key is hardware-derived (`DbKeyFingerprints` shows `{hw, key, version:v3}`).
+Scanning process memory for the `PRAGMA hexkey` string was tried first and was unreliable (the string is transient); the Qt hook replaced it. `Accounts.DeviceKey` in Viber's plain `config.db` is **not** the key — the DB key is hardware-derived (`DbKeyFingerprints` shows `{hw, key, version:v3}`). The hardware part is the Windows MachineGuid, which Viber keeps in Credential Manager as `ViberPC/PlatformUniqueId`. To move an account to a new Windows without a new link, see `docs/runbooks/vm300-restore.md`, "Move Viber to a new Windows".
 
 ### Reading
 

@@ -1634,6 +1634,17 @@ serverFiles:
             annotations:
               summary: "{{ $labels.client }} would have hit a {{ $labels.plan }} plan's {{ $labels.window }} limit: {{ $value | humanizePercentage }} used (simulated)"
               description: "List-price spend through the Pool over the rolling {{ $labels.window }} window is past the estimated {{ $labels.plan }} limit in stacks/agent-pool/main.tf (local.plans; estimates, +-50%). Nothing was blocked. Per model: homelab claude-sessions sql \"SELECT model, round(sum(list_usd),2) usd FROM claude.pool_requests WHERE client='{{ $labels.client }}' AND ts > now() - INTERVAL {{ if eq $labels.window \"5h\" }}5 HOUR{{ else }}7 DAY{{ end }} GROUP BY model ORDER BY usd DESC\". Dashboard: Grafana, Agent pool limits."
+          # The daily agent-pool-model-watch CronJob asks Anthropic, with the
+          # Pool's setup token, for each model in local.watch_models
+          # (stacks/agent-pool/main.tf) and pushes 1 once it answers. info:
+          # news for Viktor, nothing broken.
+          - alert: AgentPoolModelAvailable
+            expr: max by (model) (agent_pool_model_available) == 1
+            labels:
+              severity: info
+            annotations:
+              summary: "{{ $labels.model }} now answers on the Pool's Agent subscription"
+              description: "Move {{ $labels.model }} from local.watch_models to local.claude_models in stacks/agent-pool/main.tf (with its thinking block) so the Pool serves it, then apply. Bare 'opus'/'sonnet' callers move to it on their own once it is listed. docs/architecture/agent-pool.md, row Claude models."
           - alert: AgentPoolMetricsAbsent
             expr: absent(up{job="kubernetes-pods", namespace="agent-pool"} == 1)
             for: 30m
@@ -2381,6 +2392,27 @@ serverFiles:
             annotations:
               summary: "devvm is not being scraped — the shared workstation may be down"
               description: "Every Claude session, t3-serve and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
+          - alert: DevvmRootDiskFillingFast
+            # The devvm's root filesystem fills in bursts: on 2026-12-26 it
+            # went from 48 to 22 GB free in 6 hours of agent builds, and on
+            # 2026-11-30 it reached 0 bytes. NodeFilesystemFull speaks at 5%
+            # (17 GB here), which at that rate is about 4 hours from ENOSPC,
+            # and an empty disk stops Terminal Lobby, T3 and every session.
+            # This rule speaks on the trend instead: the last 2 hours,
+            # extended 4 hours ahead, reach zero.
+            #
+            # Backtested over the 60 days to 2026-12-26 at a 10m step: 15
+            # episodes of 10 minutes or more, all inside the real fill events
+            # of 11-16, 11-29 to 12-05, 12-08 and 12-23 to 12-24. It was true
+            # from 20:45 on 11-29, hours before the disk ran out on 11-30.
+            # for: 20m drops the 10-minute blips (11-18, 12-08, 12-10).
+            expr: predict_linear(node_filesystem_avail_bytes{job="devvm", mountpoint="/"}[2h], 4 * 3600) < 0
+            for: 20m
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm / will be full within 4 hours at the rate of the last 2 hours"
+              description: "An empty root disk stops Terminal Lobby, T3 and every Claude session. Find the writer: homelab metrics query 'topk(5, increase(cgroup_io_write_ios_total{job=\"devvm\"}[2h]))'. Usual causes are Docker images, volumes and build caches from agent builds, and per-user tool caches. devvm-cleanup (playbooks/files/devvm/devvm-cleanup) runs daily at 04:00 and can be started at once with sudo systemctl start devvm-cleanup.service. Runbook: docs/architecture/devvm-io-guard.md warns against du over / or /home while the disk is busy."
           - alert: DevvmMemoryPressure
             # earlyoom SIGTERMs at 5% available and SIGKILLs at 3% (-m 5,3), and
             # when it fires on this box it takes claude processes: the 2026-08-16
@@ -3943,8 +3975,26 @@ serverFiles:
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="100Gi"} * (100 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="120Gi"} * (120 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="200Gi"} * (200 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="260Gi"} * (260 * 1073741824)
                 or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="500Gi"} * (500 * 1073741824)
               )
+          # A storage_limit value the record above does not list makes
+          # PVPredictedFull compare with the volume's current size and warn
+          # early. garage-data-encrypted moved to 260Gi on 2026-12-26 (Postgres
+          # WAL archive bucket) without a line here, and its first WAL base
+          # backup (22.7 -> 38 GB in 6h) fired PVPredictedFull at 54% used
+          # against a 66Gi volume that may grow to 260Gi. This names the
+          # value to add instead of a false alarm.
+          - alert: PVCResizeLimitUnmapped
+            expr: |
+              kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit!=""}
+                unless on(namespace, persistentvolumeclaim) pvc:resize_storage_limit:bytes
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has storage_limit {{ $labels.annotation_resize_topolvm_io_storage_limit }}, which the pvc:resize_storage_limit:bytes record does not list"
+              description: "Add a line for this value to the pvc:resize_storage_limit:bytes record in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl. Until then PVPredictedFull compares this PVC with its current size, not its autoresize limit."
           - alert: PVPredictedFull
             expr: |
               predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
@@ -6229,6 +6279,28 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Woodpecker CI server down — CI/CD pipelines not running"
+          # buildkitd builds every image of the homelab fallback runner
+          # (stacks/woodpecker/buildkitd.tf). Those workflows have no other
+          # builder on purpose, so while it is down every fallback image build
+          # fails.
+          - alert: BuildkitdDown
+            expr: (kube_deployment_status_replicas_available{namespace="woodpecker", deployment="buildkitd"} or on() vector(0)) < 1
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd down: image builds on the homelab fallback runner fail"
+              description: "kubectl -n woodpecker describe deploy/buildkitd; kubectl -n woodpecker logs deploy/buildkitd. Private repos build here once GitHub's monthly minutes are used up (docs/architecture/ci-cd.md, Routing builds through Woodpecker)."
+          # BuildKit GC holds the cache under 40 GB of the 60Gi volume (67%).
+          # Above 85% the GC is not keeping up or its config was lost.
+          - alert: BuildkitdCacheNotCollected
+            expr: kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} / kubelet_volume_stats_capacity_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} > 0.85
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "buildkitd cache volume {{ $value | humanizePercentage }} full; its GC should hold it under 67%"
+              description: "kubectl -n woodpecker exec deploy/buildkitd -- buildctl du; check the [worker.oci] GC settings in the buildkitd-config ConfigMap (stacks/woodpecker/buildkitd.tf). buildctl prune frees it at once; the cache is rebuildable."
       - name: Critical Services
         rules:
           - alert: PostgreSQLDown
@@ -7186,6 +7258,34 @@ serverFiles:
             annotations:
               summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its CronJob has not been suspended in that time"
               description: "renovate_last_run_exit_code shows the last outcome (75 = skipped because a Woodpecker pipeline was running, 1 = Renovate exited non-zero or a repository aborted with external-host-error). kubectl -n renovate get jobs; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md"
+          # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
+          # bump's verify to a manual-event pipeline through a ConfigMap
+          # woodpecker/renovate-rails-<n>, which the verify deletes after its
+          # verdict. The hourly cron renovate-rails-redispatch (Woodpecker
+          # repo 1) restarts verifies that ended early and pushes these
+          # metrics (job="renovate-rails-redispatch", scripts/renovate-rails
+          # handoff_metrics). A verify takes 10-60 minutes, so a hand-off
+          # older than 4h has failed several redispatches: the bump is live
+          # and nobody has judged it. Runbook: docs/runbooks/renovate.md "Rails".
+          - alert: RenovateRailsHandoffStuck
+            expr: max(renovate_rails_handoff_oldest_age_seconds{job="renovate-rails-redispatch"}) > 14400
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "A Renovate rails hand-off has had no verdict for {{ $value | humanizeDuration }}"
+              description: "kubectl -n woodpecker get cm -l renovate-rails/handoff=true -L verify_pipeline names it and its last verify pipeline (ci.viktorbarzin.me/repos/1/pipeline/<n>). Read that pipeline's verify step; each failed run also posted to Slack. Runbook: docs/runbooks/renovate.md, Rails."
+          - alert: RenovateRailsRedispatchStale
+            expr: |
+              (time() - max(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})) > 10800
+              or
+              absent(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The hourly Renovate rails redispatch has not reported for 3h"
+              description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
           # The renovate-cloud-apps CronJob (Cloud Users' App repos, Cloud B13)
           # runs every 2 hours, so 7h is three runs in a row that did not
           # succeed (the etcd calm gate skips count as not succeeding). Quiet
@@ -9404,9 +9504,28 @@ serverFiles:
             # Trivy also matches public keys shipped inside third-party libraries
             # (for example yt-dlp's extractors); the runbook says how to check
             # the file and silence a false positive.
+            # Current ReplicaSets only, the same selection as
+            # trivy:kev_vulnerability_id:current (2026-12-26). An
+            # ExposedSecretReport carries no TTL, so the operator rescans a
+            # ReplicaSet scaled to 0 by a rollout only if its VulnerabilityReport
+            # expires, and with none it never does: dawarich-d5c76fd54's report
+            # of 2026-12-19 still counted a finding on 12-26, a week after the
+            # trivy.ignoreFile entry for it and four rollouts later. Other kinds
+            # (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
             expr: |
               max by (namespace, image_repository) (
-                sum by (namespace, name, image_repository) (trivy_image_exposedsecrets)
+                sum by (namespace, name, image_repository) (
+                    trivy_image_exposedsecrets{resource_kind!="ReplicaSet"}
+                  or (
+                    trivy_image_exposedsecrets{resource_kind="ReplicaSet"}
+                    and on (namespace, resource_name)
+                      label_replace(
+                        label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
+                        and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
+                          kube_deployment_annotations,
+                        "resource_name", "$1", "replicaset", "(.+)")
+                  )
+                )
               ) > 0
             for: 1h
             keep_firing_for: 6h
@@ -9532,6 +9651,24 @@ serverFiles:
             annotations:
               summary: 'infra-ci-status has not reported for 90m+, so InfraCIRed cannot see whether infra CI is applying'
               description: 'The infra-ci-status CronJob (namespace ci-pipeline-health, every 30 minutes) has not pushed infra_ci_status_last_run_timestamp_seconds. kubectl -n ci-pipeline-health get jobs -l app=infra-ci-status; kubectl -n ci-pipeline-health logs job/<latest>. It reads http://woodpecker-server.woodpecker.svc.cluster.local/api, so WoodpeckerDown may be the cause. Runbook: docs/runbooks/infra-ci-red.md'
+      - name: Woodpecker log purge
+        # The woodpecker-log-purge CronJob (stacks/woodpecker/log_purge.tf,
+        # 20:00 UTC) deletes pipelines older than 30 days, keeping each repo's
+        # newest 50, and pushes job="woodpecker-log-purge". A failed run keeps
+        # the previous last-success timestamp, so one rule covers a run that
+        # fails, one that never starts, and a Pushgateway that lost it.
+        rules:
+          - alert: WoodpeckerLogPurgeStale
+            expr: |
+              (time() - max(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})) > 50 * 3600
+              or
+              absent(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: 'woodpecker-log-purge has not finished cleanly in 50h+, so Woodpecker pipelines and logs are piling up in the woodpecker database again'
+              description: 'kubectl -n woodpecker get jobs -l app=woodpecker-log-purge; kubectl -n woodpecker logs job/<latest> -c purge. woodpecker_log_purge_repos_failed counts the repos whose purge failed in the last run. The job reads http://woodpecker-server.woodpecker.svc.cluster.local/api with Vault secret/ci/global woodpecker_api_token, so WoodpeckerDown or a rotated token are likely causes.'
       - name: Infrastructure Drift
         # Metrics pushed by .woodpecker/drift-detection.yml after each cron run.
         # See Wave 7 of the state-drift consolidation plan.
@@ -9884,7 +10021,7 @@ serverFiles:
               subsystem: site-agent
             annotations:
               summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
-              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
+              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on devices.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown

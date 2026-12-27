@@ -1118,13 +1118,23 @@ resource "kubernetes_deployment" "claude_agent" {
           # Burstable (tier-aux). Sized for ~10 concurrent agent runs at
           # ~0.5-1.5Gi each (see MAX_CONCURRENCY). No CPU limit per cluster
           # policy (CFS throttling); request only.
+          # Limit 6Gi, the same as the Woodpecker apply step
+          # (.woodpecker/default.yml), since 2026-12-26. At 3Gi a single
+          # `scripts/tg plan` of stacks/monitoring OOM-killed the container:
+          # tofu reached ~3.0 GB anon RSS on its own (kernel oom-kill lines on
+          # k8s-node2), and CI's monitoring applies peak at ~3.3 GB working
+          # set. Most alert rules live in that stack, so every alert-fixer
+          # batch that planned it died ("the job was lost 4 times", 5
+          # restarts in 8h) and took every other run in the pod with it.
+          # The request stays 640Mi: node2 and node4 have little free
+          # request room, and the limit does not count for scheduling.
           resources {
             requests = {
               cpu    = "1"
               memory = "640Mi"
             }
             limits = {
-              memory = "3Gi"
+              memory = "6Gi"
             }
           }
         }

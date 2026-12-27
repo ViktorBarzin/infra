@@ -211,6 +211,12 @@ Traffic between VLAN 10 and VLAN 20 crosses both inspected interfaces, so it
 is logged twice with the same `community_id` (DNS from the devvm to Technitium,
 for example). Collapse with `LIMIT 1 BY community_id, event_type` (runbook).
 
+The Device registry's port checks (`wifi` pod, every 6 h, 12 TCP ports per
+device seen in the last hour) cross VLAN 20 to the Sofia LAN, so connects from
+the `wifi` pod to `192.168.1.0/24` on those ports are expected. They run one
+connect at a time so Suricata does not read them as a sweep, and CrowdSec
+drops private sources, so an alert on them never becomes a ban.
+
 ## Phase 3: alerts into bans
 
 ```mermaid
@@ -454,12 +460,16 @@ flowchart TD
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already
-  present, so a late-committed row is caught and no row is copied twice. The 90
-  days Postgres held (14,682,621 rows from 2026-08-13) were backfilled once as
-  the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds them in
-  213 MB against 8.1 GB in Postgres. Postgres logging stays as is for Grafana
-  and Grafana. Viktor agreed to keep the home LAN's lookups for 365 days
-  and the rollup forever (2026-11-11). Alert `NetsecTechnitiumStale`.
+  present, so a row that commits late, by fewer than 20,000 dlids, is caught
+  and no row is copied twice. A row later than that is missed (one in the 90
+  days to 2026-12-26; `docs/runbooks/network-ids.md`, "Rows the copy missed").
+  The 90 days Postgres held (14,682,621 rows from 2026-08-13) were backfilled
+  once as the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds
+  them in 213 MB against 8.1 GB in Postgres. Since ADR-0062 Postgres keeps 14
+  days, for Technitium's Grafana dashboard and as the source a missed row can
+  be filled from, so lookups older than that are only here. Viktor agreed to
+  keep the home LAN's lookups for 365 days and the rollup forever
+  (2026-11-11). Alert `NetsecTechnitiumStale`.
 - **AdGuard Home query log** (since 2026-12-26): AdGuard Home (AGH) on the
   Sofia Flint answers the home LAN and forwards only `.lan`, `.me` and reverse
   names to Technitium, so Technitium's log lost the household. AGH keeps its

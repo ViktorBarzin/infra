@@ -67,7 +67,7 @@ Every Stack state is encrypted (ADR-0046). Open them in this order:
 | Tier-0 states: `infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets` | git, `state/stacks/<stack>/terraform.tfstate.tofu` | pbkdf2 passphrase: `export TOFU_TIER0_PASSPHRASE="$(cat tofu/tier0-passphrase.txt)"` from the kit; `scripts/tg` reads `secret/tofu-state` instead once Vault is back | Phase 1, Vault not needed |
 | Tier-1 states: every other stack | Postgres `terraform_state`, one schema per stack | the Vault transit key `tofu-state` (each state holds its own wrapped data key) plus the login `database/static-creds/pg-terraform-state` | after Vault is unsealed with its raft snapshot (Phase 4) and Postgres is back (Phase 6) |
 | Nightly `terraform_state` dumps | `per-db/terraform_state/dump_*.dump.age` on the PVE host NFS, sda and the Synology | the offline age identity, `age/offline-identity.txt` in the kit | any time; the states inside still need the transit key ([restore-postgresql](restore-postgresql.md)) |
-| Nightly etcd snapshots (not a state; they hold every Kubernetes Secret) | `etcd-backup/etcd-snapshot-*.db.age` on the PVE host NFS, sda and the Synology `pve-backup/` | the same offline age identity | any time ([restore-etcd](restore-etcd.md)) |
+| Nightly etcd snapshots (not a state; they hold every Kubernetes Secret) | `etcd-backup/etcd-snapshot-*.db.gz.age` (gzip inside age) on the PVE host NFS, sda and the Synology `pve-backup/` | the same offline age identity | any time ([restore-etcd](restore-etcd.md)) |
 | SOPS Tier-0 states from before 2026-12-07 | git history only (`terraform.tfstate.enc`, removed from the tree) | the same offline age identity, with `sops -d` (sops is no longer installed; fetch it) | any time |
 
 The transit key `tofu-state` exists only inside Vault's raft data. Without
@@ -77,6 +77,10 @@ re-imported into a new state. Keep the raft backups (`vault-raft-backup`).
 Order: unlock the repo (git-crypt) → Tier-0 stacks with the passphrase →
 Vault raft snapshot restored and unsealed → Postgres, with `terraform_state`
 from its dump if the data directory is lost → Tier-1 stacks.
+
+The recovery drill ([recovery-drill.md](recovery-drill.md)) runs the Vault,
+`terraform_state` and Tier-1 part of this order with the kit's unseal key and
+age identity, on a VM that cannot reach production.
 
 ## Rebuild Order
 
@@ -103,8 +107,9 @@ sudo kubeadm init --config /etc/kubernetes/kubeadm-config.yaml
 
 # 5. OR restore etcd from snapshot (see restore-etcd.md)
 # This restores all K8s objects from the snapshot time. Snapshots since
-# 2026-12-26 are etcd-snapshot-*.db.age: decrypt with the kit's
-# age/offline-identity.txt first.
+# 2026-12-26 are etcd-snapshot-*.db.gz.age: decrypt with the kit's
+# age/offline-identity.txt, then gzip -dc (the age-only *.db.age of
+# 2026-12-26 skip the gzip -dc).
 ```
 
 ### Phase 3: Storage Layer

@@ -18,8 +18,11 @@ A failed job is the workflow's own business: its notify step reports it.
 
 import json
 import os
+import queue
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -27,8 +30,18 @@ import uuid
 
 OWNER = "ViktorBarzin"
 LABEL = "homelab"
-IDLE_SECONDS = 90
+# After its last job the pipeline waits this long for another before giving
+# the builder slot back. A job that needs the previous one queues within
+# seconds of it ending, so 90s (until 2026-12-26) only held the slot.
+IDLE_SECONDS = 15
 POLL_SECONDS = 10
+# A registered runner that has no job after this long is stopped and
+# deregistered. The builder agent has two slots, so two pipelines of one repo
+# can each register a runner for the same queued job; the one that loses
+# would otherwise wait for a job until the pipeline timeout.
+ASSIGN_SECONDS = 60
+# The runner prints this line when GitHub hands it a job.
+ASSIGNED_MARK = "Running job:"
 # Woodpecker kills this pipeline, and the job its runner is running, at the
 # infra repo's timeout: 60 minutes on repo 1, a repo setting outside
 # Terraform. A job may run for JOB_SECONDS, the timeout-minutes of the build
@@ -41,6 +54,13 @@ JOB_SECONDS = 30 * 60
 SETUP_SECONDS = 5 * 60
 LAST_START_SECONDS = PIPELINE_SECONDS - JOB_SECONDS - SETUP_SECONDS
 RUNNER_DIR = "/home/runner"
+# Where jobs check out and build: relative to RUNNER_DIR, or absolute
+# (RUNNER_WORK_FOLDER; GitHub stores it as given and the runner keeps an
+# absolute path). The gha-runner pipeline leaves it at the default: on its
+# volume, actions/cache restores broke, because cache paths are relative to
+# the workspace and $HOME must sit three levels above it, as on GitHub's
+# runners. A symlink instead broke actions/checkout (includeIf gitdir:).
+DEFAULT_WORK_FOLDER = "_work"
 
 
 def api(method, path, token, body=None):
@@ -102,11 +122,62 @@ def run_one_job(repo, token):
         "POST",
         f"{repo_path(repo)}/actions/runners/generate-jitconfig",
         token,
-        {"name": f"homelab-{uuid.uuid4().hex[:8]}", "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"},
+        {
+            "name": f"homelab-{uuid.uuid4().hex[:8]}",
+            "runner_group_id": 1,
+            "labels": [LABEL],
+            "work_folder": os.environ.get("RUNNER_WORK_FOLDER", DEFAULT_WORK_FOLDER),
+        },
     )
-    print(f"gha-runner: runner {jit['runner']['name']} registered for {repo}", flush=True)
-    rc = subprocess.call(["./run.sh", "--jitconfig", jit["encoded_jit_config"]], cwd=RUNNER_DIR)
-    print(f"gha-runner: runner exited {rc}", flush=True)
+    name, runner_id = jit["runner"]["name"], jit["runner"]["id"]
+    print(f"gha-runner: runner {name} registered for {repo}", flush=True)
+    proc = subprocess.Popen(
+        ["./run.sh", "--jitconfig", jit["encoded_jit_config"]],
+        cwd=RUNNER_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    lines = queue.Queue()
+
+    def pump():
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            lines.put(line)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + ASSIGN_SECONDS
+    assigned = False
+    while not assigned and proc.poll() is None:
+        try:
+            line = lines.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        assigned = ASSIGNED_MARK in line
+    if assigned:
+        rc = proc.wait()
+        reader.join()
+        print(f"gha-runner: runner {name} exited {rc}", flush=True)
+        return True
+    if proc.poll() is None:
+        print(f"gha-runner: runner {name} got no job in {ASSIGN_SECONDS}s; another runner took it", flush=True)
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    reader.join()
+    try:
+        api("DELETE", f"{repo_path(repo)}/actions/runners/{runner_id}", token)
+    except urllib.error.HTTPError as e:
+        # A JIT runner that exited is removed by GitHub on its own.
+        if e.code != 404:
+            raise
+    print(f"gha-runner: runner {name} exited {proc.returncode} without a job", flush=True)
+    return False
 
 
 def main():
@@ -115,9 +186,9 @@ def main():
     try:
         while time.time() - start < LAST_START_SECONDS:
             if waiting_jobs(fetch_runs_jobs(repo, token)):
-                run_one_job(repo, token)
-                ran += 1
-                idle_since = time.time()
+                if run_one_job(repo, token):
+                    ran += 1
+                    idle_since = time.time()
                 continue
             if time.time() - idle_since >= IDLE_SECONDS:
                 print(f"gha-runner: {repo}: ran {ran} job(s); none waiting for {IDLE_SECONDS}s")
@@ -127,8 +198,8 @@ def main():
         print(f"gha-runner: {e.code} from {e.url}: {e.read()[:300]!r}", file=sys.stderr)
         return 1
     # ci-route starts one gha-runner pipeline for each workflow it sends
-    # here, and the builder agent runs them one at a time, so the pipeline
-    # started for a waiting job is queued behind this one and takes it next.
+    # here, and the builder agent runs two at a time, so the pipeline started
+    # for a waiting job is running or queued and takes it next.
     print(f"gha-runner: {repo}: ran {ran} job(s); no new job starts after {LAST_START_SECONDS // 60} minutes")
     return 0
 

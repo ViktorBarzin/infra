@@ -33,6 +33,15 @@ locals {
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
+  # The builder agent (builder.tf) runs every pod on one CI node, because its
+  # pipeline volumes are Proxmox CSI disks that attach to one node at a time.
+  # node4 had the most CPU request headroom of the two (46%, 2026-12-26). A
+  # drain of node4 holds fallback builds Pending until it is back.
+  builder_node = "k8s-node4"
+  builder_node_selector = jsonencode(merge(
+    merge([for l in kubernetes_labels.ci_nodes : l.labels]...),
+    { "kubernetes.io/hostname" = local.builder_node },
+  ))
 }
 
 # Labels only this one key; the nodes' other labels are left alone. The field
@@ -72,11 +81,15 @@ resource "kubernetes_resource_quota" "woodpecker" {
     name      = "tier-quota"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
+  # Sized for every slot busy at once (2026-12-26): four chart-agent slots of
+  # infra applies (3Gi request, 6Gi limit each), two gha-runner pipelines
+  # (1.5Gi request, 12Gi limit each) and buildkitd (1Gi, 6Gi). At 16Gi/32Gi a
+  # second fallback build next to busy applies would be refused by the quota.
   spec {
     hard = {
       "requests.cpu"    = "16"
-      "requests.memory" = "16Gi"
-      "limits.memory"   = "32Gi"
+      "requests.memory" = "24Gi"
+      "limits.memory"   = "64Gi"
       pods              = "60"
     }
   }
@@ -684,10 +697,14 @@ resource "kubernetes_cron_job_v1" "pvc_reaper" {
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   spec {
-    # Daily is plenty — a leak costs ~20 MB and a permanently-firing alert, not
-    # an outage. Offset minute is the house convention so reapers do not all
-    # land on the same tick.
-    schedule                      = "37 4 * * *"
+    # Hourly since 2026-12-26 (was daily at 04:37). A leak costs ~20 MB, but
+    # every leaked claim also fires PVCStuckPending, and with a daily run and
+    # the old 24h age gate a claim leaked in the evening fired for ~34 hours
+    # (wp-01masv3s4dh81r5ecpnrwbsbxg, leaked 2026-12-26 18:52 UTC when an
+    # apiserver EOF made "could not destroy workflow" skip stopVolume).
+    # Offset minute is the house convention so reapers do not all land on the
+    # same tick.
+    schedule                      = "37 * * * *"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 1
     concurrency_policy            = "Forbid"
@@ -739,13 +756,14 @@ resource "kubernetes_cron_job_v1" "pvc_reaper" {
 
                       # Age gate. A pipeline can outlive its own pods briefly
                       # between steps, so a claim is only orphaned if it has been
-                      # unreferenced AND is older than any plausible pipeline. The
-                      # longest observed infra pipeline is well under an hour; 24h
-                      # is deliberately far past it, because deleting a live
-                      # workspace fails a build and reclaiming 20 MB a day later
-                      # costs nothing.
+                      # unreferenced AND is older than any plausible workflow.
+                      # Measured in the Woodpecker DB over the 30 days to
+                      # 2026-12-26 (7,137 finished workflows): p99.9 55 min, max
+                      # 1h55m (a killed one; the 1h pipeline timeout ends the
+                      # rest). 6h is three times that max, because deleting a
+                      # live workspace fails a build. Was 24h until 2026-12-26.
                       age_start=$(date -d "$created" +%s 2>/dev/null) || continue
-                      [ $((now - age_start)) -gt 86400 ] || continue
+                      [ $((now - age_start)) -gt 21600 ] || continue
 
                       echo "reaping orphaned workspace PVC $name (created $created)"
                       kubectl -n woodpecker delete pvc "$name" --ignore-not-found
