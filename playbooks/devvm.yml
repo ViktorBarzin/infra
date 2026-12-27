@@ -3890,12 +3890,12 @@
     - name: Run the T3 updater for the way T3 runs
       ansible.builtin.systemd_service:
         name: "{{ item.name }}"
-        enabled: "{{ item.on }}"
-        state: "{{ 'started' if item.on else 'stopped' }}"
+        enabled: "{{ item.run }}"
+        state: "{{ 'started' if item.run else 'stopped' }}"
         daemon_reload: true
       loop:
-        - { name: t3-migrate-idle.timer, on: "{{ devvm_t3_service == 'system' }}" }
-        - { name: t3-update.timer, on: "{{ devvm_t3_service == 'user' }}" }
+        - { name: t3-migrate-idle.timer, run: "{{ devvm_t3_service == 'system' }}" }
+        - { name: t3-update.timer, run: "{{ devvm_t3_service == 'user' }}" }
       loop_control:
         label: "{{ item.name }}"
 

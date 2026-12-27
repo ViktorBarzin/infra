@@ -133,7 +133,7 @@ cutover() {
     [ -n "$v" ] || { fail "$u" "cannot read the version of $T3_SYSTEM_BIN"; return 1; }
     bin="$(t3u_staged "$u" "$v")"
     if [ -z "$bin" ]; then
-      do_ "stage t3 $v for $u" t3u_as "$u" "$T3_SYSTEM_BIN" update --yes "$v" --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1
+      do_ "stage t3 $v for $u" t3u_as "$u" "$T3_SYSTEM_BIN" update --yes --base-dir "$(t3u_home "$u")/.t3" "$v" >/dev/null 2>&1
       bin="$(t3u_staged "$u" "$v")"
       [ -n "$bin" ] || [ "$DRY_RUN" = 1 ] || { fail "$u" "no staged t3 $v in ~/.t3/runtime/versions"; return 1; }
     fi
