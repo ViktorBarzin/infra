@@ -520,7 +520,7 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
                 echo "duration: $${_dur}s"
                 echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
                 echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
-                echo "output:  $(ls -lh /backup/redis-$$TIMESTAMP.rdb | awk '{print $5}')"
+                echo "output:  $(ls -lh /backup/redis-$TIMESTAMP.rdb | awk '{print $5}')"
 
                 _out_bytes=$(stat -c%s /backup/redis-$TIMESTAMP.rdb)
                 wget -qO- --post-data "backup_duration_seconds $${_dur}
