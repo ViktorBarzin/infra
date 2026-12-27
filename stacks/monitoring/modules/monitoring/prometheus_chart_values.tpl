@@ -2392,6 +2392,27 @@ serverFiles:
             annotations:
               summary: "devvm is not being scraped — the shared workstation may be down"
               description: "Every Claude session, t3-serve and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
+          - alert: DevvmRootDiskFillingFast
+            # The devvm's root filesystem fills in bursts: on 2026-12-26 it
+            # went from 48 to 22 GB free in 6 hours of agent builds, and on
+            # 2026-11-30 it reached 0 bytes. NodeFilesystemFull speaks at 5%
+            # (17 GB here), which at that rate is about 4 hours from ENOSPC,
+            # and an empty disk stops Terminal Lobby, T3 and every session.
+            # This rule speaks on the trend instead: the last 2 hours,
+            # extended 4 hours ahead, reach zero.
+            #
+            # Backtested over the 60 days to 2026-12-26 at a 10m step: 15
+            # episodes of 10 minutes or more, all inside the real fill events
+            # of 11-16, 11-29 to 12-05, 12-08 and 12-23 to 12-24. It was true
+            # from 20:45 on 11-29, hours before the disk ran out on 11-30.
+            # for: 20m drops the 10-minute blips (11-18, 12-08, 12-10).
+            expr: predict_linear(node_filesystem_avail_bytes{job="devvm", mountpoint="/"}[2h], 4 * 3600) < 0
+            for: 20m
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm / will be full within 4 hours at the rate of the last 2 hours"
+              description: "An empty root disk stops Terminal Lobby, T3 and every Claude session. Find the writer: homelab metrics query 'topk(5, increase(cgroup_io_write_ios_total{job=\"devvm\"}[2h]))'. Usual causes are Docker images, volumes and build caches from agent builds, and per-user tool caches. devvm-cleanup (playbooks/files/devvm/devvm-cleanup) runs daily at 04:00 and can be started at once with sudo systemctl start devvm-cleanup.service. Runbook: docs/architecture/devvm-io-guard.md warns against du over / or /home while the disk is busy."
           - alert: DevvmMemoryPressure
             # earlyoom SIGTERMs at 5% available and SIGKILLs at 3% (-m 5,3), and
             # when it fires on this box it takes claude processes: the 2026-08-16
@@ -7237,6 +7258,34 @@ serverFiles:
             annotations:
               summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its CronJob has not been suspended in that time"
               description: "renovate_last_run_exit_code shows the last outcome (75 = skipped because a Woodpecker pipeline was running, 1 = Renovate exited non-zero or a repository aborted with external-host-error). kubectl -n renovate get jobs; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md"
+          # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
+          # bump's verify to a manual-event pipeline through a ConfigMap
+          # woodpecker/renovate-rails-<n>, which the verify deletes after its
+          # verdict. The hourly cron renovate-rails-redispatch (Woodpecker
+          # repo 1) restarts verifies that ended early and pushes these
+          # metrics (job="renovate-rails-redispatch", scripts/renovate-rails
+          # handoff_metrics). A verify takes 10-60 minutes, so a hand-off
+          # older than 4h has failed several redispatches: the bump is live
+          # and nobody has judged it. Runbook: docs/runbooks/renovate.md "Rails".
+          - alert: RenovateRailsHandoffStuck
+            expr: max(renovate_rails_handoff_oldest_age_seconds{job="renovate-rails-redispatch"}) > 14400
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "A Renovate rails hand-off has had no verdict for {{ $value | humanizeDuration }}"
+              description: "kubectl -n woodpecker get cm -l renovate-rails/handoff=true -L verify_pipeline names it and its last verify pipeline (ci.viktorbarzin.me/repos/1/pipeline/<n>). Read that pipeline's verify step; each failed run also posted to Slack. Runbook: docs/runbooks/renovate.md, Rails."
+          - alert: RenovateRailsRedispatchStale
+            expr: |
+              (time() - max(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})) > 10800
+              or
+              absent(renovate_rails_redispatch_last_run_timestamp_seconds{job="renovate-rails-redispatch"})
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The hourly Renovate rails redispatch has not reported for 3h"
+              description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
           # The renovate-cloud-apps CronJob (Cloud Users' App repos, Cloud B13)
           # runs every 2 hours, so 7h is three runs in a row that did not
           # succeed (the etcd calm gate skips count as not succeeding). Quiet

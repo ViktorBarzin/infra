@@ -32,5 +32,20 @@ expect "marker 2 h before: stopped early" fail "$(verdict $t $((t - 7200)) 0)"
 expect "a marker after the target: overshot" fail "$(verdict $t $((t - 1200)) 1)"
 expect "no marker at all" fail "$(verdict $t "" 0)"
 
+# A run that fails half-way (2026-12-27: the CNPG webhook refused the
+# Cluster) must still push pg_restore_test_success 0, or PGRestoreTestFailed
+# never fires.
+# Run the file as the CronJob does (bash <file>): a trap that reads main's
+# locals passes when main runs in a subshell of this one, and failed live.
+export PUSHED PGW="$pgw"
+PUSHED=$(mktemp)
+set +e # sourcing the script turned errexit on in this shell
+PATH="$HERE/tests/pg-restore-test:$PATH" RCLONE_IMAGE=rclone READY_TIMEOUT=0 \
+  bash "$HERE/stacks/dbaas/modules/dbaas/files/pg-restore-test.sh" >/dev/null 2>&1
+expect "failed run exits non-zero" 1 "$?"
+expect "failed run pushes success 0" "pg_restore_test_success 0" "$(grep success "$PUSHED" 2>/dev/null)"
+expect "failed run pushes its target" "pg_restore_test_target_timestamp $((1798282085 - 3545 - 1800))" "$(grep target "$PUSHED" 2>/dev/null)"
+rm -f "$PUSHED"
+
 if [ "$FAILS" -ne 0 ]; then echo "$FAILS failed"; exit 1; fi
 echo "PASS: pg-restore-test helpers"

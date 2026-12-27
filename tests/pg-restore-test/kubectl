@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/pg-restore-test.test.sh: answers the source
+# cluster's image, and refuses every apply, as the CNPG webhook did on
+# 2026-12-27 while its node rebooted.
+case "$*" in
+  *"get cluster"*) echo "img@sha256:x" ;;
+  *apply*) cat >/dev/null; exit 1 ;;
+esac

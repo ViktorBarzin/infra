@@ -58,7 +58,13 @@ HELPERS="${HELPERS:-kured-lock nfs-changes-take}"
 # t3-state-pull joined them on 2026-11-11, a chain step between
 # devvm-home-backup and offsite-sync-backup.
 DISABLED_TIMERS="${DISABLED_TIMERS:-vzdump-vms nfs-mirror lvm-pvc-snapshot daily-backup devvm-home-backup t3-state-pull offsite-sync-backup}"
-SSH="ssh -o BatchMode=yes root@$PVE_HOST"
+# One SSH connection for the whole run. Without it each command was its own
+# root login, about 84 a run and 2,415 on 2026-12-26, and every login writes
+# about ten lines to the host's journal, which is on disk since 2026-12-26
+# (docs/research/2026-12-26-write-sources.md, section 5).
+SSH_OPTS="-o BatchMode=yes -o ControlMaster=auto -o ControlPath=/tmp/pve-sync-%C -o ControlPersist=300"
+SSH="ssh $SSH_OPTS root@$PVE_HOST"
+trap 'ssh $SSH_OPTS -O exit root@$PVE_HOST 2>/dev/null || true' EXIT
 
 echo "---diff---"
 for n in $NAMES; do
@@ -84,7 +90,7 @@ done
 # failed mid-run (offsite-sync-backup, 2026-12-26). A rename leaves the
 # running job on the old file, and the next run gets the new one.
 put() { # repo file, host path
-    scp -o BatchMode=yes "$1" "root@$PVE_HOST:$2.new"
+    scp $SSH_OPTS "$1" "root@$PVE_HOST:$2.new"
     $SSH "chmod 755 '$2.new' && bash -n '$2.new' && mv -f '$2.new' '$2'"
 }
 
@@ -95,7 +101,7 @@ for n in $HELPERS; do
 done
 for n in $NAMES; do
     put "scripts/$n.sh" "/usr/local/bin/$n"
-    scp -o BatchMode=yes "scripts/$n.service" "scripts/$n.timer" \
+    scp $SSH_OPTS "scripts/$n.service" "scripts/$n.timer" \
         "root@$PVE_HOST:/etc/systemd/system/"
     echo "$n: deployed"
 done

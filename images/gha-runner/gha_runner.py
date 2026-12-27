@@ -54,11 +54,12 @@ JOB_SECONDS = 30 * 60
 SETUP_SECONDS = 5 * 60
 LAST_START_SECONDS = PIPELINE_SECONDS - JOB_SECONDS - SETUP_SECONDS
 RUNNER_DIR = "/home/runner"
-# Where jobs check out and build: relative to RUNNER_DIR, or absolute. The gha-runner
-# pipeline sets RUNNER_WORK_FOLDER to a directory on its volume, which is on
-# the SAS pool rather than the node disk etcd shares. It must be a real path:
-# a symlink broke actions/checkout, whose credentials are scoped with
-# includeIf gitdir: on the path the runner uses (2026-12-26).
+# Where jobs check out and build: relative to RUNNER_DIR, or absolute
+# (RUNNER_WORK_FOLDER; GitHub stores it as given and the runner keeps an
+# absolute path). The gha-runner pipeline leaves it at the default: on its
+# volume, actions/cache restores broke, because cache paths are relative to
+# the workspace and $HOME must sit three levels above it, as on GitHub's
+# runners. A symlink instead broke actions/checkout (includeIf gitdir:).
 DEFAULT_WORK_FOLDER = "_work"
 
 

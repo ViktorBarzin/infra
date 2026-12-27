@@ -662,12 +662,15 @@ the homelab's at run time:
   seconds is stopped and deregistered.
 - the builder agent's pipeline volumes are on the SAS pool
   (`proxmox-lvm-sas`, 40G, thin). Docker-in-Docker keeps its data there
-  (`--data-root`) and the runner's work folder (checkouts, installs) is
-  `/woodpecker/runner-work` on it, so fallback builds and tests do not write
-  to sdc, which etcd shares. The runner gets that path in its JIT config
-  (`RUNNER_WORK_FOLDER`), never through a symlink: actions/checkout scopes its
-  credentials with `includeIf gitdir:` on the path the runner uses, so a
-  symlink made every fallback checkout fail (2026-12-26). That was the reason for one slot, and with
+  (`--data-root`), so images and workflow service containers do not write to
+  sdc, which etcd shares. The runner's work folder (checkouts, installs)
+  stays at its default in the runner container. Both ways of moving it onto
+  the volume broke builds on 2026-12-26: a symlink broke actions/checkout
+  (its credentials are scoped with `includeIf gitdir:` on the runner's own
+  path), and a real path (`RUNNER_WORK_FOLDER` in the JIT config) broke
+  actions/cache restores such as setup-bun's, because cache paths are stored
+  relative to the workspace and `$HOME` has to sit three levels above it, as
+  on GitHub's runners. That was the reason for one slot, and with
   one slot fallback builds queued for up to 33 minutes (p90, 2026-12-23..26).
   A Proxmox CSI volume attaches to one node, so every pod of the builder
   agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);
