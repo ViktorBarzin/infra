@@ -3,6 +3,11 @@ deploymentStrategy:
   rollingUpdate:
     maxSurge: 0
     maxUnavailable: 1
+# Temporary (ADR-0066 step 6): the old Kyverno autogen wrote a class into
+# this Deployment that Helm never owned, so Helm cannot remove it. Setting
+# the class here makes Helm own the field; the next change drops this line
+# and Helm deletes the field, after which Kyverno sets the class.
+priorityClassName: user-facing
 replicas: 1
 # Liveness on /healthz, which answers without the database; readiness stays on
 # the chart's /api/health, which checks the database. With liveness on /api/health a
