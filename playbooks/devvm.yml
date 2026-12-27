@@ -3819,6 +3819,7 @@
         - workstation/playwright/playwright-mcp@.service
         - workstation/playwright/playwright-snapshot-refresh@.service
         - workstation/playwright/playwright-snapshot-refresh@.timer
+      register: devvm_t3_units
       notify: reload systemd
 
     # A drop-in rather than an edit to scripts/t3-serve@.service, so the trace
@@ -3898,6 +3899,8 @@
         - { name: t3-update.timer, run: "{{ devvm_t3_service == 'user' }}" }
       loop_control:
         label: "{{ item.name }}"
+      # A check run before the unit files are installed cannot find them.
+      when: not (ansible_check_mode and devvm_t3_units.changed)
 
     # ---- the T3 user service (2026-12-27) ------------------------------------
     # Each user's T3 as upstream's per-user t3code.service, whose launcher
