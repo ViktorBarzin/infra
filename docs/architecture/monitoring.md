@@ -325,7 +325,11 @@ from start to finish, so it also counts:
   DERP relay (`headscale-headscale-derp-*`) is the same kind of route, so it
   is left out of the 12h arm (2026-12-27): with no 2xx to clear it, a 5-minute
   blip held the alert for 12h. Its clients reconnect every few seconds, so the
-  30m arm still catches a real outage.
+  30m arm still catches a real outage. The outage Worker's canary
+  (`echo-failover-canary-*`, `stacks/echo`) is left out of both arms: it
+  answers 502 on purpose to any request carrying
+  `x-set-response-status-code: 502`, which is how the Saved-page and
+  error-page checks fake an outage.
 - **Streams.** `terminal-session-events` (SSE, 220-260s per response),
   `woodpecker` (`/api/stream/events`) and `paperless-mcp` (`GET /mcp`, up to
   1,001s) keep one response open by design, and are excluded. So is

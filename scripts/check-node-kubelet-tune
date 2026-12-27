@@ -92,6 +92,8 @@ EXPECTED = {
     "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 80,
     # Declared 2026-12-27: CrashLoopBackOff capped at 60 s.
     "crashLoopBackOff": lambda c: (c.get("crashLoopBackOff") or {}).get("maxContainerRestartPeriod") == "1m0s",
+    # Declared 2026-12-27: the node Lease renews every 20 s, not 10 s.
+    "nodeLeaseDurationSeconds": lambda c: c.get("nodeLeaseDurationSeconds") == 80,
 }
 
 # Per-node evictionHard, from kubelet_node_overrides in playbooks/host_vars/<node>.yml,
