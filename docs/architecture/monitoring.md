@@ -153,7 +153,14 @@ day of HDD writes), and Alloy reads them with `loki.source.journal` into
 `{job="systemd-journal"}` with labels `host`, `unit`, `container`, `app` and
 `level`. HAOS hosts all call themselves `homeassistant`, so `host` comes from
 the machine id. The uploader keeps its cursor on the host, so tunnel outages
-and pod restarts lose nothing it has not yet sent. A pod restart can leave an
+and pod restarts lose nothing it has not yet sent. Alloy's own cursor into those
+files (`alloy.storagePath`, `/var/lib/alloy`) sits on a second RAM-backed
+emptyDir since 2026-12-27. In the chart's default `/tmp/alloy`, the container
+layer, Alloy's fsync of it every 10 s forced an ext4 journal commit on the node's
+system disk: all 30 commits on k8s-node4 in each 5-minute window measured. The
+cursor now lives exactly as long as the files it points into, so an Alloy
+container restart resumes at the cursor and a new pod starts with neither.
+A pod restart can leave an
 uploader stuck on a dead connection; the add-on restarts it after 10 minutes
 without progress (README, "How it works"). Loki group "Off-cluster host
 journals": `HostOutOfMemoryKill` (pages, any `systemd-journal` host) and
