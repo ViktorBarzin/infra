@@ -72,9 +72,8 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 			return err
 		}
 	}
-	// The apps run in tier order, so their databases copy highest tier
-	// first and Authentik before every app that signs in through it
-	// (start.db-order).
+	// The apps run in start order: Authentik before every app that signs
+	// in through it, then by restart group (start.db-order).
 	steps := s.startWindowSteps()
 	for _, app := range s.moved {
 		steps = append(steps, s.startAppSteps(app)...)
@@ -982,7 +981,7 @@ func mtPodUnschedulable(p corev1.Pod) bool {
 }
 
 // placement lets the scheduler settle (tier.placement): each Twin must be
-// Available or Pending within mtPlacementTimeout. A higher tier may have
+// Available or Pending within mtPlacementTimeout. A higher group may have
 // preempted a lower one since its own step. The Pending Twins go into the
 // window record and the output; a Twin still starting fails the step.
 func (s *mtSession) placement(ctx context.Context) error {

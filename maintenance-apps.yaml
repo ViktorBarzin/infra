@@ -15,7 +15,6 @@
 #   not run them. A name is a host, a <service>.<namespace> name, ns:<namespace>
 #   for every Service of a namespace, or an IP address. shared applies to every
 #   app; namespaces.<ns> to that namespace only.
-# tiers: namespaces whose Island tier differs from the rule (tier.classes).
 
 marker:
   vault_path: secret/maintenance
@@ -193,8 +192,3 @@ absent:
       # Its nginx resolves through kube-dns, so names stop resolving once
       # the R730 is off.
       - 10.96.0.10
-
-tiers:
-  user_facing:
-    - plotting-book
-  internal: []
