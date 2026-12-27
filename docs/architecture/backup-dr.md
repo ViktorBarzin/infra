@@ -661,7 +661,7 @@ Added 2026-12-23 (ADR-0056). VM 300, the shared Windows machine, holds app data 
 |---|---|---|
 | `\vm300\backup` | VM 300, scheduled task as SYSTEM, daily 04:30 Sofia time | `scripts/vm300/backup.ps1`: `restic backup --use-fs-snapshot` (VSS, so SQL Server's writer makes its files consistent) of the paths in `backup-include.txt`. Writes `vm300_backup_*` to windows_exporter's textfile folder |
 | `vm300-rest-server` | PVE host, `192.168.1.127:8443`, user `vm300-rest` | restic rest-server with `--append-only --private-repos`, TLS (self-signed, pinned on VM 300) and a bcrypt htpasswd. VM 300 can add snapshots and cannot delete them (a forget gets HTTP 403) |
-| `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite-sync Step 1. Pushes `vm300_restic_prune_*` to the Pushgateway |
+| `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `restic unlock` (removes only stale locks, which a restic killed on VM 300 leaves behind and which block prune's exclusive lock), then `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite-sync Step 1, also when prune failed. Pushes `vm300_restic_prune_*` to the Pushgateway |
 
 All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in `playbooks/pve-host.yml` (tag `vm300-backup`). `nfs-mirror` excludes `/vm300-restic/` and `/vm300-installers/`. Secrets: Vault `secret/vm300-backup`. The first run read 3.6 GiB and stored 1.27 GiB in 16 minutes.
 
@@ -1034,8 +1034,8 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 ### Deploying the PVE host scripts
 
 `lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`, `devvm-home-backup`,
-`vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain` and `t3-state-pull`
-deploy from git through Woodpecker, not by hand. Push a change to any of their files under
+`vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull` and
+`vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Push a change to any of their files under
 `infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
 `.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
 `bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
@@ -1095,7 +1095,7 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/.changed-files` | sync manifest: files written to sda since the last successful offsite-sync run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
 | `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
-| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml`) |
+| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also on every push by `.woodpecker/pve-scripts-sync.yml`) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite-sync Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
