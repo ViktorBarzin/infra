@@ -108,6 +108,9 @@ func checkTfApplyRace(stack string) error {
 		}
 		byRepo[repo] = ps
 	}
+	if !anyLiveApply(byRepo) {
+		return nil // nothing running: skip the git fetch
+	}
 	g, cleanup, err := openInfraGit()
 	if err != nil {
 		return warn(err)
@@ -136,4 +139,17 @@ func checkTfApplyRace(stack string) error {
 		return fmt.Errorf("%s", strings.TrimSpace(msg))
 	}
 	return nil
+}
+
+// anyLiveApply reports whether any apply pipeline is running or queued,
+// whatever its commit.
+func anyLiveApply(byRepo map[int][]wpPipeline) bool {
+	for repo, ps := range byRepo {
+		for _, p := range ps {
+			if !isTerminalStatus(p.Status) && isInfraApplyRun(repo, p) {
+				return true
+			}
+		}
+	}
+	return false
 }

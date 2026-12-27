@@ -191,6 +191,12 @@ func ndDrain(ctx context.Context, a ndArgs, purpose string) error {
 	if err != nil {
 		return releaseOnRefusal(err)
 	}
+	// Re-read the pods: the wait may have brought a replica to Ready.
+	var pods corev1.PodList
+	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err != nil {
+		return releaseOnRefusal(err)
+	}
+	in.Pods = pods.Items
 	moves, refuse := ndPlanSwitchovers(a.Node, clusters, in.Pods)
 	active, vaultOnNode, standby := ndVaultActive(a.Node, in.Pods)
 	if vaultOnNode && !standby {
@@ -232,7 +238,6 @@ func ndDrain(ctx context.Context, a ndArgs, purpose string) error {
 	if err := runStreaming("kubectl", drainArgs...); err != nil {
 		return fmt.Errorf("drain of %s failed: %w\n%s stays cordoned and claimed; `homelab node uncordon %s` returns it", a.Node, err, a.Node, a.Node)
 	}
-	var pods corev1.PodList
 	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err == nil {
 		if p := ndUnschedulable(pods.Items); len(p) > 0 {
 			fmt.Printf("warning: unschedulable pods now: %s\n", strings.Join(p, ", "))
