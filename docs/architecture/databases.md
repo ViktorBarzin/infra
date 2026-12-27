@@ -384,8 +384,11 @@ kubectl cnpg promote pg-cluster-2 -n dbaas
 
 **Fix in place**: `stacks/cnpg` passes `--leader-lease-duration=60` and `--leader-renew-deadline=45` through the chart's `additionalArgs` (2026-10-15), matching the control-plane tuning in `stacks/rbac/modules/rbac/leader-election-tuning.tf`. The retry period is not configurable in 1.30 and stays at 2s. Running Postgres instances keep serving while the operator restarts; failover and reconciliation wait until it is back.
 
+Since 2026-12-27 the operator runs 2 replicas, one per node (`topologySpreadConstraints` on `kubernetes.io/hostname`, `DoNotSchedule`). One holds the Lease `db9c8771.cnpg.io` and reconciles; both serve the admission webhooks, so a Cluster create or update still passes while one node reboots. A dead leader's Lease expires after up to 60 s before the standby takes over.
+
 ```bash
 kubectl -n cnpg-system get deploy cnpg-cloudnative-pg -o jsonpath='{.spec.template.spec.containers[0].args}'
+kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.holderIdentity}'
 homelab metrics query 'sum(increase(kube_pod_container_status_restarts_total{namespace="cnpg-system"}[24h]))'
 ```
 
