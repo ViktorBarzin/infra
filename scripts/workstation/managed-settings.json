@@ -4,7 +4,7 @@
     "allow": ["Bash(homelab inbox:*)"],
     "deny": ["Artifact", "ArtifactComments", "ArtifactData"]
   },
-  "effortLevel": "high",
+  "effortLevel": "medium",
   "showThinkingSummaries": true,
   "autoMemoryEnabled": false,
   "cleanupPeriodDays": 30,
