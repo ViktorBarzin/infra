@@ -523,6 +523,15 @@
       crashLoopBackOff:
         maxContainerRestartPeriod: 60s
 
+      # The node Lease lasts 80 s, so the kubelet renews it every 20 s (a fixed
+      # quarter of the duration) instead of every 10 s: half the six nodes'
+      # Lease writes to etcd, about 0.3 of k8s-master's ~8.6 writes/s (Viktor,
+      # 2026-12-27). kube-controller-manager's --node-monitor-grace-period is
+      # 100 s (stacks/rbac/modules/rbac/leader-election-tuning.tf) and must stay
+      # at least 4 renewals; scripts/check-node-kubelet-tune checks both. Valid
+      # for any value above 0 in kubelet 1.35's validation.
+      nodeLeaseDurationSeconds: 80
+
     # DELIBERATELY NOT DECLARED — bead code-eu6l.
     #
     #   systemReserved:  {memory: 512Mi, cpu: 200m}
@@ -878,6 +887,10 @@
     # the file with readahead off: containerd/containerd#14887, or a bbolt
     # release with NoMadviseRandom (etcd-io/bbolt#939) adopted by containerd.
     # A node without the file yet (first start) skips the read.
+    # The overlayfs snapshotter's own bolt file (metadata.db, 2-32 MB) is read
+    # the same way since 2026-12-27: bbolt maps it with readahead off too, so
+    # each page containerd touches while it restores its containers at start
+    # is its own read (node4: 30 s in that step under 151 ms host reads).
     - name: containerd reads its metadata file sequentially before it opens it
       ansible.builtin.copy:
         dest: /etc/systemd/system/containerd.service.d/20-prefetch-metadata.conf
@@ -885,7 +898,7 @@
           # Managed by playbooks/k8s-node-tuning.yml. Edits here are overwritten.
           # Why: containerd/containerd#14887 (see the playbook comment).
           [Service]
-          ExecStartPre=/bin/sh -c '[ ! -e /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db ] || cat /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db > /dev/null'
+          ExecStartPre=/bin/sh -c 'for f in /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db; do [ ! -e "$$f" ] || cat "$$f" > /dev/null; done'
         owner: root
         group: root
         mode: "0644"
@@ -2093,10 +2106,17 @@
       - keyboard-setup.service
       - console-setup.service
       - setvtrgb.service
-    # VM nodes only: no VM node has an LVM volume group, and lvm2-monitor runs
-    # before local-fs.target (8 to 15 s on node3, node4 and node5).
+      # node4 and node5 (cloud image): installs the LXD snap on first use.
+      - lxd-installer.socket
+    # VM nodes only, whose root is plain ext4: no VM node has an LVM volume
+    # group, and lvm2-monitor runs before local-fs.target (8 to 15 s on node3,
+    # node4 and node5).
     boot_unused_vm_units:
       - lvm2-monitor.service
+      # Copies a runtime directory so the root can be unmounted from a pivot
+      # at shutdown; a plain ext4 root does not need it, and stopping it took
+      # 14 s of node4's reboot on 2026-12-27.
+      - finalrd.service
     boot_docker_packages:
       - docker-ce
       - docker-ce-cli
@@ -2113,10 +2133,12 @@
       - logrotate
 
   handlers:
-    # Rebuilds the initrd of the newest installed kernel, the one the next
-    # boot uses. Ordered before Update GRUB.
+    # Rebuilds the initrd of every installed kernel: the one GRUB boots is not
+    # always the newest (node1 boots a pinned 6.8 kernel with 7.0 installed,
+    # and `update-initramfs -u` alone rebuilt only 7.0). Ordered before
+    # Update GRUB.
     - name: Update the initrd
-      ansible.builtin.command: update-initramfs -u
+      ansible.builtin.command: update-initramfs -u -k all
       changed_when: true
 
     - name: Update GRUB
@@ -2233,6 +2255,17 @@
       notify: Reload systemd
       tags: boot
 
+    # Calico's FlexVolume driver (nodeagent~uds/uds, a 190 MB binary) is left
+    # from before stacks/calico set flexVolumePath: None, and no pod mounts a
+    # flexVolume. The kubelet still runs it with "init" at every start, before
+    # it registers: loading it cold took 112 s on node4 and 32 s on node5 at
+    # their 2026-12-27 test boots.
+    - name: Calico's unused FlexVolume driver is gone
+      ansible.builtin.file:
+        path: /usr/libexec/kubernetes/kubelet-plugins/volume/exec/nodeagent~uds
+        state: absent
+      tags: boot
+
     - name: Install the kubelet warm-up
       ansible.builtin.copy:
         src: files/k8s-node/kubelet-boot-warm
@@ -2249,11 +2282,11 @@
           # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
           [Unit]
           Description=Read the kubelet's first files into the page cache
-          # It starts once the file systems are mounted, beside containerd.
-          # Nothing waits for it: a slow or failed warm-up never holds the
-          # kubelet back.
+          # It starts with systemd's first jobs (the root file system is
+          # already mounted, read-only, which is all it needs) and runs beside
+          # everything else. Nothing waits for it: a slow or failed warm-up
+          # never holds containerd or the kubelet back.
           DefaultDependencies=no
-          After=local-fs.target
           Conflicts=shutdown.target
           Before=shutdown.target
 
@@ -2326,6 +2359,24 @@
         | map('split') | map('first') | select('equalto', item) | list | length > 0
       tags: boot
 
+    # A timer masked while active, whose service is masked too, fails with
+    # "Result: resources" and stays failed until the next boot, which marks
+    # the node degraded. Clear that state for the units masked here.
+    - name: List the failed units
+      ansible.builtin.command: systemctl --failed --no-legend --plain
+      register: boot_failed_units
+      changed_when: false
+      check_mode: false
+      tags: boot
+
+    - name: Masked units carry no failed state
+      ansible.builtin.command: systemctl reset-failed {{ item }}
+      loop: >-
+        {{ boot_failed_units.stdout_lines | map('split') | map('first') | list
+           | intersect(boot_unused_units + boot_unused_vm_units) }}
+      changed_when: true
+      tags: boot
+
     - name: Unused VM services are masked
       ansible.builtin.systemd_service:
         name: "{{ item }}"
@@ -2383,6 +2434,10 @@
         content: |
           # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
           MODULES=dep
+          # zstd -19: 23% smaller than the default level (node5 18.8 -> 14.5
+          # MB, node3 20.7 -> 16.3 MB). GRUB loads it 64 KB per host-disk
+          # round trip, so that is ~10 s less at host-restart load.
+          COMPRESSLEVEL=19
         owner: root
         group: root
         mode: "0644"
@@ -2410,6 +2465,35 @@
         owner: root
         group: root
         mode: "0755"
+      notify: Update the initrd
+      tags: boot
+
+    # plymouth, the boot splash, sets FRAMEBUFFER=y for every initrd build
+    # (its conf-hooks.d file is read after conf.d, so it cannot be overridden
+    # there). That makes the NVIDIA driver's framebuffer hook copy the driver
+    # and its GSP firmware into node1's initrd: 76.6 -> 137.7 MB with
+    # MODULES=dep. A headless VM shows no splash; the purge takes only
+    # plymouth and its text theme.
+    - name: No boot splash
+      ansible.builtin.apt:
+        name:
+          - plymouth
+          - plymouth-theme-ubuntu-text
+        state: absent
+        purge: true
+      notify: Update the initrd
+      tags: boot
+
+    # Every installed kernel's initrd must carry the prefetch list, so a
+    # kernel GRUB boots that the last rebuild skipped gets rebuilt too.
+    - name: Find initrds built without this configuration
+      ansible.builtin.shell: |
+        for f in /boot/initrd.img-*; do
+          lsinitramfs "$f" | grep -q '^etc/k8s-boot-prefetch/all$' || echo "$f"
+        done
+      register: boot_stale_initrds
+      changed_when: boot_stale_initrds.stdout | length > 0
+      check_mode: false
       notify: Update the initrd
       tags: boot
 

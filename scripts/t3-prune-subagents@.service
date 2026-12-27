@@ -2,9 +2,13 @@
 Description=Delete %i's T3 subagent threads 7 days after their last update
 Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/master/docs/runbooks/t3-version-bump.md
 After=t3-serve@%i.service
-Requisite=t3-serve@%i.service
+
 
 [Service]
 Type=oneshot
 User=%i
+# Runs only while the user's T3 answers: on the user service (t3code.service
+# in their own systemd) or, before the 2026-12-28 move, on t3-serve@%i.
+# `+` runs the check as root, which can reach the user's manager.
+ExecCondition=+/bin/sh -c 'systemctl is-active -q t3-serve@%i.service || systemctl --user -M %i@ is-active -q t3code.service'
 ExecStart=/usr/local/bin/t3-prune-subagents

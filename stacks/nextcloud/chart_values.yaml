@@ -6,11 +6,6 @@ image:
   flavor: apache
   tag: "${image_tag}"
 
-# Temporary (ADR-0066 step 6): the old Kyverno autogen wrote a class into
-# this Deployment that Helm never owned, so Helm cannot remove it. Setting
-# the class here makes Helm own the field; the next change drops this line
-# and Helm deletes the field, after which Kyverno sets the class.
-priorityClassName: user-facing
 nextcloud:
   host: nextcloud.viktorbarzin.me
   trustedDomains:

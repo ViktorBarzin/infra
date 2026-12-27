@@ -303,6 +303,18 @@ resource "kubectl_manifest" "mutate_priority_from_restart_group" {
   depends_on = [kubernetes_priority_class_v1.group]
 }
 
+# Step 6 of docs/plans/2026-12-27-priority-follows-restart-group.md: refuse a
+# pod or template that names another class than its restart group's. Added
+# after a sweep found no live pod or template that differs (2026-12-27).
+resource "kubectl_manifest" "validate_priority_of_restart_group" {
+  yaml_body = templatefile("${path.module}/policies/require-priority-class-of-restart-group.yaml", {
+    exclude             = jsonencode(local.excluded_namespaces)
+    user_facing_groups  = jsonencode(local.user_facing_groups)
+    nice_to_have_groups = jsonencode(local.nice_to_have_groups)
+  })
+  depends_on = [kubectl_manifest.mutate_priority_from_restart_group]
+}
+
 
 # --- ndots:2 injection ---
 # Kubernetes defaults to ndots:5, which causes 4 wasted NxDomain queries per

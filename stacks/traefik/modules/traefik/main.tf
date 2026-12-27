@@ -92,11 +92,6 @@ resource "helm_release" "traefik" {
   max_history = 10
 
   values = [yamlencode({
-    # Temporary (ADR-0066 step 6): the old Kyverno autogen wrote a class into
-    # this Deployment that Helm never owned, so Helm cannot remove it. Setting
-    # the class here makes Helm own the field; the next change drops this line
-    # and Helm deletes the field, after which Kyverno sets the class.
-    priorityClassName = "critical"
     deployment = {
       replicas                      = 3
       terminationGracePeriodSeconds = 60

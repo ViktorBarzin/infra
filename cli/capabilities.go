@@ -555,12 +555,12 @@ func capabilities() []capability {
 			// 2026-12-26: an agent grepped all 612 MB of ~/.t3/userdata/logs
 			// for an error that Loki already held.
 			Intent:  "find an error or event in T3's logs: a thread that failed, timed out or would not resume",
-			Use:     "homelab logs query '{job=\"devvm-journal\", unit=~\"t3-serve@.*\"} |= \"<text>\"' --since 24h",
+			Use:     "homelab logs query '{job=\"devvm-t3\"} |= \"<text>\"' --since 24h",
 			Instead: "grep, rg or find over ~/.t3/userdata/logs",
 			Synonyms: []string{"t3 logs", "t3 log", "t3 server", "t3 error", "t3 thread", "resume", "did not answer",
 				"app-server", "provider log", "server log", "trace", "timed out", "timeout"},
 			Detail: []string{
-				"Every user's T3 server output and errors, from the t3-serve@<user> units' journals.",
+				"Every user's T3 server and launcher output, from each user's ~/.t3/userdata/logs/boot-service.log; narrow to one with user=\"<os user>\".",
 				"What an agent said or ran in a thread: homelab claude-sessions sql (Claude, Codex and Pi).",
 				"One named file under ~/.t3/userdata/logs is fine to tail; scan-guard blocks globs and recursion there.",
 			},
