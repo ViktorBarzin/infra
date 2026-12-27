@@ -11,10 +11,11 @@ HTTPS rows:
 It asks AIOStreams on localhost for variant "p2p" of Viktor's config, which
 keeps only the torrent rows. /play asks the streaming server in the cluster
 (stacks/stremio, the stremio service) for the file and relays its bytes, Range
-requests included, adding the server's basic-auth login, so players never hold
-it. The server torrents from the Sofia line. A row without a file index plays
-through "auto": the server starts the torrent, and the file named in the row,
-else the requested episode, else the largest video, is played.
+requests included. The server has no login of its own: its NetworkPolicy
+admits this namespace and Traefik, whose route is behind Authentik. The server
+torrents from the Sofia line. A row without a file index plays through "auto":
+the server starts the torrent, and the file named in the row, else the
+requested episode, else the largest video, is played.
 
 Install URL: https://<host>/<token>/manifest.json. The token is the only gate,
 as for AIOStreams' own install URLs. Video crosses this host, so it is a
@@ -140,11 +141,10 @@ def route(path: str, token: str) -> tuple | None:
 class Addon:
     def __init__(self, base: str, uuid: str, password: str, public_url: str, token: str,
                  get_json=http_get_json, variant: str = "p2p",
-                 stremio: str = "http://stremio.stremio.svc.cluster.local",
-                 stremio_auth: tuple[str, str] | None = None):
+                 stremio: str = "http://stremio.stremio.svc.cluster.local"):
         self.base, self.uuid, self.password, self.get_json = base, uuid, password, get_json
         self.public_url, self.token, self.variant = public_url.rstrip("/"), token, variant
-        self.stremio, self.stremio_auth = stremio.rstrip("/"), stremio_auth
+        self.stremio = stremio.rstrip("/")
         self.resolved: dict[str, int] = {}
         self.started: dict[str, float] = {}
         self._encrypted = None
@@ -202,8 +202,6 @@ class Addon:
     def _server(self, path: str, method: str = "GET", data: bytes | None = None,
                 headers: dict | None = None, timeout: float = 30):
         request = urllib.request.Request(f"{self.stremio}{path}", data=data, method=method, headers=headers or {})
-        if self.stremio_auth:
-            request.add_header("Authorization", basic(self.stremio_auth))
         return urllib.request.urlopen(request, timeout=timeout)
 
     def start(self, h: str) -> None:
@@ -324,7 +322,6 @@ def main() -> None:
         token=token,
         variant=os.environ.get("AIOSTREAMS_VARIANT", "p2p"),
         stremio=os.environ.get("STREMIO_BASE", "http://stremio.stremio.svc.cluster.local"),
-        stremio_auth=(os.environ["STREMIO_SERVER_USER"], os.environ["STREMIO_SERVER_PASSWORD"]),
     )
     ThreadingHTTPServer(("", PORT), make_handler(addon, token)).serve_forever()
 

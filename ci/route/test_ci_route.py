@@ -36,6 +36,15 @@ class FakeGitHub:
     def get(self, path):
         if path.startswith("/users/ViktorBarzin/settings/billing/usage"):
             return load("billing-nov.json")
+        if path.startswith("/orgs/immovika/settings/billing/usage"):
+            return {"usageItems": [
+                {"sku": "Actions Linux", "quantity": 43, "unitType": "Minutes", "repositoryName": "realestate-crawler"},
+                {"sku": "Actions Linux", "quantity": 7, "unitType": "Minutes", "repositoryName": "public-thing"},
+            ]}
+        if path.startswith("/orgs/immovika/repos"):
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            names = sorted(n.split("/")[1] for n in self.private if n.startswith("immovika/"))
+            return [{"name": n, "private": True} for n in names] if page == 1 else []
         if path.startswith("/user/repos"):
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             names = sorted(self.private)
@@ -74,6 +83,13 @@ class PrivateMinutes(unittest.TestCase):
         )
         self.assertEqual(used, expected)
         self.assertGreater(used, 0)
+
+    def test_a_repo_of_another_owner_counts_that_owners_minutes(self):
+        # Each owner has its own 2,000 free minutes: immovika's crawler must not
+        # be gated on ViktorBarzin's figure, nor ViktorBarzin's repos on immovika's.
+        gh = FakeGitHub(private={"wealth", "immovika/realestate-crawler"})
+        self.assertEqual(ci_route.private_minutes(gh, year=2026, month=12, owner="immovika"), 43)
+        self.assertGreater(ci_route.private_minutes(gh, year=2026, month=11), 43)
 
     def test_macos_minutes_count_ten_times(self):
         item = {"sku": "Actions macOS", "quantity": 3, "unitType": "Minutes", "repositoryName": "x"}

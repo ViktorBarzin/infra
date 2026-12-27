@@ -29,6 +29,8 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 ## Secrets in stacks (ADR-0046)
 A **Stack** holds Secret references, not Secret values. Choose the form by who sets the value.
 
+`scripts/check-state-secrets.py` fails on a whole-path Vault data read, a `kubernetes_secret` with values, a `random_password` resource or a helm `set_sensitive`. `homelab work land` runs it before every push (`.land-always`), and GitHub's "Lint state secrets" runs it after. A value that no form below can hold is a Residual secret: a row with its reason in `docs/agents/residual-secrets.md` and a `lint-allow` line.
+
 ### A value that a person or another system sets: ESO
 Put the value in Vault at `secret/<app>`. An ExternalSecret on the `vault-kv` ClusterSecretStore copies it into a Secret, and the workload reads the Secret through `secret_key_ref`, `env_from` or a volume. The stack holds only names:
 ```hcl

@@ -465,6 +465,37 @@ resource "kubernetes_manifest" "middleware_strip_client_identity" {
   depends_on = [helm_release.traefik]
 }
 
+# Marks every answer that leaves the cluster, Traefik's own 502-504 included,
+# at the websecure ENTRYPOINT (main.tf). The outage Worker (stacks/cloudflared,
+# worker_failover.js, spec 004 serve.edge-5xx-unreachable) reads it: a 502-504
+# without it was made by Cloudflare or cloudflared, so the cluster is
+# unreachable and the visitor gets the outage page, not Cloudflare's. That
+# happens when the cluster loses its internet link while Cloudflare still holds
+# the tunnel's connections (OPNsense restart, 2026-12-27).
+resource "kubernetes_manifest" "middleware_origin_stamp" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "origin-stamp"
+      namespace = kubernetes_namespace.traefik.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customResponseHeaders = {
+          "X-Homelab-Origin" = "traefik"
+        }
+      }
+    }
+  }
+
+  field_manager {
+    force_conflicts = true
+  }
+
+  depends_on = [helm_release.traefik]
+}
+
 # Same strip, but LEAVES X-Auth-Fallback intact. For routes where this runs after
 # traefik-authentik-forward-auth, so the header was stamped by our own auth layer
 # rather than sent by the client. Used by the reverse-proxy factory (gw, idrac),

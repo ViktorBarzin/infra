@@ -701,8 +701,8 @@ git_push_master() { git push -q origin HEAD:master; }
 # CI skip marker anywhere. Every CI push ends in such a commit: a push from CI
 # must never start a push pipeline, which would cancel the push pipeline that
 # is running (Woodpecker cancels running push pipelines on each push). The
-# commits it carries are applied by the next push pipeline, whose diff range
-# starts at the previous push pipeline's commit and so includes them.
+# commits it carries are applied by the next push pipeline, whose apply range
+# starts at the last good apply (scripts/ci-apply-marker) and so includes them.
 ci_skip_head() { # label
   git log -1 --format=%B | grep -qiE '\[(ci *skip|skip *ci)\]' && return 0
   git -c user.name="$CI_NAME" -c user.email="$CI_EMAIL" commit -q --allow-empty -m "Woodpecker CI: $1 [CI SKIP]"

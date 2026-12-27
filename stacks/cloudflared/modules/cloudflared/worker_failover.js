@@ -21,8 +21,16 @@
  * Without a copy:
  *   - an unreachable origin (530, 521-523, fetch threw) gives the site's
  *     outage page, a 503 named from its ingress homepage annotations;
- *   - a 502-504 passes through, because with the cluster up it comes from an
- *     app or the error-pages middleware. Only while a Maintenance window is
+ *   - a 502-504 without the x-homelab-origin header counts as unreachable:
+ *     Traefik adds that header to every answer from the cluster, so its
+ *     absence means Cloudflare or cloudflared made the error. That happens
+ *     when the cluster loses its internet link and Cloudflare still holds
+ *     the tunnel's connections (serve.edge-5xx-unreachable);
+ *     Cloudflare also replaces an origin's 502 and 504 with its own page,
+ *     without the origin's headers, before this Worker sees them, so app 502s
+ *     and 504s land here too;
+ *   - a 502-504 with the header (in practice a 503) passes through, because
+ *     it comes from an app or Traefik. Only while a Maintenance window is
  *     open (the "active" key in the MAINTENANCE Workers KV namespace, written
  *     by `homelab maintenance`) does it give the outage page. KV is read on
  *     this path only.
@@ -56,6 +64,16 @@ const HOST_CLASSES = "__HOST_CLASSES_JSON__";
 
 const UNREACHABLE = new Set([530, 521, 522, 523]);
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
+
+// Added to every answer by Traefik's websecure entrypoint (middleware
+// origin-stamp in stacks/traefik/modules/traefik/middleware.tf).
+const ORIGIN_HEADER = "x-homelab-origin";
+
+/** True when the answer never came from the cluster. */
+function unreachable(/** @type {Response | null} */ response) {
+  if (response === null || UNREACHABLE.has(response.status)) return true;
+  return GATEWAY_ERRORS.has(response.status) && !response.headers.has(ORIGIN_HEADER);
+}
 
 const KEEP_SECONDS = 30 * 86_400;
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -329,9 +347,10 @@ export async function handle(request, deps) {
     if (copy) return served(copy, request);
   }
 
-  if (response === null || UNREACHABLE.has(response.status)) return outagePage(hostClass, request);
+  if (unreachable(response)) return outagePage(hostClass, request);
 
-  // A 502-504 with no copy: an app error unless a Maintenance window is open.
+  // A 502-504 from the cluster with no copy: an app error unless a
+  // Maintenance window is open.
   let marker = null;
   try {
     marker = await deps.marker();

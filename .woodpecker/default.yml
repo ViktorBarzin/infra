@@ -13,15 +13,32 @@
 # - Renovate rails: the post-apply verify runs in its own pipeline
 #   (.woodpecker/renovate-verify.yml), handed off after the state push
 
-# repo: only the Forgejo canonical registration (Woodpecker repo 82). The
-# GitHub mirror registration (repo 1) fires the same push, and the forge guard
-# in the apply step made it a no-op that still started about 76 pods a day.
-# The filter stops that pipeline before any pod starts (2026-12-05). The guard
-# stays as a second line of defence.
+# Three ways in (ADR-0064, docs/architecture/ci-cd.md "Scheduled runs and
+# Run now"):
+# - push: only on the Forgejo canonical registration (Woodpecker repo 82). The
+#   GitHub mirror registration (repo 1) fires the same push, and the forge
+#   guard in the apply step made it a no-op that still started about 76 pods a
+#   day. The filter stops that pipeline before any pod starts (2026-12-05).
+# - cron `ci-scheduled` (hourly at :07, made by the vault-woodpecker-sync job
+#   in stacks/woodpecker): the Scheduled run, on repo 1, where the admin
+#   token can start pipelines and every other infra cron lives.
+# - manual: a Run now. On repo 1 with PIPELINE=ci-run (`homelab ci run`, the
+#   fixer agents); on repo 82 from Woodpecker's "Run pipeline" button, which
+#   sends no variables (emo has push on repo 82). A bare manual run on repo 1
+#   counts too. Other manual pipelines set their own PIPELINE and stay out.
+# A Scheduled run or Run now applies Forgejo master, not the commit Woodpecker
+# cloned (scripts/ci-run start).
 when:
-  event: push
-  branch: master
-  repo: viktor/infra
+  - event: push
+    branch: master
+    repo: viktor/infra
+  - event: cron
+    cron: ci-scheduled
+    repo: ViktorBarzin/infra
+  - event: manual
+    branch: master
+    repo: [ViktorBarzin/infra, viktor/infra]
+    evaluate: 'PIPELINE == "" || PIPELINE == "ci-run"'
 
 # The clone step asks for the apply step's memory. Its pod is the first
 # consumer of the workspace PVC, which is local-path (WaitForFirstConsumer),
@@ -64,6 +81,8 @@ steps:
   - name: notify-nonadmin-push
     image: curlimages/curl
     depends_on: []
+    when:
+      - event: push
     environment:
       SLACK_WEBHOOK:
         from_secret: slack_webhook
@@ -115,15 +134,19 @@ steps:
       # registration keeps running the CRONS (drift-detection, renew-tls, …) — only
       # its duplicate push-apply no-ops here. Fail-open: an unknown forge (neither
       # env var set) still applies, preserving prior behaviour.
+      # A Scheduled run and a Run now DO run on the GitHub registration: only
+      # a push is guarded.
       - |
-        if echo "${CI_REPO_URL:-}${CI_FORGE_URL:-}" | grep -qi 'github\.com'; then
+        if [ "$CI_PIPELINE_EVENT" = push ] && echo "${CI_REPO_URL:-}${CI_FORGE_URL:-}" | grep -qi 'github\.com'; then
           echo "[forge-guard] GitHub-mirror push — apply runs only on the Forgejo canonical repo (avoids double-apply + state-lock races). Skipping."
           exit 0
         fi
 
       # ── Skip CI commits ──
+      # Push only: a Scheduled run's commit message is master's head, often a
+      # CI state commit that carries the marker.
       - |
-        if echo "$CI_COMMIT_MESSAGE" | grep -q '\[CI SKIP\]\|\[ci skip\]'; then
+        if [ "$CI_PIPELINE_EVENT" = push ] && echo "$CI_COMMIT_MESSAGE" | grep -q '\[CI SKIP\]\|\[ci skip\]'; then
           echo "Commit has [CI SKIP], exiting"
           exit 0
         fi
@@ -182,6 +205,25 @@ steps:
         # Sanity check: kubeconfig works
         kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
 
+      # ── Scheduled run / Run now: window, lock, Forgejo master ──
+      # A push applies its own commit. A Scheduled run or Run now skips (green)
+      # while a Maintenance window is open; takes the CI apply lock first (a
+      # Scheduled run skips when a live pipeline holds it, a Run now waits up
+      # to an hour); then checks out Forgejo master, so the pending stacks
+      # below are computed after the lock and a queued Run now does not apply
+      # them twice. .run_sha is the commit this pipeline applies and records.
+      - |
+        if [ "$CI_PIPELINE_EVENT" = push ]; then
+          echo "$CI_COMMIT_SHA" > .run_sha
+        else
+          set +e
+          RAILS_APPLY_LOCK_WAIT=3600 bash scripts/ci-run start "$CI_PIPELINE_EVENT"
+          RC=$?
+          set -e
+          if [ "$RC" = 10 ]; then echo "Skipped: nothing applied this time (see above)"; exit 0; fi
+          [ "$RC" = 0 ] || exit "$RC"
+        fi
+
       # ── Detect changed stacks ──
       - |
         PLATFORM_STACKS="dbaas authentik crowdsec monitoring nvidia mailserver cloudflared kyverno metallb redis traefik technitium headscale rbac k8s-portal vaultwarden reverse-proxy metrics-server vpa nfs-csi cnpg sealed-secrets uptime-kuma xray infra-maintenance platform vault reloader descheduler external-secrets"
@@ -217,7 +259,10 @@ steps:
         # range would skip commits pushed with the CI skip marker before it,
         # such as a rails revert whose rollback apply failed. Take the commit
         # of the previous PUSH pipeline instead (Woodpecker read API).
-        PREV_SHA="${CI_PREV_COMMIT_SHA:-}"
+        # A Scheduled run or Run now has no previous push: it diffs from the
+        # marker alone (fallback "none" below).
+        PREV_SHA=""
+        if [ "$CI_PIPELINE_EVENT" = push ]; then PREV_SHA="${CI_PREV_COMMIT_SHA:-}"; fi
         if [ -n "$PREV_SHA" ] && [ "${CI_PREV_PIPELINE_EVENT:-push}" != push ]; then
           PREV_SHA=$(bash scripts/renovate-rails prev-push) || PREV_SHA=""
           if [ -z "$PREV_SHA" ]; then
@@ -238,15 +283,41 @@ steps:
           fi
         fi
         echo "Diff base: $DIFF_BASE"
+        # Apply range (infra#286): from the last commit whose push pipeline
+        # applied its whole range, kept in ConfigMap woodpecker/infra-last-applied
+        # (scripts/ci-apply-marker), not from the previous push. Woodpecker
+        # cancels a running push pipeline on each push, and a range from the
+        # previous push left the killed pipeline's stacks unapplied for good
+        # (pipeline #6234, sealed-secrets and traefik, 2026-12-26). DIFF_BASE
+        # stays the push range for the Renovate rails (.diff_base below).
+        if [ "$CI_PIPELINE_EVENT" = push ]; then
+          APPLY_BASE=$(bash scripts/ci-apply-marker base "$DIFF_BASE" HEAD)
+        else
+          APPLY_BASE=$(bash scripts/ci-apply-marker base none HEAD)
+          DIFF_BASE=$APPLY_BASE
+        fi
+        echo "Apply base: $APPLY_BASE"
+        echo "$APPLY_BASE" > .apply_base
+        bash scripts/ci-apply-marker changed "$APPLY_BASE" HEAD > .changed_files
+        # Stacks the last finished pipeline did not apply (failed, or held by
+        # the maintenance gate) are applied again until one apply succeeds.
+        bash scripts/ci-apply-marker pending HEAD > .pending_stacks
+        if [ -s .pending_stacks ]; then
+          echo "Still pending from earlier pipelines: $(paste -sd' ' .pending_stacks)"
+        fi
+        : > .held_stacks
 
         # If still no parent, apply all platform stacks as a safe fallback
         if ! git rev-parse HEAD~1 >/dev/null 2>&1; then
           echo "Cannot determine changed files — applying ALL platform stacks"
           echo "$PLATFORM_STACKS" | tr ' ' '\n' > .platform_apply
           > .app_apply
+          while read -r stack; do
+            echo " $PLATFORM_STACKS " | grep -qF " $stack " || echo "$stack" >> .app_apply
+          done < .pending_stacks
         else
           # Check if global files changed (triggers full platform apply)
-          GLOBAL_CHANGED=$(git diff --name-only "$DIFF_BASE" HEAD | grep -E '^(modules/|config\.tfvars|terragrunt\.hcl)' || true)
+          GLOBAL_CHANGED=$(cat .changed_files | grep -E '^(modules/|config\.tfvars|terragrunt\.hcl)' || true)
 
           if [ -n "$GLOBAL_CHANGED" ]; then
             echo "Global files changed — applying ALL platform stacks"
@@ -257,7 +328,7 @@ steps:
             # Terraform, so editing only that file applies nothing. Without
             # this filter, adding verify scripts to 32 stacks would re-apply
             # all 32 (docs/runbooks/verify-jobs.md).
-            git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u > .all_changed
+            cat .changed_files | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u > .all_changed
             > .platform_apply
             while read -r stack; do
               if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
@@ -268,7 +339,7 @@ steps:
 
           # Detect app stacks that changed
           > .app_apply
-          git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u | while read -r stack; do
+          cat .changed_files | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u | while read -r stack; do
             if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
               continue  # Skip platform stacks
             fi
@@ -277,6 +348,13 @@ steps:
             fi
             echo "$stack" >> .app_apply
           done
+          while read -r stack; do
+            if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
+              echo "$stack" >> .platform_apply
+            else
+              echo "$stack" >> .app_apply
+            fi
+          done < .pending_stacks
 
           # ── Fan a SHARED-MODULE change out to the app stacks that consume it ──
           #
@@ -302,7 +380,7 @@ steps:
           # Module roots are taken at BOTH two and three path segments, because
           # modules/ holds both shapes (modules/kubernetes/ingress_factory and
           # modules/create-template-vm).
-          MODULE_ROOTS=$(git diff --name-only "$DIFF_BASE" HEAD | grep '^modules/' \
+          MODULE_ROOTS=$(cat .changed_files | grep '^modules/' \
             | awk -F/ 'NF>=3 {print $1"/"$2"/"$3} NF>=2 {print $1"/"$2}' | sort -u || true)
           if [ -n "$MODULE_ROOTS" ]; then
             echo "Shared module(s) changed — fanning out to consuming app stacks:"
@@ -332,7 +410,7 @@ steps:
           # scripts/kured-lock.sh and k8s-version-upgrade's script ConfigMap
           # stayed stale for 93h. Match is on the "/../<path>" form only, so a
           # comment naming the file does not trigger an apply.
-          ROOT_FILES=$(git diff --name-only "$DIFF_BASE" HEAD | grep -vE '^(stacks|modules)/' || true)
+          ROOT_FILES=$(cat .changed_files | grep -vE '^(stacks|modules)/' || true)
           for rf in $ROOT_FILES; do
             grep -rlF --include='*.tf' "/../$rf\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
               [ -f "stacks/$stack/terragrunt.hcl" ] || continue
@@ -361,6 +439,14 @@ steps:
             echo k8s-dashboard >> .app_apply
           fi
 
+          # Followers (scripts/ci-apply-marker followers): cloudflared and
+          # cloud read the live routes and hosts at plan time, so they apply
+          # after the stacks that change them. They follow a route or host
+          # line changed in this range, and one a pending stack changed since
+          # it went pending: that stack failed in the run that applied them,
+          # so they must apply again once it succeeds.
+          bash scripts/ci-apply-marker followers "$APPLY_BASE" HEAD > .followers
+
           # ── Apply stacks/cloudflared after the app stacks when routing changes ──
           #
           # The outage Worker's routes and host classes
@@ -377,16 +463,22 @@ steps:
           # a Middleware, or a host argument. The match is narrow on purpose:
           # each cloudflared apply refreshes about 330 Cloudflare routes, so it
           # must not run on every push.
+          # The line patterns live in scripts/ci-apply-marker (ROUTING_LINE_RE).
           CF_REASON=""
-          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' 'stacks/**/*.yaml' 'stacks/**/*.tftpl' ':(exclude)stacks/cloudflared/**' \
-              | grep -qE '^[+-][^+-].*(ingress_factory|kubernetes_ingress|IngressRoute|Middleware|[^a-z_]auth[[:space:]]*=|dns_type|allow_local_access_only|[^a-z_](host|hosts|host_name)[[:space:]]*=)'; then
-            CF_REASON="routing lines changed"
+          if grep -qx cloudflared .followers; then
+            CF_REASON="routing lines changed, in this range or in a pending stack"
+          fi
+          # cloudflared pending from an earlier pipeline (held by the gate, or
+          # failed) still goes after the app stacks that create routes.
+          if [ -z "$CF_REASON" ] && grep -qx cloudflared .pending_stacks; then
+            CF_REASON="cloudflared is pending from an earlier pipeline"
           fi
           # While a Maintenance window is open, scripts/tg refuses cloudflared
           # (gate.window-wide). Skip it here instead of failing the
           # pipeline; the runbook applies cloudflared after end.
           if [ -n "$CF_REASON" ] && ! python3 scripts/maintenance-gate.py stack cloudflared >/dev/null 2>&1; then
-            echo "cloudflared held by the maintenance gate: not applying it this push"
+            echo "cloudflared held by the maintenance gate: not applying it this push (it stays pending)"
+            echo cloudflared >> .held_stacks
             grep -vx cloudflared .platform_apply > .platform_apply.tmp || true
             mv .platform_apply.tmp .platform_apply
             grep -vx cloudflared .app_apply > .app_apply.tmp || true
@@ -413,9 +505,10 @@ steps:
           # line outside stacks/cloud, cloud goes to the END of the app list,
           # after the stacks that create the routes. A new stack counts, since
           # all its lines are added.
-          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' ':(exclude)stacks/cloud/**' \
-              | grep -qiE '^[+-][^+-].*(host|ingress)'; then
-            echo "Hosts or ingresses changed outside stacks/cloud: re-applying cloud last"
+          # A pending stack's host change counts too (.followers above); the
+          # line pattern lives in scripts/ci-apply-marker (HOST_LINE_RE).
+          if grep -qx cloud .followers || grep -qx cloud .pending_stacks; then
+            echo "Hosts or ingresses changed outside stacks/cloud (in this range or in a pending stack), or cloud is pending: applying cloud last"
             grep -vx cloud .app_apply > .app_apply.tmp || true
             echo cloud >> .app_apply.tmp
             mv .app_apply.tmp .app_apply
@@ -604,6 +697,7 @@ steps:
         if [ -n "$FAILED_PLATFORM" ] || [ -n "$FAILED_APPS" ]; then
           echo "=== FAILED STACKS: platform=[$FAILED_PLATFORM ] apps=[$FAILED_APPS ] ==="
           echo "platform=[$FAILED_PLATFORM ] apps=[$FAILED_APPS ]" > .apply_red
+          echo $FAILED_PLATFORM $FAILED_APPS | tr ' ' '\n' > .red_stacks
         fi
 
       # ── Renovate rails, part 2: settle ──
@@ -614,7 +708,7 @@ steps:
       # .woodpecker/renovate-verify.yml, handed off after the state push.
       # Design: docs/runbooks/renovate.md "Rails", ADR-0030.
       - |
-        bash scripts/renovate-rails settle
+        CI_COMMIT_SHA=$(cat .run_sha) bash scripts/renovate-rails settle
 
       # ── Commit and push state changes ──
       #
@@ -677,15 +771,44 @@ steps:
       # do not cancel it. Older hand-offs with no verify pipeline running get
       # one too (the hourly redispatch cron does the same).
       - |
-        bash scripts/renovate-rails handoff
+        CI_COMMIT_SHA=$(cat .run_sha) bash scripts/renovate-rails handoff
+
+      # ── Last good apply (infra#286) ──
+      # Every stack in this pipeline's range was applied (or failed, and stays
+      # pending) and the state is pushed: the next pipeline diffs from this
+      # commit. A pipeline killed before here leaves the marker where it was,
+      # so the next one applies this range again.
+      - |
+        bash scripts/ci-apply-marker save "$(cat .run_sha)"
+        # ci_pending_stacks and ci_oldest_pending_seconds for InfraCIRed.
+        bash scripts/ci-run metrics
+
+      # ── The infra jobs whose files changed (Scheduled run and Run now) ──
+      # scripts/ci-jobs starts pve-scripts-sync, pve-nfs-exports-sync,
+      # registry-config-sync and postmortem-todos on repo 1 when their files
+      # changed since their last good run. A job whose .yml still starts it on
+      # push is left to the push.
+      - |
+        if [ "$CI_PIPELINE_EVENT" != push ]; then
+          if ! WOODPECKER_TOKEN=$(bash -c '. scripts/renovate-rails; ci_global woodpecker_api_token') python3 scripts/ci-jobs plan "$(cat .run_sha)"; then
+            echo "ci-jobs failed" > .jobs_red
+          fi
+        fi
 
       # ── Red when a stack failed to apply, or a bump could not be handled ──
+      # Slack names a failed stack once: in the run where it first failed, not
+      # in every later run that applies it again (scripts/ci-run notify).
       - |
         if [ -s .apply_red ]; then
           echo "=== FAILED STACKS: $(cat .apply_red) ==="
+          bash scripts/ci-run notify
           exit 1
         fi
         bash scripts/renovate-rails exit
+        if [ -s .jobs_red ]; then
+          echo "=== a job could not be planned or started; see the ci-jobs lines above ==="
+          exit 1
+        fi
 
       # (No Slack post on success — Viktor 2026-07-02: CI notifies on FAILED
       # runs only; the notify-failure step below covers those.)
@@ -695,9 +818,12 @@ steps:
     image: curlimages/curl
     depends_on: [apply]
     commands:
+      # The apply step already named the failed stacks (.notified) when that
+      # is why it is red; a stack that keeps failing is reported once.
       - |
+        if [ -f .notified ]; then echo "failed stacks already reported by the apply step"; exit 0; fi
         curl -s -X POST -H 'Content-type: application/json' \
-          --data "{\"channel\":\"general\",\"text\":\":red_circle: Woodpecker CI: infra pipeline FAILED\"}" \
+          --data "{\"channel\":\"general\",\"text\":\":red_circle: Woodpecker CI: infra $CI_PIPELINE_EVENT pipeline FAILED $CI_PIPELINE_URL\"}" \
           "$SLACK_WEBHOOK" || true
     environment:
       SLACK_WEBHOOK:
