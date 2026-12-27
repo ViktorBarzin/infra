@@ -12,8 +12,7 @@
 #      media (2026-12-26): the conversion drops the eval timebomb and the box
 #      comes back as a full ServerStandard (RETAIL channel), not Datacenter, so
 #      the activation step below selects the GVLK from the edition that actually
-#      results rather than assuming one. The run of 2026-12-27, from the same
-#      pre-kms disk, came back as ServerDatacenter instead, so either can happen.
+#      results rather than assuming one.
 #   2. Install the matching KMS client key (GVLK) to put the OS on the
 #      VOLUME_KMSCLIENT channel, point it at the homelab KMS
 #      (vlmcs.viktorbarzin.me:1688, stacks/kms), and activate. Same posture as
