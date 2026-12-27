@@ -79,10 +79,10 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
 - **Guest agent:** Home Assistant OS runs `qemu-ga` itself. VM 103's
   `agent: enabled=1` is set by hand (`qm set 103 --agent enabled=1`, VM 103's
   config is outside Terraform, `playbooks/pve-host.yml`), so the Proxmox host
-  and the break-glass host's `vmexec 103` reach it without its network. Set
-  on 2026-12-26 with the VM running, it takes effect at the next cold start
-  (`qm shutdown 103 && qm start 103` or a host restart); check with
-  `qm agent 103 ping`.
+  and the break-glass host's `vmexec 103` reach it without its network, and
+  `qm shutdown 103` shuts HAOS down through the agent. A change to the flag
+  applies only at a cold start (`qm shutdown 103 && qm start 103` or a host
+  restart); check with `qm agent 103 ping`.
 - **To rebuild:** recreate VM 103 from the PVE config copy that `daily-backup`
   keeps, install HAOS, and restore the newest Synology backup with the key.
 
