@@ -31,7 +31,8 @@ func (m *memSource) transcriptFiles(user, session string) ([]storedRef, error) {
 			continue
 		}
 		agent, _ := r["agent_id"].(string)
-		seen[r["session_id"].(string)+"/"+agent] = storedRef{Path: r["file"].(string), Session: r["session_id"].(string), Agent: agent, MtimeMs: 1_700_000_000_000}
+		_, tail, _ := sessionTailOf(r["file"].(string))
+		seen[r["session_id"].(string)+"/"+tail] = storedRef{Path: r["file"].(string), Session: r["session_id"].(string), Agent: agent, Tail: tail, MtimeMs: 1_700_000_000_000}
 	}
 	var out []storedRef
 	for _, k := range sortedRefKeys(seen) {
@@ -67,7 +68,8 @@ func (m *memSource) linesOf(rows []map[string]any, match func(map[string]any) bo
 func (m *memSource) transcriptLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
 	return m.linesOf(m.lines, func(r map[string]any) bool {
 		agent, _ := r["agent_id"].(string)
-		return r["os_user"] == user && r["session_id"] == ref.Session && agent == ref.Agent
+		_, tail, _ := sessionTailOf(r["file"].(string))
+		return r["os_user"] == user && r["session_id"] == ref.Session && agent == ref.Agent && tail == ref.Tail
 	}, from, limit), nil
 }
 
@@ -87,12 +89,22 @@ func (m *memSource) pageFiles(rows []map[string]any, match func(map[string]any) 
 		if v, ok := r["redacted"].(bool); ok {
 			f.Redacted = v
 		}
-		latest[f.Path] = f
+		// One copy per file a session's move left under several projects:
+		// the newest, as the real query reads.
+		key := f.Path
+		if k, ok := moveKey("/" + f.Path); ok {
+			key = k
+		}
+		latest[key] = f
 	}
 	var out []storedFile
-	for _, k := range sortedFileKeys(latest) {
+	byPath := map[string]storedFile{}
+	for _, f := range latest {
+		byPath[f.Path] = f
+	}
+	for _, k := range sortedFileKeys(byPath) {
 		if k > after && len(out) < limit {
-			out = append(out, latest[k])
+			out = append(out, byPath[k])
 		}
 	}
 	return out
@@ -148,7 +160,11 @@ func (m *memSource) agentLineFiles(t agentLinesTable, user, session string) ([]s
 			continue
 		}
 		p := r["path"].(string)
-		seen[p] = storedRef{Path: p, Session: r["session_id"].(string), Generation: r["generation"].(string), MtimeMs: 1_700_000_000_000}
+		key := p
+		if t == codexLinesTable {
+			key = r["session_id"].(string) // one rollout per session, at its newest path
+		}
+		seen[key] = storedRef{Path: p, Session: r["session_id"].(string), Generation: r["generation"].(string), MtimeMs: 1_700_000_000_000}
 	}
 	var out []storedRef
 	for _, k := range sortedRefKeys(seen) {
@@ -159,7 +175,7 @@ func (m *memSource) agentLineFiles(t agentLinesTable, user, session string) ([]s
 
 func (m *memSource) agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
 	return m.linesOf(m.agentRows(t), func(r map[string]any) bool {
-		return r["os_user"] == user && r["session_id"] == ref.Session && r["path"] == ref.Path && r["generation"] == ref.Generation
+		return r["os_user"] == user && r["session_id"] == ref.Session && (t == codexLinesTable || r["path"] == ref.Path) && r["generation"] == ref.Generation
 	}, from, limit), nil
 }
 
@@ -655,4 +671,19 @@ func TestRestoreJoinsAMovedSession(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, ".claude/projects/-home-emo-code/5e55.jsonl")); err == nil {
 		t.Fatal("the old path must not be restored as well")
 	}
+}
+
+// sessionTailOf splits a transcript path at its project directory, as the
+// store's replaceRegexpOne does.
+func sessionTailOf(path string) (root, tail string, ok bool) {
+	i := strings.Index(path, projectsMarker)
+	if i < 0 {
+		return "", "", false
+	}
+	rest := path[i+len(projectsMarker):]
+	j := strings.IndexByte(rest, '/')
+	if j < 0 {
+		return "", "", false
+	}
+	return path[:i+len(projectsMarker)], rest[j+1:], true
 }
