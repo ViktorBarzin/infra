@@ -163,7 +163,7 @@ ssh root@192.168.1.1 'iptables -S site_agent | tail -3; /usr/bin/site-agent repo
   `rule-mismatch`, and both `provision.sh` scripts warn on it.
 - The `run` instance logs `heartbeat <status>` at start and every 5 minutes
   (`SA_HEARTBEAT_SECONDS`). In Loki:
-  `{job="syslog", host="flint-sofia"} |= "site-agent: heartbeat"`. A missing
+  `{job="syslog", host="flint-sofia", app="site-agent"} |= "heartbeat"`. A missing
   line means a stopped agent; `rule-mismatch` means a lost or extra jump.
 - `sync ok: <site> state now at version N` is logged whenever the state
   changed. `lastsync` is the time of the last good poll.
@@ -349,7 +349,7 @@ step. Run each check before the next step.
      `curl -sk -o /dev/null -w '%{http_code}' https://ha-sofia.viktorbarzin.me`
      (Traefik to .8), the Prometheus targets for flint-sofia, the NAS and
      SNMP are up, and the registry keeps updating `port_checks` for sofia.
-   - Loki: `{job="syslog", host="flint-sofia"} |= "site-agent: heartbeat"`
+   - Loki: `{job="syslog", host="flint-sofia", app="site-agent"} |= "heartbeat"`
      shows a line about every 5 minutes with `mode=log jumps=1`.
 4. **D: names, owners and merges** in `/admin`, from the table below. The
    router section of each renamed device takes the new name on the next
