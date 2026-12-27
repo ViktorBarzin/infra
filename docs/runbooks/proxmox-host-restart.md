@@ -336,7 +336,10 @@ its kubelet sooner on that disk. Before those changes, at the 2026-12-26
 boot, each worker's containerd took 4 to 6 min. k8s-master, node1, node2
 and node3 take their IPv4 address from OPNsense's DHCP: on 2026-12-26 Kea
 started 9 min 43 s after OPNsense booted, so master had no address and
-etcd could not start until +600 s. Three faults turn that slow start into
+etcd could not start until +600 s. OPNsense booted from the same `sdc`
+mirror as every other guest, and its boot reaches Kea last. Since
+2026-12-27 its disk is on the SAS mirror (`sas-lvm`, `stacks/opnsense`),
+which is idle while the host boots. Three faults turn that slow start into
 a stall. `homelab restart release` finds
 and kills the stuck `fstrim` itself while it waits for group 1. Check for
 the others:
