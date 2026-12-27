@@ -4,7 +4,8 @@
 Every push to a repo starts its .woodpecker/build.yml, which runs this once
 per GitHub workflow that the push would have started (docs/plans/
 2026-11-26-gha-quota-fallback.md). Public repos build on GitHub for free.
-A private repo spends the account's 2,000 monthly minutes, so:
+A private repo spends its owner's 2,000 monthly minutes (ViktorBarzin's, or
+an organisation's such as immovika's), so:
 
 - under GATE_MINUTES used this month: dispatch with runner=ubuntu-latest and
   watch the run; if GitHub refuses the job for billing, go on as below;
@@ -111,19 +112,27 @@ def weighted(item):
     return item["quantity"] * MULTIPLIER.get(item["sku"], 1)
 
 
-def private_repos(gh):
+def private_repos(gh, owner=OWNER):
+    # OWNER is a user account; every other owner ci-route serves is an
+    # organisation, such as immovika.
+    base = "/user/repos?visibility=private&affiliation=owner" if owner == OWNER else f"/orgs/{owner}/repos?type=private"
     names, page = set(), 1
     while True:
-        batch = gh.get(f"/user/repos?visibility=private&affiliation=owner&per_page=100&page={page}")
+        batch = gh.get(f"{base}&per_page=100&page={page}")
         if not batch:
             return names
         names.update(r["name"] for r in batch if r.get("private"))
         page += 1
 
 
-def private_minutes(gh, year, month):
-    usage = gh.get(f"/users/{OWNER}/settings/billing/usage?year={year}&month={month}")
-    private = private_repos(gh)
+def private_minutes(gh, year, month, owner=OWNER):
+    """Minutes the owner's private repos used this month.
+
+    Each owner has its own 2,000 free minutes, so a repo of another owner is
+    gated on that owner's figure, not on ViktorBarzin's."""
+    account = "users" if owner == OWNER else "orgs"
+    usage = gh.get(f"/{account}/{owner}/settings/billing/usage?year={year}&month={month}")
+    private = private_repos(gh, owner)
     return sum(
         weighted(i)
         for i in usage["usageItems"]
@@ -363,7 +372,7 @@ def main(argv=None):
     now = datetime.datetime.now(datetime.timezone.utc)
 
     def minutes_used():
-        return private_minutes(gh, now.year, now.month)
+        return private_minutes(gh, now.year, now.month, full_name(a.repo).split("/")[0])
 
     me = os.environ.get("CI_PIPELINE_NUMBER")
 

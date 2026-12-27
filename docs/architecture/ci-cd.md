@@ -802,11 +802,14 @@ only `woodpecker_api_token`. Rotate both Vault copies together.
 `ci-route --repo` and gha-runner's `RUNNER_REPO` take a bare name, which means
 `ViktorBarzin/<name>`, or `owner/name` for a repo of another owner. Wrongmove
 (`immovika/realestate-crawler`, Woodpecker repo 7) passes `--repo
-immovika/realestate-crawler --force-homelab`, so its `web/` builds run on the
-homelab runners and spend no minutes of the immovika org. The minutes gate
-counts only ViktorBarzin's private repos, so a private repo of another owner
-should force a target. `github_ci_token` has admin on that repo (checked
-2026-11-29), which dispatching and JIT runners need.
+immovika/realestate-crawler`. The minutes gate counts the private minutes of
+the repo's owner: ViktorBarzin's for a bare name, the organisation's for
+`owner/name` (`/orgs/<owner>/settings/billing/usage`), since each owner has
+its own 2,000 free minutes. Until 2026-12-27 the gate read only ViktorBarzin's
+figure, so the crawler forced `--force-homelab` and wrote 140 GB to node disks
+in 14 days while immovika had used 43 of its minutes (ADR-0002, amendment of
+2026-12-27). `github_ci_token` has admin on that repo and can read immovika's
+billing (checked 2026-12-27), which dispatching, JIT runners and the gate need.
 
 A workflow that can build only on GitHub's runners is routed
 `--hosted-only` (`ROUTE_FORCE=hosted-only`): ci-route dispatches it to GitHub
