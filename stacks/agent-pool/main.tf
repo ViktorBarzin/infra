@@ -513,7 +513,6 @@ module "ingress_ai" {
   dns_type                = "internal"
   external_monitor        = false
   skip_default_rate_limit = true
-  skip_error_pages        = true
   homepage_enabled        = false
 }
 
@@ -579,9 +578,7 @@ module "ingress_api" {
   external_monitor        = false
   # Every agent request goes through here; the default limit is sized for browsers.
   skip_default_rate_limit = true
-  # Clients need the upstream error body (a 429 with its reset time).
-  skip_error_pages = true
-  homepage_enabled = false
+  homepage_enabled        = false
 }
 
 # Old admin host, kept for bookmarks.
