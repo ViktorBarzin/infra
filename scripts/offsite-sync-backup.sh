@@ -55,7 +55,7 @@ RUN_START=${EPOCHREALTIME}
 # A leg that runs more than once (preseed, one call per new dated
 # directory) adds up. All legs are pushed every night, ran=0 for those that
 # did not run, so a leg's numbers never linger from an earlier night.
-LEGS=(preseed sda_full sda_incremental nfs_full nfs_ssd_full nfs_incremental nfs_ssd_incremental)
+LEGS=(preseed sda_full sda_incremental nfs_full nfs_ssd_full nfs_incremental nfs_ssd_incremental immich_pg_archive)
 declare -A LEG_RAN=() LEG_SECONDS=() LEG_FILES=() LEG_BYTES=() LEG_RC=()
 for l in "${LEGS[@]}"; do
     LEG_RAN[$l]=0; LEG_SECONDS[$l]=0; LEG_FILES[$l]=0; LEG_BYTES[$l]=0; LEG_RC[$l]=0
@@ -89,6 +89,34 @@ run_leg() {
     [ "${rc}" -eq 0 ] || LEG_RC[$leg]=${rc}
     log "leg ${leg}: rc=${rc} elapsed=${LEG_SECONDS[$leg]}s files=${LEG_FILES[$leg]} literal_bytes=${LEG_BYTES[$leg]}"
     return "${rc}"
+}
+
+# wal_missing <host WAL dir> <file listing the Synology's copy>: prints
+# each segment name (.zst) of the host's newest timeline, from its oldest to
+# its newest segment, that the listing lacks. A hole on the host itself (a
+# lost archive file) shows here too. Bash arithmetic: the host's awk is mawk,
+# which has no hex parsing. 16 MB segments: 256 per log number.
+wal_missing() {
+    local f name t n tl="" lo=0 hi=-1
+    local -A have=()
+    while IFS= read -r name; do have[$name]=1; done < "$2"
+    for f in "$1"/????????????????????????.zst; do
+        [ -e "$f" ] || continue
+        name=$(basename "$f" .zst)
+        [[ $name =~ ^[0-9A-F]{24}$ ]] || continue
+        t=${name:0:8}
+        n=$(( 16#${name:8:8} * 256 + 16#${name:16:8} ))
+        if [[ -z $tl || $t > $tl ]]; then
+            tl=$t; lo=$n; hi=$n
+        elif [[ $t == "$tl" ]]; then
+            if (( n < lo )); then lo=$n; fi
+            if (( n > hi )); then hi=$n; fi
+        fi
+    done
+    for (( n = lo; n <= hi; n++ )); do
+        name=$(printf '%s%08X%08X.zst' "$tl" $(( n / 256 )) $(( n % 256 )))
+        [ -n "${have[$name]:-}" ] || echo "$name"
+    done
 }
 
 # push_metrics <lines...>: POST, not PUT. Pushgateway's POST replaces only
@@ -436,6 +464,38 @@ elif [ -s "${NFS_PENDING}" ]; then
 else
     log "  No NFS changes to sync"
 fi
+# Immich Postgres WAL archive and weekly bases (2026-12-27): the whole
+# folders every night, whatever the change log holds. One dropped inotify
+# event would leave a hole in the WAL, and every restore past a hole fails.
+# rsync skips files already there by size and mtime, so a quiet night reads
+# two directory listings. No --delete: the restore test prunes the host copy
+# after a pass, and the monthly full sync above reaps the Synology's.
+WAL_MISSING=0
+PG_ARCHIVE_DIRS=()
+for d in postgresql-wal postgresql-base; do
+    [ -d "${NFS_ROOT}/immich/${d}" ] && PG_ARCHIVE_DIRS+=("${NFS_ROOT}/./immich/${d}")
+done
+if (( ${#PG_ARCHIVE_DIRS[@]} )); then
+    if run_leg immich_pg_archive -rlt --relative "${PG_ARCHIVE_DIRS[@]}" "${NFS_DEST}/"; then
+        log "  OK: Immich Postgres archive folders"
+    else
+        warn "Immich Postgres archive copy failed"; STEP2_STATUS=1
+    fi
+    # Then list what the Synology holds and count the segments missing there
+    # between the host's oldest and newest (ImmichWalOffsiteGap).
+    if [ -d "${NFS_ROOT}/immich/postgresql-wal" ]; then
+        SYNO_WAL="${WORKDIR}/synology-wal.list"
+        if ssh -o BatchMode=yes "${SYNOLOGY}" "ls -1 /volume1/Backup/Viki/nfs/immich/postgresql-wal" > "${SYNO_WAL}"; then
+            wal_missing "${NFS_ROOT}/immich/postgresql-wal" "${SYNO_WAL}" > "${WORKDIR}/wal-missing.list"
+            WAL_MISSING=$(wc -l < "${WORKDIR}/wal-missing.list")
+            head -5 "${WORKDIR}/wal-missing.list" | while IFS= read -r m; do warn "missing WAL segment ${m} on the Synology"; done
+            log "  Immich WAL on the Synology: ${WAL_MISSING} segment(s) missing"
+        else
+            warn "could not list the Synology's Immich WAL copy"; STEP2_STATUS=1; WAL_MISSING=""
+        fi
+    fi
+fi
+
 if [ "${STEP2_STATUS}" -eq 0 ]; then
     rm -f "${NFS_PENDING}"
 else
@@ -519,6 +579,7 @@ METRICS+=(
     "offsite_sync_literal_bytes ${TOTAL_BYTES}"
     "offsite_sync_failed_legs ${FAILED_LEGS}"
 )
+[ -z "${WAL_MISSING}" ] || METRICS+=("offsite_immich_wal_missing_segments ${WAL_MISSING}")
 case "${SYNO_AVAIL}" in
     ''|*[!0-9]*) warn "could not read Synology /volume1 capacity — skipping gauges" ;;
     *) METRICS+=("offsite_dest_available_bytes ${SYNO_AVAIL}" "offsite_dest_size_bytes ${SYNO_SIZE}") ;;

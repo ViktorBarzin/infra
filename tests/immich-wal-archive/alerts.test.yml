@@ -123,3 +123,14 @@ tests:
         alertname: ImmichRestoreTestNeverRun
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-restore-test, source: synology}
+  # The Synology copy misses 3 segments: fires at once.
+  - interval: 1m
+    input_series:
+      - series: 'offsite_immich_wal_missing_segments{job="offsite-backup-sync"}'
+        values: '0x5 3x5'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: ImmichWalOffsiteGap, exp_alerts: []}
+      - eval_time: 7m
+        alertname: ImmichWalOffsiteGap
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: offsite-backup-sync}

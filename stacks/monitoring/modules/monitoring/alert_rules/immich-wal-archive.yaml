@@ -94,3 +94,15 @@ groups:
         annotations:
           summary: "The Immich Postgres restore test has never passed from the {{ $labels.source }} copy"
           description: "Pushgateway has no immich_pg_restore_test_last_success_timestamp for source {{ $labels.source }}. Run the test by hand for that source (docs/runbooks/restore-immich-postgresql.md, \"Restore test\") and read its log."
+      - alert: ImmichWalOffsiteGap
+        # offsite-sync-backup (PVE host, nightly) copies the archive folders
+        # whole, then lists the Synology's copy and counts the segments
+        # missing between the host's oldest and newest.
+        expr: offsite_immich_wal_missing_segments{job="offsite-backup-sync"} > 0
+        for: 0m
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "{{ $value }} Immich WAL segment(s) are missing from the Synology copy"
+          description: "A restore from the Synology stops at the first missing segment. Read the night's offsite-sync log on the PVE host (journalctl -u nightly-chain, lines 'missing WAL segment'). If the segment is missing on the host too (/srv/nfs/immich/postgresql-wal), the archive itself has a hole: take a base now (kubectl -n immich create job --from=cronjob/postgresql-base base-after-gap) so restores after it work. Runbook: docs/runbooks/restore-immich-postgresql.md."
