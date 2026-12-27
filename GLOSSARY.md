@@ -140,6 +140,14 @@ _Avoid_: allowed failure, optional dependency, soft dependency
 A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
 _Avoid_: cached page, snapshot, mirror
 
+**Error page**:
+The page a browser gets when a request to one of our sites fails. Every Error page has the same design; its words name the site and the cause.
+_Avoid_: themed error page, Cloudflare error page (Cloudflare's own pages are not ours)
+
+**Outage page**:
+The **Error page** for a site that cannot be reached at all, served from Cloudflare so it shows while the homelab is down.
+_Avoid_: failover page, maintenance page, downtime page
+
 ### Deal watches
 
 **Deal watch**:
