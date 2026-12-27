@@ -106,6 +106,11 @@ resource "kubernetes_cron_job_v1" "monitor_prom" {
 # -----------------------------------------------------------------------------
 # REG_USER/REG_PASS come from Secret forgejo-probe-credentials, which an
 # ExternalSecret fills (secrets.tf).
+#
+# Daily at 04:30 UTC since 2026-12-27 (every 30 minutes before; Viktor, R730
+# disk-operations plan): after the forgejo-cleanup package-retention CronJob
+# (stacks/forgejo/cleanup.tf, 04:00) and Forgejo's own package cleanup cron
+# (midnight), the runs that can orphan an index.
 resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
   metadata {
     name      = "forgejo-integrity-probe"
@@ -115,7 +120,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "*/30 * * * *"
+    schedule                      = "30 4 * * *"
     job_template {
       metadata {}
       spec {
