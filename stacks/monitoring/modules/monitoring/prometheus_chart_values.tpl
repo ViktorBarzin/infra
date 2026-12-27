@@ -9046,12 +9046,22 @@ serverFiles:
             annotations:
               summary: "technitium-blocking-sync could not copy the primary's blocking to every replica. Lookups that reach a replica may go unblocked or unlogged"
           - alert: TechnitiumBlockingSyncStale
-            expr: (time() - technitium_blocking_sync_last_run) > 25200 or absent(technitium_blocking_sync_last_run)
+            # The CronJob runs every 6h (:20) and pushes last_run once, at the
+            # end, with no retry. 46800s (13h) fires on the second missed run,
+            # not the first. Until 2026-12-27 it was 25200s (7h), and both
+            # episodes in the 14 days before were one lost push from a cluster
+            # outage, not a broken job: 12-26 02:20 (R730 restart) and 12-27
+            # 00:20, when the job succeeded but the Pushgateway was down while
+            # k8s-node3 rebooted (00:00:57-00:20:37). 54 pushes of 56 expected
+            # in those 14 days, max gap 43193s. Blocking config rarely changes,
+            # so a 13h-old copy on the replicas is harmless, and a failing
+            # run still pages through TechnitiumBlockingSyncFailed.
+            expr: (time() - technitium_blocking_sync_last_run) > 46800 or absent(technitium_blocking_sync_last_run)
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "technitium-blocking-sync has not run in over 7h"
+              summary: "technitium-blocking-sync has not run in over 13h (two missed 6-hourly runs)"
           - alert: TechnitiumDynamicUpdatesFailed
             expr: technitium_dynamic_updates_status != 0
             for: 10m
