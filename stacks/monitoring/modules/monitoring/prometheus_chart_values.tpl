@@ -1649,13 +1649,15 @@ extraScrapeConfigs: |
   # HTTPS blackbox probes (http_2xx: 2xx after redirects, valid TLS) of the
   # shop's health check and its home page. /healthz answers without the
   # database, so it says the pod is up; the home page renders products from
-  # the database, so it says shoppers can see the shop. In the cluster the
-  # host resolves to Traefik (split-horizon), so this skips Cloudflare and the
-  # tunnel, and an outage of the whole homelab (power, internet) takes this
-  # Prometheus down with it and sends nothing.
+  # the database, so it says shoppers can see the shop. The host is
+  # tatkovagradina.com, the address customers use. It has no split-horizon
+  # record, so the probe goes out through Cloudflare (Ivan's zone, Universal
+  # SSL) and the tunnel back to Traefik, the same path as a shopper's request.
+  # tatkovagradina.viktorbarzin.me only redirects here, so probing it would
+  # test the redirect, not the shop. An outage of the whole homelab (power,
+  # internet) takes this Prometheus down with it and sends nothing.
   # Alert: TatkovaGradinaShopDown (group "Tatkova Gradina shop"), which
-  # emails the shop's mailbox. At launch, change the host to
-  # tatkovagradina.com.
+  # emails the shop's mailbox.
   - job_name: 'tatkovagradina-shop'
     scrape_interval: 1m
     scrape_timeout: 15s
@@ -1663,11 +1665,11 @@ extraScrapeConfigs: |
     params:
       module: [http_2xx]
     static_configs:
-      - targets: ["https://tatkovagradina.viktorbarzin.me/healthz"]
+      - targets: ["https://tatkovagradina.com/healthz"]
         labels:
           service: 'tatkovagradina'
           page: 'healthz'
-      - targets: ["https://tatkovagradina.viktorbarzin.me/"]
+      - targets: ["https://tatkovagradina.com/"]
         labels:
           service: 'tatkovagradina'
           page: 'home'
