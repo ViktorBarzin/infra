@@ -351,77 +351,12 @@ step. Run each check before the next step.
      SNMP are up, and the registry keeps updating `port_checks` for sofia.
    - Loki: `{job="syslog", host="flint-sofia", app="site-agent"} |= "heartbeat"`
      shows a line about every 5 minutes with `mode=log jumps=1`.
-4. **D: names, owners and merges** in `/admin`, from the table below. The
-   router section of each renamed device takes the new name on the next
-   poll. 24 hours later, check that `dig -x` gives the new names
+4. **D: names, owners and merges** in `/admin`, from the names Sofia's DNS
+   held before the import (Viktor approved the list on 2026-12-26; the
+   registry now holds it). The router section of each renamed device takes
+   the new name on the next poll. 24 hours later, check that `dig -x` gives the new names
    (phpipam-import).
 5. **E: seven days in log**, then the step 3 review (not part of this step).
-
-### Sofia names to apply in step D
-
-Approved by Viktor on 2026-12-26: Sofia's DNS names before the import
-(`1.168.192.in-addr.arpa`), with `ipad` as `emo-ipad`, `iphone` as
-`valia-iphone`, `home-assistant` as `ha-sofia` and `pfsense-wan` as
-`opnsense-wan`; `proxmox` and `rpi-sofia` stay. The import names an unnamed
-device from its router section when that name is usable, so most of these
-start under another name, such as `pve` for `proxmox`. Find each device on
-`/admin` by its address at Sofia and set the name. A device the registry
-already knows can be named before step C; the import keeps an existing name.
-None of these names is on the reserved list (checked 2026-12-27).
-
-| address | name | note |
-|---|---|---|
-| 192.168.1.2 | opnsense-wan | |
-| 192.168.1.4 | idrac-r730 | the router's `idrac` is a reserved name, so the import leaves it unnamed |
-| 192.168.1.5 | huawei-ups | |
-| 192.168.1.6 | switch-garaj | |
-| 192.168.1.7 | wifi-router-garaj | |
-| 192.168.1.8 | ha-sofia | |
-| 192.168.1.10, .16 | rpi-sofia | one device: Ethernet .10 and Wi-Fi .16 |
-| 192.168.1.11 | alarm-ip150 | |
-| 192.168.1.12 | marantz-player | one section, two MACs |
-| 192.168.1.13 | synology-nas | |
-| 192.168.1.14 | boiler-ems-esp | |
-| 192.168.1.15 | alarm-ch9121-ha | |
-| 192.168.1.17 | home-400 | |
-| 192.168.1.18 | re605x-extender | the LAN sees it under a second MAC, a separate device in the registry; merge that one into it |
-| 192.168.1.19 | sony-tv-hol | one section, two MACs |
-| 192.168.1.50 | breaker-apartment | |
-| 192.168.1.51 | breaker-garage | |
-| 192.168.1.52 | zigbee-gateway | |
-| 192.168.1.53 | gas-detector | |
-| 192.168.1.55 | neff-dishwasher | |
-| 192.168.1.56 | irobot-s9 | |
-| 192.168.1.57 | bosch-washer | |
-| 192.168.1.58 | bosch-dryer | |
-| 192.168.1.59 | hp-printer | |
-| 192.168.1.60 | temp-hum-garage | |
-| 192.168.1.61 | yale-front-door | |
-| 192.168.1.62 | led-corridor | |
-| 192.168.1.64 | led-living-room | |
-| 192.168.1.65 | led-kitchen-upper | |
-| 192.168.1.66 | led-kitchen-lower | |
-| 192.168.1.67 | led-kids-room | |
-| 192.168.1.68 | dehumidifier | |
-| 192.168.1.69 | ac-living-room | |
-| 192.168.1.70 | irrigation-pots | |
-| 192.168.1.71 | bt-gateway-garage | |
-| 192.168.1.72 | vent-garage | |
-| 192.168.1.95 | none | no DNS name; leave it unnamed |
-| 192.168.1.100 | emo-work-laptop | |
-| 192.168.1.101 | emo-iphone | |
-| 192.168.1.102 | emo-laptop2 | |
-| 192.168.1.103 | emo-ipad | |
-| 192.168.1.104 | portal | |
-| 192.168.1.110 | bambu-p2s | |
-| 192.168.1.111 | shelly-plug-p2s | |
-| 192.168.1.127 | proxmox | the router's section says `pve` |
-| 192.168.1.134 | esp-home | |
-| 192.168.1.200 | hydrawise | no DNS name before |
-| 192.168.1.205 | anca-mba | London's `anca-mba` holds the name, so the import leaves this one unnamed with a merge suggestion; accept it when it is the same laptop |
-| 192.168.1.207 | mbp-london | already named in the registry; the import keeps it |
-| 192.168.1.230 | win10-ds32 | |
-| no reservation | valia-iphone | the device Sofia DNS called `iphone` |
 
 ## Changing things
 
