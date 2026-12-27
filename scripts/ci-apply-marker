@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The infra apply pipeline's "last good apply" marker (infra#286).
 #
-# Woodpecker cancels a running push pipeline when the next push arrives. The
-# apply step used to diff only from the previous push, so the stacks of a
-# killed pipeline were never applied. Now each push pipeline diffs from the
+# Until 2026-12-27 Woodpecker cancelled a running push pipeline when the next
+# push arrived; now a waiting pipeline stops when a newer one is queued
+# (scripts/renovate-rails stage_sync). The apply step used to diff only from
+# the previous push, so the stacks of a killed pipeline were never applied. Now each push pipeline diffs from the
 # last commit whose apply finished, and stacks that failed there stay pending
 # until an apply of them succeeds. Both live in one ConfigMap,
 # woodpecker/infra-last-applied:

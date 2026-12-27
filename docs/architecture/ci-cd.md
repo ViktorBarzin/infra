@@ -461,13 +461,58 @@ off-infra (no Vault/PG access). `terragrunt apply` already fails at its plan
 phase without mutating on config errors, so a separate in-pipeline plan-gate was
 also dropped as redundant.
 
+### Pushes queue: a push never cancels a running apply (2026-12-27)
+
+Until 2026-12-27 Woodpecker cancelled a running push pipeline when the next
+push to master arrived (repo 82 setting `cancel_previous_pipeline_events` =
+`push, pull_request`). A kill mid-apply lost Terraform state writes and left
+Helm releases `pending-upgrade`, and on a busy day most pipelines died: 83 of
+195 push pipelines between 2026-12-26 13:41 and 2026-12-27 14:30 UTC were
+killed, 5.6 hours of runner time against 3.6 hours for the ones that finished.
+
+Now the setting is `pull_request` only (set with `PATCH /api/repos/82
+{"cancel_previous_pipeline_events":["pull_request"]}`; Woodpecker repo settings
+are not in Terraform), and push pipelines queue on the CI apply lock
+(ConfigMap `woodpecker/infra-apply-lock`, `scripts/renovate-rails` stage
+`sync`, the first thing the apply step does after its credentials):
+
+```
+push A ──> A takes the lock ──> applies ──> state push ──> unlock
+push B ──> B waits for the lock ─────────────────────────> (stops green: C is newer)
+push C ──> C waits for the lock ─────────────────────────> C takes the lock,
+                                                           applies A..C from the last good apply
+```
+
+- A pipeline waiting for the lock checks the Woodpecker API on every poll.
+  When a newer push pipeline on master is `pending` or `running`, it stops
+  green ("Superseded by push pipeline #N") without applying: the newer one
+  applies everything since the last good apply. So the queue holds at most
+  the running pipeline and the newest one. If the API does not answer, the
+  pipeline applies, which loses nothing.
+- Once a pipeline holds the lock it fast-forwards to the newest master and
+  picks its stacks, Renovate commits and apply range there, so it never
+  applies a tree older than master, and a newer push whose pipeline does not
+  exist yet is applied with the Renovate rails' gate and snapshot as usual.
+  If master no longer contains the pushed commit (history rewritten), the
+  step fails instead of applying an old tree.
+- The lock is held from that point to the state push, so the Renovate gate
+  and snapshot (prepare) run under it too. A waiting push pipeline gives up
+  after 90 minutes (`RAILS_APPLY_LOCK_WAIT=5400` in the apply step, inside the
+  repo's 120-minute timeout) and fails the step; a verify pipeline after 30.
+- The verify pipeline's revert takes the same lock, so it waits for a running
+  push apply as before.
+
+Tests: the `queue:` and `sync:` cases in `bash scripts/renovate-rails.test.sh`.
+
 ### Which stacks a push applies: the last good apply (infra#286, 2026-12-27)
 
-Woodpecker cancels a running push pipeline when the next push to master
-arrives. Until 2026-12-27 each pipeline applied only the stacks changed since
+Until 2026-12-27 Woodpecker cancelled a running push pipeline when the next
+push to master arrived, and each pipeline applied only the stacks changed since
 the previous push, so the stacks of a killed pipeline were never applied: on
 2026-12-26 pipeline #6234 (5f328e510, sealed-secrets and traefik) was killed and
 #6236 applied 0 stacks. Memory and issues record the same loss since June.
+Pushes no longer cancel (above), but a pipeline that stops superseded, fails
+or is killed by hand or by its timeout still relies on this marker.
 
 `scripts/ci-apply-marker` keeps the range honest with one ConfigMap,
 `woodpecker/infra-last-applied`:
@@ -503,7 +548,8 @@ Each push pipeline:
    applied after it while live still lacked the host, so they apply again in
    the run where it succeeds. A pending stack with no recorded base makes both
    follow it.
-5. After the hand-off, writes `sha` = its own commit, `pending` = what it
+5. After the hand-off, writes `sha` = the commit it applied (the newest
+   master when it took the apply lock, `.apply_head`), `pending` = what it
    did not apply, and `pending_since` for each pending stack.
 
 A failed stack therefore stays in every later pipeline until one apply of it

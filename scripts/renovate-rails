@@ -51,9 +51,9 @@
 # Which commits: every commit authored by renovate-bot on master after the last
 # commit the rails handled (ConfigMap woodpecker/renovate-rails, key
 # last_handled), minus the ones a later commit reverted and the ones an open
-# hand-off already holds. A human push cancels a running Renovate push
-# pipeline, so the next pipeline, whoever pushed it, picks up the Renovate
-# commits that were never handed off and prepares them. A pipeline with no
+# hand-off already holds. A push pipeline that a newer one superseded (or that
+# was killed) hands nothing off, so the next pipeline, whoever pushed it, picks
+# up the Renovate commits that were never handed off and prepares them. A pipeline with no
 # such commits does nothing here beyond moving the marker.
 #
 # Unit tests: scripts/renovate-rails.test.sh. Sourcing this file defines the
@@ -699,9 +699,8 @@ git_push_master() { git push -q origin HEAD:master; }
 
 # Woodpecker skips a pipeline for a push whose head commit message holds the
 # CI skip marker anywhere. Every CI push ends in such a commit: a push from CI
-# must never start a push pipeline, which would cancel the push pipeline that
-# is running (Woodpecker cancels running push pipelines on each push). The
-# commits it carries are applied by the next push pipeline, whose apply range
+# must never start a push pipeline, which would queue behind the running one
+# and supersede the pipelines waiting for the apply lock. The commits it carries are applied by the next push pipeline, whose apply range
 # starts at the last good apply (scripts/ci-apply-marker) and so includes them.
 ci_skip_head() { # label
   git log -1 --format=%B | grep -qiE '\[(ci *skip|skip *ci)\]' && return 0
@@ -745,14 +744,18 @@ ci_push() { # label
 # ---------------------------------------------------------------------------
 # The CI apply lock
 # ---------------------------------------------------------------------------
-# Push pipelines run one at a time (each push cancels the running one), but a
-# verify pipeline runs beside them, and its revert applies the stack and
-# pushes. Without a lock the two could apply the same Tier-0 stack from
-# different committed states (CI reads the Vault lock but cannot take it), or
-# a push pipeline checked out before a revert could apply the reverted bump
-# again right after the rollback. The lock is a ConfigMap made with an atomic
-# create, holding the holder's pod (<namespace>/<pod name>). A holder whose
-# pod is gone (a killed pipeline) is taken over with an atomic JSON patch.
+# A push does not cancel a running push pipeline (since 2026-12-27), so push
+# pipelines can run at the same time as each other, and a verify pipeline runs
+# beside them too; its revert applies the stack and pushes. Without a lock two
+# of them could apply the same Tier-0 stack from different committed states
+# (CI reads the Vault lock but cannot take it), or a push pipeline checked out
+# before a revert could apply the reverted bump again right after the
+# rollback. A push pipeline holds the lock from before it picks its stacks to
+# its state push (stage_sync), a verify pipeline from its revert to its last
+# push. The lock is a ConfigMap made with an atomic create, holding the
+# holder's pod (<namespace>/<pod name>). A holder whose pod is gone (a
+# pipeline killed by hand or by its timeout) is taken over with an atomic JSON
+# patch.
 
 lock_me() {
   local ns
@@ -766,31 +769,49 @@ holder_gone() { # <namespace>/<pod>: true only when the API says the pod does no
   [ -z "$out" ]
 }
 
-apply_lock() {
-  local me cur holder deadline
+# One attempt at the lock: 0 when this pod holds it (taken now, held already,
+# or taken over from a pod that is gone), 1 when a live holder has it.
+try_lock() {
+  local me cur holder
   me=$(lock_me)
+  if jq -n --arg n "$APPLY_LOCK" --arg ns "$MARKER_NS" --arg h "$me" --arg p "${CI_PIPELINE_URL:-local}" --arg t "$(date -u +%FT%TZ)" \
+    '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns}, data: {holder: $h, pipeline: $p, since: $t}}' |
+    kc -n "$MARKER_NS" create -f - >/dev/null 2>&1; then
+    log "apply lock taken"
+    return 0
+  fi
+  cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || cur=""
+  holder=$(jq -r '.data.holder // empty' <<<"$cur" 2>/dev/null)
+  [ -n "$holder" ] && [ "$holder" = "$me" ] && return 0
+  if [ -n "$holder" ] && holder_gone "$holder" &&
+    kc -n "$MARKER_NS" patch configmap "$APPLY_LOCK" --type json \
+      -p "$(jq -nc --arg o "$holder" --arg n "$me" '[{op: "test", path: "/data/holder", value: $o}, {op: "replace", path: "/data/holder", value: $n}]')" >/dev/null 2>&1; then
+    log "apply lock taken over from $holder, whose pod is gone"
+    return 0
+  fi
+  LOCK_HELD_BY="${holder:-?} ($(jq -r '.data.pipeline // "?"' <<<"$cur" 2>/dev/null))"
+  return 1
+}
+
+# Wait for the lock. With a <yield-check> command, stop waiting as soon as it
+# prints something: it is written to .superseded and the lock is not taken.
+apply_lock() { # [yield-check]
+  local deadline newer
   deadline=$(($(date +%s) + ${RAILS_APPLY_LOCK_WAIT:-1800}))
   while :; do
-    if jq -n --arg n "$APPLY_LOCK" --arg ns "$MARKER_NS" --arg h "$me" --arg p "${CI_PIPELINE_URL:-local}" --arg t "$(date -u +%FT%TZ)" \
-      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns}, data: {holder: $h, pipeline: $p, since: $t}}' |
-      kc -n "$MARKER_NS" create -f - >/dev/null 2>&1; then
-      log "apply lock taken"
-      return 0
+    if [ -n "${1:-}" ]; then
+      newer=$("$1")
+      if [ -n "$newer" ]; then
+        echo "$newer" >.superseded
+        return 0
+      fi
     fi
-    cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || cur=""
-    holder=$(jq -r '.data.holder // empty' <<<"$cur" 2>/dev/null)
-    [ -n "$holder" ] && [ "$holder" = "$me" ] && return 0
-    if [ -n "$holder" ] && holder_gone "$holder" &&
-      kc -n "$MARKER_NS" patch configmap "$APPLY_LOCK" --type json \
-        -p "$(jq -nc --arg o "$holder" --arg n "$me" '[{op: "test", path: "/data/holder", value: $o}, {op: "replace", path: "/data/holder", value: $n}]')" >/dev/null 2>&1; then
-      log "apply lock taken over from $holder, whose pod is gone"
-      return 0
-    fi
+    try_lock && return 0
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      log "ERROR: the apply lock is still held by ${holder:-?} ($(jq -r '.data.pipeline // "?"' <<<"$cur" 2>/dev/null)) after ${RAILS_APPLY_LOCK_WAIT:-1800}s"
+      log "ERROR: the apply lock is still held by $LOCK_HELD_BY after ${RAILS_APPLY_LOCK_WAIT:-1800}s"
       return 1
     fi
-    log "waiting for the apply lock, held by ${holder:-?} ($(jq -r '.data.pipeline // "?"' <<<"$cur" 2>/dev/null))"
+    log "waiting for the apply lock, held by $LOCK_HELD_BY"
     sleep "${RAILS_APPLY_LOCK_POLL:-15}"
   done
 }
@@ -807,27 +828,51 @@ apply_unlock() {
   kc -n "$MARKER_NS" delete configmap "$APPLY_LOCK" --ignore-not-found >/dev/null && log "apply lock released"
 }
 
-# Push pipeline, before the apply loops: take the apply lock, then move to the
-# newest master. Only commits pushed with the CI skip marker can be there (a
-# normal push cancels this pipeline): a verify pipeline's revert, the state
-# push of a pipeline this one replaced. Their stacks join the apply lists, so
-# this pipeline never applies a tree older than master, and local commits
-# (prepare's hold reverts) are rebased onto it.
+# The newest push pipeline on master after this one that has not finished
+# yet (pending or running), from a pipeline list on stdin.
+newer_live_push() { # this-pipeline-number
+  jq -r --argjson n "$1" '[.[] | select(.event == "push" and .branch == "master" and .number > $n and (.status == "pending" or .status == "running"))] | max_by(.number) | .number // empty'
+}
+
+# A newer push pipeline still to finish, or nothing. Woodpecker not answering
+# counts as none: this pipeline then applies, which loses nothing.
+superseded_by() {
+  local list
+  list=$(wp_api GET "/repos/$WP_PUSH_REPO/pipelines?branch=master&event=push&perPage=50") || {
+    log "WARN: Woodpecker did not list the push pipelines; not checking for a newer one" >&2
+    return 0
+  }
+  newer_live_push "${CI_PIPELINE_NUMBER:?}" <<<"$list"
+}
+
+# Push pipeline, first of all: queue for the apply lock, then move to the
+# newest master. Pushes do not cancel a running push pipeline, so they queue
+# here. A waiting pipeline stops (exit 0, .superseded) when a newer push
+# pipeline is still to run: that one applies everything from the last good
+# apply (scripts/ci-apply-marker), so the queue never holds more than the
+# running pipeline and the newest. Once this pipeline holds the lock it
+# fast-forwards to the newest master and picks its stacks there, so it never
+# applies a tree older than master: master may have gained a verify
+# pipeline's revert, a state push, or newer pushes, and the Renovate rails
+# and the apply range see them all. .apply_head is the commit applied; the
+# last good apply moves there.
 stage_sync() {
-  local new c s
-  apply_lock || return 1
+  rm -f .superseded .apply_head
+  apply_lock superseded_by || return 1
+  if [ -s .superseded ]; then
+    log "push pipeline #$(cat .superseded) is newer and still to run; it applies this push's changes too, so this pipeline stops here"
+    return 0
+  fi
   git fetch -q origin master || { log "ERROR: git fetch failed"; return 1; }
-  new=$(git rev-list --reverse HEAD..origin/master)
-  [ -n "$new" ] || return 0
-  if ! git -c user.name="$CI_NAME" -c user.email="$CI_EMAIL" rebase -q origin/master; then
-    git rebase --abort 2>/dev/null || true
-    log "ERROR: this pipeline's commits do not rebase onto the newest master"
+  if ! git merge-base --is-ancestor HEAD origin/master; then
+    log "ERROR: master no longer contains $(git rev-parse --short HEAD); not applying an old tree"
     return 1
   fi
-  for c in $new; do
-    log "master gained $(git log -1 --format='%h %s' "$c") meanwhile; applying its stacks too"
-    for s in $(commit_stacks "$c"); do ensure_in_apply_lists "$s"; done
-  done
+  if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/master)" ]; then
+    git merge -q --ff-only origin/master || { log "ERROR: could not move to the newest master"; return 1; }
+    log "master gained $(git rev-list --count "${CI_COMMIT_SHA:-HEAD}..HEAD") commit(s) since this push; applying the newest master, $(git rev-parse --short HEAD)"
+  fi
+  git rev-parse HEAD >.apply_head
   return 0
 }
 
@@ -1166,12 +1211,19 @@ stage_owned() {
   return 0
 }
 
+# The master commit this push pipeline applied: .apply_head from stage_sync
+# (the newest master when it took the lock), else the pushed commit. Never
+# HEAD itself, which can hold local hold reverts that are not on master yet.
+applied_head() { # fallback
+  if [ -s .apply_head ]; then cat .apply_head; else echo "${CI_COMMIT_SHA:-$1}"; fi
+}
+
 # Push pipeline, after the apply loops: everything but the verify, which the
 # hand-off carries to the verify pipeline after the state push.
 stage_settle() {
   local mode head c
   mode=$(cat .rails_mode 2>/dev/null || echo none)
-  head=${CI_COMMIT_SHA:-$(git rev-parse HEAD)}
+  head=$(applied_head "$(git rev-parse HEAD)")
   case "$mode" in
     none | empty)
       set_marker "$head"
@@ -1494,7 +1546,7 @@ stage_handoff() {
       return 1
     fi
     log "hand-off $MARKER_NS/$name: $(wc -l <.rails_commits | tr -d ' ') commit(s), stacks $(paste -sd' ' .rails_stacks), pinned to ${sha:0:8}"
-    set_marker "${CI_COMMIT_SHA:-$sha}"
+    set_marker "$(applied_head "$sha")"
     dispatch "$name" || rc=1
   fi
   # Older hand-offs whose verify pipeline is gone. The hourly cron does the

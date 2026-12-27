@@ -508,6 +508,11 @@ CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 eq "idle: no commits" "" "$(cat .rails_commits)"
 CI_COMMIT_SHA=$H1 stage_settle >/dev/null
 eq "idle: marker moves" "$H1" "$MARKED"
+# The pipeline moved to a newer master in stage_sync: the marker follows it.
+echo "$R2" >.apply_head
+CI_COMMIT_SHA=$H1 stage_settle >/dev/null
+eq "idle: marker moves to the commit applied (.apply_head)" "$R2" "$MARKED"
+rm -f .apply_head
 
 # --- locked state: the bump was never applied, so it is held -----------------
 # The apply loops wait up to 10 minutes for a state lock; a stack still locked
@@ -821,20 +826,83 @@ eq "lock: release by a non-holder leaves it" "woodpecker/wp-b" "$(cm_field infra
 HOSTNAME=wp-b PODS="wp-b" apply_unlock >/dev/null
 eq "lock: released by its holder" "" "$(ls "$CMS")"
 
-# stage_sync: once a push pipeline holds the lock, it moves to the newest
-# master (only CI-skip commits can be there: a normal push cancels it) and
-# applies the stacks those commits change, so it never re-applies a bump that
-# a verify pipeline reverted while it waited.
-mkrepo; reset_fakes
-rm -rf "$T/origin.git" "$T/p"; git clone -q --bare . "$T/origin.git"
-git clone -q "$T/origin.git" "$T/p" 2>/dev/null
-git revert --no-edit "$R2" >/dev/null && git push -q "$T/origin.git" HEAD:master
-cd "$T/p" || exit 1
-: >.platform_apply; echo app >.app_apply; echo "" >.platform_stacks
-HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null
+# --- the push queue (stage_sync): a push never cancels a running apply ------
+# newer_live_push: the newest push pipeline on master after this one that has
+# not finished.
+list='[{"number":20,"event":"push","branch":"master","status":"running"},
+ {"number":19,"event":"manual","branch":"master","status":"running"},
+ {"number":18,"event":"push","branch":"master","status":"pending"},
+ {"number":17,"event":"push","branch":"other","status":"running"},
+ {"number":16,"event":"push","branch":"master","status":"success"},
+ {"number":14,"event":"push","branch":"master","status":"running"}]'
+eq "queue: newest live push pipeline after this one" "20" "$(newer_live_push 15 <<<"$list")"
+eq "queue: finished, manual and other-branch pipelines do not count" "" "$(newer_live_push 15 <<<"$(jq '[.[] | select(.number != 20 and .number != 18)]' <<<"$list")")"
+eq "queue: an older live pipeline does not count" "" "$(newer_live_push 20 <<<"$list")"
+
+# stage_sync takes the lock, then moves to the newest master: a verify
+# pipeline's revert (CI skip) and a newer push are both there, and the
+# commit applied is recorded in .apply_head for the last good apply.
+WP_PUSH_LIST="$T/push-list"
+fake_wp_api_queue() {
+  case "$1 $2" in
+    "GET /repos/82/pipelines?"*) [ -e "$WP_PUSH_LIST" ] || return 22; cat "$WP_PUSH_LIST" ;;
+    *) fake_wp_api "$@" ;;
+  esac
+}
+wp_api() { fake_wp_api_queue "$@"; }
+sync_repo() {
+  mkrepo; reset_fakes
+  rm -rf "$T/origin.git" "$T/p"; git clone -q --bare . "$T/origin.git"
+  git clone -q "$T/origin.git" "$T/p" 2>/dev/null
+  git revert --no-edit "$R2" >/dev/null
+  echo 'tag: v2.0.0' >stacks/app/values.yaml && git add -A && git commit -qm "human: newer push"
+  git push -q "$T/origin.git" HEAD:master
+  cd "$T/p" || exit 1
+  PUSHED=$(git rev-parse HEAD)
+}
+sync_repo
+echo '[{"number":30,"event":"push","branch":"master","status":"running"},{"number":31,"event":"push","branch":"master","status":"success"}]' >"$WP_PUSH_LIST"
+CI_PIPELINE_NUMBER=30 HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null
 eq "sync: at the newest master" "$(git --git-dir="$T/origin.git" rev-parse master)" "$(git rev-parse HEAD)"
-eq "sync: the reverted stack joins the apply list" "app chart" "$(paste -sd' ' .app_apply)"
+eq "sync: records the commit it applies" "$(git rev-parse HEAD)" "$(cat .apply_head 2>/dev/null)"
 eq "sync: holds the lock" "woodpecker/wp-p" "$(cm_field infra-apply-lock holder)"
+eq "sync: not superseded by a finished pipeline" "" "$(cat .superseded 2>/dev/null)"
+
+# A newer push pipeline still to run supersedes this one: no lock, no move.
+sync_repo
+echo '[{"number":30,"event":"push","branch":"master","status":"running"},{"number":32,"event":"push","branch":"master","status":"pending"}]' >"$WP_PUSH_LIST"
+rc=$(CI_PIPELINE_NUMBER=30 HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null 2>&1; echo $?)
+eq "sync: superseded by a newer pending push pipeline (exit 0)" "0 32" "$rc $(cat .superseded 2>/dev/null)"
+eq "sync: a superseded pipeline takes no lock" "" "$(ls "$CMS")"
+eq "sync: a superseded pipeline stays on its commit, no apply head" "$PUSHED " "$(git rev-parse HEAD) $(cat .apply_head 2>/dev/null)"
+
+# While waiting for a live holder, a newer push pipeline supersedes it.
+sync_repo
+HOSTNAME=wp-a PODS="wp-a" apply_lock >/dev/null
+echo '[{"number":33,"event":"push","branch":"master","status":"running"}]' >"$WP_PUSH_LIST"
+rc=$(CI_PIPELINE_NUMBER=33 HOSTNAME=wp-p PODS="wp-a wp-p" RAILS_APPLY_LOCK_POLL=0 RAILS_APPLY_LOCK_WAIT=0 stage_sync >/dev/null 2>&1; echo $?)
+eq "sync: no newer pipeline and a live holder: waits, then fails" "1" "$rc"
+cat >"$T/flip" <<EOF
+echo '[{"number":33,"event":"push","branch":"master","status":"running"},{"number":34,"event":"push","branch":"master","status":"pending"}]' >"$WP_PUSH_LIST"
+EOF
+sleep() { bash "$T/flip"; }
+rc=$(CI_PIPELINE_NUMBER=33 HOSTNAME=wp-p PODS="wp-a wp-p" RAILS_APPLY_LOCK_POLL=0 RAILS_APPLY_LOCK_WAIT=60 stage_sync >/dev/null 2>&1; echo $?)
+unset -f sleep
+eq "sync: a push pipeline queued while waiting supersedes it" "0 34" "$rc $(cat .superseded 2>/dev/null)"
+eq "sync: the holder keeps the lock" "woodpecker/wp-a" "$(cm_field infra-apply-lock holder)"
+
+# Woodpecker not answering: no check, this pipeline applies (loses nothing).
+sync_repo
+rm -f "$WP_PUSH_LIST"
+CI_PIPELINE_NUMBER=30 HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null 2>&1
+eq "sync: Woodpecker down -> takes the lock and applies" "woodpecker/wp-p $(git --git-dir="$T/origin.git" rev-parse master)" "$(cm_field infra-apply-lock holder) $(cat .apply_head 2>/dev/null)"
+
+# Master rewritten so this commit is gone: never apply the old tree.
+sync_repo
+echo '[]' >"$WP_PUSH_LIST"
+git -C "$T/r" reset -q --hard "$BASE" && echo x >"$T/r/stacks/app/values.yaml" && git -C "$T/r" commit -qam rewrite && git -C "$T/r" push -qf "$T/origin.git" HEAD:master
+rc=$(CI_PIPELINE_NUMBER=30 HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null 2>&1; echo $?)
+eq "sync: master no longer holds this commit -> fails, no apply head" "1 $PUSHED" "$rc $(git rev-parse HEAD)$(cat .apply_head 2>/dev/null)"
 unset -f kc wp_api git_auth
 
 # --- file_issue: dedupe and token handling ----------------------------------

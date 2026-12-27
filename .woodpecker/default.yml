@@ -10,6 +10,8 @@
 # - Changed-stacks-only detection (skips no-op applies)
 # - Global-file fallback (modules/config changes trigger full apply)
 # - Lock-aware: waits up to 10 minutes for a state lock (both tiers), then fails
+# - Never cancelled by a push: pushes queue on the CI apply lock, and only the
+#   newest waiting pipeline runs (scripts/renovate-rails stage_sync)
 # - Renovate rails: the post-apply verify runs in its own pipeline
 #   (.woodpecker/renovate-verify.yml), handed off after the state push
 
@@ -105,6 +107,10 @@ steps:
       # person's apply holds. A stack still locked after that fails the step.
       TG_LOCK_TIMEOUT: 10m
       TG_VAULT_LOCK_WAIT: "600"
+      # Pushes queue on the CI apply lock behind a running apply (renovate-rails
+      # sync). A module change re-applies about 113 stacks and can hold it for
+      # over 30 minutes, so wait up to 90, inside the repo's 120-minute timeout.
+      RAILS_APPLY_LOCK_WAIT: "5400"
     commands:
       # ── Forge guard: apply ONLY on the canonical Forgejo forge ──
       # infra is registered in Woodpecker on BOTH the Forgejo canonical repo and
@@ -182,6 +188,24 @@ steps:
         # Sanity check: kubeconfig works
         kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
 
+      # ── Queue for the CI apply lock, then the newest master ──
+      # A push does not cancel a running push pipeline (repo setting
+      # cancel_previous_pipeline_events = pull_request only, since
+      # 2026-12-27): a killed apply lost its state writes and stacks, and 83
+      # of 195 push pipelines on 2026-12-26/27 were killed. Pushes queue here
+      # instead, on the ConfigMap lock woodpecker/infra-apply-lock, held from
+      # here to the state push. A pipeline still waiting when a newer push
+      # pipeline exists stops green: the newer one applies everything since
+      # the last good apply. Once this pipeline holds the lock it moves to the
+      # newest master and picks its stacks there (scripts/renovate-rails,
+      # stage_sync).
+      - |
+        bash scripts/renovate-rails sync
+        if [ -s .superseded ]; then
+          echo "Superseded by push pipeline #$(cat .superseded), which applies this push's changes; nothing applied here."
+          exit 0
+        fi
+
       # ── Detect changed stacks ──
       - |
         PLATFORM_STACKS="dbaas authentik crowdsec monitoring nvidia mailserver cloudflared kyverno metallb redis traefik technitium headscale rbac k8s-portal vaultwarden reverse-proxy metrics-server vpa nfs-csi cnpg sealed-secrets uptime-kuma xray infra-maintenance platform vault reloader descheduler external-secrets"
@@ -240,10 +264,10 @@ steps:
         echo "Diff base: $DIFF_BASE"
         # Apply range (infra#286): from the last commit whose push pipeline
         # applied its whole range, kept in ConfigMap woodpecker/infra-last-applied
-        # (scripts/ci-apply-marker), not from the previous push. Woodpecker
-        # cancels a running push pipeline on each push, and a range from the
-        # previous push left the killed pipeline's stacks unapplied for good
-        # (pipeline #6234, sealed-secrets and traefik, 2026-12-26). DIFF_BASE
+        # (scripts/ci-apply-marker), not from the previous push. A range from
+        # the previous push left a killed or superseded pipeline's stacks
+        # unapplied for good (pipeline #6234, sealed-secrets and traefik,
+        # 2026-12-26). DIFF_BASE
         # stays the push range for the Renovate rails (.diff_base below).
         APPLY_BASE=$(bash scripts/ci-apply-marker base "$DIFF_BASE" HEAD)
         echo "Apply base: $APPLY_BASE"
@@ -476,7 +500,7 @@ steps:
 
       # ── Renovate rails, part 1: gate and snapshot ──
       # Acts only on commits authored by renovate-bot that no pipeline has
-      # verified yet (this push, or one whose pipeline a later push cancelled);
+      # verified yet (this push, or one whose pipeline was superseded);
       # for every other push it finds nothing and returns at once. Gate: the
       # k8s version chain's UPGRADE_GATE_ALERTS plus kured's alertFilterRegexp,
       # waited on for up to 10 minutes; still blocked -> the bump is reverted
@@ -498,19 +522,6 @@ steps:
             cd "stacks/$FIRST_STACK" && terragrunt init --terragrunt-non-interactive -input=false 2>&1 | tail -3 && cd ../..
           fi
         fi
-
-      # ── CI apply lock, then the newest master ──
-      # A Renovate verify pipeline (renovate-verify.yml) runs beside this one
-      # and its revert applies and pushes. The ConfigMap lock
-      # woodpecker/infra-apply-lock keeps the two from applying at once; this
-      # pipeline holds it from here to the state push. Once it holds the
-      # lock it rebases onto the newest master, which can only have gained
-      # commits pushed with the CI skip marker (a revert, an earlier state
-      # push), and applies their stacks too, so it never re-applies a bump a
-      # verify reverted while it waited. A lock held by a pod that is gone is
-      # taken over.
-      - |
-        bash scripts/renovate-rails sync
 
       # ── Apply platform stacks (serial, with Vault advisory locks) ──
       - |
@@ -685,9 +696,8 @@ steps:
       # ci_push) does this for both CI writers to master, this step and the
       # Renovate verify pipeline: fetch, rebase, push, and on a rejected push
       # (master moved) fetch and rebase again, 3 retries. The pushed head
-      # always carries the CI skip marker, so the push starts no pipeline that
-      # would cancel this one before the hand-off below; the next push
-      # pipeline applies what it carries.
+      # always carries the CI skip marker, so the push starts no pipeline;
+      # the next push pipeline applies what it carries.
       #
       # "Nothing staged" does NOT mean "nothing to push". scripts/tg commits a
       # git-stored (Tier-0) state itself during the apply, as
@@ -724,11 +734,12 @@ steps:
 
       # ── Last good apply (infra#286) ──
       # Every stack in this pipeline's range was applied (or failed, and stays
-      # pending) and the state is pushed: the next pipeline diffs from this
-      # commit. A pipeline killed before here leaves the marker where it was,
-      # so the next one applies this range again.
+      # pending) and the state is pushed: the next pipeline diffs from the
+      # commit applied (.apply_head, the newest master when this pipeline took
+      # the apply lock). A pipeline stopped before here leaves the marker where
+      # it was, so the next one applies this range again.
       - |
-        bash scripts/ci-apply-marker save "$CI_COMMIT_SHA"
+        bash scripts/ci-apply-marker save "$(cat .apply_head)"
 
       # ── Red when a stack failed to apply, or a bump could not be handled ──
       - |
