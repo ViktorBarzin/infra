@@ -8,7 +8,7 @@
 - **RAM**: 272 GB DDR4-2400 ECC RDIMM (10 DIMMs, see Memory Layout below)
 - **GPU**: NVIDIA Tesla T4 (PCIe passthrough to k8s-node1)
 - **iDRAC**: 192.168.1.4 (user `root`, password in Vault `secret/viktor#monitoring_idrac_password`)
-- **Disks** (PERC H730 Mini; device, size, VG): `sda` 1.1TB RAID1 SAS, VG `backup`; `sdb` 931GB Samsung SSD, VG `ssd`; `sdc` 10.7TB RAID1 HDD, VG `pve` (every VM disk, etcd, `nfs-data`, the `proxmox-lvm` PVCs); `sdd` 558GB RAID1 SAS, VG `sas` (the `proxmox-lvm-encrypted-sas` PVCs: Postgres, ClickHouse, Garage, MySQL, Redis, Woodpecker CI volumes)
+- **Disks** (PERC H730 Mini; device, size, VG): `sda` 1.1TB RAID1 SAS, VG `backup`; `sdb` 931GB Samsung SSD, VG `ssd`; `sdc` 10.7TB RAID1 HDD, VG `pve` (every VM disk except OPNsense's, etcd, `nfs-data`, the `proxmox-lvm` PVCs); `sdd` 558GB RAID1 SAS, VG `sas` (the `proxmox-lvm-encrypted-sas` PVCs: Postgres, ClickHouse, Garage, MySQL, Redis, Woodpecker CI volumes; and OPNsense VM 100's disk since 2026-12-27)
 - **NFS server**: Proxmox host serves NFS directly. HDD NFS: `/srv/nfs` on ext4 LV `pve/nfs-data` (2TB). SSD NFS: `/srv/nfs-ssd` on ext4 LV `ssd/nfs-ssd-data` (200GB). Exports use `async` mode (safe with UPS + databases on block storage). TrueNAS (10.0.10.15) decommissioned.
 - **Proxmox access**: `ssh root@192.168.1.127`
 
@@ -93,7 +93,7 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 
 | VMID | Name | Status | CPUs | RAM | Network | Disk | Notes |
 |------|------|--------|------|-----|---------|------|-------|
-| 100 | opnsense | running | 8 | 8GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20, vmbr0:vlan30 | 32G | Gateway/firewall (replaced pfsense); WAN 172.31.255.2/30 on vmbr0 |
+| 100 | opnsense | running | 8 | 8GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20, vmbr0:vlan30 | 32G | Gateway/firewall (replaced pfsense); WAN 172.31.255.2/30 on vmbr0. Disk on `sas-lvm` since 2026-12-27 (`stacks/opnsense`), so its boot does not wait on `sdc` |
 | 102 | devvm | running | 32 | 32GB | vmbr1:vlan10 | 328G | Development VM + t3code Workstation host. Sizes re-read from `qm config 102` on 2026-11-11; disk grown 228G -> 328G live on 2026-12-05 (`qm resize 102 scsi0 +100G`, then in the guest `growpart /dev/sda 3`, `pvresize /dev/sda3`, `lvextend -r -l +100%FREE ubuntu-vg/ubuntu-lv`, no reboot); the same shape is the default of `modules/proxmox-devvm`, which builds drill copies (`docs/runbooks/devvm-drill.md`). 14G swap (8G /swapfile + 6G /swapfile2, grown 2026-06-10; swappiness=10). Capacity budget: ~4-5G RAM/active user, max ~3-4 concurrent active Claude sessions. NOT Terraform-managed. Disk controller: `virtio-scsi-single` + `scsi0 iothread=1,aio=threads` staged 2026-06-11 after the QEMU I/O stall (was `scsihw: lsi`, the only VM on the legacy path — see `docs/post-mortems/2026-06-11-devvm-qemu-io-stall.md`); applies at next cold stop→start. Since 2026-12-17 a second disk: `scsi2` 40G on `local-lvm` (serial `devvm-t3data`), T3's databases; `docs/runbooks/devvm-t3-data.md`. The SSD read cache disk `scsi1` was removed on 2026-12-21. |
 | 103 | home-assistant | running | 8 | 8GB | vmbr0 | 64G | HA Sofia, disk `ssd:vm-103-disk-0` (Samsung 850 EVO, no RAID) since 2026-11-11, net0(vlan10) disabled, SSH: vbarzin@192.168.1.8 |
 | 105 | pbs | stopped | 16 | 8GB | vmbr1:vlan10 | 32G | Proxmox Backup (unused) |

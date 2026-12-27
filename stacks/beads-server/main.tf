@@ -776,7 +776,10 @@ resource "kubernetes_config_map" "workbench_store" {
       connectionUrl    = "mysql://beads@dolt.beads-server.svc.cluster.local:3306/code"
       hideDoltFeatures = false
       useSSL           = false
-      type             = "Mysql"
+      # The stored value of the DatabaseType enum (lowercase), not its GraphQL
+      # name "Mysql": the API cannot serialise "Mysql" back out, and the page
+      # then shows 'Enum "DatabaseType" cannot represent value: "Mysql"'.
+      type = "mysql"
     }])
   }
 }
@@ -809,6 +812,11 @@ resource "kubernetes_deployment" "workbench" {
       metadata {
         labels = {
           app = "dolt-workbench"
+        }
+        annotations = {
+          # seed-config copies the store only at pod start, so a store change
+          # rolls the pod.
+          "checksum/workbench-store" = sha1(kubernetes_config_map.workbench_store.data["store.json"])
         }
       }
       spec {
@@ -885,9 +893,14 @@ resource "kubernetes_deployment" "workbench" {
             name  = "NODE_OPTIONS"
             value = "--dns-result-order=ipv4first"
           }
+          # The GraphQL URL the BROWSER uses. The page reads it at runtime from
+          # the workbench's /api/config, so it must be the same-origin /graphql
+          # route (module.ingress_graphql); localhost:9002 makes every browser
+          # call fail with connection refused. Server-side rendering uses
+          # INTERNAL_GRAPHQLAPI_URL instead.
           env {
             name  = "GRAPHQLAPI_URL"
-            value = "http://localhost:9002/graphql"
+            value = "/graphql"
           }
 
           volume_mount {

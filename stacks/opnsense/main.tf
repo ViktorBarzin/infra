@@ -7,8 +7,9 @@
 #   - the stack holds this one VM;
 #   - the token (Vault secret/opnsense pve_api_token, user
 #     terraform-opnsense@pve, privilege-separated) has the TFOpnsense role on
-#     /vms/100, /storage/local, /storage/local-lvm, /nodes/pve and
-#     /sdn/zones/localnetwork only;
+#     /vms/100, /storage/local, /storage/local-lvm, /storage/sas-lvm,
+#     /nodes/pve and /sdn/zones/localnetwork only (playbooks/pve-host.yml,
+#     tag opnsense-tf);
 #   - prevent_destroy on the VM.
 #
 # The root terragrunt.hcl declares the local name "proxmox" for the telmate
@@ -115,9 +116,17 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
     }
   }
 
+  # The disk is on the SAS mirror (VG sas), not the HDD mirror (local-lvm)
+  # that every other guest boots from. At the 2026-12-26 host restart all
+  # guests booted from the HDD at once and OPNsense took 582 s to start Kea:
+  # Kea alone took 3 min to load, and master had no IPv4 for 600 s. The SAS
+  # mirror holds the database volumes, whose pods start only after the nodes
+  # are Ready, so it is idle while the router boots. OPNsense writes about
+  # 70 kB/s there in normal running. Not the `ssd` VG: one unmirrored disk,
+  # and thick LVM, to which PVE cannot move an io_uring disk of a running VM.
   disk {
     interface    = "scsi0"
-    datastore_id = "local-lvm"
+    datastore_id = "sas-lvm"
     import_from  = local.nano_volid
     size         = 32
     discard      = "on"

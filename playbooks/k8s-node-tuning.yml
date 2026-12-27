@@ -2000,6 +2000,11 @@
 #     apt-daily-upgrade (2 min 15 s) ran at +3442 s. They now wait for their
 #     next slot. Missing one daily or weekly run after a host restart costs
 #     nothing.
+#   * Image pull records of deleted images. The kubelet reads every record
+#     before it registers, and the age-based image GC never deletes them
+#     (kubernetes/kubernetes#145408): node3 spent 190 s and node5 about 490 s
+#     on that read. A kubelet ExecStartPre deletes the records whose image is
+#     gone (playbooks/files/k8s-node/kubelet-prune-pull-records).
 #
 # Nothing here restarts a running service except the masked ones, which stop.
 # The waits change at the next boot.
@@ -2110,6 +2115,42 @@
           [Unit]
           Wants=containerd.service
           After=containerd.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+      tags: boot
+
+    # Workaround for kubernetes/kubernetes#145408: the age-based image GC
+    # leaves the pull records of the images it deletes, and the kubelet reads
+    # every record before it registers. Remove the next three tasks, and the
+    # two files from the nodes, when the kubelet in use prunes them itself.
+    #
+    # The prune reads the image list through crictl. kubeadm 1.35 no longer
+    # depends on cri-tools, so nodes built since (node4, node5) had none.
+    - name: crictl is installed
+      ansible.builtin.apt:
+        name: cri-tools
+        state: present
+      tags: boot
+
+    - name: Install the pull record prune
+      ansible.builtin.copy:
+        src: files/k8s-node/kubelet-prune-pull-records
+        dest: /usr/local/sbin/kubelet-prune-pull-records
+        owner: root
+        group: root
+        mode: "0755"
+      tags: boot
+
+    - name: The kubelet prunes stale pull records before it starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet.service.d/40-prune-pull-records.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          # "-": a failed prune never stops the kubelet from starting.
+          [Service]
+          ExecStartPre=-/usr/local/sbin/kubelet-prune-pull-records
         owner: root
         group: root
         mode: "0644"

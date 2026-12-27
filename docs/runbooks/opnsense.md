@@ -4,7 +4,7 @@ OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `d
 
 | | |
 |---|---|
-| VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB `local-lvm`, `stacks/opnsense` (Terraform, bpg/proxmox) |
+| VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB on `sas-lvm` (the SAS mirror, VG `sas`; moved off the `sdc` HDD mirror on 2026-12-27 so the router boots without the other guests' disk load), `stacks/opnsense` (Terraform, bpg/proxmox) |
 | Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter, os-qemu-guest-agent (os-squid was removed on 2026-12-15; the playbook's `squid` area keeps it absent) |
 | Addresses | WAN 172.31.255.2/30 on the transit link to the Sofia Flint (ADR-0049, since 2026-12-16; 192.168.1.2/24 before), fdfe:e989:d3ce:1::1 and the alias 2001:470:5a7f:1::2/128 (a `/64` here gets advertised to the household by radvd), IPv6 gateway `FLINT_GWv6` = the Flint's link-local fe80::2aee:52ff:fe56:8344, VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
 | GUI | https://opnsense.viktorbarzin.me (Authentik, then OPNsense login as root); on the LAN `https://10.0.10.1:8443` |
@@ -120,7 +120,7 @@ The Proxmox host runs commands inside OPNsense through `qm guest exec 100`, whic
 - **In the guest**: plugin os-qemu-guest-agent, area `qemu_guest_agent`. No RPC is blocked. Its boot hook loads `virtio_console`, and rc starts `qemu-ga` on `/dev/vtcon/org.qemu.guest_agent.0`. OPNsense's own installer (`firmware/install.sh`) refuses any plugin while the core lags the repository, so the area runs `pkg install` after a dry run that must show only new packages, then registers the plugin as `install.sh` does.
 - **On the host**: `agent { enabled = true }` in `stacks/opnsense`, with `wait_for_ip` disabled so a refresh never waits on the agent, and `reboot_after_update = false` so no apply restarts the firewall.
 
-QEMU adds the agent's virtio-serial port only when the VM process starts. The flag was set on 2026-12-26 with VM 100 running, so it sits in the VM's pending config (`qm pending 100`) and the agent answers from the next cold start: a host restart (`docs/runbooks/proxmox-host-restart.md`), or `qm shutdown 100 && qm start 100`, which takes the homelab's routing down for about a minute. A reboot from inside OPNsense keeps the old QEMU process and does not activate it. After that start:
+QEMU adds the agent's virtio-serial port only when the VM process starts. A change to the agent flag on a running VM therefore sits in its pending config (`qm pending 100`) until the next cold start: a host restart (`docs/runbooks/proxmox-host-restart.md`), or `qm shutdown 100 && qm start 100`, which takes the homelab's routing down for about 2 minutes. Run that from a process on the host (`systemd-run`), because an SSH session from the devvm goes through OPNsense and drops with it. A reboot from inside OPNsense keeps the old QEMU process and does not apply the change. To check the agent:
 
 ```sh
 ssh root@192.168.1.127 'qm agent 100 ping && qm guest exec 100 -- sh -c "configctl qemuguestagent status"'

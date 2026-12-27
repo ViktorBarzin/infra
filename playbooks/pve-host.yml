@@ -1459,6 +1459,65 @@
       when: pve_devvm_tf_acl_script.stat.exists
       tags: devvm-tf
 
+    # ---- OPNsense Terraform token (stacks/opnsense) -------------------------
+    # stacks/opnsense owns the hardware of VM 100 with the privilege-separated
+    # token terraform-opnsense@pve!tf (Vault secret/opnsense pve_api_token).
+    # Its role TFOpnsense applies only on VM 100, the storages that hold its
+    # image and disk, the node and the bridge zone (ADR-0038). The user, the
+    # token and the grants were made by hand at the 2026-11 cutover; these
+    # tasks keep the role and the grants in code. sas-lvm was added on
+    # 2026-12-27, when the disk moved off the HDD mirror (stacks/opnsense).
+    - name: Read the PVE roles and ACLs for the OPNsense token
+      ansible.builtin.command: "pvesh get {{ item }} --output-format json"
+      loop: [/access/roles, /access/acl]
+      register: pve_opnsense_access
+      changed_when: false
+      check_mode: false
+      tags: opnsense-tf
+
+    - name: Declare the TFOpnsense role
+      ansible.builtin.command: >-
+        pveum role {{ 'modify' if 'TFOpnsense' in (pve_opnsense_access.results[0].stdout | from_json | map(attribute='roleid')) else 'add' }}
+        TFOpnsense --privs {{ pve_opnsense_tf_privs | join(',') }}
+      when: >-
+        'TFOpnsense' not in (pve_opnsense_access.results[0].stdout | from_json | map(attribute='roleid'))
+        or ((pve_opnsense_access.results[0].stdout | from_json | selectattr('roleid', 'equalto', 'TFOpnsense') | first).privs.split(',') | sort)
+           != (pve_opnsense_tf_privs | sort)
+      vars:
+        pve_opnsense_tf_privs:
+          - Datastore.AllocateSpace
+          - Datastore.AllocateTemplate
+          - Datastore.Audit
+          - SDN.Use
+          - Sys.AccessNetwork
+          - Sys.Audit
+          - VM.Allocate
+          - VM.Audit
+          - VM.Config.CDROM
+          - VM.Config.CPU
+          - VM.Config.Cloudinit
+          - VM.Config.Disk
+          - VM.Config.HWType
+          - VM.Config.Memory
+          - VM.Config.Network
+          - VM.Config.Options
+          - VM.Console
+          - VM.PowerMgmt
+      tags: opnsense-tf
+
+    - name: Grant TFOpnsense where it is missing
+      ansible.builtin.command: >-
+        pveum acl modify {{ item.0 }} --roles TFOpnsense
+        {{ '--tokens' if '!' in item.1 else '--users' }} '{{ item.1 }}' --propagate 1
+      loop: "{{ ['/vms/100', '/storage/local', '/storage/local-lvm', '/storage/sas-lvm', '/nodes/pve', '/sdn/zones/localnetwork']
+                | product(['terraform-opnsense@pve', 'terraform-opnsense@pve!tf']) | list }}"
+      when: >-
+        (pve_opnsense_access.results[1].stdout | from_json
+         | selectattr('path', 'equalto', item.0)
+         | selectattr('ugid', 'equalto', item.1)
+         | selectattr('roleid', 'equalto', 'TFOpnsense') | list | length) == 0
+      tags: opnsense-tf
+
     # ---- Infra (stacks/infra-map) read-only token --------------------------
     # Infra draws the Proxmox guests with their NICs and Bridges. Its token
     # gets the built-in role PVEAuditor (audit privileges only, no change and
