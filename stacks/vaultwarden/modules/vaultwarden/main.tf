@@ -9,7 +9,7 @@ resource "kubernetes_namespace" "vaultwarden" {
     labels = {
       "istio-injection" : "disabled"
       tier            = var.tier
-      "restart-group" = "2-must-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

@@ -15,9 +15,11 @@ resource "kubernetes_namespace" "beads" {
     name = "beads-server"
     labels = {
       tier = local.tiers.aux
-      # Group 2, not 4: presence keeps its claims in this Dolt, so it must be
-      # back early in a release (spec 007, cli.presence).
-      "restart-group" = "2-must-have"
+      # 2-user-facing, not 3-nice-to-have: presence keeps its claims in this
+      # Dolt, so it must be back early in a release (spec 007, cli.presence),
+      # and every session's bd and presence calls need it on a full cluster
+      # (Viktor, 2026-12-27).
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

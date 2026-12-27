@@ -10,7 +10,7 @@ resource "kubernetes_namespace" "aiostreams" {
       # The module's own tier, which its pods already carry; the namespace
       # lacked it, so Kyverno injected no priority class (found 2026-10-02).
       tier            = var.tier
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

@@ -20,7 +20,7 @@ resource "kubernetes_namespace" "shlink" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.aux
-      "restart-group" = "3-user-facing"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

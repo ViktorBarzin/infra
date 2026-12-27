@@ -25,7 +25,7 @@ resource "kubernetes_namespace" "coturn" {
     name = "coturn"
     labels = {
       tier            = local.tiers.edge
-      "restart-group" = "3-user-facing"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

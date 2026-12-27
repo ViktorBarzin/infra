@@ -22,7 +22,7 @@ resource "kubernetes_namespace" "pg_restore_test" {
     name = "pg-restore-test"
     labels = {
       tier            = "4-aux"
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

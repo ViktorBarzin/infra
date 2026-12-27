@@ -41,7 +41,7 @@ resource "kubernetes_namespace" "servarr" {
     name = "servarr"
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

@@ -48,7 +48,7 @@ It must be later than the end of some base backup
 
 Bootstrap a scratch Cluster next to the live one, then copy out what you need.
 Make a scratch namespace with the `tier: 4-aux` and `restart-group:
-4-nice-to-have` labels, or reuse `pg-restore-test` between Thursday runs. The
+3-nice-to-have` labels, or reuse `pg-restore-test` between Thursday runs. The
 ObjectStore must be in the Cluster's namespace; copy the live one with the
 same Secret, or serve the off-host copy (next section).
 

@@ -50,7 +50,7 @@ func (b rsBatch) line(i, of int) string {
 // by name with forgejo first, packed greedily into batches of at most
 // rsBatchMax workloads. A namespace over rsBatchMax is a batch alone, and
 // uptime-kuma is the last batch. A held namespace in group 1 comes first;
-// one with no group comes after group 4.
+// one with no group comes after group 3.
 func rsBatches(nss []rsNamespace) []rsBatch {
 	byGroup := map[rsGroup][]rsNamespace{}
 	var last []rsNamespace
@@ -62,7 +62,7 @@ func rsBatches(nss []rsNamespace) []rsBatch {
 		byGroup[n.Group] = append(byGroup[n.Group], n)
 	}
 	var out []rsBatch
-	for _, g := range []rsGroup{rsCritical, rsMustHave, rsUserFacing, rsNiceToHave, rsNoGroup} {
+	for _, g := range []rsGroup{rsCritical, rsUserFacing, rsNiceToHave, rsNoGroup} {
 		list := byGroup[g]
 		sort.Slice(list, func(i, j int) bool {
 			fi, fj := list[i].Name == rsFirstRelease, list[j].Name == rsFirstRelease
@@ -334,7 +334,7 @@ func rsReleaseDryRun(ctx context.Context, env rsEnv, o rsReleaseOpts, held []rsN
 		rsPrintChecks(out, "  ", rsGate(ctx, env.Kube))
 	}
 	if len(held) == 0 {
-		fmt.Fprintln(out, "No namespace is in groups 2 to 4, so there is nothing to release.")
+		fmt.Fprintln(out, "No namespace is in groups 2 and 3, so there is nothing to release.")
 		return nil
 	}
 	batches := rsBatches(held)

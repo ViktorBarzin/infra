@@ -50,7 +50,7 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   before the rest (infra#329). docker-registry can start late because each
   node's image mirror falls back to the upstream registry.
 - **Apps come back in waves**: `homelab restart hold` holds the apps of
-  restart groups 2 to 4 at 0 before the shutdown, so they do not start
+  restart groups 2 and 3 at 0 before the shutdown, so they do not start
   with the host and group 1 gets the disk first. After the boot,
   `homelab restart release` waits for group 1, then brings back groups 2,
   3 and 4 in batches. Design: `docs/architecture/restart-waves.md`.
@@ -193,7 +193,7 @@ down too:
 
 ## 3. Hold and shut down (agent)
 
-1. Hold the apps of restart groups 2 to 4 at 0. Run it right before the
+1. Hold the apps of restart groups 2 and 3 at 0. Run it right before the
    shutdown: the apps are down for their users from here.
    ```sh
    homelab restart hold --auto-release
@@ -207,7 +207,7 @@ down too:
    Before it annotates anything, it starts quiet mode until the hold's
    end time (section 2).
    It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
-   namespace in groups 2 to 4. Within 30 s the operator scales each
+   namespace in groups 2 and 3. Within 30 s the operator scales each
    Deployment and StatefulSet there to 0, suspends each CronJob, and
    records each count on the workload. `hold` waits up to 5 min for that.
    If it names workloads that are not at 0, those start with the host as
@@ -290,7 +290,7 @@ because presence keeps its claims there.
    the stuck `fstrim` described under "When the recovery stalls". It kills
    one that runs over 1 min on a path that is not a mount point, and
    prints the node, PID and path.
-3. Then it releases group 2, then 3, then 4, in batches of at most 40
+3. Then it releases group 2, then 3, in batches of at most 40
    workloads, `forgejo` first in its group and `uptime-kuma` last. Each
    batch waits up to 5 min until
    its Deployments and StatefulSets are Ready. It names the late ones and
@@ -378,7 +378,7 @@ the others:
   It does not wait for workloads to stop, and says so in one line. With
   `--auto-release` the marker keeps its boot IDs and takes the new end
   time. Without the flag, `hold` removes the marker, and you run `release`
-  yourself. `hold` names each namespace in groups 2 to 4 that carries no
+  yourself. `hold` names each namespace in groups 2 and 3 that carries no
   hold, and then exits non-zero. If the timer is already running
   `release`, `hold` fails with "another homelab restart hold or release is
   running": stop the timer as section 5 says, run `hold`, then start the
@@ -437,7 +437,7 @@ POST to the last done check.
   `vault status -format=json` before anything restarts Vault.
 - Rows up to 2026-12-26 come from the retired restart watcher, whose
   "all targets back" meant group 1 was back. From then on, read "nodes
-  Ready" and "apps released" from the thread. The apps of groups 2 to 4
+  Ready" and "apps released" from the thread. The apps of groups 2 and 3
   are back at "Done checks green".
 
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
@@ -450,7 +450,7 @@ POST to the last done check.
 `hold` and `release` work the same with the host up, so a rehearsal tests
 them and the start order of the apps. It does not test the VM boot, the
 group 1 checks on cold nodes, or the stuck `fstrim`, which needs a node
-reboot. The apps of groups 2 to 4 are down for about an hour, so run it at
+reboot. The apps of groups 2 and 3 are down for about an hour, so run it at
 night.
 
 1. Run `homelab restart check`, and save `homelab restart status`.
