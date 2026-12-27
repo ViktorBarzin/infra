@@ -167,9 +167,19 @@ sudo systemctl start t3-autoupdate.service   # runs in its own cgroup, isolated 
    the path it installs Chrome under, update that file and re-run the playbook.
    `t3 browser setup --base-dir ~/.t3`, run without sudo, says whether the host is
    ready and changes nothing.
+   `t3-preview-pin.service` keeps each user's newest browser, its libraries and
+   the fonts locked in page cache, because `html_preview` gives the browser a
+   fixed 20 s to start and a cold start on a saturated devvm disk takes longer.
+   It follows a new browser version within 5 minutes; if a build moves the
+   browser out of `~/.t3/tools/chrome-headless-shell/<platform>/<version>/`,
+   update `playbooks/files/devvm/t3-preview-pin` and its test
+   (`bash playbooks/files/devvm/t3-preview-pin-test.sh`).
 4. **Machine policy**: the devvm playbook installs `/etc/t3code/policy.json`,
    which locks `enableProviderUpdateChecks` on and `autoUpdateProviders` off for
-   every T3 server. T3 refuses to start when it cannot decode that file, and it
+   every T3 server, and hides models the Agent subscription does not serve yet
+   through `providerModelPreferences` (the playbook comment names when to remove
+   each). A server reads the file only when it starts, and `t3 policy show`
+   says whether the running one loaded the current file. T3 refuses to start when it cannot decode that file, and it
    rejects keys it does not know. The gate's throwaway serve reads the same file,
    so a build that rejects it fails the gate. Then fix the policy in the
    playbook, re-run it, and clear the freeze.
