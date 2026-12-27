@@ -260,3 +260,18 @@ Not worth cutting: etcd about 15 GB/day is the cluster's database. Container log
 - The device totals here agree with the LV sums to within 3.3 GB/day on sdc and 0.2 on sdd. Use a single-boot window and the `dm-N` stability check, or the per-LV numbers are wrong.
 - The thin pool's `data` and `data_tdata` LV names exist in both VG `pve` and VG `sas`, and `data` also exists in VG `backup`. Group by `vg_name` as well as `lv_name`.
 - Woodpecker's server and agents restarted 11-15 times on 12-26. Retried pipelines add to the CI writes above.
+
+## 6. Corrections, measured 2026-12-27
+
+Three estimates in sections 3 and 5 did not hold up when measured directly.
+
+| Claim | Measurement | Result |
+|---|---|---|
+| Each finished cronjob pod costs about 35 MB, 60-110 GB/day in total | Writes to each node's root disk by pod cgroups, on all five workers for 6 minutes (00:40-00:46 UTC). Pods alive at both ends counted separately from pods that started or ended in between | node5 started 29 pods, which wrote 24 MB together. node3 started 5, which wrote 2 MB. **A short job costs under 1 MB**, so slowing or merging cronjobs saves about 3 GB/day at most. Not done |
+| Image churn from the 7-day image GC, 10-25 GB/day | kubelet `Removing image` lines and containerd `stop pulling image ... bytes read` on node5, up 17 h | kubelet removed **0** images. containerd downloaded 2.8 GB, almost all new versions or a pod's first start on that node. Raising `imageMaximumGCAge` would not change this. Not done |
+| Each infra pipeline downloads about 0.6 GB of providers | `ci/Dockerfile` | The providers are baked into the image's plugin cache since 2026-12-10 (`4a56e46ac`). The claim does not apply |
+| containerd's metadata database rewrites much per pod | `strace` of containerd's `pwrite64` and `fdatasync` on node4 for 330 s | `meta.db` 1.2 MB and the snapshotter's `metadata.db` 0.3 MB in 330 s. Not a large writer |
+
+What the same 6-minute run did show: node4's root disk took 4.9 GB, 4.2 GB of it from pods that ran through the whole window, while the other four nodes took 75-298 MB each. The burst ended before a per-pod sample, so the pod is not named here. node4 is a CI node, and the CI build cache and runner work folders moved off the node disks on 2026-12-26 (`00f3a3507`, `fb045ed52`, `a77501ea5`). The next measurement of the CI nodes should come after those changes have run for a full day.
+
+Container logs, measured as `/var/log/pods` growth over 60 s on every node: Traefik 0.93 GB/day on node4 and 0.14-0.15 on the others, every other pod 0.2 GB/day or less.

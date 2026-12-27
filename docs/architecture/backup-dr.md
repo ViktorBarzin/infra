@@ -92,8 +92,12 @@ Last updated: 2026-12-26
 > The six step timers are disabled (`DISABLED_TIMERS` in
 > `scripts/ci/pve-scripts-sync.sh`). daily-backup, offsite-sync-backup and
 > lvm-pvc-snapshot moved to the idle IO class like nfs-mirror and
-> devvm-home-backup. If the cluster API is down the dumps are skipped and the
-> host steps still run. A dump whose Job cannot be created is tried again
+> devvm-home-backup. The chain checks the cluster API's `/readyz` every 30 s
+> for up to 20 minutes (`NIGHTLY_CHAIN_API_TRIES`, 41 checks) before it gives
+> up on the dumps. etcd shares the HDD with bulk IO, and on 2026-12-27 its
+> timeouts from 00:00:01 to 00:00:08 failed the single check then in place,
+> so that night had no dumps. If the API is still not ready after the wait,
+> the dumps are skipped and the host steps still run. A dump whose Job cannot be created is tried again
 > every 180 s, 5 tries in all (`NIGHTLY_CHAIN_START_TRIES`,
 > `NIGHTLY_CHAIN_RETRY_DELAY`), while the other dumps go on. Before
 > 2026-11-12 a failed start was final: that night the host lost its route to
