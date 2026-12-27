@@ -552,7 +552,7 @@ other infra cron lives:
 
 | Run | How it starts |
 |---|---|
-| Scheduled run | cron `ci-scheduled`, `7 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
+| Scheduled run | cron `ci-scheduled`, `0 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
 | Run now (agents, fixer) | `POST /api/repos/1/pipelines` with `{"branch": "master", "variables": {"PIPELINE": "ci-run"}}` |
 | Run now (emo) | Woodpecker's "Run pipeline" button on repo 82 (no variables) |
 

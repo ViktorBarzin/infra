@@ -53,7 +53,7 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 ## Architecture
 - Kubernetes (6 nodes, v1.35) on Proxmox VMs; 100+ stacks in `stacks/<service>/`, each with its own encrypted state. `stacks/platform/` is an empty shell.
 - Domains: public `viktorbarzin.me` (Cloudflare), internal `viktorbarzin.lan` (Technitium). kubectl onboarding: `https://k8s-portal.viktorbarzin.me`.
-- Woodpecker applies infra master hourly (the Scheduled run at :07) or at once on request (`homelab ci run`, `homelab work land --now`); a push starts nothing (ADR-0064). `homelab ci status` says whether a commit is applied.
+- Woodpecker applies infra master hourly (the Scheduled run at :00) or at once on request (`homelab ci run`, `homelab work land --now`); a push starts nothing (ADR-0064). `homelab ci status` says whether a commit is applied.
 - **CI compute is external (ADR-0002).** Builds, tests, lint and releases run on GitHub Actions through each repo's GitHub mirror. In-cluster pipelines only do steps that need the cluster (deploys, applies, certbot); add no build or test pipeline in the cluster. The one exception, `.woodpecker/gha-runner.yml`, runs GitHub workflows on self-hosted runners once private minutes run out (`docs/architecture/ci-cd.md`).
 - After a push that fires a build chain, watch it through (GHA run, Woodpecker deploy, rollout) and check the live state.
 
@@ -67,7 +67,7 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 ## Operations
 - **`homelab` CLI** (source `cli/`): `homelab manifest` lists every verb, tagged read or write. `homelab tf apply` claims presence for you. Docs: `cli/README.md`, `docs/agents/homelab-cli.md`.
 - **Maintenance window** (Sofia R730 off): `homelab maintenance check|start|end|abort|purge`. While it is open, `scripts/tg` and `first-party-deploy` refuse to run. `docs/runbooks/maintenance-window.md`.
-- **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when evicted pods would go Pending and switches CNPG and Vault primaries off first.
+- **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when a critical or user-facing pod would go Pending and switches CNPG and Vault primaries off first.
 - **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
 - **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
 - **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.

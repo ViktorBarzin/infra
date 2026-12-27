@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,15 +48,30 @@ func TestJudgeInfraCommit(t *testing.T) {
 func TestNextScheduledRun(t *testing.T) {
 	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 27, h, m, s, 0, time.UTC) }
 	for _, c := range []struct{ now, want time.Time }{
-		{at(14, 0, 0), at(14, 7, 0)},
-		{at(14, 6, 59), at(14, 7, 0)},
-		{at(14, 7, 0), at(15, 7, 0)},
-		{at(14, 51, 0), at(15, 7, 0)},
-		{at(23, 30, 0), time.Date(2026, 12, 28, 0, 7, 0, 0, time.UTC)},
+		{at(14, 0, 0), at(15, 0, 0)},
+		{at(13, 59, 59), at(14, 0, 0)},
+		{at(14, 7, 0), at(15, 0, 0)},
+		{at(23, 30, 0), time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)},
 	} {
 		if got := nextScheduledRun(c.now); !got.Equal(c.want) {
 			t.Errorf("nextScheduledRun(%s) = %s, want %s", c.now.Format("15:04:05"), got.Format("Jan 2 15:04"), c.want.Format("Jan 2 15:04"))
 		}
+	}
+}
+
+// The minute the CLI prints must be the minute the cron ci-scheduled fires,
+// which stacks/woodpecker/main.tf sets.
+func TestScheduleMinuteMatchesTheCron(t *testing.T) {
+	tf, err := os.ReadFile("../stacks/woodpecker/main.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`name = "ci-scheduled", schedule = "(\d+) \* \* \* \*"`).FindSubmatch(tf)
+	if m == nil {
+		t.Fatal(`stacks/woodpecker/main.tf has no hourly cron "ci-scheduled"`)
+	}
+	if got, _ := strconv.Atoi(string(m[1])); got != infraScheduleMinute {
+		t.Errorf("cron ci-scheduled fires at minute %d, infraScheduleMinute is %d", got, infraScheduleMinute)
 	}
 }
 

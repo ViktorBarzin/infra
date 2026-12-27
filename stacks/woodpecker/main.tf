@@ -414,7 +414,7 @@ locals {
   # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left alone.
   woodpecker_crons = [
     # The Scheduled run (ADR-0064): every Pending stack, hourly.
-    { repo = "1", name = "ci-scheduled", schedule = "7 * * * *", enabled = true },
+    { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
     { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
     { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
     { repo = "1", name = "renovate-rails-redispatch", schedule = "47 * * * *", enabled = true },

@@ -724,3 +724,142 @@ func TestIngestRecordsEachBatchWithoutRewritingTheStateFile(t *testing.T) {
 		t.Fatalf("final state %+v, want the whole file", fs)
 	}
 }
+
+// Claude Code moves a session's files to another project directory when the
+// session enters or leaves a worktree. The lines already stored are not sent
+// again under the new path: only what was appended after the move is, and a
+// second run sends nothing. Before 2026-12-27 each move sent the whole
+// transcript again, ~23% of claude.blocks.
+func TestIngestDoesNotResendAMovedSession(t *testing.T) {
+	fake := &fakeClickHouse{}
+	srv := httptest.NewServer(fake.handler(t))
+	defer srv.Close()
+
+	homes := t.TempDir()
+	projects := filepath.Join(homes, "emo", ".claude", "projects")
+	oldProj := filepath.Join(projects, "-home-emo-code")
+	newProj := filepath.Join(projects, "-home-emo-code--worktrees-x")
+	sess := "5e55"
+	if err := os.MkdirAll(filepath.Join(oldProj, sess, "subagents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendTo := func(p, s string) {
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(s)
+		f.Close()
+	}
+	write(filepath.Join(oldProj, sess+".jsonl"), `{"type":"user","timestamp":"2026-10-01T10:00:00Z"}`+"\n"+`{"type":"assistant","timestamp":"2026-10-01T10:00:01Z"}`+"\n")
+	write(filepath.Join(oldProj, sess, "subagents", "agent-a1.jsonl"), `{"type":"assistant","timestamp":"2026-10-01T10:00:05Z"}`+"\n")
+
+	cfg := ingestConfig{
+		HomesRoot: homes,
+		StatePath: filepath.Join(t.TempDir(), "state.json"),
+		DB:        dbConn{URL: srv.URL, User: "ingest", Password: "pw"},
+		Budget:    1 << 20,
+	}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fake.rows("lines_in")); n != 3 {
+		t.Fatalf("first run: want 3 lines, got %d", n)
+	}
+
+	move := func(from, to string) {
+		if err := os.Rename(filepath.Join(from, sess+".jsonl"), filepath.Join(to, sess+".jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(from, sess), filepath.Join(to, sess)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newLines := func(before int) []map[string]any { return fake.rows("lines_in")[before:] }
+
+	// Moved, then one line appended to the main transcript: only that line
+	// is sent, under the new project and path.
+	move(oldProj, newProj)
+	appendTo(filepath.Join(newProj, sess+".jsonl"), `{"type":"user","timestamp":"2026-10-01T10:01:00Z"}`+"\n")
+	before := len(fake.rows("lines_in"))
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := newLines(before)
+	if len(got) != 1 {
+		t.Fatalf("after the move: want only the appended line, got %d: %v", len(got), got)
+	}
+	if got[0]["project"] != "-home-emo-code--worktrees-x" || got[0]["file"] != filepath.Join(newProj, sess+".jsonl") || got[0]["byte_offset"].(float64) != 107 {
+		t.Fatalf("appended line has the wrong identity: %v", got[0])
+	}
+
+	// A second run with nothing changed sends nothing.
+	before = len(fake.rows("lines_in"))
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := newLines(before); len(got) != 0 {
+		t.Fatalf("second run re-sent %d lines: %v", len(got), got)
+	}
+
+	// Moved back to the first project directory: nothing is sent again.
+	move(newProj, oldProj)
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := newLines(before); len(got) != 0 {
+		t.Fatalf("moving back re-sent %d lines: %v", len(got), got)
+	}
+}
+
+// A session file at a new path whose start differs from the stored copy (not
+// the same transcript) is sent whole, even when an old path of the same name
+// is gone.
+func TestIngestSendsADifferentFileAtAMovedPathWhole(t *testing.T) {
+	fake := &fakeClickHouse{}
+	srv := httptest.NewServer(fake.handler(t))
+	defer srv.Close()
+
+	homes := t.TempDir()
+	projects := filepath.Join(homes, "emo", ".claude", "projects")
+	oldProj := filepath.Join(projects, "-home-emo-code")
+	newProj := filepath.Join(projects, "-home-emo-other")
+	for _, d := range []string{oldProj, newProj} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldFile := filepath.Join(oldProj, "5e55.jsonl")
+	if err := os.WriteFile(oldFile, []byte(`{"type":"user","timestamp":"2026-10-01T10:00:00Z"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ingestConfig{
+		HomesRoot: homes,
+		StatePath: filepath.Join(t.TempDir(), "state.json"),
+		DB:        dbConn{URL: srv.URL, User: "ingest", Password: "pw"},
+		Budget:    1 << 20,
+	}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(oldFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newProj, "5e55.jsonl"), []byte(`{"type":"user","timestamp":"2026-10-02T10:00:00Z"}`+"\n"+`{"type":"user","timestamp":"2026-10-02T10:00:01Z"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(fake.rows("lines_in")); n != 3 {
+		t.Fatalf("want 1 + 2 lines, got %d", n)
+	}
+}
