@@ -131,7 +131,9 @@ module.exports = {
   automergeType: 'branch',
   ignoreTests: true,
   rebaseWhen: 'behind-base-branch',
-  dependencyDashboard: true,
+  // No Dependency Dashboard issue in the app repos (Viktor, 2026-12-27). The
+  // title stays so Renovate closes each repo's old "Renovate dashboard" issue.
+  dependencyDashboard: false,
   dependencyDashboardTitle: 'Renovate dashboard',
   separateMajorMinor: true,
   commitBody:
@@ -151,6 +153,16 @@ module.exports = {
       matchDatasources: ['npm'],
       matchPackageNames: ['!@viktorbarzin/**'], // only a negation: every npm package except ours
       minimumReleaseAge: '3 days',
+    },
+    {
+      description:
+        "Minor and patch updates of an app's npm dependencies land once a week, on Monday (UTC), all in one commit per repo, so the app builds once a week for them instead of once per package. Each landed commit starts a GitHub build, and in December 2026 these bumps started 104 builds, about 250 of the account's 2,000 free minutes (GitHub minutes, 2026-12-27). Security fixes keep landing at once: Renovate's vulnerabilityAlerts ignore groupName and schedule. Majors stay one commit each. Monorepo groups that a repo's own renovate.json brings through config:recommended (aws-sdk-js-v3, better-auth, tanstack-router) and TanStack Start and Router (below) keep their own commits, on the same day (dry run on viktor/cloud and viktor/wealth, 2026-12-27). The Bun runtime is out: its group spans the Dockerfile and the workflow",
+      matchManagers: ['bun'],
+      matchPackageNames: ['!bun'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'npm dependencies (minor and patch)',
+      groupSlug: 'npm-minor-patch',
+      schedule: ['* * * * 1'],
     },
     {
       description:

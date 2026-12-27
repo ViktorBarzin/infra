@@ -12,7 +12,7 @@ One template module, `modules/error_page`, holds the page and the words for each
 
 **Primary Dependencies**: Traefik local plugins (`plugins-local`, as `analytics-inject`), Cloudflare Workers `HTMLRewriter`, cloudflare provider 5.30.0, kubernetes provider 3.3.0
 
-**Storage**: none new. Saved copies gain an `x-saved-at` header (data-model.md).
+**Storage**: none new. Saved copies already carry an `x-saved-at` header, stored by the Worker since 2026-12-21 (data-model.md).
 
 **Testing**: `go test -race` for the plugin and `scripts/yaegi-plugin-gate` under Yaegi; `bun test` for the Worker. Each test name holds the requirement ID it covers. Live checks: quickstart.md.
 
@@ -45,7 +45,7 @@ One template module, `modules/error_page`, holds the page and the words for each
 | 3 | Site list gains `network_only`; `cloudflared` owns Middleware `error-page` with `includeHosts = [failover-canary, echo]`; apply; then the entrypoint reference in `traefik`; apply | site.named, swap.page-loads-only | Canary and echo pass every quickstart row from home; the 40-load regression set is unchanged |
 | 4 | Widen to every host; the old `error-pages` and `error-pages-403` become no-op Middlewares; catch-all route to the plugin's unknown-host mode; delete the tarampampam Deployment and Service | swap.every-host, swap.unknown-host | Regression set unchanged; unknown host gives the new 404; a home-only host from outside gives the new 403 |
 | 5 | mx2 `/error.html` from the module, cloud-init and hand converge | mx2.same-page | `https://status.viktorbarzin.me/error.html` shows the new page |
-| 6 | `ingress_factory` drops `error-pages` and `skip_error_pages`; the nine callers drop the argument; one push; then delete the two no-op Middlewares once no ingress names them | swap.every-host | CI green across the fan-out; `kubectl get ingress -A` shows no `error-pages` reference; outcome.fetch-keeps-errors on all nine hosts |
+| 6 | `ingress_factory` drops `error-pages` and `skip_error_pages`; the nine callers (nine uses in eight stacks) drop the argument; the hand-written `error-pages` and `error-pages-403` references in `stacks/immich`, `stacks/tv` and `stacks/t3code` go too; one push; then delete the two no-op Middlewares once no ingress names them | swap.every-host | CI green across the fan-out; `kubectl get ingress,ingressroute -A -o yaml` shows no `error-pages` reference; outcome.fetch-keeps-errors on all nine hosts |
 | 7 | Screenshots of all nine cases, light and dark, desktop and phone | outcome.one-design | Screenshots shown in the thread match the approved cards |
 
 ## Project Structure
@@ -67,4 +67,6 @@ stacks/cloudflared/modules/cloudflared/error_page.html             removed (move
 stacks/backup-mx/cloud-init.yaml.tftpl                             /error.html from the module
 modules/kubernetes/ingress_factory/main.tf                         error-pages and skip_error_pages removed
 stacks/{agent-pool,beads-server,claude-sessions,echo,langfuse,stremio,turnstile-gate,tv}/  skip_error_pages argument removed
+stacks/immich/frame*.tf                                            error-pages-403 removed from extra_middlewares
+stacks/tv/typescript.tf, stacks/t3code/main.tf                     hand-written error-pages IngressRoute middlewares removed
 ```

@@ -153,9 +153,10 @@ trading-bot, travel-agent, trip-planner), and all `build-fallback.yml` files
 **Woodpecker API**: numeric repo IDs (`/api/repos/<id>/pipelines`), NOT
 owner/name (those return HTML). The deploy registration for each app is the
 **GitHub mirror** repo (github-forge). Infra: Forgejo forge = repo 82, legacy
-GitHub forge = repo 1. `InfraCIRed` (critical) fires when repo 82's master
-push pipelines stay red: 2+ in a row and no success for 1h. While it fires,
-nothing applies from CI. Runbook `docs/runbooks/infra-ci-red.md`.
+GitHub forge = repo 1 (crons, Scheduled runs, Run now). `InfraCIRed`
+(critical) fires on two red Scheduled runs in a row or a stack pending over
+2 h; `InfraCIScheduledRunMissing` (critical) when no Scheduled run finished for
+2 h. Runbook `docs/runbooks/infra-ci-red.md`.
 
 **Retention**: the CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
 20:00 UTC) deletes every repo's pipelines older than 30 days, keeping the

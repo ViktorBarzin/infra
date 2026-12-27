@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The variable block as stacks/tv/typescript.tf writes it.
@@ -73,14 +75,15 @@ func TestServerPathsFollowTheServerImageFilter(t *testing.T) {
 }
 
 func TestServerDecision(t *testing.T) {
-	behind := serverFacts{Live: "aaaaaaaa", LiveKnown: true, LiveBehind: true}
+	behind := serverFacts{Live: "aaaaaaaa", LiveKnown: true, LiveBehind: true, TipInBuild: true}
 	cases := []struct {
 		name string
 		f    serverFacts
 		want releaseAction
 	}{
 		{"an image of the target's build is on ghcr", with(behind, func(f *serverFacts) { f.Image = "bbbbbbbbcc" }), actionRelease},
-		{"no image yet", behind, actionAwaitImage},
+		{"no image yet: master's tip builds it", behind, actionAwaitImage},
+		{"no image of an older target, and master's tip is another build", with(behind, func(f *serverFacts) { f.TipInBuild = false }), actionRefuse},
 		{"no server path changed", with(behind, func(f *serverFacts) { f.SameBuild = true }), actionSkipLive},
 		{"live is newer than master's tip", serverFacts{Live: "a", LiveKnown: true, LiveAhead: true}, actionSkipNewer},
 		{"--sha older than live", serverFacts{Live: "a", LiveKnown: true, LiveAhead: true, Explicit: true}, actionRefuse},
@@ -319,7 +322,7 @@ func TestServerPlanPicksTheImageOfTheTargetsBuild(t *testing.T) {
 	spec := tvRelease()
 	spec.InfraURL = "file://" + rig.remote
 	var out bytes.Buffer
-	r := &releaseRun{spec: spec, out: &out, src: tv, work: t.TempDir(), target: target,
+	r := &releaseRun{spec: spec, out: &out, src: tv, work: t.TempDir(), target: target, masterTip: target,
 		reg: fakeGHCR(t, live[:8], built[:8])}
 	if err := r.planServer(); err != nil {
 		t.Fatal(err)
@@ -355,5 +358,67 @@ func TestServerPlanPicksTheImageOfTheTargetsBuild(t *testing.T) {
 	}
 	if r.server.Action != actionSkipLive {
 		t.Errorf("same build live: %v (%s)", r.server.Action, r.server.Reason)
+	}
+}
+
+// The image is built when a release asks for it (Viktor, 2026-12-27): the
+// command starts server-image.yml through ci-route, which builds master's
+// tip on GitHub's runners or, past the minutes gate, the homelab's.
+func TestServerAsksTheRouterForTheImage(t *testing.T) {
+	got := serverRouteVars(tvRelease())
+	want := map[string]string{
+		"PIPELINE":       "ci-route",
+		"ROUTE_REPO":     "tv",
+		"ROUTE_WORKFLOW": "server-image.yml",
+		"ROUTE_REF":      "master",
+		"ROUTE_FORCE":    "",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("serverRouteVars = %v, want %v", got, want)
+	}
+}
+
+// fakeRoute answers the POST that starts infra's ci-route pipeline and the
+// GET that polls it, ending with status.
+func fakeRoute(t *testing.T, status string, posted *map[string]interface{}) *wpClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/repos/1/pipelines":
+			_ = json.NewDecoder(req.Body).Decode(posted)
+			_, _ = w.Write([]byte(`{"number":8800,"status":"pending"}`))
+		case req.Method == http.MethodGet && req.URL.Path == "/api/repos/1/pipelines/8800":
+			_, _ = w.Write([]byte(`{"number":8800,"status":"` + status + `"}`))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &wpClient{base: srv.URL, token: "wp", http: srv.Client(), retry: time.Millisecond}
+}
+
+func TestServerReleaseStartsTheImageBuildThenWaitsForIt(t *testing.T) {
+	var posted map[string]interface{}
+	var out bytes.Buffer
+	r := &releaseRun{spec: tvRelease(), out: &out, wp: fakeRoute(t, "success", &posted)}
+	if err := r.requestServerImage(); err != nil {
+		t.Fatalf("requestServerImage: %v\n%s", err, out.String())
+	}
+	vars, _ := posted["variables"].(map[string]interface{})
+	if vars["ROUTE_WORKFLOW"] != "server-image.yml" || vars["ROUTE_REPO"] != "tv" || vars["PIPELINE"] != "ci-route" {
+		t.Errorf("posted %v", posted)
+	}
+	if !strings.Contains(out.String(), "infra pipeline 8800") {
+		t.Errorf("the log names the route pipeline: %q", out.String())
+	}
+}
+
+func TestServerReleaseStopsWhenTheRouteFails(t *testing.T) {
+	var posted map[string]interface{}
+	var out bytes.Buffer
+	r := &releaseRun{spec: tvRelease(), out: &out, wp: fakeRoute(t, "failure", &posted)}
+	err := r.requestServerImage()
+	if err == nil || !strings.Contains(err.Error(), "8800") {
+		t.Errorf("a failed route stops the release, naming its pipeline: %v", err)
 	}
 }

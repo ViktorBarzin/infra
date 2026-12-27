@@ -24,12 +24,12 @@ locals {
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
   # disk, and the workspace PVC is local-path on the same disk; spread over
-  # five workers, every new image was unpacked five times. Two nodes, so a
-  # drain of one leaves the other. Same two nodes as the claude-agent-service
-  # pods: node2 and node4 had the most memory request headroom for the infra
-  # apply step's 3Gi request; node1 is the GPU node and its memory requests sit
-  # above 90%. A step pod waits Pending while both nodes are full.
-  ci_nodes = ["k8s-node2", "k8s-node4"]
+  # five workers, every new image was unpacked five times. Three nodes, not
+  # all five: with only node2 and node4, both sat at 98-99% memory requests
+  # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
+  # ~16Gi free. node1 is the GPU node and its memory requests sit above 90%.
+  # A step pod waits Pending while all three are full.
+  ci_nodes = ["k8s-node2", "k8s-node4", "k8s-node5"]
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))

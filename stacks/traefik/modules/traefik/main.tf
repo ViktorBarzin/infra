@@ -1,5 +1,6 @@
 variable "tier" { type = string }
 variable "tls_secret_name" {}
+variable "kube_config_path" { type = string }
 resource "kubernetes_namespace" "traefik" {
   metadata {
     name = "traefik"
@@ -25,7 +26,7 @@ resource "kubernetes_namespace" "traefik" {
 # exactly what ships.
 locals {
   plugin_source = {
-    for dir in ["sablier-plugin", "analytics-inject-plugin", "real-ip-plugin", "crowdsec-bouncer-plugin", "api-token-plugin"] :
+    for dir in ["sablier-plugin", "analytics-inject-plugin", "real-ip-plugin", "crowdsec-bouncer-plugin", "api-token-plugin", "error-page-plugin"] :
     dir => merge(
       {
         "go.mod"       = file("${path.module}/${dir}/go.mod")
@@ -37,6 +38,29 @@ locals {
       },
     )
   }
+}
+
+# The live error-page Middleware (spec 009), read every plan. stacks/cloudflared
+# owns it (error_page_middleware.tf), and the websecure entrypoint below names
+# it for every router. No Terraform or CI ordering makes cloudflared apply
+# before this stack: on a push that touches both, CI applies traefik with the
+# platform stacks and cloudflared after the app stacks. The precondition on
+# helm_release.traefik reads this, so a traefik apply that would name a
+# missing Middleware fails at plan instead of breaking every websecure router.
+# The failed stack stays pending, and the next pipeline applies it once
+# cloudflared has created the Middleware.
+# Spec 009 rollout switch: true puts the error-page plugin on the websecure
+# entrypoint. Flip it only after stacks/cloudflared has created the Middleware;
+# the precondition on helm_release.traefik checks that whenever this is true.
+locals {
+  error_page_on_entrypoint = false
+}
+
+data "kubernetes_resources" "error_page_middleware" {
+  api_version    = "traefik.io/v1alpha1"
+  kind           = "Middleware"
+  namespace      = "traefik"
+  field_selector = "metadata.name=error-page"
 }
 
 resource "helm_release" "traefik" {
@@ -261,7 +285,7 @@ resource "helm_release" "traefik" {
           # this reference is added, and `entryPoints` is STATIC config — changing
           # it is a helm upgrade plus a 3-replica roll, not an annotation edit, so
           # a rollback here costs minutes rather than seconds.
-          middlewares = [
+          middlewares = concat([
             # First, so every answer carries X-Homelab-Origin, crowdsec's and
             # Traefik's own 502-504 included; the outage Worker treats a
             # 502-504 without it as an unreachable cluster (middleware.tf
@@ -273,6 +297,19 @@ resource "helm_release" "traefik" {
             # router, so only forward auth can set them (2026-11-12 audit,
             # middleware.tf strip-client-identity). Created by an earlier apply.
             "traefik-strip-client-identity@kubernetescrd",
+            ], local.error_page_on_entrypoint ? [
+            # Spec 009: swaps a 500-504, and the network-block 403, for the
+            # shared Error page on browser page loads (error-page-plugin/).
+            # After crowdsec, so a CrowdSec ban (403) never reaches it and is
+            # never swapped. Before compress, so compress sits inside it: the
+            # plugin drops the app's body and its Content-Encoding and writes
+            # its page uncompressed (a few KB), and analytics-inject never
+            # edits that page. The Middleware lives in stacks/cloudflared
+            # (error_page_middleware.tf, with the site list) and must exist
+            # before this reference is applied, or every websecure router
+            # breaks; the precondition on this helm_release enforces that.
+            "traefik-error-page@kubernetescrd",
+            ] : [], [
             "traefik-compress@kubernetescrd",
             # After compress: compress reads the browser's Accept-Encoding on
             # the way in, then analytics-inject drops it for HTML pages it may
@@ -281,7 +318,7 @@ resource "helm_release" "traefik" {
             # Middleware (middleware.tf). The Middleware was created by an
             # earlier apply; it must exist before this reference does.
             "traefik-analytics-inject@kubernetescrd",
-          ]
+          ])
           # CVE-2026-88879: a header whose name aliases another one (X_Foo vs
           # X-Foo) could slip past header-based checks. delete drops any request
           # header whose name holds a character other than a letter, digit or
@@ -457,6 +494,17 @@ resource "helm_release" "traefik" {
           mountPath  = "/plugins-local/src/github.com/viktorbarzin/analytics-inject-plugin"
           type       = "inlinePlugin"
           source     = local.plugin_source["analytics-inject-plugin"]
+        }
+        # Spec 009 Error pages (error-page-plugin/README.md). Wired as the
+        # Middleware `error-page`, owned by stacks/cloudflared
+        # (error_page_middleware.tf) because the site list lives there;
+        # attached to the websecure entrypoint between strip-client-identity
+        # and compress.
+        error-page = {
+          moduleName = "github.com/viktorbarzin/error-page-plugin"
+          mountPath  = "/plugins-local/src/github.com/viktorbarzin/error-page-plugin"
+          type       = "inlinePlugin"
+          source     = local.plugin_source["error-page-plugin"]
         }
         realip = {
           moduleName = "github.com/viktorbarzin/real-ip-plugin"
@@ -723,6 +771,21 @@ resource "helm_release" "traefik" {
       minAvailable = 2
     }
   })]
+
+  lifecycle {
+    # Spec 009: the websecure entrypoint names traefik-error-page@kubernetescrd.
+    # An entrypoint middleware that does not resolve invalidates every router
+    # on websecure, Vault and Forgejo included, so refuse to apply until
+    # stacks/cloudflared has created it with its plugin config
+    # (data.kubernetes_resources.error_page_middleware above).
+    precondition {
+      condition = !local.error_page_on_entrypoint || anytrue([
+        for m in coalesce(try(data.kubernetes_resources.error_page_middleware.objects, null), []) :
+        can(m.spec.plugin["error-page"].mode)
+      ])
+      error_message = "Middleware traefik/error-page with spec.plugin.error-page does not exist yet. Apply stacks/cloudflared first (error_page_middleware.tf), then this stack: the websecure entrypoint names it for every router."
+    }
+  }
 }
 
 # Dashboard resources

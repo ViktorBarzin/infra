@@ -94,9 +94,15 @@ there: GitHub ran it only after the push, and its failures went unnoticed from
 **`work land` refuses to push when it cannot verify** (no `--verify-cmd` and no
 auto-detected suite) unless you pass `--no-verify` — landing to master unverified
 must be deliberate. After pushing it **watches CI to green** (`ci watch` on the
-landed commit) and fails if the pipeline does; pass `--no-ci-watch` to skip.
+landed commit) and fails if the pipeline does.
 A commit that never gets a pipeline is reported as a note and exits zero, not as
 a failed build — repos that build off-infra legitimately never get one.
+
+**In infra, a push starts no pipeline** (ADR-0064): the hourly Scheduled run at
+:07 applies master. So an infra land prints when that run starts and returns.
+`work land --now` starts a Run now instead, waits for it, and then judges the
+landed changes against the last good apply: zero when the apply contains them
+and none of their stacks is pending, non-zero otherwise.
 
 When the push is refused because master moved during verify, `work land`
 fetches, merges master and **runs the verify command again on the merged tree**
@@ -156,12 +162,18 @@ name neither knows fails at once with both names it tried (infra#285).
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ci status [commit]` | read | pipeline status for HEAD (or a commit) |
+| `ci status [commit]` | read | pipeline status for HEAD (or a commit). In infra: whether the last good apply (ConfigMap `woodpecker/infra-last-applied`) contains the commit, and whether a stack it changed stays pending |
 | `ci watch [commit] [--timeout D] [--appear-grace D]` | read | poll the pipeline to terminal; exit non-zero on failure. Once a pipeline is found it waits **as long as the build takes** — `--timeout` bounds that if you want it bounded (default unbounded). Waiting for one to first *appear* stays bounded (`--appear-grace`, default 10m) and reports a missing pipeline as its own outcome rather than a red build. |
+| `ci run [infra] [--wait]` | write | start an infra Run now on Woodpecker repo 1 (manual pipeline, `PIPELINE=ci-run`): the same apply as the hourly Scheduled run. It waits up to an hour for the apply lock. `--wait` follows the run to its end |
 | `deploy wait <ns>/<deploy> [--sha SHA]` | read | wait for the deployment image to match the sha, *then* rollout status (rollout status alone lies on the old ReplicaSet) |
 
-`work land` now calls `ci watch` on the landed commit automatically (skip with
-`--no-ci-watch`), closing the v0.1 "doesn't wait for CI" gap, and forwards
+In infra, `ci watch` polls that marker until the commit is applied (default
+bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
+its stacks failed to apply. For a merge, the commit's stacks are those changed
+on either side since the fork point.
+
+`work land` calls `ci watch` on the landed commit automatically outside infra,
+closing the v0.1 "doesn't wait for CI" gap, and forwards
 `--timeout`/`--appear-grace` to it. The fixed 20-minute deadline this replaced
 (v0.22.0, 2026-09-04) reported a still-running build as "CI did not go green",
 which was a claim about the build the CLI had not earned. `ci logs` (failing
@@ -612,15 +624,19 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 - Server (since 2026-12-08, `release_server.go`): the five TypeScript
   Deployments run `ghcr.io/viktorbarzin/tv-server:<ts_image_tag>`, the tag
   `stacks/tv/typescript.tf` names. tv's `server-image.yml` builds an image
-  for a push that changes `server/`, `contract/`, `web/` or the workflow
-  (not `.md`), and deploys nothing. The plan reads `ts_image_tag` from a
+  of master's tip only when this command asks for it (since v0.83,
+  2026-12-27; before, every push that changed the server paths built one). The plan reads `ts_image_tag` from a
   shallow, blob-less clone of infra master. Nothing to do when no such path
   differs between that tag and the target; refused when the tag is not on
   tv's master, or with `--sha` older than it (a release never goes back:
   revert on tv master instead). Otherwise the target's build is every
   commit after the tag with the same server files, and the newest of them
-  with an image on ghcr is released; with none yet it waits up to 30
-  minutes for `server-image.yml`. The release lands one commit on infra
+  with an image on ghcr is released. With none yet, and master's tip in the
+  target's build, it starts infra's `ci-route` pipeline for
+  `server-image.yml` (GitHub's runners under the minutes gate, the
+  homelab's past it), waits up to 8 minutes for the route and up to 45 for
+  the image. With none and master's tip outside the build (`--sha` of an
+  older commit) it refuses, since a dispatched workflow builds only the tip. The release lands one commit on infra
   master that moves only `ts_image_tag` (plumbing, no checkout, so no
   git-crypt file is touched), pushed with the caller's own infra remote,
   taking turns with `homelab work land` on the land lock and retrying when

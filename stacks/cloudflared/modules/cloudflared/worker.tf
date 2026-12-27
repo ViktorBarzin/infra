@@ -3,25 +3,28 @@
 # 521-523 pages (Snippets are paid-only; Custom Error Pages for origin 5xx are
 # Enterprise-only and exclude 521/522). It keeps a Saved page of each HTML
 # page load for 30 days and serves it when the origin fails, or the site's
-# outage page when it has none. Logic and rules: worker_failover.js, tests in
-# worker_failover.test.js (bun test). Host classes: host_classes.tf.
+# Outage page when it has none. Logic and rules: worker_failover.js, tests in
+# worker_failover.test.js (bun test). Host classes: host_classes.tf. The
+# Outage page and the Saved page bar come from the shared Error page template
+# (modules/error_page, specs/009-error-pages), through the one
+# module "error_page" call in error_page_middleware.tf.
+
 resource "cloudflare_workers_script" "outage_failover" {
   # nonsensitive(): the account id is not a secret (stacks/valia-sites keeps it
   # in plain text), and a sensitive value here makes v5 plan an update.
   account_id  = nonsensitive(var.cloudflare_account_id)
   script_name = "outage-failover"
-  # Two values are baked into the script as JSON literals: the outage page
-  # template (error_page.html; Worker fetch() to a same-zone grey-cloud
-  # hostname was seen failing on 2026-07-08, so the page must not depend on a
-  # runtime subrequest to mx2) and the host classes from the live ingresses.
-  content = replace(
-    replace(
-      file("${path.module}/worker_failover.js"),
-      "\"__INLINE_PAGE_JSON__\"",
-      jsonencode(file("${path.module}/error_page.html")),
-    ),
-    "\"__HOST_CLASSES_JSON__\"",
-    jsonencode(local.host_classes),
+  # Four values are baked into the script as JSON literals: the Error page
+  # template, the Saved page bar and the words per cause from
+  # modules/error_page (Worker fetch() to a same-zone grey-cloud hostname was
+  # seen failing on 2026-07-08, so the page must not depend on a runtime
+  # subrequest to mx2), and the host classes from the live ingresses.
+  content = replace(replace(replace(replace(
+    file("${path.module}/worker_failover.js"),
+    "\"__INLINE_PAGE_JSON__\"", jsonencode(module.error_page.template)),
+    "\"__SAVED_BAR_JSON__\"", jsonencode(module.error_page.saved_bar)),
+    "\"__CAUSES_JSON__\"", jsonencode(module.error_page.causes)),
+    "\"__HOST_CLASSES_JSON__\"", jsonencode(local.host_classes),
   )
   # ES module Worker (export default { fetch }). v4 said `module = true`; v5
   # names the entry module instead.

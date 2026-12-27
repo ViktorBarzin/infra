@@ -4,6 +4,8 @@ module "traefik" {
   source          = "./modules/traefik"
   tier            = local.tiers.core
   tls_secret_name = var.tls_secret_name
+  # The live Ingress list for the CRS hosts (modules/traefik/crs-hosts.tf).
+  kube_config_path = var.kube_config_path
 }
 
 # Moved to the ExternalSecret auth-proxy-htpasswd on 2026-12-07 (ADR-0046).

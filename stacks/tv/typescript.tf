@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "71d10b2e"
+  default = "d307cdf9"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -221,16 +221,23 @@ locals {
   # Two Relays, as there were two Edges: one keeps serving while the other
   # rolls, drains or is OOM-killed, and they share reads through the peer
   # ring (tv-relay-peers).
+  # priority: the PriorityClass of the pods. The four Roles a viewer depends
+  # on run at tier-3-edge, above the namespace's tier-4-aux: at tier-4-aux
+  # (preemptionPolicy Never) any tier-0 to tier-3 pod preempted them and the
+  # replacement could not push anything out, so while k8s-node4 was cordoned
+  # on 2026-12-27 a CI step pod, a technitium job and trading-bot each
+  # preempted a Role and tv.viktorbarzin.me answered 503 for most of an hour.
+  # The Transcoder sets none and gets gpu-workload from Kyverno.
   ts_roles = {
-    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
-    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2 }
-    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-3-edge" }
+    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2, priority = "tier-3-edge" }
+    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-3-edge" }
     # RollingUpdate, new pod first: the old pod's preStop hands each ladder
     # to the new one (tv server/roles/transcoder/src/handover.ts), so a
     # viewer sees one splice. The surge pod holds a second gpumem seat for
     # the length of the roll.
-    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
-    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1, priority = null }
+    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-3-edge" }
   }
 
   # The selector of each Deployment. The two renamed on 2026-12-08 add their
@@ -287,6 +294,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         termination_grace_period_seconds = local.ts_stop[each.key].grace
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
+        priority_class_name              = each.value.priority
         # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
         # this pod the gpu-workload class (1,200,000). The emulator
         # (800,000) is the only GPU tenant below it, so a surge pod that

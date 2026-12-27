@@ -89,9 +89,15 @@ scaffold a repo onto this pattern (mirror, workflow, Woodpecker deploy repo,
 old-pipeline removal, default-branch flip). Mirror + workflow commits go via
 the Forgejo API over the internal Traefik LB
 (`curl --resolve forgejo.viktorbarzin.me:443:10.0.20.203`) since the devvm
-can't reach Forgejo's public hairpin.
+can't reach Forgejo's public hairpin. The rendered `build.yml` is one job,
+since GitHub bills every job at least a whole minute: it starts the image build
+in the background, runs the `--test-steps` fragment meanwhile, and pushes only
+after both pass. GitHub's runners build on their own Docker with an inline
+cache, setup-buildx runs only on the homelab runner, and the deploy trigger and
+the Slack alert are steps (see "GitHub Actions minutes"). Since 2026-12-27; a
+repo onboarded earlier got this shape from the `[gh-minutes]` PRs.
 
-**Failure alerts**: the template's `notify-failure` job posts
+**Failure alerts**: the template's `Slack notify on failure` step posts
 `<name> off-infra build FAILED` to `#alerts` only for the first failure of a
 streak. It reads the previous finished run of the same workflow on the same
 branch (`gh run list`, job permission `actions: read`) and stays quiet when
@@ -501,6 +507,10 @@ push C ──> C waits for the lock ──────────────�
   repo's 120-minute timeout) and fails the step; a verify pipeline after 30.
 - The verify pipeline's revert takes the same lock, so it waits for a running
   push apply as before.
+- The holder is `<namespace>/<pod>`, the pod found by its IP. The step
+  hostname (`apply`) is the same in every pipeline and names no pod, so a
+  holder written with it looked gone to every waiter, which took the lock
+  over at once; that was fixed on 2026-12-27, the day pushes started to queue.
 
 Tests: the `queue:` and `sync:` cases in `bash scripts/renovate-rails.test.sh`.
 
@@ -691,15 +701,17 @@ different SHAs); expect github pushes to reject non-fast-forward and leave them
 `default.yml`'s `notify-failure` step posts only when a step fails. A pipeline
 that ends `error` at lint or config time has no steps, so it posts nothing:
 from 2026-11-26 12:08 every repo-82 pipeline did that for a day (infra#226).
-Two monitors cover repo 82 now, both in `stacks/ci-pipeline-health`:
+Two monitors cover infra CI, both in `stacks/ci-pipeline-health`:
 
-- **`infra-ci-status`** (CronJob, every 30 minutes): reads repo 82's newest
-  master push pipelines and pushes `infra_ci_red_streak`,
-  `infra_ci_last_success_timestamp_seconds`, `infra_ci_newest_red_pipeline`
-  and a heartbeat to the Pushgateway. Alert **`InfraCIRed`** (critical) fires
-  on 2+ red pipelines in a row (`error`, `failure` or `killed`, but not a
-  kill by a newer push) with no success for 1h; `InfraCIStatusStale` fires when the poller stops reporting.
-  Repo 1 is not read, since its push apply is always green. Woodpecker's own
+- **`infra-ci-status`** (CronJob, every 30 minutes): reads the newest
+  Scheduled runs (cron `ci-scheduled`, repo 1) and pushes
+  `infra_ci_red_streak`, `infra_ci_last_success_timestamp_seconds`,
+  `infra_ci_last_finished_timestamp_seconds`, `infra_ci_newest_red_pipeline`
+  and a heartbeat to the Pushgateway; each run pushes `ci_pending_stacks` and
+  `ci_oldest_pending_seconds` itself. Alert **`InfraCIRed`** (critical) fires
+  on two red Scheduled runs in a row or a stack pending for over 2 h;
+  **`InfraCIScheduledRunMissing`** (critical) on no run finished for 2 h;
+  `InfraCIStatusStale` when the poller stops reporting. Woodpecker's own
   `/metrics` is not enabled here (404) and its counters carry no timestamp, so
   the poller reads the API. Runbook: `docs/runbooks/infra-ci-red.md`.
 - **`ci-pipeline-health`** (CronJob, daily 07:30 UTC, `files/sweep.sh`):
@@ -919,6 +931,13 @@ container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
 builds on the devvm when ci-route says no (tv ADR
 2026-11-29-tv-builds-on-github-first).
 
+Not every route request comes from a push. tv's `server-image.yml` has no
+step in tv's `.woodpecker/build.yml` since 2026-12-27: `homelab deploy tv
+--server` starts the infra `ci-route` pipeline for it (no force, so the
+minutes gate applies) when a release needs an image, then waits for the
+image on ghcr. In December 2026 the push step built 115 server images for
+37 releases (tv ADR 2026-12-27-the-server-image-builds-on-release).
+
 After a hosted dispatch, ci-route watches the run for up to 180 s and says
 what it saw in the `route` log: `GitHub lists the dispatched run <id>: <url>`,
 then `a GitHub runner took run <id>; the build has started`. If neither line
@@ -1004,12 +1023,18 @@ Until then every step ran as `default`, bound to cluster-admin and trusted by
 the Vault `ci` role. The agent keeps the chart's Role in `woodpecker` only.
 
 Step pods run only on the nodes labelled `woodpecker.viktorbarzin.me/ci-node=true`,
-k8s-node2 and k8s-node4 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
+k8s-node2, k8s-node4 and k8s-node5 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
 on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
 that runs a step unpacks that step's image onto its root disk, and the
 workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
-unpacks on the shared HDD pool. Two nodes, so a drain of one leaves the other.
-When both are full on memory requests, a step pod waits Pending. The workspace
+unpacks on the shared HDD pool. Three nodes, because two (node2 and node4) both
+sat at 98-99% memory requests and left every step Pending. When all three are
+full on memory requests, a step pod waits Pending. Step and service pods
+run at priority class `tier-4-aux` (200000, preemptionPolicy Never), set on all
+three agents as `WOODPECKER_BACKEND_K8S_PRIORITY_CLASS`; the server, agents and
+buildkitd keep the namespace's `tier-3-edge` from Kyverno. A build waits for
+room and never preempts an app: at `tier-3-edge` step pods preempted tv's
+gateway and recorder on 2026-12-27 and kept tv down for 20 minutes. The workspace
 PVC binds on the node of a pipeline's first pod, the clone step, and every later
 step has to follow it there; so in `default.yml` and `drift-detection.yml` the
 clone step requests the same memory as the heavy step after it (3Gi and 2Gi),

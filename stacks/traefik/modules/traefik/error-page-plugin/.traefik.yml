@@ -1,0 +1,13 @@
+displayName: Error Page
+
+type: middleware
+
+import: github.com/viktorbarzin/error-page-plugin
+
+summary: "Replaces an app's 500, 502, 503 or 504, and the home-network allow-list's 403 (hosts marked networkOnly), with the shared Error page from modules/error_page, on browser page loads only: GET or HEAD with Sec-Fetch-Mode navigate, or no Sec-Fetch-Mode and Accept naming text/html, never a WebSocket upgrade. The status is kept; the app's body is discarded with no buffering. Every other request and status streams through untouched. Mode unknown-host answers every request with 404 for the catch-all route."
+
+testData:
+  mode: swap
+  template: "<title>{{title}}</title><h1 class=\"{{dot}}\">{{headline}}</h1><p>{{site_description}}</p><p>{{body}}</p><small data-list=\"{{status_list}}\">Error {{status_code}} {{rendered_at}}</small>"
+  causes: '[{"key":"500","status":500,"headline":"{{site}} hit an error","body":"Try again in a minute.","dot":"red","status_list":true},{"key":"502","status":502,"headline":"{{site}} isn''t answering","body":"Try again in a few minutes.","dot":"red","status_list":true},{"key":"503","status":503,"headline":"{{site}} is busy or starting","body":"Try again in a minute.","dot":"amber","status_list":true},{"key":"504","status":504,"headline":"{{site}} took too long to answer","body":"Try again in a minute.","dot":"red","status_list":true},{"key":"403","status":403,"headline":"{{site}} isn''t available from your network","body":"It opens only from home or over the VPN.","dot":"grey","status_list":false},{"key":"404","status":404,"headline":"No site at {{host}}","body":"Check the address.","dot":"grey","status_list":false}]'
+  sites: '{"app.example":{"name":"App","description":"","networkOnly":false}}'

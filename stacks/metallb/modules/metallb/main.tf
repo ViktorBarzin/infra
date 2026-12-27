@@ -1,5 +1,8 @@
 variable "tier" { type = string }
 
+# The stack's kubeconfig, for the live Service list (cloud-lan holders).
+variable "kube_config_path" { type = string }
+
 # Cloud's LAN inbound addresses (Cloud spec 001-grants, I10, BD13): the
 # stack's homelab_lists.tf passes cloud_lan.addresses from
 # modules/cloud_homelab_services/lists.tf. They leave pool default for pool
@@ -188,11 +191,14 @@ locals {
   ]
 }
 
-# Who holds each cloud-lan address now, outside the managed namespaces. One
-# query per namespace: with namespace omitted, kubernetes_resources lists only
-# "default" for a namespaced kind (stacks/cloud/taken_hosts.tf).
-data "kubernetes_all_namespaces" "all" {
-  count = length(var.cloud_lan_addresses) > 0 ? 1 : 0
+# Who holds each cloud-lan address now, outside the managed namespaces: every
+# Service in one list call (modules/kubernetes/live_objects; a
+# kubernetes_resources read per namespace cost about 2 s each).
+module "live_services" {
+  count            = length(var.cloud_lan_addresses) > 0 ? 1 : 0
+  source           = "../../../../modules/kubernetes/live_objects"
+  kube_config_path = var.kube_config_path
+  resources        = ["services"]
 }
 
 data "kubernetes_resources" "managed_namespaces" {
@@ -204,18 +210,15 @@ data "kubernetes_resources" "managed_namespaces" {
 
 locals {
   cloud_managed_namespaces = toset([for ns in try(data.kubernetes_resources.managed_namespaces[0].objects, []) : ns.metadata.name])
-}
-
-data "kubernetes_resources" "services" {
-  for_each    = toset([for ns in try(data.kubernetes_all_namespaces.all[0].namespaces, []) : ns if !contains(local.cloud_managed_namespaces, ns)])
-  api_version = "v1"
-  kind        = "Service"
-  namespace   = each.key
+  cloud_lan_outside_services = [
+    for svc in try(module.live_services[0].objects["services"], []) : svc
+    if !contains(local.cloud_managed_namespaces, svc.metadata.namespace)
+  ]
 }
 
 locals {
   cloud_lan_held_outside = flatten([
-    for svc in flatten([for q in data.kubernetes_resources.services : q.objects if q.objects != null]) : [
+    for svc in local.cloud_lan_outside_services : [
       # A Service with no address yet has ingress null, and try() passes null
       # through, so test for it.
       for ingress in(try(svc.status.loadBalancer.ingress, null) == null ? [] : svc.status.loadBalancer.ingress) :

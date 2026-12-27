@@ -3,9 +3,11 @@
 // covers.
 // Run: bun test stacks/cloudflared/modules/cloudflared/worker_failover.test.js
 //
-// The module is loaded the way worker.tf builds it: the outage page and the
-// host classes replace their two quoted placeholders, so a renamed
-// placeholder fails here and not in production.
+// The module is loaded the way worker.tf builds it: the Error page template,
+// the Saved page bar and the causes from modules/error_page, and the host
+// classes, replace their quoted placeholders, so a renamed placeholder fails
+// here and not in production. HTMLRewriter is Bun's own, the same lol-html
+// engine Cloudflare runs, so the Saved page bar is tested as it streams.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,15 +19,23 @@ const HOSTS = {
 	"fa.viktorbarzin.me": { class: "forward-auth", name: "Files", description: "Private files" },
 	"never.viktorbarzin.me": { class: "never", name: "NAS", description: "LAN only" },
 	"sablier.viktorbarzin.me": { class: "anonymous", name: "", description: "", waiting_page: true },
+	"desc-only.viktorbarzin.me": { class: "anonymous", name: "", description: "Unnamed but described" },
+	"tokens.viktorbarzin.me": { class: "anonymous", name: "{{body}} {{host}}", description: "{{headline}}" },
 };
 
 const dir = mkdtempSync(join(tmpdir(), "worker-failover-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const source = readFileSync(new URL("./worker_failover.js", import.meta.url), "utf8");
-const page = readFileSync(new URL("./error_page.html", import.meta.url), "utf8");
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const MODULE = "../../../../modules/error_page/";
+const source = read("./worker_failover.js");
+const page = read(`${MODULE}error_page.html`);
+const savedBar = read(`${MODULE}saved_bar.html`);
+const causesJson = read(`${MODULE}causes.json`);
 const built = source
 	.replace('"__INLINE_PAGE_JSON__"', () => JSON.stringify(page))
+	.replace('"__SAVED_BAR_JSON__"', () => JSON.stringify(savedBar))
+	.replace('"__CAUSES_JSON__"', () => causesJson)
 	.replace('"__HOST_CLASSES_JSON__"', () => JSON.stringify(HOSTS));
 const builtPath = join(dir, "worker.mjs");
 writeFileSync(builtPath, built);
@@ -238,6 +248,8 @@ describe("saving copies", () => {
 	test("save.host-classes: the built module carries the host map from Terraform", async () => {
 		expect(built).not.toContain("__HOST_CLASSES_JSON__");
 		expect(built).not.toContain("__INLINE_PAGE_JSON__");
+		expect(built).not.toContain("__SAVED_BAR_JSON__");
+		expect(built).not.toContain("__CAUSES_JSON__");
 		const store = new Map();
 		const pending = [];
 		const original = { fetch: globalThis.fetch, caches: globalThis.caches };
@@ -437,6 +449,171 @@ describe("serving copies", () => {
 			const res = await handle(req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } }), t.deps);
 			expect(res.status).toBe(status);
 			expect(res.headers.get("x-failover")).toBeNull();
+		}
+	});
+});
+
+/** The page a host gets when its origin is unreachable and it has no copy. */
+async function outageBody(host, method = "GET") {
+	const t = setup(() => new Response("x", { status: 530 }));
+	const res = await handle(req(host, "/never-seen", { method }), t.deps);
+	return { res, body: method === "HEAD" ? "" : await res.text() };
+}
+
+describe("error page", () => {
+	test("look.one-template: the outage page is the shared template with its tokens filled", async () => {
+		const { body } = await outageBody("anon.viktorbarzin.me");
+		const style = page.match(/<style>[\s\S]*?<\/style>/)?.[0] ?? "";
+		const script = page.match(/<script>[\s\S]*?<\/script>/)?.[0] ?? "";
+		expect(style.length).toBeGreaterThan(100);
+		expect(body).toContain(style);
+		expect(body).toContain(script);
+		expect(body).not.toMatch(/\{\{\w+\}\}/);
+	});
+
+	test("words.per-cause: the outage page has the Outage headline, body and red dot", async () => {
+		const { res, body } = await outageBody("anon.viktorbarzin.me");
+		expect(res.status).toBe(503);
+		const headline = "Recipes &lt;Tandoor&gt; can&#39;t be reached right now";
+		expect(body).toContain(`<title>${headline}</title>`);
+		expect(body).toMatch(new RegExp(`<h1><span class="pulse red"></span>${headline}</h1>`));
+		expect(body).toContain("Try again in a few minutes. Pages you opened before may still load from a saved copy.");
+		expect(body).toContain('<p class="about">Cook &amp; &quot;eat&quot; $&amp; more</p>');
+	});
+
+	test("look.code-and-time: the outage page names its status code and the time it was made", async () => {
+		const before = Date.now();
+		const { body } = await outageBody("anon.viktorbarzin.me");
+		const after = Date.now();
+		expect(body).toMatch(/<small[^>]*>Error 503/);
+		const made = body.match(/datetime="([^"]+)"/)?.[1] ?? "";
+		expect(made).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+		expect(Date.parse(made)).toBeGreaterThanOrEqual(before);
+		expect(Date.parse(made)).toBeLessThanOrEqual(after);
+	});
+
+	test("words.no-homelab-claim: the outage page does not say the homelab, a server or the cluster is down", async () => {
+		for (const host of ["anon.viktorbarzin.me", "plain.viktorbarzin.me"]) {
+			const { body } = await outageBody(host);
+			expect(body.toLowerCase()).not.toMatch(/homelab|server|cluster/);
+		}
+	});
+
+	test("site.fallback: a host with no name, or missing from the map, gets the shared name and no description", async () => {
+		for (const host of ["plain.viktorbarzin.me", "desc-only.viktorbarzin.me", "missing.viktorbarzin.me"]) {
+			const { body } = await outageBody(host);
+			expect(body, host).toContain("<title>viktorbarzin.me can&#39;t be reached right now</title>");
+			expect(body, host).toContain('<p class="about"></p>');
+			expect(body, host).not.toContain("Unnamed but described");
+		}
+	});
+
+	test("site.fallback: a name or description holding a token is shown as typed, never expanded", async () => {
+		const { body } = await outageBody("tokens.viktorbarzin.me");
+		expect(body).toContain("<title>{{body}} {{host}} can&#39;t be reached right now</title>");
+		expect(body).toContain('<p class="about">{{headline}}</p>');
+		expect(body).not.toContain("tokens.viktorbarzin.me");
+	});
+
+	test("status.list-on-5xx: the outage page shows the live service list", async () => {
+		const { body } = await outageBody("plain.viktorbarzin.me");
+		expect(body).toContain('<main data-status-list="1">');
+		expect(body).toContain("https://status.viktorbarzin.me/api/v1/endpoints/statuses");
+	});
+});
+
+const PAGE = '<!doctype html><html lang="en"><head><title>Tandoor</title></head><body class="app"><h1>Hello</h1></body></html>';
+
+/** Store PAGE for host, take the origin down, and load it again. */
+async function savedLoad(host, { headers = {}, method = "GET", copyHeaders = {} } = {}) {
+	const s = switchable(530, () => html(PAGE, copyHeaders));
+	const t = setup(s.origin);
+	await handle(req(host), t.deps);
+	await t.settle();
+	s.state.down = true;
+	const res = await handle(req(host, "/x", { method, headers }), t.deps);
+	return { res, t };
+}
+
+/** SHA-256 CSP source of the bar's one <tag> block. */
+function barHash(tag) {
+	const text = savedBar.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1] ?? "";
+	return `'sha256-${new Bun.CryptoHasher("sha256").update(text).digest("base64")}'`;
+}
+
+describe("saved page bar", () => {
+	test("saved.bar: a Saved page starts with the bar right after <body> and the rest is unchanged", async () => {
+		const { res } = await savedLoad("anon.viktorbarzin.me");
+		expect(res.status).toBe(200);
+		expect(res.headers.get("x-failover")).toBe("saved");
+		const body = await res.text();
+		const open = '<body class="app">';
+		const start = body.indexOf(open) + open.length;
+		const rest = body.indexOf("<h1>Hello</h1>");
+		const bar = body.slice(start, rest);
+		expect(bar.length).toBeGreaterThan(100);
+		expect(body.slice(0, start) + body.slice(rest)).toBe(PAGE);
+		expect(bar).toContain("Recipes &lt;Tandoor&gt; can't be reached right now, so this page may be out of date and its buttons may not work.");
+		expect(bar).not.toMatch(/\{\{\w+\}\}/);
+	});
+
+	test("saved.bar: the bar carries the time the copy was stored", async () => {
+		const before = Date.now();
+		const { res } = await savedLoad("anon.viktorbarzin.me");
+		const stored = res.headers.get("x-saved-at") ?? "";
+		expect(Date.parse(stored)).toBeGreaterThanOrEqual(before);
+		expect(await res.text()).toContain(`data-at="${stored}"`);
+	});
+
+	test("saved.bar: a copy stored without x-saved-at gets the bar with no time", async () => {
+		const t = setup(() => new Response("x", { status: 530 }));
+		t.store.set("https://anon.viktorbarzin.me/x?__saved=shared", html(PAGE));
+		const res = await handle(req("anon.viktorbarzin.me"), t.deps);
+		const body = await res.text();
+		expect(body).toContain('data-at=""');
+		expect(body).toContain("Saved copy.");
+	});
+
+	test("saved.bar: a host with no name gets the shared name in the bar", async () => {
+		const { res } = await savedLoad("plain.viktorbarzin.me");
+		expect(await res.text()).toContain("viktorbarzin.me can't be reached right now, so this page");
+	});
+
+	test("saved.bar: HEAD gets the Saved page headers with no body", async () => {
+		const { res } = await savedLoad("anon.viktorbarzin.me", { method: "HEAD" });
+		expect(res.status).toBe(200);
+		expect(res.headers.get("x-failover")).toBe("saved");
+		expect(res.body).toBeNull();
+	});
+
+	test("saved.bar: the copy's CSP gains the bar's style and script hashes, and nothing else changes", async () => {
+		const script = barHash("script");
+		const style = barHash("style");
+		const cases = [
+			[
+				"default-src 'self'; script-src 'self' 'nonce-abc'",
+				`default-src 'self'; script-src 'self' 'nonce-abc' ${script}; style-src 'self' ${style}`,
+			],
+			["script-src 'none'; style-src 'none'", `script-src ${script}; style-src ${style}`],
+			// 'unsafe-inline' already lets the bar run; a hash would turn it off for the app.
+			["script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'"],
+			// A directive the bar is not governed by is left alone, and so is a policy with none.
+			["frame-ancestors 'none'", "frame-ancestors 'none'"],
+			[
+				"script-src-elem 'self'; style-src-elem 'self'; img-src *",
+				`script-src-elem 'self' ${script}; style-src-elem 'self' ${style}; img-src *`,
+			],
+			[
+				"default-src 'self', script-src 'sha256-app'",
+				`default-src 'self'; script-src 'self' ${script}; style-src 'self' ${style}, script-src 'sha256-app' ${script}`,
+			],
+		];
+		for (const [policy, expected] of cases) {
+			const { res } = await savedLoad("anon.viktorbarzin.me", {
+				copyHeaders: { "content-security-policy": policy, "content-security-policy-report-only": policy },
+			});
+			expect(res.headers.get("content-security-policy"), policy).toBe(expected);
+			expect(res.headers.get("content-security-policy-report-only"), policy).toBe(expected);
 		}
 	});
 });
