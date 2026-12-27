@@ -46,41 +46,11 @@ resource "kubernetes_namespace" "monitoring" {
 
 
 
-resource "kubernetes_cron_job_v1" "monitor_prom" {
-  metadata {
-    name = "monitor-prometheus"
-  }
-  spec {
-    concurrency_policy        = "Replace"
-    failed_jobs_history_limit = 5
-    schedule                  = "*/30 * * * *"
-    job_template {
-      metadata {
-
-      }
-      spec {
-        template {
-          metadata {
-
-          }
-          spec {
-            container {
-              name = "monitor-prometheus"
-              # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["/bin/sh", "-c", "curl --connect-timeout 2 prometheus-server.monitoring.svc.cluster.local || curl https://webhook.viktorbarzin.me/fb/message-viktor -d 'Prometheus is down!'"]
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
+# The monitor-prometheus CronJob (default ns, every 30 minutes: curl
+# prometheus-server, message Viktor on failure) was deleted on 2026-12-27
+# (Viktor, R730 disk-operations plan). Prometheus's dead-man outside
+# Prometheus is the Uptime Kuma monitor "Prometheus", which notifies Slack
+# directly (stacks/uptime-kuma, local.internal_monitors, notify = true).
 
 # -----------------------------------------------------------------------------
 # Phase 4 of forgejo-registry-consolidation 2026-05-07: registry-private
