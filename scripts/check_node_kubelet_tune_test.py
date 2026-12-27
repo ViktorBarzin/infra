@@ -72,6 +72,7 @@ def full_cfg(eviction):
         "imageGCHighThresholdPercent": 85,
         "imageGCLowThresholdPercent": 80,
         "crashLoopBackOff": {"maxContainerRestartPeriod": "1m0s"},
+        "nodeLeaseDurationSeconds": 80,
         "evictionHard": eviction,
     }
 

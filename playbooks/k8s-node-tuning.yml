@@ -523,6 +523,15 @@
       crashLoopBackOff:
         maxContainerRestartPeriod: 60s
 
+      # The node Lease lasts 80 s, so the kubelet renews it every 20 s (a fixed
+      # quarter of the duration) instead of every 10 s: half the six nodes'
+      # Lease writes to etcd, about 0.3 of k8s-master's ~8.6 writes/s (Viktor,
+      # 2026-12-27). kube-controller-manager's --node-monitor-grace-period is
+      # 100 s (stacks/rbac/modules/rbac/leader-election-tuning.tf) and must stay
+      # at least 4 renewals; scripts/check-node-kubelet-tune checks both. Valid
+      # for any value above 0 in kubelet 1.35's validation.
+      nodeLeaseDurationSeconds: 80
+
     # DELIBERATELY NOT DECLARED — bead code-eu6l.
     #
     #   systemReserved:  {memory: 512Mi, cpu: 200m}
