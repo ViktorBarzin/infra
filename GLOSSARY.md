@@ -529,7 +529,7 @@ _Avoid_: restart timeline, boot log
 ### CI runs
 
 **Scheduled run**:
-The hourly CI run that applies every **Pending stack** and builds and deploys every app whose master has moved since its last build.
+The hourly infra CI run that applies every **Pending stack**.
 _Avoid_: batch, periodic CI, nightly build
 
 **Pending stack**:
@@ -537,11 +537,11 @@ A stack whose code has changed since its last successful apply. It stays pending
 _Avoid_: changed stack (it says nothing about whether it was applied)
 
 **Run now**:
-A **Scheduled run** for one repo, started on request instead of at the next hour.
+A **Scheduled run** started on request instead of at the next hour.
 _Avoid_: early release (a **Release** is the return of held apps), manual build, hotfix deploy
 
 **In-cluster build**:
-An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, allowed only for a **Run now** while the month's free GitHub minutes are used up.
+An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, used while the month's free private GitHub minutes are used up.
 _Avoid_: fallback runner, self-hosted build
 
 ### Device identity across sites
