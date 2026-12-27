@@ -2192,6 +2192,9 @@ resource "kubernetes_cron_job_v1" "postgresql_restore_test" {
       spec {
         backoff_limit           = 0
         active_deadline_seconds = 14400
+        # The pod's scratch volume (10Gi) lives until the pod is deleted;
+        # the Job and its logs go after 3 days (logs stay in Loki).
+        ttl_seconds_after_finished = 259200
         template {
           metadata {}
           spec {
