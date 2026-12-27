@@ -29,7 +29,7 @@ var infraRunNowVars = map[string]string{"PIPELINE": "ci-run"}
 
 // infraScheduleMinute is the minute past each hour of the cron ci-scheduled
 // (local.woodpecker_crons in stacks/woodpecker/main.tf).
-const infraScheduleMinute = 7
+const infraScheduleMinute = 0
 
 // infraWatchTimeout bounds `ci watch` on infra when no --timeout is given: two
 // Scheduled runs and their applies.

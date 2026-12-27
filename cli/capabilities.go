@@ -602,7 +602,7 @@ func capabilities() []capability {
 			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green", "apply", "run now", "scheduled"},
 			Detail: []string{
 				"For a rollout specifically: homelab deploy wait <ns>/<deploy>.",
-				"Infra applies in an hourly Scheduled run at :07; ci status/watch there read the last good apply, and ci run starts a Run now.",
+				"Infra applies in an hourly Scheduled run at :00; ci status/watch there read the last good apply, and ci run starts a Run now.",
 			},
 		},
 		{

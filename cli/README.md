@@ -99,7 +99,7 @@ A commit that never gets a pipeline is reported as a note and exits zero, not as
 a failed build — repos that build off-infra legitimately never get one.
 
 **In infra, a push starts no pipeline** (ADR-0064): the hourly Scheduled run at
-:07 applies master. So an infra land prints when that run starts and returns.
+:00 applies master. So an infra land prints when that run starts and returns.
 `work land --now` starts a Run now instead, waits for it, and then judges the
 landed changes against the last good apply: zero when the apply contains them
 and none of their stacks is pending, non-zero otherwise.

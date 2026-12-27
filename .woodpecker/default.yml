@@ -18,7 +18,7 @@
 # Two ways in (ADR-0064, docs/architecture/ci-cd.md "Scheduled runs and Run
 # now"). A push starts nothing: the next Scheduled run applies it, or a Run
 # now does at once.
-# - cron `ci-scheduled` (hourly at :07, made by the vault-woodpecker-sync job
+# - cron `ci-scheduled` (hourly at :00, made by the vault-woodpecker-sync job
 #   in stacks/woodpecker): the Scheduled run, on repo 1, where the admin
 #   token can start pipelines and every other infra cron lives.
 # - manual: a Run now. On repo 1 with PIPELINE=ci-run (`homelab ci run`, the

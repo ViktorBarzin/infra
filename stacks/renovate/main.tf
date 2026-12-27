@@ -76,11 +76,11 @@ variable "cloud_apps_schedule" {
 variable "schedule" {
   type = string
   # Every hour at :47 (2026-12-27, ADR-0064). An infra push starts nothing:
-  # the Scheduled run at :07 applies the bump, and the rails hand it to its
-  # verify pipeline and move their marker by about :30. run-renovate.sh skips
-  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so at
-  # :17 it would skip whenever the :07 run took over ten minutes, and land a
-  # bump every two hours. At :47 the run has had 40 minutes.
+  # the Scheduled run at :00 applies the bump, and the rails hand it to its
+  # verify pipeline and move their marker by about :25. run-renovate.sh skips
+  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so a
+  # run soon after :00 would skip whenever that run took longer, and land a
+  # bump every two hours. At :47 the run has had 47 minutes.
   #
   # Every hour (2026-11-05). At every 2 hours the queue held 29 to 34 updates
   # from 2026-10-21 to 2026-11-05 while landing 11 to 12 a day, the ceiling,
