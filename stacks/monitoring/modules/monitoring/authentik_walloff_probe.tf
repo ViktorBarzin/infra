@@ -440,13 +440,19 @@ resource "kubernetes_deployment" "blackbox_exporter" {
             container_port = 9115
             name           = "http"
           }
+          # Sized for the ~55 targets in 16 Prometheus jobs this one exporter
+          # now probes (it began as the walloff probe alone). At 48Mi it sat at
+          # its limit: working-set daily peaks of 34-50 MB over 28 days, memcg
+          # failcnt 2.86M, and 3 OOM kills in 30 days (KernelOOMKiller
+          # proc=blackbox_export, k8s-node3, 2026-12-27 06:20Z). 128Mi leaves
+          # 2.5x the measured peak for concurrent probes and Go GC lag.
           resources {
             requests = {
               cpu    = "5m"
-              memory = "24Mi"
+              memory = "48Mi"
             }
             limits = {
-              memory = "48Mi"
+              memory = "128Mi"
             }
           }
           # The icmp_egress module needs raw sockets to send ICMP echo. NET_RAW
