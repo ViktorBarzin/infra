@@ -4289,8 +4289,11 @@
         src: files/devvm/devvm-iocost.service
         dest: /etc/systemd/system/devvm-iocost.service
         mode: "0644"
+      register: devvm_iocost_unit
       notify: reload systemd
 
+    # In --check the unit file is not written, so systemd cannot find a unit
+    # that this run would install.
     - name: Enable iocost on the root disk
       tags: [iocost]
       ansible.builtin.systemd_service:
@@ -4298,6 +4301,7 @@
         enabled: true
         state: started
         daemon_reload: true
+      when: not (ansible_check_mode and devvm_iocost_unit.changed)
 
     # Fairshare divides the disk between people; it cannot tell a scan from a
     # build, and a lone user is uncapped. On 2026-10-11 that let one agent's
