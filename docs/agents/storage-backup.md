@@ -94,7 +94,7 @@ resource "kubernetes_persistent_volume_claim" "data_proxmox" {
 - Deployment strategy **must be Recreate** (RWO volumes)
 - Autoresizer annotations are **required** on all proxmox-lvm PVCs
 - `lifecycle.ignore_changes` on `requests` and on the `resize.topolvm.io/pre_capacity_bytes` annotation is **required** to coexist with the autoresizer (most existing PVCs carry only `requests`; add the annotation when you touch one, since its first resize otherwise drifts the stack)
-- `PVPredictedFull` compares a volume's 24h projection with the larger of its size and its `storage_limit` (record `pvc:resize_storage_limit:bytes`). That record lists each limit value in use; a new value (say `"70Gi"`) needs a line there in `stacks/monitoring/modules/monitoring/alert_rules/storage.yaml`, or the PVC falls back to its current size and warns early; `PVCResizeLimitUnmapped` fires for such a PVC.
+- `PVPredictedFull` compares a volume's 24h projection with the larger of its size and its `storage_limit` (record `pvc:resize_storage_limit:bytes`). That record lists each limit value in use; a new value (say `"70Gi"`) needs a line there in `stacks/monitoring/modules/monitoring/alert_rules/storage.yaml`, or the PVC falls back to its current size and warns early; `PVCResizeLimitUnmapped` fires for such a PVC. It skips `woodpecker/buildkitd-cache`, whose size BuildKit's GC caps at 40 GB; `BuildkitdCacheNotCollected` (85% used) watches that volume instead.
 - Every proxmox-lvm app **MUST** add a backup CronJob writing to NFS `/mnt/main/<app>-backup/`
 
 **proxmox-lvm-encrypted PVC template** (Terraform) — use for all sensitive data:

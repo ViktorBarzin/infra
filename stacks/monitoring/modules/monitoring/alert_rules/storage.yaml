@@ -82,15 +82,27 @@ groups:
         annotations:
           summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has storage_limit {{ $labels.annotation_resize_topolvm_io_storage_limit }}, which the pvc:resize_storage_limit:bytes record does not list"
           description: "Add a line for this value to the pvc:resize_storage_limit:bytes record in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl. Until then PVPredictedFull compares this PVC with its current size, not its autoresize limit."
+      # woodpecker/buildkitd-cache is left out: BuildKit's own GC caps it
+      # (maxUsedSpace 40 GB of the 60Gi volume, stacks/woodpecker/buildkitd.tf),
+      # so it fills in bursts and GC cuts it back, and a 6h linear fit of a
+      # burst says nothing about the volume filling. On 2026-12-27 the new
+      # cache went 17.6 -> 37.1 GiB in 8 h (up to 10 GiB in one hour of
+      # builds) while settling at its 37.3 GiB cap, and this rule projected
+      # 116 GiB. BuildkitdCacheNotCollected (85% used, infrastructure-health)
+      # is the check for that volume: it fires when GC stops holding the cap.
       - alert: PVPredictedFull
         expr: |
-          predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
-            > on(namespace, persistentvolumeclaim) group_left()
-              max by (namespace, persistentvolumeclaim) (
-                pvc:resize_storage_limit:bytes or kubelet_volume_stats_capacity_bytes
-              )
-          and kubelet_volume_stats_capacity_bytes < 1099511627776
-          and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
+          (
+            predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
+              > on(namespace, persistentvolumeclaim) group_left()
+                max by (namespace, persistentvolumeclaim) (
+                  pvc:resize_storage_limit:bytes or kubelet_volume_stats_capacity_bytes
+                )
+            and kubelet_volume_stats_capacity_bytes < 1099511627776
+            and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
+          )
+          unless on(namespace, persistentvolumeclaim)
+            kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"}
         for: 1h
         labels:
           severity: warning
