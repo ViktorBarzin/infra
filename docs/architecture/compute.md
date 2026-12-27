@@ -168,7 +168,7 @@ graph TB
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
 | Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. GPU pods win their place by priority (gpu-workload, gpu-workload-first) |
-| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
+| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, plus `libnvidia-gl-595-server` for the EGL/GLES userland that the headless package leaves out (the android-emulator's `-gpu host` mode needs it), pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 
 **Driver on the host.** Until 2026-12-26 the operator's driver container
