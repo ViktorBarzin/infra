@@ -33,15 +33,6 @@ locals {
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
-  # The builder agent (builder.tf) runs every pod on one CI node, because its
-  # pipeline volumes are Proxmox CSI disks that attach to one node at a time.
-  # node4 had the most CPU request headroom of the two (46%, 2026-12-26). A
-  # drain of node4 holds fallback builds Pending until it is back.
-  builder_node = "k8s-node4"
-  builder_node_selector = jsonencode(merge(
-    merge([for l in kubernetes_labels.ci_nodes : l.labels]...),
-    { "kubernetes.io/hostname" = local.builder_node },
-  ))
 }
 
 # Labels only this one key; the nodes' other labels are left alone. The field

@@ -687,17 +687,18 @@ the homelab's at run time:
   `node_modules` across the two file systems instead of hardlinking. Jobs
   inherit the runner's environment. Woodpecker's Kubernetes backend can
   mount only PVCs, hence the policy.
-- the builder agent's pipeline volumes are on the SAS pool
-  (`proxmox-lvm-sas`, 40G, thin). A gha-runner pipeline writes almost nothing
-  to its volume (2 MB), but formatting each new volume writes about 0.9 GB
-  (inode tables and journal, about 14,000 writes on sdd in its first 25
-  seconds). Docker-in-Docker on sdc was the reason for one slot until
-  2026-12-26, and with one slot fallback builds queued for up to 33 minutes
-  (p90, 2026-12-23..26).
-  A Proxmox CSI volume attaches to one node, so every pod of the builder
-  agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);
-  while node4 is drained, fallback builds wait Pending. DinD pulls Docker Hub
-  images through the registry VM's mirror (`10.0.20.10:5000`).
+- the builder agent's pipeline volumes are `local-path` (10G claim, no
+  quota), like the chart agents', on the two CI nodes. A gha-runner pipeline
+  writes about 2 MB to its volume. From 2026-12-26 to 2026-12-27 they were on
+  the SAS pool (`proxmox-lvm-sas`, 40G); that cost about 0.9 GB of writes on
+  sdd per pipeline to format each new volume (about 14,000 writes in its
+  first 25 seconds), and the class's reclaimPolicy Retain kept every volume
+  after Woodpecker deleted its claim: 53 Released PVs, 48 GB of the SAS thin
+  pool, in 4 hours. A Proxmox CSI class for a short-lived claim needs
+  reclaimPolicy Delete. Docker-in-Docker on sdc was the reason for one slot
+  until 2026-12-26, and with one slot fallback builds queued for up to 33
+  minutes (p90, 2026-12-23..26). DinD pulls Docker Hub images through the
+  registry VM's mirror (`10.0.20.10:5000`).
 - image builds on the fallback runner go to one shared BuildKit daemon,
   `buildkitd` in namespace `woodpecker` (`stacks/woodpecker/buildkitd.tf`),
   whose layer cache stays on its own 60Gi SAS volume (GC under 40 GB, not

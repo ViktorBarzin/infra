@@ -7,10 +7,11 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 **Doctrine (ADR-0002, fleet-wide as of 2026-06-13): ALL image builds + CI
 compute run OFF-infra.** Every owned image is built/linted/tested on GitHub
 Actions (public repos: free; private: 2000 free min/mo) and pushed to
-`ghcr.io/viktorbarzin/<name>`. **No in-cluster image builds or CI test runs
-exist anywhere** — the in-cluster Woodpecker buildkit and the fallback-build
-pattern were removed (clean cut). Woodpecker is **deploy-only** (plus infra
-applies + maintenance crons). Canonical CI/CD reference:
+`ghcr.io/viktorbarzin/<name>`. The one in-cluster exception is the fallback
+runner for private repos once GitHub's free minutes run out
+(`.woodpecker/gha-runner.yml` on the builder agent, with a shared `buildkitd`
+in namespace `woodpecker`; ADR-0002 amendment of 2026-11-26). Otherwise
+Woodpecker is **deploy-only** (plus infra applies + maintenance crons). Canonical CI/CD reference:
 `docs/architecture/ci-cd.md`; decision: `docs/adr/0002-all-image-builds-off-infra-gha-ghcr.md`.
 **Watch what you trigger**: after a push that fires a build chain, follow it to
 completion (GHA run → Woodpecker deploy → `rollout status`) and fix failures;
