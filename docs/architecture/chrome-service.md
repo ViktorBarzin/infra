@@ -567,8 +567,8 @@ worker one person used is never handed to another.
   (`stacks/authentik/forward-auth-apps.json`: `vbarzin@gmail.com` and his agents'
   `svc-agent`), so Home Server Admins membership no longer reaches them.
 - emo: the `emo-browser` ServiceAccount (still in `chrome-service`, where the
-  provisioner finds it) has cluster read-only and `pods/portforward` only in
-  `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
+  provisioner finds it) has cluster read-only, admin in his namespace `emo`
+  (`stacks/emo`), and `pods/portforward` only in `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
 
 **Known limits.**
 
@@ -645,7 +645,11 @@ orphans on 2026-12-11 tipped `WorkerPoolMemoryRequestsHigh`). When the apiserver
 (`create_failure`); a refusal for an exceeded namespace ResourceQuota (a hub's
 namespace full, e.g. `chrome-emo`) returns **503, retry shortly**, like "pool at
 capacity". Sending a DELETE on every refused retry once fired `K8sMassDelete`
-(2026-12-18). The broker's deletes of its own `chrome-worker-*` pods are excluded
+(2026-12-18). Every request gets an answer: when the Kubernetes API does not
+answer (an apiserver restart), any call answers **503** with the reason, and a
+broker fault answers 500 (`handler_failure`). Before 2026-12-27 the handler's
+exception closed the socket with no answer, which tv logged as `ECONNRESET`
+(infra#317). The broker's deletes of its own `chrome-worker-*` pods are excluded
 from that rule (K5 in `docs/runbooks/security-incident.md`). Both worker kinds set
 `priorityClassName: tier-4-aux` themselves, because Kyverno's tier injection fails
 open and `post-boot-reconcile` never recycles bare pods. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):

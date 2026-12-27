@@ -115,7 +115,7 @@ Viktor or an agent runs `homelab restart hold --auto-release` before a planned r
 - Deleting a HetrixTools window that has started leaves its monitor in maintenance; only the window's own end or a PUT ends it. On 2026-12-26 all 10 monitors stayed `maint_dnd` after their windows were deleted, so `quiet.off` ends each monitor's maintenance too. A window's own end did return all 10 to `active`, also after a second `quiet on` had replaced a started window.
 - The Pi resume timer is transient. If the Pi reboots during quiet mode, the watcher starts at boot, because `home-uplink-watch.timer` is enabled.
 - The operator skips a workload whose controller owner is a kind it knows (a Deployment, StatefulSet, CronJob, Job, CNPG Cluster, Prometheus, HelmRelease, Argo Rollout and a few more). Owners of other kinds, such as the Calico operator's Installation, do not stop it. On 2026-12-23 every workload with a controller owner was in `calico-system`, group 1.
-- tv in group 3 uses chrome-service and servarr in group 4. They come back with group 4.
+- tv in group 3 uses servarr in group 4, which comes back with group 4. chrome-service, whose Chrome workers tv leases, is in group 3 with tv (infra#317).
 - The operator is in group 1. If it crashes while the API server is not up, kubelet restarts it.
 - Monitoring is in group 2, so Prometheus and Alertmanager are down while held. The 6 h end time is the safety net for a forgotten release.
 - During a maintenance window each Twin is a Deployment in its app's namespace, so the operator would scale it to 0 with the rest. `hold` refuses while any Twin exists, and a restart during a window skips `hold` and `release`.

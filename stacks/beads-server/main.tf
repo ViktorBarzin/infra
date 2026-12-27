@@ -993,8 +993,9 @@ module "ingress" {
   namespace       = kubernetes_namespace.beads.metadata[0].name
   name            = "dolt-workbench"
   tls_secret_name = var.tls_secret_name
-  # auth = "none": Dolt Workbench is client-side encrypted task database; no backend user auth required; Anubis PoW fronts ingress.
-  auth = "none"
+  # Authentik forward-auth gates every request: the workbench has no login of
+  # its own, and its GraphQL API reads and writes the beads database (infra#340).
+  auth = "required"
   # Scale-to-zero (ADR-0022): the loading page wakes the workbench, 3h idle park.
   sablier = {
     group        = "dolt-workbench"
@@ -1010,49 +1011,39 @@ module "ingress" {
   }
 }
 
-# GraphQL API ingress — the frontend JS hardcodes localhost:9002/graphql,
-# but we rewrite the browser request to hit the same hostname on /graphql
-# routed to port 9002.
-resource "kubernetes_ingress_v1" "graphql" {
-  metadata {
-    name      = "dolt-workbench-graphql"
-    namespace = kubernetes_namespace.beads.metadata[0].name
-    annotations = {
-      # No Authentik — browser fetch() can't follow 302 redirects on POST.
-      # Main page (/) is still protected. GraphQL has no sensitive data beyond task list.
-      #
-      # The page's Sablier middleware (module.ingress), so the GraphQL calls
-      # the open page makes keep the 3h session alive. While the workbench
-      # runs, the middleware passes every request straight through.
-      "traefik.ingress.kubernetes.io/router.middlewares" = "${kubernetes_namespace.beads.metadata[0].name}-sablier-dolt-workbench@kubernetescrd"
-    }
-  }
-  spec {
-    ingress_class_name = "traefik"
-    tls {
-      hosts       = ["dolt-workbench.viktorbarzin.me"]
-      secret_name = var.tls_secret_name
-    }
-    rule {
-      host = "dolt-workbench.viktorbarzin.me"
-      http {
-        path {
-          path      = "/graphql"
-          path_type = "Exact"
-          backend {
-            service {
-              name = kubernetes_service.workbench.metadata[0].name
-              port {
-                number = 9002
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+# GraphQL API. The page's JS is patched (seed-config above) to call /graphql on
+# the same host, routed here to port 9002. Same Authentik gate as the page: the
+# browser's fetch() is same-origin, so it carries the session cookie. When that
+# session has expired, forward-auth answers the POST with a 302 the fetch cannot
+# follow; reloading the page signs in again. Nothing but the open page calls
+# this path (Traefik logs, 30 days to 2026-12-27).
+module "ingress_graphql" {
+  source          = "../../modules/kubernetes/ingress_factory"
+  dns_type        = "proxied"
+  namespace       = kubernetes_namespace.beads.metadata[0].name
+  name            = "dolt-workbench-graphql"
+  host            = "dolt-workbench"
+  service_name    = kubernetes_service.workbench.metadata[0].name
+  port            = 9002
+  ingress_path    = ["/graphql"]
+  tls_secret_name = var.tls_secret_name
+  auth            = "required"
+  # The page's ingress carries the host's monitor and dashboard tile.
+  external_monitor = false
+  homepage_enabled = false
+  # JSON API: keep GraphQL's own error bodies instead of the HTML error page.
+  skip_error_pages = true
+  # The page's Sablier middleware (module.ingress), after the auth gate, so the
+  # GraphQL calls the open page makes keep the 3h session alive. While the
+  # workbench runs, the middleware passes every request straight through.
+  extra_middlewares = ["${kubernetes_namespace.beads.metadata[0].name}-sablier-dolt-workbench@kubernetescrd"]
   # The middleware it names is created by module.ingress.
   depends_on = [module.ingress]
+}
+
+moved {
+  from = kubernetes_ingress_v1.graphql
+  to   = module.ingress_graphql.kubernetes_ingress_v1.proxied-ingress
 }
 
 # ── BeadBoard (task visualization dashboard) ──
