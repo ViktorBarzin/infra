@@ -872,6 +872,10 @@
     # the file with readahead off: containerd/containerd#14887, or a bbolt
     # release with NoMadviseRandom (etcd-io/bbolt#939) adopted by containerd.
     # A node without the file yet (first start) skips the read.
+    # The overlayfs snapshotter's own bolt file (metadata.db, 2-32 MB) is read
+    # the same way since 2026-12-27: bbolt maps it with readahead off too, so
+    # each page containerd touches while it restores its containers at start
+    # is its own read (node4: 30 s in that step under 151 ms host reads).
     - name: containerd reads its metadata file sequentially before it opens it
       ansible.builtin.copy:
         dest: /etc/systemd/system/containerd.service.d/20-prefetch-metadata.conf
@@ -879,7 +883,7 @@
           # Managed by playbooks/k8s-node-tuning.yml. Edits here are overwritten.
           # Why: containerd/containerd#14887 (see the playbook comment).
           [Service]
-          ExecStartPre=/bin/sh -c '[ ! -e /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db ] || cat /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db > /dev/null'
+          ExecStartPre=/bin/sh -c 'for f in /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db; do [ ! -e "$$f" ] || cat "$$f" > /dev/null; done'
         owner: root
         group: root
         mode: "0644"

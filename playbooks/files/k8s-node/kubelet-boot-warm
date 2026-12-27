@@ -21,17 +21,21 @@ set -u
 # the containerd binary, crictl for the kubelet's pull record prune, then the
 # kubelet.
 for f in /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db \
+	/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db \
 	/usr/bin/containerd /usr/bin/crictl /usr/bin/kubelet; do
 	[ -f "$f" ] && cat "$f" >/dev/null
 done &
 
 # Small files, 16 reads in flight, in inode order, which on ext4 is close to
 # the order on disk: containerd's content store (only manifests and configs
-# remain there once layers are unpacked, about 10 MB), then the pull records.
+# remain there once layers are unpacked, about 10 MB), the state files its
+# CRI plugin restores every sandbox and container from, then the pull
+# records.
 for dir in /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256 \
+	/var/lib/containerd/io.containerd.grpc.v1.cri \
 	/var/lib/kubelet/image_manager/pulled; do
 	[ -d "$dir" ] || continue
-	find "$dir" -maxdepth 1 -type f -printf '%i %p\n' | sort -n | cut -d' ' -f2- |
+	find "$dir" -type f -printf '%i %p\n' | sort -n | cut -d' ' -f2- |
 		xargs -r -d '\n' -n 16 -P 16 cat >/dev/null
 done
 
