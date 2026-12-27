@@ -45,6 +45,7 @@ import (
 type storedRef struct {
 	Path       string `json:"path"`
 	Session    string `json:"session_id"`
+	Agent      string `json:"agent_id"`
 	Generation string `json:"generation"`
 	MtimeMs    int64  `json:"mtime_ms"`
 }
@@ -583,16 +584,16 @@ func queryRows[T any](s sqlSource, q string, params map[string]string) ([]T, err
 }
 
 func (s sqlSource) transcriptFiles(user, session string) ([]storedRef, error) {
-	return queryRows[storedRef](s, `SELECT lines.file AS path, session_id, toUnixTimestamp64Milli(max(ts)) AS mtime_ms
+	return queryRows[storedRef](s, `SELECT argMax(lines.file, ingested_at) AS path, session_id, agent_id, toUnixTimestamp64Milli(max(ts)) AS mtime_ms
 		FROM claude.lines WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})
-		GROUP BY path, session_id ORDER BY path`, map[string]string{"u": user, "s": session})
+		GROUP BY session_id, agent_id ORDER BY path`, map[string]string{"u": user, "s": session})
 }
 
 func (s sqlSource) transcriptLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
 	return queryRows[storedLine](s, `SELECT byte_offset, raw FROM claude.lines
-		WHERE os_user = {u:String} AND session_id = {s:String} AND lines.file = {f:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
+		WHERE os_user = {u:String} AND session_id = {s:String} AND agent_id = {a:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
 		ORDER BY byte_offset, ingested_at DESC LIMIT 1 BY byte_offset LIMIT `+strconv.Itoa(limit),
-		map[string]string{"u": user, "s": ref.Session, "f": ref.Path})
+		map[string]string{"u": user, "s": ref.Session, "a": ref.Agent})
 }
 
 func (s sqlSource) sideFiles(user, session, after string, limit int) ([]storedFile, error) {

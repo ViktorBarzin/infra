@@ -25,12 +25,13 @@ func newMemSource(f *fakeClickHouse) *memSource {
 }
 
 func (m *memSource) transcriptFiles(user, session string) ([]storedRef, error) {
-	seen := map[string]storedRef{}
+	seen := map[string]storedRef{} // by session and agent; the latest row's file wins
 	for _, r := range m.lines {
 		if r["os_user"] != user || (session != "" && r["session_id"] != session) {
 			continue
 		}
-		seen[r["file"].(string)] = storedRef{Path: r["file"].(string), Session: r["session_id"].(string), MtimeMs: 1_700_000_000_000}
+		agent, _ := r["agent_id"].(string)
+		seen[r["session_id"].(string)+"/"+agent] = storedRef{Path: r["file"].(string), Session: r["session_id"].(string), Agent: agent, MtimeMs: 1_700_000_000_000}
 	}
 	var out []storedRef
 	for _, k := range sortedRefKeys(seen) {
@@ -64,7 +65,10 @@ func (m *memSource) linesOf(rows []map[string]any, match func(map[string]any) bo
 }
 
 func (m *memSource) transcriptLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
-	return m.linesOf(m.lines, func(r map[string]any) bool { return r["os_user"] == user && r["file"] == ref.Path }, from, limit), nil
+	return m.linesOf(m.lines, func(r map[string]any) bool {
+		agent, _ := r["agent_id"].(string)
+		return r["os_user"] == user && r["session_id"] == ref.Session && agent == ref.Agent
+	}, from, limit), nil
 }
 
 func (m *memSource) pageFiles(rows []map[string]any, match func(map[string]any) bool, after string, limit int) []storedFile {
@@ -362,14 +366,14 @@ func TestSQLSourceUsesParameters(t *testing.T) {
 		r.ParseForm()
 		q := r.URL.Query()
 		queries = append(queries, q.Get("query"))
-		params = append(params, q.Get("param_u")+"|"+q.Get("param_s")+"|"+q.Get("param_f"))
+		params = append(params, q.Get("param_u")+"|"+q.Get("param_s")+"|"+q.Get("param_a"))
 		if strings.Contains(q.Get("query"), "byte_offset >= 0") {
 			io.WriteString(w, `{"byte_offset":0,"raw":"{\"a\":1}"}`+"\n"+`{"byte_offset":8,"raw":"{\"b\":2}"}`+"\n")
 		}
 	}))
 	defer srv.Close()
 	src := sqlSource{db: dbConn{URL: srv.URL, User: "reader", Password: "pw"}}
-	got, err := src.transcriptLines("emo", storedRef{Path: "/home/emo/.claude/projects/p/s'; DROP.jsonl", Session: "s"}, 0, 50)
+	got, err := src.transcriptLines("emo", storedRef{Path: "/home/emo/.claude/projects/p/s.jsonl", Session: "s", Agent: "agent-x'; DROP"}, 0, 50)
 	if err != nil || len(got) != 2 || got[1].Offset != 8 || got[1].Raw != `{"b":2}` {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -601,5 +605,54 @@ func TestSQLSourceAgentLineQueries(t *testing.T) {
 	if !strings.Contains(queries[1], "FROM claude.codex_lines FINAL") || !strings.Contains(queries[1], "generation = {g:String}") ||
 		!strings.Contains(queries[1], "byte_offset >= 5") || strings.Contains(queries[1], "DROP") || params[1] != "emo|s|p'; DROP|g|" {
 		t.Errorf("agentLines query %q params %q", queries[1], params[1])
+	}
+}
+
+// A session that moved to another project directory comes back whole, once,
+// at the path it was last stored under: the lines sent before the move are
+// stored under the old path and only the later ones under the new path.
+func TestRestoreJoinsAMovedSession(t *testing.T) {
+	fake, url, done := startFake(t)
+	defer done()
+	homes := t.TempDir()
+	projects := filepath.Join(homes, "emo", ".claude", "projects")
+	oldProj := filepath.Join(projects, "-home-emo-code")
+	newProj := filepath.Join(projects, "-home-emo-code--worktrees-x")
+	for _, d := range []string{oldProj, newProj} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := `{"type":"user","timestamp":"2026-10-01T10:00:00Z"}` + "\n"
+	later := `{"type":"assistant","timestamp":"2026-10-01T10:01:00Z"}` + "\n"
+	if err := os.WriteFile(filepath.Join(oldProj, "5e55.jsonl"), []byte(first), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := ingestConfig{HomesRoot: homes, StatePath: filepath.Join(t.TempDir(), "state.json"),
+		DB: dbConn{URL: url, User: "ingest", Password: "pw"}, Budget: 1 << 20}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(oldProj, "5e55.jsonl"), filepath.Join(newProj, "5e55.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := os.OpenFile(filepath.Join(newProj, "5e55.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(later)
+	f.Close()
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := t.TempDir()
+	st, err := runRestore(newMemSource(fake), "emo", "", &dirSink{root: dest}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, ".claude/projects/-home-emo-code--worktrees-x/5e55.jsonl"))
+	if err != nil || string(got) != first+later || len(st.Gapped) != 0 {
+		t.Fatalf("moved session: got %q (%v), gaps %v", got, err, st.Gapped)
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".claude/projects/-home-emo-code/5e55.jsonl")); err == nil {
+		t.Fatal("the old path must not be restored as well")
 	}
 }

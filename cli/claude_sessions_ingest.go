@@ -721,6 +721,16 @@ func ingestOne(cfg ingestConfig, state *ingestState, st *ingestStats, user strin
 			offset, hint = prev.Offset, prev.TsHint
 		}
 	}
+	// A transcript Claude Code moved to another project directory (the
+	// session entered or left a worktree) goes on from where its old path
+	// stopped, so its lines are not stored once per directory.
+	if info.Kind == kindTranscript && prev == nil {
+		if old, from := movedFrom(state, path, f, size); from != nil {
+			delete(state.Files, old)
+			state.Files[path] = &fileState{Inode: sys.Ino, Size: -1, MtimeNs: from.MtimeNs, Offset: from.Offset, TsHint: from.TsHint, Sum: from.Sum}
+			offset, hint = from.Offset, from.TsHint
+		}
+	}
 
 	if info.Kind != kindTranscript {
 		content, err := io.ReadAll(io.LimitReader(f, maxSideFileBytes))
@@ -838,6 +848,51 @@ func appendLines(cfg ingestConfig, state *ingestState, st *ingestStats, path str
 	}
 	state.Files[path] = &fileState{Inode: inode, Size: size, MtimeNs: mtime, Offset: end, TsHint: lastHint, Gen: gen, Sum: sumState(sum)}
 	return nil
+}
+
+// projectsMarker is where a user's Claude Code project directories start in a
+// transcript path.
+const projectsMarker = "/.claude/projects/"
+
+// sessionTail splits a transcript path into its projects root and the part
+// below the project directory, which a move to another project leaves as is.
+func sessionTail(path string) (root, tail string, ok bool) {
+	i := strings.Index(path, projectsMarker)
+	if i < 0 {
+		return "", "", false
+	}
+	rest := path[i+len(projectsMarker):]
+	j := strings.IndexByte(rest, '/')
+	if j < 0 {
+		return "", "", false
+	}
+	return path[:i+len(projectsMarker)], rest[j+1:], true
+}
+
+// movedFrom finds the state entry of the path a newly seen transcript was
+// moved from: the same file under another project directory of the same
+// user, gone from disk, whose sent bytes f starts with. It returns that path
+// and its entry, or a nil entry when there is none.
+func movedFrom(state *ingestState, path string, f *os.File, size int64) (string, *fileState) {
+	root, tail, ok := sessionTail(path)
+	if !ok {
+		return "", nil
+	}
+	for p, s := range state.Files {
+		if p == path || s.Sum == "" || s.Offset <= 0 || size < s.Offset {
+			continue
+		}
+		if r, t, ok := sessionTail(p); !ok || r != root || t != tail {
+			continue
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if h, err := prefixSum(f, s.Offset); err == nil && sumState(h) == s.Sum {
+			return p, s
+		}
+	}
+	return "", nil
 }
 
 // prefixSum hashes the first n bytes of f.
