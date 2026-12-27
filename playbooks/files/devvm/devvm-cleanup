@@ -80,7 +80,11 @@ NPM_MAX_AGE_DAYS="${NPM_MAX_AGE_DAYS:-30}"
 GO_MODCACHE_MAX_GB="${GO_MODCACHE_MAX_GB:-5}"
 GO_BUILDCACHE_MAX_GB="${GO_BUILDCACHE_MAX_GB:-5}"
 VSCODE_KEEP="${VSCODE_KEEP:-2}"
-CACHE_MAX_AGE_DAYS="${CACHE_MAX_AGE_DAYS:-30}"   # bun, poetry
+CACHE_MAX_AGE_DAYS="${CACHE_MAX_AGE_DAYS:-30}"   # bun, poetry, ~/.cache/<app>
+CACHE_DIR_MIN_MB="${CACHE_DIR_MIN_MB:-100}"
+# Every age rule here reads atime, so the root mount must update it:
+# relatime,lazytime, not noatime (noatime from 2026-12-17 to 12-27 made these
+# rules delete by creation date). The playbook sets the mount.
 
 # Paths any running process has open, as cwd, executable, mapped file or
 # argument. A cache entry listed here is never removed.
@@ -177,6 +181,22 @@ for home in /home/*; do
     find "$pc" -mindepth 1 -type d -empty -delete 2>/dev/null
   done
 
+  # Whole ~/.cache/<app> folders nothing has read for CACHE_MAX_AGE_DAYS.
+  # Tools and one-off jobs leave folders here that nothing ages out
+  # (trip-reel 3.2 GB, wrongmove-land 1.4 GB, recovery-drill 1.1 GB on
+  # 2026-12-27). Only file reads count: this scan itself reads directories.
+  # Folders under CACHE_DIR_MIN_MB are left alone, because a few small ones
+  # hold state, such as an OAuth token.
+  if [ -d "$home/.cache" ]; then
+    find "$home/.cache" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while read -r d; do
+      [ -n "$(find "$d" -type f -atime -"$CACHE_MAX_AGE_DAYS" -print -quit 2>/dev/null)" ] && continue
+      mb=$(du -sxm "$d" 2>/dev/null | cut -f1)
+      [ "${mb:-0}" -ge "$CACHE_DIR_MIN_MB" ] || continue
+      is_in_use "$d" && continue
+      rm -rf "${d:?}" && echo "    ${u}: removed ${d#"$home"/} (${mb} MB, unread ${CACHE_MAX_AGE_DAYS}d)"
+    done
+  fi
+
   echo "    ${u}: freed $(gib $(( $(avail_kb) - freed_before ))) GiB"
 done
 
@@ -228,7 +248,32 @@ done
 # t3-safe-restart.sh stay uncompressed; that script keeps the newest 2.
 # SQLite rollback journals left behind by an interrupted copy are litter.
 step "t3 state backups"
-find /var/backups/t3-state -name '*-journal' -size -1k -delete 2>/dev/null
+# -size -2k: find rounds sizes up to whole KiB, so -1k matched only empty
+# files and left the 1024-byte journals in place.
+find /var/backups/t3-state -name '*-journal' -size -2k -delete 2>/dev/null
+# Pre-bump copies (t3-safe-restart.sh) stay uncompressed: a failed restart
+# restores the newest one at once. A restart takes a fresh copy first, so a
+# copy older than a day is only a manual fallback; gzip it (wizard's was a
+# 3.2 GB .sqlite on 2026-12-27). t3-backup-state's retention counts the .gz.
+find /var/backups/t3-state -name 'state-prebump-*.sqlite' -mtime +0 2>/dev/null \
+  | while read -r f; do ionice -c3 nice gzip -f -- "$f"; done
+
+# ------------------------------------------------------- t3 runtimes -------
+# The t3 launcher unpacks each release into <home>/.t3/runtime/versions/<v>
+# and never removes old ones; root's (smoke tests and t3-mint) held 7 at about
+# 0.5 GB each on 2026-12-27. Keep the T3_RUNTIME_KEEP newest and any a process
+# runs from. /usr/local/lib/t3 is pruned by t3-safe-restart.sh, not here.
+T3_RUNTIME_KEEP="${T3_RUNTIME_KEEP:-2}"
+step "t3 runtimes"
+for vdir in /root/.t3/runtime/versions /home/*/.t3/runtime/versions; do
+  [ -d "$vdir" ] || continue
+  ls -1dt "$vdir"/*/ 2>/dev/null | tail -n +"$((T3_RUNTIME_KEEP + 1))" \
+    | while read -r d; do
+        d="${d%/}"
+        is_in_use "$d/" && continue
+        rm -rf "${d:?}" && echo "    removed $d"
+      done
+done
 
 after=$(avail_kb)
 echo "  after:  $(df -h / | awk 'NR==2 {print $3" used, "$4" free, "$5}')"
