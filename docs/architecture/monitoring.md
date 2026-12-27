@@ -94,6 +94,14 @@ DaemonSet (`alloy.yaml`) and shipped to Loki with labels `namespace` / `pod` /
 `container` / `app`; node + external-Pi system logs arrive as the `node-journal`
 and `rpi-sofia-journal` jobs (labels `node` / `unit` / `level`).
 
+**Read positions live in RAM since 2026-12-27.** Alloy rewrites each of its 7
+positions files every 10 s with an fsync, a fixed interval in Alloy's code, and
+each fsync forced an ext4 journal commit on the node's HDD-backed system disk.
+The positions now sit in `/run/alloy` (tmpfs, survives pod restarts). Sidecar
+`alloy-positions-backup` copies them to `/var/lib/alloy` on the node disk every
+5 minutes and when the pod stops; init container `alloy-positions-restore`
+copies them back when the tmpfs is empty after a node reboot.
+
 **URL passwords are masked before storage (since 2026-11-11, infra#154).** A
 `stage.replace` right after `stage.cri` in `loki.process "pod_logs"` turns any
 `scheme://user:password@host` into `scheme://user:<redacted>@host` for every
