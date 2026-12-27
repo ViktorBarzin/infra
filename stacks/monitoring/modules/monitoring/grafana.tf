@@ -186,7 +186,6 @@ locals {
     "cluster-logs.json" = "Logs"
 
     # Applications
-    "qbittorrent.json" = "Applications"
     # Wrongmove (immovika/realestate-crawler); a copy of its web/grafana/
     # dashboard.json, which says which process serves each family.
     "wrongmove.json" = "Applications"
