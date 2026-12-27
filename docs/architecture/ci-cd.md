@@ -1022,7 +1022,12 @@ that runs a step unpacks that step's image onto its root disk, and the
 workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
 unpacks on the shared HDD pool. Three nodes, because two (node2 and node4) both
 sat at 98-99% memory requests and left every step Pending. When all three are
-full on memory requests, a step pod waits Pending. The workspace
+full on memory requests, a step pod waits Pending. Step and service pods
+run at priority class `tier-4-aux` (200000, preemptionPolicy Never), set on all
+three agents as `WOODPECKER_BACKEND_K8S_PRIORITY_CLASS`; the server, agents and
+buildkitd keep the namespace's `tier-3-edge` from Kyverno. A build waits for
+room and never preempts an app: at `tier-3-edge` step pods preempted tv's
+gateway and recorder on 2026-12-27 and kept tv down for 20 minutes. The workspace
 PVC binds on the node of a pipeline's first pod, the clone step, and every later
 step has to follow it there; so in `default.yml` and `drift-detection.yml` the
 clone step requests the same memory as the heavy step after it (3Gi and 2Gi),
