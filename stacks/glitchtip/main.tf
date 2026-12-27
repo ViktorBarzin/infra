@@ -58,6 +58,15 @@ locals {
     # the recycle would never come before the OOM kill.
     GRANIAN_WORKERS_MAX_RSS = "512"
 
+    # Uptime monitoring off, 2026-12-26 (Viktor, the R730 disk IO cut). It is
+    # on by default and schedules a check every second (UPTIME_CHECK_INTERVAL
+    # = 1, not a setting) even with no monitors, and with the queue and cache
+    # in Postgres each tick is a burst of statements. Turning it off took
+    # GlitchTip from 44.5 to 17.6 statements/s and its WAL from 3.68 to
+    # 0.55 kB/s, with 0 monitors. Uptime Kuma and Gatus do this job.
+    # Turning it back on brings the 1 s tick back.
+    GLITCHTIP_ENABLE_UPTIME = "false"
+
     # Retention: GlitchTip's default, written out so a change upstream does
     # not change ours. Events, transactions, logs, uptime and files inherit it.
     GLITCHTIP_RETENTION_DAYS = "90"
