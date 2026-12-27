@@ -144,8 +144,7 @@
     # Per-host settings are in group_vars/<group>.yml: vm300_hostname, and the
     # vm300_*_on switches and install lists, which default to VM 300's values.
     # SQL Server 2022 and its settings belong to the hosts that do not skip it.
-    # vm300_sql_on false keeps SQL Server installed but stopped and disabled.
-    vm300_sql2022: "{{ 'SQL Server 2022 Express' not in vm300_installs_skip | default([]) and vm300_sql_on | default(true) }}"
+    vm300_sql2022: "{{ 'SQL Server 2022 Express' not in vm300_installs_skip | default([]) }}"
     vm300_sql2022_key: HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQLServer
     # Windows accounts. A password is set from Vault only when the account is
     # created; Valia's is not in Vault, so a rebuild creates her account only
@@ -447,7 +446,6 @@
       register: vm300_account_pw
       delegate_to: localhost
       changed_when: false
-      failed_when: false   # Valia's is not stored yet
       check_mode: false
       no_log: true
       tags: [accounts, secrets]
@@ -462,7 +460,6 @@
       loop: "{{ vm300_account_pw.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.rc == 0
       no_log: true
       tags: [accounts, secrets]
 
@@ -784,15 +781,6 @@
           if ($Ansible.Changed -and -not $Ansible.CheckMode) { $q.CommandText = 'ALTER LOGIN sa DISABLE'; [void]$q.ExecuteNonQuery() }
           $c.Close()
       when: vm300_sql2022 | bool
-      tags: sql
-
-    - name: SQL Server | stopped and disabled where it is switched off
-      ansible.windows.win_service:
-        name: "{{ item }}"
-        start_mode: disabled
-        state: stopped
-      loop: [MSSQLSERVER, SQLWriter]
-      when: not (vm300_sql_on | default(true))
       tags: sql
 
     # --- Start-up: autologon, and Emo's session on demand ----------------------
