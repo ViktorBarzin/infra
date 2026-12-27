@@ -20,7 +20,7 @@ func workCommands() []Command {
 		{Path: []string{"work", "start"}, Tier: TierWrite,
 			Summary: "create a worktree + branch for a task (enter it with EnterWorktree)", Run: workStart},
 		{Path: []string{"work", "land"}, Tier: TierWrite,
-			Summary: "merge master in, verify, push HEAD:master (run from the worktree)", Run: workLand},
+			Summary: "merge master in, verify, push HEAD:master and watch CI; in infra, --now applies at once (run from the worktree)", Run: workLand},
 		{Path: []string{"work", "clean"}, Tier: TierWrite,
 			Summary: "remove a task's worktree + branch (run from the main checkout)", Run: workClean},
 	}
@@ -159,6 +159,7 @@ func workLand(args []string) error {
 	if err != nil {
 		return fmt.Errorf("not landed: %w", err)
 	}
+	before, _ := gitOutput(repoRoot, "rev-parse", remote+"/master")
 	err = pushWithRetry(repoRoot, flags, remote, 3, reverify)
 	release()
 	if err != nil {
@@ -169,17 +170,43 @@ func workLand(args []string) error {
 		return fmt.Errorf("not landed: %w", err)
 	}
 	fmt.Printf("homelab: landed %s -> %s/master.\n", branch, remote)
-	if containsArg(args, "--no-ci-watch") {
-		fmt.Println("homelab: --no-ci-watch set; not waiting for CI.")
-		return nil
-	}
 	landed, _ := gitOutput(repoRoot, "rev-parse", "HEAD")
+	if owner, name, err := repoOwnerName(); err == nil && isInfraRepo(owner, name) {
+		return landInfra(repoRoot, landed, landBase(repoRoot, before, landed), containsArg(args, "--now"))
+	}
 	fmt.Fprintln(os.Stderr, "homelab: watching CI for the landed commit...")
 	note, fatal := landCIOutcome(ciWatch(append([]string{landed}, ciWaitArgs(args)...)))
 	if note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
 	return fatal
+}
+
+// landBase is master as it was just before this land's push: the master the
+// land merged in last. A retry inside pushWithRetry merges a newer master, which
+// is then HEAD's second parent.
+func landBase(repoRoot, before, landed string) string {
+	p2, err := gitOutput(repoRoot, "rev-parse", "--verify", "-q", landed+"^2")
+	if err == nil && p2 != "" && exec.Command("git", "-C", repoRoot, "merge-base", "--is-ancestor", before, p2).Run() == nil {
+		return p2
+	}
+	return before
+}
+
+// landInfra ends an infra land. Infra applies in the hourly Scheduled run
+// (ADR-0064), so by default the land says when; --now starts a Run now and
+// waits until the last good apply contains the landed commit.
+func landInfra(repoRoot, landed, base string, now bool) error {
+	if !now {
+		fmt.Printf("homelab: infra applies it in the Scheduled run at %s UTC; `homelab ci watch %s` waits for it, `homelab ci run` applies now.\n",
+			nextScheduledRun(time.Now()).Format("15:04"), short(landed))
+		return nil
+	}
+	c, err := newWPClient()
+	if err != nil {
+		return fmt.Errorf("landed, but no Run now: %w", err)
+	}
+	return infraRunNowAndJudge(c, landed, base, os.Stderr)
 }
 
 // ciWaitArgs forwards the wait-tuning flags from `work land` through to the
@@ -573,6 +600,9 @@ func workHelp(args []string) error {
   homelab work land [flags]      merge master in, verify, push HEAD:master, watch CI
                                  --verify-cmd "<cmd>"   what to run to verify
                                  --no-verify            land without verifying (deliberate)
+                                 --now                  infra: start a Run now and wait
+                                                        until it applied the land; without
+                                                        it, the hourly Scheduled run does
   homelab work clean <topic>     remove the worktree and the branch
 
 A repo that declares its checks in a .land-verify file at its root gets them on
