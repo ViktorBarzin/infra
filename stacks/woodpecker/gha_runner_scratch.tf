@@ -7,8 +7,10 @@
 #     sat in the run-jobs container's own layer on k8s-node4's root disk
 #     (sdc, the disk etcd shares): 52,729 write IOs and 981 MiB from that one
 #     pod, which took node4's root LV from 44 to 147 writes/s over the
-#     pipeline and to 470 writes/s during install and build. The folder held
-#     858 MB and ~/.bun 106 MB at the end of the job;
+#     pipeline and to 470 writes/s during install and build. The layer grew
+#     by 964 MB: the work folder (858 MB) and bun's install cache in ~/.bun,
+#     whose files node_modules hardlinks. gha-runner.yml points the package
+#     caches into the work folder, so both stay in this emptyDir;
 #   - Docker-in-Docker wrote 1 MB: app builds send images to buildkitd. It
 #     matters for workflows with a service container (postgres), whose image
 #     and data then sat on the pipeline volume on sdd;
@@ -31,7 +33,8 @@
 # node4's root disk, and builds still pass.
 locals {
   gha_runner_scratch = {
-    # 4.7x the 858 MB measured; the folder starts empty for every job.
+    # 4.7x the 858 MB measured (cache included, as hardlinks); the folder
+    # starts empty for every job.
     "run-jobs" = { path = "/home/runner/_work", size = "4Gi" }
     # Images and data of service containers (postgres:18 is about 450 MB
     # unpacked); empty for builds that only push to buildkitd.

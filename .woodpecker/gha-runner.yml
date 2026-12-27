@@ -72,6 +72,16 @@ steps:
       DOCKER_HOST: tcp://docker:2375
       GITHUB_RUNNER_TOKEN:
         from_secret: github_ci_token
+      # Package caches default to $HOME, which is the container's own layer
+      # on node4's disk. With only the work folder in memory, bun's install
+      # cache (806 MB on a tatkovagradina build) still went there, and bun
+      # copied it into node_modules across the two file systems. Inside the
+      # work folder it shares the memory emptyDir and bun hardlinks it. Jobs
+      # inherit the runner's environment. Tools that actions/cache restores
+      # by path (setup-bun's ~/.bun/bin) stay where they are.
+      BUN_INSTALL_CACHE_DIR: /home/runner/_work/_cache/bun
+      npm_config_cache: /home/runner/_work/_cache/npm
+      XDG_CACHE_HOME: /home/runner/_work/_cache
     commands:
       - for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
       - docker info --format 'dind {{.ServerVersion}}'

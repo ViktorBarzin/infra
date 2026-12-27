@@ -679,9 +679,14 @@ the homelab's at run time:
   on the runner's own path), and a real path (`RUNNER_WORK_FOLDER` in the JIT
   config) broke actions/cache restores such as setup-bun's, because cache
   paths are stored relative to the workspace and `$HOME` has to sit three
-  levels above it, as on GitHub's runners. Tool caches under `$HOME` (such
-  as `~/.bun`, 106 MB) stay in the container layer. Woodpecker's Kubernetes
-  backend can mount only PVCs, hence the policy.
+  levels above it, as on GitHub's runners. Package caches default to
+  `$HOME`, the container's own layer, so the run-jobs step points
+  `BUN_INSTALL_CACHE_DIR`, `npm_config_cache` and `XDG_CACHE_HOME` into
+  `/home/runner/_work/_cache`: with the work folder alone in memory, bun's
+  806 MB install cache still went to node4's disk, and bun copied it into
+  `node_modules` across the two file systems instead of hardlinking. Jobs
+  inherit the runner's environment. Woodpecker's Kubernetes backend can
+  mount only PVCs, hence the policy.
 - the builder agent's pipeline volumes are on the SAS pool
   (`proxmox-lvm-sas`, 40G, thin). A gha-runner pipeline writes almost nothing
   to its volume (2 MB), but formatting each new volume writes about 0.9 GB
