@@ -105,6 +105,15 @@ The five-hour window can run out while much of the week remains. A Borrower need
 
 The proposal adds no stored state or credentials. Existing infrastructure and test rules still apply.
 
+### Automatic Astra selection proposal for approval
+
+Viktor wants another model family to challenge hard decisions without switching his main thread. A separate launch check protects later work when usage runs ahead.
+
+1. Use Viktor's personal agent instructions to qualify the question and choose a standalone review or council seat. Use the existing T3 delegate interface. Keep other users' defaults and the installed council skill intact.
+2. Before dispatch, require the [automatic check](contracts/cli.md) to return open. Compute it from the ordinary verdict and the [Pace block](data-model.md). Refuse automatic dispatch on errors. Keep the existing Codex prompt hook for ordinary access.
+3. Give each reviewer the question and evidence independently. Use two Opus reviewers and one Astra when eligible, otherwise three Opus. Verify findings after the round. Check again before assigning Astra a separate implementation task. The main agent continues immediately if blocked.
+4. Reuse the eligibility calculation in the chart. Test the selection rules with recorded dispatches and a fixed clock before changing personal instructions.
+
 ## Complexity Tracking
 
 None.

@@ -30,3 +30,7 @@ Verdict line in the table:
 ## T3 pace snapshot
 
 `$codex-pace` uses one agent turn. It shows the current window first and offers the previous window when present. Its inputs are the existing budget verdict and time-ordered account readings. Exclude user identifiers, prompt content and credentials. The normal refusal path must work before the skill can run.
+
+## Automatic launch check
+
+Proposed `homelab codex budget --automatic --json` returns the ordinary verdict, the automatic verdict, the deciding rule, reading time, provisional status and estimated catch-up when known. A closed or unavailable automatic result prevents dispatch. Direct requests keep the ordinary interface. The chart can display the same result but a displayed snapshot cannot authorise a later launch.

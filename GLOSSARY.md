@@ -410,6 +410,13 @@ _Avoid_: daily limit
 **Provisional window**:
 A weekly **Usage window** whose reset time is still an estimate after reported use returns to zero. Its **Readings** are separate from the previous week's history.
 
+**Automatic second opinion**:
+An independent review that the main agent requests from a different model family to resolve a specific blocker or a high-stakes choice between credible alternatives.
+
+**Pace block**:
+A pause on new **Automatic second opinions** from Astra while account use exceeds the **Weekly pace** target. It ends when the target catches up.
+_Avoid_: Yield, shared account closure
+
 **Yield**:
 The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
 _Avoid_: pause, backoff, cooldown
