@@ -61,6 +61,10 @@ locals {
       "imagefs.inodesFree" = "5%"
     }
     allowedUnsafeSysctls = ["net.ipv4.ip_forward"]
+    # CrashLoopBackOff waits at most 60 s (Viktor, 2026-12-27). Its gate,
+    # KubeletCrashLoopBackOffMax, is BETA and on by default in 1.35 and is
+    # deliberately not named in featureGates; see kubelet_declared.
+    crashLoopBackOff = { maxContainerRestartPeriod = "60s" }
   }
 }
 
