@@ -16,6 +16,10 @@ resource "kubernetes_namespace" "cloudflared" {
 }
 variable "tier" { type = string }
 
+# The stack's kubeconfig, for the live Ingress, IngressRoute and Middleware
+# list (host_classes.tf).
+variable "kube_config_path" { type = string }
+
 # The tunnel token comes from Vault secret/platform through ESO (ADR-0046).
 resource "kubernetes_manifest" "tunnel_token" {
   field_manager {
