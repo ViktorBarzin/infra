@@ -89,9 +89,15 @@ scaffold a repo onto this pattern (mirror, workflow, Woodpecker deploy repo,
 old-pipeline removal, default-branch flip). Mirror + workflow commits go via
 the Forgejo API over the internal Traefik LB
 (`curl --resolve forgejo.viktorbarzin.me:443:10.0.20.203`) since the devvm
-can't reach Forgejo's public hairpin.
+can't reach Forgejo's public hairpin. The rendered `build.yml` is one job,
+since GitHub bills every job at least a whole minute: it starts the image build
+in the background, runs the `--test-steps` fragment meanwhile, and pushes only
+after both pass. GitHub's runners build on their own Docker with an inline
+cache, setup-buildx runs only on the homelab runner, and the deploy trigger and
+the Slack alert are steps (see "GitHub Actions minutes"). Since 2026-12-27; a
+repo onboarded earlier got this shape from the `[gh-minutes]` PRs.
 
-**Failure alerts**: the template's `notify-failure` job posts
+**Failure alerts**: the template's `Slack notify on failure` step posts
 `<name> off-infra build FAILED` to `#alerts` only for the first failure of a
 streak. It reads the previous finished run of the same workflow on the same
 branch (`gh run list`, job permission `actions: read`) and stays quiet when
