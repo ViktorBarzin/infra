@@ -90,6 +90,8 @@ EXPECTED = {
     # PASS on all six nodes while the values it claimed to check were absent.
     "imageGCHighThresholdPercent": lambda c: c.get("imageGCHighThresholdPercent") == 85,
     "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 80,
+    # Declared 2026-12-27: CrashLoopBackOff capped at 60 s.
+    "crashLoopBackOff": lambda c: (c.get("crashLoopBackOff") or {}).get("maxContainerRestartPeriod") == "1m0s",
 }
 
 # Per-node evictionHard, from kubelet_node_overrides in playbooks/host_vars/<node>.yml,

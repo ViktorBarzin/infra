@@ -5,9 +5,10 @@ Secret value that stays in a Stack state because no reference form exists
 for it yet. OpenTofu encrypts every state, so a Residual secret is readable
 only by admins, CI and the claude-agent apply role.
 
-This file is the list. `scripts/check-state-secrets.py` (CI:
-`.github/workflows/lint-state-secrets.yml`) fails on four shapes that put a
-value in state, unless the address is in the `lint-allow` block at the end:
+This file is the list. `scripts/check-state-secrets.py` fails on four shapes
+that put a value in state, unless the address is in the `lint-allow` block at
+the end. `homelab work land` runs it before every push (`.land-always`), and
+`.github/workflows/lint-state-secrets.yml` runs it again after the push:
 
 - a `data "vault_kv_secret_v2"` or `data "vault_generic_secret"` (it saves the whole Vault path);
 - a `kubernetes_secret` or `kubernetes_secret_v1` with `data`, `string_data` or `binary_data`;
@@ -37,12 +38,16 @@ reference form exists.
 | cloud, tv, alexa-assistant, datenight, infra-map, real-estate-crawler, reels, tasks, wealth, wifi | `module.*.authentik_provider_oauth2.this` (`module.console` in cloud) | authentik provider 2026.8.0 keeps `client_secret` in state and has no write-only form | a `client_secret_wo` in the authentik provider |
 | authentik | `authentik_provider_oauth2.cloud_apps` | same | same |
 | glitchtip | `authentik_provider_oauth2.glitchtip`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/glitchtip/oidc` | same |
+| langfuse | `authentik_provider_oauth2.langfuse`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/langfuse/oidc` | same |
 | bambuddy | `authentik_provider_oauth2.bambuddy`, `data.vault_kv_secret_v2.oidc_client_secret` | same; the path holds only this key | same |
 | homebox | `authentik_provider_oauth2.homebox`, `data.vault_kv_secret_v2.homebox` | same; the whole-path read also brings `api_key_pepper` | an admin moves `oidc_client_secret` to its own Vault path |
 | k8s-dashboard | `authentik_provider_oauth2.k8s_dashboard`, `data.vault_kv_secret_v2.k8s_dashboard` | same; the path holds only the 3 oauth2-proxy keys | same as the first row |
 | tripit | `authentik_provider_oauth2.tripit_app` | public PKCE client, but Authentik still returns a computed `client_secret` | same as the first row |
 | rbac | `authentik_provider_oauth2` (kubernetes, kubernetes_agent) | same | same as the first row |
 | tv | `cloudflare_api_token.tv_analytics` | Cloudflare returns the token value | none: the token exists only as this resource |
+| tatkovagradina | `module.app.authentik_provider_oauth2.this`, `authentik_provider_oauth2.listmonk` | same as the first row | same as the first row |
+| tatkovagradina | `cloudflare_api_token.shop_analytics`, `cloudflare_api_token.shop_purge`, `random_bytes.com_tunnel_secret`, `cloudflare_zero_trust_tunnel_cloudflared.com`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.com` | Cloudflare returns the two tokens and the tunnel token; the tunnel secret is a `random_bytes`. The pods get them from `secret/generated/tatkovagradina/{cloudflare-analytics,edge-purge,tunnel}` through ExternalSecrets | none: the tokens exist only as these resources |
+| cnpg | `module.cnpg.tls_private_key.barman_cloud[*]`, `module.cnpg.tls_self_signed_cert.barman_cloud[*]`, `module.cnpg.kubernetes_secret_v1.barman_cloud_tls[*]` | the Barman Cloud plugin's mTLS keys (`barman-cloud-server-tls`, `barman-cloud-client-tls`). `tls_self_signed_cert` takes the key only in a normal argument, so the key is in the state in any case. The stack is Tier 0 and applies before `vault` and `external-secrets` (its only dependency is `infra`), so no ExternalSecret can make the Secrets | cert-manager, with the chart's own certificate objects |
 | cloudflared | `cloudflare_api_token.ha_fleet` | same; the token of the ha-fleet stack's first Cloudflare connection | same |
 | technitium | `cloudflare_api_token.internal_view` | same; the read-only token of internal-view-sync | same |
 | ha-fleet | `random_bytes.tunnel_secret`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.site`, `cloudflare_zero_trust_tunnel_cloudflared.site`, `tls_private_key.deploy` | each tunnel's secret and token, and the box's deploy key, which the site secret carries | none while the box gets them from the site secret |
@@ -71,7 +76,9 @@ reference form exists.
 | wealthfolio | `random_string.random` | `random_string` has no ephemeral form | `generated_secret` seeded from the current value |
 | speedtest | `random_id.secret_key` | `random_id` has no ephemeral form | same |
 | monitoring | `module.monitoring.helm_release.prometheus` (`metrics_path` of 7 tuya jobs) | not a stored secret: the tuya-bridge `SERVICE_API_KEY` equals a device id that is public in `prometheus_chart_values.tpl` | rotate `secret/tuya-bridge#service_secret` to a random value |
-| ha-fleet | `random_password.admin`, `admin_totp`, `installer`, `installer_totp`, `vault_kv_secret_v2.site`, `vault_kv_secret_v2.login` | the stack rewrites `secret/ha-fleet/<slug>` and `secret/ha-fleet-login/<slug>` whenever a tunnel changes (rotate, move), and an ephemeral password would get a new value on each rewrite while the box keeps the old one | the box's logins written once to their own path, and the two secrets copying them with an ephemeral read |
+| ha-fleet | `random_password.admin`, `admin_totp`, `installer`, `installer_totp`, `console`, `backup_key`, `reset_token`, `vault_kv_secret_v2.site`, `vault_kv_secret_v2.login` | the stack rewrites `secret/ha-fleet/<slug>` and `secret/ha-fleet-login/<slug>` whenever a tunnel changes (rotate, move), and an ephemeral password would get a new value on each rewrite while the box keeps the old one. A new `backup_key` would also leave the Site's older backups unreadable | the box's logins written once to their own path, and the two secrets copying them with an ephemeral read |
+| ha-fleet | `data.vault_kv_secret_v2.backups` | `master` derives each Site's store password, which goes into the same two secrets as a normal argument. The read also saves `url` and `admin_password` of `secret/ha-fleet-backups`. The fleet manager worker applies this stack as `ha-fleet-ops`, which may not write `secret/generated/`, so the one-key copy of `stacks/authentik/terraform-inputs.tf` does not fit without a policy change | the row above; the store password then comes from an ephemeral read |
+| tatkovagradina | `cloudflare_workers_script.payout_email`, `data.vault_kv_secret_v2.payout_email` | the Worker's `secret_text` bindings are normal arguments. The read is the two-key copy `secret/generated/tatkovagradina/payout-email`, made from `secret/ivanpetrov/tatkovagradina/app` | a write-only binding argument in the cloudflare provider |
 | dbaas | `module.dbaas.module.ingress-pgadmin.kubectl_manifest.sablier` | the kubectl provider marks every `yaml_body` sensitive; the Middleware holds no secret | none needed |
 
 ## Values that Kubernetes or an app writes
@@ -88,6 +95,7 @@ reference form exists.
 | health | `kubernetes_secret_v1.whoop_cycle_to_ha_session` | the whoop-cycle-to-ha CronJob writes `refresh_token`; Terraform creates it empty with `ignore_changes = [data]`, but refresh saves the live value | the CronJob creates the Secret and Terraform stops owning it |
 | woodpecker | `kubernetes_secret.git_crypt_key` | the infra git-crypt key is in Vault only at `secret/recovery/infra-git-crypt`, which `eso-reader` is denied by design | Viktor's decision: a dedicated SecretStore and a Vault role that reads only that path |
 | claude-agent-service | `kubernetes_secret.git_crypt_key` | same | same |
+| ha-fleet-manager | `kubernetes_secret.git_crypt_key` | same; the worker unlocks its infra clone with it | same |
 
 ## Matches that are not secret values
 
@@ -116,24 +124,32 @@ stacks/authentik:random_password.wrongmove_persona
 stacks/bambuddy:data.vault_kv_secret_v2.oidc_client_secret
 stacks/browser-bridge:data.vault_kv_secret_v2.browser_bridge
 stacks/claude-agent-service:kubernetes_secret.git_crypt_key
+stacks/cnpg/modules/cnpg:kubernetes_secret_v1.barman_cloud_tls
 stacks/devvm:data.vault_kv_secret_v2.authorized_keys
 stacks/forgejo-acl:data.vault_kv_secret_v2.claude_agent_service
 stacks/forgejo:kubernetes_secret.forgejo_turnstile
 stacks/frigate:data.vault_kv_secret_v2.frigate
 stacks/glitchtip:data.vault_kv_secret_v2.oidc
+stacks/ha-fleet-manager:kubernetes_secret.git_crypt_key
+stacks/ha-fleet:data.vault_kv_secret_v2.backups
 stacks/ha-fleet:random_password.admin
 stacks/ha-fleet:random_password.admin_totp
+stacks/ha-fleet:random_password.backup_key
+stacks/ha-fleet:random_password.console
 stacks/ha-fleet:random_password.installer
 stacks/ha-fleet:random_password.installer_totp
+stacks/ha-fleet:random_password.reset_token
 stacks/health:kubernetes_secret_v1.whoop_cycle_to_ha_session
 stacks/homebox:data.vault_kv_secret_v2.homebox
 stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard
 stacks/k8s-dashboard:kubernetes_secret.dashboard_injector_conf
+stacks/langfuse:data.vault_kv_secret_v2.oidc
 stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
 stacks/servarr/aiostreams:kubernetes_secret.catalog_marks
 stacks/servarr/aiostreams:kubernetes_secret.download_row
 stacks/servarr/aiostreams:kubernetes_secret.p2p_row
+stacks/tatkovagradina:data.vault_kv_secret_v2.payout_email
 stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_tsig
 stacks/terminal:data.vault_kv_secret_v2.terminal_lobby
 stacks/turnstile-gate:kubernetes_secret.gate

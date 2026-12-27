@@ -9,19 +9,16 @@ mock_provider "helm" {}
 variables {
   tier                = "0-core"
   cloud_lan_addresses = ["10.0.20.217", "10.0.20.218", "10.0.20.219", "10.0.20.220"]
+  kube_config_path    = "/dev/null"
 }
 
-override_data {
-  target = data.kubernetes_all_namespaces.all
-  values = { namespaces = ["default", "wifi", "p-demo"] }
-}
 override_data {
   target = data.kubernetes_resources.managed_namespaces
   values = { objects = [{ metadata = { name = "p-demo" } }] }
 }
-override_data {
-  target = data.kubernetes_resources.services
-  values = { objects = [] }
+override_module {
+  target  = module.live_services
+  outputs = { objects = { services = [] } }
 }
 override_data {
   target = data.kubernetes_resources.cloud_lan_pool_live
@@ -38,7 +35,7 @@ run "no_cloud_lan_keeps_the_whole_range" {
     error_message = "with no cloud-lan address, pool default is as before"
   }
   assert {
-    condition     = length(kubernetes_manifest.cloud_lan_pool) == 0 && length(kubernetes_manifest.cloud_lan_l2_advertisement) == 0 && length(data.kubernetes_resources.services) == 0
+    condition     = length(kubernetes_manifest.cloud_lan_pool) == 0 && length(kubernetes_manifest.cloud_lan_l2_advertisement) == 0 && length(module.live_services) == 0
     error_message = "no cloud-lan pool, advertisement or Service lookup with no address"
   }
 }
@@ -80,9 +77,24 @@ run "cloud_lan_serves_only_managed_namespaces_on_request" {
     condition     = kubernetes_manifest.cloud_lan_l2_advertisement[0].manifest.spec.ipAddressPools == ["cloud-lan"]
     error_message = "cloud-lan is announced on L2"
   }
+}
+
+run "a_managed_namespace_may_hold_a_cloud_lan_address" {
+  command = plan
+  override_module {
+    target = module.live_services
+    outputs = {
+      objects = {
+        services = [{
+          metadata = { namespace = "p-demo", name = "app" }
+          status   = { loadBalancer = { ingress = [{ ip = "10.0.20.217" }] } }
+        }]
+      }
+    }
+  }
   assert {
-    condition     = keys(data.kubernetes_resources.services) == ["default", "wifi"]
-    error_message = "Services are looked up in every namespace except the managed ones"
+    condition     = length(local.cloud_lan_held_outside) == 0
+    error_message = "A Service in a managed namespace holds cloud-lan addresses by design; only other namespaces count."
   }
 }
 
@@ -91,13 +103,15 @@ run "an_address_a_homelab_service_holds_is_refused" {
   variables {
     cloud_lan_addresses = ["10.0.20.207", "10.0.20.217"]
   }
-  override_data {
-    target = data.kubernetes_resources.services
-    values = {
-      objects = [{
-        metadata = { namespace = "bite-to-watch", name = "go2rtc-lan" }
-        status   = { loadBalancer = { ingress = [{ ip = "10.0.20.207" }] } }
-      }]
+  override_module {
+    target = module.live_services
+    outputs = {
+      objects = {
+        services = [{
+          metadata = { namespace = "bite-to-watch", name = "go2rtc-lan" }
+          status   = { loadBalancer = { ingress = [{ ip = "10.0.20.207" }] } }
+        }]
+      }
     }
   }
   expect_failures = [kubernetes_manifest.cloud_lan_pool]
@@ -108,13 +122,15 @@ run "a_service_with_no_address_yet_is_not_held" {
   variables {
     cloud_lan_addresses = ["10.0.20.217"]
   }
-  override_data {
-    target = data.kubernetes_resources.services
-    values = {
-      objects = [{
-        metadata = { namespace = "pending", name = "lb-without-address" }
-        status   = { loadBalancer = { ingress = null } }
-      }]
+  override_module {
+    target = module.live_services
+    outputs = {
+      objects = {
+        services = [{
+          metadata = { namespace = "pending", name = "lb-without-address" }
+          status   = { loadBalancer = { ingress = null } }
+        }]
+      }
     }
   }
   assert {

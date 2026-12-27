@@ -401,78 +401,89 @@ resource "kubernetes_config_map" "backup-script" {
   data = {
     "backup.sh" = <<-EOF
       #!/bin/bash
-      set -e
+      set -euo pipefail
 
+      # Layout: one folder, /backup/current/, replaced as a whole by each run.
+      # A run copies into .in-progress/ with --link-dest=current, so a file that
+      # did not change since the last run becomes a hard link to its copy there
+      # and costs no data and no new inode. Only when the copy has finished is
+      # .in-progress renamed to current/; until then current/ is the last
+      # complete run, and a run that fails is never the newest.
+      #
+      # Why a stable path and not dated folders: nfs-mirror (sdc to sda) and
+      # offsite-sync-backup (sda to the Synology) compare by path. When each run
+      # had a new YYYYMMDD_HHMMSS name and the old one was gone, they copied
+      # all 8.8 GB and 18,000 files again every week, hard links or not. Under
+      # one path an unchanged file keeps its name, size and mtime, so both
+      # copy only the files that changed. Older versions are in daily-backup's
+      # pvc-data (4 weekly copies of this PVC), so one copy here is enough.
+      #
+      # No maintenance mode: occ is not in this pod. For a quiesced copy, run
+      #   kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --on
       BACKUP_DIR="/backup"
       DATA_DIR="/nextcloud-data"
-      DATE=$(date +%Y%m%d_%H%M%S)
-      BACKUP_PATH="$BACKUP_DIR/$DATE"
+      CURRENT="$BACKUP_DIR/current"
+      NEXT="$BACKUP_DIR/.in-progress"
+      PREVIOUS="$BACKUP_DIR/.previous"
 
       echo "Starting Nextcloud backup at $(date)"
 
-      # Note: Maintenance mode is skipped because occ is not available in the NFS mount.
-      # For a proper backup with maintenance mode, exec into the nextcloud pod:
-      #   kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --on
+      # A run that stopped between the two renames below left the last complete
+      # copy at .previous/: put it back. With current/ present, .previous/ is
+      # what a run that stopped just before deleting it left behind.
+      if [ -d "$PREVIOUS" ]; then
+        if [ -d "$CURRENT" ]; then rm -rf "$PREVIOUS"; else mv "$PREVIOUS" "$CURRENT"; fi
+      fi
 
-      # Create backup directory
-      mkdir -p "$BACKUP_PATH"
+      set --
+      if [ -d "$CURRENT" ]; then set -- --link-dest="$CURRENT"; fi
 
-      # Backup config/data/custom_apps. Exclusions (2026-06-01 space fix):
-      #  - nextcloud.log* — rotated at source via log_rotate_size; previously
-      #    grew to 10GB+ and bloated every dated copy (backups hit 20G each).
-      #  - preview cache — regenerable thumbnails, no need to back up.
-      # Backs up config/, data/, custom_apps/ (the irreplaceable bits). Skips:
-      #  - html/ — the Nextcloud app code, reproducible from the pinned image
-      #    (real config is at config/config.php; html/config/config.php is empty).
-      #  - nextcloud.log* — capped at source via log_rotate_size; was 10GB+.
-      #  - preview cache — regenerable thumbnails.
+      # Copies config/, data/, custom_apps/ and the rest of the PVC root. Skips:
+      #  - html/: the Nextcloud app code, reproducible from the pinned image
+      #    (the real config is config/config.php; html/config/config.php is empty).
+      #  - nextcloud.log*: capped at source by log_rotate_size; was 10 GB+.
+      #  - the preview cache: regenerable thumbnails.
+      # A leftover .in-progress/ from a failed run is reused; --delete removes
+      # what is no longer in the source.
       echo "Backing up Nextcloud installation..."
-      rsync -a \
+      mkdir -p "$NEXT"
+      rsync -a --delete --stats "$@" \
         --exclude='/html/' \
         --exclude='nextcloud.log' \
         --exclude='nextcloud.log.*' \
         --exclude='data/appdata_*/preview/' \
-        "$DATA_DIR/" "$BACKUP_PATH/"
+        "$DATA_DIR/" "$NEXT/"
 
-      # Keep only the latest backup. The version history lives in daily-backup's
-      # pvc-data (4 weekly snapshot-consistent copies of this same encrypted PVC),
-      # so this browsable app-level copy only needs the most recent. Keeping the
-      # whole installation (incl. logs) x7 here was the bulk of the 87G that
-      # filled the offsite Synology.
-      #
-      # Sort by NAME, not mtime: dirs are YYYYMMDD_HHMMSS so lexical order is
-      # chronological. `rsync -a` stamps the backup dir with the SOURCE dir's
-      # mtime, which made the old `ls -dt | tail` delete the freshest backup and
-      # keep a stale one — keep the lexically-last (newest) instead.
-      echo "Cleaning old backups (keep latest)..."
-      cd "$BACKUP_DIR"
-      ls -d */ 2>/dev/null | sort | head -n -1 | xargs -r rm -rf
+      # The date of this copy, inside it, so it moves with the rename.
+      date -u '+%Y-%m-%dT%H:%M:%SZ' > "$NEXT/.backup-completed"
 
-      echo "Backup completed at $(date)"
-      echo "Backup stored at: $BACKUP_PATH"
+      if [ -d "$CURRENT" ]; then mv "$CURRENT" "$PREVIOUS"; fi
+      mv "$NEXT" "$CURRENT"
+
+      # Only after the new copy is in place: remove everything else at the top,
+      # that is .previous/ and the YYYYMMDD_HHMMSS folders of the old layout.
+      find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 ! -name current -exec rm -rf {} +
+
+      echo "Backup completed at $(date), stored at $CURRENT"
     EOF
 
     "restore.sh" = <<-EOF
       #!/bin/bash
-      # Restore script - run manually when needed
-      # Usage: ./restore.sh <backup_date>
-      # Example: ./restore.sh 20250117_030000
+      # Restore script - run manually when needed. Usage: ./restore.sh
+      # Restores /backup/current, the newest complete run. On the PVE host the
+      # same copy is /srv/nfs/nextcloud-backup/current, on sda
+      # /mnt/backup/nextcloud-backup/current, and on the Synology
+      # /volume1/Backup/Viki/pve-backup/nextcloud-backup/current. Older versions
+      # are in daily-backup's pvc-data (docs/architecture/backup-dr.md).
       #
       # Before restoring, enable maintenance mode:
       #   kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --on
       # After restoring, disable it:
       #   kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --off
 
-      set -e
+      set -euo pipefail
 
-      if [ -z "$1" ]; then
-        echo "Usage: $0 <backup_date>"
-        echo "Available backups:"
-        ls -1 /backup/
-        exit 1
-      fi
-
-      BACKUP_PATH="/backup/$1"
+      BACKUP_PATH="/backup/current"
       DATA_DIR="/nextcloud-data"
 
       if [ ! -d "$BACKUP_PATH" ]; then
@@ -480,11 +491,8 @@ resource "kubernetes_config_map" "backup-script" {
         exit 1
       fi
 
-      echo "Restoring from $BACKUP_PATH"
-
-      # Restore everything
-      echo "Restoring Nextcloud installation..."
-      rsync -a "$BACKUP_PATH/" "$DATA_DIR/"
+      echo "Restoring from $BACKUP_PATH, taken $(cat "$BACKUP_PATH/.backup-completed")"
+      rsync -a --exclude='/.backup-completed' "$BACKUP_PATH/" "$DATA_DIR/"
 
       echo "Restore completed!"
       echo "Remember to run: kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --off"

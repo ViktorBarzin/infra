@@ -1,0 +1,58 @@
+#!/bin/sh
+# initramfs-tools hook: lists the files the real root reads first at boot, for
+# scripts/init-bottom/k8s-boot-prefetch. Installed as
+# /etc/initramfs-tools/hooks/k8s-boot-prefetch by playbooks/k8s-node-tuning.yml
+# (tag boot). It runs at every initrd build, so each kernel update refreshes
+# the list.
+#
+# The list: systemd's unit files, generators and programs, the libraries they
+# load, udev rules and hwdb, AppArmor profiles and their newest compiled
+# cache, sysctl and modules-load configuration, the kernel module indexes and
+# the modules loaded now. On node3 on 2026-12-27 systemd spent 45 s on these
+# before its first mount, one cold read at a time.
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+set -u
+k=${version}
+out=${DESTDIR}/etc/k8s-boot-prefetch
+mkdir -p "$out"
+
+cache=$(ls -dt /var/cache/apparmor/*/ 2>/dev/null | head -1)
+modules=/usr/lib/modules/$k
+
+{
+	echo /etc/ld.so.cache
+	find /usr/lib/systemd/system /etc/systemd/system \
+		/usr/lib/systemd/system-generators /etc/systemd/system-generators \
+		/usr/lib/systemd/system.conf.d /etc/systemd/system.conf.d /etc/systemd/system.conf \
+		/usr/lib/udev/rules.d /etc/udev/rules.d /usr/lib/udev/hwdb.bin /etc/udev/hwdb.bin \
+		/etc/apparmor.d ${cache:+"$cache"} \
+		/etc/sysctl.conf /etc/sysctl.d /usr/lib/sysctl.d \
+		/etc/modules /etc/modules-load.d /usr/lib/modules-load.d /etc/netplan \
+		-type f 2>/dev/null
+	find /usr/lib/systemd -maxdepth 1 -type f -perm -u+x 2>/dev/null
+	ls "$modules"/modules.*.bin "$modules"/modules.dep "$modules"/modules.alias 2>/dev/null
+	for m in $(cut -d' ' -f1 /proc/modules); do
+		modinfo -k "$k" -n "$m" 2>/dev/null
+	done | grep '^/'
+	for b in /usr/lib/systemd/systemd /usr/lib/systemd/systemd-* \
+		/usr/lib/systemd/system-generators/* /usr/sbin/apparmor_parser \
+		/usr/bin/dbus-daemon /usr/bin/udevadm; do
+		[ -x "$b" ] && ldd "$b" 2>/dev/null
+	done | sed -n 's/.*=> \(\/[^ ]*\).*/\1/p; s/^[[:space:]]*\(\/[^ ]*\) .*/\1/p'
+} | sort -u | xargs -r -d '\n' stat -L -c '%i %n' 2>/dev/null | sort -n -u -k1,1 | cut -d' ' -f2- >"$out/all"
+
+# Sixteen lists for sixteen readers, each in inode order.
+i=0
+while [ "$i" -lt 16 ]; do
+	sed -n "$((i + 1))~16p" "$out/all" >"$out/$i"
+	i=$((i + 1))
+done

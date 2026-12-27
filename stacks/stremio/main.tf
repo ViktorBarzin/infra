@@ -251,10 +251,11 @@ module "ingress" {
   # path. The web client's requests are same-origin, so they carry the Authentik
   # cookie. Non-proxied (bypasses Cloudflare's CDN-video ToS); CrowdSec nftables
   # covers the origin IP. See infra#80.
-  auth      = "required"
-  dns_type  = "non-proxied"
-  namespace = kubernetes_namespace.stremio.metadata[0].name
-  name      = "stremio"
+  auth           = "required"
+  allowed_groups = ["Stremio Users"] # stacks/authentik/stremio-users.tf
+  dns_type       = "non-proxied"
+  namespace      = kubernetes_namespace.stremio.metadata[0].name
+  name           = "stremio"
   # No Turnstile gate: Stremio apps, including TV (docs/plans/2026-10-16-turnstile-sitewide-design.md).
   turnstile       = false
   tls_secret_name = var.tls_secret_name

@@ -126,6 +126,51 @@ grep -q "DRY: gh variable set WOODPECKER_REPO_ID" <<<"$OUT" \
   && pass "dry run reports the variable" || { fail "dry run does not report the variable"; echo "$OUT"; }
 grep -q "variable set" "$CALLS" && fail "dry run called gh variable set" || pass "dry run sets nothing"
 
+# The rendered build is one job (GitHub bills every job a whole minute): the
+# image builds in the background while the test steps run, and the push waits
+# for both. GitHub's runners build on their own Docker with an inline cache;
+# setup-buildx runs only on the homelab runner (docs/architecture/ci-cd.md,
+# "GitHub Actions minutes").
+printf '      - name: Unit tests\n        run: echo testing\n' >"$WORK/tests.yml"
+clone=$(new_clone shape)
+run_onboard "$clone" --deploy "demo=demo" --test-steps "$WORK/tests.yml"
+python3 - "$clone/.github/workflows/build.yml" <<'PY' && pass "the build is one job: checks alongside the image, push after both" || fail "the build is not in the one-job shape"
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+assert list(w["jobs"]) == ["build"], list(w["jobs"])
+steps = w["jobs"]["build"]["steps"]
+at = lambda pred: next(i for i, s in enumerate(steps) if pred(s))
+buildx = [s for s in steps if str(s.get("uses", "")).startswith("docker/setup-buildx-action@")]
+assert len(buildx) == 1 and buildx[0]["if"] == "inputs.runner == 'homelab'", buildx
+assert buildx[0]["with"]["driver"] == "remote"
+start = at(lambda s: s.get("name") == "Start the image build")
+tests = at(lambda s: s.get("name") == "Unit tests")
+wait = at(lambda s: s.get("name") == "Wait for the image build")
+push = at(lambda s: str(s.get("uses", "")).startswith("docker/build-push-action@"))
+restore = at(lambda s: s.get("name") == "Restore the checkout")
+assert start < tests < restore < wait < push, (start, tests, restore, wait, push)
+assert "type=gha" not in open(sys.argv[1]).read()
+assert steps[-1]["if"] == "failure()" and "SLACK_WEBHOOK" in steps[-1]["run"]
+PY
+# GitHub runs each step as `bash -eo pipefail` in a shell of its own; the
+# wait step must carry the background build's exit code, failure included.
+for code in 0 17; do
+  fake="$WORK/fake-$code"; mkdir -p "$fake"
+  printf '#!/bin/sh\nsleep 0.2\nexit %s\n' "$code" >"$fake/docker"; chmod +x "$fake/docker"
+  python3 - "$clone/.github/workflows/build.yml" "$fake" <<'PY'
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+s = {x.get("name"): x for x in w["jobs"]["build"]["steps"]}
+open(sys.argv[2] + "/start.sh", "w").write(s["Start the image build"]["run"])
+open(sys.argv[2] + "/wait.sh", "w").write(s["Wait for the image build"]["run"])
+PY
+  (cd "$fake" && PATH="$fake:$PATH" RUNNER_TEMP="$fake" CACHE_FROM="" bash --noprofile --norc -eo pipefail start.sh \
+    && PATH="$fake:$PATH" RUNNER_TEMP="$fake" bash --noprofile --norc -eo pipefail wait.sh >/dev/null 2>&1)
+  got=$?
+  [ "$got" = "$code" ] && pass "a background build that exits $code fails the wait step with $code" \
+    || fail "a background build that exits $code made the wait step exit $got"
+done
+
 run_onboard "$clone" --deploy "demo=demo" --no-such-flag
 [ "$RC" != 0 ] && grep -q "unknown flag: --no-such-flag" <<<"$OUT" \
   && pass "an unknown flag is refused" || fail "an unknown flag was accepted"

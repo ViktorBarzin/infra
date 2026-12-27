@@ -24,12 +24,12 @@ locals {
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
   # disk, and the workspace PVC is local-path on the same disk; spread over
-  # five workers, every new image was unpacked five times. Two nodes, so a
-  # drain of one leaves the other. Same two nodes as the claude-agent-service
-  # pods: node2 and node4 had the most memory request headroom for the infra
-  # apply step's 3Gi request; node1 is the GPU node and its memory requests sit
-  # above 90%. A step pod waits Pending while both nodes are full.
-  ci_nodes = ["k8s-node2", "k8s-node4"]
+  # five workers, every new image was unpacked five times. Three nodes, not
+  # all five: with only node2 and node4, both sat at 98-99% memory requests
+  # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
+  # ~16Gi free. node1 is the GPU node and its memory requests sit above 90%.
+  # A step pod waits Pending while all three are full.
+  ci_nodes = ["k8s-node2", "k8s-node4", "k8s-node5"]
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
@@ -369,7 +369,8 @@ resource "null_resource" "forgejo_forge_oauth_secret" {
 
 # --- Vault → Woodpecker Secret Sync ---
 # Copies keys of Vault KV secret/ci/global into Woodpecker as REPO secrets,
-# each into only the repos that use it. Runs every 6 hours.
+# each into only the repos that use it, and keeps the Woodpecker crons
+# (local.woodpecker_crons). Runs every 6 hours.
 #
 # Until 2026-11-15 every key went in as a GLOBAL secret, which any pipeline in
 # any repo could read, and the keys included Viktor's Forgejo admin token and
@@ -400,6 +401,22 @@ locals {
   ci_repo_secret_lines = "${join("\n", flatten([
     for key, repos in local.ci_repo_secrets : [for r in repos : "${key} ${r}"]
   ]))}\n"
+
+  # Woodpecker crons: the sync creates each one, or sets its schedule and
+  # enabled flag when it exists. Before 2026-12-27 they were made by hand
+  # through the API, and one made without "enabled" never fired. All live on
+  # repo 1 (ViktorBarzin/infra): the admin token cannot start pipelines on
+  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left alone.
+  woodpecker_crons = [
+    # The Scheduled run (ADR-0064): every Pending stack, hourly.
+    { repo = "1", name = "ci-scheduled", schedule = "7 * * * *", enabled = true },
+    { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
+    { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
+    { repo = "1", name = "renovate-rails-redispatch", schedule = "47 * * * *", enabled = true },
+    { repo = "1", name = "router-provision", schedule = "17 * * * *", enabled = true },
+    { repo = "1", name = "t3-membership-sync", schedule = "*/15 * * * *", enabled = false },
+  ]
+  woodpecker_cron_lines = "${join("\n", [for c in local.woodpecker_crons : "${c.repo}|${c.name}|${c.schedule}|${c.enabled}"])}\n"
 }
 
 resource "kubernetes_service_account" "vault_woodpecker_sync" {
@@ -417,6 +434,7 @@ resource "kubernetes_config_map" "vault_woodpecker_sync" {
 
   data = {
     "secrets.txt" = local.ci_repo_secret_lines
+    "crons.txt"   = local.woodpecker_cron_lines
     "sync.sh"     = <<-SCRIPT
       #!/bin/sh
       set -e
@@ -458,6 +476,24 @@ resource "kubernetes_config_map" "vault_woodpecker_sync" {
       for NAME in $(wp "$WP_API/secrets" | jq -r '.[].name'); do
         wp -o /dev/null -X DELETE "$WP_API/secrets/$NAME" && echo "Deleted global secret $NAME"
       done
+
+      # Crons: create, or set schedule, branch and enabled. A cron made
+      # without "enabled": true never fires, so it is always sent.
+      ncron=0
+      while IFS='|' read -r REPO NAME SCHEDULE ENABLED; do
+        [ -n "$NAME" ] || continue
+        BODY=$(jq -nc --arg n "$NAME" --arg s "$SCHEDULE" --argjson e "$ENABLED" \
+          '{name: $n, schedule: $s, branch: "master", enabled: $e}')
+        ID=$(wp "$WP_API/repos/$REPO/cron" | jq -r --arg n "$NAME" '[.[] | select(.name == $n) | .id][0] // empty')
+        if [ -n "$ID" ]; then
+          wp -o /dev/null -X PATCH "$WP_API/repos/$REPO/cron/$ID" -d "$BODY"
+        else
+          wp -o /dev/null -X POST "$WP_API/repos/$REPO/cron" -d "$BODY"
+          echo "Created cron $NAME on repo $REPO"
+        fi
+        ncron=$((ncron + 1))
+      done < /scripts/crons.txt
+      echo "Synced $ncron crons"
     SCRIPT
   }
 }

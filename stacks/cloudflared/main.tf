@@ -42,4 +42,5 @@ module "cloudflared" {
   cloudflare_proxied_names     = concat(var.cloudflare_proxied_names, local.user_domains)
   cloudflare_non_proxied_names = var.cloudflare_non_proxied_names
   cloud_zone_ingress           = module.cloud_domains.tunnel_ingress
+  kube_config_path             = var.kube_config_path
 }

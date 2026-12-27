@@ -129,6 +129,7 @@ pages, which is the signal to add pages.
 | T3 Users | -- | No | `t3.viktorbarzin.me` (T3 Code over terminal-lobby sessions) and devvm Workstation access; synced into `roster.yaml` by `t3-membership-sync` |
 | TripIt Users | -- | No | TripIt app (OIDC binding, infra#82) |
 | Postiz Users | -- | No | `postiz.viktorbarzin.me` |
+| Stremio Users | -- | No | `stremio.viktorbarzin.me` web app and streaming server (`stacks/authentik/stremio-users.tf`: Viktor, emo, Anca; TF-authoritative) |
 | Chrome Users | -- | No | `chrome`/`chrome-fleet` shared browser (ADR-0023; deliberately tighter than admin) |
 | Forgejo Users | -- | No | Forgejo (OIDC binding) |
 | TV Users | -- | No | tv households let in from an Access request (tv ADR-0042; the group was F1 Users before the 2026-11-01 rename): `modules/authentik/app_signup` in request mode from `stacks/tv/members.tf`; bound on TV (slug tv) beside Home Users and Home Server Admins; TF declares the group, the app's approver token (`svc-tv-approver`) adds members |

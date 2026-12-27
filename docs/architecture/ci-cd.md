@@ -89,9 +89,15 @@ scaffold a repo onto this pattern (mirror, workflow, Woodpecker deploy repo,
 old-pipeline removal, default-branch flip). Mirror + workflow commits go via
 the Forgejo API over the internal Traefik LB
 (`curl --resolve forgejo.viktorbarzin.me:443:10.0.20.203`) since the devvm
-can't reach Forgejo's public hairpin.
+can't reach Forgejo's public hairpin. The rendered `build.yml` is one job,
+since GitHub bills every job at least a whole minute: it starts the image build
+in the background, runs the `--test-steps` fragment meanwhile, and pushes only
+after both pass. GitHub's runners build on their own Docker with an inline
+cache, setup-buildx runs only on the homelab runner, and the deploy trigger and
+the Slack alert are steps (see "GitHub Actions minutes"). Since 2026-12-27; a
+repo onboarded earlier got this shape from the `[gh-minutes]` PRs.
 
-**Failure alerts**: the template's `notify-failure` job posts
+**Failure alerts**: the template's `Slack notify on failure` step posts
 `<name> off-infra build FAILED` to `#alerts` only for the first failure of a
 streak. It reads the previous finished run of the same workflow on the same
 branch (`gh run list`, job permission `actions: read`) and stays quiet when
@@ -461,13 +467,58 @@ off-infra (no Vault/PG access). `terragrunt apply` already fails at its plan
 phase without mutating on config errors, so a separate in-pipeline plan-gate was
 also dropped as redundant.
 
+### Pushes queue: a push never cancels a running apply (2026-12-27)
+
+Until 2026-12-27 Woodpecker cancelled a running push pipeline when the next
+push to master arrived (repo 82 setting `cancel_previous_pipeline_events` =
+`push, pull_request`). A kill mid-apply lost Terraform state writes and left
+Helm releases `pending-upgrade`, and on a busy day most pipelines died: 83 of
+195 push pipelines between 2026-12-26 13:41 and 2026-12-27 14:30 UTC were
+killed, 5.6 hours of runner time against 3.6 hours for the ones that finished.
+
+Now the setting is `pull_request` only (set with `PATCH /api/repos/82
+{"cancel_previous_pipeline_events":["pull_request"]}`; Woodpecker repo settings
+are not in Terraform), and push pipelines queue on the CI apply lock
+(ConfigMap `woodpecker/infra-apply-lock`, `scripts/renovate-rails` stage
+`sync`, the first thing the apply step does after its credentials):
+
+```
+push A ──> A takes the lock ──> applies ──> state push ──> unlock
+push B ──> B waits for the lock ─────────────────────────> (stops green: C is newer)
+push C ──> C waits for the lock ─────────────────────────> C takes the lock,
+                                                           applies A..C from the last good apply
+```
+
+- A pipeline waiting for the lock checks the Woodpecker API on every poll.
+  When a newer push pipeline on master is `pending` or `running`, it stops
+  green ("Superseded by push pipeline #N") without applying: the newer one
+  applies everything since the last good apply. So the queue holds at most
+  the running pipeline and the newest one. If the API does not answer, the
+  pipeline applies, which loses nothing.
+- Once a pipeline holds the lock it fast-forwards to the newest master and
+  picks its stacks, Renovate commits and apply range there, so it never
+  applies a tree older than master, and a newer push whose pipeline does not
+  exist yet is applied with the Renovate rails' gate and snapshot as usual.
+  If master no longer contains the pushed commit (history rewritten), the
+  step fails instead of applying an old tree.
+- The lock is held from that point to the state push, so the Renovate gate
+  and snapshot (prepare) run under it too. A waiting push pipeline gives up
+  after 90 minutes (`RAILS_APPLY_LOCK_WAIT=5400` in the apply step, inside the
+  repo's 120-minute timeout) and fails the step; a verify pipeline after 30.
+- The verify pipeline's revert takes the same lock, so it waits for a running
+  push apply as before.
+
+Tests: the `queue:` and `sync:` cases in `bash scripts/renovate-rails.test.sh`.
+
 ### Which stacks a push applies: the last good apply (infra#286, 2026-12-27)
 
-Woodpecker cancels a running push pipeline when the next push to master
-arrives. Until 2026-12-27 each pipeline applied only the stacks changed since
+Until 2026-12-27 Woodpecker cancelled a running push pipeline when the next
+push to master arrived, and each pipeline applied only the stacks changed since
 the previous push, so the stacks of a killed pipeline were never applied: on
 2026-12-26 pipeline #6234 (5f328e510, sealed-secrets and traefik) was killed and
 #6236 applied 0 stacks. Memory and issues record the same loss since June.
+Pushes no longer cancel (above), but a pipeline that stops superseded, fails
+or is killed by hand or by its timeout still relies on this marker.
 
 `scripts/ci-apply-marker` keeps the range honest with one ConfigMap,
 `woodpecker/infra-last-applied`:
@@ -476,6 +527,7 @@ the previous push, so the stacks of a killed pipeline were never applied: on
 |---|---|
 | `sha` | The last commit whose push pipeline got through its apply loops, its state push and the Renovate hand-off. Written as the last step before the red/green verdict, so a pipeline killed earlier leaves it where it was. |
 | `pending` | Stacks that pipeline did not apply: they failed (not ones the Renovate rails own; the verify pipeline handles those), the maintenance gate held `cloudflared` back, or the rails took a bump they could not revert off the lists (mode `stuck`; the next rails prepare decides again). |
+| `pending_since` | One line `<stack> <commit>` per pending stack: the apply base of the run it first failed in. A stack still pending keeps its first base. |
 | `pipeline`, `updated` | Which pipeline wrote it, and when. |
 
 Each push pipeline:
@@ -495,8 +547,16 @@ Each push pipeline:
    ancestor of the pushed commit (a restarted older pipeline must not apply
    them from its stale tree). A pending `cloudflared` or `cloud` still goes
    after the app stacks.
-4. After the hand-off, writes `sha` = its own commit and `pending` = what it
-   did not apply.
+4. Applies the followers after the app stacks (`ci-apply-marker followers`):
+   `cloudflared` when a route line changed, `cloud` when a host line changed,
+   either in the range or in a pending stack since its `pending_since` base.
+   A stack that failed in the run that changed its host had both followers
+   applied after it while live still lacked the host, so they apply again in
+   the run where it succeeds. A pending stack with no recorded base makes both
+   follow it.
+5. After the hand-off, writes `sha` = the commit it applied (the newest
+   master when it took the apply lock, `.run_sha`), `pending` = what it
+   did not apply, and `pending_since` for each pending stack.
 
 A failed stack therefore stays in every later pipeline until one apply of it
 succeeds, and each of those pipelines goes red. Re-applying a stack that a
@@ -508,6 +568,50 @@ log prints `Apply base:` and `Still pending from earlier pipelines:`. To make
 the next pipeline apply a range again (after a restore, say), set `sha` to the
 commit before it; deleting the ConfigMap falls back to the previous push.
 Tests: `bash scripts/ci-apply-marker.test.sh`.
+
+### Scheduled runs and Run now (ADR-0064)
+
+A **Scheduled run** applies every **Pending stack** each hour; a **Run now**
+is the same run started on request (GLOSSARY.md, "CI runs"). Both run
+`.woodpecker/default.yml` on Woodpecker repo 1 (the GitHub registration),
+where the admin token in `secret/ci/global` can start pipelines and every
+other infra cron lives:
+
+| Run | How it starts |
+|---|---|
+| Scheduled run | cron `ci-scheduled`, `7 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
+| Run now (agents, fixer) | `POST /api/repos/1/pipelines` with `{"branch": "master", "variables": {"PIPELINE": "ci-run"}}` |
+| Run now (emo) | Woodpecker's "Run pipeline" button on repo 82 (no variables) |
+
+How such a run differs from a push pipeline (`scripts/ci-run start`):
+
+1. While a Maintenance window is open it applies nothing and ends green.
+2. It takes the CI apply lock `woodpecker/infra-apply-lock` before anything
+   else. A Scheduled run that finds a live pipeline holding it ends green as
+   skipped; a Run now waits up to an hour.
+3. It checks out Forgejo master, since the GitHub mirror it cloned can lag,
+   and diffs from the marker alone (`ci-apply-marker base none`): there is no
+   previous push to fall back to, so a missing marker fails the run.
+4. After the marker save it pushes `ci_pending_stacks` and
+   `ci_oldest_pending_seconds` (Pushgateway job `infra-ci-pending`) and starts
+   the infra jobs whose files changed (`scripts/ci-jobs`): `pve-scripts-sync`,
+   `pve-nfs-exports-sync`, `registry-config-sync` and `postmortem-todos`, each
+   listing its files in its own `.yml` as `variables.job_paths`. Their state is
+   kept in the same ConfigMap as `job.<name>` (last good commit),
+   `job.<name>.run` and `job.<name>.failed`. A job whose `.yml` still starts it
+   on push is left to the push.
+
+Slack names a failed stack once, in the run where it first failed
+(`ci-run notify`); later runs that apply it again stay quiet. drift-detection
+counts a Pending stack as clean (`ci-apply-marker unapplied`), since the next
+Scheduled run applies it.
+
+A bare manual run on repo 82 starts only `default.yml`: the other workflows
+that accept a bare manual run (`router-provision`, `t3-membership-sync`,
+`breakglass-infra-ci` and the four jobs) are filtered to repo 1.
+
+Tests: `bash scripts/ci-run.test.sh`, `python3 scripts/ci_jobs_test.py`,
+`bash scripts/ci-apply-marker.test.sh`.
 
 ### Woodpecker API
 
@@ -593,15 +697,17 @@ different SHAs); expect github pushes to reject non-fast-forward and leave them
 `default.yml`'s `notify-failure` step posts only when a step fails. A pipeline
 that ends `error` at lint or config time has no steps, so it posts nothing:
 from 2026-11-26 12:08 every repo-82 pipeline did that for a day (infra#226).
-Two monitors cover repo 82 now, both in `stacks/ci-pipeline-health`:
+Two monitors cover infra CI, both in `stacks/ci-pipeline-health`:
 
-- **`infra-ci-status`** (CronJob, every 30 minutes): reads repo 82's newest
-  master push pipelines and pushes `infra_ci_red_streak`,
-  `infra_ci_last_success_timestamp_seconds`, `infra_ci_newest_red_pipeline`
-  and a heartbeat to the Pushgateway. Alert **`InfraCIRed`** (critical) fires
-  on 2+ red pipelines in a row (`error`, `failure` or `killed`, but not a
-  kill by a newer push) with no success for 1h; `InfraCIStatusStale` fires when the poller stops reporting.
-  Repo 1 is not read, since its push apply is always green. Woodpecker's own
+- **`infra-ci-status`** (CronJob, every 30 minutes): reads the newest
+  Scheduled runs (cron `ci-scheduled`, repo 1) and pushes
+  `infra_ci_red_streak`, `infra_ci_last_success_timestamp_seconds`,
+  `infra_ci_last_finished_timestamp_seconds`, `infra_ci_newest_red_pipeline`
+  and a heartbeat to the Pushgateway; each run pushes `ci_pending_stacks` and
+  `ci_oldest_pending_seconds` itself. Alert **`InfraCIRed`** (critical) fires
+  on two red Scheduled runs in a row or a stack pending for over 2 h;
+  **`InfraCIScheduledRunMissing`** (critical) on no run finished for 2 h;
+  `InfraCIStatusStale` when the poller stops reporting. Woodpecker's own
   `/metrics` is not enabled here (404) and its counters carry no timestamp, so
   the poller reads the API. Runbook: `docs/runbooks/infra-ci-red.md`.
 - **`ci-pipeline-health`** (CronJob, daily 07:30 UTC, `files/sweep.sh`):
@@ -906,12 +1012,13 @@ Until then every step ran as `default`, bound to cluster-admin and trusted by
 the Vault `ci` role. The agent keeps the chart's Role in `woodpecker` only.
 
 Step pods run only on the nodes labelled `woodpecker.viktorbarzin.me/ci-node=true`,
-k8s-node2 and k8s-node4 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
+k8s-node2, k8s-node4 and k8s-node5 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
 on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
 that runs a step unpacks that step's image onto its root disk, and the
 workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
-unpacks on the shared HDD pool. Two nodes, so a drain of one leaves the other.
-When both are full on memory requests, a step pod waits Pending. The workspace
+unpacks on the shared HDD pool. Three nodes, because two (node2 and node4) both
+sat at 98-99% memory requests and left every step Pending. When all three are
+full on memory requests, a step pod waits Pending. The workspace
 PVC binds on the node of a pipeline's first pod, the clone step, and every later
 step has to follow it there; so in `default.yml` and `drift-detection.yml` the
 clone step requests the same memory as the heavy step after it (3Gi and 2Gi),
