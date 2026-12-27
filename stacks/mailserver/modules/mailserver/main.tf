@@ -155,6 +155,9 @@ resource "kubernetes_config_map" "mailserver_config" {
     # transfer does not notify; Alertmanager's UPSOnBatteryEmail covers real
     # outages (2026-11-10).
     "me-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/me-at-viktorbarzin.me.dovecot.sieve")
+    # spam@ files the E2E probe into its own E2E folder, which is not shared
+    # with me@, so the probe does not notify Viktor's devices (2026-12-27).
+    "spam-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/spam-at-viktorbarzin.me.dovecot.sieve")
 
     # Rspamd DKIM signing configuration
     "dkim_signing.conf" = <<-EOF
@@ -714,6 +717,12 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "config"
             mount_path = "/tmp/docker-mailserver/me@viktorbarzin.me.dovecot.sieve"
             sub_path   = "me-at-viktorbarzin.me.dovecot.sieve"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/tmp/docker-mailserver/spam@viktorbarzin.me.dovecot.sieve"
+            sub_path   = "spam-at-viktorbarzin.me.dovecot.sieve"
             read_only  = true
           }
           volume_mount {
@@ -1365,7 +1374,10 @@ try:
         try:
             imap = imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ctx, timeout=10)
             imap.login(IMAP_USER, IMAP_PASS)
-            imap.select("INBOX")
+            # spam@ sieve files probes into E2E, not the INBOX shared with me@.
+            # Before the first probe after the sieve lands the folder does
+            # not exist yet; select then fails and this attempt retries.
+            imap.select("E2E")
             _, msg_ids = imap.search(None, "SUBJECT", marker)
             if msg_ids[0]:
                 found = True
