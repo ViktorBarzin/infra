@@ -12,8 +12,8 @@ The 2026-12-24 audit found a DNS single point of failure and a Postgres near its
 ```stats
 2.5 GiB | scheduling room back
 ≥ 60 | free Postgres slots at the 7-day peak (target)
-230 → ~50-60 GB | per copy of the ClickHouse backup (est.)
-16 → ~8 GiB | transcript table on disk (est.)
+230 → ~40 GB | per copy of the ClickHouse backup, once the old chains expire (2027-01-30)
+16.4 → 9.0 GiB | transcript table on disk (measured)
 ```
 
 ## Four phases
@@ -23,7 +23,7 @@ Each phase ends with a live check. Two blind challengers reviewed this plan; the
 ```excalidraw
 [
   {"type": "rectangle", "id": "p1", "x": 0, "y": 0, "width": 230, "height": 210, "backgroundColor": "#b2f2bb", "label": {"text": "1. Small fixes\n\nCoreDNS on 3 nodes\nCrowdSec, Wrongmove pools\nrequests and collectors\nforecast alerts\nretirements", "fontSize": 16}},
-  {"type": "rectangle", "id": "p2", "x": 270, "y": 0, "width": 230, "height": 210, "backgroundColor": "#b2f2bb", "label": {"text": "2. ClickHouse and DNS\n\nbackup chain, hard links\nraw netsec backed up\nlines: weekly partitions\nimages stored once\nTechnitium keeps 14 days", "fontSize": 16}},
+  {"type": "rectangle", "id": "p2", "x": 270, "y": 0, "width": 230, "height": 210, "backgroundColor": "#b2f2bb", "label": {"text": "2. ClickHouse and DNS\n\nnightly snapshots,\nhard links\nraw netsec backed up\nlines: weekly partitions\nimages stored once\nTechnitium keeps 14 days", "fontSize": 16}},
   {"type": "rectangle", "id": "p3", "x": 540, "y": 0, "width": 230, "height": 210, "backgroundColor": "#d0bfff", "label": {"text": "3. Recovery\n\netcd snapshots\nage-encrypted\nisolated recovery drill\nrunbook fixes", "fontSize": 16}},
   {"type": "rectangle", "id": "p4", "x": 810, "y": 0, "width": 230, "height": 210, "backgroundColor": "#b2f2bb", "label": {"text": "4. Postgres connections\n\nTCP keepalives\nidle timeouts in\napp-kit and TV\n7 days of data\npooler only if needed", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "p1"}, "end": {"id": "p2"}, "strokeColor": "#495057"},
@@ -39,7 +39,7 @@ Each phase ends with a live check. Two blind challengers reviewed this plan; the
 | 1 | `sysctl-inotify` init 16Mi/10m; 9 monitoring sidecars request 128Mi | `stacks/monitoring` | `kubectl describe node` |
 | 1 | kube-state-metrics: collectors whose output is all dropped are off; dead OpenWrt target gone | `stacks/monitoring` | samples per scrape |
 | 1 | Docs call the Synology copy an **On-site copy** | `docs/` prose only | grep |
-| 2 | ClickHouse backup adds `langfuse` and raw `netsec`; dailies chain on the day before; a week's chain expires as one unit; files hard-linked only when name, size and checksum match; 35 days kept | `stacks/claude-sessions/files/backup.sh` | restore the newest and the oldest point |
+| 2 | ClickHouse backup adds `langfuse` and raw `netsec`; each night is a `clickhouse-backup` snapshot whose unchanged parts are hard links to the night before, so a quiet night takes about 40 s; each snapshot stands alone; 35 days kept (ADR-0063 amendment) | `stacks/claude-sessions/files/snapshot.sh` | restore a snapshot; delete the older one and restore the newer |
 | 2 | `claude.lines` rebuilt once with ingest stopped: weekly partitions, each image stored once by hash, a view gives the verbatim line (ADR-0063) | `stacks/claude-sessions`, `cli/`, restore runbook | hash of every row matches; one pre-rebuild full kept until it does |
 | 2 | Technitium Postgres log keeps 14 days, after the rows ClickHouse missed are backfilled (ADR-0062) | `stacks/technitium`, `dns.md`, netsec runbook | per-day counts match; oldest `dns_logs` row |
 | 3 | etcd snapshots encrypted with `age` 1.4 to the `terraform_state` recipient; plaintext only in an emptyDir; retention covers `.age`; log line unchanged | `stacks/infra-maintenance`, `restore-etcd.md` | snapshot decrypts and restores in the drill |
@@ -79,7 +79,7 @@ Every copy now dedupes. The drill restores Vault and the state database on a VM 
   {"type": "rectangle", "id": "syn", "x": 1040, "y": 40, "width": 220, "height": 80, "backgroundColor": "#e9ecef", "label": {"text": "Synology\nOn-site copy", "fontSize": 18}},
   {"type": "rectangle", "id": "drill", "x": 720, "y": 260, "width": 220, "height": 100, "backgroundColor": "#d0bfff", "label": {"text": "Drill VM\nvmbr1 tag 99", "fontSize": 18}},
   {"type": "rectangle", "id": "live", "x": 1040, "y": 270, "width": 220, "height": 80, "backgroundColor": "#e9ecef", "label": {"text": "live Vault\nand Postgres", "fontSize": 18}},
-  {"type": "arrow", "start": {"id": "ch"}, "end": {"id": "nfs"}, "strokeColor": "#495057", "label": {"text": "chain + hard links", "fontSize": 14}},
+  {"type": "arrow", "start": {"id": "ch"}, "end": {"id": "nfs"}, "strokeColor": "#495057", "label": {"text": "snapshots + hard links", "fontSize": 14}},
   {"type": "arrow", "start": {"id": "etcd"}, "end": {"id": "nfs"}, "strokeColor": "#495057"},
   {"type": "arrow", "start": {"id": "vault"}, "end": {"id": "nfs"}, "strokeColor": "#495057"},
   {"type": "arrow", "start": {"id": "pgd"}, "end": {"id": "nfs"}, "strokeColor": "#495057"},
