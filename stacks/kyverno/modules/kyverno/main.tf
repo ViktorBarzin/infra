@@ -161,13 +161,14 @@ resource "helm_release" "kyverno" {
     # 30s since 2026-12-27 (Viktor, etcd write cut): lease 180s, renew
     # deadline 150s, renew every 30s, so the three leases write 0.1/s
     # instead of 0.33/s. client-go's rule holds: 180 > 150 > 30 x 1.2.
-    # COST: when a leader pod dies without releasing its lease (node loss,
-    # kill), a NEW pod waits up to 180s (was 54s) before it takes over.
-    # Until then the background controller (generate and mutate-existing
-    # policies) and the cleanup controller do nothing; the admission
-    # webhooks keep serving from both replicas, as they do not need the
-    # lease. A container restarted inside the same pod keeps its identity
-    # and takes the lease back at once, and a graceful shutdown releases it.
+    # COST: Kyverno does not release its lease when a pod stops (seen at the
+    # 2026-12-27 rollout: the old pods stayed holders until the lease ran
+    # out), so after a crash, a node loss OR a rollout the new pod waits up
+    # to 180s (was 54s) before it takes over. Until then the background
+    # controller (generate and mutate-existing policies) and the cleanup
+    # controller do nothing; the admission webhooks keep serving from both
+    # replicas, as they do not need the lease. A container restarted inside
+    # the same pod keeps its identity and takes the lease back at once.
     # kyverno-health renews every 10s on its own clock; no flag reaches it.
     # Priority class, set explicitly (2026-10-20). The kyverno namespace is
     # excluded from inject-priority-class-from-restart-group (Kyverno cannot be
