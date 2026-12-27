@@ -10556,14 +10556,15 @@ serverFiles:
         # acs-archive CronJob copies the Vermont complex access-control events
         # into the vermont_access database and pushes per-device gauges to the
         # Pushgateway (job vermont-acs-archive), so a gap pages even when the
-        # job itself exits 0.
+        # job itself exits 0. The nvr-log-archive CronJob (00:30) does the
+        # same for the NVR's own log (job vermont-nvr-log-archive).
         rules:
           - alert: VermontAcsArchiveFailed
             # Same shape as BackupCronJobFailed: reason!="" is the whole-Job
             # failure, and the 24h bound stops it firing until someone deletes
             # the Job. The job exits 1 when any device did not answer.
             expr: |
-              kube_job_status_failed{namespace="vermont-access", reason!=""} > 0
+              kube_job_status_failed{namespace="vermont-access", job_name=~"acs-archive-.*", reason!=""} > 0
                 and on(namespace, job_name) (time() - kube_job_status_start_time) < 86400
             for: 15m
             labels:
@@ -10593,6 +10594,36 @@ serverFiles:
             annotations:
               summary: "Vermont access archive has not run for {{ $value | humanizeDuration }}"
               description: "The acs-archive CronJob in vermont-access normally runs every day at 00:00 Europe/Sofia. The busiest panel (.116) keeps about 9 days, so after about a week without a run it starts losing events. Check kubectl -n vermont-access get cronjob,jobs."
+          - alert: VermontNvrLogArchiveFailed
+            # Same shape as VermontAcsArchiveFailed, for the NVR log job.
+            expr: |
+              kube_job_status_failed{namespace="vermont-access", job_name=~"nvr-log-archive-.*", reason!=""} > 0
+                and on(namespace, job_name) (time() - kube_job_status_start_time) < 86400
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Vermont NVR log archive run failed: {{ $labels.job_name }}"
+              description: "The daily copy of the Vermont NVR's Operation and Exception log (10.77.1.150:81) did not finish. vermont_nvr_log_up shows which search failed; the run stops at the first refused search to avoid repeated failed logins. The NVR keeps about two weeks, so a few missed runs lose nothing; rerun with kubectl -n vermont-access create job --from=cronjob/nvr-log-archive nvr-log-archive-manual. Logs: homelab logs query '{namespace=\"vermont-access\"}'. Runbook: docs/runbooks/cameras-nvr-intercom.md, Архив на влизанията."
+          - alert: VermontNvrLogArchiveGap
+            # The pull starts a day before the newest archived entry's day; if
+            # the NVR no longer holds that entry, it overwrote entries the
+            # archive never saw.
+            expr: max by (log_type) (vermont_nvr_log_gap{job="vermont-nvr-log-archive"}) == 1
+            labels:
+              severity: warning
+            annotations:
+              summary: "Vermont NVR log archive has a gap in the {{ $labels.log_type }} log"
+              description: "The NVR (10.77.1.150) had already overwritten {{ $labels.log_type }} entries the archive had not copied. Usually the runs failed or did not run for about two weeks, or failed logins from outside flooded the Exception log. Check kubectl -n vermont-access get jobs and the NVR's log rate."
+          - alert: VermontNvrLogArchiveStale
+            # Daily schedule; the NVR keeps about two weeks.
+            expr: (time() - vermont_nvr_log_last_run_timestamp_seconds{job="vermont-nvr-log-archive"}) > 172800
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Vermont NVR log archive has not run for {{ $value | humanizeDuration }}"
+              description: "The nvr-log-archive CronJob in vermont-access normally runs every day at 00:30 Europe/Sofia. The NVR keeps about two weeks of log, so after about ten days without a run it starts losing entries. Check kubectl -n vermont-access get cronjob,jobs."
       - name: Cloud
         rules:
           # Cloud (stacks/cloud, docs/architecture/cloud.md). Metric names are
