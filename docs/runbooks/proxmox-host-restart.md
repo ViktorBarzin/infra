@@ -331,10 +331,13 @@ The restart is done when nothing that was green in the baseline is red:
 
 All VM disks share one spinning RAID-1 (`sdc`, VG `pve`). For the first
 hour after the boot it runs near 90% busy, so pods come back slowly.
-containerd's metadata file is read in one sequential pass before it starts
-(`docs/agents/nodes.md`, "containerd at boot"); without that pass each
-worker's containerd took 4 to 6 min at the 2026-12-26 boot. Three faults
-turn that slow start into a stall. `homelab restart release` finds
+`docs/agents/nodes.md`, "Boot path", lists what each node does to start
+its kubelet sooner on that disk. Before those changes, at the 2026-12-26
+boot, each worker's containerd took 4 to 6 min. k8s-master, node1, node2
+and node3 take their IPv4 address from OPNsense's DHCP: on 2026-12-26 Kea
+started 9 min 43 s after OPNsense booted, so master had no address and
+etcd could not start until +600 s. Three faults turn that slow start into
+a stall. `homelab restart release` finds
 and kills the stuck `fstrim` itself while it waits for group 1. Check for
 the others:
 
