@@ -757,10 +757,27 @@ ci_push() { # label
 # pipeline killed by hand or by its timeout) is taken over with an atomic JSON
 # patch.
 
+# This pod, as <namespace>/<pod name>. In a Woodpecker step pod the hostname
+# is the step name ("apply", "verify"), the same in every pipeline, so it
+# cannot tell two pipelines apart, and no pod has that name, so every waiter
+# took the lock over at once. The pod is found by its IP instead. Outside a
+# pod (a person's checkout, the tests) the hostname is used.
 lock_me() {
-  local ns
-  ns=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || echo "$MARKER_NS")
-  echo "$ns/${HOSTNAME:-$(hostname)}"
+  local sa=${RAILS_SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount} ns ip pod
+  if [ ! -r "$sa/namespace" ]; then
+    echo "$MARKER_NS/${HOSTNAME:-$(hostname)}"
+    return 0
+  fi
+  ns=$(cat "$sa/namespace")
+  ip=${RAILS_POD_IP:-$(hostname -i 2>/dev/null | awk '{print $1}')}
+  pod=$(kc -n "$ns" get pods --field-selector "status.podIP=$ip,status.phase=Running" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+  case "$pod" in
+    "" | *" "*)
+      log "ERROR: cannot tell which pod this is: IP ${ip:-?} matched '${pod}'" >&2
+      return 1
+      ;;
+  esac
+  echo "$ns/$pod"
 }
 
 holder_gone() { # <namespace>/<pod>: true only when the API says the pod does not exist
@@ -770,10 +787,11 @@ holder_gone() { # <namespace>/<pod>: true only when the API says the pod does no
 }
 
 # One attempt at the lock: 0 when this pod holds it (taken now, held already,
-# or taken over from a pod that is gone), 1 when a live holder has it.
+# or taken over from a pod that is gone), 1 when a live holder has it, 2 when
+# this pod cannot name itself.
 try_lock() {
   local me cur holder
-  me=$(lock_me)
+  me=$(lock_me) || return 2
   if jq -n --arg n "$APPLY_LOCK" --arg ns "$MARKER_NS" --arg h "$me" --arg p "${CI_PIPELINE_URL:-local}" --arg t "$(date -u +%FT%TZ)" \
     '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $n, namespace: $ns}, data: {holder: $h, pipeline: $p, since: $t}}' |
     kc -n "$MARKER_NS" create -f - >/dev/null 2>&1; then
@@ -806,7 +824,11 @@ apply_lock() { # [yield-check]
         return 0
       fi
     fi
-    try_lock && return 0
+    try_lock
+    case $? in
+      0) return 0 ;;
+      2) return 1 ;;
+    esac
     if [ "$(date +%s)" -ge "$deadline" ]; then
       log "ERROR: the apply lock is still held by $LOCK_HELD_BY after ${RAILS_APPLY_LOCK_WAIT:-1800}s"
       return 1
@@ -817,11 +839,12 @@ apply_lock() { # [yield-check]
 }
 
 apply_unlock() {
-  local cur holder
+  local cur holder me
   cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || { log "WARN: cannot read the apply lock; a holder whose pod is gone is taken over"; return 0; }
   holder=$(jq -r '.data.holder // empty' <<<"$cur" 2>/dev/null)
   [ -n "$holder" ] || return 0
-  if [ "$holder" != "$(lock_me)" ]; then
+  me=$(lock_me) || { log "WARN: cannot tell which pod this is; the lock stays until its holder's pod is gone"; return 0; }
+  if [ "$holder" != "$me" ]; then
     log "the apply lock is held by $holder, not this pipeline; left alone"
     return 0
   fi

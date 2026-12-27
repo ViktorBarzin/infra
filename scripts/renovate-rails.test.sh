@@ -609,6 +609,12 @@ kc() {
       if [ "$1" = pod ]; then
         case " ${PODS:-} " in *" $2 "*) echo "pod/$2" ;; esac; return 0
       fi
+      if [ "$1" = pods ]; then # --field-selector status.podIP=<ip>,... -> names from POD_IPS="<ip>=<pod> ..."
+        local ip=${3#status.podIP=} e
+        ip=${ip%%,*}
+        for e in ${POD_IPS:-}; do [ "${e%%=*}" = "$ip" ] && printf '%s' "${e#*=}"; done
+        return 0
+      fi
       if [ "$2" = -l ]; then
         if compgen -G "$CMS/renovate-rails-*" >/dev/null; then jq -s '{items: .}' "$CMS"/renovate-rails-*; else echo '{"items":[]}'; fi
       else
@@ -820,6 +826,22 @@ HOSTNAME=wp-a PODS="wp-a wp-b" apply_unlock >/dev/null
 eq "lock: release by a non-holder leaves it" "woodpecker/wp-b" "$(cm_field infra-apply-lock holder)"
 HOSTNAME=wp-b PODS="wp-b" apply_unlock >/dev/null
 eq "lock: released by its holder" "" "$(ls "$CMS")"
+
+# In a Woodpecker pod the hostname is the step name, "apply" in every push
+# pipeline. Two pipelines must still be two holders: each is its pod, found
+# by its IP.
+reset_fakes
+mkdir -p "$T/sa" && echo woodpecker >"$T/sa/namespace"
+export RAILS_SA_DIR="$T/sa" POD_IPS="10.1.0.1=wp-one 10.1.0.2=wp-two"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.1 PODS="wp-one wp-two" apply_lock >/dev/null
+eq "lock: in a pod the holder is the pod, not the step hostname" "woodpecker/wp-one" "$(cm_field infra-apply-lock holder)"
+eq "lock: a second pipeline with the same step hostname waits, then fails" "1" "$(HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-one wp-two" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null 2>&1; echo $?)"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-one wp-two" apply_unlock >/dev/null
+eq "lock: the second pipeline does not release the first one's lock" "woodpecker/wp-one" "$(cm_field infra-apply-lock holder)"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null
+eq "lock: taken over once the first pod is gone" "woodpecker/wp-two" "$(cm_field infra-apply-lock holder)"
+eq "lock: a pod that cannot name itself fails at once" "1" "$(HOSTNAME=apply RAILS_POD_IP=10.9.9.9 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=60 apply_lock >/dev/null 2>&1; echo $?)"
+unset RAILS_SA_DIR POD_IPS
 
 # --- the push queue (stage_sync): a push never cancels a running apply ------
 # newer_live_push: the newest push pipeline on master after this one that has
