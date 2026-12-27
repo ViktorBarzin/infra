@@ -5,8 +5,8 @@
 #   renovate_last_run_timestamp_seconds      every run
 #   renovate_last_run_exit_code              every run (0 ok, 1 renovate error or a repository
 #                                            aborted with external-host-error, 75 skipped:
-#                                            Woodpecker busy, gap since the last bump,
-#                                            control plane not calm, or rails hold cool-down)
+#                                            the last bump not handled yet, control plane
+#                                            not calm, or rails hold cool-down)
 #   renovate_last_run_duration_seconds       every run
 #   renovate_last_success_timestamp_seconds  only when renovate exited 0
 # POST (not PUT) replaces only the metrics named in the body, so a failed run
@@ -49,40 +49,41 @@ renovate_last_success_timestamp_seconds ${now}
   push "$body"
 }
 
-# Guard: do not push while a Woodpecker pipeline on viktor/infra is still
-# running or queued. Woodpecker cancels a running push pipeline when the next
-# push arrives, so a Renovate commit landing mid-apply would cancel the
-# previous bump's apply. Renovate verify pipelines (manual event,
-# PIPELINE=renovate-verify, since 2026-12-26) do not count: a push never
-# cancels them, so bumps may overlap their 10-minute watch. Enabled when
-# WOODPECKER_REPO_ID is set (viktor/infra is id 82; the repo is public, so the
-# token is optional).
-#
-# Gap between bumps: also skip while the newest Renovate push pipeline
-# finished less than RENOVATE_MIN_GAP seconds ago (default 1200), so the
-# cluster settles after one upgrade before the next one starts. Viktor asked
-# for fewer upgrades at a time on 2026-10-11 after outages on the shared host.
-if [ -n "${WOODPECKER_REPO_ID:-}" ]; then
-  read -r busy since_bump < <(node -e '
-    const [base, repo, token] = process.argv.slice(1);
-    fetch(`${base}/api/repos/${repo}/pipelines?page=1&perPage=25`, token ? { headers: { Authorization: `Bearer ${token}` } } : {})
-      .then(r => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
-      .then(ps => {
-        const verify = p => p.event === "manual" && (p.variables || {}).PIPELINE === "renovate-verify";
-        const busy = ps.filter(p => ["running", "pending", "blocked"].includes(p.status) && !verify(p)).length;
-        const done = ps.filter(p => p.event === "push" && p.author === "renovate-bot" && p.finished).map(p => p.finished);
-        const age = done.length ? Math.round(Date.now() / 1000 - Math.max(...done)) : "none";
-        console.log(busy, age);
+# One bump at a time (ADR-0064). An infra push starts nothing: the hourly
+# Scheduled run applies a bump, and the Renovate rails (scripts/renovate-rails
+# in the infra repo) gate, snapshot and apply it, then hand it to a verify
+# pipeline. Skip this run while a Renovate commit on infra master is not
+# handled yet, that is, while the rails marker (ConfigMap
+# woodpecker/renovate-rails, key last_handled) does not contain it. The rails
+# move the marker when they hand the bump to its verify pipeline, so a new
+# bump may overlap the previous one's 10-minute verify, as it could before.
+# A bump lands at :17 and the :07 run applies it, so this holds Renovate to
+# about one bump an hour, and the cluster has the rest of that hour to settle
+# after each upgrade (Viktor asked for fewer upgrades at a time on
+# 2026-10-11 after outages on the shared host). Fails closed: no answer
+# means no run (RenovateNotSucceeding fires if that lasts 2 hours).
+# Enabled when RAILS_MARKER_CHECK=1 (the infra CronJob, whose service account
+# may read that one ConfigMap). Forgejo's compare API answers which commits
+# master has past the marker; the repo is public, so it needs no token.
+if [ "${RAILS_MARKER_CHECK:-0}" = 1 ]; then
+  SA=${SA_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}
+  unhandled=$(NODE_EXTRA_CA_CERTS="$SA/ca.crt" node -e '
+    const fs = require("fs");
+    const [api, forgejo, email, sa] = process.argv.slice(1);
+    const token = fs.readFileSync(`${sa}/token`, "utf8").trim();
+    fetch(`${api}/api/v1/namespaces/woodpecker/configmaps/renovate-rails`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.ok ? r.json() : Promise.reject(new Error("ConfigMap woodpecker/renovate-rails: HTTP " + r.status)))
+      .then(cm => {
+        const marker = (cm.data || {}).last_handled;
+        if (!marker) throw new Error("ConfigMap woodpecker/renovate-rails has no last_handled");
+        return fetch(`${forgejo}/api/v1/repos/viktor/infra/compare/${marker}...master`);
       })
-      .catch(e => { console.error("woodpecker", e.message); console.log("error none"); });
-  ' "${WOODPECKER_URL:-https://ci.viktorbarzin.me}" "$WOODPECKER_REPO_ID" "${WOODPECKER_TOKEN:-}")
-  if [ "$busy" != "0" ]; then
-    echo "Woodpecker busy or unreachable (${busy}); skipping this run"
-    record 75
-    exit 0
-  fi
-  if [ "$since_bump" != "none" ] && [ "$since_bump" -lt "${RENOVATE_MIN_GAP:-1200}" ] 2>/dev/null; then
-    echo "The last Renovate pipeline finished ${since_bump}s ago; skipping this run (gap ${RENOVATE_MIN_GAP:-1200}s)"
+      .then(r => r.ok ? r.json() : Promise.reject(new Error("Forgejo compare: HTTP " + r.status)))
+      .then(c => console.log((c.commits || []).filter(x => ((x.commit || {}).author || {}).email === email).length))
+      .catch(e => { console.error("rails marker:", e.message); console.log("error"); });
+  ' "${KUBERNETES_API:-https://kubernetes.default.svc}" "${FORGEJO_URL:-https://forgejo.viktorbarzin.me}" "${RENOVATE_GIT_EMAIL:-renovate-bot@viktorbarzin.me}" "$SA")
+  if [ "$unhandled" != "0" ]; then
+    echo "A Renovate commit on infra master is not handled by the rails yet, or the marker cannot be read (${unhandled}); skipping this run"
     record 75
     exit 0
   fi

@@ -1,0 +1,272 @@
+groups:
+  - name: Cloud
+    rules:
+      # Cloud (stacks/cloud, docs/architecture/cloud.md). Metric names are
+      # the cloud repo's (src/reconciler/metrics.ts). The scrape job sets
+      # honor_labels, so the Postgres series keep their own `service`
+      # label, the Cloud Service name. Only a stopped reconciler and a
+      # stuck queue page: then no Project change applies for anyone until
+      # an Operator acts. The rest is one Project or one database, which
+      # its owner sees in the console. Runbook: docs/runbooks/cloud.md.
+      - alert: CloudReconcilerDown
+        # No series at all (never started, ImagePullBackOff) counts as
+        # down too.
+        expr: (max(up{job="kubernetes-service-endpoints", namespace="cloud", service="cloud-reconciler"}) or on() vector(0)) == 0
+        for: 15m
+        labels:
+          severity: critical
+          subsystem: cloud
+        annotations:
+          summary: "Cloud reconciler is down: no Project change applies"
+          description: "Prometheus has not scraped cloud-reconciler for 15 minutes. Project changes queue up and none applies. Check the pod (kubectl -n cloud get pods -l app=cloud-reconciler) and its logs (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"}'). Runbook: docs/runbooks/cloud.md, \"Restart\"."
+      - alert: CloudReconcileQueueStuck
+        # Jobs wait and no job finished in the last 30 minutes, for 30
+        # minutes: it fires 30 minutes after a job is queued on an idle
+        # reconciler, and up to 60 minutes after the last finished job.
+        # Most jobs take minutes. A job longer than 30 minutes (three
+        # OpenTofu steps of up to 20 minutes each,
+        # RECONCILE_STEP_TIMEOUT_SECONDS) started on an idle reconciler
+        # with another job behind it can page while it still works.
+        # A reconciler that never finished a job has no
+        # cloud_reconcile_total series, hence `unless` over `== 0`.
+        # prom-client creates a labelled series at its first increment, so
+        # the first job after a restart starts its series at 1, which
+        # increase() cannot see; the `last_over_time` clause counts a
+        # series with no sample in the hour before the window as a
+        # finished job. A scrape gap under an hour does not make an old
+        # series look new.
+        expr: max(cloud_reconcile_queue_depth) > 0 unless on() (sum(increase(cloud_reconcile_total[30m])) > 0 or sum(cloud_reconcile_total unless last_over_time(cloud_reconcile_total[1h] offset 30m)) > 0)
+        for: 30m
+        labels:
+          severity: critical
+          subsystem: cloud
+        annotations:
+          summary: "Cloud reconcile queue is stuck: {{ $value }} job(s) waiting, none finished for at least 30 minutes"
+          description: "Jobs have waited for 30 minutes and the reconciler finished none in that time or the 30 minutes before. Usually a hung OpenTofu step, a lost Postgres or Vault connection, or a job it cannot claim. Logs: homelab logs query '{namespace=\"cloud\", container=\"reconciler\"}'. Runbook: docs/runbooks/cloud.md, \"Drain the queue\"."
+      - alert: CloudReconcileFailing
+        # result="failed" is a job that used all its attempts; retries
+        # alone stay quiet. A failed job is not retried (a failed destroy
+        # is queued again after an hour), so one failure must fire: no
+        # `for`, and the alert stays up while the failure is inside the
+        # 15-minute window. The `last_over_time` clause catches the first
+        # failure after a restart, whose series starts at 1 where
+        # increase() sees nothing: a series with no sample in the hour
+        # before the window is new. A restarted pod has a new instance
+        # label, so its series is new. A scrape gap under an hour does not
+        # make an old failure fire again.
+        expr: sum(increase(cloud_reconcile_total{result="failed"}[15m])) > 0 or sum(cloud_reconcile_total{result="failed"} unless last_over_time(cloud_reconcile_total{result="failed"}[1h] offset 15m)) > 0
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "A Cloud reconcile job failed after all its attempts"
+          description: "At least one reconcile job failed after all its attempts in the last 15 minutes. One Project with a bad change shows its error in the console; many failing points at a broken credential or an unreachable Postgres, Vault or API server. Failed jobs and their log excerpts: SELECT id, project_id, kind, last_error FROM reconcile_jobs WHERE state = 'failed' ORDER BY updated_at DESC LIMIT 20; in the cloud database. Runbook: docs/runbooks/cloud.md, \"Recover from a failed apply\"."
+      - alert: CloudProjectStuckConverging
+        # cloud_project_converging_seconds{project}: seconds since the
+        # oldest queued or running job for a version above the Project's
+        # applied version (docs/architecture/cloud.md, "Metrics"). A
+        # Project that is not converging has no series.
+        expr: max by (project) (cloud_project_converging_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud Project {{ $labels.project }} has not converged for over 30 minutes"
+          description: "Project {{ $labels.project }} has a saved change the reconciler has not applied for over 30 minutes. Look for its jobs in reconcile_jobs and the reconciler logs. Runbook: docs/runbooks/cloud.md, \"Debug a stuck Project\"."
+      - alert: CloudPostgresDatabaseNearSize
+        # M2 contract: alert at 80% of the Size's disk; M5 enforces the
+        # limit.
+        expr: max by (project, service) (cloud_postgres_database_bytes / cloud_postgres_database_limit_bytes) > 0.8
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud Postgres {{ $labels.project }}/{{ $labels.service }} is at {{ $value | humanizePercentage }} of its Size"
+          description: "The database of Postgres Service {{ $labels.service }} in Project {{ $labels.project }} uses over 80% of the disk its Size allows. Its owner should pick a larger Size or delete data."
+      - alert: CloudPostgresDatabaseUnmeasured
+        # M2 contract: a database the size loop cannot measure is a blind
+        # spot. A new one is unmeasured until its first apply finishes,
+        # which 15 minutes covers.
+        expr: max by (project, service) (cloud_postgres_database_unmeasured) == 1
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud cannot measure Postgres {{ $labels.project }}/{{ $labels.service }}"
+          description: "The reconciler could not measure this database for 15 minutes, so the 80% alert cannot see it. Its owner may have revoked CONNECT from cloud_provisioner, or the database is missing. Reconciler log line: measuring Cloud databases failed."
+      - alert: CloudPostgresDiskEnforcementFailed
+        # cloud_postgres_disk_enforcement_failed: 1 while the reconciler's last
+        # size pass did not enforce this database's disk (src/reconciler/disk-limits.ts).
+        # A pass runs every 10 minutes, so 30m is three failed passes.
+        expr: max by (project, service) (cloud_postgres_disk_enforcement_failed) == 1
+        for: 30m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud cannot enforce the disk limit of Postgres {{ $labels.project }}/{{ $labels.service }}"
+          description: "For 30 minutes the reconciler could not switch this database's role to read-only, change its CONNECT, or end its sessions. The usual cause is a session of the Project's own database holding a lock on its role row, which makes the 5 s lock_timeout expire. While this lasts, the database can grow past its Size. Reconciler log lines: changing a Cloud role's write access failed, changing a Cloud role's CONNECT failed, ending a Cloud role's sessions failed, reading Cloud roles' write access failed. Find the blocking session on the primary: SELECT pid, usename, state, query FROM pg_stat_activity WHERE usename LIKE 'p\\_%' AND (state = 'idle in transaction' OR wait_event_type = 'Lock'); then end it with pg_terminate_backend(pid). The next pass enforces the limit. Runbook: docs/runbooks/cloud.md, \"Alerts\"."
+      - alert: CloudPostgresReadOnly
+        expr: max by (project, service) (cloud_postgres_database_read_only) == 1
+        for: 10m
+        labels:
+          severity: info
+          subsystem: cloud
+        annotations:
+          summary: "Cloud Postgres {{ $labels.project }}/{{ $labels.service }} is full and read-only"
+          description: "The database reached its Size's disk, so its role is read-only. The owner sees why in the console. Write access returns when usage drops or the Size grows."
+      - alert: CloudBuildMinutesHigh
+        # cloud_build_minutes_used and cloud_build_minutes_allowance: the
+        # GitHub Actions minutes this month and the account's allowance.
+        # Exported from M5, when Cloud runs builds.
+        expr: max(cloud_build_minutes_used) / max(cloud_build_minutes_allowance) > 0.7
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud builds used {{ $value | humanizePercentage }} of this month's GitHub Actions minutes"
+          description: "Private GitHub Actions minutes are shared by Cloud builds and every other private repo. At 100% every private build stops until the month ends."
+      - alert: CloudNotificationsStuck
+        # cloud_notification_oldest_pending_seconds{kind}: age of the
+        # oldest delivery still waiting (0 when none), set after each
+        # notification pass; cloud_notification_pass_last_success_timestamp_seconds:
+        # when a pass last succeeded (cloud repo, src/reconciler/metrics.ts).
+        # Email only: it goes to Cloud's own mail server, so a waiting one
+        # means Cloud cannot send (smtp_password gone after an authentik
+        # apply, the mail server down). A webhook retries for 24 h against
+        # a User's endpoint, which may be down for its own reasons, so its
+        # age alerts nothing. The second clause catches a loop that keeps
+        # failing, which stops updating the age.
+        expr: max(cloud_notification_oldest_pending_seconds{kind="email"}) > 900 or (time() - max(cloud_notification_pass_last_success_timestamp_seconds)) > 900
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud notifications are stuck: an email has waited over 15 minutes, or the notification loop stopped"
+          description: "Cloud's oldest pending notification email is older than 15 minutes, or no notification pass succeeded for 15 minutes, for 10 minutes. Users miss failed Deploys and crashes. Check smtp_password in Vault secret/cloud/system (an authentik apply without it in cloud_system_carried_keys deletes it), the reconciler's cloud.notify log lines (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"cloud.notify\"'), and the mail server (kubectl -n mailserver get pods). Runbook: docs/runbooks/cloud.md, \"Notifications are stuck\"."
+      - alert: CloudImagePruneStopped
+        # cloud_image_prune_stopped: 1 once GitHub answered 401 or 403 to
+        # Cloud's image pruning (cloud B36, src/reconciler/packages.ts).
+        # Pruning then stays off until the reconciler restarts, so App
+        # images pile up again in ghcr. Nothing else breaks.
+        expr: max(cloud_image_prune_stopped) == 1
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud stopped pruning old App images: GitHub refused ghcr_delete_token"
+          description: "GitHub answered 401 or 403 to the reconciler's image pruning, so it stopped until the reconciler restarts. Check ghcr_delete in Vault secret/cloud/github-narrow (read:packages and delete:packages), then restart the reconciler. Runbook: docs/runbooks/cloud.md, \"Old App images\"."
+      - alert: CloudPostgresTasksFailing
+        # cloud_postgres_tasks_total{kind,result}: Postgres backups, backup,
+        # export and restore tasks by how they ended (cloud B28b,
+        # src/reconciler/metrics.ts); every kind and result starts at 0, so
+        # increase() sees the first one. job_refused (Kubernetes refused
+        # the task's Job or pod: an admission policy, an image pin out of
+        # step), reconciler_error and task_stale are Cloud's fault, and the
+        # User's message says the Operator has been alerted, so one fires
+        # at once, with no `for`. task_failed (a kind's own <kind>_failed:
+        # pg_dump or pg_restore exited non-zero, a timeout, an image pull)
+        # may be one database's fault, so it fires at 3 in an hour
+        # (`> 2.5` absorbs increase()'s extrapolation). The other results
+        # (backup_not_found, database_not_empty, apply_failed, ...) are
+        # the User's and stay quiet.
+        expr: sum by (kind, result) (increase(cloud_postgres_tasks_total{result=~"job_refused|reconciler_error|task_stale"}[30m])) > 0 or sum by (kind, result) (increase(cloud_postgres_tasks_total{result="task_failed"}[1h])) > 2.5
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud Postgres {{ $labels.kind }} tasks fail with {{ $labels.result }}"
+          description: "Cloud Postgres tasks of kind {{ $labels.kind }} ended {{ $labels.result }}, a Cloud problem: Users cannot list, take, export or restore backups. job_refused: an admission policy refused the task's Job or pod; compare PG_TASK_IMAGE on the reconciler with the image cloud-pg-task pins (stacks/cloud) and read kubectl -n cloud get events --field-selector reason=FailedCreate. Recent failures: SELECT kind, error, finished_at FROM postgres_tasks WHERE state = 'failed' ORDER BY finished_at DESC LIMIT 20; in the cloud database. Logs: homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"postgres-tasks\"'. Runbook: docs/runbooks/cloud.md, \"Postgres tasks fail\"."
+      - alert: CloudBuildsFailingForCloud
+        # cloud_build_failures_total{failure}: failed and refused builds by
+        # failure code (src/lib/deploys.ts DEPLOY_FAILURES), each from 0.
+        # dispatch_failed (Cloud could not start the builder after its
+        # retries), invalid_input (Cloud sent the builder something it
+        # refused) and image_missing (the build finished, its image is not
+        # in the registry) are Cloud's fault: one fires. runner_unavailable
+        # (no GitHub runner in 30 minutes) is GitHub's, and run_failed (the
+        # builder stopped before it finished) may be one runner's, so each
+        # fires at the second in 2 hours (`> 1.5` absorbs extrapolation). Code
+        # failures (build_failed, timed_out, ...) are the User's.
+        expr: sum by (failure) (increase(cloud_build_failures_total{failure=~"dispatch_failed|invalid_input|image_missing"}[1h])) > 0 or sum by (failure) (increase(cloud_build_failures_total{failure=~"runner_unavailable|run_failed"}[2h])) > 1.5
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud builds fail for Cloud's reason: {{ $labels.failure }}"
+          description: "Builds failed with {{ $labels.failure }}, which is not the User's code: every push may fail to deploy. dispatch_failed: check github_dispatch_token in Vault secret/cloud/github-narrow and the builder repo (BUILDER_REPO). runner_unavailable: GitHub had no runner for the builder for 30 minutes twice. run_failed: the builder run stopped before it finished twice; read the run on the builder repo. image_missing or invalid_input: read the reconciler's cloud.builds lines (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"cloud.builds\"'). Recent ones: SELECT project_id, service_name, failure, log_excerpt FROM deploys WHERE status = 'failed' ORDER BY finished_at DESC LIMIT 20; in the cloud database. Runbook: docs/runbooks/cloud.md, \"Builds fail for Cloud's reason\"."
+      - alert: CloudReconcilerLoopStalled
+        # cloud_reconciler_loop_last_success_timestamp_seconds{loop}: when a
+        # reconciler loop's last pass succeeded, or when it started (cloud
+        # src/reconciler/metrics.ts). The threshold is many of each loop's
+        # ticks: health_watch (5 s, a full pass 10 s), cron_watch (15 s),
+        # job_runs (2 s), toolbox (1 s) and postgres_tasks (2 s) at 5
+        # minutes; builds (BUILD_TICK_SECONDS 5 s, but a pass polls every
+        # due App and follows every build) at 15 minutes; and the size
+        # pass (600 s; its own cloud_postgres_size_pass_last_success_timestamp_seconds,
+        # at most 649 s old over the 7 days to 2026-11-20) at three passes,
+        # 30 minutes; grant_credentials (the hourly Grant credential
+        # refresh, cloud spec 001-grants) at three passes, 3 hours.
+        # max() takes the newest pod's series, so the old
+        # pod's series after a restart does not fire. A reconciler that is
+        # down has no series: CloudReconcilerDown covers it.
+        expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud reconciler loop {{ $labels.loop }} has not finished a pass for {{ $value | humanizeDuration }}"
+          description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
+      - alert: CloudGrantSourceUnreadable
+        # cloud_grant_source_errors{project,service,kind,name}: 1 for each
+        # approved vault or homelab Grant whose source the reconciler's
+        # last hourly pass could not read (cloud spec 001-grants,
+        # creds.hourly-refresh; cloud src/reconciler/metrics.ts). Its
+        # copy keeps the last values, so a rotation at the source never
+        # reaches the Service. A series goes when the source reads
+        # again or the Grant stops rendering. 2h is two hourly passes,
+        # so a source rotated mid-pass does not fire.
+        expr: max by (project, service, kind, name) (cloud_grant_source_errors) > 0
+        for: 2h
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Cloud cannot read the source of Grant {{ $labels.kind }} {{ $labels.name }} of {{ $labels.project }}/{{ $labels.service }}"
+          description: "The reconciler could not read this Grant's source for two hourly passes, so its credential copy keeps old values and a rotated credential does not reach the Service. The owner sees sourceError in cloud grants {{ $labels.project }}. grant_source_unreadable: Vault answered 403, so the reconciler's policy lacks the path; apply stacks/vault (a new grantable Vault path or credentials path widens the policy only once applied). grant_source_missing: the source path or a mapped key is gone; restore it, or fix the entry in modules/cloud_homelab_services/lists.tf and apply stacks/cloud and stacks/vault. Which one: SELECT service, kind, name, source_error FROM grant_requests WHERE source_error IS NOT NULL; in the cloud database. Runbook: docs/runbooks/cloud.md, \"A Grant's source cannot be read\"."
+      - alert: CloudAppsFailingAcrossProjects
+        # One picture of User Apps for the Operator (Batch 4 panel): each
+        # User hears about their own App, nobody about many at once.
+        # signal apps_unavailable: Project namespaces (p-*) where an App,
+        # edge or oauth2-proxy Deployment had an unavailable replica at
+        # every sample of the last 15 minutes. Both limits must hold: at
+        # least 5 such Projects, and at least half of the Projects that
+        # run an App. Persona and gate runs keep up to 3 Apps broken on
+        # purpose, for 25 minutes or more, on a cluster with few Apps, so
+        # half alone fires on them. Over the 14 days to 2026-11-22 at most
+        # 3 Projects were down at once (max_over_time((count(count by
+        # (namespace) (min_over_time(kube_deployment_status_replicas_unavailable{namespace=~"p-.+", deployment=~"(app|edge|auth)-.+"}[15m]) > 0)) or vector(0))[14d:5m])
+        # = 3), so this would not have fired. min_over_time over a new
+        # series sees only the samples it has: a new Project whose first
+        # sample is unavailable counts at once, which the 10-minute for
+        # absorbs. signal applies_failing: 4 or more reconcile
+        # jobs failed after all their attempts in an hour (the 14-day
+        # peak was 2; CloudReconcileFailing fires on each single one). A
+        # failed Deploy (crashed, health_check) fails its job, so many
+        # Deploys failing at once count here. Warning, like every Cloud alert but a down reconciler and a
+        # stuck queue.
+        expr: label_replace((count(count by (namespace) (min_over_time(kube_deployment_status_replicas_unavailable{namespace=~"p-.+", deployment=~"(app|edge|auth)-.+"}[15m]) > 0)) >= 5) and on() (count(count by (namespace) (min_over_time(kube_deployment_status_replicas_unavailable{namespace=~"p-.+", deployment=~"(app|edge|auth)-.+"}[15m]) > 0)) / count(count by (namespace) (kube_deployment_spec_replicas{namespace=~"p-.+", deployment=~"app-.+"} > 0)) >= 0.5), "signal", "apps_unavailable", "", "") or label_replace(sum(increase(cloud_reconcile_total{result="failed"}[1h])) >= 4, "signal", "applies_failing", "", "")
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: cloud
+        annotations:
+          summary: "Many Cloud Apps fail across Projects ({{ $labels.signal }}: {{ $value | humanize }})"
+          description: "apps_unavailable: {{ $value | humanize }} Projects (5 or more, and at least half of the Projects with an App) have had an App, edge or oauth2-proxy pod unavailable for 15 minutes. That points at the platform (nodes, Calico, the ghcr cache, Traefik, Authentik), not at each User's code. List them: homelab metrics query 'min_over_time(kube_deployment_status_replicas_unavailable{namespace=~\"p-.+\"}[15m]) > 0', then kubectl -n <namespace> get pods,events (read only). applies_failing: {{ $value | humanize }} reconcile jobs failed in an hour: SELECT project_id, kind, last_error FROM reconcile_jobs WHERE state = 'failed' ORDER BY updated_at DESC LIMIT 20; in the cloud database. Runbook: docs/runbooks/cloud.md, \"Many Apps fail across Projects\"."

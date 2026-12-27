@@ -8,6 +8,7 @@ zsh
 tmux
 ripgrep
 fd-find
+plocate                # `plocate NAME` finds a file by name; nightly index (devvm.yml)
 jq
 curl
 ca-certificates

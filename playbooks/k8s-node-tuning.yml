@@ -1957,11 +1957,17 @@
           Pin-Priority: 1001
       tags: gpu-driver
 
-    - name: The -server driver, open kernel module through DKMS, and nvidia-smi
+    # The headless metapackage carries compute only. libnvidia-gl adds the
+    # EGL/GLES userland (libEGL_nvidia, glvnd's 10_nvidia.json) that the
+    # container toolkit passes to pods asking for the graphics capability;
+    # the android-emulator's -gpu host mode finds no EGL config without it
+    # (infra#355). The operator's driver container used to ship it.
+    - name: The -server driver, open kernel module through DKMS, nvidia-smi and the EGL/GLES libraries
       ansible.builtin.apt:
         name:
           - "nvidia-headless-{{ gpu_driver }}-server-open={{ gpu_driver_version }}"
           - "nvidia-utils-{{ gpu_driver }}-server={{ gpu_driver_version }}"
+          - "libnvidia-gl-{{ gpu_driver }}-server={{ gpu_driver_version }}"
         install_recommends: false
         state: present
       tags: gpu-driver

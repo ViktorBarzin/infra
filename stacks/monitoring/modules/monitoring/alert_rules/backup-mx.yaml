@@ -1,0 +1,50 @@
+groups:
+  # pfSense / egress alerts (added 2026-06-28 after the 2026-06-27 WAN/egress
+  # black-hole incident: pfSense VMID 101 stopped passing internet egress for
+  # ~20min while internal routing + Unbound stayed up; only a reboot
+  # recovered it, and NOTHING alerted — the cloudflared replica metric stayed
+  # green and there was no egress probe). Probe metrics come from the
+  # blackbox scrape jobs wan-gateway-icmp / internet-egress-icmp /
+  # internet-egress-dns (extraScrapeConfigs). Criticals route to
+  # slack-critical via the severity=critical child route; WAN/egress-down
+  # inhibits the downstream egress symptoms (see inhibit_rules).
+  # Runbook: docs/runbooks/opnsense-egress.md.
+  # Backup MX (mx2, Oracle relay; ADR-0019). Warnings, not criticals: a
+  # down/stuck backup MX only matters during a PRIMARY outage, and the
+  # queue is empty in normal operation. Runbook: docs/runbooks/backup-mx.md.
+  - name: Backup MX
+    rules:
+      - alert: VpnTransportDown
+        # Per-transport, so the alert names which one. 10m rides out an
+        # xray rollout; the probe interval is 2m so that is 5 samples.
+        expr: probe_success{job="vpn-transports"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: vpn
+        annotations:
+          summary: "VPN transport {{ $labels.transport }} ({{ $labels.pop }}) not answering for >10m"
+          description: "blackbox tcp_connect to {{ $labels.instance }} has failed for >10m, so the {{ $labels.transport }} transport is listed on vpn.viktorbarzin.me and handed out by the subscription while not accepting connections. home/cloudflare targets are in-cluster origins — check `kubectl -n xray get pods` and the shadowsocks LB. oci targets are on mx2 (92.5.132.215) — check the VM and the OCI security list. Portal runbook: ~/code/vpn-portal/DEPLOY.md."
+      - alert: BackupMxDown
+        # In-cluster blackbox TCP-connect to the reserved public IP:25.
+        expr: max(probe_success{job="backup-mx-smtp"}) == 0
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: mail
+        annotations:
+          summary: "Backup MX (mx2.viktorbarzin.me:25) unreachable for >15m"
+          description: "The Oracle Always-Free backup MX is not answering TCP:25 from the cluster for >15m. It only carries mail during a primary outage, but if it's down then, mail would fall back to sender-MTA retry. Check the VM (Oracle idle-reclamation? free-tier change?) — `ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215` or the OCI console; rebuild via `tg apply -replace=oci_core_instance.mx2`. Runbook: docs/runbooks/backup-mx.md."
+      - alert: BackupMxQueueStuck
+        # Deferred mail on mx2 for >2h WHILE the primary is up = a drain
+        # problem (WireGuard tunnel / primary exemption), NOT a legit outage
+        # backlog (queue growth during a real outage is expected + good, and
+        # the primary being down suppresses this via the AND).
+        expr: (max(postfix_queue_size{node="mx2",queue="deferred"}) > 0) and (max(kube_deployment_status_replicas_available{namespace="mailserver",deployment="mailserver"}) > 0)
+        for: 2h
+        labels:
+          severity: warning
+          subsystem: mail
+        annotations:
+          summary: "Backup MX has deferred mail for >2h while the primary is up"
+          description: "mx2 is holding deferred mail it cannot drain to the primary even though the mailserver is running — the drain path (WireGuard tunnel 10.3.2.10 -> 10.0.20.1:25, or the primary's 10.3.2.10 exemption) is likely broken. On mx2: `sudo postqueue -p` for the deferral reason, `sudo postqueue -f` to retry. Runbook: docs/runbooks/backup-mx.md."

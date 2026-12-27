@@ -319,6 +319,12 @@ class Blocks(unittest.TestCase):
                 self.assertIsNotNone(hit, cmd)
                 self.assertIn("narrow", hit)
 
+    def test_a_name_hunt_is_pointed_at_the_index(self):
+        # 70 subagents hunted promtool this way in the 30 days to 2026-12-27.
+        hit = check("find / -maxdepth 4 -name 'promtool*' -not -path '/proc/*'")
+        self.assertIn("plocate", hit)
+        self.assertIn("command -v", hit)
+
     def test_nas_walks(self):
         for cmd in BLOCKED_NAS:
             with self.subTest(cmd=cmd):

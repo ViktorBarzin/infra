@@ -367,9 +367,26 @@ func infraRunURL(n int) string {
 	return fmt.Sprintf("https://%s/repos/%d/pipeline/%d", wpHost, infraRunRepo, n)
 }
 
-// ciRun is `homelab ci run [repo] [--wait]`.
+const ciRunUsage = "usage: homelab ci run [infra] [--wait]"
+
+// ciRun is `homelab ci run [repo] [--wait]`. It starts a pipeline, so it
+// takes only the arguments it knows: -h/--help prints the usage, and any
+// other flag or a second repo is refused before any API call.
 func ciRun(args []string) error {
-	repo := ciPositionalCommit(args)
+	repo, wait := "", false
+	for _, a := range args {
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Println(ciRunUsage)
+			return nil
+		case a == "--wait":
+			wait = true
+		case strings.HasPrefix(a, "-") || repo != "":
+			return fmt.Errorf("%s (unexpected %q)", ciRunUsage, a)
+		default:
+			repo = a
+		}
+	}
 	if repo == "" {
 		repo = "infra"
 	}
@@ -385,7 +402,7 @@ func ciRun(args []string) error {
 		return err
 	}
 	fmt.Printf("Run now started: infra pipeline #%d %s\n", n, infraRunURL(n))
-	if !containsArg(args, "--wait") {
+	if !wait {
 		return nil
 	}
 	p, err := c.waitPipeline(infraRunRepo, n, 2*time.Hour, os.Stderr)

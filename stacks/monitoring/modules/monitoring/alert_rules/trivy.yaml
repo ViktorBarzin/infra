@@ -1,0 +1,183 @@
+groups:
+  # Mailserver Dovecot alerts were removed with the exporter in
+  # code-1ik (viktorbarzin/dovecot_exporter incompatible with
+  # Dovecot 2.3 stats architecture). Re-add the rule group if a
+  # working exporter is introduced.
+  - name: Trivy
+    # Trivy Operator findings (stacks/trivy-operator, docs/architecture/trivy.md,
+    # software-currency design Phase 2). Only two kinds of finding alert: a
+    # fixable Critical/High CVE in an internet-reachable namespace, and a
+    # secret baked into an image. Everything else goes into the weekly Trivy
+    # section of the alert-digest CronJob (alert_digest.py).
+    #
+    # Both finding alerts go through the Trivy child route (group_wait 30m,
+    # group_interval 24h, above), so the first full scan, which adds
+    # namespaces one at a time over about two hours, posts once rather than
+    # every five minutes, and later changes post at most once a day.
+    rules:
+      - record: trivy:kev_vulnerability_id:current
+        # Findings of the workloads as deployed that are on CISA's
+        # known-exploited list. Current ReplicaSets only (2026-11-04): the
+        # operator keeps the report of a Deployment's previous ReplicaSets,
+        # scaled to 0 after a rollout, until their 72h TTL, so a bumped app
+        # went on alerting on the image it no longer runs. A ReplicaSet
+        # finding counts only for the Deployment's current ReplicaSet: the
+        # one whose deployment.kubernetes.io/revision annotation equals the
+        # Deployment's (true while scaled to 0 and after a revert). Other
+        # kinds (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
+        # stacks/renovate/files/cve-priority.js uses the same selection.
+        # cisa_kev_listed comes from the daily cisa-kev CronJob
+        # (cisa_kev.tf). The fixable-only filter on trivy_vulnerability_id
+        # (metric_relabel_configs above) applies.
+        expr: |
+          (
+              trivy_vulnerability_id{severity=~"Critical|High", resource_kind!="ReplicaSet"}
+            or (
+              trivy_vulnerability_id{severity=~"Critical|High", resource_kind="ReplicaSet"}
+              and on (namespace, resource_name)
+                label_replace(
+                  label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
+                  and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
+                    kube_deployment_annotations,
+                  "resource_name", "$1", "replicaset", "(.+)")
+            )
+          )
+          and on (vuln_id) cisa_kev_listed
+      - alert: TrivyKnownExploitedCVE
+        # 2026-11-10: replaced TrivyFixableCVEInternetReachable, which fired
+        # for any fixable Critical/High CVE (65 namespaces, 589 CVEs on
+        # 2026-11-09, most of them waiting on upstream images nobody here
+        # can rebuild). Viktor chose to alert when the upgrade pipeline
+        # fails instead: this alert for CVEs exploited in the wild, and
+        # UpgradeFixNotLanded below for fixes that exist and did not land.
+        # Every other finding is in the weekly digest.
+        #
+        # 2026-12-11, Viktor: alert only when upstream has a fix. A
+        # known-exploited CVE counts only while Renovate offers a patch,
+        # minor or digest update of the image that carries it
+        # (renovate_cve_fix_available_since_seconds, kind docker, joined on
+        # namespace and image repository) or of a chart in stacks/<ns>/
+        # (kind helm, joined on namespace). An exploited CVE in an image
+        # with no newer upstream build stays in the weekly digest. Majors
+        # and first-party images are not in that signal (cve-fix-pending.js).
+        # Whether the update clears the CVE is known only after Trivy scans
+        # it. Unlike UpgradeFixNotLanded, there is no 7-day wait.
+        #
+        # One alert per CVE; the value is the number of internet-reachable
+        # namespaces running an image with it.
+        #
+        # keep_firing_for bridges the rescan: a report is deleted at its 72h
+        # TTL and its series vanish until the new scan lands.
+        expr: |
+          count by (vuln_id) (
+            count by (vuln_id, namespace) (
+                (
+                  trivy:kev_vulnerability_id:current
+                  and on (namespace, image_repository)
+                    label_replace(renovate_cve_fix_available_since_seconds{kind="docker"}, "image_repository", "$1", "package", "(.+)")
+                )
+              or
+                (
+                  trivy:kev_vulnerability_id:current
+                  and on (namespace)
+                    renovate_cve_fix_available_since_seconds{kind="helm"}
+                )
+            )
+            and on (namespace)
+            count by (namespace) (kube_ingress_annotations{annotation_cloudflare_viktorbarzin_me_dns_type=~"proxied|non-proxied"})
+          )
+        for: 1h
+        keep_firing_for: 6h
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.vuln_id }} is on CISA's known-exploited list and is in images run by {{ $value | printf \"%.0f\" }} internet-reachable namespace(s), and a newer upstream version is available (renovate_cve_fix_available_since_seconds). `kubectl get vulnerabilityreports -A -o json | jq -r '.items[] | select(any(.report.vulnerabilities[]; .vulnerabilityID==\"{{ $labels.vuln_id }}\")) | .metadata.namespace + \" \" + .report.artifact.repository + \":\" + .report.artifact.tag' | sort -u`; runbook docs/runbooks/trivy-operator.md"
+      - alert: UpgradeFixNotLanded
+        # 2026-11-10. A newer version of an image (or chart) that an
+        # internet-reachable namespace runs with fixable Critical/High CVEs
+        # has been available for 7 days, and the pipeline has not landed
+        # it. renovate_cve_fix_available_since_seconds is pushed after each
+        # successful infra Renovate run (stacks/renovate/files/
+        # cve-fix-pending.js): the release date, or for registries without
+        # one (GHCR, Quay) the first run that saw the update. Patch, minor
+        # and digest updates only: nearly every HELD rule holds majors, and
+        # Renovate's report does not say which updates a rule holds. Usual
+        # causes: an ignore entry the rails left after a revert, the update
+        # waiting behind a long queue, a Renovate schedule, or a non-major
+        # HELD rule (Woodpecker).
+        # Whether the new version clears the CVEs is known only after Trivy
+        # scans it.
+        expr: |
+          (time() - min by (namespace, package) (renovate_cve_fix_available_since_seconds)) > 7 * 86400
+          and on (namespace)
+          count by (namespace) (kube_ingress_annotations{annotation_cloudflare_viktorbarzin_me_dns_type=~"proxied|non-proxied"})
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}: a newer {{ $labels.package }} has been available for {{ $value | humanizeDuration }} while the running one has fixable CVEs, and Renovate has not landed it. Check renovate_cve_fix_available_since_seconds for the version, then the Renovate dashboard issue (viktor/infra #111) and renovate/ignored-versions.json; runbook docs/runbooks/trivy-operator.md"
+      - alert: CisaKevFeedStale
+        # The cisa-kev CronJob (cisa_kev.tf) has not refreshed the
+        # known-exploited catalogue, so TrivyKnownExploitedCVE misses CVEs
+        # CISA added since.
+        expr: (time() - cisa_kev_last_success_timestamp_seconds) > 3 * 86400 or absent(cisa_kev_last_success_timestamp_seconds)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The CISA known-exploited catalogue has not refreshed for 3 days. kubectl -n monitoring logs job/<latest cisa-kev job>"
+      - alert: RenovateCveFixSignalStale
+        # cve-fix-pending.js has not pushed for 2 days, so
+        # UpgradeFixNotLanded works from old data. Renovate itself
+        # succeeding is RenovateNotSucceeding's job.
+        expr: (time() - renovate_cve_fix_last_run_timestamp_seconds) > 2 * 86400 or absent(renovate_cve_fix_last_run_timestamp_seconds)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The pending-fix signal for UpgradeFixNotLanded has not refreshed for 2 days. Look for 'cve-fix-pending' lines in the logs of the latest kubectl -n renovate job"
+      - alert: TrivyExposedSecretInImage
+        # One alert per image repository per namespace. The count is the
+        # largest number of secrets any one container of that image holds.
+        # Trivy also matches public keys shipped inside third-party libraries
+        # (for example yt-dlp's extractors); the runbook says how to check
+        # the file and silence a false positive.
+        # Current ReplicaSets only, the same selection as
+        # trivy:kev_vulnerability_id:current (2026-12-26). An
+        # ExposedSecretReport carries no TTL, so the operator rescans a
+        # ReplicaSet scaled to 0 by a rollout only if its VulnerabilityReport
+        # expires, and with none it never does: dawarich-d5c76fd54's report
+        # of 2026-12-19 still counted a finding on 12-26, a week after the
+        # trivy.ignoreFile entry for it and four rollouts later. Other kinds
+        # (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
+        expr: |
+          max by (namespace, image_repository) (
+            sum by (namespace, name, image_repository) (
+                trivy_image_exposedsecrets{resource_kind!="ReplicaSet"}
+              or (
+                trivy_image_exposedsecrets{resource_kind="ReplicaSet"}
+                and on (namespace, resource_name)
+                  label_replace(
+                    label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
+                    and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
+                      kube_deployment_annotations,
+                    "resource_name", "$1", "replicaset", "(.+)")
+              )
+            )
+          ) > 0
+        for: 1h
+        keep_firing_for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}: {{ $value | printf \"%.0f\" }} secret(s) found in image {{ $labels.image_repository }}. `kubectl get exposedsecretreports -n {{ $labels.namespace }} -o json`, see docs/runbooks/trivy-operator.md"
+      - alert: TrivyMetricsAbsent
+        # The two alerts above resolve silently when their series disappear,
+        # so a stopped operator or a keep-allowlist regression would look like
+        # "no findings". This makes that state visible.
+        expr: absent(trivy_image_vulnerabilities)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No trivy_image_vulnerabilities series for 2h: the Trivy Operator in trivy-system is down or its metrics are no longer scraped (keep allowlist in prometheus_chart_values.tpl)"

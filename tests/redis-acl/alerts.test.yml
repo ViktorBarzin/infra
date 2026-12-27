@@ -1,5 +1,5 @@
 # promtool unit tests for the Redis ACL alerts (stacks/monitoring
-# prometheus_chart_values.tpl, rules RedisAclSync*). tests/redis-acl.test.sh
+# alert_rules/critical-services.yaml, rules RedisAclSync*). tests/redis-acl.test.sh
 # cuts those rules out into redis-acl.rules.yml. The pushgateway series keep
 # their job label (honor_labels: true).
 rule_files:
@@ -21,17 +21,18 @@ tests:
         alertname: RedisAclSyncNeverSucceeded
         exp_alerts: []
 
-  # The last success was at minute 5: still quiet at minute 15, stale once
-  # it is over 10 minutes old and the 1-minute hold has passed.
+  # The last success was at minute 5: still quiet at minute 35 (the sync
+  # runs every 10 minutes), stale once it is over 30 minutes old and the
+  # 1-minute hold has passed.
   - interval: 1m
     input_series:
       - series: 'redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"}'
-        values: '0+60x5 300x40'
+        values: '0+60x5 300x60'
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 35m
         alertname: RedisAclSyncStale
         exp_alerts: []
-      - eval_time: 18m
+      - eval_time: 38m
         alertname: RedisAclSyncStale
         exp_alerts:
           - exp_labels: {severity: warning, job: redis-acl-sync}

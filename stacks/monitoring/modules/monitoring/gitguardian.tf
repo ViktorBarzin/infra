@@ -3,10 +3,10 @@
 # =============================================================================
 # Every 15 minutes, lists GitGuardian's open secret incidents for Viktor's
 # GitHub repos and PUTs one gitguardian_incident_open{incident_id} series per
-# incident. GitGuardianIncidentOpen (prometheus_chart_values.tpl, group
-# GitGuardian) hands each one to the alert fixer, which ignores, resolves or
-# escalates it through the GitGuardian API. GitGuardianPollStale fires when no
-# run has pushed for an hour.
+# incident. GitGuardianIncidentOpen (alert_rules/gitguardian.yaml) hands each
+# one to the alert fixer, which ignores, resolves or escalates it through the
+# GitGuardian API. GitGuardianPollStale fires when no run has pushed for an
+# hour.
 #
 # The token is a free-plan personal access token (incidents:read,
 # incidents:write), Vault secret/gitguardian property api_token. One attempt

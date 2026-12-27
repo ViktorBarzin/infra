@@ -1,6 +1,6 @@
 # promtool unit tests for the "Internal DNS freshness" alert group
-# (stacks/monitoring prometheus_chart_values.tpl). tests/technitium-replication.test.sh
-# cuts the group out into dns.rules.yml and runs these with promtool.
+# (stacks/monitoring alert_rules/internal-dns-freshness.yaml).
+# tests/technitium-replication.test.sh copies it to dns.rules.yml and runs these with promtool.
 # Labels are the ones the technitium-soa scrape job sets (instance, zone,
 # role) and the kubernetes-pods job sets on external-dns
 # (app_kubernetes_io_instance = the Helm release name). Probes run every 60s.

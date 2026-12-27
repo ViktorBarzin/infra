@@ -1,0 +1,49 @@
+groups:
+  # Internal DNS freshness (2026-11-14). Technitium replicas must follow
+  # the primary within seconds (NOTIFY, set up by technitium-zone-sync),
+  # and internal-view-sync must keep the Internal view of viktorbarzin.me
+  # current. tests/technitium-replication.test.sh
+  # runs promtool unit tests on this group.
+  - name: "Internal DNS freshness"
+    rules:
+      # probe_dns_serial is the SOA serial blackbox read from each instance
+      # (job technitium-soa). A replica that missed a NOTIFY catches up on
+      # the SOA refresh (5 min for viktorbarzin.me, 15 min for .lan), so 10
+      # minutes of difference means replication is broken, and new records
+      # NXDOMAIN on a third or two thirds of lookups through 10.0.20.201.
+      - alert: TechnitiumReplicaSerialBehind
+        expr: probe_dns_serial{job="technitium-soa", role!="primary"} != on (zone) group_left () probe_dns_serial{job="technitium-soa", role="primary"}
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Technitium {{ $labels.role }} serves {{ $labels.zone }} at serial {{ $value | printf \"%.0f\" }}, not the primary's. New records are missing on that replica"
+          description: "Check the replica's zone in its web UI (technitium-{{ $labels.role }}-web:5380) and the last technitium-zone-sync job log: it sets the primary's notifyNameServers and the replicas' notifyAllowedNetworks. Run the job by hand to resync."
+      - alert: TechnitiumSOAProbeFailed
+        expr: probe_success{job="technitium-soa"} == 0 or up{job="technitium-soa"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The SOA probe of {{ $labels.zone }} on Technitium {{ $labels.role }} fails, so replica drift on it goes unseen"
+      # internal-view-sync (stacks/technitium internal_view.tf, ADR-0047)
+      # writes the Internal view of viktorbarzin.me hourly and pushes its
+      # result. Two missed hours mean LAN answers may lag the Public view.
+      # absent_over_time, not absent: a Pushgateway restart drops the
+      # series until the next hourly push, and that is not a failure.
+      - alert: InternalViewSyncStale
+        expr: (time() - internal_view_sync_last_success) > 8100 or absent_over_time(internal_view_sync_last_success[2h15m])
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "internal-view-sync has not succeeded in over 2h15m, so the LAN view of viktorbarzin.me may differ from the public one"
+          description: "Read the last job log: kubectl -n technitium logs job/<latest internal-view-sync job>. docs/runbooks/internal-view-sync.md"
+      - alert: InternalViewSyncRefused
+        expr: internal_view_sync_status == 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "internal-view-sync refused a plan that changes more than 30% of viktorbarzin.me and changed nothing"
+          description: "Review the plan and, if it is right, apply it once by hand: docs/runbooks/internal-view-sync.md"

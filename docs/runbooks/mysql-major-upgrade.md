@@ -86,7 +86,7 @@ the 8.4.8 client, which the old pod has; check FLOAT columns as described under
    and the checks under "Proving it" pass.
 6. Scale Grafana back to 1 and check its `/api/health`.
 7. Point the `MysqlStandaloneDown` and `MySQLNotServing` alerts
-   (`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`) and
+   (`stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml`) and
    `MYSQL_IMAGE` plus the workload name in `stacks/dbaas/verify.sh` back at
    `mysql-standalone` / `mysql:8.4.8`.
 

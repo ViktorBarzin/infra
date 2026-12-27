@@ -15,7 +15,11 @@ trap 'kill "$PGW_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
 #   Prometheus    GET /api/v1/query   -> etcd fsync p99 from $WORK/fsync (default 0.05),
 #                                        firing etcd alert count from $WORK/alerts (default 0);
 #                                        $WORK/prom_down makes it answer 500
-#   Woodpecker    GET /api/repos/82/pipelines -> JSON from $WORK/pipelines (default [])
+#   Kubernetes    GET .../configmaps/renovate-rails -> the rails marker, data from
+#                                        $WORK/marker (default {"last_handled":"m0"});
+#                                        401 without "Bearer tok", 403 with $WORK/cm_down
+#   Forgejo       GET .../compare/<marker>...master -> JSON from $WORK/compare
+#                                        (default {"commits":[]}); 404 for another marker
 node -e '
   const http = require("http"), fs = require("fs");
   const [log, portFile, dir] = process.argv.slice(1);
@@ -33,9 +37,16 @@ node -e '
         res.setHeader("Content-Type", "application/json");
         return res.end(JSON.stringify({ status: "success", data: { resultType: "vector", result } }));
       }
-      if (u.pathname === "/api/repos/82/pipelines") {
+      if (u.pathname === "/api/v1/namespaces/woodpecker/configmaps/renovate-rails") {
+        if (req.headers.authorization !== "Bearer tok") { res.statusCode = 401; return res.end(); }
+        if (fs.existsSync(dir + "/cm_down")) { res.statusCode = 403; return res.end(); }
         res.setHeader("Content-Type", "application/json");
-        return res.end(read("pipelines", "[]"));
+        return res.end(JSON.stringify({ data: JSON.parse(read("marker", "{\"last_handled\":\"m0\"}")) }));
+      }
+      const marker = JSON.parse(read("marker", "{\"last_handled\":\"m0\"}")).last_handled;
+      if (u.pathname === `/api/v1/repos/viktor/infra/compare/${marker}...master`) {
+        res.setHeader("Content-Type", "application/json");
+        return res.end(read("compare", "{\"commits\":[]}"));
       }
       res.statusCode = 404; res.end();
     });
@@ -59,8 +70,8 @@ fake_renovate() {
 run_wrapper() { # -> sets OUT, RC, SECS
   : >"$WORK/pushes"
   local start; start=$(date +%s)
-  OUT=$(env -u WOODPECKER_REPO_ID PATH="$WORK/bin:$PATH" PUSHGATEWAY_URL="$PGW" PROMETHEUS_URL="$PGW" \
-    ${WP:+WOODPECKER_REPO_ID=82 WOODPECKER_URL=$PGW} \
+  OUT=$(env -u RAILS_MARKER_CHECK PATH="$WORK/bin:$PATH" PUSHGATEWAY_URL="$PGW" PROMETHEUS_URL="$PGW" \
+    ${RM:+RAILS_MARKER_CHECK=1 KUBERNETES_API=$PGW FORGEJO_URL=$PGW SA_DIR=$WORK/sa} \
     RENOVATE_STOP_GRACE=3 RENOVATE_STOP_AFTER_AUTOMERGE="${STOP_AFTER_AUTOMERGE:-}" timeout 60 bash "$WRAPPER" 2>&1)
   RC=$?
   SECS=$(($(date +%s) - start))
@@ -113,7 +124,7 @@ has_success && fail "failure: pushed a success timestamp" || pass "failure: no s
 # 5. Arguments reach renovate unchanged (the runbook's --dry-run=full path).
 fake_renovate 'echo "ARGS:$*"'
 : >"$WORK/pushes"
-OUT=$(env -u WOODPECKER_REPO_ID PATH="$WORK/bin:$PATH" PUSHGATEWAY_URL="$PGW" PROMETHEUS_URL="$PGW" timeout 30 bash "$WRAPPER" --dry-run=full 2>&1)
+OUT=$(env -u RAILS_MARKER_CHECK PATH="$WORK/bin:$PATH" PUSHGATEWAY_URL="$PGW" PROMETHEUS_URL="$PGW" timeout 30 bash "$WRAPPER" --dry-run=full 2>&1)
 grep -q "ARGS:--dry-run=full" <<<"$OUT" && pass "args passed through" || fail "args not passed through: $OUT"
 
 # 6. By default the wrapper lets Renovate finish the run after an automerge, so
@@ -154,27 +165,30 @@ rm -f "$WORK/prom_down"
 run_wrapper
 grep -q RENOVATE-RAN <<<"$OUT" && pass "calm: renovate runs" || fail "calm: renovate did not run: $OUT"
 
-# 11. Gap between bumps: a Renovate pipeline that finished less than
-#     RENOVATE_MIN_GAP (default 1200 s) ago skips the run; an older one does not.
-now=$(date +%s)
-echo "[{\"number\":2,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 300))},{\"number\":1,\"status\":\"success\",\"event\":\"push\",\"author\":\"viktor\",\"finished\":$((now - 30))}]" >"$WORK/pipelines"
-WP=1 run_wrapper
-grep -q RENOVATE-RAN <<<"$OUT" && fail "recent bump: renovate ran" || pass "recent bump: renovate not started"
-grep -q "last Renovate pipeline finished" <<<"$OUT" && pass "recent bump: says why" || fail "recent bump: no reason printed: $OUT"
-echo "[{\"number\":2,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 1500))}]" >"$WORK/pipelines"
-WP=1 run_wrapper
-grep -q RENOVATE-RAN <<<"$OUT" && pass "old bump: renovate runs" || fail "old bump: renovate did not run: $OUT"
-
-# 11b. Busy guard: a running push pipeline blocks the run (a Renovate push
-#      would cancel it); a running Renovate verify pipeline (manual event,
-#      PIPELINE=renovate-verify) does not, since pushes never cancel it.
-echo "[{\"number\":3,\"status\":\"running\",\"event\":\"push\",\"author\":\"viktor\",\"finished\":0}]" >"$WORK/pipelines"
-WP=1 run_wrapper
-grep -q RENOVATE-RAN <<<"$OUT" && fail "running push pipeline: renovate ran" || pass "running push pipeline: renovate not started"
-echo "[{\"number\":4,\"status\":\"running\",\"event\":\"manual\",\"author\":\"ViktorBarzin\",\"finished\":0,\"variables\":{\"PIPELINE\":\"renovate-verify\",\"RAILS_HANDOFF\":\"renovate-rails-3\"}},{\"number\":3,\"status\":\"success\",\"event\":\"push\",\"author\":\"renovate-bot\",\"finished\":$((now - 1500))}]" >"$WORK/pipelines"
-WP=1 run_wrapper
-grep -q RENOVATE-RAN <<<"$OUT" && pass "running verify pipeline: renovate runs" || fail "running verify pipeline: renovate did not run: $OUT"
-rm -f "$WORK/pipelines"
+# 11. One bump at a time (ADR-0064): with RAILS_MARKER_CHECK=1 the run skips
+#     while a Renovate commit on infra master is past the rails marker
+#     (ConfigMap woodpecker/renovate-rails, last_handled), and fails closed
+#     when the marker cannot be read. Human commits past it do not count.
+mkdir -p "$WORK/sa" && echo tok >"$WORK/sa/token" && : >"$WORK/sa/ca.crt"
+human='{"sha":"h1","commit":{"author":{"email":"vbarzin@gmail.com"}}}'
+bump='{"sha":"r1","commit":{"author":{"email":"renovate-bot@viktorbarzin.me"}}}'
+RM=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && pass "marker holds every bump: renovate runs" || fail "marker holds every bump: renovate did not run: $OUT"
+echo "{\"commits\":[$human]}" >"$WORK/compare"
+RM=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && pass "only human commits past the marker: renovate runs" || fail "only human commits past the marker: renovate did not run: $OUT"
+echo "{\"commits\":[$human,$bump]}" >"$WORK/compare"
+RM=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && fail "bump not handled yet: renovate ran" || pass "bump not handled yet: renovate not started"
+[ "$(last_exit_code)" = 75 ] && pass "bump not handled yet: records 75" || fail "bump not handled yet: records '$(last_exit_code)'"
+grep -q "not handled by the rails yet" <<<"$OUT" && pass "bump not handled yet: says why" || fail "bump not handled yet: no reason printed: $OUT"
+echo '{"last_handled":"m1"}' >"$WORK/marker"; echo '{"commits":[]}' >"$WORK/compare"
+RM=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && pass "marker moved past the bump: renovate runs" || fail "marker moved past the bump: renovate did not run: $OUT"
+touch "$WORK/cm_down"
+RM=1 run_wrapper
+grep -q RENOVATE-RAN <<<"$OUT" && fail "marker unreadable: renovate ran" || pass "marker unreadable: renovate not started (fails closed)"
+rm -f "$WORK/cm_down" "$WORK/marker" "$WORK/compare"
 
 # 12. A repository aborted with external-host-error (Renovate still exits 0)
 #     counts as a failure: exit 1, records 1, no success timestamp.

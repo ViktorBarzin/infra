@@ -2,7 +2,7 @@
 # Checks the device registry's tailnet alerts offline (ADR-0059 phase 2,
 # wifi specs/001-device-registry role.tailnet): the "Device registry
 # tailnet" rule group and the "Tailscale subnet router" group in
-# stacks/monitoring (prometheus_chart_values.tpl) pass `promtool check rules`
+# stacks/monitoring (alert_rules/) pass `promtool check rules`
 # and tests/device-registry-tailnet-alerts/alerts.test.yml:
 #   HeadscalePolicyPushStale fires when the registry has not matched the
 #     live policy for over an hour, including a registry that never did
@@ -19,22 +19,17 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${TAILNET_PROM_IMAGE:-prom/prometheus:v3.16.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# The two rule groups, cut out of the chart values. Rule groups sit at six
-# spaces; a group ends at the next one.
-awk '
-  BEGIN { print "groups:" }
-  /^      - name: / { on = ($0 == "      - name: Device registry tailnet" || $0 == "      - name: Tailscale subnet router") }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/tailnet.rules.yml"
+# The two rule groups, one file each in the monitoring stack's alert_rules/,
+# joined into one rules file (each file starts with its own `groups:` line).
+. "$HERE/tests/lib/alert-rules.sh"
+echo "groups:" >"$TMP/tailnet.rules.yml"
 for g in "Device registry tailnet" "Tailscale subnet router"; do
-  if ! grep -q "^- name: $g\$" "$TMP/tailnet.rules.yml"; then
-    echo "FAIL: no \"- name: $g\" rule group in $TPL"; exit 1
-  fi
+  RULES="$(alert_rules_file "$g")" || exit 1
+  tail -n +2 "$RULES" >>"$TMP/tailnet.rules.yml"
 done
 cp "$HERE/tests/device-registry-tailnet-alerts/alerts.test.yml" "$TMP/"
 # promtool runs as nobody in the container; mktemp -d is 0700.

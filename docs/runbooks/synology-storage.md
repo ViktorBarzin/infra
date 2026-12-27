@@ -132,8 +132,8 @@ run anyway, so it now reads `df -kP /volume1` and pushes
 `offsite-backup-sync`, alongside the existing freshness metric. Best-effort — a
 df failure warns but never fails the backup.
 
-Alerts (in `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`,
-3-2-1 group):
+Alerts (in `stacks/monitoring/modules/monitoring/alert_rules/infrastructure-health.yaml`,
+the 3-2-1 block):
 
 | Alert | Fires | Notice at ~100 GiB/day |
 |---|---|---|

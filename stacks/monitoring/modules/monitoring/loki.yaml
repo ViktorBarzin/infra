@@ -145,7 +145,7 @@ loki:
 # lines all day (~4,600 queries/h), and nothing used the result: no alert,
 # recording rule or dashboard read loki_canary_* (the series were not even
 # scraped). Loki health is covered by the Loki ruler and the loki_* alerts in
-# prometheus_chart_values.tpl. The chart refuses to render with the helm test
+# alert_rules/loki.yaml. The chart refuses to render with the helm test
 # on and the canary off, so the test goes too.
 lokiCanary:
   enabled: false

@@ -69,7 +69,7 @@ watched the queue.
 | Priority | Action | Type | Details | Status |
 |----------|--------|------|---------|--------|
 | P0 | Add k8s-node5 to the CI nodes | Config | `stacks/woodpecker/main.tf` `local.ci_nodes`, `0bf2a77cc`, applied 15:45 UTC | Done |
-| P1 | Alert when a CI step pod cannot schedule | Alert | In `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`, next to `PodStuckPending`, add `WoodpeckerStepUnschedulable`: `sum(kube_pod_status_unschedulable{namespace="woodpecker", pod=~"wp-.+"}) > 0` for 20m, severity warning, with a comment naming infra#351 and the `ci_nodes` list as the first thing to check. `PodStuckPending` keeps its unschedulable exclusion for drains. | TODO |
+| P1 | Alert when a CI step pod cannot schedule | Alert | In `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml`, next to `PodStuckPending`, add `WoodpeckerStepUnschedulable`: `sum(kube_pod_status_unschedulable{namespace="woodpecker", pod=~"wp-.+"}) > 0` for 20m, severity warning, with a comment naming infra#351 and the `ci_nodes` list as the first thing to check. `PodStuckPending` keeps its unschedulable exclusion for drains. | TODO |
 
 ## Lessons
 

@@ -19,7 +19,7 @@ run is red: a newer Scheduled run never cancels one (it skips while the apply
 lock is held), so a kill is a timeout, a server restart or a person. A
 Scheduled run that skipped (lock held, Maintenance window) is green.
 
-Rules (prometheus_chart_values.tpl, group "Infra CI"): InfraCIRed fires on
+Rules (stacks/monitoring/modules/monitoring/alert_rules/infra-ci.yaml): InfraCIRed fires on
 streak >= 2 or a stack pending over 2 h (ci_oldest_pending_seconds, pushed by
 the run itself); InfraCIScheduledRunMissing on no run finished for 2 h.
 

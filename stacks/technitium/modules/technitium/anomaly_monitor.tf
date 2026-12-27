@@ -2,7 +2,7 @@
 # primary, secondary and tertiary, pushed to the Pushgateway every 30 minutes.
 # The alerts on these metrics (DNSQueryRateDropped, DNSHighErrorRate,
 # DNSAnomalyMonitorDown/Stale) live in the monitoring stack's
-# prometheus_chart_values.tpl, group "DNS Anomaly Detection".
+# alert_rules/dns-anomaly-detection.yaml.
 #
 # Moved here from the monitoring stack on 2026-11-04, where it had reported 0
 # for at least 180 days: it called /api/stats/get (removed; the path is now

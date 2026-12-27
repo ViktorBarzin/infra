@@ -103,6 +103,43 @@ printf 'a\n' >.red_stacks
 stage_notify >/dev/null
 eq "notify: a stack still failing from before posts nothing" "" "$SLACKED"
 
+# --- newer -------------------------------------------------------------------
+# Forgejo master gains a commit to stack s1 after the run checked out: s1 is
+# left to the next run (a push no longer cancels a running pipeline, so this
+# is what keeps a run from applying an older tree over a newer apply).
+cd "$T/forgejo" || exit 1
+mkdir -p stacks/s1 stacks/s2 && touch stacks/s1/terragrunt.hcl stacks/s2/terragrunt.hcl
+echo a >stacks/s1/main.tf && echo a >stacks/s2/main.tf
+git add stacks && git commit -qm "two stacks"
+reset_ws
+HOSTNAME=wp-s PODS=wp-s stage_start cron >/dev/null 2>&1
+cd "$T/forgejo" && echo b >stacks/s1/main.tf && git commit -qam "s1: newer" && cd "$T/ws" || exit 1
+eq "newer: a stack master changed after the checkout is skipped (0)" "0" "$(stage_newer s1 >/dev/null 2>&1; echo $?)"
+eq "newer: says which commit" "yes" "$(stage_newer s1 2>&1 | grep -q 's1: newer' && echo yes)"
+eq "newer: an unchanged stack is applied (1)" "1" "$(stage_newer s2 >/dev/null 2>&1; echo $?)"
+echo verify >.rails_mode; echo s1 >.rails_stacks
+eq "newer: a stack the rails verify in this run is applied: its bump must apply here (1)" "1" "$(stage_newer s1 >/dev/null 2>&1; echo $?)"
+rm -f .rails_mode .rails_stacks
+git remote set-url origin "file://$T/nowhere"
+eq "newer: master unreadable -> applied from this run's tree (1)" "1" "$(stage_newer s1 >/dev/null 2>&1; echo $?)"
+
+# --- audit -------------------------------------------------------------------
+reset_ws
+SLACKED=""
+BASE=$(git rev-parse HEAD)
+c() { git -c user.name="$1" -c user.email="$2" commit -q --allow-empty -m "$3"; }
+c "Viktor Barzin" vbarzin@gmail.com "admin change"
+c "Renovate Bot" renovate-bot@viktorbarzin.me "tv: bump"
+c "Woodpecker CI" ci@viktorbarzin.me "state [CI SKIP]"
+c root root@apply.wp-hsvc-1.woodpecker.svc.cluster.local "state(dbaas)"
+stage_audit "$BASE" HEAD >/dev/null
+eq "audit: admin, Renovate and CI commits post nothing" "" "$SLACKED"
+c "Emil Barzin" emil.barzin@gmail.com "stremio: add a user"
+c infra-agent infra-agent@viktorbarzin.me "fix the probe"
+stage_audit "$BASE" HEAD >/dev/null
+eq "audit: names each non-admin commit" "yes" "$(grep -q 'Emil Barzin: [0-9a-f]* stremio: add a user' <<<"$SLACKED" && grep -q 'infra-agent: [0-9a-f]* fix the probe' <<<"$SLACKED" && echo yes)"
+eq "audit: and no other" "no" "$(grep -q 'admin change\|tv: bump' <<<"$SLACKED" && echo yes || echo no)"
+
 echo
 echo "$passes passed, $fails failed"
 [ "$fails" -eq 0 ]

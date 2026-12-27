@@ -206,10 +206,10 @@ Runtime-pressure levers are weaker.
 - `NodeLowFreeMemory` is routed by Alertmanager at `prometheus_chart_values.tpl:98` and `:113` and
   defined nowhere. No `ContainerNearOOM` alert exists either, so nothing warns before a kill.
   `NodeMemoryPressure` fires only once the kubelet is already evicting.
-- `ClusterCannotTolerateNonGpuNodeLoss` (`prometheus_chart_values.tpl:2623`) excludes GPU nodes from
+- `ClusterCannotTolerateNonGpuNodeLoss` (`alert_rules/k8s-health.yaml`) excludes GPU nodes from
   its numerator but not its denominator, while k8s-node1 carries a hard
   `nvidia.com/gpu=true:NoSchedule` taint (`stacks/nvidia/modules/nvidia/main.tf:82`). Its own
-  comment at `:2604` says the taint is PreferNoSchedule; it is not. Measured: numerator 28.95 GiB,
+  comment says the taint is PreferNoSchedule; it is not. Measured: numerator 28.95 GiB,
   denominator 37.02 GiB of which 22.91 GiB is unreachable, so real fallback is 14.11 GiB. The alert
   is not firing on the condition it was written for, and it has 1,584 firing samples in 30 days and
   drove three past request trims including the one that broke immich.
@@ -385,8 +385,8 @@ how the previous two attempts went blind.
 3. Define `ContainerNearOOM` on
    `container_memory_working_set_bytes / kube_pod_container_resource_limits > 0.85`.
 
-**File.** `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl:2604` (comment),
-`:2623` (expr), plus two new rules.
+**File.** `infra/stacks/monitoring/modules/monitoring/alert_rules/k8s-health.yaml` (the rule's comment
+and expr), plus two new rules.
 
 **Gain.** 0 GiB. It stops the alert that drove three past request trims, one of which caused
 user-facing 502s, from reading 22.91 GiB healthier than reality.

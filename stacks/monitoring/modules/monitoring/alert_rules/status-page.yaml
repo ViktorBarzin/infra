@@ -1,0 +1,24 @@
+groups:
+  # Status / failover page (mx2 second tenant, nginx + gatus; ADR-0020).
+  # "Watch the watcher": during a homelab outage the Cloudflare Worker
+  # serves this page's /error.html to visitors of every proxied host — so
+  # the cluster's Prometheus must watch the page itself. Probe metrics come
+  # from the status-page-https blackbox job (extraScrapeConfigs): in-cluster
+  # HTTPS GET traversing cluster egress -> internet -> mx2. Warning, not
+  # critical (same rationale as Backup MX: the page only MATTERS during a
+  # primary outage; nothing user-facing breaks in normal operation).
+  # Runbook: docs/runbooks/backup-mx.md.
+  - name: Status Page
+    rules:
+      - alert: StatusPageDown
+        # In-cluster blackbox HTTPS GET of the public page (http_2xx
+        # module: 2xx-after-redirects + valid TLS). Single target — max()
+        # collapses it to one clean series, mirroring BackupMxDown.
+        expr: max(probe_success{job="status-page-https"}) == 0
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: status-page
+        annotations:
+          summary: "Status/failover page https://status.viktorbarzin.me unreachable for >10m"
+          description: "The external status/failover page on mx2 (nginx + gatus, ADR-0020) has failed its in-cluster HTTPS probe for >10m. During a homelab outage the Cloudflare Worker serves this page's /error.html to visitors of all proxied hosts — while it is down, outage error pages degrade to the Worker's inline fallback HTML. Check gatus/nginx on mx2: `ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215` or the OCI console. NOTE: if BackupMxDown (TCP:25, same VM) fires simultaneously, the whole VM — or our own egress (see WANGatewayUnreachable/InternetEgressDown) — is the problem, not nginx. Runbook: docs/runbooks/backup-mx.md."

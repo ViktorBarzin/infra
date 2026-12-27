@@ -1,0 +1,172 @@
+groups:
+  - name: "DNS Anomaly Detection"
+    rules:
+      # dns_anomaly_* come from the dns-anomaly-monitor CronJob (technitium
+      # stack, every 30 min): Technitium's last-hour dashboard stats summed
+      # over primary, secondary and tertiary. Until 2026-11-04 it called a
+      # removed API path with no token and pushed 0 for at least 180 days.
+      # Outages and failures only (Viktor, 2026-11-04): replayed over 7 days,
+      # the 2x spike and 50% drop rules would have fired in 13 half-hour
+      # windows, none of them an outage. A full Technitium outage also shows
+      # in the apex-dns blackbox probe.
+      # DNSQueryRateDropped's baseline is the 24h MEDIAN, not the previous
+      # hour's average. With a 1h average the end of a flood reads as a
+      # drop: on 2026-12-16 a PTR flood held the series at 0.7-4.9M from
+      # 00:12 to 08:12 UTC, and when it stopped the normal 17.9k was under
+      # 10% of that hour, so it fired at 08:32 with DNS healthy. A 1h
+      # baseline also clears a real outage after about 90 minutes, once the
+      # outage itself is the baseline. Normal is 13k-24k per hour (Dec
+      # 2026); the 24h median stayed in that range through the flood, and
+      # this expression would have fired 0 times in the 45 days since the
+      # monitor was fixed (11-04), even at a 20% threshold.
+      # Since 2026-12-26 AdGuard Home on the Flint answers the household
+      # and forwards only .lan, .me and reverse names here, so this series
+      # is Technitium's own load (pods, VLAN 10/20, those forwards), about
+      # 60% of what it was; the 24h median follows within a day and the
+      # 1000 floor still holds. Household DNS volume is watched by
+      # NetsecAghStale (netsec group).
+      - alert: DNSQueryRateDropped
+        expr: dns_anomaly_total_queries < 0.1 * quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) and quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Technitium answered {{ $value | printf \"%.0f\" }} queries in the last hour, under 10% of normal. Pods, VLAN 10/20 hosts or AdGuard Home's forwards may not be reaching Technitium"
+      # DNSHighErrorRate needs both a count and a share of the hour's queries.
+      # SERVFAIL also comes back when one client looks up domains whose own
+      # name servers are dead (Cloudflare answers SERVFAIL too, EDE 22): on
+      # 2026-12-21 22:51-23:04 the devvm retried 11 such names, 107 SERVFAIL
+      # in 20740 queries (0.52%), and the count-only rule fired with DNS
+      # healthy. Measured over 47 days (dns_logs and this series): every
+      # real event ran at 4.4% or more (WAN outage 2026-12-15: 4.4%, 14.5%,
+      # 11%; 2026-11-25 23:00, 21 clients: 5.6%; 2026-11-10, one client in
+      # a retry loop: 6.8-7.7%), and other hours peaked at 0.52%. The 2%
+      # guard sits between the two.
+      - alert: DNSHighErrorRate
+        expr: dns_anomaly_server_failure > 100 and dns_anomaly_server_failure > 0.02 * dns_anomaly_total_queries
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High DNS SERVFAIL rate: {{ $value | printf \"%.0f\" }} failures detected"
+      - alert: DNSAnomalyMonitorDown
+        expr: dns_anomaly_up == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dns-anomaly-monitor could not read the stats of every Technitium instance (see dns_anomaly_instances_up and the CronJob log in the technitium namespace). The DNS volume alerts are blind"
+      - alert: DNSAnomalyMonitorStale
+        expr: (time() - dns_anomaly_check_timestamp) > 7200 or absent(dns_anomaly_check_timestamp)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dns-anomaly-monitor has not reported for over 2h. The DNS volume alerts are blind"
+      # dns_digest_* come from the daily dns-digest CronJob (monitoring stack).
+      - alert: DNSDigestStale
+        expr: (time() - dns_digest_last_success) > 93600 or absent(dns_digest_last_success)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "dns-digest has not completed a run in over 26h. Threat-feed matches and London DNS errors are not being reported"
+      - alert: DNSDigestBlind
+        expr: min(dns_digest_names_checked) == 0 or dns_digest_feed_entries < 100000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dns-digest ran but checked no names for a site (London, Sofia, or Sofia household: AdGuard Home's rows in netsec), or its threat feed was nearly empty. A query log or its copy into netsec may have stopped"
+      - alert: TechnitiumZoneSyncFailed
+        expr: technitium_zone_sync_status != 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Technitium zone-sync CronJob has reported failure for 30m — replicas may be missing zones"
+      - alert: TechnitiumZoneSyncStale
+        expr: (time() - technitium_zone_sync_last_run) > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Technitium zone-sync has not run successfully in >1h (last: {{ $value | humanizeDuration }} ago)"
+      - alert: TechnitiumZoneCountMismatch
+        expr: (max(technitium_zone_count{instance!="primary"}) - min(technitium_zone_count{instance!="primary"})) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Technitium zone counts differ across instances (max-min delta: {{ $value | printf \"%.0f\" }}) — replica has drifted from primary"
+      - alert: TechnitiumBlockingSyncFailed
+        expr: technitium_blocking_sync_status != 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "technitium-blocking-sync could not copy the primary's blocking to every replica. Lookups that reach a replica may go unblocked or unlogged"
+      - alert: TechnitiumBlockingSyncStale
+        # The CronJob runs every 6h (:20) and pushes last_run once, at the
+        # end, with no retry. 46800s (13h) fires on the second missed run,
+        # not the first. Until 2026-12-27 it was 25200s (7h), and both
+        # episodes in the 14 days before were one lost push from a cluster
+        # outage, not a broken job: 12-26 02:20 (R730 restart) and 12-27
+        # 00:20, when the job succeeded but the Pushgateway was down while
+        # k8s-node3 rebooted (00:00:57-00:20:37). 54 pushes of 56 expected
+        # in those 14 days, max gap 43193s. Blocking config rarely changes,
+        # so a 13h-old copy on the replicas is harmless, and a failing
+        # run still pages through TechnitiumBlockingSyncFailed.
+        expr: (time() - technitium_blocking_sync_last_run) > 46800 or absent(technitium_blocking_sync_last_run)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "technitium-blocking-sync has not run in over 13h (two missed 6-hourly runs)"
+      - alert: TechnitiumDynamicUpdatesFailed
+        expr: technitium_dynamic_updates_status != 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "technitium-dynamic-updates could not set the TSIG keys or update policy on every instance. external-dns and Kea updates may be refused"
+      - alert: TechnitiumDynamicUpdatesStale
+        expr: (time() - technitium_dynamic_updates_last_run) > 7200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "technitium-dynamic-updates has not run in over 2h (last: {{ $value | humanizeDuration }} ago)"
+      - alert: ExternalDNSLanSyncStale
+        expr: (time() - external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns"}) > 900 or absent(external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "external-dns (technitium ns) has not synced *.viktorbarzin.lan in over 15m. New .lan Ingress hosts get no record"
+      # Since external-dns v0.23.0 (upstream #6652) a refused, unsigned or
+      # timed-out zone transfer is a soft error, which
+      # ExternalDNSLanSoftErrors below catches. This alert stays as a
+      # backstop: the zone holds well over 100 records, so near zero means
+      # external-dns reads far fewer records than the zone has.
+      - alert: ExternalDNSLanZoneEmpty
+        expr: external_dns_registry_endpoints_total{app_kubernetes_io_instance="external-dns"} < 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "external-dns sees only {{ $value | printf \"%.0f\" }} records in viktorbarzin.lan. Its zone transfer from Technitium is probably failing (TSIG key or zoneTransfer policy)"
+      - alert: ExternalDNSLanSoftErrors
+        expr: external_dns_controller_consecutive_soft_errors{app_kubernetes_io_instance="external-dns"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "external-dns has failed {{ $value | printf \"%.0f\" }} consecutive syncs of viktorbarzin.lan. Check its log in the technitium namespace"
+      - alert: CoreDNSForwardFailureRate
+        expr: sum(rate(coredns_forward_responses_total{rcode=~"SERVFAIL|REFUSED"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CoreDNS forward SERVFAIL/REFUSED rate: {{ $value | printf \"%.2f\" }}/s — upstream DNS (pfSense/public) may be unhealthy"

@@ -15,7 +15,7 @@
 # is "GB if ANY reliable source says GB", which errs toward NOT alarming; a
 # genuine relocation shows the same wrong country across every DB, so the real
 # case still trips it. The ProxyEgressWrongCountry alert (warning, for: 30m,
-# stacks/monitoring/.../prometheus_chart_values.tpl) needs two consecutive
+# stacks/monitoring/.../alert_rules/vpn-egress.yaml) needs two consecutive
 # non-GB reads before firing.
 #
 # Verify by hand:

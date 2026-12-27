@@ -17,6 +17,7 @@ database. This runbook restores the database from the nightly `pg_dumpall`.
 | Size (2026-10-20) | 1.44 GB compressed, 3.66 GB uncompressed, database 3.8 GB on disk |
 | Retention | 14 days; stale `.partial` files are removed after a day |
 | On-site copy | Synology `Backup/Viki/nfs/immich/` (step 2 of `offsite-sync-backup`, a legacy name for the On-site copy job) |
+| WAL archive | Since 2026-12-27 each finished WAL segment is also archived to `/srv/nfs/immich/postgresql-wal/<segment>.zst` (`stacks/immich/files/archive-wal.sh`). Weekly base backups (CronJob `postgresql-base`, Thursday 13:00 UTC) go to `/srv/nfs/immich/postgresql-base/<UTC stamp>/` as `base.tar.gz`, `pg_wal.tar.gz`, `backup_manifest` and `meta` (image digest, extension versions). A base restores only on the image in its `meta`. Until the point-in-time steps are tested (plan `docs/plans/2026-12-27-mysql-immich-delta-backups.md`, step 5), restore from the dump |
 | Server image | `ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0` (PG 15.14) |
 | Extensions in the dump | `vchord` 0.4.3, `vector` 0.8.1, `cube`, `earthdistance`, `pg_trgm`, `unaccent`, `uuid-ossp`, `pg_buffercache`, `pg_prewarm` |
 | Preload the server needs | `shared_preload_libraries = 'vchord.so, vectors.so'` (the image's entrypoint writes it into `/etc/postgresql/postgresql.conf`; the Deployment adds `pg_prewarm` through `postgresql.override.conf`) |

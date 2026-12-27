@@ -196,8 +196,8 @@ LIVE=$(kubectl -n headscale exec deploy/headscale -c headscale -- headscale poli
 
 ## Alerts
 
-Rules: `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`,
-groups "Device registry tailnet" and "Tailscale subnet router". Tests:
+Rules: `stacks/monitoring/modules/monitoring/alert_rules/device-registry-tailnet.yaml`
+and `tailscale-subnet-router.yaml`, one file per group. Tests:
 `bash tests/device-registry-tailnet-alerts.test.sh`.
 
 | alert | fires when | first step |

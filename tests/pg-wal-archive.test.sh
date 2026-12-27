@@ -7,19 +7,17 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${PG_WAL_PROM_IMAGE:-prom/prometheus:v3.5.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
 mkdir -p "$TMP/t"
-python3 - "$TPL" "$TMP" <<'PY' || { echo "FAIL: cannot cut the rule group out"; exit 1; }
-import re, sys, yaml
-text = open(sys.argv[1]).read().replace("$${", "${")
-m = re.search(r"^      - name: Postgres WAL archive\n        rules:\n(.*?)(?=^      - name: )", text, re.M | re.S)
-if not m:
-    sys.exit("no 'Postgres WAL archive' rule group")
-group = yaml.safe_load("- name: Postgres WAL archive\n  rules:\n" + re.sub(r"^ {6}", "", m.group(1), flags=re.M))[0]
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Postgres WAL archive")" || exit 1
+python3 - "$RULES" "$TMP" <<'PY' || { echo "FAIL: cannot read the rule group"; exit 1; }
+import sys, yaml
+group = yaml.safe_load(open(sys.argv[1]))["groups"][0]
 names = [r["alert"] for r in group["rules"]]
 want = ["PGWalArchivingFailing", "PGBaseBackupStale", "PGWalArchiveBucketNearQuota",
         "PGRestoreTestFailed", "PGRestoreTestStale", "PGRestoreTestNeverRun"]

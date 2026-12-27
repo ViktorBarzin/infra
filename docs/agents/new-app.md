@@ -74,8 +74,8 @@ same name with underscores.
      Vault `secret/glitchtip`, and gives the pod `SENTRY_DSN` and
      `SENTRY_BROWSER_DSN` (module README, "Env contract"). Do not set those
      two names yourself.
-5. Apply in order: dbaas, vault, then the new stack (CI does this on push to
-   master; check each one landed, see `docs/agents/terraform.md`). The stack
+5. Apply in order: dbaas, vault, then the new stack (the hourly infra
+   Scheduled run does this, or `homelab work land --now`; check each one landed, see `docs/agents/terraform.md`). The stack
    can go in before the app's first image exists: the module does not wait
    for the rollout, and the pod sits in `ImagePullBackOff` until the first
    build pushes `:latest` and the Woodpecker deploy sets the tag. That pod

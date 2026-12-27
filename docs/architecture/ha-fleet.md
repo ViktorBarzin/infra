@@ -565,8 +565,8 @@ admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
 | `HAFleetConfigExportStale` | a provisioned Site's newest `last-export` commit, else its provisioning time, is over 48 hours old for 30 minutes; names the Site | `ha_fleet_site_config_export_seconds{site}` |
 | `HAFleetRepoMirrorBroken` | a fleet repo's last push to its GitHub copy with no error is over 24 hours old for 30 minutes, or the repo has had no copy since its series appeared 24 hours ago; names the repo | `ha_fleet_repo_mirror_ok_seconds{repo}` |
 
-The rules are in `stacks/monitoring` (`prometheus_chart_values.tpl`, group
-"HA fleet manager"); `tests/ha-fleet-alerts.test.sh` tests them. The store
+The rules are in `stacks/monitoring` (`alert_rules/ha-fleet-manager.yaml`,
+group "HA fleet manager"); `tests/ha-fleet-alerts.test.sh` tests them. The store
 has no Uptime Kuma monitor: `/` has no route and every path answers 401
 without a login, so `HAFleetBackupStatusStale` is its health signal.
 

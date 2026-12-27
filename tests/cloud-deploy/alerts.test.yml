@@ -1,6 +1,5 @@
-# promtool unit tests for the Cloud alert group (stacks/monitoring
-# prometheus_chart_values.tpl, "- name: Cloud"). tests/cloud-deploy.test.sh
-# cuts the group out into cloud.rules.yml and runs these with promtool.
+# promtool unit tests for the Cloud alert group (stacks/monitoring/modules/monitoring/alert_rules/cloud.yaml).
+# tests/cloud-deploy.test.sh copies it to cloud.rules.yml and runs these with promtool.
 # Labels on the scraped series are the ones the kubernetes-service-endpoints
 # job adds (namespace, service). That job sets honor_labels: true, so the
 # Postgres series keep their own `service` label (the Cloud Service name)
