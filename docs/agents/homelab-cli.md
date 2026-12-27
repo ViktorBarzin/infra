@@ -80,3 +80,8 @@ Since v0.53 (the fleet manager's verbs, which its worker runs and an admin can r
 ## Land checks (2026-12-27)
 
 `homelab work land` runs a repo's `.land-always` checks on every land, before `--verify-cmd` and despite `--no-verify`, one command per line; the first that fails stops the land. A `.land-verify` file instead replaces `--verify-cmd`. infra's `.land-always` runs `scripts/check-state-secrets.py` (ADR-0046). Details: `cli/README.md`.
+
+## Node drains and hand applies (v0.85, 2026-12-27)
+
+`homelab node drain <node> [--dry-run] [--force]` claims presence `node:<name>`, refuses when an evicted pod would fit on no other node (it names each one with its requests), when a non-CNPG PDB allows 0 disruptions or, without `--force`, when a pod has no controller; it switches a CNPG primary on the node to a ready replica and steps Vault down before it cordons and drains. `node test-reboot <node>` drains, reboots over ssh, waits for Ready on a new boot and uncordons; `node uncordon <node>` waits for the Pending pods to schedule and releases the claim. `homelab tf apply <stack>` refuses while a Woodpecker apply pipeline for master's commit is live and the stack is one CI has yet to apply, and points at `homelab ci watch <sha>`. Details: `cli/README.md`, "Node verbs".
+

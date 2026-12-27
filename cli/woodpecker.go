@@ -138,6 +138,12 @@ type wpPipeline struct {
 	Event   string `json:"event"`
 	Commit  string `json:"commit"`
 	Message string `json:"message"`
+	Branch  string `json:"branch"`
+	// Cron is the cron's name on a cron pipeline; Variables are a manual
+	// pipeline's (PIPELINE picks the workflow).
+	Cron      string            `json:"cron"`
+	Variables map[string]string `json:"variables"`
+	Created   int64             `json:"created"` // unix seconds
 }
 
 func (c *wpClient) recentPipelines(repoID, n int) ([]wpPipeline, error) {

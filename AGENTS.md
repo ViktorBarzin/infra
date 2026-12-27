@@ -11,7 +11,7 @@ Every infrastructure change is HCL, applied with OpenTofu through Terragrunt, ev
 - **kubectl** is for reads and temporary debugging (get, describe, logs, exec, port-forward). `kubectl scale/patch` is fine as a transient migration step; the final state still lands in Terraform.
 - **Helm values** live in Terraform (templatefile or inline).
 - **A resource not yet in Terraform**: weigh adding it before any manual change. If an emergency forces a manual change, document it at once and create the Terraform resource in the same session.
-- **Apply and commit together.** Apply yourself (`homelab tf apply <stack>`) or commit, push and let CI apply. Either way, every applied change is on `master` in the same session, and every committed change gets applied. Never apply an uncommitted edit.
+- **Apply and commit together.** Apply yourself (`homelab tf apply <stack>`) or commit, push and let CI apply. Once a stack change is on master, let CI apply it and wait with `homelab ci watch <sha>`; `homelab tf apply` refuses while a pipeline for master's commit is applying that stack. Either way, every applied change is on `master` in the same session, and every committed change gets applied. Never apply an uncommitted edit.
 - **Apply only from plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone and `homelab work start` worktrees made on or after 2026-11-27 qualify; older worktrees and locked clones hold ciphertext.
 
 ## Running Terraform
@@ -67,6 +67,7 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 ## Operations
 - **`homelab` CLI** (source `cli/`): `homelab manifest` lists every verb, tagged read or write. `homelab tf apply` claims presence for you. Docs: `cli/README.md`, `docs/agents/homelab-cli.md`.
 - **Maintenance window** (Sofia R730 off): `homelab maintenance check|start|end|abort|purge`. While it is open, `scripts/tg` and `first-party-deploy` refuse to run. `docs/runbooks/maintenance-window.md`.
+- **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when evicted pods would go Pending and switches CNPG and Vault primaries off first.
 - **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
 - **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
 - **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.

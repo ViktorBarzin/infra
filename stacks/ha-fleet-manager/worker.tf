@@ -98,17 +98,22 @@ resource "kubernetes_role_binding" "tailscale_state" {
 }
 
 # The infra git-crypt key, as stacks/claude-agent-service and
-# stacks/woodpecker get it: from the applying checkout's own key file. Apply
-# this stack from a checkout whose .git is a directory (the main checkout or
-# CI), not from a worktree, where .git is a file. ADR-0046 lists the key as a
-# Residual secret; its Vault copy in secret/recovery is admin-only.
+# stacks/woodpecker get it: from the applying checkout's own key file in the
+# common git dir (terragrunt.hcl), so the main checkout, CI and a `homelab work`
+# worktree all apply it. ADR-0046 lists the key as a Residual secret; its Vault
+# copy in secret/recovery is admin-only.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = local.ops_namespace
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 
