@@ -579,11 +579,11 @@ apply_hosts() { # file of host lines
 					x = m[s, a]
 					if (x in lineof) { if (lineof[x] != l) continue }
 					else if (x in applied) continue
-					list = list (cnt++ ? " " : "") x; seen[s, x] = 1
+					sep = cnt++ ? " " : ""; list = list sep x; seen[s, x] = 1
 				}
 				if (l) {
 					n = split(lmacs[l], ms, ",")
-					for (a = 1; a <= n; a++) if (!((s, ms[a]) in seen)) list = list (cnt++ ? " " : "") ms[a]
+					for (a = 1; a <= n; a++) if (!((s, ms[a]) in seen)) { sep = cnt++ ? " " : ""; list = list sep ms[a] }
 				}
 				if (cnt == 0) { if (nm[s] > 0) print "drop|" s; continue }
 				if (list != tolower(opt[s, "mac"])) print "mac|" s "|" list

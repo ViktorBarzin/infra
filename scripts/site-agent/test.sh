@@ -717,6 +717,18 @@ EOF2
 	check "a failed report leaves the router's edit in place" uci_has "dhcp.sofia_h_sony_tv_hol.ip='192.168.1.43'"
 }
 
+t_awk_no_name_paren() {
+	# Busybox awk on the routers reads "name (" as a call to a function
+	# called name, so `list = list (cnt++ ? " " : "") x` died there with
+	# "Call to undefined function" while gawk and the devvm's busybox 1.36
+	# accept it (Sofia, 2026-12-27). Outside comments and double-quoted
+	# strings, only keywords may be followed by " (".
+	found=$(sed -e 's/^[[:space:]]*#.*//' -e 's/"[^"]*"//g' "$AGENT" |
+		grep -noE '[A-Za-z_][A-Za-z0-9_]* \(' |
+		grep -vE ':(if|for|while|return|in|print|printf) \($')
+	check "no name followed by \" (\" in the agent's awk: $found" [ -z "$found" ]
+}
+
 run_test "sync.every-site: set hash matches the shared canonical vector" t_set_hash
 run_test "role.enforced-every-site: rules and sets rebuilt from the state file on every firewall reload" t_enforced
 run_test "role.agent-down-fails-open: one jump while the agent lives, none when it is dead" t_fails_open
@@ -740,6 +752,7 @@ run_test "role.change-cuts-connections: cuts only in enforce, none in log mode" 
 run_test "role.log-would-block: ICMP and numeric protocols give contract-valid block lines" t_block_lines
 run_test "reservation.one-per-mac-per-site: host lines with several MACs, duplicates refused" t_multi_mac_hosts
 run_test "sync.every-site: on set needed the router's edits are reported before the registry's lines apply" t_report_before_apply
+run_test "sync.never-breaks-dhcp: the agent's awk parses on the routers' busybox (no name followed by \" (\")" t_awk_no_name_paren
 
 echo "$pass passed, $failed failed"
 [ "$failed" = 0 ]
