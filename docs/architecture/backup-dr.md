@@ -1444,6 +1444,7 @@ module "nfs_backup" {
 │  LVMSnapshotFailing         snapshot creation failed            │
 │  LVMThinPoolLow             < 15% free space in thin pool       │
 │  StorageForecastFull        7d/28d trend full within 30 days    │
+│  ThinPoolFillingFast        1h trend full within 24 hours       │
 │  WeeklyBackupStale          > 8d  since last success            │
 │  WeeklyBackupFailing        backup script exited non-zero       │
 │  OpnsenseBackupStale        > 9d  since last success            │

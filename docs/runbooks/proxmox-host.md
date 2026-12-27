@@ -277,6 +277,31 @@ read about 3 points fuller on `sas`, so compare with the journal line
    `pve/data`, so check that pool's trend too. `sas/data` is for small,
    hot volumes; move a bulk volume off it instead of growing it.
 
+### Filling within hours: `ThinPoolFillingFast`
+
+`ThinPoolFillingFast` (same group, critical) covers what the daily gauge
+cannot: a thin pool that fills overnight. It reads the Proxmox exporter's
+`pve_disk_usage_bytes` and `pve_disk_size_bytes` for `storage/pve/sas-lvm`
+(`sas/data`) and `storage/pve/local-lvm` (`pve/data`), scraped every
+5 minutes, and fires when the last hour's slope fills the pool within
+24 hours and that lasts 2 hours. The value is hours until full. A single
+bulk write, such as a VM disk move, leaves the 1-hour window before the
+2 hours pass, so the alert means a writer that keeps going.
+
+1. Find the LV that grows. On the host, `lvs -o lv_name,lv_size,data_percent,lv_time --sort -lv_time <vg>`
+   lists the newest LVs first. Or rank the writers over the last 15 minutes:
+
+   ```sh
+   homelab metrics query 'topk(8, increase(node_disk_written_bytes_total{job="proxmox-host"}[15m]) * on(device) group_left(lv_name, vg_name) node_disk_device_mapper_info{job="proxmox-host"})'
+   ```
+
+2. Many new `vm-9999-pvc-*` LVs and Released PVs (`kubectl get pv | grep Released`)
+   mean a short-lived claim on a Retain class; every `proxmox-lvm*` class is
+   Retain. On 2026-12-27 the Woodpecker builder's pipeline volumes did this,
+   one 0.9 GB volume per pipeline. Stop the writer first. A Released PV is
+   removed with its LV by setting `persistentVolumeReclaimPolicy` to `Delete`
+   once nothing needs its data.
+
 ## Monthly Proxmox updates
 
 Debian security updates install themselves every day. Proxmox packages
