@@ -186,13 +186,18 @@ resource "kubernetes_manifest" "db_external_secret" {
 # and with it decrypt every git-crypt'd file in infra. ADR-0046 lists it as a
 # Residual secret: its Vault copy is in secret/recovery, which ESO may not
 # read, so the stack still builds it from the local key file.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 

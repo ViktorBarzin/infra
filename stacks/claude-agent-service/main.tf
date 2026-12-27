@@ -343,13 +343,18 @@ resource "kubernetes_config_map" "alert_fixer_known_hosts" {
 
 # git-crypt key for repo decryption. A Secret since 2026-11-15: as a
 # ConfigMap every read-only role in the cluster could read it.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = kubernetes_namespace.claude_agent.metadata[0].name
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 

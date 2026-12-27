@@ -32,9 +32,10 @@ The repo holds no GPG-wrapped copy of the key since 2026-12-06. Do not run
 
 git-crypt 0.7.0 has no rotate command, and `git-crypt init` refuses a repo that
 is already initialised. Work in the main checkout `~/code/infra`, never in a
-worktree: a linked worktree's `.git` is a file, and the woodpecker and
-claude-agent-service stacks read `.git/git-crypt/keys/default` relative to the
-stack.
+worktree: a linked worktree's `.git` is a file. The woodpecker,
+claude-agent-service and ha-fleet-manager stacks read the key from the common
+git dir (`git rev-parse --git-common-dir`, in each stack's `terragrunt.hcl`),
+which is the main checkout's `.git/git-crypt/keys/default`.
 
 1. Run `presence claim repo:infra-git-crypt --purpose "git-crypt re-key"`.
 2. Find branches that change git-crypt files. Their old-key blobs do not
