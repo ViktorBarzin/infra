@@ -279,9 +279,8 @@ All verified as-of 2026-07-08:
     live ingresses for both the Worker and the plugin, so a site has the same
     name on every page. It covers every host, and the catch-all route for
     unknown hosts runs it in unknown-host mode; tarampampam/error-pages is
-    deleted. The old `error-pages` and `error-pages-403` Middlewares stay as
-    no-ops until plan stage 6 removes the references to them and
-    `skip_error_pages`.
+    deleted, and so are `skip_error_pages` and the old `error-pages` and
+    `error-pages-403` Middlewares.
 - **mx2 gains ~140 MB of tenants** (gatus under `MemoryMax=128M` + nginx)
   under the ADR-0019 mail-priority rule: the mail queue always wins.
 - **Port 443 opens to the world** on mx2 — OCI security list + OS iptables —

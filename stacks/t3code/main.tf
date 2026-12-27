@@ -537,16 +537,15 @@ locals {
   # a native JSON/WebSocket client: no Authentik (the whole point), no
   # tl-proxy-secret (see the SECURITY note above), and no anti-AI PoW/UA
   # filtering (it would block a non-browser client, same reason
-  # module.ingress_probe sets anti_ai_scraping = false). error-pages only
-  # intercepts 500-504, so t3 serve's JSON 4xx bodies reach the app intact.
+  # module.ingress_probe sets anti_ai_scraping = false). Error pages come from
+  # the error-page plugin on the websecure entrypoint, which swaps only browser
+  # page loads, so t3 serve's JSON answers reach the app intact.
   t3_native_middlewares = [
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "rate-limit", namespace = "traefik" },
   ]
   t3_signed_url_middlewares = [
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
   ]
 }
 

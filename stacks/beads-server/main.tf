@@ -1076,8 +1076,6 @@ module "ingress_graphql" {
   # The page's ingress carries the host's monitor and dashboard tile.
   external_monitor = false
   homepage_enabled = false
-  # JSON API: keep GraphQL's own error bodies instead of the HTML error page.
-  skip_error_pages = true
   # The page's Sablier middleware (module.ingress), after the auth gate, so the
   # GraphQL calls the open page makes keep the 3h session alive. While the
   # workbench runs, the middleware passes every request straight through.
