@@ -57,12 +57,13 @@ groups:
         annotations:
           summary: "dns-anomaly-monitor could not read the stats of every Technitium instance (see dns_anomaly_instances_up and the CronJob log in the technitium namespace). The DNS volume alerts are blind"
       - alert: DNSAnomalyMonitorStale
-        expr: (time() - dns_anomaly_check_timestamp) > 7200 or absent(dns_anomaly_check_timestamp)
+        # Hourly since 2026-12-27; 3 h is two missed runs plus slack.
+        expr: (time() - dns_anomaly_check_timestamp) > 10800 or absent(dns_anomaly_check_timestamp)
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "dns-anomaly-monitor has not reported for over 2h. The DNS volume alerts are blind"
+          summary: "dns-anomaly-monitor (hourly) has not reported for over 3h. The DNS volume alerts are blind"
       # dns_digest_* come from the daily dns-digest CronJob (monitoring stack).
       - alert: DNSDigestStale
         expr: (time() - dns_digest_last_success) > 93600 or absent(dns_digest_last_success)

@@ -1,15 +1,14 @@
 groups:
   - name: qbittorrent
     rules:
-      - alert: MAMJanitorStuckBacklog
-        expr: mam_janitor_skipped_active > 400
-        for: 6h
-        labels:
-          severity: warning
-        annotations:
-          summary: "Janitor is skipping {{ $value | printf \"%.0f\" }} in-progress torrents — queue not draining"
+      # qbittorrent_connected comes from the qbittorrent-exporter Deployment
+      # (stacks/servarr/qbittorrent). Until 2026-12-27 this read qbt_connected
+      # from the qbittorrent-ratio-monitor CronJob, which was retired with the
+      # mam-farming janitor and its MAMJanitorStuckBacklog alert (R730
+      # disk-operations plan). `or on() vector(0)` keeps it firing if the
+      # exporter stops reporting.
       - alert: QBittorrentDisconnected
-        expr: qbt_connected == 0
+        expr: (max(qbittorrent_connected{namespace="servarr"}) or on() vector(0)) == 0
         for: 10m
         labels:
           # Downgraded critical -> warning 2026-08-24. Only four distinct
@@ -20,4 +19,4 @@ groups:
           # its meaning. Still alerts, just at the severity it warrants.
           severity: warning
         annotations:
-          summary: "qBittorrent is disconnected from the network"
+          summary: "qBittorrent is disconnected from the network, or qbittorrent-exporter (servarr) is not reporting"
