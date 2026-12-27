@@ -119,26 +119,30 @@ detection (gate, backup snapshot, baseline), `settle` after the apply loops,
 `woodpecker/renovate-rails-<pipeline>` pinned to the pushed commit, and a
 manual-event pipeline `.woodpecker/renovate-verify.yml` that verifies each
 stack and on failure reverts (ignore entry, rollback apply, Slack, `broken`
-issue). Pushes do not cancel manual pipelines. An hourly cron
+issue). An hourly cron
 (`.woodpecker/renovate-redispatch.yml`) restarts a verify that ended before its
 verdict. It acts only on renovate-bot commits not yet handed off, tracked by
-the ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A
+the ConfigMap `woodpecker/renovate-rails`; other commits are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
-pipeline reverts it. Push pipelines and verify reverts take the ConfigMap lock
-`woodpecker/infra-apply-lock`, so they never apply at once. A push does not
-cancel a running push pipeline (since 2026-12-27): pushes queue on that lock,
-and a waiting pipeline stops green when a newer push pipeline is queued
-(`docs/architecture/ci-cd.md`, "Pushes queue"). Every CI push to
-master ends in a commit with the CI skip marker. A push pipeline applies the
-stacks changed since the last good apply (ConfigMap
-`woodpecker/infra-last-applied`, `scripts/ci-apply-marker`) plus the stacks
-still pending there, so a superseded or killed pipeline loses nothing
-(`docs/architecture/ci-cd.md`, "Which stacks a push applies"). Runbook: `docs/runbooks/renovate.md` ("Rails").
+pipeline reverts it. Apply runs and verify reverts take the ConfigMap lock
+`woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
+master ends in a commit with the CI skip marker.
+
+**An infra push starts nothing** (ADR-0064, 2026-12-27). The hourly Scheduled
+run (cron `ci-scheduled`, :07, repo 1) applies the stacks changed since the
+last good apply (ConfigMap `woodpecker/infra-last-applied`,
+`scripts/ci-apply-marker`) plus the stacks still pending there; a Run now
+(`homelab ci run`, `homelab work land --now`, the fixer, emo's "Run pipeline"
+button on repo 82) does the same at once. `homelab ci status|watch` in infra
+read that marker. A killed run loses nothing (`docs/architecture/ci-cd.md`,
+"Which stacks a run applies", "Scheduled runs and Run now"). Renovate waits
+until the rails handled its last bump, so one bump lands per hour. Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
-maintenance crons (drift-detection, provision-user, registry-config-sync,
-pve-nfs-exports-sync, postmortem-todos, router-provision), the Renovate verify
+maintenance crons (drift-detection, provision-user, router-provision), the
+jobs a Scheduled run starts when their files changed (pve-scripts-sync,
+registry-config-sync, pve-nfs-exports-sync, postmortem-todos), the Renovate verify
 pipelines (`renovate-verify.yml`, `renovate-redispatch.yml`), and the
 manual `breakglass-infra-ci.yml`. **No build/test pipeline on any repo — do not
 (re)introduce one.** (`.woodpecker/k8s-portal.yml`, the last in-cluster image

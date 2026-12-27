@@ -1,6 +1,6 @@
 # ADR-0064: Infra applies run hourly, and an infra push starts nothing unless someone asks for a run now
 
-- Status: accepted, not yet built
+- Status: accepted, built 2026-12-27
 - Date: 2026-12-27
 - Related: ADR-0002 (builds on GitHub Actions, in-cluster builds while minutes are out), `docs/architecture/ci-cd.md`, `docs/plans/2026-12-27-hourly-ci.md`
 

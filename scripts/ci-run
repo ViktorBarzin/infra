@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The parts of the infra apply pipeline (.woodpecker/default.yml) that a
-# Scheduled run or a Run now needs and a push pipeline does not (ADR-0064,
+# The parts of the infra apply pipeline (.woodpecker/default.yml) that live
+# outside its YAML: the start of a Scheduled run or a Run now (ADR-0064,
 # docs/architecture/ci-cd.md "Scheduled runs and Run now").
 #
 # A Scheduled run is the hourly cron `ci-scheduled` on Woodpecker repo 1 (the
@@ -26,16 +26,32 @@
 #                     keeps failing is reported once, not every hour; writes
 #                     .notified, which tells notify-failure not to post again
 #   ci-run metrics    pending stacks to the Pushgateway (job infra-ci-pending)
+#   ci-run newer S    before each apply: exit 0 (skip S) when Forgejo master
+#                     changed S after this run checked out .run_sha. A push
+#                     no longer cancels a running pipeline, so without this a
+#                     run could apply an older tree over a newer change that
+#                     someone pushed and applied by hand; the next run applies
+#                     S from the newer tree. A stack the Renovate rails verify
+#                     in this run is always applied, because the bump's verify
+#                     needs it applied here.
+#   ci-run audit B H  after the marker moves: one Slack line per commit in
+#                     B..H by an author who is not an admin, Renovate or CI,
+#                     the audit feed of the contribution model
+#                     (docs/agents/contributor-onboarding.md)
 #
 # Unit tests: scripts/ci-run.test.sh.
 
 CI_RUN_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # apply_lock, apply_unlock, kc, slack, PGW and the marker names come from the
-# rails, which hold the lock in a push pipeline and a verify pipeline too.
+# rails, which hold the lock in a verify pipeline too.
 # shellcheck source=renovate-rails
 source "$CI_RUN_HOME/renovate-rails"
 FORGEJO_INFRA_URL=https://forgejo.viktorbarzin.me/viktor/infra.git
 SKIP=10
+# Authors whose master commits the audit feed leaves out: Viktor's two git
+# identities. Renovate (RENOVATE_EMAIL) and CI (CI_EMAIL, and the state
+# commits scripts/tg writes in a CI pod) are left out too.
+ADMIN_EMAILS=${CI_RUN_ADMIN_EMAILS:-"vbarzin@gmail.com me@viktorbarzin.me"}
 
 log() { echo "[ci-run] $*"; }
 
@@ -46,15 +62,18 @@ window_closed() {
 }
 
 # The apply lock. A Scheduled run that finds it held by a live pipeline skips:
-# that pipeline applies, and the next hour picks up the rest. Waiting would
-# time out after 30 minutes (apply_lock) and turn the run red. A Run now waits.
+# that pipeline applies, and the next hour picks up the rest. Waiting could
+# time out (apply_lock) and turn the run red. A Run now waits.
 take_lock() { # cron|manual
-  local cur holder
+  local cur holder rc
   if [ "$1" != cron ]; then
     apply_lock
     return
   fi
-  RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null 2>&1 && { log "apply lock taken"; return 0; }
+  try_lock
+  rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 2 ] && return 1 # this pod cannot name itself; try_lock logged why
   cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || { log "ERROR: cannot read the apply lock"; return 1; }
   holder=$(jq -r '.data.holder // empty' <<<"${cur:-null}" 2>/dev/null)
   if [ -n "$holder" ]; then
@@ -105,6 +124,38 @@ stage_metrics() {
   log "metrics: $(grep -v '^#' <<<"$body" | paste -sd' ' -)"
 }
 
+stage_newer() { # stack
+  local stack=${1:?stack} c
+  if stage_owned | grep -qx "$stack"; then
+    return 1
+  fi
+  if ! git fetch -q origin master 2>/dev/null; then
+    log "WARN: cannot fetch master to look for newer changes to $stack; applying it from this run's tree"
+    return 1
+  fi
+  for c in $(git rev-list "$(cat .run_sha)..FETCH_HEAD"); do
+    if commit_stacks "$c" | grep -qx "$stack"; then
+      log "$stack: master changed it after this run began ($(git log -1 --format='%h %s' "$c")); the next run applies it from the newer tree"
+      return 0
+    fi
+  done
+  return 1
+}
+
+stage_audit() { # base head
+  local lines
+  lines=$(git log --no-merges --reverse --format='%ae%x09%an%x09%h %s' "$1..$2" |
+    awk -F'\t' -v skip=" $ADMIN_EMAILS $RENOVATE_EMAIL $CI_EMAIL " \
+      'index(skip, " " $1 " ") == 0 && $1 !~ /\.woodpecker\.svc\.cluster\.local$/ {print "- " $2 ": " $3}')
+  if [ -z "$lines" ]; then
+    log "audit: no commits by non-admin authors in ${1:0:8}..${2:0:8}"
+    return 0
+  fi
+  slack ":memo: infra master commits by non-admin authors, applied by this run:
+$lines
+${CI_PIPELINE_URL:-}"
+}
+
 ci_run_main() {
   set -uo pipefail
   if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
@@ -112,7 +163,9 @@ ci_run_main() {
     start) stage_start "${2:-}" ;;
     notify) stage_notify ;;
     metrics) stage_metrics ;;
-    *) echo "usage: ci-run start <cron|manual>|notify|metrics" >&2; return 2 ;;
+    newer) stage_newer "${2:-}" ;;
+    audit) stage_audit "${2:?base}" "${3:?head}" ;;
+    *) echo "usage: ci-run start <cron|manual>|notify|metrics|newer <stack>|audit <base> <head>" >&2; return 2 ;;
   esac
 }
 
