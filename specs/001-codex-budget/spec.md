@@ -114,6 +114,17 @@ Anca says she does not need Codex for a while. Viktor runs `homelab codex budget
 
 ---
 
+### User Story 7 - Plan useful work before reset (Priority: P2)
+
+A Borrower checks current limits with `/usage-limits` or asks for `$codex-pace` in T3 to see how much useful work fits before reset. Spare capacity can expire.
+
+**Independent test**. Replay these account readings with a fixed clock.
+
+1. **pace.chart**, **pace.advice**. With the Owner away, 52% used and two days left, the chart shows 48% left and a 10% reserve. Advice suggests 19 weekly points in the next 24 hours. If only three five-hour points remain, show them separately with their reset.
+2. **pace.advice**. When the Owner returns, 40% used against a 60% allowance with four days left gives five points over 24 hours. With 12 hours left and eight points available, suggest at most eight before reset.
+3. **pace.history**. When use falls from 52% to zero early, start a provisional week. Repeated zero readings with moving reset times stay together. Selecting the previous window shows the 52% reading without joining the lines.
+4. **pace.blocked**. When the five-hour limit closes the gate, lead with the reason and next known opening. A stale reading cannot justify a suggestion to start work.
+
 ### Edge Cases
 
 - The account reports only the weekly window, as it did from July to August 2026. The gate applies the weekly rule and skips the 5h rule. A **Yield** then lasts 5 hours from the **Reading** that showed the rise.
@@ -157,6 +168,11 @@ Anca says she does not need Codex for a while. Viktor runs `homelab codex budget
 - **away.kept**: The latest switch MUST be kept whatever its age.
 - **away.shown**: `homelab codex budget` MUST show that the **Owner** is away, since when, and who set it.
 
+- **pace.chart**: The T3 skill menu MUST offer `$codex-pace` for a timestamped thread snapshot of the current week. Plot account percentage remaining against a fixed straight line from 100% to 10% over seven days. Show the current Reserve and count everyone's use together.
+- **pace.advice**: When open, show the unused current weekly Allowance spread evenly across the time left, for at most the next 24 hours. Recalculate each invocation, including when the Owner is back. Show five-hour room and reset separately. Advice MUST leave gate decisions and model selection unchanged.
+- **pace.history**: Offer the preceding observed window when available. Label an early return to zero with a moving reset as provisional and its advice as estimated. Preserve the previous observations separately.
+- **pace.blocked**: A closed verdict MUST take precedence over advice. Both the chart and the refusal message MUST lead with the reason and next known opening, then report both windows and resets. Mark missing or stale figures and unknown opening times explicitly.
+
 ### Key Entities
 
 - **Reading**: time taken; for each **Usage window**, the percent used, the window length and the reset time; whether OpenAI reports a limit as reached.
@@ -176,6 +192,8 @@ Anca says she does not need Codex for a while. Viktor runs `homelab codex budget
 - **outcome.gate-fast**: The gate adds at most 2 seconds to a **Borrower** prompt, including a fresh **Reading**.
 - **outcome.reading-budget**: The system makes at most 48 timed **Readings** a day, plus at most 1 for each 2 minutes of **Borrower** activity.
 - **outcome.view-matches-codex**: The percentages that `homelab codex budget` prints match the ones Codex reports for the same moment within 1 point.
+
+- **outcome.pace-accuracy**: Each open example in story 7 MUST match the expected weekly recommendation within 0.1 percentage point. No blocked example suggests starting work.
 
 ## Assumptions
 

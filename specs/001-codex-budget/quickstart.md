@@ -7,3 +7,9 @@
 5. As wizard, send a prompt in T3 Codex. It runs, and `turns.jsonl` gets a start and an end record.
 6. Write a test Reading over the Allowance into a copy of the state directory, then point the gate at it with `CODEX_BUDGET_DIR`. A T3 prompt now shows the "Codex budget: ..." stop reason.
 7. Run `sudo -u ancamilea -H bash -lc 'echo {} | homelab codex budget gate'`. It prints `{}` (gate.owner-exempt).
+
+## Burndown acceptance check after implementation
+
+1. In T3, run `/usage-limits` and compare the reported windows to `homelab codex budget` at the same reading.
+2. Select `$codex-pace` from the skill menu. Check the timestamp, both windows, reserve and advice at 390 and 728 px. Select the previous window and return to the current one.
+3. Run `cd cli && go test ./...` from the repo root. Replay story 7 with saved inputs, including a stale reading and a closed gate. Check the refusal text without consuming a live allowance.

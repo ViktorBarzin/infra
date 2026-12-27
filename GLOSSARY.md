@@ -399,6 +399,17 @@ _Avoid_: buffer, headroom
 How far **Borrowers** may push a **Usage window**'s account total: everything above the **Reserve**.
 _Avoid_: quota, cap, budget
 
+**Weekly pace**:
+The even rate of use that would take the **Shared Codex account** to its weekly **Ceiling** over seven days. Everyone's use counts toward this shared target.
+_Avoid_: daily allowance, daily quota
+
+**Pace recommendation**:
+The share of the weekly **Usage window** suggested for the next 24 hours or until reset, whichever comes first. It spreads the unused **Allowance** over the time left and changes as the **Reserve** changes.
+_Avoid_: daily limit
+
+**Provisional window**:
+A weekly **Usage window** whose reset time is still an estimate after reported use returns to zero. Its **Readings** are separate from the previous week's history.
+
 **Yield**:
 The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
 _Avoid_: pause, backoff, cooldown
