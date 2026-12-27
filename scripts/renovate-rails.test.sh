@@ -593,6 +593,19 @@ wp_api() { case "$1" in POST) return 22 ;; *) echo '{"status":"killed"}' ;; esac
 eq "redispatch: a failed start fails the run" "1" "$(stage_redispatch >/dev/null 2>&1; echo $?)"
 wp_api() { fake_wp_api "$@"; }
 
+# The hourly redispatch reports how many hand-offs are open and the age of the
+# oldest, so an alert sees a hand-off no verify pipeline finishes.
+list='{"items":[{"metadata":{"name":"renovate-rails-1","creationTimestamp":"2026-12-26T10:00:00Z"}},{"metadata":{"name":"renovate-rails-2","creationTimestamp":"2026-12-26T11:00:00Z"}}]}'
+got=$(handoff_metrics "$(jq -n '"2026-12-26T12:00:00Z" | fromdateiso8601')" <<<"$list")
+eq "metrics: open count, oldest age, run time" "renovate_rails_handoffs_open 2|renovate_rails_handoff_oldest_age_seconds 7200|renovate_rails_redispatch_last_run_timestamp_seconds 1798286400" "$(paste -sd'|' <<<"$got")"
+eq "metrics: none open -> age 0" "renovate_rails_handoffs_open 0|renovate_rails_handoff_oldest_age_seconds 0" "$(handoff_metrics 100 <<<'{"items":[]}' | head -2 | paste -sd'|' -)"
+PUSHED=$(mktemp)
+pgw_push() { cat >"$PUSHED"; echo "$1" >>"$PUSHED"; }
+reset_fakes; wp_api() { fake_wp_api "$@"; }
+stage_redispatch_cron >/dev/null
+case "$(cat "$PUSHED")" in *"renovate_rails_handoffs_open 0"*renovate-rails-redispatch*) ok "redispatch cron: pushes its metrics to its own Pushgateway job" ;; *) bad "redispatch cron: pushes its metrics" "$(cat "$PUSHED")" ;; esac
+rm -f "$PUSHED"
+
 # --- stage_verify: claim, pinned checkout, verdict, delete -------------------
 # Origin has the pinned commit and one newer human commit; the verify pipeline
 # starts from a clone of origin's master.

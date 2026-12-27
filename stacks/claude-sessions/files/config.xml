@@ -24,8 +24,8 @@
     <blob_storage_log remove="1"/>
     <background_schedule_pool_log remove="1"/>
     <!-- One row per async insert flush (~2,500 an hour from netsec Vector at
-         10 s batches), about 6-8 GB/day of part writes. backup.sh reads the
-         BACKUP result, not backup_log. -->
+         10 s batches), about 6-8 GB/day of part writes. Nothing reads
+         backup_log. -->
     <asynchronous_insert_log remove="1"/>
     <backup_log remove="1"/>
 
@@ -38,8 +38,11 @@
         <errors>false</errors>
     </prometheus>
 
-    <!-- BACKUP ... TO Disk('backups', ...) writes to the NFS share mounted at
-         /backups (backup.sh, docs/runbooks/restore-claude-sessions.md). -->
+    <!-- The NFS share mounted at /backups. The native BACKUP wrote its chains
+         here until 2026-12-27, and RESTORE ... FROM Disk('backups', ...) reads
+         them until they expire, about 2027-01-31. The nightly snapshots
+         (snapshot.sh) reach the share through the CronJob's own mount
+         (docs/runbooks/restore-claude-sessions.md). -->
     <storage_configuration>
         <disks>
             <backups>

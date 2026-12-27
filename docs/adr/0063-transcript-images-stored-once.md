@@ -1,6 +1,6 @@
 # ADR-0063: Transcript images stored once; the session store backup is a chain
 
-- Status: accepted
+- Status: accepted; the backup half amended 2026-12-27
 - Date: 2026-12-26
 - Related: ADR-0039 (the session store), ADR-0051 (Pi and Codex), ADR-0057 (the Session viewer on the same server), ADR-0062 (DNS history in ClickHouse), `docs/plans/2026-12-26-infra-audit-followups.md` (phase 2), `docs/architecture/claude-session-store.md`, `docs/runbooks/restore-claude-sessions.md`
 
@@ -52,3 +52,34 @@ The rebuild ran once, with ingest stopped, after a full backup under a name rete
 - Raw `netsec` is in the backup, reversing the decision of 2026-11-11. It grows toward about 75 GB as its 365-day TTL fills, and with it each week's full; with the hard links the folder holds one copy of each unchanged part, so it costs about one full plus the parts written or merged in 35 days. Browsing data is on NFS, sda and the Synology.
 - At the 8 MiB/s cap the first full took 54 minutes. `nightly-chain` gives a dump 2 hours (`DUMP_TIMEOUT`), which holds about 59 GB. At December 2026's growth, about 0.4 GiB a day across `claude` and `netsec`, a full reaches that size around March 2027, before raw `netsec` reaches its steady state. The cap, the timeout or the scope of the full must change before then; `backup_duration_seconds` in Pushgateway shows how close a Sunday full is.
 - `RESTORE DATABASE claude AS <other>` rewrites the dictionary and the view to the new name, but `images_dict` may read only `claude.images`, so the view of a scratch copy on the same server cannot read its images. Restore tests use a throwaway server, or compare `lines_store` and `images` directly.
+
+## Amendment, 2026-12-27: nightly snapshots replace the chain
+
+Viktor, on 2026-12-26: "With barely changed data we should spend seconds not minutes." The chain did not do that. A Sunday full wrote all 26 GB again in 54 minutes, an incremental took about 10 minutes, and both grow with the data. The image half of this ADR stays as decided. The backup half changes:
+
+- **Each night is a snapshot made with Altinity clickhouse-backup 2.8.5** (`files/snapshot.sh`, the image pinned by digest). `clickhouse-backup create` freezes every table of `claude`, `langfuse` and `netsec` into a local backup of hard links on the data volume, so the job runs on the server's node with the same volume mounted. It is still the CronJob `clickhouse-backup`, started by nightly-chain.
+- **One tar per data part on the share, hard-linked across nights.** The script writes `snap-<stamp>/shadow/<db>/<table>/<disk>/<part>.<id>.tar`, where `<id>` is the first 16 hex digits of the SHA-256 of the part's `checksums.txt`. A tar that the previous snapshot holds under the same path becomes a hard link to that file. A part never changes once written, so a night writes only the parts created since the last snapshot. tar sleeps one second after each 8 MiB it writes.
+- **Each snapshot stands alone.** Retention deletes a snapshot 35 days after its stamp, each on its own, and never the newest. An unfinished run leaves `snap-<stamp>.part`, which the next run links from and deletes a day later. The native chains keep the retention they were written under; the last is gone about 2027-01-31.
+- The Pushgateway job `claude-sessions-backup` keeps its metrics, and with them the alerts, and adds `backup_written_bytes`.
+
+Why a tar per part and not the part's files: clickhouse-backup's local backup held 332,548 files in 2,058 parts on 2026-12-26. `netsec.eve` keeps its JSON `payload` as about 1,000 dynamic subcolumns, so each of its parts holds about 2,000 files, 76% of all files. Over the NFS mount, `rsync --link-dest` made 243 links a second: 23 minutes a night only to link files that did not change. 35 snapshots of files would also hold 11.6 million names for nfs-mirror and offsite-sync to walk. A tar per part is 2,058 links.
+
+Considered options:
+
+- **`rsync --link-dest` of the files**, the first design. Turned down for the 23 minutes and the 11.6 million names above.
+- **Native `BACKUP` with a full once a month.** Turned down. Each incremental holds everything since its base, so they grow through the month, and a restore needs the whole chain.
+- **clickhouse-backup's own incrementals (`--diff-from-remote`).** Turned down. They depend on their base as the native ones do, and they need remote storage set up.
+- **kopia or restic over the frozen files.** Not chosen. Both store each part once, but they add a repository format and a second tool to every restore, and they still read every file each night.
+
+Consequences, measured on 2026-12-26 and 2026-12-27:
+
+- The first copy wrote 27.1 GB at 4 to 8 MB/s over seven runs. Each stopped or was stopped on etcd's WAL fsync p99 or a node reboot, and the next linked what it had written; the last took 16 minutes.
+- The run right after it took 45 s. It linked 2,003 part tars (27.0 GB) and wrote 79 (119 MB), parts that ClickHouse had merged in between; `create` took 17 s, and the second snapshot added 115 MB to the share.
+- With the first snapshot and every unfinished run deleted, no tar of the second had another link. Every table of the three databases came back from it on a throwaway server in 64 minutes and matched live: rows below a cutoff in every table, and hashes of sample days and months.
+- `rsync -H`, as nfs-mirror and offsite-sync run it, sent the two snapshots as 2,173 files and 2,003 hard links.
+- `create` takes 33 to 55 s each night whatever changed, and `delete local` removes the same 332,548 links again. Most of both is `netsec.eve`. They are metadata writes on the SAS pool, and on a busy evening etcd's WAL fsync p99 rose a few minutes after them. Fewer dynamic paths in `netsec.eve`'s `payload` (`max_dynamic_paths`) would cut both about tenfold; that is a schema change to `netsec` and not part of this amendment.
+- Merges write parts under new names, so a night writes every part merged since the last snapshot. In December 2026 the parts still active from each day came to 0.3 to 0.5 GB on most days and 2.3 to 2.8 GB on days with large merges (2026-12-20 and 2026-12-23): 1 to 6 minutes at the cap.
+- A restore unpacks tars, then `clickhouse-backup restore` attaches the parts by hard link. The unpack can be throttled, which the native `RESTORE` could not be. Steps: `docs/runbooks/restore-claude-sessions.md`.
+- The job needs the server's ReadWriteOnce volume, which a second pod can mount only on the same node; a required pod affinity puts it there. It runs as uid 101 with `enable_service_links = false`, because the Service `clickhouse` would set `CLICKHOUSE_PORT=tcp://...:8123`, which clickhouse-backup reads as its port.
+- `clickhouse-backup create` makes a folder `backup/` on every ClickHouse disk, the `backups` disk on the share included; the script removes it there.
+- The first run after the share is lost writes everything again: 27 GB at the cap is about an hour. `DUMP_TIMEOUT` (2 hours) bounds it, as it bounded a full before.

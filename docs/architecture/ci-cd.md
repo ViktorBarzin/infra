@@ -660,18 +660,40 @@ the homelab's at run time:
   gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
   can register a runner for the same job; a runner that gets no job in 60
   seconds is stopped and deregistered.
+- the build scratch of a gha-runner pipeline is in memory, since
+  2026-12-27. The Kyverno MutatingPolicy `woodpecker-gha-runner-memory-scratch`
+  (`stacks/woodpecker/gha_runner_scratch.tf`) mounts a memory emptyDir at the
+  runner's work folder `/home/runner/_work` (checkouts, installs, build
+  output; sizeLimit 4Gi) and at Docker-in-Docker's `/var/lib/docker` (images
+  and data of workflow service containers; 4Gi). It matches only pods of
+  Woodpecker repo 1 whose step is `run-jobs` or `docker`, labels Woodpecker
+  sets itself. The emptyDir counts toward the container's memory, so
+  run-jobs requests 1536Mi (limit 8Gi) and DinD keeps 1Gi (limit 8Gi). On a
+  warm tatkovagradina build the runner pod wrote 52,729 IOs (981 MiB) to
+  k8s-node4's root disk on sdc, which etcd shares, and the work folder held
+  858 MB; DinD wrote 1 MB, because app builds push to buildkitd. The policy
+  fails open: with Kyverno down, both write to node4's root disk again and
+  builds still pass. The work folder keeps its default path. Both ways of
+  moving it onto the pipeline volume broke builds on 2026-12-26: a symlink
+  broke actions/checkout (its credentials are scoped with `includeIf gitdir:`
+  on the runner's own path), and a real path (`RUNNER_WORK_FOLDER` in the JIT
+  config) broke actions/cache restores such as setup-bun's, because cache
+  paths are stored relative to the workspace and `$HOME` has to sit three
+  levels above it, as on GitHub's runners. Package caches default to
+  `$HOME`, the container's own layer, so the run-jobs step points
+  `BUN_INSTALL_CACHE_DIR`, `npm_config_cache` and `XDG_CACHE_HOME` into
+  `/home/runner/_work/_cache`: with the work folder alone in memory, bun's
+  806 MB install cache still went to node4's disk, and bun copied it into
+  `node_modules` across the two file systems instead of hardlinking. Jobs
+  inherit the runner's environment. Woodpecker's Kubernetes backend can
+  mount only PVCs, hence the policy.
 - the builder agent's pipeline volumes are on the SAS pool
-  (`proxmox-lvm-sas`, 40G, thin). Docker-in-Docker keeps its data there
-  (`--data-root`), so images and workflow service containers do not write to
-  sdc, which etcd shares. The runner's work folder (checkouts, installs)
-  stays at its default in the runner container. Both ways of moving it onto
-  the volume broke builds on 2026-12-26: a symlink broke actions/checkout
-  (its credentials are scoped with `includeIf gitdir:` on the runner's own
-  path), and a real path (`RUNNER_WORK_FOLDER` in the JIT config) broke
-  actions/cache restores such as setup-bun's, because cache paths are stored
-  relative to the workspace and `$HOME` has to sit three levels above it, as
-  on GitHub's runners. That was the reason for one slot, and with
-  one slot fallback builds queued for up to 33 minutes (p90, 2026-12-23..26).
+  (`proxmox-lvm-sas`, 40G, thin). A gha-runner pipeline writes almost nothing
+  to its volume (2 MB), but formatting each new volume writes about 0.9 GB
+  (inode tables and journal, about 14,000 writes on sdd in its first 25
+  seconds). Docker-in-Docker on sdc was the reason for one slot until
+  2026-12-26, and with one slot fallback builds queued for up to 33 minutes
+  (p90, 2026-12-23..26).
   A Proxmox CSI volume attaches to one node, so every pod of the builder
   agent runs on `k8s-node4` (`builder_node` in `stacks/woodpecker/main.tf`);
   while node4 is drained, fallback builds wait Pending. DinD pulls Docker Hub

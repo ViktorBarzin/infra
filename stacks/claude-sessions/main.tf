@@ -7,7 +7,7 @@
 #
 #   devvm claude-sessions-ingest.timer --HTTPS--> ingest user (INSERT only)
 #   homelab claude-sessions sql/schema --HTTPS--> reader user (SELECT, limits)
-#   backup CronJob ------------------native-----> default (admin)
+#   backup CronJob ------------------native-----> default (admin, FREEZE)
 #   stacks/netsec Vector ------------HTTP-------> netsec_writer (INSERT netsec.*)
 #   homelab netsec sql --------------HTTPS------> netsec_reader (SELECT netsec.*)
 #   stacks/agent-pool collector -----HTTP-------> pool_writer (INSERT claude.pool_requests)
@@ -17,9 +17,10 @@
 #
 # The netsec database (network IDS data) and the langfuse database (the
 # Session viewer, ADR-0057, spec 006) share this server and its backup:
-# backup.sh saves the databases claude, langfuse and netsec, raw netsec tables
-# included since 2026-12-26 (ADR-0063). Langfuse creates and migrates its own
-# tables; only the empty database is made here (schema.sql).
+# snapshot.sh saves the databases claude, langfuse and netsec, raw netsec
+# tables included since 2026-12-26 (ADR-0063, amended 2026-12-27). Langfuse
+# creates and migrates its own tables; only the empty database is made here
+# (schema.sql).
 #
 # Transcript images are stored once, in claude.images; the view claude.lines
 # puts them back into each line (ADR-0063, schema.sql).
@@ -208,7 +209,7 @@ resource "kubernetes_persistent_volume_claim" "data" {
   }
 }
 
-# Backups land here (files/backup.sh). The directory must exist on the PVE
+# Backups land here (files/snapshot.sh). The directory must exist on the PVE
 # host first, owned by uid 101 (the clickhouse user):
 #   ssh root@192.168.1.127 'mkdir -p /srv/nfs/claude-sessions-backup && chown 101:101 /srv/nfs/claude-sessions-backup && chmod 750 /srv/nfs/claude-sessions-backup'
 # /srv/nfs is mirrored to sda and the Synology by nfs-mirror and offsite-sync.
@@ -230,7 +231,6 @@ resource "kubernetes_config_map" "clickhouse" {
     "config.xml" = file("${path.module}/files/config.xml")
     "users.xml"  = file("${path.module}/files/users.xml")
     "schema.sql" = file("${path.module}/files/schema.sql")
-    "backup.sh"  = file("${path.module}/files/backup.sh")
   }
 }
 
@@ -543,10 +543,9 @@ module "ingress" {
   }
 }
 
-# Nightly native BACKUP to NFS: a full on Sunday, then each night an
-# incremental on the night before; a week's chain expires as one unit after
-# 35 days (files/backup.sh). Runs as uid 101 so it can prune and hard-link the
-# directories the server writes.
+# Nightly snapshot to NFS with Altinity clickhouse-backup (files/snapshot.sh,
+# ADR-0063 amended 2026-12-27): one tar per data part, a hard link to the night
+# before when the part did not change; each snapshot kept 35 days on its own.
 resource "kubernetes_cron_job_v1" "backup" {
   metadata {
     name      = "clickhouse-backup"
@@ -565,120 +564,6 @@ resource "kubernetes_cron_job_v1" "backup" {
     # before nfs-mirror copies /srv/nfs, which still updates
     # lastSuccessfulTime for the *BackupStale alerts. The schedule is kept
     # only as documentation of the old time.
-    suspend                       = true
-    starting_deadline_seconds     = 600
-    successful_jobs_history_limit = 3
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit = 2
-        template {
-          metadata {}
-          spec {
-            restart_policy = "Never"
-            security_context {
-              run_as_user  = 101
-              run_as_group = 101
-            }
-            container {
-              name = "backup"
-              # Must match the server tag: clickhouse-client of the same release.
-              image   = "clickhouse/clickhouse-server:26.11.22.26"
-              command = ["/bin/bash", "/scripts/backup.sh"]
-              # Sunday 2026-12-27 would start a new native chain with a 26 GB
-              # full. The clickhouse-backup snapshots replace this job once
-              # their restore tests pass, so take incrementals until then.
-              env {
-                name  = "FORCE_INCREMENTAL"
-                value = "1"
-              }
-              env {
-                name  = "CH_HOST"
-                value = "${kubernetes_service.clickhouse.metadata[0].name}.${local.namespace}.svc.cluster.local"
-              }
-              env {
-                name  = "PUSHGATEWAY"
-                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
-              }
-              env {
-                name = "CLICKHOUSE_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "claude-sessions-secrets"
-                    key  = "clickhouse_password"
-                  }
-                }
-              }
-              resources {
-                requests = {
-                  cpu    = "50m"
-                  memory = "128Mi"
-                }
-                limits = {
-                  memory = "512Mi"
-                }
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-              }
-              volume_mount {
-                name       = "backups"
-                mount_path = "/backups"
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name = kubernetes_config_map.clickhouse.metadata[0].name
-                items {
-                  key  = "backup.sh"
-                  path = "backup.sh"
-                }
-              }
-            }
-            volume {
-              name = "backups"
-              persistent_volume_claim {
-                claim_name = module.nfs_backup.claim_name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
-
-# The snapshot script lives in its own ConfigMap: clickhouse-config has
-# reloader auto through the Deployment, so a change to a script there restarts
-# ClickHouse and kills a running backup.
-resource "kubernetes_config_map" "snapshot" {
-  metadata {
-    name      = "clickhouse-snapshot"
-    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
-  }
-  data = {
-    "snapshot.sh" = file("${path.module}/files/snapshot.sh")
-  }
-}
-
-# Nightly snapshot with clickhouse-backup (files/snapshot.sh). Under test
-# beside the native backup above; started only by hand with
-# `kubectl create job --from=cronjob/clickhouse-snapshot`.
-resource "kubernetes_cron_job_v1" "snapshot" {
-  metadata {
-    name      = "clickhouse-snapshot"
-    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Forbid"
-    schedule                      = "40 1 * * *"
     suspend                       = true
     starting_deadline_seconds     = 600
     successful_jobs_history_limit = 3
@@ -730,13 +615,6 @@ resource "kubernetes_cron_job_v1" "snapshot" {
               env {
                 name  = "CLICKHOUSE_USERNAME"
                 value = "default"
-              }
-              # The server's "backups" disk is the NFS share itself, for the
-              # native BACKUP; clickhouse-backup would make a backup/ folder
-              # there.
-              env {
-                name  = "CLICKHOUSE_SKIP_DISKS"
-                value = "backups"
               }
               env {
                 name  = "PUSHGATEWAY"
@@ -799,5 +677,18 @@ resource "kubernetes_cron_job_v1" "snapshot" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# The snapshot script lives in its own ConfigMap: clickhouse-config has
+# reloader auto through the Deployment, so a change to a script there restarts
+# ClickHouse and kills a running backup.
+resource "kubernetes_config_map" "snapshot" {
+  metadata {
+    name      = "clickhouse-snapshot"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  data = {
+    "snapshot.sh" = file("${path.module}/files/snapshot.sh")
   }
 }

@@ -81,8 +81,12 @@ cleanup() {
   kubectl -n "$NS" delete secret rclone-s3-auth --ignore-not-found || true
 }
 
+# Globals: the EXIT trap runs after main's locals are gone.
+start=0
+target=""
+
 main() {
-  local start target target_iso image key secret i phase pod newest after
+  local target_iso image key secret i phase pod newest after
   start=$(date +%s)
   target=""
   on_exit() {

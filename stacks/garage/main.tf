@@ -199,8 +199,13 @@ resource "kubernetes_persistent_volume_claim" "meta" {
   }
   lifecycle {
     # The autoresizer grows requests.storage; PVCs cannot shrink, so Terraform
-    # must not try to set it back.
-    ignore_changes = [spec[0].resources[0].requests]
+    # must not try to set it back. After its first resize it also leaves
+    # resize.topolvm.io/pre_capacity_bytes on the PVC for good; Terraform must
+    # not strip it, or every resize shows as drift.
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 
@@ -225,7 +230,10 @@ resource "kubernetes_persistent_volume_claim" "data" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].resources[0].requests]
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 

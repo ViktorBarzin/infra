@@ -89,17 +89,18 @@ read-only, 120 s, 2 GB, 100,000 rows). Passwords in Vault
 The reader credential is on the devvm at `/etc/netsec/reader.env`,
 `root:sudo 0640`; Viktor is the only member of `sudo`.
 
-**Backup: every table.** `backup.sh` (CronJob `clickhouse-backup`, started by
-the host's nightly chain at about 00:01 UTC) saves `DATABASE netsec`, raw
-tables included, with `claude` and `langfuse`, to
-`/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror and Synology
-like the claude backups. From 2026-11-11 to 2026-12-26 it saved only the
-`*_hourly` rollups: Viktor left the raw tables out because at their steady
-state (about 75 GB, the 365-day TTL full) they would not fit the Synology,
-which then ran 91-98% full. ADR-0062 made `netsec.technitium` the only DNS
-history older than 14 days, and ADR-0063 put the raw tables back. The chain
-hard-links a full's unchanged files to the previous full, so each week adds
-only new parts and parts that merges rewrote. The raw tables were 9.4 GiB on
+**Backup: every table.** The `claude-sessions` snapshot (`snapshot.sh`, CronJob
+`clickhouse-backup`, started by the host's nightly chain at about 00:01 UTC)
+saves every `netsec` table, raw tables included, with `claude` and `langfuse`,
+to `/srv/nfs/claude-sessions-backup/snap-*`, which reaches the sda mirror and
+Synology like the claude backups. From 2026-11-11 to 2026-12-26 the backup
+held only the `*_hourly` rollups: Viktor left the raw tables out because at
+their steady state (about 75 GB, the 365-day TTL full) they would not fit the
+Synology, which then ran 91-98% full. ADR-0062 made `netsec.technitium` the
+only DNS history older than 14 days, and ADR-0063 put the raw tables back.
+Each snapshot hard-links the parts the night before already holds, so a night
+adds only new parts and parts that merges rewrote, and the share holds one copy
+of each part kept in the last 35 days. The raw tables were 9.4 GiB on
 2026-12-26, 46 days after the first row, and grow toward the 75 GB until the
 TTL starts to drop rows. Browsing data is on NFS and the Synology, which plan
 decision 7 had ruled out. Restore: `docs/runbooks/restore-claude-sessions.md`,
