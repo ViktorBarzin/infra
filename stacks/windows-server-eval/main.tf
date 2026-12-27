@@ -154,8 +154,14 @@ resource "proxmox_virtual_environment_vm" "eval" {
     type  = "host"
   }
 
+  # floating = dedicated adds the balloon device without letting the host take
+  # memory back. Proxmox starts it with free-page-reporting=on, so pages that
+  # Windows frees go back to the host. Without the device the host held 14.9
+  # GB of the 16 while Windows committed 3.7 (2026-12-27), and Proxmox showed
+  # no guest memory figures.
   memory {
     dedicated = 16384
+    floating  = 16384
   }
 
   operating_system {
