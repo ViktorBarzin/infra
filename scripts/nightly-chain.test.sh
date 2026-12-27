@@ -28,7 +28,13 @@ cat >"$WORK/kubectl" <<'STUB'
 #!/bin/bash
 echo "kubectl $*" >>"$CALLS"
 case "$*" in
-  "get --raw /readyz") [ "${API_DOWN:-0}" = 1 ] && exit 1; echo ok ;;
+  "get --raw /readyz")
+    # API_DOWN=1: never ready. API_SLOW=<n>: the first n checks fail, as
+    # etcd timing out on the shared HDD did at 00:00 on 2026-12-27.
+    [ "${API_DOWN:-0}" = 1 ] && exit 1
+    n=$(($(cat "$WORK_DIR/readyz" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/readyz"
+    [ "$n" -le "${API_SLOW:-0}" ] && exit 1
+    echo ok ;;
   "get cronjobs -A -o json") cat "$CRONJOBS_FILE" ;;
   create\ job*)
     # create job -n <ns> <job> --from=...; CREATE_FAIL=<cronjob>:<n> fails the
@@ -75,7 +81,7 @@ chmod +x "$WORK/kubectl" "$WORK/systemctl" "$WORK/curl"
 run_chain() { # [args...] -> prints the log; leaves $CALLS and $WORK_METRICS
   : >"$CALLS"
   : >"$WORK_METRICS"
-  rm -f "$WORK/fails" "$WORK/created"
+  rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz"
   (
     export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK
     export NIGHTLY_CHAIN_POLL=0 NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
@@ -136,6 +142,11 @@ out=$(NIGHTLY_CHAIN_DOW=3 API_DOWN=1 run_chain)
 grep -q 'create job' "$CALLS" && bad "created Jobs with the API down" || ok "API down: no dumps"
 grep -q 'systemctl start --wait daily-backup' "$CALLS" && ok "API down: host backups still run" || bad "api down host: $(cat "$CALLS")"
 [ "$(tail -1 <<<"$out")" = "rc=1" ] && ok "API down counts as a failed night" || bad "api down rc: $out"
+
+out=$(NIGHTLY_CHAIN_DOW=3 API_SLOW=2 run_chain)
+grep -q 'create job -n dbaas postgresql-backup' "$CALLS" && ok "API slow at start: dumps run once it answers" || bad "api slow: no dumps: $out"
+[ "$(grep -c 'get --raw /readyz' "$CALLS")" = 3 ] && ok "API slow: checked until ready" || bad "api slow probes: $(grep -c readyz "$CALLS")"
+[ "$(tail -1 <<<"$out")" = "rc=0" ] && ok "API slow at start is not a failed night" || bad "api slow rc: $out"
 
 out=$(NIGHTLY_CHAIN_DOW=3 run_chain --only backup-etcd,daily-backup)
 grep -q 'postgresql-backup' "$CALLS" && bad "--only ran another dump" || ok "--only limits the dumps"
