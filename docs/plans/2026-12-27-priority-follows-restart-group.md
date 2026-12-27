@@ -31,11 +31,11 @@ namespace label restart-group ──► Kyverno ──► pod priorityClassName
 
 ## Rollout
 
-1. In one Kyverno change: create the eight classes. Add the fill rule, which maps both the old and the new label values and matches `p-*` by name. Add the reject rule in Audit mode. Both rules use `failurePolicy: Ignore`, and `post-boot-reconcile` recycles every pod whose class is wrong or missing, so the cluster can boot while Kyverno is down. Remove `inject-priority-class-from-tier` and `inject-gpu-workload-priority`. Before this lands, widen Cloud's admission policy (`stacks/cloud/access_rules.tf`) to allow `guest`.
+1. In one Kyverno change: create the eight classes. Add the fill rule, which maps both the old and the new label values and matches `p-*` by name. No reject rule yet: policy reporting has been off since 2026-06-28, so an Audit-mode rule would report nothing. The fill rule uses `failurePolicy: Ignore`, and `post-boot-reconcile` recycles every pod whose class is wrong or missing, so the cluster can boot while Kyverno is down. Remove `inject-priority-class-from-tier` and `inject-gpu-workload-priority`. Before this lands, widen Cloud's admission policy (`stacks/cloud/access_rules.tf`) to allow `guest`.
 2. Relabel namespaces. `homelab restart`, `blast-radius.py` and spec 007 accept the three new values. No relabel runs during a restart hold.
 3. Remove or rename hand-set classes in about 35 stacks, the Kyverno, Calico and MetalLB stacks included. Remove the leftover classes in live templates that have no source in the repo (authentik server and worker, grafana, homepage, nextcloud). Remove the maintenance-* classes from the `homelab` CLI.
 4. Re-key the kubelet shutdown ladder (`playbooks/k8s-node-tuning.yml`) to the new values, giving critical 90 s. Change the alerts that exclude `tier-4-aux` to exclude `nice-to-have`. Add the capacity alert.
 5. Do a rolling restart of groups 2 and 3.
-6. Gate: no live pod template in any namespace names an old class, and the audit report is empty. Then set the reject rule to Enforce.
+6. Gate: a sweep of every live pod and pod template finds no class that differs from its namespace's group. Then add the reject rule in Enforce, with `failurePolicy: Ignore`.
 7. Delete the old classes.
 8. Write ADR 0066, and update GLOSSARY.md, docs/architecture/compute.md and the nvidia stack's comment.
