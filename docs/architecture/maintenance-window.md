@@ -202,7 +202,7 @@ The marker is in two stores, so a gate can read it whichever half of the homelab
 
 The shop also deploys from its own repo, `viktor/tatkovagradina`, and other apps deploy from their own repos too. Those pipelines are not gated. The runbook lists this as an accepted limit.
 
-The outage Worker reads the same KV key through its `MAINTENANCE` binding. With no Saved page, it turns an origin 502-504 into the site's outage page only while the key is set. Outside a window the 502-504 passes through. That rule is `serve.5xx-passthrough` in `specs/004-saved-pages/spec.md`.
+The outage Worker reads the same KV key through its `MAINTENANCE` binding. With no Saved page, it turns a cluster 502-504 (one that carries Traefik's `X-Homelab-Origin` header, in practice a 503) into the site's outage page only while the key is set. Outside a window that answer passes through. A 502-504 without the header gets the outage page at any time (`serve.edge-5xx-unreachable`). That rule is `serve.5xx-passthrough` in `specs/004-saved-pages/spec.md`.
 
 ## The alert
 
