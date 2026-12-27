@@ -12,7 +12,7 @@ VERIFY_ALERTNAMES="^(CNPG.*|PostgreSQL.*|PgCluster.*|Mysql.*|MySQL.*)$"
 PG_IMAGE=docker.io/library/postgres:18.6-trixie
 MYSQL_IMAGE=docker.io/library/mysql:26.7.0
 # Apps on MySQL (Vault static roles and the static users in stacks/dbaas).
-MYSQL_APP_NAMESPACES="forgejo mailserver nextcloud monitoring speedtest realestate-crawler hackmd technitium phpipam"
+MYSQL_APP_NAMESPACES="forgejo mailserver nextcloud monitoring speedtest hackmd technitium phpipam"
 
 _cluster_healthy() {
   local j

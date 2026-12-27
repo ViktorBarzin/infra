@@ -815,6 +815,23 @@ pipeline fails only when the dispatch itself fails, so check this log before
 dispatching again by hand: an ad-hoc `jq '.workflow_runs[]'` on a run list that
 is not there yet errors with `Cannot iterate over null` (infra#275).
 
+A route dispatches nothing when a run of its workflow is already queued or
+running at the tip of its ref (same commit, same branch or tag), and logs
+`run <id> is already building <sha8>, the tip of <ref>; not dispatching
+<workflow> again`. The step then succeeds, so `homelab deploy tv --tv` waits
+for that run. `workflow_dispatch` builds the ref's tip, not the pushed
+commit, so two pushes seconds apart both built the second commit, and
+`homelab deploy tv --tv` right after a push built it again. In December 2026
+this happened 31 times and cost about 50 billed minutes, 41 of them in tv.
+A finished run does not stop a route, so routing an already built commit
+rebuilds it. GitHub lists a dispatched run some seconds late, so a route
+first waits while an earlier route of the same repo, workflow and ref (an
+infra pipeline started in the last 5 minutes) still runs, and then looks for
+the run 3 times, 10 s apart. Only a route that overlaps another one waits;
+the wait is about as long as the earlier route takes (25 to 50 s). If
+Woodpecker or GitHub does not answer this check, the route logs it and
+dispatches as before.
+
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
 with it: app-kit's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and

@@ -214,6 +214,14 @@ turn; `clean_V2 stop`, `return_to_base` and the relocate button do not clear
 it. Off the dock and in error it used about 5% battery an hour; a flat
 battery does no harm, it charges once docked.
 
+About 10 hours after the error started it switches itself off with charge
+left (2026-12-26: error `102` from 13:28, off at 23:35 with 35%). Every Yiko
+entity except `sensor.yiko_error` goes `unavailable`, the camera has no feed,
+and the free-again alert can no longer fire. To tell this from a Wi-Fi drop,
+probe from the London LAN: `homelab ha ssh --instance london -- "ping -c3 -W2
+<ip>; ip neigh show <ip>"` with the last `sensor.yiko_ip_address`;
+`INCOMPLETE` means the robot is off. A person has to press its power button.
+
 ### Drive Yiko by hand
 
 `homelab ha yiko drive forward|backward <cm>`, `turn left|right [deg]`, `stop`

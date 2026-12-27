@@ -1,7 +1,7 @@
 # Homepage Ingress Mapping
 
-Total mapped services: **114**\
-Widget-capable matches (candidate): **27**
+Total mapped services: **107**\
+Widget-capable matches (candidate): **26**
 
 | Namespace | Ingress | URL | Homepage widget candidate |
 |---|---|---|---|
@@ -13,7 +13,6 @@ Widget-capable matches (candidate): **27**
 | `audiobookshelf` | `audiobookshelf` | `https://audiobookshelf.viktorbarzin.me` | `audiobookshelf` |
 | `authentik` | `authentik` | `https://authentik.viktorbarzin.me` | `authentik` |
 | `calibre` | `calibre` | `https://calibre.viktorbarzin.me` | `link-only` |
-| `calibre` | `stacks` | `https://stacks.viktorbarzin.me` | `link-only` |
 | `changedetection` | `changedetection` | `https://changedetection.viktorbarzin.me` | `changedetectionio` |
 | `city-guesser` | `city-guesser` | `https://city-guesser.viktorbarzin.me` | `link-only` |
 | `crowdsec` | `crowdsec-web` | `https://crowdsec-web.viktorbarzin.me` | `crowdsec` |

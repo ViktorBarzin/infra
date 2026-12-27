@@ -25,12 +25,11 @@ The LAN sees you as `192.168.1.1`.
 VMs (`ssh pve qm list`): 100 opnsense, 102 devvm, 103 home-assistant,
 200 k8s-master, 201-205 k8s-node1-5, 220 docker-registry, 300 Windows10,
 301 windows-server-eval. 105 pbs, 9000 truenas and the 1000+ templates stay
-stopped. 100 and 103 have the guest agent installed and enabled, and it
-answers from their first cold start after 2026-12-26 (`qm shutdown` and
-`qm start` on the host, or a host restart; a reboot inside the guest is not
-enough). Check with `ssh pve qm agent <vmid> ping`; while 100 does not
-answer, `vmexec 100` fails and only `ssh pve qm start|stop 100` and the
-serial console (`ssh pve qm terminal 100`) reach it. On OPNsense the shell
+stopped. 100 and 103 run the guest agent too, so `vmexec 100` reaches
+OPNsense with its network down. Check with `ssh pve qm agent <vmid> ping`;
+while 100 does not answer, `vmexec 100` fails and only
+`ssh pve qm start|stop 100` and the serial console (`ssh pve qm terminal 100`)
+reach it. On OPNsense the shell
 is FreeBSD `sh`: `configctl`, `pfctl`, `ifconfig`.
 
 Networks: home LAN `192.168.1.0/24`; OPNsense `10.0.20.1`, with its WAN

@@ -133,7 +133,7 @@ locals {
     # NFS shares the apps that move to Cloud mount today, each a directory
     # under /srv/nfs on the Proxmox host (var.nfs_server): stacks/bite-to-watch
     # (two), stacks/immich-memories, stacks/camera-import, stacks/bambuddy,
-    # stacks/homebox, stacks/real-estate-crawler and stacks/reels. The kubelet
+    # stacks/homebox and stacks/reels. The kubelet
     # mounts them, so an entry opens no destination. Each is the app's own
     # directory: granting it to another Project shares that app's files.
     {
@@ -144,7 +144,6 @@ locals {
         "camera-import",
         "homebox",
         "immich-memories",
-        "real-estate-crawler",
         "reels",
         ] : "nfs-${share}" => {
         description  = "NFS share /srv/nfs/${share} on the Proxmox host"

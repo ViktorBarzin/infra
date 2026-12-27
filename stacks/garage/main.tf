@@ -508,7 +508,8 @@ resource "kubernetes_network_policy_v1" "garage" {
 #                      the env names Cloud gives an App with a Bucket. The
 #                      app's stack reads it with an ExternalSecret.
 #   Job                garage-app-buckets (files/app_buckets.py) makes the
-#                      bucket, sets its quota, imports the key as
+#                      bucket, sets its quota and its lifecycle rule
+#                      (below), imports the key as
 #                      app:<bucket> with read and write on that bucket, and
 #                      deletes any older app:<bucket> key. It runs again when
 #                      the script, the map or a key changes.
@@ -567,6 +568,15 @@ locals {
     # history = false: the backup copies it to current/ only (files/backup_sync.sh).
     "pg-cluster-v18-wal" = { namespace = "dbaas", quota_gib = 160, key_version = 1, history = false }
   }
+
+  # Every app bucket aborts a multipart upload still unfinished this many
+  # days after it began; Garage's lifecycle worker checks once a day at
+  # midnight UTC and frees the parts. Viktor's call (2026-12-27): an upload
+  # still unfinished after a day is garbage. A failed barman-cloud base
+  # backup on 2026-12-26 left about 1.1 GB of parts in pg-cluster-v18-wal
+  # that nothing removed. The Job owns each bucket's whole lifecycle configuration, so a
+  # rule set by other means is replaced at its next run.
+  app_bucket_abort_incomplete_upload_days = 1
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
   # The key versions the Job must see in garage-app-keys before it runs.
@@ -643,7 +653,10 @@ resource "kubernetes_config_map" "app_buckets" {
   data = {
     "app_buckets.py" = file("${path.module}/files/app_buckets.py")
     "app_buckets.json" = jsonencode({
-      for b, v in local.app_buckets : b => { quota_bytes = v.quota_gib * 1024 * 1024 * 1024 }
+      for b, v in local.app_buckets : b => {
+        quota_bytes                  = v.quota_gib * 1024 * 1024 * 1024
+        abort_incomplete_upload_days = local.app_bucket_abort_incomplete_upload_days
+      }
     })
   }
 }

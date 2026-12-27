@@ -34,6 +34,11 @@ admitted by name, and only for pods with `app=wealth-worker` or
 `app=basket-worker`. No bearer token is
 required for the connection itself.
 
+The pool workers (`app=chrome-worker`) have their own policy,
+`chrome-worker-ingress` in `pool.tf`: their CDP port admits only the
+`chrome-broker` pod and the `tv` namespace. The client label above does not
+open the pool.
+
 ## Snapshot endpoint (external callers)
 
 ```bash

@@ -130,3 +130,42 @@ resource "kubernetes_deployment" "worker_warm" {
     ]
   }
 }
+
+# Who may open a pool worker's CDP port (infra#225). CDP has no authentication
+# and a claimed worker holds the master's sign-in cookies, so 9222 admits only
+# the broker (seed check, reset, FleetView thumbnails) and tv, the one in-cluster
+# caller that dials a worker's podIP after /acquire (Goldmane trail, 2026-12-27).
+# Covers the warm pod and the broker's bare burst pods alike (app=chrome-worker).
+# Every other port is closed too, Xvfb's unauthenticated TCP display (:99, port
+# 6099) included. The devvm CLI port-forwards pod/<worker>, which tunnels through
+# the API server and is not subject to this policy; kubelet probes from the node
+# are always admitted. emo's workers run in chrome-emo, under that namespace's
+# own policy.
+resource "kubernetes_network_policy_v1" "worker_ingress" {
+  metadata {
+    name      = "chrome-worker-ingress"
+    namespace = kubernetes_namespace.chrome_service.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "chrome-worker" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      ports {
+        port     = 9222
+        protocol = "TCP"
+      }
+      from {
+        pod_selector {
+          match_labels = { app = "chrome-broker" }
+        }
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "tv" }
+        }
+      }
+    }
+  }
+}
