@@ -680,6 +680,19 @@ app-kit's `template/.github/workflows/build.yml` holds this shape, and
 trip-reel and infra-map follow it. tripit keeps its lint and CLI-test job
 (decision of 2026-09-24).
 
+December's job logs showed where an image job's minutes still went: exporting
+the `type=gha` cache took 30-100 s of every build and saved at most a ~7 s
+bun install, and starting a buildx container took 11-20 s. Since 2026-12-27
+(`[gh-minutes]` PRs) GitHub's runners build on their own Docker Engine:
+setup-buildx runs only on the homelab runner. A template-shaped app starts
+its image build in the background, lints, builds and type-checks on the
+runner meanwhile, resets the workspace to the commit, waits for the build,
+and only then pushes, so a failing check still never reaches ghcr. It keeps
+no layer cache on GitHub. Other image workflows read an inline cache back
+from their last pushed `:latest` image (`cache-to: type=inline`, no export
+time), which keeps apt and pip layers cached. A test, deploy-trigger or
+Slack job that billed its own minute is a step of the image job.
+
 Cloud's public `ViktorBarzin/cloud-builder` builds Cloud Projects' private
 repos for free minutes. Other repos do not route builds through it: GitHub's
 terms limit hosted-runner jobs to the software project of the repo they run
@@ -753,8 +766,9 @@ the homelab's at run time:
   backed up: rebuildable). A workflow that sees `runner=homelab` points
   `docker/setup-buildx-action` at it (`driver: remote`, `endpoint:
   tcp://buildkitd.woodpecker.svc.cluster.local:1234`) and sets no
-  `cache-from`/`cache-to`; on GitHub's runners it keeps `type=gha`. app-kit's
-  template has this shape. Before, each fallback build pulled the Actions
+  `cache-from`/`cache-to`; on GitHub's runners it builds on the runner's own
+  Docker Engine (see "GitHub Actions minutes"). app-kit's template has this
+  shape. Before, each fallback build pulled the Actions
   cache over the home internet link and pushed it back, 1-5 minutes per
   image. Only the `run-jobs` step of Woodpecker repo 1 may connect
   (NetworkPolicy `buildkitd`), because the daemon is privileged and its cache
