@@ -27,9 +27,9 @@
 - **Rationale**: look.one-template; a text change is one edit. Placeholders are plain `{{name}}` tokens, HTML-escaped by each renderer, the form the Worker uses today.
 - **mx2**: cloud-init runs once, so the new page reaches mx2 by the documented hand converge (`docs/runbooks/backup-mx.md`).
 
-## R5. The Saved page bar
+## R5. The Saved page notice
 
-- **Decision**: the Worker stores the time with each copy (header `x-saved-at`, ISO 8601) and, when serving it, prepends the bar to `<body>` with `HTMLRewriter`. A copy stored before the change has no time; its bar says "Saved copy." with the rest of the text.
+- **Decision**: the Worker stores the time with each copy (header `x-saved-at`, ISO 8601) and, when serving it, prepends the notice to `<body>` with `HTMLRewriter`. The notice is a closable card fixed to the bottom corner, so it never changes the page's layout; a bar fixed at the top cut its own text on phones and hid the bottom of app-style pages (Viktor's choice, 2026-12-27). A copy stored before the change has no time; its notice says "Saved copy." with the rest of the text.
 - **Rationale**: `HTMLRewriter` streams, so it stays inside the 10 ms CPU limit, and it is on the Free plan. The time is shown in the visitor's own time zone by a small inline script, with the UTC time as text before it runs.
 
 ## R6. Unknown hosts
