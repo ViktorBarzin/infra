@@ -1000,6 +1000,41 @@ resource "kubernetes_service" "workbench" {
   }
 }
 
+# Only Traefik may reach the workbench (infra#348). Its GraphQL API on 9002
+# reads and changes the beads database with no login of its own, so Authentik
+# on the ingress is the only gate and nothing in the cluster may go around it.
+# The page on 3000 is admitted the same way. Uptime Kuma and the verify job
+# probe the ingress URL, which arrives from Traefik; Sablier scales the
+# Deployment through the API server and never connects to the pod; kubelet
+# probes always pass. The Goldmane trail to 2026-12-27 shows only Traefik.
+resource "kubernetes_network_policy_v1" "workbench_ingress" {
+  metadata {
+    name      = "dolt-workbench-ingress"
+    namespace = kubernetes_namespace.beads.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "dolt-workbench" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "traefik" }
+        }
+      }
+      ports {
+        port     = 3000
+        protocol = "TCP"
+      }
+      ports {
+        port     = 9002
+        protocol = "TCP"
+      }
+    }
+  }
+}
+
 module "ingress" {
   source          = "../../modules/kubernetes/ingress_factory"
   dns_type        = "proxied"
