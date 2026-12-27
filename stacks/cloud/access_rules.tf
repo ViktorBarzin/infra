@@ -95,7 +95,7 @@
 #     storage of every container, init containers included. App code pods
 #     (app, worker, cron, migrate, job) take a Grant's exceptions: a GPU in
 #     the GPU Grant's shape (runtime class, node selector, toleration,
-#     priority class gpu-workload, one container with one GPU and bounded
+#     one container with one GPU and bounded
 #     GPU memory), service account grant-<its Service> with no automounted
 #     token, a claim nfs-<name>, and, in a baseline namespace only, root and
 #     the baseline capabilities. Every projected token has the API server's
@@ -980,9 +980,9 @@ locals {
   cloud_baseline_capabilities = ["AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
 
   # gpu Grants (I8, BD12): a GPU pod requests the list's GPU resource and
-  # memory resource on one container, runs on its runtime class, node
-  # selector and tolerations, and may carry the GPU priority class that
-  # Kyverno's inject-gpu-workload-priority sets.
+  # memory resource on one container and runs on its runtime class, node
+  # selector and tolerations. Its priority class is guest, like every Cloud
+  # pod (ADR-0066).
   cloud_gpu_resources = local.cloud_gpu == null ? [] : [local.cloud_gpu.gpuResource, local.cloud_gpu.memoryResource]
 
   # CEL pieces the pod rules use (@S is the pod spec, as there).
@@ -1409,9 +1409,7 @@ locals {
   # fails at apply time, not later in its ReplicaSet. Both policies define
   # the variables component, service and podAnnotations from the pod's own
   # metadata or the template's. The API server returns the message of the
-  # first rule that fails, so GPU comes before priority: Kyverno's
-  # inject-gpu-workload-priority gives a GPU pod priority class gpu-workload
-  # before admission runs.
+  # first rule that fails.
   #
   # @EDGE and @AUTH below stand for "this pod is not an edge pod, or" and the
   # same for oauth2-proxy; each pinned rule applies to its component only.
@@ -1448,9 +1446,7 @@ locals {
     },
     {
       # One container holds the GPU: one time-slice and at most the list's
-      # memory per Grant; the pod runs where the GPU is (I8). Kyverno's
-      # inject-gpu-workload-priority has set its priority class by now
-      # (BD12; the priority rule below admits it on a GPU pod only).
+      # memory per Grant; the pod runs where the GPU is (I8).
       expression = "!(@GPU) || (${local.cloud_gpu == null ? "false" : "has(@S.runtimeClassName) && @S.runtimeClassName == '${local.cloud_gpu.runtimeClass}' && has(@S.nodeSelector) && @S.nodeSelector == ${jsonencode(local.cloud_gpu.nodeSelector)} && @S.containers.exists_one(c, has(c.resources) && ((has(dyn(c.resources).limits) && dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})) || (has(dyn(c.resources).requests) && dyn(c.resources).requests.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})))) && @S.containers.all(c, !has(c.resources) || !has(dyn(c.resources).limits) || !dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)}) || ('${local.cloud_gpu.gpuResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.gpuResource}']) == '1' && '${local.cloud_gpu.memoryResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}']).matches('^[1-9][0-9]{0,5}$') && int(string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}'])) <= ${local.cloud_gpu.maxMemoryMib}))"})"
       message    = local.cloud_gpu == null ? "in a Cloud namespace, a pod may not request a GPU: the Homelab Service list has none" : "in a Cloud namespace, a GPU pod runs on runtime class ${local.cloud_gpu.runtimeClass} with node selector ${join(", ", [for k, v in local.cloud_gpu.nodeSelector : "${k}=${v}"])}, and one container sets the limits ${local.cloud_gpu.gpuResource} 1 and ${local.cloud_gpu.memoryResource} 1 to ${local.cloud_gpu.maxMemoryMib}"
     },
@@ -1508,8 +1504,8 @@ locals {
     {
       # The class name is enough: the Priority admission plugin refuses a
       # pod whose priority or preemptionPolicy differs from its class.
-      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName in ${jsonencode(local.cloud_priority_classes)}${local.cloud_gpu == null ? "" : " || ((@GPU) && @S.priorityClassName == '${local.cloud_gpu.priorityClass}')"}"
-      message    = "in a Cloud namespace, a pod may use only priority class ${join(" or ", local.cloud_priority_classes)}${local.cloud_gpu == null ? "" : ", and a GPU pod ${local.cloud_gpu.priorityClass}"}"
+      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName in ${jsonencode(local.cloud_priority_classes)}"
+      message    = "in a Cloud namespace, a pod may use only priority class ${join(" or ", local.cloud_priority_classes)}"
     },
     {
       # cloud-secrets is the SecretStore's Vault identity; a pod running as it

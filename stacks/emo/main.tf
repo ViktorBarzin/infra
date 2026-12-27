@@ -11,13 +11,14 @@
 # namespace, the same pattern as stacks/novelapp.
 #
 # No limits, by Viktor's choice: both opt-out labels below stop Kyverno from
-# generating the tier quota and the tier LimitRange. Tier 4-aux gives his
-# pods the lowest priority, so they are evicted first under node pressure.
+# generating the tier quota and the tier LimitRange. The 3-nice-to-have
+# restart group gives his pods the nice-to-have class, so they are evicted
+# first under node pressure.
 #
 # GPU jobs (infra#287, Viktor 2026-12-27: "He should be allowed to use the
 # gpu"): emo runs GPU Jobs here himself. Kyverno makes a GPU pod declare
-# viktorbarzin.me/gpumem and gives it gpu-workload priority, the same as every
-# other GPU tenant (docs/adr/0016-gpu-vram-extended-resource-budget.md). The
+# viktorbarzin.me/gpumem (docs/adr/0016-gpu-vram-extended-resource-budget.md)
+# and gives it nice-to-have-gpu, which outranks only nice-to-have pods. The
 # quota below keeps his pods at those two classes, so they share the card
 # without evicting frigate, immich, llama-swap or the tv Transcoder.
 # How to run one: docs/agents/contributor-onboarding.md, "GPU jobs".
@@ -71,11 +72,10 @@ resource "kubernetes_role_binding" "emo_owner" {
   }
 }
 
-# Pods here run only at tier-4-aux (Kyverno's default for this namespace) or
-# gpu-workload (what Kyverno gives every GPU pod). Any other PriorityClass,
-# such as gpu-workload-first or a maintenance-* class, would let a pod here
-# evict the other GPU tenants or the node's workloads, so it is refused at
-# admission. A pod with no class also matches, which only happens if Kyverno
+# Pods here run only at nice-to-have (Kyverno's class for this namespace's
+# restart group) or nice-to-have-gpu (what Kyverno gives a GPU pod here). Any
+# other PriorityClass would let a pod here evict the other GPU tenants or the
+# node's workloads, so it is refused at admission. A pod with no class also matches, which only happens if Kyverno
 # is down. The admin role cannot edit ResourceQuotas, so this holds.
 resource "kubernetes_resource_quota_v1" "priority_classes" {
   metadata {
@@ -90,7 +90,7 @@ resource "kubernetes_resource_quota_v1" "priority_classes" {
       match_expression {
         scope_name = "PriorityClass"
         operator   = "NotIn"
-        values     = ["tier-4-aux", "gpu-workload"]
+        values     = ["nice-to-have", "nice-to-have-gpu"]
       }
     }
   }

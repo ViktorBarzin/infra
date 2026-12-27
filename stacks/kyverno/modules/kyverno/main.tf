@@ -160,12 +160,12 @@ resource "helm_release" "kyverno" {
     # 2026-10-19. 9s gives 54s/45s/9s, the same 45s renew deadline as the
     # controller-manager, scheduler and CNPG operator.
     # Priority class, set explicitly (2026-10-20). The kyverno namespace is
-    # excluded from inject-priority-class-from-tier (Kyverno cannot be the
-    # webhook that admits its own pods), so these pods ran at priority 0 and
-    # the scheduler preempted kyverno-admission-controller on k8s-node4 on
-    # 2026-10-20. Same fix as Loki and Vault (memory 14516).
+    # excluded from inject-priority-class-from-restart-group (Kyverno cannot be
+    # the webhook that admits its own pods), so these pods ran at priority 0
+    # and the scheduler preempted kyverno-admission-controller on k8s-node4 on
+    # 2026-10-20.
     backgroundController = {
-      priorityClassName = "tier-1-cluster"
+      priorityClassName = "critical"
       extraArgs         = { leaderElectionRetryPeriod = "9s" }
       resources = {
         # Bumped 2026-05-16 from 384Mi → 2Gi because the controller OOMKilled
@@ -184,7 +184,7 @@ resource "helm_release" "kyverno" {
     }
 
     cleanupController = {
-      priorityClassName = "tier-1-cluster"
+      priorityClassName = "critical"
       extraArgs         = { leaderElectionRetryPeriod = "9s" }
       resources = {
         limits = {
@@ -199,7 +199,7 @@ resource "helm_release" "kyverno" {
 
     admissionController = {
       replicas          = 2
-      priorityClassName = "tier-1-cluster"
+      priorityClassName = "critical"
 
       updateStrategy = {
         type = "RollingUpdate"

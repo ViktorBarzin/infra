@@ -75,7 +75,6 @@ resource "kubernetes_deployment" "stremio" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         image_pull_secrets { name = "ghcr-credentials" } # Kyverno-synced (allowlist in stacks/kyverno)
 
         container {

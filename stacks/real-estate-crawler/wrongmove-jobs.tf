@@ -156,8 +156,6 @@ resource "kubernetes_deployment" "wrongmove_worker" {
         labels = local.wrongmove_worker_labels
       }
       spec {
-        # Set here, so Kyverno's inject-priority-class-from-tier leaves it.
-        priority_class_name = kubernetes_priority_class_v1.wrongmove_worker.metadata[0].name
         image_pull_secrets {
           name = "ghcr-credentials"
         }

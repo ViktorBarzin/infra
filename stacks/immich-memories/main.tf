@@ -305,7 +305,6 @@ resource "kubernetes_deployment" "immich_memories" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         security_context {
           run_as_non_root        = true
           run_as_user            = 1000

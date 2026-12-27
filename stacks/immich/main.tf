@@ -475,7 +475,6 @@ resource "kubernetes_deployment" "immich_server" {
         # Pinned to the GPU node for NVENC hardware video transcoding (Tesla T4,
         # time-sliced). The immich-server image's ffmpeg ships h264/hevc_nvenc;
         # activation is via system-config ffmpeg.accel=nvenc.
-        priority_class_name = "gpu-workload"
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -1330,7 +1329,6 @@ resource "kubernetes_deployment" "immich-machine-learning" {
         }
       }
       spec {
-        priority_class_name = "gpu-workload"
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }

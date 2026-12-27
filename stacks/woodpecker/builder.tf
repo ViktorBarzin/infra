@@ -103,12 +103,6 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             name  = "WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR"
             value = local.ci_node_selector
           }
-          # As the chart agents (values.yaml): step pods at tier-4-aux, which
-          # never preempts, so a build cannot push out a user-facing app.
-          env {
-            name  = "WOODPECKER_BACKEND_K8S_PRIORITY_CLASS"
-            value = "tier-4-aux"
-          }
           env {
             name  = "WOODPECKER_MAX_WORKFLOWS"
             value = "2"

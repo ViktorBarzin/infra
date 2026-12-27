@@ -161,6 +161,8 @@ type mtSnapshot struct {
 	ExternalSecrets []mtExternalSecret
 	CronJobs        []batchv1.CronJob
 	Namespaces      []string
+	// Groups is each labelled namespace's restart group (ADR-0066).
+	Groups map[string]rsGroup
 	// Node is the Precision, nil when it is not in the cluster.
 	Node *corev1.Node
 
@@ -246,8 +248,12 @@ func mtReadSnapshot(ctx context.Context, kube mtKubeReader, nodeName string) (mt
 	snap.IngressRoutes, snap.Middlewares, snap.PVCs = irs.Items, mws.Items, pvcs.Items
 	snap.Secrets, snap.ConfigMaps, snap.ExternalSecrets, snap.CronJobs = secs.Items, cms.Items, ess.Items, cjs.Items
 	namespaces = nsList.Items
+	snap.Groups = map[string]rsGroup{}
 	for _, n := range namespaces {
 		snap.Namespaces = append(snap.Namespaces, n.Name)
+		if g, _, _ := rsClassify(n.Name, n.Labels); g != rsNoGroup {
+			snap.Groups[n.Name] = g
+		}
 	}
 	sort.Strings(snap.Namespaces)
 	sort.Slice(snap.Deployments, func(i, j int) bool {

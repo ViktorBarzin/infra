@@ -8,7 +8,7 @@ A **Maintenance window** is a planned period when the Sofia R730 is off. During 
 | ADR-0053, ADR-0055 | the decisions and the options not taken |
 | `docs/plans/2026-12-21-planned-maintenance-failover-design.md` | the first design |
 | `specs/005-maintenance-window/spec.md` | the requirements and their IDs |
-| `maintenance-apps.yaml` | what stays in Sofia, the **Absent services** and the tier exceptions |
+| `maintenance-apps.yaml` | what stays in Sofia and the **Absent services** |
 
 Run every verb from a checkout of the infra repo whose `config.tfvars` is plaintext. `head -c 9 config.tfvars` must not print `GITCRYPT`. The verbs use your own kubeconfig and Vault token. Each write verb holds the presence claim `infra:maintenance-window` while it runs. None of them takes a flag other than `--help`.
 
@@ -32,8 +32,8 @@ Run every verb from a checkout of the infra repo whose `config.tfvars` is plaint
 
    It changes nothing. It prints, in order:
 
-   - `Moved set: N Deployments, <memory> of memory (the Precision has 48 GB)`, then one line per **Moved app**: its **Island tier**, `<namespace>/<deployment>`, its memory and its hosts;
-   - for each Moved app, `== <ns>/<deploy> (<tier>) ==`, the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, the Secret copies with their key names, the NetworkPolicy and the CronJobs it would suspend. Inline env values show as `(not printed)`. A `Note:` names the **Absent services** the app loses, and another the paths `island-proxy` answers 503 on when the app shares a host with a Deployment that stays. It never prints a Secret value;
+   - `Moved set: N Deployments, <memory> of memory (the Precision has 48 GB)`, then one line per **Moved app**: its namespace's restart group, `<namespace>/<deployment>`, its memory and its hosts;
+   - for each Moved app, `== <ns>/<deploy> (<restart group>) ==`, the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, the Secret copies with their key names, the NetworkPolicy and the CronJobs it would suspend. Inline env values show as `(not printed)`. A `Note:` names the **Absent services** the app loses, and another the paths `island-proxy` answers 503 on when the app shares a host with a Deployment that stays. It never prints a Secret value;
    - `Staying:`, each excluded namespace and each Deployment that stays, with the reason;
    - `Note:` lines. They are information only: `node dell-worker is not Ready; start wakes it` is normal while the Precision is off, and an open window is noted too;
    - `No blockers: start may run.`, or `Blockers (N):` with one line per blocker. It exits non-zero if there is one.
@@ -46,7 +46,7 @@ A Deployment that stays is not a blocker. Read `Staying:` to see what the window
 | `node dell-worker is not in the cluster` | the node has not rejoined. Before the London visit this is expected. A node that is only not Ready is a `Note:`, not a blocker |
 | a marker store cannot be read | log in to Vault again. A Workers KV error names the HTTP status; a 401, 403 or 429 means stop and check the key in `secret/platform` |
 | `marker store missing: no Workers KV namespace titled "maintenance-marker"` | apply `stacks/cloudflared`, which creates it |
-| `namespace island` or a `PriorityClass maintenance-...` `does not exist` | apply `stacks/opportunistic-nodes` |
+| `namespace island` `does not exist` | apply `stacks/opportunistic-nodes` |
 | a tunnel's Deployment or token Secret is missing | fix `tunnels` in the list |
 | `database sizes: ...` | the Prometheus query to `prometheus-query.viktorbarzin.lan` failed. Check Prometheus and run `check` again |
 | `island-proxy: <ns>/<deploy>: ... uses ip-allow-list, which island-proxy does not reproduce` | the Island cannot guard that route. Add an `exclude` entry for the Deployment or namespace, with the reason |
@@ -67,7 +67,7 @@ homelab maintenance start
 
 It prints `Opening a maintenance window at <time>.` It refuses at once while `precision.plug_entity` is empty. Then it runs the same checks as `check` and refuses on any blocker. It also checks each database it would copy, and refuses with `these databases would not survive the copy to the island and back` when one has an extension, an object of another role, or a privilege, setting or comment that the round trip would lose. All this happens before it changes anything. The moved set it computes here is saved in the window record and used until `end`.
 
-Then it prints one line per step: the step name, the app or `window`, and `running` or `already done`. The apps run in tier order, highest first, so Authentik comes first. The steps run in this order:
+Then it prints one line per step: the step name, the app or `window`, and `running` or `already done`. The apps run with Authentik first, then by restart group, group 1 first. The steps run in this order:
 
 | Step | For | What it does |
 |---|---|---|
@@ -94,7 +94,7 @@ The gates skip a host whose `/` goes to a Pending Twin, and a host whose `/` bel
 
 ### Pending Twins
 
-When the Precision has no room, the scheduler places higher tiers first and evicts lower ones. A Twin left Pending is not a failure. Its hosts show Saved pages, and its data is already on the Island. If room frees up while the R730 is still on, it starts. Once the R730 is off, nothing is scheduled. To change who wins, move a namespace between tiers with `tiers` in the list, or exclude something.
+When the Precision has no room, the scheduler places higher restart groups first and evicts lower ones. A Twin left Pending is not a failure. Its hosts show Saved pages, and its data is already on the Island. If room frees up while the R730 is still on, it starts. Once the R730 is off, nothing is scheduled. To change who wins, change the namespace's `restart-group` label in its stack (ADR-0066), or exclude something.
 
 ### When a step fails
 
@@ -165,7 +165,7 @@ Wait until the R730 is up, every Sofia node is Ready and Vault is unsealed. Log 
 homelab maintenance end
 ```
 
-It prints `Closing the maintenance window opened at <time>.` and uses the moved set and list saved when the window opened. The apps come back in reverse tier order, so Authentik is last and sign-in stays on its Twin while the others restore. The steps run in this order:
+It prints `Closing the maintenance window opened at <time>.` and uses the moved set and list saved when the window opened. The apps come back in reverse start order, so Authentik is last and sign-in stays on its Twin while the others restore. The steps run in this order:
 
 | Step | For | What it does |
 |---|---|---|
@@ -267,7 +267,6 @@ Every Deployment moves unless the list or the rules keep it in Sofia, so a new a
 |---|---|
 | a namespace, or one Deployment, to stay | add `{namespace: <ns>, deployment: <name>, reason: "..."}` under `exclude`. Leave out `deployment` for the whole namespace |
 | an app to move without a Sofia service it can do without | add the name to `absent.namespaces.<ns>`, or to `absent.shared` when every app may lose it. A name is a host, `<service>.<namespace>`, `ns:<namespace>` or an IP address |
-| a namespace in another tier | add it to `tiers.user_facing` or `tiers.internal` |
 
 Then run `homelab maintenance check` and read the moved set and `Staying:`. Commit the change. An open window keeps the list it saved at `start`.
 

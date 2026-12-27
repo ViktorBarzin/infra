@@ -2,7 +2,7 @@
 # During a window the Moved apps run as Twins on dell-worker, next to
 # island-postgres, island-garage, island-proxy and the tunnel connectors.
 #
-# Terraform owns only the namespace and the priority classes below. The
+# Terraform owns only the namespace and the old priority classes below. The
 # `homelab maintenance start` command creates the objects inside the
 # namespace, and `end` deletes them. Do not add those objects here.
 
@@ -11,7 +11,10 @@ resource "kubernetes_namespace" "island" {
     name = "island"
     labels = {
       tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
+      # Group 1, so Kyverno gives every Island pod the critical class
+      # (ADR-0066, spec 005 island.services). A Twin gets the class of its
+      # own namespace, so a critical Twin cannot preempt an Island service.
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -20,10 +23,11 @@ resource "kubernetes_namespace" "island" {
   }
 }
 
-# Island services use this class. Twins use their Island tier's class:
-# maintenance-user-facing or maintenance-internal below (spec 005
-# tier.classes). All three sit above gpu-workload-first (1300000), so a GPU
-# pod on dell-worker gives way, and far below the system-* classes (about 2e9).
+# These three classes are unused. Island services and Twins set no class,
+# and Kyverno gives each pod its namespace's restart-group class (ADR-0066).
+# They stay until step 7 of docs/plans/2026-12-27-priority-follows-restart-group.md
+# deletes every old class, because a window started by an older homelab
+# binary still names them.
 resource "kubernetes_priority_class" "maintenance_island" {
   metadata {
     name = "maintenance-island"

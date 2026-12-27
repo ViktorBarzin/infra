@@ -56,18 +56,18 @@ resource "helm_release" "metallb" {
       enabled = false
     }
     # Priority class, set explicitly (2026-10-20). metallb-system is excluded
-    # from Kyverno's inject-priority-class-from-tier, so the controller and all
-    # six speakers ran at priority 0 and could be preempted by any tiered pod.
-    # The speakers announce every LoadBalancer IP (traefik, DNS, forgejo-ssh),
-    # so they sit with traefik at tier-0-core.
+    # from Kyverno's inject-priority-class-from-restart-group, so the
+    # controller and all six speakers ran at priority 0 and could be preempted
+    # by any other pod. The speakers announce every LoadBalancer IP (traefik,
+    # DNS, forgejo-ssh), so they run at critical.
     controller = {
-      priorityClassName = "tier-0-core"
+      priorityClassName = "critical"
       image = {
         pullPolicy = "IfNotPresent"
       }
     }
     speaker = {
-      priorityClassName = "tier-0-core"
+      priorityClassName = "critical"
       image = {
         pullPolicy = "IfNotPresent"
       }

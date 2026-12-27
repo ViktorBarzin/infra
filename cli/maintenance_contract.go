@@ -27,7 +27,6 @@ type mtList struct {
 	Tunnels   map[string]mtTunnel `yaml:"tunnels"`
 	Exclude   []mtExclude         `yaml:"exclude"`
 	Absent    mtAbsentConfig      `yaml:"absent"`
-	Tiers     mtTierExceptions    `yaml:"tiers"`
 }
 
 // mtMarkerConfig says where the window marker lives. CloudflareEmail is not
@@ -78,48 +77,6 @@ type mtAbsentConfig struct {
 	Namespaces map[string][]string `yaml:"namespaces"`
 }
 
-// mtTierExceptions override the tier rule for whole namespaces.
-type mtTierExceptions struct {
-	UserFacing []string `yaml:"user_facing"`
-	Internal   []string `yaml:"internal"`
-}
-
-// mtTier is an Island tier (tier.classes).
-type mtTier string
-
-const (
-	mtTierIsland     mtTier = "island"
-	mtTierUserFacing mtTier = "user-facing"
-	mtTierInternal   mtTier = "internal"
-)
-
-// mtTiers lists the tiers highest first.
-var mtTiers = []mtTier{mtTierIsland, mtTierUserFacing, mtTierInternal}
-
-// mtTierClass is the PriorityClass of a tier. stacks/opportunistic-nodes
-// declares them: maintenance-island 1500000, maintenance-user-facing
-// 1450000, maintenance-internal 1400000.
-func mtTierClass(t mtTier) string {
-	switch t {
-	case mtTierIsland:
-		return "maintenance-island"
-	case mtTierUserFacing:
-		return "maintenance-user-facing"
-	default:
-		return "maintenance-internal"
-	}
-}
-
-// mtTierRank sorts tiers: 0 is the highest.
-func mtTierRank(t mtTier) int {
-	for i, x := range mtTiers {
-		if x == t {
-			return i
-		}
-	}
-	return len(mtTiers)
-}
-
 // mtAuth is how Sofia guards a route.
 type mtAuth string
 
@@ -134,9 +91,12 @@ const (
 // mtApp is one Moved app: a Deployment check and start computed to move. It
 // is computed, never written in the list, and saved in the Vault state.
 type mtApp struct {
-	Namespace   string    `json:"namespace"`
-	Deployment  string    `json:"deployment"`
-	Tier        mtTier    `json:"tier"`
+	Namespace  string `json:"namespace"`
+	Deployment string `json:"deployment"`
+	// Group is the restart group of the app's namespace (ADR-0066). check
+	// and start sort the moved set by it. The state does not keep it; a
+	// state saved with the old "tier" field still reads.
+	Group       rsGroup   `json:"-"`
 	MemoryBytes int64     `json:"memory_bytes"`
 	Routes      []mtRoute `json:"routes,omitempty"`
 	Ports       []mtPort  `json:"ports,omitempty"`
@@ -207,8 +167,8 @@ type mtStay struct {
 	Reason     string `json:"reason"`
 }
 
-// mtMovedSet is what moves. Moved is sorted by tier rank, then namespace,
-// then Deployment, and holds the Authentik server with tier island.
+// mtMovedSet is what moves. Moved is sorted by the namespace's restart
+// group (group 1 first, no group last), then namespace, then Deployment.
 type mtMovedSet struct {
 	Moved []mtApp  `json:"moved"`
 	Stays []mtStay `json:"stays"`
@@ -227,9 +187,6 @@ const (
 	mtAuthentikServer    = "goauthentik-server"
 	mtFirstHostPort      = 18100
 )
-
-// mtPriorityClass is the Island services' class.
-var mtPriorityClass = mtTierClass(mtTierIsland)
 
 // mtClusterNames are the three in-cluster forms of a Service name.
 func mtClusterNames(svc, ns string) []string {

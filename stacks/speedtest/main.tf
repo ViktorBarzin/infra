@@ -19,38 +19,6 @@ resource "kubernetes_namespace" "speedtest" {
   }
 }
 
-resource "kubernetes_manifest" "external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "speedtest-secrets"
-      namespace = "speedtest"
-    }
-    spec = {
-      refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "speedtest-secrets"
-      }
-      data = [{
-        secretKey = "db_password"
-        remoteRef = {
-          key      = "static-creds/mysql-speedtest"
-          property = "password"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.speedtest]
-}
-
 # Postgres password (Vault static role pg-speedtest, rotated Tuesdays 10:16).
 # docs/plans/2026-12-26-mysql-to-postgres-plan.md
 resource "kubernetes_manifest" "pg_db" {
@@ -84,7 +52,7 @@ resource "random_id" "secret_key" {
 }
 
 # Config on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap relief —
-# speedtest-tracker is MySQL-backed (config dir = logs + Laravel config, no
+# speedtest-tracker keeps its data in Postgres (config dir = logs + Laravel config, no
 # embedded DB), NFS-safe. See docs/plans/2026-06-05-block-storage-harden-nfs-design.md
 module "nfs_speedtest" {
   source             = "../../modules/kubernetes/nfs_volume"

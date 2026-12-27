@@ -1,4 +1,3 @@
-variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
 
 resource "kubernetes_config_map" "roundcubemail_config" {
@@ -52,32 +51,6 @@ module "roundcube_des_key" {
   external_secret = {
     namespace = kubernetes_namespace.mailserver.metadata[0].name
     name      = "roundcube-des-key"
-  }
-}
-
-# The database password, from Vault secret/platform.
-resource "kubernetes_manifest" "roundcube_db" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "roundcubemail-db"
-      namespace = kubernetes_namespace.mailserver.metadata[0].name
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
-      target = {
-        name           = "roundcubemail-db"
-        creationPolicy = "Owner"
-      }
-      data = [
-        { secretKey = "password", remoteRef = { key = "platform", property = "mailserver_roundcubemail_db_password" } },
-      ]
-    }
   }
 }
 
