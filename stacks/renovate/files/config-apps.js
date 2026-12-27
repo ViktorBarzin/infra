@@ -154,6 +154,16 @@ module.exports = {
     },
     {
       description:
+        "Minor and patch updates of an app's npm dependencies land once a week, on Monday (UTC), all in one commit per repo, so the app builds once a week for them instead of once per package. Each landed commit starts a GitHub build, and in December 2026 these bumps started 104 builds, about 250 of the account's 2,000 free minutes (GitHub minutes, 2026-12-27). Security fixes keep landing at once: Renovate's vulnerabilityAlerts ignore groupName and schedule. Majors stay one commit each. TanStack Start and Router (below) keep their own group, on the same day. The Bun runtime is out: its group spans the Dockerfile and the workflow",
+      matchManagers: ['bun'],
+      matchPackageNames: ['!bun'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'npm dependencies (minor and patch)',
+      groupSlug: 'npm-minor-patch',
+      schedule: ['* * * * 1'],
+    },
+    {
+      description:
         'TanStack Start and Router: pinned to exact versions and moved together in one commit. Start ships breaking changes in minor and patch releases; the app CI (lint, typecheck, unit and e2e tests) runs before the deploy job, so a breaking bump stops at CI and the running version stays up. Landed without review since 2026-10-18 (Viktor), like every other update',
       matchDatasources: ['npm'],
       matchPackageNames: ['@tanstack/*start*', '@tanstack/*router*'],
