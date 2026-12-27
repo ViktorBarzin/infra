@@ -1,66 +1,226 @@
-# Slow the leader-election lease renewals on the two kubeadm static pods.
+# Flags on the two kubeadm static pods kube-controller-manager and
+# kube-scheduler, beyond kubeadm's own defaults.
 #
-# WHY. kube-controller-manager and kube-scheduler both run with a bare
-# `--leader-elect=true` and no timing flags, so they take client-go's defaults:
-# lease duration 15s, renew deadline 10s, retry period 2s. The lease holder
-# rewrites its Lease object every retry period, so the pair generate about
-# 0.9 etcd writes/s to hold a lock. This control plane has one replica of each,
-# so each lease is held against no contender.
+# LEADER ELECTION IS OFF (2026-12-27, Viktor's etcd write cut). This control
+# plane has one replica of each, so a Lease held against no contender only
+# costs etcd writes: each renewal is one write on k8s-master's WAL, which
+# fsyncs onto the R730's HDDs. With `--leader-elect=false` neither component
+# writes its Lease at all. The kubelet never runs two copies of one static pod
+# at once (a changed manifest starts the new pod only after the old one has
+# terminated), so there is nothing to elect between.
 #
-# Those writes are not the problem on their own. The problem is what happens
-# when a write is slow: measured 2026-09-06, the two pods had restarted 202 and
-# 200 times, 289 of those in the preceding 30 days, and every restart was
-#   Put .../leases/<name>?timeout=5s: context deadline exceeded
-# followed by "leaderelection lost". WAL fsync p99 in the five-minute windows
-# containing a scheduler restart was 3,438 ms against 197.9 ms elsewhere. A 10s
-# renew deadline cannot survive a 3.4s fsync tail with a 2s retry period, so the
-# process gives up and exits. See
-# docs/research/2026-09-06-etcd-fsync-root-cause.md.
+# History. From 2026-09-08 both ran a 60 s lease, 45 s renew deadline and 15 s
+# retry, because the client-go defaults (15/10/2 s) lost the Lease during etcd
+# fsync stalls of 3-8 s and the process exited ("leaderelection lost"; 200
+# restarts each by 2026-09-06, docs/research/2026-09-06-etcd-fsync-root-cause.md).
+# With leader election off that failure mode is gone too: there is no renew
+# deadline to miss. The three timing flags are removed below, because they are
+# dead config once election is off.
 #
-# New values, and why they are valid. client-go requires
-# leaseDuration > renewDeadline > retryPeriod * 1.2:
-#   60 > 45, and 45 > 15 * 1.2 = 18.
-# The renew deadline goes from 10s to 45s, which is 13x the worst fsync tail
-# observed, and the retry period from 2s to 15s cuts the lease writes by 7.5x.
+# A crashed process is replaced by the kubelet straight away, and the new one
+# starts work without waiting out a lease (it used to wait up to 60 s).
 #
-# COST, stated plainly. A 60s lease duration means that after the process dies,
-# the replacement waits up to 60s before it may acquire the lease, against up to
-# 15s today. During that window no deployments, endpoints or node lifecycle
-# reconcile, and no pods are scheduled. There is no second replica to fail over
-# to either way, so this trades a slower recovery from a crash for far fewer
-# crashes. On a multi-replica control plane the trade would be less clearly worth
-# taking.
+# This file patches the manifests AND writes the same flags into the
+# kubeadm-config ClusterConfiguration (controllerManager.extraArgs and
+# scheduler.extraArgs), because `kubeadm upgrade` regenerates both manifests from
+# kubeadm-config. On 2026-09-16 the v1.35.8 upgrade regenerated them with a bare
+# --leader-elect=true and the tuning was gone for ten days (memory #14092). So
+# the kubeadm-config step FAILS the apply when it cannot write, rather than
+# warning: a warning is how a flag silently disappears at the next upgrade.
 #
-# This patches the kubeadm-managed manifests AND records the same three flags in
-# the kubeadm-config ClusterConfiguration (controllerManager.extraArgs and
-# scheduler.extraArgs), because the manifests alone do not survive an upgrade.
-# Measured 2026-09-26: the v1.35.8 control-plane upgrade on 2026-09-16
-# regenerated both manifests with a bare --leader-elect=true, nothing re-ran
-# this resource, and kube-controller-manager went back to restarting 1 to 13
-# times a day, against 0 to 1 a day while the tuning held (09-09 to 09-15).
-# etcd-tuning.tf lost --listen-metrics-urls to the same upgrade for the same
-# reason. The pre-change manifest of each is kept in /root/manifest-backups/.
+# The backup of each pre-change manifest goes to /root/manifest-backups, OUTSIDE
+# staticPodPath, on purpose. The kubelet parses every file in
+# /etc/kubernetes/manifests as a pod manifest whatever its extension, so a .bak
+# written next to the original becomes a second definition of the same static
+# pod. On 2026-09-08 the kubelet spent several minutes flipping both components
+# between the two specs, restarting them each time, until the backups moved.
 #
-# The backup directory sits OUTSIDE staticPodPath on purpose. The kubelet parses
-# every file in /etc/kubernetes/manifests as a pod manifest whatever its
-# extension, so a .bak written next to the original becomes a second definition
-# of the same static pod. The first version of this file did that, and on
-# 2026-09-08 the kubelet spent several minutes flipping kube-scheduler and
-# kube-controller-manager between the tuned and untuned specs, restarting both
-# each time, until the backups were moved to /root/manifest-backups. The flags
-# were present in the manifest throughout, which is what made it confusing:
-# the file was right and the running process was wrong. etcd-tuning.tf already
-# keeps its backup under /root for the same reason.
+# Applying a change restarts each static pod once, about 10-30 s apiece, one at
+# a time. If a component does not come back healthy with the new flags within
+# 180 s, the script restores its backup and fails the apply. The apiserver and
+# etcd are untouched.
 #
-# Applying this restarts each static pod, roughly 5 to 15 seconds apiece. The
-# apiserver and etcd are untouched, so the datastore stays up throughout.
+# Apply from a workstation with TF_VAR_ssh_private_key set (the CI key only
+# works from the node VLAN, see stacks/rbac/main.tf), or through CI.
 
 locals {
-  leader_election_flags = {
-    "leader-elect-lease-duration" = "60s"
-    "leader-elect-renew-deadline" = "45s"
-    "leader-elect-retry-period"   = "15s"
+  # Keyed by the ClusterConfiguration section; `manifest` names the static pod
+  # and `port` its secure health port. `set` is flag name -> value, no dashes.
+  control_plane_components = {
+    controllerManager = {
+      manifest = "kube-controller-manager"
+      port     = 10257
+      set = {
+        "leader-elect" = "false"
+      }
+    }
+    scheduler = {
+      manifest = "kube-scheduler"
+      port     = 10259
+      set = {
+        "leader-elect" = "false"
+      }
+    }
   }
+
+  # Removed from both manifests and both extraArgs lists wherever found.
+  control_plane_flags_removed = [
+    "leader-elect-lease-duration",
+    "leader-elect-renew-deadline",
+    "leader-elect-retry-period",
+  ]
+
+  # Edits one manifest as text, so the rest of kubeadm's file keeps its format.
+  # A `set` flag is replaced in place or, when absent, inserted after the last
+  # flag line with the same indent; a removed flag's line is dropped.
+  # Exit 10 means nothing to change.
+  control_plane_manifest_py = <<-PY
+    import json, os, sys
+    path, backup = sys.argv[1], sys.argv[2]
+    want = json.loads(sys.argv[3])
+    drop = set(json.loads(sys.argv[4]))
+    before = open(path).read()
+    out, seen, last, indent = [], set(), None, None
+    for ln in before.splitlines(True):
+        s = ln.strip()
+        if s.startswith('- --'):
+            name = s[4:].split('=', 1)[0]
+            ind = ln[:len(ln) - len(ln.lstrip())]
+            if name in drop:
+                continue
+            if name in want:
+                seen.add(name)
+                ln = '%s- --%s=%s\n' % (ind, name, want[name])
+            last, indent = len(out), ind
+        out.append(ln)
+    missing = [k for k in sorted(want) if k not in seen]
+    if missing:
+        if last is None:
+            sys.stderr.write('no flag lines found in %s\n' % path)
+            sys.exit(3)
+        out[last + 1:last + 1] = ['%s- --%s=%s\n' % (indent, k, want[k]) for k in missing]
+    after = ''.join(out)
+    if after == before:
+        print('%s: flags already set, not rewriting' % path)
+        sys.exit(10)
+    os.makedirs(os.path.dirname(backup), exist_ok=True)
+    with open(backup, 'w') as f:
+        f.write(before)
+    # Temp file and rename, so the kubelet never reads a half-written manifest.
+    tmp = path + '.tmp-flags'
+    with open(tmp, 'w') as f:
+        f.write(after)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    print('%s: rewritten' % path)
+  PY
+
+  # Sets and removes the same flags in the ClusterConfiguration extraArgs lists
+  # (v1beta4: a list of {name, value}). Exit 10 means kubeadm-config already
+  # matches.
+  control_plane_kubeadm_py = <<-PY
+    import json, sys, yaml
+    src, dst = sys.argv[1], sys.argv[2]
+    comps = json.loads(sys.argv[3])
+    drop = set(json.loads(sys.argv[4]))
+    cc = yaml.safe_load(open(src))
+    changed = False
+    for section, want in comps.items():
+        sec = cc.get(section) or {}
+        args = sec.get('extraArgs') or []
+        kept = [a for a in args if a['name'] not in drop and a['name'] not in want]
+        new = kept + [{'name': k, 'value': v} for k, v in sorted(want.items())]
+        if sorted((a['name'], a['value']) for a in new) != sorted((a['name'], a['value']) for a in args):
+            sec['extraArgs'] = new
+            cc[section] = sec
+            changed = True
+    if not changed:
+        print('kubeadm-config already carries the control-plane flags (no drift)')
+        sys.exit(10)
+    with open(dst, 'w') as f:
+        yaml.safe_dump(cc, f, default_flow_style=False, sort_keys=False)
+    print('kubeadm-config rewritten with the control-plane flags')
+  PY
+
+  control_plane_flags_remote_script = <<-SH
+    set -eu
+    T=$(mktemp -d)
+    trap 'sudo rm -rf "$T"' EXIT
+    echo '${base64encode(local.control_plane_manifest_py)}' | base64 -d > "$T/manifest.py"
+    echo '${base64encode(local.control_plane_kubeadm_py)}' | base64 -d > "$T/kubeadm.py"
+    DROP='${jsonencode(local.control_plane_flags_removed)}'
+    DROP_WORDS="${join(" ", local.control_plane_flags_removed)}"
+
+    livez() { curl -sk https://localhost:6443/livez 2>/dev/null | grep -q '^ok'; }
+
+    # True once exactly one process of the component runs, it carries every
+    # wanted flag and none of the removed ones, and its /healthz answers ok.
+    # /healthz alone would pass against the old process, which keeps answering
+    # until the kubelet notices the new manifest (up to ~20 s).
+    running_with() {
+      NAME=$1; PORT=$2; WANT=$3
+      N=$(ps -eo args | grep -c "^$NAME " || true)
+      [ "$N" = "1" ] || return 1
+      ARGS=" $(ps -eo args | grep "^$NAME ") "
+      for kv in $WANT; do
+        echo "$ARGS" | grep -q -- " --$kv " || return 1
+      done
+      for k in $DROP_WORDS; do
+        if echo "$ARGS" | grep -q -- " --$k="; then return 1; fi
+      done
+      [ "$(curl -sk "https://127.0.0.1:$PORT/healthz" 2>/dev/null)" = "ok" ]
+    }
+
+    # 1. Manifests, one component at a time, each health-gated with rollback.
+    %{for section, c in local.control_plane_components~}
+    MANIFEST=/etc/kubernetes/manifests/${c.manifest}.yaml
+    BACKUP=/root/manifest-backups/${c.manifest}.yaml.bak-flags.$(date +%s)
+    WANT="${join(" ", [for k, v in c.set : "${k}=${v}"])}"
+    RC=0
+    sudo python3 "$T/manifest.py" "$MANIFEST" "$BACKUP" '${jsonencode(c.set)}' "$DROP" || RC=$?
+    if [ "$RC" -ne 0 ] && [ "$RC" -ne 10 ]; then
+      echo "ERROR: could not edit $MANIFEST (exit $RC); nothing changed"
+      exit 1
+    fi
+    if [ "$RC" -eq 0 ]; then
+      echo "Waiting for ${c.manifest} to restart with: $WANT"
+      ok=0
+      for i in $(seq 1 90); do
+        sleep 2
+        if running_with ${c.manifest} ${c.port} "$WANT"; then ok=1; break; fi
+      done
+      if [ "$ok" != "1" ]; then
+        echo "ERROR: ${c.manifest} not healthy with the new flags after 180 s; restoring $BACKUP"
+        sudo cp "$BACKUP" "$MANIFEST"
+        exit 1
+      fi
+      echo "${c.manifest} healthy with: $WANT"
+    fi
+    %{endfor~}
+
+    # 2. kubeadm-config, so the next `kubeadm upgrade` keeps the flags. Fails the
+    #    apply on any error: see the header.
+    ok=0
+    for i in $(seq 1 60); do if livez; then ok=1; break; fi; sleep 2; done
+    if [ "$ok" != "1" ]; then
+      echo "ERROR: apiserver not live after 120 s; kubeadm-config NOT updated"
+      exit 1
+    fi
+    KC="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
+    $KC -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' > "$T/cc.yaml"
+    [ -s "$T/cc.yaml" ] || { echo "ERROR: kubeadm-config ClusterConfiguration is empty"; exit 1; }
+    RC=0
+    python3 "$T/kubeadm.py" "$T/cc.yaml" "$T/cc-new.yaml" '${jsonencode({ for s, c in local.control_plane_components : s => c.set })}' "$DROP" || RC=$?
+    if [ "$RC" -eq 0 ]; then
+      sudo kubeadm config validate --config "$T/cc-new.yaml"
+      sudo kubeadm init phase upload-config kubeadm --config "$T/cc-new.yaml"
+      echo "kubeadm-config reconciled: the flags survive the next control-plane upgrade"
+    elif [ "$RC" -ne 10 ]; then
+      echo "ERROR: kubeadm-config rewrite failed (exit $RC)"
+      exit 1
+    fi
+  SH
 }
 
 resource "null_resource" "leader_election_tuning" {
@@ -73,127 +233,7 @@ resource "null_resource" "leader_election_tuning" {
 
   provisioner "remote-exec" {
     inline = [
-      <<-SCRIPT
-      sudo python3 -c "
-import os
-import yaml
-
-BACKUP_DIR = '/root/manifest-backups'
-
-FLAGS = {
-    '--leader-elect-lease-duration': '60s',
-    '--leader-elect-renew-deadline': '45s',
-    '--leader-elect-retry-period': '15s',
-}
-
-for name in ('kube-controller-manager', 'kube-scheduler'):
-    path = '/etc/kubernetes/manifests/%s.yaml' % name
-
-    with open(path) as f:
-        before = f.read()
-    doc = yaml.safe_load(before)
-
-    container = doc['spec']['containers'][0]
-    args = container['command']
-
-    # Only touch a component that is actually electing a leader. Rewriting the
-    # timing flags on a component with --leader-elect=false would be dead config.
-    if '--leader-elect=true' not in args:
-        print('%s: not leader-electing, skipped' % name)
-        continue
-
-    kept = [a for a in args if a.split('=')[0] not in FLAGS]
-    container['command'] = kept + ['%s=%s' % kv for kv in sorted(FLAGS.items())]
-
-    # The kubelet restarts a static pod whenever the file changes, so write
-    # nothing when the flags are already right. Without this guard every apply
-    # of the rbac stack would bounce both controllers for no reason.
-    after = yaml.dump(doc, default_flow_style=False)
-    if before == after:
-        print('%s: already tuned, not rewriting' % name)
-        continue
-
-    os.makedirs(BACKUP_DIR, exist_ok=True)
-    with open(os.path.join(BACKUP_DIR, '%s.yaml.bak-leader-election' % name), 'w') as f:
-        f.write(before)
-
-    # Write to a temp file in the same directory and rename, so the kubelet
-    # cannot observe a half-written manifest. Its file source polls every 20s
-    # and will read a partial YAML document if it catches one.
-    tmp = path + '.tmp-leader-election'
-    with open(tmp, 'w') as f:
-        f.write(after)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-    print('%s: updated %s' % (name, ' '.join(sorted(FLAGS))))
-"
-      SCRIPT
-      ,
-      # Record the same flags in kubeadm-config so the NEXT `kubeadm upgrade`
-      # regenerates both manifests with them. Same shape as the etcd reconcile
-      # in etcd-tuning.tf: wait for the apiserver first, change nothing when the
-      # flags are already there, and warn rather than fail, because a failure
-      # here loses durability across the next upgrade, not the fix applied
-      # above. The file names differ from etcd-tuning.tf's so the two steps
-      # never share a scratch file.
-      <<-SCRIPT
-      set -u
-      KC="sudo kubectl --kubeconfig /etc/kubernetes/admin.conf"
-
-      for i in $(seq 1 60); do
-        if curl -sk https://localhost:6443/livez 2>/dev/null | grep -q '^ok'; then break; fi
-        sleep 2
-      done
-
-      CC=$($KC -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' 2>/dev/null || true)
-      if [ -z "$CC" ]; then
-        echo "WARN: RECONCILE DID NOT RUN. Could not read kubeadm-config after waiting 120s for the apiserver."
-        echo "WARN: the leader-election tuning will NOT survive the next kubeadm upgrade. Re-apply the rbac stack once the control plane is healthy."
-      else
-        printf '%s' "$CC" > /tmp/kubeadm-cc-leader.yaml
-        sudo python3 -c "
-import sys
-import yaml
-
-FLAGS = {
-    'leader-elect-lease-duration': '60s',
-    'leader-elect-renew-deadline': '45s',
-    'leader-elect-retry-period': '15s',
-}
-
-cc = yaml.safe_load(open('/tmp/kubeadm-cc-leader.yaml'))
-changed = False
-for component in ('controllerManager', 'scheduler'):
-    section = cc.get(component) or {}
-    args = section.get('extraArgs') or []
-    have = dict((a['name'], a['value']) for a in args)
-    if all(have.get(k) == v for k, v in FLAGS.items()):
-        continue
-    changed = True
-    section['extraArgs'] = [a for a in args if a['name'] not in FLAGS] + [
-        {'name': k, 'value': v} for k, v in sorted(FLAGS.items())]
-    cc[component] = section
-
-# Exit 10 means nothing to do, so the shell below can tell it from a failure.
-if not changed:
-    print('kubeadm-config already carries the leader-election flags (no drift)')
-    sys.exit(10)
-with open('/tmp/kubeadm-cc-leader-new.yaml', 'w') as f:
-    yaml.safe_dump(cc, f, default_flow_style=False, sort_keys=False)
-print('kubeadm-config rewritten with the leader-election flags')
-"
-        RC=$?
-        if [ "$RC" -eq 10 ]; then
-          :
-        elif [ "$RC" -eq 0 ] && sudo kubeadm init phase upload-config kubeadm --config /tmp/kubeadm-cc-leader-new.yaml; then
-          echo "kubeadm-config reconciled: the leader-election tuning survives the next control-plane upgrade"
-        else
-          echo "WARN: kubeadm-config reconcile failed; re-apply this stack after the next kubeadm upgrade"
-        fi
-        sudo rm -f /tmp/kubeadm-cc-leader.yaml /tmp/kubeadm-cc-leader-new.yaml
-      fi
-      SCRIPT
+      "echo '${base64encode(local.control_plane_flags_remote_script)}' | base64 -d | bash",
     ]
   }
 
@@ -202,10 +242,10 @@ print('kubeadm-config rewritten with the leader-election flags')
   # first one's change.
   depends_on = [null_resource.etcd_tuning]
 
-  # kubeadm_config_reconcile was added with the kubeadm-config step on
-  # 2026-09-26. Changing it re-runs both steps once: the manifests get back the
-  # flags the 09-16 upgrade dropped, and kubeadm-config learns them.
-  triggers = merge(local.leader_election_flags, {
-    kubeadm_config_reconcile = "v1"
-  })
+  # Only the flags. An edit to the script alone does not restart the two
+  # components on a routine CI apply.
+  triggers = {
+    components = jsonencode({ for s, c in local.control_plane_components : c.manifest => c.set })
+    removed    = join(",", local.control_plane_flags_removed)
+  }
 }

@@ -9,8 +9,8 @@
 # etcd writes, measured with an etcd watch on 2026-12-27. Every etcd write is a
 # WAL fsync on k8s-master's system disk, which sits on the R730's HDDs.
 #
-# New values follow the control plane's (stacks/rbac/modules/rbac/
-# leader-election-tuning.tf): lease 60s, renew deadline 45s, retry 15s.
+# New values follow what the control plane ran from 2026-09 until its leader
+# election was turned off: lease 60s, renew deadline 45s, retry 15s.
 # client-go needs lease > renew deadline > retry * 1.2: 60 > 45 > 18. Each
 # sidecar then renews every 15 s. Cost: if the leader pod dies, the other
 # replica waits up to 60 s, not 15 s, before it provisions, resizes or
