@@ -169,8 +169,11 @@ reference.
 CronJob `immich/postgresql-restore-test`, Friday 13:00 UTC, the day after the
 base. The `restore` init container mounts every copy read-only and:
 
-- takes the newest complete base from the host copy, or from the Synology
-  copy (`/volume1/Backup/Viki/nfs/immich`) on the first Friday of a month;
+- takes the newest complete base from the host copy, or on the first Friday
+  of a month from the Synology's copy, which host timer `immich-synology-pull`
+  (`scripts/immich-synology-pull.sh`, 12:00 UTC that day) pulls back over
+  SSH into `/srv/nfs/immich-synology-copy/` (the cluster cannot mount the
+  Synology's Backup share: its NFS export squashes every uid);
 - picks the newest marker of CronJob `postgresql-archive-probe` (every
   15 min, database `verify_probe`) that was written after the base and whose
   WAL segment is in that copy, and replays to its xid with
@@ -193,7 +196,7 @@ kubectl -n immich create job --from=cronjob/postgresql-restore-test restore-test
 kubectl -n immich logs -f job/restore-test-manual -c restore
 ```
 
-To test the Synology copy on another day, create the Job from the CronJob's
+To test the Synology copy on another day, run `systemctl start immich-synology-pull` on the PVE host, then create the Job from the CronJob's
 template with `SOURCE=synology` added to the `restore` container's env
 (`kubectl -n immich get cronjob postgresql-restore-test -o json`, edit, `kubectl create -f -`).
 A failed run leaves its log in the Job until the next run replaces it; the

@@ -74,6 +74,9 @@ variables:
     - 'scripts/vm300-restic-prune.sh'
     - 'scripts/vm300-restic-prune.service'
     - 'scripts/vm300-restic-prune.timer'
+    - 'scripts/immich-synology-pull.sh'
+    - 'scripts/immich-synology-pull.service'
+    - 'scripts/immich-synology-pull.timer'
 
 when:
     # A bare `event: manual` matches EVERY manual pipeline, so a trigger meant

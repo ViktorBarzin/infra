@@ -1,0 +1,11 @@
+[Unit]
+Description=Pull the Synology's copy of the Immich Postgres archive for the monthly restore test
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/immich-synology-pull
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=immich-synology-pull
+TimeoutStartSec=1800

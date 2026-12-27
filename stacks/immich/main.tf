@@ -142,17 +142,18 @@ module "nfs_postgresql_base" {
   nfs_path   = "/srv/nfs/immich/postgresql-base"
 }
 
-# The Synology's copy of /srv/nfs/immich (offsite-sync Step 2), read-only,
-# for the monthly restore test from the off-host copy. /volume1/Backup is
-# exported to the node subnet; the copied files are mode 777.
+# The Synology's copy of the archive folders, pulled back to the host by
+# immich-synology-pull (scripts/, first Friday 12:00 UTC) for the monthly
+# restore test from the off-host copy. The cluster cannot mount the
+# Synology's Backup share: its export squashes every uid. Every restore-test
+# pod mounts it, so the directory exists from the start, made by hand once:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich-synology-copy && chown 999:33 /srv/nfs/immich-synology-copy && chmod 2770 /srv/nfs/immich-synology-copy'
 module "nfs_synology_immich_copy" {
-  source             = "../../modules/kubernetes/nfs_volume"
-  name               = "immich-synology-copy"
-  namespace          = kubernetes_namespace.immich.metadata[0].name
-  nfs_server         = "192.168.1.13"
-  nfs_version        = "4"
-  nfs_path           = "/volume1/Backup/Viki/nfs/immich"
-  storage_class_name = "nfs-synology"
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-synology-pulled"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich-synology-copy"
 }
 
 # Scripts of the base backup, archive probe and restore test CronJobs. A ConfigMap apart
