@@ -23,7 +23,11 @@ which starts infra's `.woodpecker/ci-route.yml` → it dispatches GHA
 `.github/workflows/build.yml` (committed on Forgejo, mirrors over; no `on.push`,
 only `workflow_dispatch` with input `runner`) on GitHub's runners, or on
 one-shot homelab runners when the private minutes are used up
-(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). Feature
+(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). On a
+homelab runner the work folder and Docker-in-Docker's data sit in memory
+emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
+4Gi each), so a step name change in `.woodpecker/gha-runner.yml` (`run-jobs`,
+`docker`) must change that policy too. Feature
 branches mirror but build/deploy nothing — the safety valve. A new workflow
 gets a route step in `.woodpecker/build.yml`, never an `on.push`, and a new
 repo's Woodpecker id goes into `woodpecker_api_token` in

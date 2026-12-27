@@ -8,10 +8,11 @@
 # Until 2026-12-26 it had one slot, because Docker-in-Docker IO landed on the
 # sdc spindle that also holds etcd, and fallback builds queued behind it (p90
 # 33 minutes, 2026-12-23..26). Now each pipeline volume is on the SAS pool
-# (proxmox-lvm-sas), Docker-in-Docker and the runner work there, and image
-# builds go to buildkitd (buildkitd.tf), so two run at once. A Proxmox CSI
-# volume attaches to one node, and a pipeline's service and steps must share
-# it, so every pod of this agent runs on one CI node.
+# (proxmox-lvm-sas), image builds go to buildkitd (buildkitd.tf), and since
+# 2026-12-27 the gha-runner pipeline keeps the runner's work folder and
+# Docker-in-Docker's data in memory (gha_runner_scratch.tf), so two run at
+# once. A Proxmox CSI volume attaches to one node, and a pipeline's service
+# and steps must share it, so every pod of this agent runs on one CI node.
 #
 # The chart (3.7.5) renders one agent StatefulSet with one set of env, so this
 # agent is its own resource with the same settings as the chart agents.
@@ -83,8 +84,11 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             name  = "WOODPECKER_BACKEND_K8S_STORAGE_CLASS"
             value = "proxmox-lvm-sas"
           }
-          # Holds Docker-in-Docker's images and the runner's checkout; thin, so
-          # only what a pipeline writes is allocated.
+          # The workspace of every workflow this agent runs. A gha-runner
+          # pipeline writes almost nothing here (2 MB measured on 2026-12-27);
+          # the infra pipelines it also takes clone here. Formatting the new
+          # volume writes about 0.9 GB (inode tables and journal), so the
+          # size sets that cost.
           env {
             name  = "WOODPECKER_BACKEND_K8S_VOLUME_SIZE"
             value = "40G"

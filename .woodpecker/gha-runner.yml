@@ -9,13 +9,16 @@
 # of the repo's homelab jobs waits.
 #
 # Two at a time: the labels below send it only to woodpecker-agent-builder
-# (stacks/woodpecker/builder.tf), which has two slots and puts each pipeline's
-# volume on the SAS pool, not on the sdc disk etcd shares. Docker-in-Docker
-# keeps its data on that volume (--data-root), so images and workflow service
-# containers do not write to sdc. The runner's work folder stays at its
-# default in the runner container: on the volume it broke actions/checkout
-# (through a symlink) and actions/cache restores (cache paths are relative
-# to the workspace, so $HOME must sit three levels above it, as on GitHub). Image builds go to the
+# (stacks/woodpecker/builder.tf), which has two slots. The build scratch is
+# in memory, not on a disk: a Kyverno policy (stacks/woodpecker/
+# gha_runner_scratch.tf) mounts a memory emptyDir at the runner's work folder
+# and at Docker-in-Docker's data root, which hold checkouts, installs, build
+# output, and the images and data of workflow service containers. The work
+# folder keeps its default path: moving it broke actions/checkout (through a
+# symlink) and actions/cache restores (cache paths are relative to the
+# workspace, so $HOME must sit three levels above it, as on GitHub). That
+# memory counts toward each container's limit, so the limits below are the
+# process peak plus the emptyDir's sizeLimit. Image builds go to the
 # shared buildkitd (stacks/woodpecker/buildkitd.tf) when a workflow sees
 # runner=homelab. Docker-in-Docker needs
 # a privileged service, which Woodpecker allows only in a trusted repo.
@@ -42,17 +45,18 @@ services:
     environment:
       DOCKER_TLS_CERTDIR: ""
     # Docker Hub pulls (workflow services such as postgres) go through
-    # the registry VM's pull-through mirror on the LAN.
+    # the registry VM's pull-through mirror on the LAN. /var/lib/docker is
+    # the memory emptyDir (4Gi); the pipeline volume is not mounted here.
     commands:
-      - mkdir -p /woodpecker/dind
       - >-
         dockerd-entrypoint.sh --host=tcp://0.0.0.0:2375 --tls=false
-        --data-root=/woodpecker/dind
+        --data-root=/var/lib/docker
         --registry-mirror=http://10.0.20.10:5000 --insecure-registry=10.0.20.10:5000
     ports:
       - 2375
     backend_options:
       kubernetes:
+        workspaceVolume: false
         resources:
           requests:
             cpu: 500m
@@ -72,14 +76,17 @@ steps:
       - for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 2; done
       - docker info --format 'dind {{.ServerVersion}}'
       - gha-runner
+    # A warm tatkovagradina build peaked at 1,716 MiB RSS (typecheck) and
+    # left 858 MB in the work folder, which now sits in memory: the request
+    # adds 1Gi for it, the limit adds the emptyDir's 4Gi sizeLimit.
     backend_options:
       kubernetes:
         resources:
           requests:
             cpu: 500m
-            memory: 512Mi
+            memory: 1536Mi
           limits:
-            memory: 4Gi
+            memory: 8Gi
 
   - name: notify
     image: alpine:3.20
