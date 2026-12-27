@@ -54,6 +54,7 @@ func buildRegistry() []Command {
 	reg = append(reg, codexBudgetCommands()...)
 	reg = append(reg, maintenanceCommands()...)
 	reg = append(reg, restartCommands()...)
+	reg = append(reg, nodeCommands()...)
 	return reg
 }
 

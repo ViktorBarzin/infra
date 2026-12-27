@@ -28,7 +28,7 @@ homelab version
 | `tf fmt <stack>` | read | `tofu fmt -recursive` on the stack |
 | `tf state <stack> <list\|mv\|rm\|show> [args]` | write | `scripts/tg state ...` for a stack; `fleet rename` moves the ha-fleet state with it |
 | `tf force-unlock <stack> <lock-id>` | write | release a stuck state lock |
-| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
+| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Refuses when a Woodpecker apply pipeline for master's commit is running or queued (push on repo 82, `ci-scheduled` cron or Run now on repo 1, younger than the 2 h pipeline timeout) and the stack is one CI has yet to apply (changed since the last good apply, or pending); it names the pipeline and says `homelab ci watch <sha>`. `HOMELAB_TF_APPLY_IGNORE_CI=1` skips the check for an apply CI will not make; a check that cannot reach Woodpecker or the marker warns and goes ahead. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
 | `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
 | `work land [--verify-cmd "…"] [--no-verify]` | write | merge master in → verify → push `HEAD:master` (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push) |
 | `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout) |
@@ -956,6 +956,16 @@ original flag-based path unchanged, so the webhook handler is unaffected.
 ## Design
 
 See `infra/docs/adr/0004`–`0013` for the architecture decisions.
+
+### Node verbs: drain, test-reboot, uncordon
+
+| Verb | Tier | What it does |
+|---|---|---|
+| `node drain <node> [--dry-run] [--force]` | write | Reads nodes, pods, PVs and PDBs, and simulates the scheduler for the pods the drain evicts (largest memory request first, each on the eligible node with the most free memory; taints, node selector, required node affinity, per-node anti-affinity, local volume pins, CPU, memory and pod count; no preemption). Refuses when a pod fits nowhere, naming it with its requests and a FailedScheduling-style reason, when a PDB other than a CNPG primary's allows 0 disruptions for a pod on the node, and, without `--force`, when a pod has no controller. Claims presence `node:<name>` for 4 h first; a claim another session holds is a refusal and ours is released. Waits up to 10 min for every CNPG cluster to settle, then for each CNPG primary on the node patches the Cluster status to switch over to a ready replica on another node (the patch `kubectl cnpg promote` sends; the plugin is not installed) and waits up to 10 min for `Cluster in healthy state`. If the active Vault pod is on the node, runs `vault operator step-down` and waits for another pod to be active. Then `kubectl cordon` and `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=20m`. A failure before the cordon releases the claim; after it, the node stays cordoned and claimed. `--dry-run` runs the checks only and claims nothing. |
+| `node test-reboot <node>` | write | `node drain`, then `sudo -n systemctl reboot` over ssh to the node's InternalIP, waits up to 20 min for a new boot ID with Ready, then `node uncordon`. |
+| `node uncordon <node>` | write | Notes the unschedulable Pending pods, uncordons, waits up to 10 min for them to schedule (naming any still Pending), and releases `node:<name>`. |
+
+Why: on 2026-12-27 a drain of k8s-node4 left ClickHouse Pending for about 100 min, since no other node had memory room for its requests, and on 2026-12-26 node4 was rebooted with the CNPG primary on it. The CNPG part follows the k8s-version-upgrade chain's lessons (`stacks/k8s-version-upgrade/scripts/upgrade-step.sh`, `drain_node`): wait for ready instances first, and never delete the primary.
 
 ### vm300 verbs — Emo's session on VM 300
 

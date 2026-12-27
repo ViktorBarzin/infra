@@ -918,6 +918,25 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// [agent-friction] 2026-12-27: a drain of k8s-node4 left ClickHouse
+			// Pending for about 100 min (no node had room), and the night
+			// before node4 was rebooted with the CNPG primary on it.
+			Intent:  "drain, cordon, uncordon or test-reboot a Kubernetes node",
+			Use:     "homelab node drain <node> [--dry-run] [--force] | node test-reboot <node> | node uncordon <node>",
+			Instead: "kubectl cordon/drain/uncordon and ssh reboot by hand, which check neither room for the evicted pods nor the CNPG primary",
+			Synonyms: []string{"drain", "cordon", "uncordon", "unschedulable", "evict", "eviction", "node reboot",
+				"reboot a node", "reboot node", "test reboot", "boot test", "kubernetes node", "k8s node", "worker node",
+				"k8s-node1", "k8s-node2", "k8s-node3", "k8s-node4", "k8s-node5", "k8s-master"},
+			Unless: []string{"proxmox", "r730", "pve", "hypervisor"},
+			Detail: []string{
+				"drain claims presence node:<name>, refuses when an evicted pod fits on no other node and names it,",
+				"        switches a CNPG primary on the node to a ready replica and steps Vault down, then drains.",
+				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
+				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
+				"On a cluster near its memory requests most workers fail the room check; --dry-run names the pods.",
+			},
+		},
+		{
 			// 2026-12-23 (ADR-0058): after a host restart about 460 pods
 			// started at once on one HDD mirror, and the cluster took 96 min
 			// to recover.

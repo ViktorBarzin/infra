@@ -1,0 +1,721 @@
+[
+  {
+    "number": 8851,
+    "status": "failure",
+    "event": "manual",
+    "branch": "master",
+    "commit": "687ebc4588b6294f4cfc2be4ec207aea428dc6ea",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-run"
+    },
+    "created": 1798397718
+  },
+  {
+    "number": 8850,
+    "status": "success",
+    "event": "push",
+    "branch": "master",
+    "commit": "687ebc4588b6294f4cfc2be4ec207aea428dc6ea",
+    "message": "Merge remote-tracking branch 'forgejo/master' into wizard/backup-batch",
+    "cron": null,
+    "variables": null,
+    "created": 1798397696
+  },
+  {
+    "number": 8849,
+    "status": "created",
+    "event": "manual",
+    "branch": "master",
+    "commit": "fa9041e548148dbd5c6b07be5f05c71f27cc12a6",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-run"
+    },
+    "created": 1798397688
+  },
+  {
+    "number": 8848,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "e32017fbb8efa9e8dbbecc1477063c01ce0a2257",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "trip-reel"
+    },
+    "created": 1798397482
+  },
+  {
+    "number": 8847,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "486849f0d1f6a941be4a089578bace74495677fc",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "trip-reel",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798397465
+  },
+  {
+    "number": 8846,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "184ca7f2af2098a0f5ab0cc8d61cd5228f34f931",
+    "message": "renovate-rails-redispatch",
+    "cron": "renovate-rails-redispatch",
+    "variables": null,
+    "created": 1798397270
+  },
+  {
+    "number": 8845,
+    "status": "failure",
+    "event": "manual",
+    "branch": "master",
+    "commit": "d8e5a7b155327a05bd6dc3e421111fc0a276e7b9",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-run"
+    },
+    "created": 1798397239
+  },
+  {
+    "number": 8844,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "d8e5a7b155327a05bd6dc3e421111fc0a276e7b9",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "terminal-lobby",
+      "ROUTE_WORKFLOW": "release.yml"
+    },
+    "created": 1798397205
+  },
+  {
+    "number": 8843,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "d8e5a7b155327a05bd6dc3e421111fc0a276e7b9",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "terminal-lobby",
+      "ROUTE_WORKFLOW": "container.yml"
+    },
+    "created": 1798397198
+  },
+  {
+    "number": 8842,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "d8e5a7b155327a05bd6dc3e421111fc0a276e7b9",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "tv"
+    },
+    "created": 1798397138
+  },
+  {
+    "number": 8841,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "d8e5a7b155327a05bd6dc3e421111fc0a276e7b9",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "tv",
+      "ROUTE_WORKFLOW": "server-image.yml"
+    },
+    "created": 1798397123
+  },
+  {
+    "number": 8840,
+    "status": "failure",
+    "event": "manual",
+    "branch": "master",
+    "commit": "9e4aa5bdc684686fda564772266583e1650b3ab5",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "renovate-verify",
+      "RAILS_HANDOFF": "renovate-rails-6402"
+    },
+    "created": 1798396608
+  },
+  {
+    "number": 8839,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "9e4aa5bdc684686fda564772266583e1650b3ab5",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "terminal-lobby-deploy",
+      "VERSION": "0.142.48"
+    },
+    "created": 1798396569
+  },
+  {
+    "number": 8838,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "e0940959e21f9e17049d82714748cd753dcf3fc0",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "APP": "k8s-portal",
+      "IMAGE_DIGEST": "",
+      "IMAGE_TAG": "e0940959e21f9e17049d82714748cd753dcf3fc0",
+      "PIPELINE": "first-party-deploy"
+    },
+    "created": 1798396433
+  },
+  {
+    "number": 8837,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "e0940959e21f9e17049d82714748cd753dcf3fc0",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "APP": "pages-publish",
+      "IMAGE_DIGEST": "",
+      "IMAGE_TAG": "eb85271d8b7130221439bef841be65f31eef5c77",
+      "PIPELINE": "first-party-deploy"
+    },
+    "created": 1798396421
+  },
+  {
+    "number": 8836,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "recruiter-responder"
+    },
+    "created": 1798396377
+  },
+  {
+    "number": 8835,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "APP": "trading-bot",
+      "IMAGE_TAG": "0.1.116",
+      "PIPELINE": "first-party-deploy"
+    },
+    "created": 1798396341
+  },
+  {
+    "number": 8834,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "terminal-lobby",
+      "ROUTE_WORKFLOW": "release.yml"
+    },
+    "created": 1798396234
+  },
+  {
+    "number": 8833,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "terminal-lobby",
+      "ROUTE_WORKFLOW": "container.yml"
+    },
+    "created": 1798396227
+  },
+  {
+    "number": 8832,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "tatkovagradina"
+    },
+    "created": 1798396203
+  },
+  {
+    "number": 8831,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "ec0bdf9bd679bca93687bc05eec91369d054cc5d",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "tatkovagradina",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798396164
+  },
+  {
+    "number": 8830,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bb03a034d75b026aa17fbc30e894be9b2a472795",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "trading"
+    },
+    "created": 1798395970
+  },
+  {
+    "number": 8829,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "037b9567bf6a37f786e4c2ce7a7d95213125fe79",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "job-hunter"
+    },
+    "created": 1798395577
+  },
+  {
+    "number": 8828,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "037b9567bf6a37f786e4c2ce7a7d95213125fe79",
+    "message": "router-provision",
+    "cron": "router-provision",
+    "variables": null,
+    "created": 1798395470
+  },
+  {
+    "number": 8827,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "037b9567bf6a37f786e4c2ce7a7d95213125fe79",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "hermes-agent"
+    },
+    "created": 1798394946
+  },
+  {
+    "number": 8826,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "037b9567bf6a37f786e4c2ce7a7d95213125fe79",
+    "message": "ci-scheduled",
+    "cron": "ci-scheduled",
+    "variables": null,
+    "created": 1798394870
+  },
+  {
+    "number": 8825,
+    "status": "running",
+    "event": "cron",
+    "branch": "master",
+    "commit": "62b7e6b0de3d3f84e02b2ce0236807a2bdd17efd",
+    "message": "drift-detection",
+    "cron": "drift-detection",
+    "variables": null,
+    "created": 1798394536
+  },
+  {
+    "number": 8824,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "7cdae39cd8f3bb1df359288e031d90ba7c4b7cc6",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "claude-agent-service",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798393929
+  },
+  {
+    "number": 8823,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "68eaebfaa9276385f4d39530746256b7ad888cf8",
+    "message": "renovate-rails-redispatch",
+    "cron": "renovate-rails-redispatch",
+    "variables": null,
+    "created": 1798393670
+  },
+  {
+    "number": 8822,
+    "status": "success",
+    "event": "push",
+    "branch": "master",
+    "commit": "68eaebfaa9276385f4d39530746256b7ad888cf8",
+    "message": "Merge remote-tracking branch 'forgejo/master' into wizard/nightly-chain-api-errors",
+    "cron": null,
+    "variables": null,
+    "created": 1798393590
+  },
+  {
+    "number": 8821,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "chesscom-streak"
+    },
+    "created": 1798392516
+  },
+  {
+    "number": 8820,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "crowdsec_web",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798392451
+  },
+  {
+    "number": 8819,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "kms-website",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798392434
+  },
+  {
+    "number": 8818,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "wealth"
+    },
+    "created": 1798392393
+  },
+  {
+    "number": 8817,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "wa-bot"
+    },
+    "created": 1798392358
+  },
+  {
+    "number": 8816,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "chesscom-streak",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798392337
+  },
+  {
+    "number": 8815,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "stremio-nvenc",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798392333
+  },
+  {
+    "number": 8814,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "17ec4170caf4f989abadbf3f945e8f1c43aa2cac",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "claude-agent-service",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798392318
+  },
+  {
+    "number": 8813,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "c7215cf6e3befed0201e6bb8dde86b283f7aed07",
+    "message": "router-provision",
+    "cron": "router-provision",
+    "variables": null,
+    "created": 1798391870
+  },
+  {
+    "number": 8812,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "c7215cf6e3befed0201e6bb8dde86b283f7aed07",
+    "message": "ci-scheduled",
+    "cron": "ci-scheduled",
+    "variables": null,
+    "created": 1798391270
+  },
+  {
+    "number": 8811,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "wealth",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798390621
+  },
+  {
+    "number": 8810,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "Website",
+      "ROUTE_WORKFLOW": "build-and-deploy.yml"
+    },
+    "created": 1798390598
+  },
+  {
+    "number": 8809,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "x402-gateway",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798390372
+  },
+  {
+    "number": 8808,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-route",
+      "ROUTE_FORCE": "",
+      "ROUTE_REF": "master",
+      "ROUTE_REPO": "wa-bot",
+      "ROUTE_WORKFLOW": "build.yml"
+    },
+    "created": 1798390341
+  },
+  {
+    "number": 8807,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "ci-run"
+    },
+    "created": 1798390328
+  },
+  {
+    "number": 8806,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "bc486e21e32174b04e31aa14790b78646b85cc5e",
+    "message": "renovate-rails-redispatch",
+    "cron": "renovate-rails-redispatch",
+    "variables": null,
+    "created": 1798390070
+  },
+  {
+    "number": 8805,
+    "status": "success",
+    "event": "cron",
+    "branch": "master",
+    "commit": "3b5c4efd1ff4a3066a22e14e04ecc89037d34ad5",
+    "message": "router-provision",
+    "cron": "router-provision",
+    "variables": null,
+    "created": 1798388270
+  },
+  {
+    "number": 8804,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "96bb4468b75b393c355b981175ce0e9320f84603",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "health"
+    },
+    "created": 1798388011
+  },
+  {
+    "number": 8803,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "96bb4468b75b393c355b981175ce0e9320f84603",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "goldmane-edge-aggregator"
+    },
+    "created": 1798387949
+  },
+  {
+    "number": 8802,
+    "status": "success",
+    "event": "manual",
+    "branch": "master",
+    "commit": "6ecfd8a20a5290e73831bcaf7a69cf1356a825be",
+    "message": "MANUAL PIPELINE @ master",
+    "cron": null,
+    "variables": {
+      "PIPELINE": "gha-runner",
+      "RUNNER_REPO": "payslip-ingest"
+    },
+    "created": 1798387819
+  }
+]
