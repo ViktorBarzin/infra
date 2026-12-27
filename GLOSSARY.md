@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, the shared Postgres, node disk load and router configuration; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load and router configuration; add other areas as their terms settle.
 
 ## Language
 
@@ -612,16 +612,6 @@ _Avoid_: consumer, client
 **Blast radius**:
 The set of **Dependents** a change or outage of one **Service** can reach.
 
-
-### Shared Postgres
-
-**Pooler**:
-The one service in front of the shared Postgres that apps connect to. It lends each transaction one of a few server connections, so an app's idle connections cost Postgres nothing.
-_Avoid_: bouncer, proxy, PgBouncer (the product)
-
-**Direct connection**:
-A connection to the shared Postgres that bypasses the **Pooler**, for work that must keep one server session throughout: backups, migrations, change notifications and session locks.
-_Avoid_: raw connection, primary connection
 
 ### Node disk load
 
