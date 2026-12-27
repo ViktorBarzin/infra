@@ -1,5 +1,7 @@
 # Runbook: t3 version — gated release tracker (freeze / revert / roll back)
 
+> **Since the T3 user service (2026-12-28)** each user's T3 updates through upstream's launcher and `t3-update`, and `t3-autoupdate` stands down while `/etc/t3-serve/service-mode` is `user`: `docs/runbooks/t3-user-service.md`. This runbook covers `t3-serve@` users and the 7-day rollback window.
+
 t3 on the devvm **auto-tracks the `latest` npm dist-tag** (Viktor, 2026-09-06;
 it tracked `nightly` from 2026-06-16, and was pinned before that), via the daily
 `agent-update` timer, which runs the Claude Code, codex, pi and t3 updaters in

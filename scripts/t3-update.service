@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring each user's T3 user service to the newest stable release, one user at a time
+Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/master/docs/runbooks/t3-user-service.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/t3-update
+Nice=10
+# A large database takes a full copy per update (ext4, no reflink).
+TimeoutStartSec=2h

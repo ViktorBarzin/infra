@@ -117,6 +117,7 @@ pairs. Loki labels them with the unit, so the calibration query is:
 """
 
 import collections
+import glob
 import json
 import os
 import pwd
@@ -150,6 +151,11 @@ SLICE_UID = re.compile(r"/user-(\d+)\.slice(?:/|$)")
 # systemd's escape for the dash stays a literal backslash sequence.
 T3_UNIT = re.compile(
     r"^/system\.slice/system-t3\\x2dserve\.slice/t3-serve@([^/]+)\.service(?:/|$)")
+# The same, run as the T3 user service (2026-12-27): upstream's t3code.service
+# in the user's own systemd, inside their login slice. Group 1 is the uid.
+T3_USER_UNIT = re.compile(
+    r"^/user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice/t3code\.service(?:/|$)")
+T3_USER_UNIT_GLOB = "user-*.slice/user@*.service/app.slice/t3code.service"
 USER_SLICE_DIR = re.compile(r"^user-(\d+)\.slice$")
 T3_UNIT_DIR = re.compile(r"^t3-serve@([^/]+)\.service$")
 LS_RECURSIVE = re.compile(r"^-[A-Za-z]*R")
@@ -296,6 +302,17 @@ def is_scanner(argv):
     return False
 
 
+def t3_owner(cgroup, uid_name):
+    """The OS user whose T3 server or agent runs in cgroup, else None."""
+    m = T3_UNIT.match(cgroup)
+    if m:
+        return m.group(1)
+    m = T3_USER_UNIT.match(cgroup)
+    if m:
+        return uid_name(int(m.group(1)))
+    return None
+
+
 def in_scope(cgroup):
     """A cgroup holding one user's work: their login slice or their T3 unit."""
     return cgroup.startswith("/user.slice/") or bool(T3_UNIT.match(cgroup))
@@ -327,9 +344,9 @@ class Proc:
         return int(m.group(1)) if m else -1
 
     def owner(self, uid_name):
-        m = T3_UNIT.match(self.cgroup)
-        if m:
-            return "t3:" + m.group(1)
+        t3 = t3_owner(self.cgroup, uid_name)
+        if t3 is not None:
+            return "t3:" + t3
         return uid_name(self.uid) if self.uid >= 0 else "-"
 
     def cmd(self, limit=200):
@@ -535,8 +552,8 @@ class Guard:
 
     def read_thread(self, p):
         """(thread id, user, port) for a process an agent in T3 started."""
-        m = T3_UNIT.match(p.cgroup)
-        if not m:
+        user = t3_owner(p.cgroup, self.uid_name)
+        if user is None:
             return None
         try:
             raw = read_file(os.path.join(self.cfg.proc_root, str(p.pid), "environ"))
@@ -550,7 +567,7 @@ class Guard:
             port = int(env.get("T3_PORT") or 3773)
         except ValueError:
             port = 3773
-        return thread, m.group(1), port
+        return thread, user, port
 
     def attribute_threads(self, now, procs, seen):
         """Add what each process read since the last sweep to its thread."""
@@ -638,17 +655,28 @@ class Guard:
                 return False
         return False
 
+    def t3_units(self):
+        """(name, path) of every T3 unit: the t3-serve@ system units, and each
+        user's t3code.service. The user service sits inside the login slice,
+        so the clamp on that slice already covers it once; only the agent
+        split is done here."""
+        out = []
+        try:
+            for name in os.listdir(self.cfg.t3_root):
+                if T3_UNIT_DIR.match(name):
+                    out.append((name, os.path.join(self.cfg.t3_root, name)))
+        except OSError:
+            pass
+        for path in glob.glob(os.path.join(self.cfg.clamp_root, T3_USER_UNIT_GLOB)):
+            out.append((os.path.relpath(path, self.cfg.clamp_root), path))
+        return sorted(out)
+
     def place_t3_agents(self):
         if self.cfg.dry_run:
             return
-        try:
-            names = os.listdir(self.cfg.t3_root)
-        except OSError:
-            return
-        for name in names:
-            unit = os.path.join(self.cfg.t3_root, name)
+        for name, unit in self.t3_units():
             server = os.path.join(unit, "server")
-            if not T3_UNIT_DIR.match(name) or not os.path.isdir(server):
+            if not os.path.isdir(server):
                 continue
             agents = os.path.join(unit, "agents")
             try:

@@ -87,10 +87,21 @@ main() {
   last_good="$(tr -d '[:space:]' <"$LAST_GOOD_FILE" 2>/dev/null)"
   [ -n "$last_good" ] || last_good="$target"
 
-  for unit in $(systemctl list-units --type=service --state=running --no-legend 't3-serve@*' 2>/dev/null | awk '{print $1}'); do
-    u="$(printf '%s' "$unit" | sed -n 's/^t3-serve@\(.*\)\.service$/\1/p')"; [ -n "$u" ] || continue
-    port=""
-    [ -r "/etc/t3-serve/$u.env" ] && port="$(parse_port <"/etc/t3-serve/$u.env")"
+  local kind
+  # Each user's T3: the running t3-serve@ system units, and t3code.service of
+  # every user on the user service (t3-user-service.sh).
+  while read -r kind u; do
+    [ -n "$u" ] || continue
+    if [ "$kind" = user ]; then
+      unit="$T3U_UNIT"
+      # The launcher is trial-starting an update or has a restart queued: a
+      # dead port is expected, and a restart here would cut its rollback short.
+      if t3u_update_pending "$u"; then rm -f "$WD_STATE_DIR/$u.fails"; continue; fi
+      port="$(t3u_port "$u")"
+    else
+      unit="t3-serve@$u.service"; port=""
+      [ -r "/etc/t3-serve/$u.env" ] && port="$(parse_port <"/etc/t3-serve/$u.env")"
+    fi
     [ -n "$port" ] || { LOG "no T3_PORT for $u in /etc/t3-serve/$u.env — skipping (provisioning problem, not a wedge)"; continue; }
 
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time "$WD_PROBE_TIMEOUT" "http://127.0.0.1:$port/" 2>/dev/null)"; rc=$?
@@ -102,35 +113,62 @@ main() {
     case "$rc" in 7) reason="connection-refused";; 28) reason="timeout";; *) reason="http=$code(curl=$rc)";; esac
 
     now="$(date +%s)"
-    started="$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null)" +%s 2>/dev/null || echo '')"
+    started="$(date -d "$(unit_ctl "$kind" "$u" show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null)" +%s 2>/dev/null || echo '')"
     if [ -n "$started" ]; then uptime=$((now - started)); else uptime=""; fi
     if [ -f "$WD_STATE_DIR/$u.restarts" ]; then
       recent="$(restarts_in_window "$now" <"$WD_STATE_DIR/$u.restarts")"
     else
       recent=0
     fi
-    LOG "probe FAILED for $unit (port=$port reason=$reason consecutive=$fails uptime=${uptime:-?}s recent_restarts=$recent)"
+    LOG "probe FAILED for $u's $unit (port=$port reason=$reason consecutive=$fails uptime=${uptime:-?}s recent_restarts=$recent)"
 
-    gate_should_restart "$(systemctl is-active "$unit" 2>/dev/null)" "$uptime" "$fails" "$recent"
+    gate_should_restart "$(unit_ctl "$kind" "$u" is-active "$unit" 2>/dev/null)" "$uptime" "$fails" "$recent"
     case $? in
       0) : ;;
-      2) LOG "WATCHDOG-EXHAUSTED: $unit still unhealthy but hit the flap cap ($WD_MAX_RESTARTS restarts/${WD_WINDOW_SECONDS}s) — standing down, human needed"; continue ;;
+      2) LOG "WATCHDOG-EXHAUSTED: $u's $unit still unhealthy but hit the flap cap ($WD_MAX_RESTARTS restarts/${WD_WINDOW_SECONDS}s) — standing down, human needed"; continue ;;
       *) continue ;;
     esac
 
     printf '%s\n' "$now" >>"$WD_STATE_DIR/$u.restarts"   # cap counts ATTEMPTS
-    if ! backup_user "$u" >/dev/null; then
-      # Unlike t3-migrate-idle (healthy instance, waiting is free) we proceed:
-      # the instance is DOWN; recovery-restore degrades to an older snapshot.
-      LOG "WARN: pre-restart backup FAILED for $u — proceeding anyway (instance is down)"
-    fi
-    if safe_restart_unit "$unit" "$u"; then
-      LOG "WATCHDOG: restarted $unit (reason=$reason) — recovered, pairing verified"
+    if [ "$kind" = user ]; then
+      # The user service has no rollback here: its launcher snapshots and rolls
+      # back updates itself, and a plain restart re-runs the release it chose.
+      if unit_ctl user "$u" restart "$unit"; then
+        LOG "WATCHDOG: restarted $u's $unit (reason=$reason)"
+      else
+        LOG "WATCHDOG: restart of $u's $unit FAILED (reason=$reason)"
+      fi
     else
-      LOG "WATCHDOG: restart of $unit FAILED verification — safe_restart_unit ran recovery (DB restore + freeze); see its log lines"
+      if ! backup_user "$u" >/dev/null; then
+        # Unlike t3-migrate-idle (healthy instance, waiting is free) we proceed:
+        # the instance is DOWN; recovery-restore degrades to an older snapshot.
+        LOG "WARN: pre-restart backup FAILED for $u — proceeding anyway (instance is down)"
+      fi
+      if safe_restart_unit "$unit" "$u"; then
+        LOG "WATCHDOG: restarted $unit (reason=$reason) — recovered, pairing verified"
+      else
+        LOG "WATCHDOG: restart of $unit FAILED verification — safe_restart_unit ran recovery (DB restore + freeze); see its log lines"
+      fi
     fi
     rm -f "$WD_STATE_DIR/$u.fails"   # fresh process gets a clean slate + grace window
+  done < <(instances)
+}
+
+# instances: "system <user>" per running t3-serve@ unit, "user <user>" per
+# user whose t3code.service is installed and active.
+instances() {
+  systemctl list-units --type=service --state=running --no-legend 't3-serve@*' 2>/dev/null \
+    | awk '{print $1}' | sed -n 's/^t3-serve@\(.*\)\.service$/system \1/p'
+  local u
+  for u in $(osusers); do
+    t3u_installed "$u" && t3u_ctl "$u" is-active --quiet "$T3U_UNIT" 2>/dev/null && echo "user $u"
   done
+}
+
+# unit_ctl <system|user> <user> <systemctl args...>
+unit_ctl() {
+  local kind="$1" u="$2"; shift 2
+  if [ "$kind" = user ]; then t3u_ctl "$u" "$@"; else systemctl "$@"; fi
 }
 
 # main-guard: run only when executed, not when sourced (tests source this file).

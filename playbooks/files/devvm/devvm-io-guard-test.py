@@ -39,6 +39,9 @@ SYSTEM = "/system.slice/docker.service"
 # unit per user. The cgroup path keeps systemd's escape for the dash literally.
 T3_UNIT = "/system.slice/system-t3\\x2dserve.slice/t3-serve@wizard.service"
 T3_EMO = "/system.slice/system-t3\\x2dserve.slice/t3-serve@emo.service"
+# The T3 user service (2026-12-27): upstream's t3code.service in the user's
+# own systemd, inside their login slice.
+T3_USER = "/user.slice/user-1000.slice/user@1000.service/app.slice/t3code.service"
 CLAUDE = "/home/wizard/.local/share/claude/versions/2.3.1"
 MB = 1024 * 1024
 
@@ -448,6 +451,23 @@ class Stages(unittest.TestCase):
         with open(os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
                                "cgroup.subtree_control")) as fh:
             self.assertIn("+io", fh.read())
+
+    def test_agents_of_the_t3_user_service_are_split_too(self):
+        self.box.t3(T3_USER)
+        self.box.t3_split(T3_USER)
+        server = T3_USER + "/server"
+        self.box.proc_add(600, ["t3", "serve"], server)
+        self.box.proc_add(601, ["claude"], server, ppid=600,
+                          environ={"T3CODE_THREAD_ID": "thread-b"})
+        g = self.box.guard()
+        self.run_until(g, 0, 2)
+        self.assertEqual(self.box.procs_in(T3_USER + "/agents"), {601})
+
+    def test_the_t3_user_service_belongs_to_its_user(self):
+        self.assertEqual(G.t3_owner(T3_USER + "/agents", lambda uid: "wizard"), "wizard")
+        self.assertEqual(G.t3_owner(T3_UNIT, lambda uid: "x"), "wizard")
+        self.assertIsNone(G.t3_owner("/user.slice/user-1000.slice/session-3.scope",
+                                     lambda uid: "wizard"))
 
     def test_an_unsplit_t3_unit_is_left_alone(self):
         self.box.t3(T3_UNIT)

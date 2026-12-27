@@ -20,35 +20,13 @@ QUIET_SECONDS="${T3_MIGRATE_QUIET_SECONDS:-900}"   # required idle before a rest
 MAX_DEFER_SECONDS="${T3_MIGRATE_MAX_DEFER_SECONDS:-86400}"
 DRY_RUN="${T3_DRY_RUN:-0}"
 
-# pure logic: is it safe given <active_turns> and <idle_seconds>? fail closed.
-gate_is_safe() {
-  local active="$1" idle="$2"
-  case "$active" in ''|*[!0-9]*) return 1;; esac     # unparseable/empty active -> unsafe
-  [ "$active" -eq 0 ] || return 1                     # a turn is running -> unsafe
-  [ -z "$idle" ] && return 0                          # no threads at all -> safe
-  case "$idle" in ''|*[!0-9-]*) return 1;; esac       # non-numeric -> unsafe
-  [ "$idle" -ge "$QUIET_SECONDS" ]                    # negative or < quiet -> unsafe
-}
+# gate_is_safe and gate_query (the busy gate) come from t3-user-service.sh,
+# which t3-safe-restart.sh sources.
 
 # defer_overdue <seconds since the first deferral>: force the restart now?
 defer_overdue() {
   case "$1" in ''|*[!0-9]*) return 1;; esac
   [ "$MAX_DEFER_SECONDS" -gt 0 ] && [ "$1" -ge "$MAX_DEFER_SECONDS" ]
-}
-
-# query a state.sqlite (path or file: URI). Echoes "<active_turns>|<idle_seconds>".
-# idle_seconds is empty when there are no rows. Normalizes ISO 'T'/'Z' for julianday.
-# active_turns adds the v2 threads with a live run (statev2.sqlite since 0.1.0)
-# to the v1 sessions table, which v2 no longer keeps current.
-gate_query() {
-  local db="$1" row v2
-  row="$(sqlite3 -batch -noheader -separator '|' "$db" \
-    "SELECT
-       (SELECT count(*) FROM projection_thread_sessions WHERE active_turn_id IS NOT NULL),
-       CAST((julianday('now') - julianday(replace(replace(max(updated_at),'T',' '),'Z',''))) * 86400 AS INT)
-     FROM projection_thread_sessions;")" || return 1
-  v2="$(active_threads_query "$db" | grep -c .)"
-  printf '%s|%s\n' "$(( ${row%%|*} + v2 ))" "${row#*|}"
 }
 
 # safe_to_restart <user>: wire runuser + the user's DB into gate_query/gate_is_safe.

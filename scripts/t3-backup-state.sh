@@ -22,7 +22,10 @@ LOG() { logger -t t3-backup-state "$*"; echo "t3-backup-state: $*"; }
 
 ts=$(date +%Y%m%d-%H%M%S)
 # RHS of each non-comment "authentik=os_user" line = an OS user owning a ~/.t3.
+# Named users only (t3-cutover-user-service backs up one user before it moves them).
+if [[ $# -gt 0 ]]; then users=("$@"); else
 mapfile -t users < <(awk -F= '!/^[[:space:]]*#/ && NF==2 { gsub(/[[:space:]]/,"",$2); print $2 }' "$MAP" 2>/dev/null | sort -u)
+fi
 [[ ${#users[@]} -gt 0 ]] || { LOG "no users in $MAP; nothing to back up"; exit 0; }
 
 rc=0
