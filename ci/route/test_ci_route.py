@@ -23,9 +23,11 @@ def load(name):
 class FakeGitHub:
     """Answers the calls ci_route makes, from fixtures and per-test values."""
 
-    def __init__(self, private=("wealth", "tv"), runs=None, jobs=None, annotations=None):
+    def __init__(self, private=("wealth", "tv"), runs=None, jobs=None, annotations=None, tips=None, sha_runs=None):
         self.private = set(private)
         self.runs = runs or []
+        self.tips = tips or {"master": "71d10b2eaade38ec6ffa56f742edf50240adaeda"}
+        self.sha_runs = sha_runs or []
         self.jobs = jobs or {}
         self.annotations = annotations or {}
         self.dispatched = []
@@ -42,6 +44,11 @@ class FakeGitHub:
             owner, name = path.split("/")[2:4]
             full = name if owner == "ViktorBarzin" else f"{owner}/{name}"
             return {"name": name, "private": full in self.private}
+        if "/commits/" in path:
+            return {"sha": self.tips[path.split("/commits/")[1]]}
+        if "/actions/workflows/" in path and "/runs?head_sha=" in path:
+            sha = parse_qs(urlsplit(path).query)["head_sha"][0]
+            return {"workflow_runs": [r for r in self.sha_runs if r["head_sha"] == sha]}
         if "/actions/workflows/" in path and path.endswith("/runs?event=workflow_dispatch&per_page=5"):
             return {"workflow_runs": self.runs}
         if "/actions/runs/" in path and path.endswith("/jobs"):
@@ -294,6 +301,128 @@ class Request(unittest.TestCase):
                 }
             ],
         )
+
+
+TIP = "71d10b2eaade38ec6ffa56f742edf50240adaeda"
+
+
+def run_at(sha=TIP, branch="master", status="in_progress", conclusion=None, run_id=52097581527):
+    return {"id": run_id, "head_sha": sha, "head_branch": branch, "status": status, "conclusion": conclusion,
+            "html_url": f"https://github.com/ViktorBarzin/tv/actions/runs/{run_id}"}
+
+
+class AlreadyBuilding(unittest.TestCase):
+    """workflow_dispatch builds the ref's tip, so a second route while a run
+    of that tip is queued or running would build the same commit twice
+    (December 2026: two pushes seconds apart, or a push followed by
+    `homelab deploy tv --tv`; 31 such pairs)."""
+
+    def setUp(self):
+        self.started = []
+
+    def route(self, gh, building, minutes=0, force=None):
+        return ci_route.route(
+            gh,
+            repo="tv",
+            workflow="android.yml",
+            ref="master",
+            minutes_used=lambda: minutes,
+            watch=lambda *a: False,
+            start_runner=lambda r: self.started.append(r),
+            force=force,
+            building=building,
+        )
+
+    def test_a_run_building_the_tip_is_not_dispatched_again(self):
+        gh = FakeGitHub(private={"tv"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            where = self.route(gh, building=lambda: run_at(), force="hosted-only")
+        self.assertEqual(where, "already-building")
+        self.assertEqual(gh.dispatched, [])
+        self.assertEqual(self.started, [])
+        self.assertIn("run 52097581527 is already building 71d10b2e", out.getvalue())
+
+    def test_at_the_gate_a_run_building_the_tip_starts_no_runner(self):
+        gh = FakeGitHub(private={"tv"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            where = self.route(gh, building=lambda: run_at(), minutes=ci_route.GATE_MINUTES)
+        self.assertEqual(where, "already-building")
+        self.assertEqual(self.started, [])
+
+    def test_with_no_run_of_the_tip_it_dispatches(self):
+        gh = FakeGitHub(private={"tv"})
+        self.assertEqual(self.route(gh, building=lambda: None, minutes=100), "hosted")
+        self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
+
+    def active(self, *runs):
+        return ci_route.active_run(FakeGitHub(sha_runs=list(runs)), "tv", "android.yml", "master")
+
+    def test_a_queued_or_running_run_of_the_tip_counts(self):
+        self.assertEqual(self.active(run_at(status="queued"))["id"], 52097581527)
+        self.assertEqual(self.active(run_at(status="in_progress"))["id"], 52097581527)
+
+    def test_a_finished_run_of_the_tip_does_not_count(self):
+        # Routing a commit that already built rebuilds it on purpose.
+        self.assertIsNone(self.active(run_at(status="completed", conclusion="success")))
+        self.assertIsNone(self.active(run_at(status="completed", conclusion="failure")))
+
+    def test_a_run_of_the_same_commit_on_another_ref_does_not_count(self):
+        # A tag push of master's tip runs the workflow with the tag as its ref.
+        self.assertIsNone(self.active(run_at(branch="v1.2.0")))
+
+    def test_main_exits_zero_when_a_run_already_builds_the_tip(self):
+        env = {"GITHUB_ROUTE_TOKEN": "t", "ROUTE_FORCE": "hosted-only"}
+        with mock.patch.dict(ci_route.os.environ, env), mock.patch.object(
+            ci_route, "route", return_value="already-building"
+        ):
+            code = ci_route.main(["android.yml", "--repo", "tv", "--ref", "master"])
+        self.assertEqual(code, 0)
+
+
+def route_pipeline(number, created, status="running", repo="tv", workflow="android.yml", ref="master"):
+    """An infra pipeline as Woodpecker's /api/repos/1/pipelines lists it."""
+    return {"number": number, "status": status, "created": created, "variables": {
+        "PIPELINE": "ci-route", "ROUTE_REPO": repo, "ROUTE_WORKFLOW": workflow, "ROUTE_REF": ref, "ROUTE_FORCE": ""}}
+
+
+class EarlierRoutes(unittest.TestCase):
+    """Two routes of one workflow seconds apart both see no run yet, because
+    GitHub lists a dispatched run some seconds late. The later one waits for
+    the earlier one to finish, then looks again."""
+
+    NOW = 1_797_068_000
+
+    def wait(self, listings, me=7809):
+        listings = iter(listings)
+        clock = iter(range(self.NOW, self.NOW + 10_000, 5))
+        out = io.StringIO()
+        with mock.patch.object(ci_route.time, "sleep"), mock.patch.object(
+            ci_route.time, "time", lambda: next(clock)
+        ), contextlib.redirect_stdout(out):
+            seen = ci_route.wait_for_earlier_routes(lambda: next(listings), "tv", "android.yml", "master", me)
+        return seen, out.getvalue()
+
+    def test_waits_for_an_earlier_route_of_the_same_workflow(self):
+        running = [route_pipeline(7808, self.NOW - 16)]
+        done = [route_pipeline(7808, self.NOW - 16, status="success")]
+        seen, log = self.wait([running, running, done])
+        self.assertTrue(seen)
+        self.assertIn("waiting for infra pipeline 7808", log)
+
+    def test_another_workflow_or_ref_is_not_waited_for(self):
+        others = [route_pipeline(7808, self.NOW - 5, workflow="server-image.yml"),
+                  route_pipeline(7807, self.NOW - 5, ref="v1.2.0"),
+                  route_pipeline(7806, self.NOW - 5, repo="cloud")]
+        self.assertEqual(self.wait([others]), (False, ""))
+
+    def test_a_later_or_old_route_is_not_waited_for(self):
+        listing = [route_pipeline(7810, self.NOW - 1), route_pipeline(7700, self.NOW - 3600, status="success")]
+        self.assertEqual(self.wait([listing]), (False, ""))
+
+    def test_a_route_that_finished_just_before_still_counts(self):
+        # Its run may not be listed yet, so the caller looks a few times.
+        self.assertEqual(self.wait([[route_pipeline(7808, self.NOW - 40, status="success")]]), (True, ""))
 
 
 if __name__ == "__main__":

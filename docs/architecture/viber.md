@@ -45,7 +45,7 @@ The relay serves `http://<host>:<port>` behind a bearer token (`api.token-requir
 
 ### Catching the store key (deterministic)
 
-Viber opens its SEE-encrypted SQLite store by running `PRAGMA hexkey='<64 hex>'`. On Windows that call goes through Qt's `QSqlQuery::exec(const QString&)`, which `Qt6Sql.dll` exports. The relay launches Viber under `frida-inject` with `hook.js`, which reads the SQL argument and prints the key on stdout; the relay reads it into memory. The key stays in the relay's RAM — never a disk file, log, Vault or the repo (`key.stays-in-app`). It is stable across Viber restarts, so the relay captures once per process life and later reads need only a store copy, not a running Viber.
+Viber opens its SEE-encrypted SQLite store by running `PRAGMA hexkey='<64 hex>'`. On Windows that call goes through Qt's `QSqlQuery::exec(const QString&)`, which `Qt6Sql.dll` exports. The relay launches Viber under `frida-inject` with `hook.js`, which reads the SQL argument and prints the key on stdout; the relay reads it into memory. The key stays in the relay's RAM — never a disk file, log, Vault or the repo (`key.stays-in-app`). It is stable across Viber restarts, so the relay captures once per process life and a later restart of Viber needs no new capture. Reads still need a running Viber: a closed Viber receives nothing, so its store stays as it was when Viber quit.
 
 Scanning process memory for the `PRAGMA hexkey` string was tried first and was unreliable (the string is transient); the Qt hook replaced it. `Accounts.DeviceKey` in Viber's plain `config.db` is **not** the key — the DB key is hardware-derived (`DbKeyFingerprints` shows `{hw, key, version:v3}`). The hardware part is the Windows MachineGuid, which Viber keeps in Credential Manager as `ViberPC/PlatformUniqueId`. To move an account to a new Windows without a new link, see `docs/runbooks/vm300-restore.md`, "Move Viber to a new Windows".
 
@@ -89,7 +89,7 @@ The relay needs an active, unlocked input desktop for the keystrokes. VM 300's o
 
 ### Lifecycle
 
-Viber starts on demand and is quit after 30 idle minutes (`sleep.small-when-closed`); killing the frida-inject that launched it quits Viber. The relay process stays up (a `serve` scheduled task, `ONLOGON`, highest privileges). A verb on a closed Viber gets HTTP 202 `starting`; the CLI prints `waking Viber` and retries every 2 s up to 90 s. `POST /send` blocks ~55 s (settle + open + confirm), so the CLI send uses a 120 s timeout.
+Viber starts on demand and is quit after 30 idle minutes (`sleep.small-when-closed`); killing the frida-inject that launched it quits Viber. The relay process stays up (a `serve` scheduled task, `ONLOGON`, highest privileges). A verb on a closed Viber starts it and gets HTTP 202 `starting` until Viber has caught up with what arrived while it was closed: the store has had its first write since the start, then 5 s with no write, at most 90 s (`sleep.wake-on-call`, relay v0.1.4). A woken Viber writes nothing for its first 10 to 30 s, so a plain "quiet for 5 s" check would pass on the stale store. A warm wake took 33 s on 2026-12-27. The CLI prints `waking Viber` and retries every 2 s up to 90 s. Before v0.1.4 a relay with the key cached read a closed Viber's store directly, so reads more than 30 idle minutes after the last call were stale until someone opened the window (infra#344). `POST /send` blocks ~55 s (settle + open + confirm), so the CLI send uses a 120 s timeout.
 
 ### Version check
 
