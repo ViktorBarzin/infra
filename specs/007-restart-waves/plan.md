@@ -33,7 +33,7 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | Provider | `ignore_annotations = ["^downscaler/"]` in the `provider "kubernetes"` block that `terragrunt.hcl` generates. A change there makes CI apply every platform stack, which must plan to no change | tf.ignore |
 | Label sweep | Add `"restart-group" = "<group>"` to the `labels` of all 172 `kubernetes_namespace` resources, with the group from plan section "Groups". The Vault user namespaces (`for_each`) get `4-nice-to-have`. `tanstack_app` gets variable `restart_group`, default `4-nice-to-have`; `tatkovagradina` and `cloud` pass `3-user-facing`. Namespaces Terraform does not create (`kube-*`, `default`, `p-*`) are **group.implicit** | group.label, group.implicit, group.new-namespace |
 | Gate targets | operator: `deploy/go-kube-downscaler` (chart default name, check after apply) in `kube-downscaler`; Vault: pod `-l vault-active=true` Ready in `vault`; CNPG: `cluster/pg-cluster-v18` in `dbaas` with phase `Cluster in healthy state`; MySQL: `sts/mysql-v26` in `dbaas`; `deploy/technitium` in `technitium`; `deploy/traefik` in `traefik`; `deploy/goauthentik-server` in `authentik` | release.gate |
-| Batches | Count = Deployments + StatefulSets + CronJobs in the namespace. Greedy packing in name order, `forgejo` first in its group. `uptime-kuma` is pulled out of group 4 and released alone after it | release.order |
+| Batches | Count = Deployments + StatefulSets + CronJobs in the namespace. Greedy packing in name order, `forgejo` first in its group. `uptime-kuma` is pulled out of group 3 and released alone after it | release.order |
 | Ready | A Deployment or StatefulSet is Ready when `status.readyReplicas >= spec.replicas`; one at 0 counts as Ready. Wait polls every 10 s, after the operator's 30 s interval has had a chance to act | release.wait |
 | Output | One line per batch: group, namespaces, workloads, seconds to Ready. `--dry-run` prints the same plan without acting | cli.dry-run |
 | Operator down | `hold` splits its targets by whether they carry `downscaler/force-downtime`. With the operator not Ready and no other refusal, it writes the new end time on the ones that do, names the others as refused, and returns no `errRsRefused` once it wrote one, so `restartHoldMain` still arms or disarms the marker. `rsNextMarker` then keeps the old marker and moves only its end time | hold.operator-down, hold.auto |
@@ -46,9 +46,10 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | Group | Namespaces |
 |---|---|
 | `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia, agent-pool |
-| `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage, beads-server |
-| `3-user-facing` | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
-| `4-nice-to-have` | every other namespace |
+| `2-user-facing` | tatkovagradina, cloud, immich, nextcloud, coturn, tv, chrome-service, stremio, url, pages-publish, claude-memory, mailserver, vaultwarden, monitoring, ntfy, notify, frigate, beads-server, aiostreams, terminal, t3code, forgejo |
+| `3-nice-to-have` | every other namespace |
+
+Since 2026-12-27 (group.label): reverse-proxy, garage, tang, claude-breakglass, kured, tetragon, pvc-autoresizer and descheduler are in `1-critical`; tuya-bridge, matrix, website and jobs in `3-nice-to-have`. The group also sets pod priority (group.priority).
 
 ## Build order and checks
 

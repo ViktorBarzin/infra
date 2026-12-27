@@ -28,7 +28,7 @@ const (
 	rsRecordKey   = "downscaler/original-replicas"
 	rsHoldPrefix  = "until "
 	rsPresence    = "infra:restart-waves"
-	rsLastRelease = "uptime-kuma" // released alone, after group 4 (release.order)
+	rsLastRelease = "uptime-kuma" // released alone, after group 3 (release.order)
 	// First in its group: claude-agent and ha-fleet-ops clone from Forgejo
 	// when they start (release.order).
 	rsFirstRelease = "forgejo"
@@ -61,12 +61,20 @@ type rsGroup int
 const (
 	rsNoGroup rsGroup = iota
 	rsCritical
-	rsMustHave
 	rsUserFacing
 	rsNiceToHave
 )
 
-var rsGroupValues = []string{"no group", "1-critical", "2-must-have", "3-user-facing", "4-nice-to-have"}
+var rsGroupValues = []string{"no group", "1-critical", "2-user-facing", "3-nice-to-have"}
+
+// rsLegacyGroupValues are the four-group values from before 2026-12-27
+// (group.legacy-values). They read as the group each became until every
+// namespace carries a new value; then this map goes.
+var rsLegacyGroupValues = map[string]rsGroup{
+	"2-must-have":    rsUserFacing,
+	"3-user-facing":  rsUserFacing,
+	"4-nice-to-have": rsNiceToHave,
+}
 
 func (g rsGroup) String() string {
 	if g < rsNoGroup || int(g) >= len(rsGroupValues) {
@@ -80,6 +88,9 @@ func rsParseGroup(v string) (rsGroup, bool) {
 		if v == rsGroupValues[i] {
 			return i, true
 		}
+	}
+	if g, ok := rsLegacyGroupValues[v]; ok {
+		return g, true
 	}
 	return rsNoGroup, false
 }
@@ -158,7 +169,7 @@ type rsNamespace struct {
 }
 
 // holdable says whether a full hold annotates it (hold.annotate).
-func (n rsNamespace) holdable() bool { return n.Group >= rsMustHave && !rsCloudNamespace(n.Name) }
+func (n rsNamespace) holdable() bool { return n.Group >= rsUserFacing && !rsCloudNamespace(n.Name) }
 
 // refusal is why hold and release refuse it by name (cli.namespace), or "".
 func (n rsNamespace) refusal() string {

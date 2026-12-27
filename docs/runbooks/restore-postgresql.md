@@ -48,7 +48,7 @@ It must be later than the end of some base backup
 
 Bootstrap a scratch Cluster next to the live one, then copy out what you need.
 Make a scratch namespace with the `tier: 4-aux` and `restart-group:
-4-nice-to-have` labels, or reuse `pg-restore-test` between Thursday runs. The
+3-nice-to-have` labels, or reuse `pg-restore-test` between Thursday runs. The
 ObjectStore must be in the Cluster's namespace; copy the live one with the
 same Secret, or serve the off-host copy (next section).
 
@@ -292,6 +292,8 @@ ls -lt /mnt/main/postgresql-backup/per-db/<dbname>/
 # Or on the NFS host:
 ssh root@192.168.1.127 ls -lt /srv/nfs/postgresql-backup/per-db/<dbname>/
 ```
+
+The newest file may be older than last night: since 2026-12-27 a database whose dump failed or came out empty keeps all its older dumps (the job log says `<db>: no good dump tonight, older dumps kept`), so pick by date, not by position.
 
 ### 2. Restore a single database
 ```bash

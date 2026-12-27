@@ -286,7 +286,7 @@ POD_RULES = [
     ("affinity", lambda s: s.update({"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["k8s-node1"]}]}]}}}}), "may not set affinity"),
     ("toleration", lambda s: s.update({"tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]}), "default not-ready and unreachable tolerations"),
     ("hostnetwork", lambda s: s.update({"hostNetwork": True}), "host network|violates PodSecurity"),
-    ("priority", lambda s: s.update({"priorityClassName": "tier-0-core"}), "only priority class tier-4-aux"),
+    ("priority", lambda s: s.update({"priorityClassName": "tier-0-core"}), "only priority class guest"),
     # A GPU limit alone: the GPU Grant's shape (runtime class, node
     # selector, one container, its memory) is missing.
     ("gpu", lambda s: s["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}), GPU_SHAPE),
@@ -309,9 +309,9 @@ POD_RULES = [
     ("gpu-memory-over", gpu(mem="8192"), GPU_SHAPE),
     ("gpu-no-memory", gpu_and(lambda s: app_c(s)["resources"]["limits"].pop("viktorbarzin.me/gpumem")), GPU_SHAPE),
     ("gpu-other-toleration", gpu_and(lambda s: s["tolerations"].append({"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"})), "default not-ready and unreachable tolerations"),
-    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "tier-0-core"})), "only priority class tier-4-aux"),
+    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "tier-0-core"})), "only priority class guest"),
     ("gpu-toleration-alone", lambda s: s.update({"tolerations": copy.deepcopy(GPU_POD["tolerations"])}), "default not-ready and unreachable tolerations"),
-    ("gpu-priority-alone", lambda s: s.update({"priorityClassName": "gpu-workload"}), "only priority class tier-4-aux"),
+    ("gpu-priority-alone", lambda s: s.update({"priorityClassName": "gpu-workload"}), "only priority class guest"),
     # nfs Grants (I6): only a claim nfs-<name>.
     ("pvc-not-nfs", lambda s: s["volumes"].append({"name": "x", "persistentVolumeClaim": {"claimName": "nfsx"}}), "may use only emptyDir"),
     # BD4: a projected token for the API server or Vault only.

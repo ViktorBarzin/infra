@@ -16,14 +16,14 @@ func rsWaveCluster(t *testing.T) *fakeRsCluster {
 	f := newFakeRsCluster(t)
 	f.ns("p-salsa", "")
 	f.deploy("p-salsa", "web", 1)
-	f.app("mailserver", "2-must-have", 2)
+	f.app("mailserver", "2-user-facing", 2)
 	f.sts("mailserver", "dovecot", 1)
 	f.cron("mailserver", "backup", false)
-	f.app("vaultwarden", "2-must-have", 1)
-	f.app("immich", "3-user-facing", 3)
-	f.app("echo", "4-nice-to-have", 1)
-	f.app("forgejo", "4-nice-to-have", 2)
-	f.app("uptime-kuma", "4-nice-to-have", 1)
+	f.app("vaultwarden", "2-user-facing", 1)
+	f.app("immich", "2-user-facing", 3)
+	f.app("echo", "3-nice-to-have", 1)
+	f.app("forgejo", "3-nice-to-have", 2)
+	f.app("uptime-kuma", "3-nice-to-have", 1)
 	return f
 }
 
@@ -276,7 +276,7 @@ func TestRestartHold_operatorDownMovesTheEndOfHeldNamespacesOnly(t *testing.T) {
 	}
 
 	f.operator, op.ready, op.stuckReady = false, 0, true
-	f.app("newapp", "4-nice-to-have", 1)
+	f.app("newapp", "3-nice-to-have", 1)
 	f.writes = nil
 	out, err = rsRunHold(t, f, rsHoldOpts{For: 2 * time.Hour})
 	if err == nil || errors.Is(err, errRsRefused) {

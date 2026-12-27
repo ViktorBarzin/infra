@@ -810,7 +810,7 @@ helm install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version
 KYVERNO_PID=$!
 # The priority classes the cluster has (stacks/kyverno resource-governance.tf
 # and the GPU class Kyverno's inject-gpu-workload-priority sets).
-for pc in tier-0-core:1000000:PreemptLowerPriority tier-4-aux:200000:Never gpu-workload:1200000:PreemptLowerPriority; do
+for pc in tier-0-core:1000000:PreemptLowerPriority tier-4-aux:200000:Never guest:50000:Never gpu-workload:1200000:PreemptLowerPriority; do
   IFS=: read -r name value policy <<<"$pc"
   printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: %s\nvalue: %s\npreemptionPolicy: %s\n---\n' "$name" "$value" "$policy"
 done | ka apply -f - >/dev/null || { echo "FAIL: priority classes"; exit 1; }

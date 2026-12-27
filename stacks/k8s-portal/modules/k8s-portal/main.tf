@@ -10,7 +10,7 @@ resource "kubernetes_namespace" "k8s_portal" {
     name = "k8s-portal"
     labels = {
       tier            = var.tier
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

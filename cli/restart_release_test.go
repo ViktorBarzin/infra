@@ -47,7 +47,7 @@ func (f *fakeRsCluster) readyIn(ns string) bool {
 func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 	f, counts := rsHeldWaveCluster(t)
 	var readyBefore []string
-	batch := map[string]int{"mailserver": 1, "vaultwarden": 1, "immich": 2, "echo": 3, "forgejo": 3, "uptime-kuma": 4}
+	batch := map[string]int{"mailserver": 1, "vaultwarden": 1, "immich": 1, "echo": 2, "forgejo": 2, "uptime-kuma": 3}
 	f.onClear = func(ns string) {
 		for _, earlier := range f.writesOf("clear") {
 			if batch[earlier] < batch[ns] && !f.readyIn(earlier) {
@@ -59,7 +59,7 @@ func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release: %v\n%s", err, out)
 	}
-	want := "mailserver,vaultwarden,immich,forgejo,echo,uptime-kuma"
+	want := "immich,mailserver,vaultwarden,forgejo,echo,uptime-kuma"
 	if got := strings.Join(f.writesOf("clear"), ","); got != want {
 		t.Fatalf("released %s, want %s", got, want)
 	}
@@ -78,10 +78,9 @@ func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 		t.Error("the CronJob is still suspended after release")
 	}
 	for _, line := range []string{
-		"[1/4] 2-must-have: mailserver, vaultwarden (5 workloads) Ready in ",
-		"[2/4] 3-user-facing: immich (3 workloads) Ready in ",
-		"[3/4] 4-nice-to-have: forgejo, echo (3 workloads) Ready in ",
-		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) Ready in ",
+		"[1/3] 2-user-facing: immich, mailserver, vaultwarden (8 workloads) Ready in ",
+		"[2/3] 3-nice-to-have: forgejo, echo (3 workloads) Ready in ",
+		"[3/3] 3-nice-to-have: uptime-kuma (1 workloads) Ready in ",
 		"Every released workload is Ready.",
 	} {
 		if !strings.Contains(out, line) {
@@ -101,9 +100,9 @@ func TestRestartBatches_packing(t *testing.T) {
 		return x
 	}
 	in := []rsNamespace{
-		ns("e", rsMustHave, 6), ns("uptime-kuma", rsMustHave, 1), ns("d", rsMustHave, 50),
-		ns("c", rsMustHave, 16), ns("b", rsMustHave, 20), ns("a", rsMustHave, 10),
-		ns("z", rsUserFacing, 40), ns("y", rsUserFacing, 0),
+		ns("e", rsUserFacing, 6), ns("uptime-kuma", rsUserFacing, 1), ns("d", rsUserFacing, 50),
+		ns("c", rsUserFacing, 16), ns("b", rsUserFacing, 20), ns("a", rsUserFacing, 10),
+		ns("z", rsNiceToHave, 40), ns("y", rsNiceToHave, 0),
 		ns("m", rsNiceToHave, 42),
 	}
 	var got []string
@@ -111,10 +110,10 @@ func TestRestartBatches_packing(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s:%s=%d", b.Group, strings.Join(b.names(), "+"), b.count()))
 	}
 	want := []string{
-		"2-must-have:a+b=30", "2-must-have:c=16", "2-must-have:d=50", "2-must-have:e=6",
-		"3-user-facing:y+z=40",
-		"4-nice-to-have:m=42",
-		"2-must-have:uptime-kuma=1",
+		"2-user-facing:a+b=30", "2-user-facing:c=16", "2-user-facing:d=50", "2-user-facing:e=6",
+		"3-nice-to-have:m=42",
+		"3-nice-to-have:y+z=40",
+		"2-user-facing:uptime-kuma=1",
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("batches\n got %v\nwant %v", got, want)
@@ -303,9 +302,9 @@ func TestRestartRelease_batchTimeoutNamesAndGoesOn(t *testing.T) {
 		t.Fatalf("released %s", got)
 	}
 	for _, want := range []string{
-		"[1/2] 3-user-facing: immich (3 workloads) not Ready after 300 s:",
+		"[1/2] 2-user-facing: immich (3 workloads) not Ready after 300 s:",
 		"    Deployment immich/immich-1: 0/1 Ready",
-		"[2/2] 4-nice-to-have: echo (1 workloads) Ready in ",
+		"[2/2] 3-nice-to-have: echo (1 workloads) Ready in ",
 		"Not Ready (1):\n  Deployment immich/immich-1: 0/1 Ready",
 	} {
 		if !strings.Contains(out, want) {
@@ -356,9 +355,8 @@ func TestRestartDryRun_changesNothing(t *testing.T) {
 	for _, want := range []string{
 		"Dry run: changes nothing.",
 		`downscaler/force-downtime="until 2026-12-24T04:00:00Z"`,
-		"2-must-have: mailserver, vaultwarden",
-		"3-user-facing: immich",
-		"4-nice-to-have: echo, forgejo, uptime-kuma",
+		"2-user-facing: immich, mailserver, vaultwarden",
+		"3-nice-to-have: echo, forgejo, uptime-kuma",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("hold --dry-run output has no %q:\n%s", want, out)
@@ -373,7 +371,7 @@ func TestRestartDryRun_changesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release --dry-run: %v\n%s", err, out)
 	}
-	if !strings.HasPrefix(out, "Nothing is held.\n") || !strings.Contains(out, "[4/4] 4-nice-to-have: uptime-kuma (1 workloads)") {
+	if !strings.HasPrefix(out, "Nothing is held.\n") || !strings.Contains(out, "[3/3] 3-nice-to-have: uptime-kuma (1 workloads)") {
 		t.Fatalf("release --dry-run with nothing held:\n%s", out)
 	}
 
@@ -391,10 +389,9 @@ func TestRestartDryRun_changesNothing(t *testing.T) {
 		"fstrim: would kill PID 4242 on node k8s-node1 (10.0.20.101), path " + rsTrimPath,
 		"ok    operator: deploy/go-kube-downscaler in kube-downscaler: 1/1 Ready",
 		"FAIL  traefik: deploy/traefik in traefik: 0/3 Ready",
-		"[1/4] 2-must-have: mailserver, vaultwarden (5 workloads)",
-		"[2/4] 3-user-facing: immich (3 workloads)",
-		"[3/4] 4-nice-to-have: forgejo, echo (3 workloads)",
-		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads)",
+		"[1/3] 2-user-facing: immich, mailserver, vaultwarden (8 workloads)",
+		"[2/3] 3-nice-to-have: forgejo, echo (3 workloads)",
+		"[3/3] 3-nice-to-have: uptime-kuma (1 workloads)",
 	}
 	at := 0
 	for _, want := range order {
@@ -465,7 +462,7 @@ func TestRestartRelease_failedClearIsRetriedThenSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release with 2 failed removals: %v\n%s", err, out)
 	}
-	if got := strings.Join(f.writesOf("clear"), ","); got != "mailserver,vaultwarden,immich,forgejo,echo,uptime-kuma" {
+	if got := strings.Join(f.writesOf("clear"), ","); got != "immich,mailserver,vaultwarden,forgejo,echo,uptime-kuma" {
 		t.Fatalf("released %s", got)
 	}
 
@@ -475,7 +472,7 @@ func TestRestartRelease_failedClearIsRetriedThenSkipped(t *testing.T) {
 	if err == nil || err.Error() != "1 namespace(s) still held" {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
-	if got := strings.Join(g.writesOf("clear"), ","); got != "mailserver,immich,forgejo,echo,uptime-kuma" {
+	if got := strings.Join(g.writesOf("clear"), ","); got != "immich,mailserver,forgejo,echo,uptime-kuma" {
 		t.Fatalf("released %s", got)
 	}
 	if _, ok := g.namespaces["vaultwarden"].Annotations[rsHoldKey]; !ok {
@@ -483,10 +480,10 @@ func TestRestartRelease_failedClearIsRetriedThenSkipped(t *testing.T) {
 	}
 	const why = `namespace vaultwarden: tried for 2m0s: namespaces "vaultwarden": context deadline exceeded`
 	for _, want := range []string{
-		"[1/4] 2-must-have: mailserver, vaultwarden (5 workloads) Ready in ",
-		"    Hold not removed from " + why + "\n[2/4] 3-user-facing: immich",
-		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) Ready in ",
-		"Released 5 namespaces in 4 batches in ",
+		"[1/3] 2-user-facing: immich, mailserver, vaultwarden (8 workloads) Ready in ",
+		"    Hold not removed from " + why + "\n[2/3] 3-nice-to-have: forgejo, echo",
+		"[3/3] 3-nice-to-have: uptime-kuma (1 workloads) Ready in ",
+		"Released 5 namespaces in 3 batches in ",
 		"Every released workload is Ready.\nStill held (1). Run release again, or the hold ends by itself at its end time:\n  " + why + "\n",
 	} {
 		if !strings.Contains(out, want) {
@@ -554,8 +551,8 @@ func TestRestartRelease_summaryWhenTheLastReadFails(t *testing.T) {
 	const held = "Deployment uptime-kuma/uptime-kuma-0: the operator still holds it at 0 (record 1)"
 	const timedOut = `list namespaces in "": etcdserver: request timed out`
 	for _, want := range []string{
-		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) not Ready after 300 s:\n    " + held + "\n    The last read failed: " + timedOut + "\n",
-		"Released 6 namespaces in 4 batches in ",
+		"[3/3] 3-nice-to-have: uptime-kuma (1 workloads) not Ready after 300 s:\n    " + held + "\n    The last read failed: " + timedOut + "\n",
+		"Released 6 namespaces in 3 batches in ",
 		"The last check failed: cannot read the cluster after 2m0s: " + timedOut + ". Ready below is as each batch's wait left it.\n",
 		"Not Ready (1):\n  " + held + "\n",
 	} {

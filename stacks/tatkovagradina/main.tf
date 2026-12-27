@@ -53,7 +53,7 @@ module "app" {
   # (15:34-15:40 and 17:06-17:12 UTC, infra#353, #354). The namespace label
   # also covers the tunnel (domain.tf) and Listmonk (listmonk.tf).
   tier          = local.tiers.edge
-  restart_group = "3-user-facing"
+  restart_group = "2-user-facing"
 
   # PRIVATE ghcr package from the private repo: Kyverno copies
   # ghcr-credentials into the namespace (stacks/kyverno ghcr_private_namespaces).

@@ -9,7 +9,7 @@ resource "kubernetes_namespace" "t3code" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

@@ -3640,7 +3640,19 @@
     # so no user can turn them off in Settings. T3 refuses to start when this
     # file does not decode, and it rejects unknown keys, so check a change with
     # a throwaway `t3 serve --base-dir <tmp>` before any server restarts.
+    #
+    # providerModelPreferences hides Opus 5.6 and Sonnet 5.6 (infra#334). T3's
+    # hourly manifest lists them, but the Agent subscription does not serve
+    # them yet, so a thread or child task on one fails with a 503 from the
+    # Pool. Both Claude and Pi's anthropic/* reach the Pool, so both hide them.
+    # Hidden models drop out of the picker and of orchestrator_capabilities.
+    # T3 accepts this setting only as a whole (it can be null), and locking it
+    # replaces each user's own hidden-model list; no user had one on
+    # 2026-12-27. REMOVE this setting once the AgentPoolModelAvailable alert
+    # fires for claude-opus-5-6 or claude-sonnet-5-6 (stacks/agent-pool,
+    # local.watch_models): then the seat answers them and they should show.
     - name: Create the T3 policy directory
+      tags: [t3-policy]
       ansible.builtin.file:
         path: /etc/t3code
         state: directory
@@ -3649,6 +3661,7 @@
         group: root
 
     - name: Install the T3 machine policy
+      tags: [t3-policy]
       ansible.builtin.copy:
         dest: /etc/t3code/policy.json
         mode: "0644"
@@ -3660,9 +3673,61 @@
             "organization": "the devvm playbook (infra)",
             "settings": {
               "enableProviderUpdateChecks": { "value": true, "locked": true },
-              "autoUpdateProviders": { "value": false, "locked": true }
+              "autoUpdateProviders": { "value": false, "locked": true },
+              "providerModelPreferences": {
+                "value": {
+                  "claudeAgent": {
+                    "hiddenModels": ["claude-opus-5-6", "claude-sonnet-5-6"],
+                    "modelOrder": []
+                  },
+                  "pi": {
+                    "hiddenModels": ["anthropic/claude-opus-5-6", "anthropic/claude-sonnet-5-6"],
+                    "modelOrder": []
+                  }
+                },
+                "locked": true
+              }
             }
           }
+
+    # html_preview gives T3's headless Chrome a fixed 20 s to start. With the
+    # devvm disk saturated (reads at 130-150 ms) a cold start spends that
+    # blocked on disk, and the preview fails (infra#350). t3-preview-pin keeps
+    # each user's newest chrome-headless-shell, its libraries and the fonts
+    # locked in page cache with `vmtouch -l` (vmtouch is in packages.txt), so
+    # a start reads nothing from disk. About 350 MB of RAM per user who has
+    # the browser; the script's header has the list and how it follows a new
+    # browser version.
+    - name: Install the T3 preview pin
+      tags: [t3-preview-pin]
+      ansible.builtin.copy:
+        src: files/devvm/t3-preview-pin
+        dest: /usr/local/bin/t3-preview-pin
+        mode: "0755"
+        owner: root
+        group: root
+      notify: restart t3-preview-pin
+
+    - name: Install the T3 preview pin unit
+      tags: [t3-preview-pin]
+      ansible.builtin.copy:
+        src: files/devvm/t3-preview-pin.service
+        dest: /etc/systemd/system/t3-preview-pin.service
+        mode: "0644"
+        owner: root
+        group: root
+      notify:
+        - reload systemd
+        - restart t3-preview-pin
+
+    - name: Enable the T3 preview pin
+      tags: [t3-preview-pin]
+      ansible.builtin.systemd_service:
+        name: t3-preview-pin.service
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
 
     # Seeded only when absent. Once on the box, the provisioner deploys itself
     # from infra's origin/master at every hourly run, and a copy from whatever
@@ -4278,8 +4343,11 @@
         src: files/devvm/devvm-iocost.service
         dest: /etc/systemd/system/devvm-iocost.service
         mode: "0644"
+      register: devvm_iocost_unit
       notify: reload systemd
 
+    # In --check the unit file is not written, so systemd cannot find a unit
+    # that this run would install.
     - name: Enable iocost on the root disk
       tags: [iocost]
       ansible.builtin.systemd_service:
@@ -4287,6 +4355,7 @@
         enabled: true
         state: started
         daemon_reload: true
+      when: not (ansible_check_mode and devvm_iocost_unit.changed)
 
     # Fairshare divides the disk between people; it cannot tell a scan from a
     # build, and a lone user is uncapped. On 2026-10-11 that let one agent's
@@ -6424,6 +6493,12 @@
     - name: restart devvm-io-guard
       ansible.builtin.systemd_service:
         name: devvm-io-guard
+        state: restarted
+      when: not ansible_check_mode
+
+    - name: restart t3-preview-pin
+      ansible.builtin.systemd_service:
+        name: t3-preview-pin
         state: restarted
       when: not ansible_check_mode
 

@@ -41,7 +41,7 @@ resource "kubernetes_namespace" "goldmane_edge_aggregator" {
       name = "goldmane-edge-aggregator"
       # Tier 4-aux: a small off-path consumer service, like claude-memory.
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
