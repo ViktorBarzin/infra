@@ -64,7 +64,10 @@ resource "kubernetes_namespace" "chrome_service" {
       # broker.tf (kubernetes_resource_quota.pool). The tier-4-aux LimitRange still
       # applies (max 4Gi/container, which all our containers respect).
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "4-nice-to-have"
+      # Group 3, not 4: tv (group 3) leases its Chrome workers from the broker
+      # here, so after a host restart this comes back with tv, not after it
+      # (infra#317, docs/architecture/restart-waves.md).
+      "restart-group" = "3-user-facing"
     }
   }
   lifecycle {
