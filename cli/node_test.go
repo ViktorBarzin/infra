@@ -59,6 +59,7 @@ func TestPlanDrainNamesWhatGoesPending(t *testing.T) {
 			tPod("woodpecker", "wp-bare", "node4", "", 128),
 			tPod("busy", "filler", "node2", "ReplicaSet", 3584),
 		},
+		Groups: map[string]string{"claude-sessions": "2-user-facing"},
 	}
 	plan := ndPlanDrain("node4", in)
 	if len(plan.Pending) != 1 || plan.Pending[0].Pod != "claude-sessions/clickhouse-0" {
@@ -74,7 +75,7 @@ func TestPlanDrainNamesWhatGoesPending(t *testing.T) {
 		t.Errorf("bare = %v", plan.Bare)
 	}
 	msg := plan.refusal(false)
-	for _, want := range []string{"1 pod(s) would go Pending", "clickhouse-0 (6144 MiB", "--force"} {
+	for _, want := range []string{"1 critical or user-facing pod(s) would go Pending", "clickhouse-0 [2-user-facing] (6144 MiB", "--force"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("refusal lacks %q:\n%s", want, msg)
 		}
