@@ -114,35 +114,6 @@ resource "kubernetes_config_map" "catalog_marks" {
   }
 }
 
-# The Sofia streaming server's basic-auth login (stacks/stremio), which the
-# p2p-row sidecar adds to its requests so players never hold it.
-resource "kubernetes_manifest" "stremio_server_login" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "stremio-server-login"
-      namespace = kubernetes_namespace.aiostreams.metadata[0].name
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = { name = "stremio-server-login" }
-      data = [
-        { secretKey = "STREMIO_SERVER_USER", remoteRef = { key = "stremio", property = "webui_user" } },
-        { secretKey = "STREMIO_SERVER_PASSWORD", remoteRef = { key = "stremio", property = "webui_password" } },
-      ]
-    }
-  }
-  depends_on = [kubernetes_namespace.aiostreams]
-}
-
 # AIOStreams' Postgres connection string, from Vault secret/servarr.
 resource "kubernetes_manifest" "db_secret" {
   field_manager {
@@ -480,7 +451,7 @@ resource "kubernetes_deployment" "aiostreams" {
             value = "https://aiostreams-p2p.viktorbarzin.me"
           }
           env {
-            # The stremio Service (port 80 to its nginx), which needs the basic-auth login.
+            # The stremio Service (port 80 to its nginx). No login: its NetworkPolicy admits this namespace.
             name  = "STREMIO_BASE"
             value = "http://stremio.stremio.svc.cluster.local"
           }
@@ -490,10 +461,6 @@ resource "kubernetes_deployment" "aiostreams" {
           }
           env_from {
             secret_ref { name = kubernetes_secret.p2p_row.metadata[0].name }
-          }
-          env_from {
-            # STREMIO_SERVER_USER and STREMIO_SERVER_PASSWORD.
-            secret_ref { name = "stremio-server-login" }
           }
           readiness_probe {
             http_get {
@@ -623,7 +590,7 @@ resource "kubernetes_deployment" "aiostreams" {
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
   }
-  depends_on = [kubernetes_manifest.auth_secret, kubernetes_manifest.probe_secrets, kubernetes_manifest.stremio_server_login]
+  depends_on = [kubernetes_manifest.auth_secret, kubernetes_manifest.probe_secrets]
 }
 
 # AIOStreams accounts: the built-in proxy's, and viktor's admin login for the
