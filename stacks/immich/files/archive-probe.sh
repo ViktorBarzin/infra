@@ -1,5 +1,5 @@
 #!/bin/bash
-# Every 15 min (CronJob immich/postgresql-archive-probe). Two jobs:
+# Hourly (CronJob immich/postgresql-archive-probe). Two jobs:
 #
 # 1. Writes a restore marker: a row in verify_probe.wal_restore_marker with
 #    its own transaction id and the asset count. The weekly restore test

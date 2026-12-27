@@ -5,19 +5,25 @@ groups:
       # each WAL segment to /srv/nfs/immich/postgresql-wal and takes a base
       # backup every Thursday into /srv/nfs/immich/postgresql-base
       # (stacks/immich files/archive-wal.sh, files/base-backup.sh). CronJob
-      # postgresql-archive-probe pushes the archiver's state every 15 min
-      # under job immich-postgresql-archive. Plan:
+      # postgresql-archive-probe pushes the archiver's state hourly (every
+      # 15 min until 2026-12-27) under job immich-postgresql-archive. Plan:
       # docs/plans/2026-12-27-mysql-immich-delta-backups.md. Runbook:
       # docs/runbooks/restore-immich-postgresql.md. Test:
       # tests/immich-wal-archive.test.sh.
       - alert: ImmichWalArchivingFailing
-        # The archiver's newest event is a failure, or nothing was archived
-        # for 90 min. The probe's own marker row is WAL activity, so
-        # archive_timeout (15 min) closes a segment at least every 30 min.
+        # The archiver's newest event is a failure, or at the probe's last run
+        # nothing had been archived for 90 min. The probe's own marker row is
+        # WAL activity, so on an idle database archive_timeout (15 min) closes
+        # a segment within 15 min of each hourly marker, and the newest archive
+        # a run sees is at most about 60 min old. The age is taken at the
+        # probe's run time, not at time(): the pushed gauges hold still for an
+        # hour between runs, and time() minus them passed 90 min before each
+        # next run on an idle database.
         expr: |
           immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}
             > immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}
-          or (time() - immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}) > 5400
+          or (immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}
+            - immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}) > 5400
         for: 15m
         labels:
           severity: critical
@@ -38,14 +44,14 @@ groups:
           description: "WAL is not being recycled: archiving lags or fails (ImmichWalArchivingFailing), or a write burst outruns max_wal_size. The 20Gi data volume fills at about 18 GB. Check pg_stat_archiver and the archive directory /srv/nfs/immich/postgresql-wal. Runbook: docs/runbooks/restore-immich-postgresql.md."
       - alert: ImmichWalArchiveProbeStale
         expr: |
-          (time() - immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}) > 3600
+          (time() - immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}) > 7200
           or absent(immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"})
         for: 15m
         labels:
           severity: warning
           subsystem: postgres
         annotations:
-          summary: "CronJob immich/postgresql-archive-probe has not reported for over an hour"
+          summary: "CronJob immich/postgresql-archive-probe (hourly) has not reported for over two hours"
           description: "Without it the ImmichWal* alerts read old numbers and the restore test gets no new markers. Read the last Job: kubectl -n immich get jobs | grep postgresql-archive-probe."
       - alert: ImmichBaseBackupStale
         expr: |
