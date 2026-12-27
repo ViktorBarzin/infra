@@ -32,47 +32,26 @@
 # every new Cloud app, and they are Cloud-owned objects (AGENTS.md scope
 # rule).
 
-# One query per namespace: with namespace omitted, kubernetes_resources lists
-# only "default" for a namespaced kind (provider 3.3.0).
-data "kubernetes_all_namespaces" "all" {}
-
-locals {
-  failover_namespaces = toset([for ns in data.kubernetes_all_namespaces.all.namespaces : ns if !startswith(ns, "p-")])
-}
-
-data "kubernetes_resources" "failover_ingresses" {
-  for_each    = local.failover_namespaces
-  api_version = "networking.k8s.io/v1"
-  kind        = "Ingress"
-  namespace   = each.key
-}
-
-data "kubernetes_resources" "failover_ingressroutes" {
-  for_each    = local.failover_namespaces
-  api_version = "traefik.io/v1alpha1"
-  kind        = "IngressRoute"
-  namespace   = each.key
-}
-
-data "kubernetes_resources" "failover_middlewares" {
-  for_each    = local.failover_namespaces
-  api_version = "traefik.io/v1alpha1"
-  kind        = "Middleware"
-  namespace   = each.key
+# One list call per kind over every namespace (modules/kubernetes/live_objects;
+# a kubernetes_resources read per namespace and kind was 576 reads per plan).
+module "failover_live" {
+  source           = "../../../../modules/kubernetes/live_objects"
+  kube_config_path = var.kube_config_path
+  resources        = ["ingresses.networking.k8s.io", "ingressroutes.traefik.io", "middlewares.traefik.io"]
 }
 
 locals {
   # Rank 0 anonymous, 1 forward-auth, 2 never; the index into this list.
   _fo_class_names = ["anonymous", "forward-auth", "never"]
 
-  _fo_middlewares = flatten([for q in data.kubernetes_resources.failover_middlewares : q.objects if q.objects != null])
+  _fo_ingresses     = [for o in module.failover_live.objects["ingresses.networking.k8s.io"] : o if !startswith(o.metadata.namespace, "p-")]
+  _fo_ingressroutes = [for o in module.failover_live.objects["ingressroutes.traefik.io"] : o if !startswith(o.metadata.namespace, "p-")]
+  _fo_middlewares   = [for o in module.failover_live.objects["middlewares.traefik.io"] : o if !startswith(o.metadata.namespace, "p-")]
 
   # Each middleware's own rank, keyed "<namespace>/<name>".
-  # kubernetes_resources gives every Middleware in a namespace every field of
-  # the others, filled with nulls (an ipAllowList object whose sourceRange is
-  # null, for example). So a field's presence says nothing; each test reads a
-  # value inside it instead. length() and regex() fail on null, so try() and
-  # can() turn a filled-in field into "absent".
+  # A field can be absent or null, so a field's presence says nothing; each
+  # test reads a value inside it instead. length() and regex() fail on null
+  # and on a missing attribute, so try() and can() turn either into "absent".
   _fo_mw_own_rank = {
     for m in local._fo_middlewares : "${m.metadata.namespace}/${m.metadata.name}" => (
       try(length(m.spec.ipAllowList.sourceRange), 0) > 0 ||
@@ -106,7 +85,7 @@ locals {
   # One row per (router, host). order sorts the homepage annotations so the
   # chosen name is stable.
   _fo_ingress_rows = flatten([
-    for ing in flatten([for q in data.kubernetes_resources.failover_ingresses : q.objects if q.objects != null]) : [
+    for ing in local._fo_ingresses : [
       for r in try(ing.spec.rules, []) : {
         host = try(lower(r.host), "")
         rank = max(0, [
@@ -127,7 +106,7 @@ locals {
   # cannot be listed. A route's middleware without a namespace is in the
   # IngressRoute's own namespace.
   _fo_route_rows = flatten([
-    for ir in flatten([for q in data.kubernetes_resources.failover_ingressroutes : q.objects if q.objects != null]) : [
+    for ir in local._fo_ingressroutes : [
       for rt in try(ir.spec.routes, []) : [
         for h in try(flatten([for m in regexall("Host\\(([^)]*)\\)", rt.match) : [for n in regexall("`([^`]+)`", m[0]) : lower(n[0])]]), []) : {
           host = h
