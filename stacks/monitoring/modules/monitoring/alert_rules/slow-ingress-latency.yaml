@@ -277,15 +277,21 @@ groups:
         # arm then held the alert until ~12:08 while 44 sessions worked.
         # Relay clients reconnect every few seconds, so a real outage keeps
         # producing 502s and the 30m arm still reports it.
+        #
+        # The outage Worker's canary (echo-failover-canary-*, stacks/echo)
+        # is left out of both arms: it answers 502 to any request that sends
+        # x-set-response-status-code: 502, which is how its Saved-page and
+        # error-page checks fake an outage. On 2026-12-27 those checks sent
+        # 9 such requests in 12 h and no 200, and the rule fired on them.
         expr: |
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*"}[30m])) >= 5
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*"}[30m])) >= 5
             unless on(service)
             sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
           )
           or
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|headscale-headscale-derp-.*"}[12h])) >= 5
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*"}[12h])) >= 5
             unless on(service)
             sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[12h])) > 0
           )
