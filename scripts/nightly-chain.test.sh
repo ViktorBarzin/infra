@@ -52,13 +52,27 @@ case "$*" in
     grep -qx "$job" "$WORK_DIR/created" 2>/dev/null && { echo "jobs.batch \"$job\" already exists" >&2; exit 1; }
     echo "$job" >>"$WORK_DIR/created"; exit 0 ;;
   get\ cronjob\ -n*)
+    # CJ_ERR=<n>: the first n reads time out, as on the saturated host disk
+    # of 2026-12-27.
+    n=$(($(cat "$WORK_DIR/cj_errs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/cj_errs"
+    [ "$n" -le "${CJ_ERR:-0}" ] && { echo 'Unable to connect to the server: net/http: TLS handshake timeout' >&2; exit 1; }
     # lastSuccessfulTime after (GONE_OK=1) or before the dump started
     if [ "${GONE_OK:-0}" = 1 ]; then t=2099-01-01T00:00:00Z; else t=2000-01-01T00:00:00Z; fi
     echo "{\"status\":{\"lastSuccessfulTime\":\"$t\"}}" ;;
   get\ job*)
+    # GET_ERR=<cronjob>:<n>: the first n reads of that CronJob's Job time out
+    # (2026-12-27 13:44: the API answered slowly while the postgresql dump
+    # still ran, and the chain took the error for a Job that was gone).
+    if [ -n "${GET_ERR:-}" ] && [[ "$5" == "${GET_ERR%%:*}-chain-"* ]]; then
+      n=$(($(cat "$WORK_DIR/get_errs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/get_errs"
+      [ "$n" -le "${GET_ERR##*:}" ] && { echo 'Unable to connect to the server: dial tcp 10.0.20.100:6443: i/o timeout' >&2; exit 1; }
+    fi
+    # A missing Job: NotFound, or exit 0 with no output under --ignore-not-found,
+    # as kubectl does.
+    gone() { [[ "$*" == *--ignore-not-found* ]] && exit 0; echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1; }
     case "$*" in
-      *"${GONE_JOB:-none}"*) echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1 ;;
-      *) grep -qx "$5" "$WORK_DIR/created" 2>/dev/null || { echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1; } ;;&
+      *"${GONE_JOB:-none}"*) gone "$@" ;;
+      *) grep -qx "$5" "$WORK_DIR/created" 2>/dev/null || gone "$@" ;;&
       *"${FAIL_JOB:-none}"*) echo '{"status":{"conditions":[{"type":"Failed","status":"True"}]}}' ;;
       *) echo '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}' ;;
     esac ;;
@@ -81,7 +95,7 @@ chmod +x "$WORK/kubectl" "$WORK/systemctl" "$WORK/curl"
 run_chain() { # [args...] -> prints the log; leaves $CALLS and $WORK_METRICS
   : >"$CALLS"
   : >"$WORK_METRICS"
-  rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz"
+  rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz" "$WORK/get_errs" "$WORK/cj_errs"
   (
     export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK
     export NIGHTLY_CHAIN_POLL=0 NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
@@ -189,6 +203,32 @@ out=$(NIGHTLY_CHAIN_DOW=3 GHOST=1 CREATE_FAIL=postgresql-backup:1 run_chain)
   && ok "a create that errored but made the Job is not repeated" || bad "ghost creates: $(grep create "$CALLS")"
 grep -q 'nightly_chain_step_ok{step="dbaas/postgresql-backup"} 1' "$WORK_METRICS" \
   && ok "that Job is followed to completion" || bad "ghost metric: $(cat "$WORK_METRICS") $out"
+
+# 2026-12-27 13:44: with the host disk at 100% the API answered slowly, one
+# `get job` for the running postgresql dump failed, and the chain took the
+# error for a Job that was gone. The CronJob's lastSuccessfulTime was older
+# than the dump, so the dump read as failed and nfs-mirror started copying
+# /srv/nfs while pg_dump still wrote to it; the dump succeeded 2 min later.
+# Only NotFound means gone; any other error means look again next poll.
+out=$(NIGHTLY_CHAIN_DOW=3 GET_ERR=postgresql-backup:3 run_chain)
+grep -q 'nightly_chain_step_ok{step="dbaas/postgresql-backup"} 1' "$WORK_METRICS" \
+  && ok "an API error while reading a running Job is not a failed dump" || bad "get error metric: $(cat "$WORK_METRICS") $out"
+# three failed reads and the one that sees Complete, all before nfs-mirror
+pg_reads=$(head -n "$(order 'systemctl start --wait nfs-mirror')" "$CALLS" | grep -c 'get job -n dbaas postgresql-backup-chain')
+[ "$pg_reads" -ge 4 ] && ok "host steps wait for a dump whose reads failed" || bad "get error vs host: $(cat "$CALLS")"
+[ "$(tail -1 <<<"$out")" = "rc=0" ] && ok "API errors while following a dump do not fail the night" || bad "get error rc: $out"
+
+# The same rule for the CronJob read that judges a Job deleted by its TTL.
+out=$(NIGHTLY_CHAIN_DOW=3 GONE_JOB=backup-etcd GONE_OK=1 CJ_ERR=2 run_chain)
+grep -q 'nightly_chain_step_ok{step="default/backup-etcd"} 1' "$WORK_METRICS" \
+  && ok "an API error while reading the CronJob is not a failed dump" || bad "cj error metric: $(cat "$WORK_METRICS") $out"
+
+# And for the check after a failed create: on the last try an error there
+# cannot tell whether the Job exists, so the chain follows it instead of
+# reporting a start that may have happened as never started.
+out=$(NIGHTLY_CHAIN_DOW=3 NIGHTLY_CHAIN_START_TRIES=1 GHOST=1 CREATE_FAIL=postgresql-backup:1 GET_ERR=postgresql-backup:1 run_chain)
+grep -q 'nightly_chain_step_ok{step="dbaas/postgresql-backup"} 1' "$WORK_METRICS" \
+  && ok "an API error after a failed create on the last try follows the Job" || bad "start check error: $(cat "$WORK_METRICS") $out"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

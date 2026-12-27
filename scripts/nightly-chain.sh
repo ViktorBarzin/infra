@@ -30,6 +30,11 @@
 #      to the API from 00:01:56 to about 00:06 and eight dumps were skipped
 #      for the night). A create that errors after the Job was written is
 #      noticed by the retry, which finds the Job and follows it.
+#      Following a dump, only NotFound means its Job is gone (kget). A timeout
+#      or other API error means "look again next poll", bounded by
+#      DUMP_TIMEOUT (2026-12-27: with the host disk at 100% one slow
+#      `get job` read as gone, the running postgresql dump was judged failed,
+#      and nfs-mirror started copying /srv/nfs while it still wrote).
 #   2. nfs-mirror          /srv/nfs -> /mnt/backup, including tonight's dumps
 #   3. lvm-pvc-snapshot    thin snapshots of the Proxmox CSI PVCs
 #   4. daily-backup        copies from the snapshots in step 3 to sda
@@ -98,7 +103,20 @@ dump_list() {
     | "\(.metadata.namespace) \(.metadata.name)"'
 }
 
-# job_state <ns> <job> -> complete | failed | running
+# kget <args...> -> prints the object's JSON and returns 0; returns 1 with no
+# output when the object does not exist (NotFound); 2 on any other error.
+# Only NotFound means gone. A timeout or other API error says nothing about
+# the object (2026-12-27 13:44: with the host disk at 100% one `get job` for
+# the running postgresql dump failed, the chain took it for a Job that was
+# gone and judged the dump failed, and nfs-mirror started copying /srv/nfs
+# while pg_dump still wrote to it).
+kget() {
+  local out
+  out=$($KUBECTL get "$@" --ignore-not-found -o json 2>/dev/null) || return 2
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # job_state <ns> <job> <cronjob> <started-epoch> -> complete | failed | running
 # Many backup CronJobs set ttlSecondsAfterFinished: 10, so a finished Job is
 # often deleted before the next poll sees it (2026-11-11: mysql, drone-logbook
@@ -106,10 +124,12 @@ dump_list() {
 # because a missing Job read as running). A Job that is gone counts as
 # complete when its CronJob's lastSuccessfulTime is at or after the dump
 # started, which a Job created from the CronJob updates, and as failed
-# otherwise.
+# otherwise. An API error on either read is "running": look again next poll,
+# and DUMP_TIMEOUT still bounds the wait.
 job_state() {
-  local ns=$1 job=$2 cj=$3 started=$4 json last
-  if json=$($KUBECTL get job -n "$ns" "$job" -o json 2>/dev/null); then
+  local ns=$1 job=$2 cj=$3 started=$4 json last rc=0
+  json=$(kget job -n "$ns" "$job") || rc=$?
+  if [ "$rc" = 0 ]; then
     jq -r '
       [.status.conditions[]? | select(.status == "True") | .type] as $c
       | if ($c | index("Complete")) then "complete"
@@ -117,10 +137,16 @@ job_state() {
         else "running" end' <<<"$json" 2>/dev/null || echo running
     return 0
   fi
-  last=$($KUBECTL get cronjob -n "$ns" "$cj" -o json 2>/dev/null |
-    jq -r '.status.lastSuccessfulTime // "" | if . == "" then 0 else fromdateiso8601 end' 2>/dev/null) || last=""
+  [ "$rc" = 1 ] || { echo running; return 0; }
+  rc=0
+  json=$(kget cronjob -n "$ns" "$cj") || rc=$?
+  case "$rc" in
+    1) echo failed; return 0 ;;    # Job and CronJob both gone: nothing ran it to success
+    2) echo running; return 0 ;;
+  esac
+  last=$(jq -r '.status.lastSuccessfulTime // "" | if . == "" then 0 else fromdateiso8601 end' <<<"$json" 2>/dev/null) || last=""
   if [ -z "$last" ]; then
-    echo running   # API hiccup: look again next poll, the dump timeout still applies
+    echo running   # unreadable answer: look again next poll
   elif [ "$last" -ge "$started" ]; then
     echo complete
   else
@@ -128,17 +154,18 @@ job_state() {
   fi
 }
 
-# start_dump <ns> <cronjob> <job> -> 0 when the Job exists afterwards. A
-# create can fail after the API wrote the Job (an etcd timeout), and a retry
-# then gets AlreadyExists, so a failed create checks for the Job.
+# start_dump <ns> <cronjob> <job> -> 0 when the Job exists afterwards, 1 when
+# it does not, 2 when the API cannot tell. A create can fail after the API
+# wrote the Job (an etcd timeout), and a retry then gets AlreadyExists, so a
+# failed create checks for the Job.
 start_dump() {
   $KUBECTL create job -n "$1" "$3" --from=cronjob/"$2" >/dev/null && return 0
-  $KUBECTL get job -n "$1" "$3" -o name >/dev/null 2>&1
+  kget job -n "$1" "$3" >/dev/null
 }
 
 # run_dumps -> 0 when every dump completed
 run_dumps() {
-  local queue=() next=() running=() started=() ns cj job state i rc=0 stamp now tries due entry
+  local queue=() next=() running=() started=() ns cj job state i rc=0 stamp now tries due entry start_rc
   stamp=$(date -u +%Y%m%d%H%M)
   while read -r ns cj; do
     [ -n "$ns" ] || continue
@@ -156,13 +183,21 @@ run_dumps() {
         continue
       fi
       job="${cj}-chain-${stamp}"
-      if start_dump "$ns" "$cj" "$job"; then
+      start_rc=0
+      start_dump "$ns" "$cj" "$job" || start_rc=$?
+      if [ "$start_rc" = 0 ]; then
         log "dump started: $ns/$job"
         running+=("$ns $cj $job")
         started+=("$(date +%s)")
       elif [ $((tries + 1)) -lt "$START_TRIES" ]; then
         log "dump start failed, retrying in ${RETRY_DELAY}s ($((tries + 1))/${START_TRIES}): $ns/$cj"
         next+=("$ns $cj $((tries + 1)) $((now + RETRY_DELAY))")
+      elif [ "$start_rc" = 2 ]; then
+        # Last try, and the API could not say whether the Job exists. Follow
+        # it: job_state reports it failed if it never ran.
+        log "dump start unclear after ${START_TRIES} tries, following it: $ns/$job"
+        running+=("$ns $cj $job")
+        started+=("$(date +%s)")
       else
         log "dump FAILED to start after ${START_TRIES} tries: $ns/$cj"
         metric "nightly_chain_step_ok{step=\"$ns/$cj\"} 0"

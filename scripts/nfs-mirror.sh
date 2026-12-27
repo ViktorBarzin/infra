@@ -247,6 +247,16 @@ EXCLUDES=(
     --exclude='*-wal'
     --exclude='*-shm'
     --exclude='*-journal'
+
+    # ---- database dumps still being written (added 2026-12-27) ----
+    # The postgresql-backup and mysql-backup Jobs (stacks/dbaas) write each
+    # dump as <name>.part and rename it when it is complete, so a .part is a
+    # dump still being written or one whose Job died. On 2026-12-27 this step
+    # started while pg_dump still wrote a 4.5 GB dump in place. Anchored to
+    # those two trees: a global *.part would also shield every other .part
+    # already on sda from --delete.
+    --exclude='/postgresql-backup/**.part'
+    --exclude='/mysql-backup/**.part'
 )
 
 log()  { echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] $*" | tee -a "$LOG"; }
