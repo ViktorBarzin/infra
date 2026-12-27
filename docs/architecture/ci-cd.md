@@ -327,6 +327,17 @@ Each run pushes `woodpecker_log_purge_*` to the Pushgateway (job
 clean run. Postgres reuses the freed pages instead of shrinking the table
 files, so the table's size on disk stays flat while the dump shrinks.
 
+Since 2026-12-27 step logs are files, not rows: `WOODPECKER_LOG_STORE=file`
+writes them under `/woodpecker-logs` on the server pod's `emptyDir` (6Gi,
+`stacks/woodpecker/values.yaml`). In Postgres they were about 9% of the CNPG
+cluster's WAL and a 2.9 GB table that every backup copied, and they are read
+only for recent failures (`docs/plans/2026-12-27-postgres-wal-reduction.md`).
+The logs have no backup, and a server pod that is recreated or moves to
+another node starts with none: read a failed run's log before then. Pipelines
+and their status stay in Postgres, and the purge above still removes old
+pipelines with their log files. The old `log_entries` rows were truncated
+after the switch, so the UI shows no log for pipelines before it.
+
 ### Reading a drift report (2026-08-16)
 
 The nightly run posts the changed **resources** per stack, not just a list of

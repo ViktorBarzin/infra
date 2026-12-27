@@ -165,7 +165,9 @@ GitHub forge = repo 1 (crons, Scheduled runs, Run now). `InfraCIRed`
 **Retention**: the CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
 20:00 UTC) deletes every repo's pipelines older than 30 days, keeping the
 newest 50 per repo, with their logs. Pipelines and logs older than that are
-gone; read them before then. Details and the dry run:
+gone; read them before then. Since 2026-12-27 step logs are files on the
+server pod's scratch volume (`WOODPECKER_LOG_STORE=file`), not Postgres rows:
+no backup, and a recreated server pod has none. Details and the dry run:
 `docs/architecture/ci-cd.md`, "Pipeline and log retention".
 
 **Woodpecker YAML gotchas**:
