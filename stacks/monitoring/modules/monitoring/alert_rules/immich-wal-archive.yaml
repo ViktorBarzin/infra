@@ -1,0 +1,60 @@
+groups:
+  - name: Immich Postgres WAL archive
+    rules:
+      # The Immich Postgres (Deployment immich/immich-postgresql) archives
+      # each WAL segment to /srv/nfs/immich/postgresql-wal and takes a base
+      # backup every Thursday into /srv/nfs/immich/postgresql-base
+      # (stacks/immich files/archive-wal.sh, files/base-backup.sh). CronJob
+      # postgresql-archive-probe pushes the archiver's state every 15 min
+      # under job immich-postgresql-archive. Plan:
+      # docs/plans/2026-12-27-mysql-immich-delta-backups.md. Runbook:
+      # docs/runbooks/restore-immich-postgresql.md. Test:
+      # tests/immich-wal-archive.test.sh.
+      - alert: ImmichWalArchivingFailing
+        # The archiver's newest event is a failure, or nothing was archived
+        # for 90 min. The probe's own marker row is WAL activity, so
+        # archive_timeout (15 min) closes a segment at least every 30 min.
+        expr: |
+          immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}
+            > immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}
+          or (time() - immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}) > 5400
+        for: 15m
+        labels:
+          severity: critical
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres is not archiving WAL; unarchived WAL piles up in pg_wal"
+          description: "archive_command (sh /scripts/archive-wal.sh) fails or archived nothing for 90 min. Point-in-time restore stops at the last archived segment, and pg_wal grows on the 20Gi volume until Immich's database stops. Read the archiver's error in kubectl -n immich logs deploy/immich-postgresql, check /srv/nfs/immich/postgresql-wal on the PVE host (space, owner 999), and SELECT * FROM pg_stat_archiver. If the probe itself stopped, ImmichWalArchiveProbeStale fires too and these numbers are old. Runbook: docs/runbooks/restore-immich-postgresql.md."
+      - alert: ImmichPgWalLarge
+        # pg_wal holds about 3.7 GB in normal use (max_wal_size 5GB); the
+        # volume has about 15 GB free.
+        expr: immich_pg_wal_bytes{job="immich-postgresql-archive"} > 6e9
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres pg_wal holds {{ $value | humanize1024 }}B (threshold: 6 GB)"
+          description: "WAL is not being recycled: archiving lags or fails (ImmichWalArchivingFailing), or a write burst outruns max_wal_size. The 20Gi data volume fills at about 18 GB. Check pg_stat_archiver and the archive directory /srv/nfs/immich/postgresql-wal. Runbook: docs/runbooks/restore-immich-postgresql.md."
+      - alert: ImmichWalArchiveProbeStale
+        expr: |
+          (time() - immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}) > 3600
+          or absent(immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"})
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "CronJob immich/postgresql-archive-probe has not reported for over an hour"
+          description: "Without it the ImmichWal* alerts read old numbers and the restore test gets no new markers. Read the last Job: kubectl -n immich get jobs | grep postgresql-archive-probe."
+      - alert: ImmichBaseBackupStale
+        expr: |
+          (time() - backup_last_success_timestamp{job="immich-postgresql-base"}) > 691200
+          or absent(backup_last_success_timestamp{job="immich-postgresql-base"})
+        for: 1h
+        labels:
+          severity: warning
+          subsystem: postgres
+        annotations:
+          summary: "The Immich Postgres has no base backup newer than 8 days (weekly, Thursday 13:00 UTC)"
+          description: "CronJob immich/postgresql-base did not store a base. The WAL to replay keeps growing and old WAL cannot be pruned. Read the last Job's log and check /srv/nfs/immich/postgresql-base for a .partial. Runbook: docs/runbooks/restore-immich-postgresql.md."

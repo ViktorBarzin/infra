@@ -1,0 +1,92 @@
+rule_files:
+  - rules.yml
+evaluation_interval: 1m
+tests:
+  # Healthy: promtool's time() starts at 0; archived and probed every
+  # minute, pg_wal 3.7 GB, base at t=0.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
+        values: '0+60x120'
+      - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
+        values: '0x120'
+      - series: 'immich_pg_wal_bytes{job="immich-postgresql-archive"}'
+        values: '3.7e9x120'
+      - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
+        values: '0+60x120'
+      - series: 'backup_last_success_timestamp{job="immich-postgresql-base"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 119m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
+      - {eval_time: 119m, alertname: ImmichPgWalLarge, exp_alerts: []}
+      - {eval_time: 119m, alertname: ImmichWalArchiveProbeStale, exp_alerts: []}
+      - {eval_time: 119m, alertname: ImmichBaseBackupStale, exp_alerts: []}
+  # The newest event is a failure: fires after 15 min.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
+        values: '0x30'
+      - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
+        values: '60x30'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
+      - eval_time: 20m
+        alertname: ImmichWalArchivingFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, subsystem: postgres, job: immich-postgresql-archive}
+  # Nothing archived since t=0, no failure: fires once 90 min + 15 min pass.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
+        values: '0x120'
+      - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
+        values: '0x120'
+    alert_rule_test:
+      - {eval_time: 100m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
+      - eval_time: 110m
+        alertname: ImmichWalArchivingFailing
+        exp_alerts:
+          - exp_labels: {severity: critical, subsystem: postgres, job: immich-postgresql-archive}
+  # pg_wal at 7 GB for 20 min.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_wal_bytes{job="immich-postgresql-archive"}'
+        values: '7e9x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ImmichPgWalLarge
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-archive}
+  # Probe last ran at t=0: stale after 60 + 15 min. Never pushed: fires too.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
+        values: '0x90'
+    alert_rule_test:
+      - {eval_time: 70m, alertname: ImmichWalArchiveProbeStale, exp_alerts: []}
+      - eval_time: 80m
+        alertname: ImmichWalArchiveProbeStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-archive}
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ImmichWalArchiveProbeStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-archive}
+      - eval_time: 20m
+        alertname: ImmichBaseBackupStale
+        exp_alerts: []
+  # Base older than 8 days: at t=0 it is 9 days old.
+  - interval: 1h
+    input_series:
+      - series: 'backup_last_success_timestamp{job="immich-postgresql-base"}'
+        values: '-777600x3'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: ImmichBaseBackupStale
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-base}
