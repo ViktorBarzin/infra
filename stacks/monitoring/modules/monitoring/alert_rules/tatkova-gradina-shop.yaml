@@ -7,9 +7,8 @@ groups:
   # with), so the notify pipe sends it to that account's default Channels
   # and nobody else (docs/runbooks/notify-pipe.md). Probe metrics come
   # from the tatkovagradina-shop blackbox job (extraScrapeConfigs): the
-  # health check and the home page, one alert per URL. Until launch the
-  # host is the demo; at launch (SHOP_LAUNCHED=true) point the job at
-  # tatkovagradina.com.
+  # health check and the home page of https://tatkovagradina.com, one
+  # alert per URL, probed through Cloudflare and the tunnel like a shopper.
   - name: Tatkova Gradina shop
     rules:
       - alert: TatkovaGradinaShopDown
@@ -21,7 +20,7 @@ groups:
           recipient: "tatkovabiogradina@gmail.com"
         annotations:
           summary: "Tatkova Gradina shop {{ $labels.page }} ({{ $labels.instance }}) failing for >5m"
-          description: "The blackbox probe of {{ $labels.instance }} has not answered 2xx over HTTPS for 5 minutes. /healthz failing means the app pod is down or not ready: `kubectl -n tatkovagradina get pods`, `kubectl -n tatkovagradina logs deploy/tatkovagradina`. Only the home page failing means the pod answers but rendering the page fails (the database, or an error in the page): check GlitchTip project tatkovagradina-server. Both failing with other sites down too: Traefik or the cluster. This alert goes only to the shop's mailbox (label recipient)."
+          description: "The blackbox probe of {{ $labels.instance }} has not answered 2xx over HTTPS for 5 minutes. /healthz failing means the app pod is down or not ready: `kubectl -n tatkovagradina get pods`, `kubectl -n tatkovagradina logs deploy/tatkovagradina`. Only the home page failing means the pod answers but rendering the page fails (the database, or an error in the page): check GlitchTip project tatkovagradina-server. Both failing while the pods are ready: the path in: Cloudflare (Ivan's zone) or the shop's tunnel (`kubectl -n tatkovagradina logs deploy/cloudflared`), else Traefik or the cluster. This alert goes only to the shop's mailbox (label recipient)."
           notification_title: "Магазинът Tatkova Gradina не работи"
           notification_body: "Проверката на {{ $labels.instance }} не получава отговор от 5 минути. Клиентите вероятно не могат да отворят магазина. Ще получите още един имейл, когато магазинът отново работи. Ако не се оправи скоро, обадете се на Viktor Barzin."
           notification_resolved_title: "Магазинът Tatkova Gradina отново работи"
