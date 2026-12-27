@@ -24,7 +24,7 @@ The R730 is off, planned or not. A visitor opens a page they or someone else loa
 
 1. **Given** an anonymous visitor loaded `https://<host>/x` while it was up, **When** the origin answers 530, 521, 522, 523, 502, 503 or 504 or cannot be reached, **Then** any browser gets the **Saved page** for `/x` with status 200 and header `x-failover: saved`.
 2. **Given** no **Saved page** exists for the URL, **When** the origin is unreachable (530, 521-523, fetch fails, or a 502-504 without the `x-homelab-origin` header), **Then** the visitor gets that site's outage page.
-3. **Given** no **Saved page** exists, **When** the cluster answers 502-504 (the answer carries `x-homelab-origin`) and no **Maintenance window** is open, **Then** the response passes through unchanged.
+3. **Given** no **Saved page** exists, **When** the cluster answers 502-504 and the answer reaches the Worker with `x-homelab-origin` (in practice a 503, such as Traefik's "no available server") and no **Maintenance window** is open, **Then** the response passes through unchanged.
 4. **Given** no **Saved page** exists, **When** the cluster answers 502-504 during a **Maintenance window**, **Then** the visitor gets that site's outage page.
 5. **Given** the cluster has lost its internet link and Cloudflare still holds the tunnel's connections, **When** Cloudflare answers 502 itself, **Then** the visitor gets the **Saved page** or the site's outage page, never Cloudflare's own error page.
 
@@ -87,7 +87,7 @@ Coverage grows only as far as the 100k/day free quota allows, measured first.
 - **save.host-classes**: Host classes (anonymous, forward auth, never) MUST be generated at apply time from the live ingresses. An unknown host MUST be treated as never.
 - **serve.statuses**: A browsable request MUST get the matching **Saved page** when the origin fails to connect or answers 530, 521, 522, 523, 502, 503 or 504.
 - **serve.outage-page**: With no **Saved page**, an unreachable origin MUST give the site's own outage page, named from its ingress homepage annotations, or the shared outage page when the site has none.
-- **serve.edge-5xx-unreachable**: A 502-504 without the `x-homelab-origin` header never reached the cluster (Cloudflare or cloudflared made it) and MUST count as an unreachable origin. Traefik's `websecure` entrypoint MUST add `x-homelab-origin` to every answer, its own 502-504 included.
+- **serve.edge-5xx-unreachable**: A 502-504 without the `x-homelab-origin` header never reached the cluster (Cloudflare or cloudflared made it) and MUST count as an unreachable origin. Traefik's `websecure` entrypoint MUST add `x-homelab-origin` to every answer, its own 502-504 included. Cloudflare replaces an origin's 502 and 504 with its own page before the Worker sees them, without the origin's headers (measured 2026-12-27 on `failover-canary`), so an app's 502 or 504 also gets the outage page, which is what the visitor would otherwise see as Cloudflare's page. A cluster 503 keeps the header.
 - **serve.5xx-passthrough**: With no **Saved page**, a 502-504 that carries `x-homelab-origin` MUST pass through unchanged unless the maintenance marker in Workers KV is set. The Worker MUST read Workers KV only on that path and on `https://test-failover.viktorbarzin.me/.well-known/maintenance-window`, which answers 200 while the marker is set, 404 when it is absent and 503 when it cannot be read (spec 005 ops.window-alert).
 - **serve.machine-passthrough**: Requests that are not browsable MUST behave as today.
 

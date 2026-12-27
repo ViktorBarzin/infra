@@ -26,8 +26,11 @@
  *     absence means Cloudflare or cloudflared made the error. That happens
  *     when the cluster loses its internet link and Cloudflare still holds
  *     the tunnel's connections (serve.edge-5xx-unreachable);
- *   - a 502-504 with the header passes through, because it comes from an
- *     app or the error-pages middleware. Only while a Maintenance window is
+ *     Cloudflare also replaces an origin's 502 and 504 with its own page,
+ *     without the origin's headers, before this Worker sees them, so app 502s
+ *     and 504s land here too;
+ *   - a 502-504 with the header (in practice a 503) passes through, because
+ *     it comes from an app or Traefik. Only while a Maintenance window is
  *     open (the "active" key in the MAINTENANCE Workers KV namespace, written
  *     by `homelab maintenance`) does it give the outage page. KV is read on
  *     this path only.
