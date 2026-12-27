@@ -172,10 +172,10 @@ fi
 # that rewrites the Dependency Dashboard issue and the repository cache.
 # On 2026-10-11 Woodpecker step pods (tier-3-edge) preempted the then
 # tier-4-aux Renovate pod in that window twice, so this stop was turned on
-# by default; it also kept the dashboard from ever refreshing. The pod now
-# runs at the renovate PriorityClass (same value as tier-3-edge, never
-# preempts), so the default is to let the run finish. Set it to 1 to go back
-# to stopping. RENOVATE_STOP_GRACE (default 20 s) bounds the wait after
+# by default; it also kept the dashboard from ever refreshing. The default
+# is now to let the run finish. The pod takes its namespace's priority class
+# (nice-to-have), which ci step pods can preempt, so set it to 1 to go back
+# to stopping if preemptions return. RENOVATE_STOP_GRACE (default 20 s) bounds the wait after
 # SIGTERM before SIGKILL. Output is still passed through line by line.
 #
 # External host errors: when a host Renovate depends on (GitHub, a registry,

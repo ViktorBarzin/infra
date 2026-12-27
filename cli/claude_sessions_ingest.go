@@ -442,7 +442,7 @@ func sessionsHTTPClient(host string) *http.Client {
 
 // insertRetryWindow is how long one INSERT keeps retrying while ClickHouse is
 // briefly away (Traefik answers 502/503/504 with "no available server", or the
-// connection fails). ClickHouse is tier-4-aux with preemptionPolicy Never, so
+// connection fails). ClickHouse is nice-to-have with preemptionPolicy Never, so
 // a node reboot or a claude-sessions apply leaves it unready for a while: on
 // 2026-12-13 a preemption during a kured reboot kept it Pending 13 min, and
 // two such blips each failed a whole run and fired ClaudeSessionsIngestStale.

@@ -885,7 +885,6 @@ resource "kubernetes_deployment" "crowdsec-web" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           name = "crowdsec-web"
           # Own image (ADR-0002): viktor/crowdsec_web builds on GitHub Actions,

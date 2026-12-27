@@ -27,10 +27,5 @@ dependency "vault" {
 # 0. tripit's bake is best-effort + cached-forever (ADR-0002/0004), so a
 # skipped/aborted window simply backfills next time — no latency SLA.
 #
-# Polite-tenant hardening: the `tts` namespace must be EXCLUDED from the kyverno
-# `inject-gpu-workload-priority` policy (a separate two-line edit to the kyverno
-# stack) so Chatterbox keeps tier-2-gpu priority (600000) and is always the pod
-# evicted under pressure — never immich-ml/frigate/llama-swap.
-#
 # Image is built from the devnen repo + pushed to Forgejo — see this stack's
 # README.md for the exact docker build + push commands.

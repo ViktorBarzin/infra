@@ -262,11 +262,10 @@ resource "helm_release" "tigera_operator" {
 # Whisker alone is a ~60-min in-memory live view. Reversible: delete to disable.
 #
 # Priority class (2026-10-20): calico-system is excluded from Kyverno's
-# inject-priority-class-from-tier, and the operator renders these Deployments
-# without a class, so goldmane, whisker and both calico-apiserver pods ran at
-# priority 0 and could be preempted by any tiered pod. The operator's
-# per-component override sets it; tier-1-cluster, like the rest of the
-# cluster plumbing.
+# inject-priority-class-from-restart-group, and the operator renders these
+# Deployments without a class, so goldmane, whisker and both calico-apiserver
+# pods ran at priority 0 and could be preempted by any other pod. The
+# operator's per-component override sets it to critical.
 resource "kubectl_manifest" "goldmane" {
   depends_on = [helm_release.tigera_operator]
   yaml_body = yamlencode({
@@ -275,7 +274,7 @@ resource "kubectl_manifest" "goldmane" {
     metadata   = { name = "default" }
     spec = {
       goldmaneDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })
@@ -290,7 +289,7 @@ resource "kubectl_manifest" "whisker" {
     spec = {
       notifications = "Disabled"
       whiskerDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })
@@ -417,7 +416,7 @@ resource "kubectl_manifest" "apiserver" {
     metadata   = { name = "default" }
     spec = {
       apiServerDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })

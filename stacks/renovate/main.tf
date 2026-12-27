@@ -114,7 +114,7 @@ resource "kubernetes_namespace" "renovate" {
   metadata {
     name = local.namespace
     labels = {
-      # Aux tier: tier-4-aux priority, aux quota (2 CPU / 3Gi requests).
+      # Aux tier: aux quota (2 CPU / 3Gi requests).
       tier            = local.tiers.aux
       "restart-group" = "3-nice-to-have"
     }
@@ -265,8 +265,7 @@ resource "kubernetes_cron_job_v1" "renovate" {
             labels = local.labels
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               # The image runs as uid 12021; fsGroup makes the cache PVC writable.
               fs_group = 12021
@@ -448,8 +447,7 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
             labels = { app = "renovate-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"
@@ -643,8 +641,7 @@ resource "kubernetes_cron_job_v1" "renovate_cloud_apps" {
             labels = { app = "renovate-cloud-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"

@@ -29,7 +29,8 @@ and `infra/docs/post-mortems/2026-06-02-immich-ml-ttl-gpu-oom-recruiter.md`.
   reference paths under `/data`.
 - `kubernetes_deployment.chatterbox` — **starts at `replicas=0`**; the off-peak
   CronJobs own the replica count at runtime. `TTS_BF16=off` (T4 = Turing, no
-  bf16). `priority_class_name=tier-2-gpu` (the polite-tenant demotion).
+  bf16). No priority class of its own: Kyverno gives it its restart group's
+  `-gpu` class.
 - `kubernetes_service.chatterbox` — ClusterIP, **`port 8000 → targetPort 8004`**
   so tripit's default `TTS_BASE_URL` works unchanged. Prometheus scrape
   annotations.
@@ -122,15 +123,11 @@ vault login -method=oidc
 presence claim node:k8s-node1 --purpose "chatterbox-tts first apply (GPU)"
 presence claim stack:tts      --purpose "chatterbox-tts stack apply"
 
-# 1. The polite-tenant hardening (exclude tts from gpu-workload priority).
-~/code/scripts/tg plan  --stack kyverno
-~/code/scripts/tg apply --stack kyverno
-
-# 2. This stack.
+# 1. This stack.
 ~/code/scripts/tg plan  --stack tts
 ~/code/scripts/tg apply --stack tts        # apply does NOT wake the GPU (replicas=0)
 
-# 3. Flip tripit narration on.
+# 2. Flip tripit narration on.
 ~/code/scripts/tg plan  --stack tripit
 ~/code/scripts/tg apply --stack tripit
 ```
