@@ -213,6 +213,29 @@ resource "kubernetes_config_map" "loki_alert_rules" {
     "rules.yaml" = yamlencode({
       groups = [
         {
+          # site-agent on a site router records a version only once its
+          # reservations reach dnsmasq, and retries a failed apply on every
+          # poll (backing off to once a minute), logging "reservations not
+          # applied" each time. The retries are polls, so the registry's last
+          # sync stays fresh and SiteAgentSyncStale stays quiet: this is the
+          # only signal. One failure logs one or two lines; a stuck router
+          # logs about 30 in 30 minutes.
+          name = "Site agents"
+          rules = [
+            {
+              alert  = "SiteAgentReservationsNotApplied"
+              expr   = "sum by (host) (count_over_time({job=\"syslog\", app=\"site-agent\"} |= `reservations not applied` [30m])) > 5"
+              for    = "0m"
+              labels = { severity = "warning", subsystem = "site-agent" }
+              annotations = {
+                summary     = "{{ $labels.host }} keeps failing to apply the registry's reservations"
+                description = "site-agent on {{ $labels.host }} retries the same reservations and they do not reach dnsmasq, so name and address changes from devices.viktorbarzin.me stop there; DHCP keeps serving the old ones. The log line after \"not applied:\" names the step (the plan failed, staging them failed, refused by dnsmasq --test). Read it with {job=\"syslog\", host=\"{{ $labels.host }}\", app=\"site-agent\"} |= \"reservations\"."
+                runbook     = "docs/runbooks/site-agent.md#checks"
+              }
+            },
+          ]
+        },
+        {
           # Network IDS plan decision 15 (docs/runbooks/network-ids.md). The one
           # camera on VLAN 30 (vtnet3) may reach only NTP on the firewall, so
           # any default-deny block of traffic it STARTS means it is trying to go

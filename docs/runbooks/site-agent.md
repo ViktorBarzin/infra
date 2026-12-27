@@ -172,7 +172,8 @@ ssh root@192.168.1.1 'iptables -S site_agent | tail -3; /usr/bin/site-agent repo
   --test`, or a failed step: `the plan failed`, `staging them failed`). The
   agent keeps the old version, so its next poll fetches version N again and
   retries, backing off to once a minute. `version=` in the status stays at
-  the last version that applied. A restarted agent asks for the whole state
+  the last version that applied. More than 5 such lines from one router in 30 minutes
+  fire the Loki alert `SiteAgentReservationsNotApplied`. A restarted agent asks for the whole state
   on its first poll, so it also redoes reservations an older agent failed to
   apply.
 - London: `mode=enforce jumps=1`, the jump
