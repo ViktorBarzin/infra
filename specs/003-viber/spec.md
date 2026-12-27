@@ -178,7 +178,7 @@ emo asked on 2026-12-23 that Claude write a message, and that he then open Viber
 - **draft.qr-code**: Draft prints the link's QR code and saves it as `draft-<first 8 hex of the text's sha256>.png` in the caller's Viber folder, mode 600. A text too long for a QR code prints the link alone and a note.
 - **draft.no-chat**: Draft takes no `--to` and no `--file`, and needs text. Viber's share link cannot name a person's chat; the owner picks it on the phone.
 - **sleep.idle-stop**: Viber Desktop quits after 30 minutes with no read, send, contacts or link call. The app keeps running.
-- **sleep.wake-on-call**: Read, send, contacts and link start a closed Viber and wait until it is linked and has finished syncing: no new message in the store for 5 seconds, at most 90 seconds after start.
+- **sleep.wake-on-call**: Read, send, contacts and link start a closed Viber and wait until it is linked and has finished syncing: the store has had its first write since the start and then no write for 5 seconds, at most 90 seconds after start. A woken Viber writes nothing to its store for its first 10 to 30 seconds, so a quiet store before that first write is stale, not synced. A closed Viber receives nothing, so no read is served from the store of a closed Viber.
 - **sleep.small-when-closed**: While Viber is closed, the app is the only part that runs and uses under 30 MB of memory.
 - **link.shows-qr**: Link prints the account's current Viber login QR code in the terminal and saves it as a PNG under the caller's Viber folder.
 - **link.follows-qr-change**: While waiting, link shows each new QR code that Viber displays.
