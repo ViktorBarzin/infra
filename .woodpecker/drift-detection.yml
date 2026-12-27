@@ -377,7 +377,7 @@ steps:
         if python3 scripts/service-graph/extract.py declared -o "$PLANS/graph/declared.json" $GRAPH_ARGS \
           && KUBECONFIG="$PWD/config" python3 scripts/service-graph/extract.py live -o "$PLANS/graph/live.json"; then
           PREVIOUS_GRAPH=""
-          if curl -sf --max-time 20 http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/graph \
+          if curl -sf --max-time 20 http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/graph \
             -o "$PLANS/graph/previous.json"; then
             PREVIOUS_GRAPH="--previous-graph $PLANS/graph/previous.json"
           fi

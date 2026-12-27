@@ -598,11 +598,13 @@ class TestPush(unittest.TestCase):
         self.assertEqual(len((run.stdout + run.stderr).strip().splitlines()), 1, run.stdout + run.stderr)
 
     def test_default_ingest_url_is_the_in_cluster_service(self):
-        """graph.ingest: CI reaches the aggregator through its Service."""
+        """graph.ingest: CI reaches the aggregator through its Service, by its
+        full name: CI pods resolve with ndots:2 on musl, which never applies the
+        search list to a name with two dots, so `<svc>.<ns>.svc` does not resolve."""
         env = dict(os.environ)
         env.pop("SERVICE_GRAPH_INGEST_URL", None)
         self.assertEqual(ex.ingest_url(env),
-                         "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/config-edges")
+                         "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/config-edges")
         self.assertEqual(ex.ingest_url({"SERVICE_GRAPH_INGEST_URL": "http://x/y"}), "http://x/y")
 
 

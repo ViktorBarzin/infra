@@ -45,7 +45,7 @@ from typing import Union
 JSON = Union[dict[str, "JSON"], list["JSON"], str, int, float, bool, None]
 JSONObject = dict[str, JSON]
 
-DEFAULT_INGEST_URL = "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc:8080/v1/config-edges"
+DEFAULT_INGEST_URL = "http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/config-edges"
 TOKEN_COMMAND = ["vault", "kv", "get", "-field=ingest_token", "secret/goldmane-edge-aggregator"]
 KUBECTL_COMMAND = ["kubectl", "get", "pv,pvc,externalsecrets.external-secrets.io,ingress", "-A", "-o", "json"]
 UNOWNED = "(unowned)"
