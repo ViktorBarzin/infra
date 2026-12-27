@@ -927,6 +927,13 @@ container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
 builds on the devvm when ci-route says no (tv ADR
 2026-11-29-tv-builds-on-github-first).
 
+Not every route request comes from a push. tv's `server-image.yml` has no
+step in tv's `.woodpecker/build.yml` since 2026-12-27: `homelab deploy tv
+--server` starts the infra `ci-route` pipeline for it (no force, so the
+minutes gate applies) when a release needs an image, then waits for the
+image on ghcr. In December 2026 the push step built 115 server images for
+37 releases (tv ADR 2026-12-27-the-server-image-builds-on-release).
+
 After a hosted dispatch, ci-route watches the run for up to 180 s and says
 what it saw in the `route` log: `GitHub lists the dispatched run <id>: <url>`,
 then `a GitHub runner took run <id>; the build has started`. If neither line

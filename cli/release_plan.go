@@ -37,7 +37,9 @@ type releaseSpec struct {
 	TVPaths []string
 
 	ServerImage string // the TypeScript server image, tagged :<sha8>
-	// The path filter of the server-image.yml step of .woodpecker/build.yml.
+	// The paths a server image is built from: a change under them since the
+	// live tag needs a new image. tv's tests/test_build_filters.py checks
+	// that server/Dockerfile copies nothing from outside them.
 	ServerPaths       []string
 	ServerDeployments []string // the Deployments in Namespace that run ServerImage
 	// The one of them that holds a gpumem seat and rolls new pod first, so a

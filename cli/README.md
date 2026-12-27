@@ -612,15 +612,19 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 - Server (since 2026-12-08, `release_server.go`): the five TypeScript
   Deployments run `ghcr.io/viktorbarzin/tv-server:<ts_image_tag>`, the tag
   `stacks/tv/typescript.tf` names. tv's `server-image.yml` builds an image
-  for a push that changes `server/`, `contract/`, `web/` or the workflow
-  (not `.md`), and deploys nothing. The plan reads `ts_image_tag` from a
+  of master's tip only when this command asks for it (since v0.83,
+  2026-12-27; before, every push that changed the server paths built one). The plan reads `ts_image_tag` from a
   shallow, blob-less clone of infra master. Nothing to do when no such path
   differs between that tag and the target; refused when the tag is not on
   tv's master, or with `--sha` older than it (a release never goes back:
   revert on tv master instead). Otherwise the target's build is every
   commit after the tag with the same server files, and the newest of them
-  with an image on ghcr is released; with none yet it waits up to 30
-  minutes for `server-image.yml`. The release lands one commit on infra
+  with an image on ghcr is released. With none yet, and master's tip in the
+  target's build, it starts infra's `ci-route` pipeline for
+  `server-image.yml` (GitHub's runners under the minutes gate, the
+  homelab's past it), waits up to 8 minutes for the route and up to 45 for
+  the image. With none and master's tip outside the build (`--sha` of an
+  older commit) it refuses, since a dispatched workflow builds only the tip. The release lands one commit on infra
   master that moves only `ts_image_tag` (plumbing, no checkout, so no
   git-crypt file is touched), pushed with the caller's own infra remote,
   taking turns with `homelab work land` on the land lock and retrying when
