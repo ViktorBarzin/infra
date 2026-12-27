@@ -885,9 +885,14 @@ resource "kubernetes_deployment" "workbench" {
             name  = "NODE_OPTIONS"
             value = "--dns-result-order=ipv4first"
           }
+          # The GraphQL URL the BROWSER uses. The page reads it at runtime from
+          # the workbench's /api/config, so it must be the same-origin /graphql
+          # route (module.ingress_graphql); localhost:9002 makes every browser
+          # call fail with connection refused. Server-side rendering uses
+          # INTERNAL_GRAPHQLAPI_URL instead.
           env {
             name  = "GRAPHQLAPI_URL"
-            value = "http://localhost:9002/graphql"
+            value = "/graphql"
           }
 
           volume_mount {
