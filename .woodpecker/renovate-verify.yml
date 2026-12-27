@@ -1,12 +1,12 @@
 # Renovate rails, verify stage (ADR-0030, amended 2026-12-26; runbook
 # docs/runbooks/renovate.md "Rails").
 #
-# The push pipeline (default.yml) prepares and applies a Renovate bump, pushes
-# its state, and hands the verify off: it writes the rails workspace into one
-# ConfigMap woodpecker/renovate-rails-<push pipeline>, pinned to the commit it
-# pushed, and starts this pipeline through the Woodpecker API on repo 1, the
-# GitHub registration of this repo (repo 82, the Forgejo one, runs the push
-# pipelines):
+# The apply pipeline (default.yml: the hourly Scheduled run or a Run now,
+# ADR-0064) prepares and applies a Renovate bump, pushes its state, and hands
+# the verify off: it writes the rails workspace into one ConfigMap
+# woodpecker/renovate-rails-<apply pipeline>, pinned to the commit it pushed,
+# and starts this pipeline through the Woodpecker API on repo 1, the GitHub
+# registration of this repo:
 #
 #   POST /api/repos/1/pipelines
 #   {"branch":"master","variables":{"PIPELINE":"renovate-verify",
@@ -18,16 +18,16 @@
 # already runs the deploy and cron pipelines. Its clone comes from the GitHub
 # mirror; the verify step fetches the pinned commit from Forgejo.
 #
-# Woodpecker cancels running push pipelines on each push
-# (cancel_previous_pipeline_events = push, pull_request), never a manual one,
-# so a human push no longer cancels a bump's 10-minute alert watch or waits
-# for it. Repo 1's timeout was raised from 60 to 120 minutes on 2026-12-26
+# Woodpecker never cancels a manual pipeline on a push, and no infra pipeline
+# starts on a push (ADR-0064), so a push neither cancels a bump's 10-minute
+# alert watch nor waits for it. Repo 1's timeout was raised from 60 to 120
+# minutes on 2026-12-26
 # (PATCH /api/repos/1 {"timeout":120}), like repo 82's: the watch can restart
 # up to 60 minutes after the apply, and a revert waits for the apply lock. This pipeline claims the hand-off, checks out the pinned commit,
 # verifies each stack, reverts a failed bump on the newest master, applies the
 # reverted tree, pushes (CI skip marker on the head), and deletes the
-# hand-off. A reverted bump turns this pipeline red; InfraCIRed reads push
-# pipelines only.
+# hand-off. A reverted bump turns this pipeline red; InfraCIRed reads the
+# Scheduled runs only.
 #
 # renovate-redispatch.yml (hourly cron) starts this pipeline again for a
 # hand-off whose verify pipeline ended before its verdict.
@@ -70,7 +70,7 @@ steps:
       SLACK_WEBHOOK:
         from_secret: slack_webhook
       VAULT_ADDR: http://vault-active.vault.svc.cluster.local:8200
-      # Rollback applies wait for state locks like the push pipeline's.
+      # Rollback applies wait for state locks like the apply pipeline's.
       TG_LOCK_TIMEOUT: 10m
       TG_VAULT_LOCK_WAIT: "600"
     commands:

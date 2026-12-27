@@ -884,7 +884,7 @@ Decisions made before the revert stay until they expire: lift each with
 `homelab crowdsec unban <ip|cidr>`.
 
 Follow-up: the crawl alert in
-`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` still has
+`stacks/monitoring/modules/monitoring/alert_rules/scrape-and-traffic-anomalies.yaml` still has
 a comment about `crowdsec-shadow`. Its `job="crowdsec-agent"` filter is
 still correct. Fix the comment with the next change to that stack, because
 any change to it applies the whole monitoring stack.

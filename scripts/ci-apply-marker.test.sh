@@ -63,27 +63,27 @@ mkrepo() {
   B=$(commit stacks/b/main.tf 2 "push B changes stack b")
 }
 
-# --- base: from the last good apply, not from the previous push -------------
+# --- base: from the last good apply, or nothing ------------------------------
 mkrepo
 echo "{\"sha\": \"$BASE\", \"pending\": \"\"}" >"$CM"
-eq "base: the marker when it is an ancestor of HEAD" "$BASE" "$(stage_base "$A" "$B" 2>/dev/null)"
-# The killed run's stack a is in the range, as well as this push's stack b.
-eq "changed: the killed push's stack is in the range" "stacks/a/main.tf stacks/b/main.tf" "$(changed_files "$BASE" "$B" | tr '\n' ' ' | sed 's/ $//')"
+eq "base: the marker when it is an ancestor of HEAD" "$BASE" "$(stage_base "$B" 2>/dev/null)"
+# The killed run's stack a is in the range, as well as this run's stack b.
+eq "changed: the killed run's stack is in the range" "stacks/a/main.tf stacks/b/main.tf" "$(changed_files "$BASE" "$B" | tr '\n' ' ' | sed 's/ $//')"
 
 rm -f "$CM"
-eq "base: no marker yet -> the fallback (previous push)" "$A" "$(stage_base "$A" "$B" 2>/dev/null)"
+eq "base: no marker -> fails, never guesses" "1" "$(stage_base "$B" >/dev/null 2>&1; echo $?)"
 
 echo "{\"sha\": \"$B\", \"pending\": \"\"}" >"$CM"
-eq "base: a marker ahead of HEAD (a restarted older pipeline) -> the fallback" "$BASE" "$(stage_base "$BASE" "$A" 2>/dev/null)"
+eq "base: a marker ahead of HEAD (a restarted older pipeline) -> fails" "1" "$(stage_base "$A" >/dev/null 2>&1; echo $?)"
 
 # A marker that is not in master at all (history rewritten), with a working
-# fetch: fall back. Run in a copy whose origin is a bare clone of it.
+# fetch: fail. Run in a copy whose origin is a bare clone of it.
 echo '{"sha": "0123456789012345678901234567890123456789", "pending": ""}' >"$CM"
 rm -rf "$T/r.git" "$T/r2" && git clone -q --bare . "$T/r.git" && cp -r . "$T/r2"
-eq "base: a marker not in history -> the fallback" "$A" "$(cd "$T/r2" && git remote add origin "file://$T/r.git" && stage_base "$A" "$B" 2>/dev/null)"
+eq "base: a marker not in history -> fails" "1" "$(cd "$T/r2" && git remote add origin "file://$T/r.git" && { stage_base "$B" >/dev/null 2>&1; echo $?; })"
 
 KC_FAIL=1
-eq "base: the API does not answer -> fails, never guesses" "1" "$(stage_base "$A" "$B" >/dev/null 2>&1; echo $?)"
+eq "base: the API does not answer -> fails, never guesses" "1" "$(stage_base "$B" >/dev/null 2>&1; echo $?)"
 KC_FAIL=""
 
 # --- changed_files: every commit in the range, not only the tree diff --------
@@ -152,13 +152,12 @@ git merge -q --no-edit side && M=$(git rev-parse HEAD)
 git clone -q --depth 2 "file://$T/o" "$T/s" 2>/dev/null; cd "$T/s" || exit 1
 eq "shallow: the side parent is a boundary before deepening" "yes" "$(shallow_in_range "$P1" "$M" && echo yes || echo no)"
 eq "shallow: a merge range lists only what changed" "stacks/b/x" "$(changed_files "$P1" "$M" | tr '\n' ' ' | sed 's/ $//')"
-# A fetch that fails while looking for the marker fails the step (it used to
-# fall back to the previous push and lose the killed pipeline's range).
+# A fetch that fails while looking for the marker fails the step.
 cd "$T" && rm -rf "$T/s"; git clone -q --depth 1 "file://$T/o" "$T/s" 2>/dev/null; cd "$T/s" || exit 1
 git remote set-url origin "file://$T/nowhere"
 OLD=$(git -C "$T/o" rev-list --max-parents=0 HEAD)
 echo "{\"sha\": \"$OLD\", \"pending\": \"\"}" >"$CM"
-eq "shallow: a failed fetch for the marker fails, never falls back" "1" "$(stage_base "$M" "$M" >/dev/null 2>&1; echo $?)"
+eq "shallow: a failed fetch for the marker fails" "1" "$(stage_base "$M" >/dev/null 2>&1; echo $?)"
 eq "shallow: a failed fetch while deepening fails" "1" "$(changed_files "$OLD" "$M" >/dev/null 2>&1; echo $?)"
 
 # --- followers: cloudflared and cloud follow a pending stack's host change ----
@@ -210,13 +209,6 @@ rm -f .apply_base .app_failed .platform_failed .held_stacks
 eq "metrics: nothing pending -> zero" "ci_pending_stacks 0
 ci_oldest_pending_seconds 0" "$(echo '{"sha": "x", "pending": ""}' >"$CM"; stage_metrics 2000000000 | grep -v '^#')"
 
-# --- base for a scheduled run: the marker or nothing --------------------------
-mkrepo
-echo "{\"sha\": \"$A\", \"pending\": \"\"}" >"$CM"
-eq "base: no fallback, the marker is usable -> the marker" "$A" "$(stage_base none "$B" 2>/dev/null)"
-rm -f "$CM"
-eq "base: no fallback and no marker -> fails" "1" "$(stage_base none "$B" >/dev/null 2>&1; echo $?)"
-
 # --- unapplied: what drift-detection leaves out --------------------------------
 # The marker's pending stacks, plus every stack the range marker..head changes
 # directly or through a module it uses: those wait for the next scheduled run.
@@ -230,11 +222,11 @@ M2=$(commit stacks/a/main.tf 9 "a changes")
 echo "{\"sha\": \"$M0\", \"pending\": \"c\"}" >"$CM"
 eq "unapplied: pending + changed since the marker + module consumers" "a c d" "$(stage_unapplied "$M2" | tr '\n' ' ' | sed 's/ $//')"
 
-# The flow of infra#286: A's pipeline is killed (no save), B's pipeline diffs
+# The flow of infra#286: A's run is killed (no save), the next run diffs
 # from the last good apply and applies both stacks.
 mkrepo
 echo "{\"sha\": \"$BASE\", \"pending\": \"\"}" >"$CM"
-base=$(stage_base "$A" "$B" 2>/dev/null)
+base=$(stage_base "$B" 2>/dev/null)
 eq "flow: B's pipeline applies a and b" "a b" "$(changed_files "$base" "$B" | grep '^stacks/' | cut -d/ -f2 | sort -u | tr '\n' ' ' | sed 's/ $//')"
 
 echo

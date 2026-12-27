@@ -153,7 +153,14 @@ day of HDD writes), and Alloy reads them with `loki.source.journal` into
 `{job="systemd-journal"}` with labels `host`, `unit`, `container`, `app` and
 `level`. HAOS hosts all call themselves `homeassistant`, so `host` comes from
 the machine id. The uploader keeps its cursor on the host, so tunnel outages
-and pod restarts lose nothing it has not yet sent. A pod restart can leave an
+and pod restarts lose nothing it has not yet sent. Alloy's own cursor into those
+files (`alloy.storagePath`, `/var/lib/alloy`) sits on a second RAM-backed
+emptyDir since 2026-12-27. In the chart's default `/tmp/alloy`, the container
+layer, Alloy's fsync of it every 10 s forced an ext4 journal commit on the node's
+system disk: all 30 commits on k8s-node4 in each 5-minute window measured. The
+cursor now lives exactly as long as the files it points into, so an Alloy
+container restart resumes at the cursor and a new pod starts with neither.
+A pod restart can leave an
 uploader stuck on a dead connection; the add-on restarts it after 10 minutes
 without progress (README, "How it works"). Loki group "Off-cluster host
 journals": `HostOutOfMemoryKill` (pages, any `systemd-journal` host) and
@@ -192,7 +199,7 @@ Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia
 
 **Dashboard** — `dashboards/rpi-sofia.json` ("RPi Sofia", Hardware folder): status, undervoltage/throttle, SoC temp, load, memory, root-fs free + read-only, network.
 
-**Alerts** (group `RPi Sofia` in `prometheus_chart_values.tpl`): `RpiSofiaDown` (`up==0`), `RpiSofiaFilesystemReadonly` (`node_filesystem_readonly{mountpoint="/"}==1` — the SD-failure signature), `RpiSofiaUndervoltage` (`increase(rpi_under_voltage_occurred[1h])>0` — edge-triggered on the sticky bit; the live `rpi_under_voltage_now` bit is too transient to catch at 1-min sampling, so it fires on a *new* brown-out and auto-resolves ~1h later instead of latching until reboot), `RpiSofiaHighTemp`.
+**Alerts** (group `RPi Sofia` in `alert_rules/rpi-sofia.yaml`): `RpiSofiaDown` (`up==0`), `RpiSofiaFilesystemReadonly` (`node_filesystem_readonly{mountpoint="/"}==1` — the SD-failure signature), `RpiSofiaUndervoltage` (`increase(rpi_under_voltage_occurred[1h])>0` — edge-triggered on the sticky bit; the live `rpi_under_voltage_now` bit is too transient to catch at 1-min sampling, so it fires on a *new* brown-out and auto-resolves ~1h later instead of latching until reboot), `RpiSofiaHighTemp`.
 
 **Recovery** — a systemd hardware watchdog (`RuntimeWatchdogSec=14s`, bcm2835 max ~15s) auto-reboots the Pi on a hard hang instead of leaving it dead for hours.
 
@@ -499,10 +506,11 @@ MySQL, PostgreSQL, and Redis images carry exact pins. Renovate lands patch and m
 
 ### Key Config Files
 
-- **Monitoring Stack**: `stacks/platform/modules/monitoring/`
-  - Prometheus scrape configs and recording rules
+- **Monitoring Stack**: `stacks/monitoring/modules/monitoring/`
+  - Prometheus scrape configs (`prometheus_chart_values.tpl`)
+  - Prometheus alert and recording rules: one file per rule group in `alert_rules/`, loaded through the `prometheus-alert-rules` ConfigMap and hot-reloaded without a Helm revision (`docs/agents/monitoring.md`, "Where Prometheus alert rules live")
   - Grafana dashboard definitions
-  - Alertmanager routing and inhibition rules
+  - Alertmanager routing and inhibition rules (`prometheus_chart_values.tpl`)
   - Uptime Kuma configuration
 
 ### Prometheus Scrape Configs
@@ -559,6 +567,7 @@ Provisioned items are read-only in the UI. A dashboard or alert made in the UI l
 - **NodeLowFreeMemory**: `node_memory_MemAvailable_bytes` on a k8s node under 4 GiB for 10m. Defined 2026-09-06; the name had been in two `inhibit_rules` target lists since before that with no rule producing it. This watches real free memory, which is a different question from the request accounting above.
 - **ContainerNearOOM** (removed 2026-09-23): working set above a share of the container's memory limit for 15m, defined 2026-09-06 at 85% and raised to 95% on 2026-09-19. It was removed to cut alert noise because the containers it reported were almost never the ones that got killed. In its last 7 days it warned for 10 containers, one of which (prometheus-server) was later OOM-killed and reported by `ContainerOOMKilled` anyway, while 3 of that week's 4 kills came with no warning. At 95% it fired 4 times in 4 days, all for the CNPG primary, which peaked at 99.3% of its limit and was not killed. Working set counts active page cache, which the kernel reclaims before a kill, and Postgres fills its cgroup with page cache by design. There is no pre-kill memory signal today: `ContainerOOMKilled` and `KernelOOMKiller` report a kill after it happens. A replacement would need anon memory (`container_memory_rss`), which the cadvisor keep list does not scrape yet.
 - **ContainerOOMKilled**: a container was OOM-killed
+- **ContainerMemoryThrashing** (warning, `for: 5m` on a 10-minute rate, `keep_firing_for: 15m`, one alert per namespace and container, since 2026-12-27): a container at 97% or more of its memory limit (`container_memory_usage_bytes` over `kube_pod_container_resource_limits`) spends more than 20% of its time stalled on IO (`rate(container_pressure_io_stalled_seconds_total[10m])`). The kernel evicts a container's pages only at its limit: the first live case, the netsec-technitium pull job, sat at 99.7-99.8% of 256Mi with 83% IO stall, while forgejo at 92-95% of 2Gi never reached its limit and still stalled 15-33% on slow disks, hence 97%. That pull job thrashes in every 15-minute run and its pod is gone before a per-pod `for: 10m` completes, hence the shorter `for` and the grouping without `pod`. Such a container keeps re-reading its binary and files from disk, at up to the 60 MiB/s QEMU read cap on the node's system disk. In the 7 days to 2026-12-27 four of them cost 62.6M node-disk reads, 57% of all node system-disk reads, and one ran 8 hours. The fix is a higher memory limit in the owning stack. Memory PSI does not see this: a thrashing meet-kevin-watcher spent 41% of 91 s stalled on IO and 0.8% on memory, because the kernel counted only 3.4k of its 422k file refaults as working set. The cadvisor job keeps the two metrics for container cgroups only, about 530 series each.
 - **PodUnschedulable** (critical, 5m): a pod of tier-3-edge or higher that the scheduler cannot place (`kube_pod_status_unschedulable`); tier-4-aux and unclassed pods are left out because they are expected to wait on a node loss. Until 2026-12-14 it read `kube_pod_status_conditions`, which kube-state-metrics does not export, and could not fire.
 - **PodStuckPending**: pod scheduled but not starting (FailedMount / attach-wedge / image-pull / init); pods the scheduler cannot place are excluded (`kube_pod_status_unschedulable`, PodUnschedulable's job; that exclusion was a no-op until 2026-12-14); osm-routing `osrm-refresh`/`otp-refresh` pods are exempt for 2h from Job start (init-container pipelines with 10-min download retries)
 - **CPUTemp**: CPU temperature threshold exceeded
@@ -677,7 +686,7 @@ Detects the inverse of the K-series alerts: a service that **must work WITHOUT A
 
 #### East-west flow observability (Goldmane edge-aggregator) — `AggregatorDown` / `DigestFailing` (ADR-0014)
 
-Health for the durable "who-talks-to-whom" trail (Calico Goldmane → `goldmane-edge-aggregator` → CNPG `goldmane_edges` → daily `#alerts` digest; full trail in security.md + [runbooks/goldmane-flow-trail.md](../runbooks/goldmane-flow-trail.md)). The aggregator pod exposes **no `/metrics`**, so health is inferred from kube-state-metrics. Alert group `Network Observability (Goldmane)` in `prometheus_chart_values.tpl`; both route the default `slack-warning` receiver → **`#alerts`**.
+Health for the durable "who-talks-to-whom" trail (Calico Goldmane → `goldmane-edge-aggregator` → CNPG `goldmane_edges` → daily `#alerts` digest; full trail in security.md + [runbooks/goldmane-flow-trail.md](../runbooks/goldmane-flow-trail.md)). The aggregator pod exposes **no `/metrics`**, so health is inferred from kube-state-metrics. Alert group `Network Observability (Goldmane)` in `alert_rules/network-observability-goldmane.yaml`; both route the default `slack-warning` receiver → **`#alerts`**.
 
 | Alert | Expr (abridged) | For | Severity |
 |---|---|---|---|

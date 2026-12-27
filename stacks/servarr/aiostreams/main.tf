@@ -10,7 +10,7 @@ resource "kubernetes_namespace" "aiostreams" {
       # The module's own tier, which its pods already carry; the namespace
       # lacked it, so Kyverno injected no priority class (found 2026-10-02).
       tier            = var.tier
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -181,6 +181,51 @@ resource "kubernetes_deployment" "aiostreams" {
         }
       }
       spec {
+        # Caches and re-downloadable data write no WAL (2026-12-27,
+        # docs/plans/2026-12-27-postgres-wal-reduction.md): each anime database
+        # refresh deletes and re-inserts ~517k rows, about 13% of the CNPG
+        # cluster's WAL. UNLOGGED tables are not in the WAL archive, the base
+        # backups or the replicas, and a crash or failover empties them.
+        # anime_build goes with them: it records the stored build, so with it
+        # empty too AIOStreams sees no build and rebuilds at its next refresh
+        # instead of trusting a record of rows that are gone. User configs and
+        # everything else stay logged. Tables the app creates later (a fresh
+        # database) are set at the next pod start; an unlogged one is skipped.
+        init_container {
+          name  = "pg-unlogged"
+          image = "postgres:19.0-alpine"
+          command = ["sh", "-c", <<-EOT
+            set -eu
+            for t in cache anime_records anime_ids anime_synonyms anime_build distributed_locks; do
+              p=$(psql "$DATABASE_URI" -v ON_ERROR_STOP=1 -Atc "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.$t')")
+              if [ "$p" = "p" ]; then
+                psql "$DATABASE_URI" -v ON_ERROR_STOP=1 -qc "ALTER TABLE public.$t SET UNLOGGED"
+                echo "$t set UNLOGGED"
+              else
+                echo "$t: $${p:-missing}"
+              fi
+            done
+          EOT
+          ]
+          env {
+            name = "DATABASE_URI"
+            value_from {
+              secret_key_ref {
+                name = "aiostreams-db"
+                key  = "DATABASE_URI"
+              }
+            }
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+        }
         container {
           # RENOVATE (ADR-0030): stay on vX.Y.Z tags. Keel and Renovate cannot order
           # dated nightly tags, which is why this sat on May's build for five months.
@@ -189,7 +234,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # On 2026-10-14 the rails reverted v2.36.0 after it had applied migrations
           # 43-46, and v2.35.9 then crash-looped for 20 hours; v2.36.0 was rolled
           # forward by hand.
-          image = "viren070/aiostreams:v2.39.3"
+          image = "viren070/aiostreams:v2.39.2"
           name  = "aiostreams"
           port {
             container_port = 3000

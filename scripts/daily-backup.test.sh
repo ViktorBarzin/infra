@@ -64,6 +64,170 @@ sqlite_copy "$WORK/s1/app.db" "$WORK/out3.db"; rc=$?
 [ "$(rows "$WORK/out3.db")" = 2000 ] && ok "existing dest: 2000 rows" || bad "existing dest: rows=$(rows "$WORK/out3.db")"
 [ ! -e "$WORK/out3.db-journal" ] && [ ! -e "$WORK/out3.db-wal" ] && ok "existing dest: no stale journal or WAL" || bad "existing dest: stale journal or WAL left"
 
+# 4. VACUUM INTO fails (stderr kept): the copy falls back to the raw .db
+# with its -wal, replays the committed WAL rows, checks the result and
+# publishes it. The raw .db alone would lose the 300 rows in the -wal.
+mkdir -p "$WORK/bin"
+cat >"$WORK/bin/sqlite3" <<'STUB'
+#!/bin/bash
+case "$*" in *"VACUUM INTO"*) echo "Error: stub refuses VACUUM INTO" >&2; exit 1 ;; esac
+exec /usr/bin/sqlite3 "$@"
+STUB
+chmod +x "$WORK/bin/sqlite3"
+PATH="$WORK/bin:$PATH" sqlite_copy "$WORK/s2/app.db" "$WORK/out4.db"; rc=$?
+[ "$rc" = 0 ] && ok "VACUUM fails: raw copy with WAL succeeds" || bad "VACUUM fails: rc=$rc err=${SQLITE_ERROR:-}"
+[ "$(rows "$WORK/out4.db")" = 2300 ] && ok "VACUUM fails: the WAL's 2300 rows are in the copy" || bad "VACUUM fails: rows=$(rows "$WORK/out4.db")"
+[ "${SQLITE_METHOD:-}" = raw+wal ] && ok "VACUUM fails: method raw+wal" || bad "VACUUM fails: method=${SQLITE_METHOD:-}"
+grep -q 'stub refuses VACUUM INTO' <<<"${SQLITE_ERROR:-}" && ok "VACUUM fails: its error is kept" || bad "VACUUM fails: error=${SQLITE_ERROR:-}"
+[ ! -e "$WORK/out4.db-wal" ] && [ ! -e "$WORK/out4.db.partial" ] && ok "VACUUM fails: no -wal or staging file left" || bad "VACUUM fails: leftovers: $(echo "$WORK"/out4*)"
+
+# 5. A corrupt database: nothing is published and the last verified copy
+# stays as it was.
+mkdir -p "$WORK/s5"
+{ printf 'SQLite format 3\0'; head -c 8192 /dev/urandom; } >"$WORK/s5/app.db"
+cp "$WORK/out1.db" "$WORK/out5.db"; before=$(md5sum <"$WORK/out5.db")
+sqlite_copy "$WORK/s5/app.db" "$WORK/out5.db"; rc=$?
+[ "$rc" != 0 ] && ok "corrupt db: copy fails" || bad "corrupt db: rc=0 method=${SQLITE_METHOD:-}"
+[ "$(md5sum <"$WORK/out5.db")" = "$before" ] && ok "corrupt db: last verified copy kept" || bad "corrupt db: last copy changed"
+[ -n "${SQLITE_ERROR:-}" ] && ok "corrupt db: error reported" || bad "corrupt db: no error"
+[ ! -e "$WORK/out5.db.partial" ] && ok "corrupt db: no staging file left" || bad "corrupt db: staging left"
+
+# 6. rsync --stats: the bytes rsync wrote, not the size of the tree.
+printf 'Number of files: 3\nLiteral data: 1,234,567 bytes\nMatched data: 0 bytes\n' >"$WORK/stats"
+[ "$(rsync_literal_bytes "$WORK/stats")" = 1234567 ] && ok "rsync stats: literal bytes parsed" || bad "rsync stats: $(rsync_literal_bytes "$WORK/stats")"
+printf '>f+++++++++ a\n' >"$WORK/stats"
+[ -z "$(rsync_literal_bytes "$WORK/stats")" ] && ok "rsync stats: none after a kill" || bad "rsync stats: invented $(rsync_literal_bytes "$WORK/stats")"
+
+# --- The whole script, against stubs -----------------------------------
+# A host with three PVC origins: A has a snapshot from this run, B's
+# snapshot failed in this run, and C (an excluded cache) only has a
+# snapshot from an earlier run. lvs lists all of them, as the host did on
+# 2026-12-27 when daily-backup read two Dec 26 Renovate snapshots.
+E=$WORK/e2e; mkdir -p "$E/bin" "$E/root" "$E/mnt" "$E/fix"
+A=vm-9999-pvc-aaa; B=vm-9999-pvc-bbb; C=vm-9999-pvc-ccc
+TS=$(date +%Y%m%d_%H%M); OLD=20261101_0100
+mkdir -p "$E/fix/${A}_snap_$TS/data" "$E/fix/${C}_snap_$OLD"
+head -c 10000 /dev/zero >"$E/fix/${A}_snap_$TS/data/blob"
+snapshot_db "$E/fix/${A}_snap_$TS/data/db" 300
+chmod -R u+w "$E/fix"
+echo stale >"$E/fix/${C}_snap_$OLD/old"
+inventory() { # <epoch>
+  printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\n' "$TS" "$1"
+  printf 'snap\tpve\t%s\t%s_snap_%s\nfailed\tsas\t%s\t-\nend\t2\n' "$A" "$A" "$TS" "$B"
+}
+cat >"$E/bin/lvs" <<STUB
+#!/bin/bash
+echo "lvs \$*" >>"$E/calls"
+printf '  %s\n' $A ${A}_snap_$TS $C ${C}_snap_$OLD $B
+STUB
+cat >"$E/bin/vgs" <<STUB
+#!/bin/bash
+echo "vgs \$*" >>"$E/calls"
+STUB
+cat >"$E/bin/kubectl" <<STUB
+#!/bin/bash
+echo "kubectl \$*" >>"$E/calls"
+pv() { printf '{"spec":{"csi":{"volumeHandle":"pve/pve/local-lvm/%s"},"claimRef":{"namespace":"%s","name":"%s"}}}' "\$1" "\$2" "\$3"; }
+echo "{\"items\":[\$(pv $A demo a),\$(pv $B demo b),\$(pv $C renovate renovate-apps-cache)]}"
+STUB
+cat >"$E/bin/mount" <<STUB
+#!/bin/bash
+echo "mount \$*" >>"$E/calls"
+dev=\${@: -2:1}; mnt=\${@: -1}
+case "\$dev" in /dev/mapper/*) dev=luks ;; esac
+[ -d "$E/fix/\$(basename "\$dev")" ] || exit 32
+cp -a "$E/fix/\$(basename "\$dev")/." "\$mnt/"
+# A torn file on a noload mount: there, but unreadable.
+[ ! -e "\$mnt/torn" ] || chmod 000 "\$mnt/torn"
+STUB
+cat >"$E/bin/umount" <<STUB
+#!/bin/bash
+echo "umount \$*" >>"$E/calls"
+mnt=\${@: -1}; chmod -R u+w "\$mnt"; find "\$mnt" -mindepth 1 -delete
+STUB
+cat >"$E/bin/mountpoint" <<STUB
+#!/bin/bash
+[ "\${@: -1}" = "$E/root" ]
+STUB
+cat >"$E/bin/curl" <<STUB
+#!/bin/bash
+cat >>"$E/metrics.\$(basename "\${@: -1}")"
+STUB
+cat >"$E/bin/rsync" <<'STUB'
+#!/bin/bash
+case " $* " in *" /etc/pve/ "*) exit 0 ;; esac
+exec /usr/bin/rsync "$@"
+STUB
+printf '#!/bin/bash\n[ -n "${LUKS:-}" ] && echo crypto_LUKS\n' >"$E/bin/blkid"
+printf '#!/bin/bash\nexit 1\n' >"$E/bin/scp"
+for c in cryptsetup systemctl lvm-pvc-snapshot; do printf '#!/bin/bash\nexit 0\n' >"$E/bin/$c"; done
+printf '#!/bin/bash\necho /srv/nfs\n' >"$E/bin/exportfs"
+chmod +x "$E/bin"/*
+
+backup() { # runs daily-backup; leaves its log in $E/log
+  : >"$E/calls"; rm -f "$E"/metrics.*
+  PATH="$E/bin:$PATH" DAILY_BACKUP_ROOT="$E/root" DAILY_BACKUP_PVC_MOUNT="$E/mnt" \
+    DAILY_BACKUP_LOCKFILE="$E/lock" PVC_SNAP_INVENTORY="$E/inventory" \
+    LVM_SNAP_BIN="$E/bin/lvm-pvc-snapshot" KUBECONFIG=/dev/null DAILY_BACKUP_LUKS_KEY="$E/key" \
+    bash "$HERE/daily-backup.sh" >"$E/log" 2>&1
+}
+metric() { sed -n "s/^$1 //p" "$E/metrics.daily-backup" | tail -1; }
+WEEK=$(date +%Y-%W)
+
+inventory "$(date +%s)" >"$E/inventory"
+backup; rc=$?
+[ -f "$E/root/pvc-data/$WEEK/demo/a/data/blob" ] && ok "e2e: this run's snapshot is copied" || bad "e2e: A not copied: $(tail -20 "$E/log")"
+grep -q "mount .*${C}_snap_$OLD" "$E/calls" && bad "e2e: an earlier run's snapshot was read" || ok "e2e: no snapshot from an earlier run is read"
+grep -q '^lvs ' "$E/calls" && bad "e2e: lvs ran $(grep -c '^lvs ' "$E/calls") times" || ok "e2e: no lvs calls, the inventory names every snapshot"
+grep -q "missing.*demo/b" "$E/log" && ok "e2e: the volume whose snapshot failed is reported missing" || bad "e2e: B not reported: $(cat "$E/log")"
+[ "$(metric daily_backup_pvc_missing)" = 1 ] && ok "e2e: missing count pushed" || bad "e2e: daily_backup_pvc_missing=$(metric daily_backup_pvc_missing)"
+[ "$(metric daily_backup_last_status)" = 1 ] && [ "$rc" = 1 ] && ok "e2e: a missing volume fails the run" || bad "e2e: status=$(metric daily_backup_last_status) rc=$rc"
+db_rows=$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")
+[ "$db_rows" = 2300 ] && ok "e2e: the SQLite export has the WAL rows" || bad "e2e: sqlite rows=$db_rows"
+want=$(find "$E/fix/${A}_snap_$TS" -type f -printf '%s\n' | awk '{s+=$1} END {print s}')
+sq=$(stat -c %s "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")
+grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=$want sqlite_bytes=$sq" "$E/log" \
+  && ok "e2e: per-volume seconds and bytes logged" || bad "e2e: per-volume line: $(grep 'pvc demo/a' "$E/log") want rsync_bytes=$want sqlite_bytes=$sq"
+[ "$(metric daily_backup_bytes_synced)" = $((want + sq)) ] && ok "e2e: run bytes are rsync plus SQLite bytes" || bad "e2e: bytes=$(metric daily_backup_bytes_synced) want $((want + sq))"
+[ -n "$(metric daily_backup_duration_seconds)" ] && ok "e2e: run duration pushed" || bad "e2e: no duration"
+grep -qx "pvc-data/$WEEK/demo/a/data/blob" "$E/root/.changed-files" && grep -qx "sqlite-backup/$WEEK/demo/a/data/db/app.db" "$E/root/.changed-files" \
+  && ok "e2e: manifest lists the copied file and the SQLite export" || bad "e2e: manifest: $(cat "$E/root/.changed-files")"
+
+# Same snapshot again: nothing changed, so rsync moves no bytes.
+backup
+grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=0 " "$E/log" && ok "e2e: an unchanged volume transfers 0 bytes" || bad "e2e: rerun: $(grep 'pvc demo/a' "$E/log")"
+
+# An inventory from yesterday's run is refused: nothing is mounted, the
+# earlier copies stay, and the run fails.
+inventory "$(( $(date +%s) - 90000 ))" >"$E/inventory"
+backup; rc=$?
+grep -q "^mount " "$E/calls" && bad "e2e: a stale inventory was read: $(grep "^mount " "$E/calls")" || ok "e2e: a stale inventory reads nothing"
+grep -q -i 'inventory.*old\|stale' "$E/log" && [ "$rc" = 1 ] && ok "e2e: a stale inventory fails the run and says why" || bad "e2e: stale: rc=$rc $(grep -i inventory "$E/log")"
+[ -f "$E/root/pvc-data/$WEEK/demo/a/data/blob" ] && ok "e2e: earlier copies are kept" || bad "e2e: earlier copy gone"
+
+# An inventory with no volumes (the snapshot run found none) copies
+# nothing and fails the run.
+printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\nend\t0\n' "$TS" "$(date +%s)" >"$E/inventory"
+backup; rc=$?
+[ "$rc" = 1 ] && grep -q 'no volumes' "$E/log" && ok "e2e: an empty inventory fails the run" || bad "e2e: empty inventory rc=$rc $(grep -i -E 'inventory|volume' "$E/log")"
+
+# A LUKS volume whose noload mount has a file rsync cannot read (rc 23):
+# the copy is partial, not OK. Until 2026-12-27 it counted as OK.
+mkdir -p "$E/fix/luks"; echo ok >"$E/fix/luks/fine"; echo x >"$E/fix/luks/torn"
+: >"$E/key"
+inventory "$(date +%s)" >"$E/inventory"
+LUKS=1 backup; rc=$?
+[ "$(metric daily_backup_pvc_partial)" = 1 ] && [ "$(metric daily_backup_pvc_ok)" = 0 ] \
+  && ok "e2e: a partial LUKS copy counts as partial, not OK" || bad "e2e: partial=$(metric daily_backup_pvc_partial) ok=$(metric daily_backup_pvc_ok) $(grep 'pvc demo/a' "$E/log")"
+grep -q -E "pvc demo/a: result=partial seconds=[0-9]+ rsync_bytes=[0-9]+ " "$E/log" && [ "$rc" = 1 ] \
+  && ok "e2e: the partial copy is logged and fails the run" || bad "e2e: partial rc=$rc $(grep 'demo/a' "$E/log")"
+
+# No inventory at all (the snapshot run died before finishing).
+rm -f "$E/inventory"
+backup; rc=$?
+grep -q '^mount ' "$E/calls" && bad "e2e: read snapshots without an inventory" || ok "e2e: no inventory reads nothing"
+[ "$rc" = 1 ] && ok "e2e: no inventory fails the run" || bad "e2e: no inventory rc=$rc"
+
 echo
 [ "$fails" = 0 ] && echo "all passed" || echo "$fails failed"
 [ "$fails" = 0 ]

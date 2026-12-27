@@ -40,7 +40,7 @@ resource "kubernetes_namespace" "stremio" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "3-user-facing"
+      "restart-group"   = "2-user-facing"
     }
   }
   lifecycle {
@@ -75,7 +75,6 @@ resource "kubernetes_deployment" "stremio" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         image_pull_secrets { name = "ghcr-credentials" } # Kyverno-synced (allowlist in stacks/kyverno)
 
         container {
@@ -431,9 +430,6 @@ module "cinemeta_ingress" {
   # both are disabled. The proxy exposes only Cinemeta's read-only JSON.
   auth             = "none"
   anti_ai_scraping = false # stremio-core fetch can't solve PoW; it's an API host
-  # The proxy's own errors carry CORS; Traefik's HTML error page does not, and
-  # Safari then shows "Env: Failed to fetch: Load failed" instead of the status.
-  skip_error_pages = true
   # Proxied: rides the CF `*` wildcard publicly AND gets an internal Technitium
   # record from the ingress-DNS-sync, so cinemeta.viktorbarzin.me resolves on
   # both the public internet and the home LAN. (Carved out of the outage-failover

@@ -4,15 +4,19 @@
 # makes an On-site copy, not an Off-site copy. The script, unit, Pushgateway job
 # and alert names keep "offsite" so metric history and alerts carry on.
 # Deploy to PVE host at /usr/local/bin/offsite-sync-backup
-# Schedule: Daily 06:00 via systemd timer (After=daily-backup.service)
+# Started by nightly-chain after the mirror and again after all writers.
 #
 # Two sync paths:
 #   Step 1: sda (/mnt/backup) → Synology pve-backup/ (PVC snapshots, pfsense, pve-config, sqlite)
 #   Step 2: NFS (/srv/nfs, /srv/nfs-ssd) → Synology nfs/, nfs-ssd/ (inotify change-tracked)
 set -euo pipefail
+export LC_ALL=C
 
 # --- Configuration ---
-BACKUP_ROOT="/mnt/backup"
+# The OFFSITE_* overrides exist for scripts/offsite-sync-backup.test.sh.
+BACKUP_ROOT="${OFFSITE_BACKUP_ROOT:-/mnt/backup}"
+NFS_ROOT="${OFFSITE_NFS_ROOT:-/srv/nfs}"
+NFS_SSD_ROOT="${OFFSITE_NFS_SSD_ROOT:-/srv/nfs-ssd}"
 SYNOLOGY="Administrator@192.168.1.13"
 PVE_BACKUP_PATH="/volume1/Backup/Viki/pve-backup"
 PVE_BACKUP_DEST="${SYNOLOGY}:${PVE_BACKUP_PATH}"
@@ -26,36 +30,184 @@ NFS_CHANGE_LOG="${BACKUP_ROOT}/.nfs-changes.log"
 NFS_PENDING="${OFFSITE_NFS_PENDING:-/var/lib/offsite-sync-backup/nfs-changes.pending}"
 PUSHGATEWAY="${OFFSITE_SYNC_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="offsite-backup-sync"
-LOCKFILE="/run/offsite-sync-backup.lock"
+LOCKFILE="${OFFSITE_LOCKFILE:-/run/offsite-sync-backup.lock}"
 
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 warn() { log "WARN: $*" >&2; }
 
 # --- Locking ---
-cleanup() { rm -f "${LOCKFILE}"; }
+WORKDIR=""
+cleanup() { [ -z "${WORKDIR}" ] || rm -rf "${WORKDIR}"; }
 trap cleanup EXIT
-if ! ( set -o noclobber; echo $$ > "${LOCKFILE}" ) 2>/dev/null; then
+exec 9>"$LOCKFILE"
+exec 8>"${NFS_MIRROR_LOCKFILE:-/run/nfs-mirror.lock}"
+if ! flock -n 9 || ! flock -n 8; then
     log "FATAL: Another instance running"; exit 1
 fi
+WORKDIR=$(mktemp -d /tmp/offsite-sync-backup.XXXXXX)
+RUN_START=${EPOCHREALTIME}
+
+# --- Per-leg measurement ---
+# Every rsync to the Synology runs through run_leg, which adds --stats and
+# reads rsync's own counters: elapsed time, regular files transferred and
+# literal data (bytes actually sent, after delta and hard-link matching).
+# A leg that runs more than once (preseed, one call per new dated
+# directory) adds up. All legs are pushed every night, ran=0 for those that
+# did not run, so a leg's numbers never linger from an earlier night.
+LEGS=(preseed sda_full sda_incremental nfs_full nfs_ssd_full nfs_incremental nfs_ssd_incremental immich_pg_archive)
+declare -A LEG_RAN=() LEG_SECONDS=() LEG_FILES=() LEG_BYTES=() LEG_RC=()
+for l in "${LEGS[@]}"; do
+    LEG_RAN[$l]=0; LEG_SECONDS[$l]=0; LEG_FILES[$l]=0; LEG_BYTES[$l]=0; LEG_RC[$l]=0
+done
+
+# stat_value <file> <label>: the number after "<label>: " in rsync --stats
+# output, digit separators removed; 0 when the line is missing (rsync
+# stopped before printing its stats).
+stat_value() {
+    awk -v k="$2: " 'index($0, k) == 1 { v = substr($0, length(k) + 1); sub(/ .*/, "", v); gsub(/[^0-9]/, "", v); print v; exit }' "$1" \
+        | grep . || echo 0
+}
+
+# run_leg <leg> <rsync args...>: returns rsync's exit code. The output still
+# goes to the journal.
+run_leg() {
+    local leg="$1" out="${WORKDIR}/rsync.out" start rc files
+    shift
+    start=${EPOCHREALTIME}
+    set +e
+    rsync --stats "$@" 2>&1 | tee "${out}"
+    rc=${PIPESTATUS[0]}
+    set -e
+    files=$(stat_value "${out}" "Number of regular files transferred")
+    # rsync before 3.1 counts every transferred entry under this name.
+    [ "${files}" != 0 ] || files=$(stat_value "${out}" "Number of files transferred")
+    LEG_RAN[$leg]=1
+    LEG_SECONDS[$leg]=$(awk -v a="${LEG_SECONDS[$leg]}" -v s="${start}" -v e="${EPOCHREALTIME}" 'BEGIN { printf "%.3f", a + e - s }')
+    LEG_FILES[$leg]=$(( LEG_FILES[$leg] + files ))
+    LEG_BYTES[$leg]=$(( LEG_BYTES[$leg] + $(stat_value "${out}" "Literal data") ))
+    [ "${rc}" -eq 0 ] || LEG_RC[$leg]=${rc}
+    log "leg ${leg}: rc=${rc} elapsed=${LEG_SECONDS[$leg]}s files=${LEG_FILES[$leg]} literal_bytes=${LEG_BYTES[$leg]}"
+    return "${rc}"
+}
+
+# wal_missing <host WAL dir> <file listing the Synology's copy>: prints
+# each segment name (.zst) of the host's newest timeline, from its oldest to
+# its newest segment, that the listing lacks. A hole on the host itself (a
+# lost archive file) shows here too. Bash arithmetic: the host's awk is mawk,
+# which has no hex parsing. 16 MB segments: 256 per log number.
+wal_missing() {
+    local f name t n tl="" lo=0 hi=-1
+    local -A have=()
+    while IFS= read -r name; do have[$name]=1; done < "$2"
+    for f in "$1"/????????????????????????.zst; do
+        [ -e "$f" ] || continue
+        name=$(basename "$f" .zst)
+        [[ $name =~ ^[0-9A-F]{24}$ ]] || continue
+        t=${name:0:8}
+        n=$(( 16#${name:8:8} * 256 + 16#${name:16:8} ))
+        if [[ -z $tl || $t > $tl ]]; then
+            tl=$t; lo=$n; hi=$n
+        elif [[ $t == "$tl" ]]; then
+            if (( n < lo )); then lo=$n; fi
+            if (( n > hi )); then hi=$n; fi
+        fi
+    done
+    for (( n = lo; n <= hi; n++ )); do
+        name=$(printf '%s%08X%08X.zst' "$tl" $(( n / 256 )) $(( n % 256 )))
+        [ -n "${have[$name]:-}" ] || echo "$name"
+    done
+}
+
+# push_metrics <lines...>: POST, not PUT. Pushgateway's POST replaces only
+# the metric names in the body, so a night that omits
+# backup_last_success_timestamp keeps the last real success.
+push_metrics() {
+    printf '%s\n' "$@" | curl -s -f -X POST --connect-timeout 5 --max-time 10 --data-binary @- \
+        "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" >/dev/null 2>&1 \
+        || warn "push to ${PUSHGATEWAY} failed"
+}
 
 # --- Main ---
 log "=== Offsite sync starting ==="
 STATUS=0
 
+# A run that stops before syncing pushes a failed status and leaves
+# backup_last_success_timestamp alone. Until 2026-12-27 an unreachable
+# Synology pushed it as 0, a false timestamp.
 if ! mountpoint -q "${BACKUP_ROOT}"; then
-    log "FATAL: ${BACKUP_ROOT} is not mounted"; exit 1
+    log "FATAL: ${BACKUP_ROOT} is not mounted"
+    push_metrics "offsite_sync_last_status 1"
+    exit 1
 fi
 
 if ! timeout 10 ssh -o BatchMode=yes -o ConnectTimeout=5 "${SYNOLOGY}" true 2>/dev/null; then
     log "FATAL: Cannot SSH to Synology"
-    echo "backup_last_success_timestamp 0" | \
-        curl -s --connect-timeout 5 --max-time 10 --data-binary @- \
-        "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
+    push_metrics "offsite_sync_last_status 1"
+    exit 1
+fi
+
+if [ -e "${NFS_MIRROR_STATE:-/var/lib/nfs-mirror}/manifest-pending" ]; then
+    warn "mirror did not finish its manifest, waiting for recovery"
+    push_metrics "offsite_sync_last_status 1"
     exit 1
 fi
 
 DAY_OF_MONTH=$(date +%d)
+
+# A mirror batch owns only completed mirror trees. The mirror lock pins
+# those files and their link donors. PVC, config and T3 writers continue
+# appending under the manifest lock. No live queue is cleared before a
+# successful copy, even on a restart between the transfer and its receipt.
+BATCH=${OFFSITE_MIRROR_BATCH:-0}
+# The final invocation reports the two passes together. A record left by
+# a stopped chain counts work since the last final invocation. Never use
+# these counters as evidence of completion.
+COUNTERS="$LOCKFILE.batch"
+QUEUE=$MANIFEST
+MANIFEST="$WORKDIR/selected"
+PREFIX="$WORKDIR/prefix"
+KEEP="$WORKDIR/keep"
+FORCE_FULL_FLAG="${BACKUP_ROOT}/.force-full-sync"
+if (( BATCH )) && { [ "$DAY_OF_MONTH" -le 7 ] || [ -e "$FORCE_FULL_FLAG" ]; }; then
+    log "Full pass required, leaving all work for the serial sync"
+    exit 0
+fi
+(
+    flock -w 600 200
+    if [ -e "$QUEUE" ]; then cat "$QUEUE"; fi
+) 200>"$QUEUE.lock" >"$PREFIX"
+: >"$KEEP"
+if (( BATCH )); then
+    # Positive list only. The mirror excludes the separate volume and T3
+    # trees. A producer-owned path never belongs in the early batch.
+    awk -v keep="$KEEP" '
+        /^(claude-sessions-backup|cloud-buckets|postgresql-backup|mysql-backup|clickhouse-backup|etcd-backup)\// {print; next}
+        {print >keep}
+    ' "$PREFIX" >"$MANIFEST"
+    [ -s "$MANIFEST" ] || exit 0
+else
+    cp "$PREFIX" "$MANIFEST"
+fi
+
+# Callers test its status, which turns set -e off inside, so every step
+# checks its own.
+acknowledge() (
+    flock -w 600 200 || { warn "manifest lock not taken, nothing acknowledged"; exit 1; }
+    size=$(stat -c %s "$PREFIX") || exit 1
+    if [ -e "$QUEUE" ]; then
+        if ! cmp -s -n "$size" "$PREFIX" "$QUEUE"; then
+            warn "manifest changed before acknowledgement"
+            exit 1
+        fi
+        { cat "$KEEP" && tail -c "+$((size + 1))" "$QUEUE"; } >"$QUEUE.new" || exit 1
+        mv "$QUEUE.new" "$QUEUE" || exit 1
+    elif (( size )); then
+        warn "manifest disappeared before acknowledgement"
+        exit 1
+    fi
+) 200>"$QUEUE.lock"
+
 
 # ============================================================
 # STEP 1: sda → Synology pve-backup/ (PVC snapshots, pfsense, pve-config)
@@ -82,8 +234,8 @@ if [ -d "${GB_LOCAL}/current" ]; then
             day=$(basename "${d}")
             printf '%s\n' "${GB_REMOTE_DIRS}" | grep -qxF "${day}" && continue
             log "cloud-buckets/${day} is new on the Synology: linking it to current/ first"
-            rsync -rlt --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --link-dest=../current --info=stats1 \
-                "${d}" "${SYNOLOGY}:${GB_REMOTE}/${day}/" 2>&1 \
+            run_leg preseed -rlt --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --link-dest=../current \
+                "${d}" "${SYNOLOGY}:${GB_REMOTE}/${day}/" \
                 || warn "linking cloud-buckets/${day} failed; the pass below copies it"
         done
     fi
@@ -94,10 +246,9 @@ fi
 # hard links that only a full -H walk rebuilds on the Synology (the weekly
 # full walk), and when the manifest grows past its cap (Synology unreachable
 # for days).
-FORCE_FULL_FLAG="${BACKUP_ROOT}/.force-full-sync"
 FORCE_FULL=""
 [ -f "${FORCE_FULL_FLAG}" ] && FORCE_FULL=1
-if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
+if (( !BATCH )) && { [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; }; then
     [ -n "${FORCE_FULL}" ] && log "Forced full sync (.force-full-sync set by daily-backup)..." || log "Monthly full sync (days 1-7)..."
     # No -z on LAN: gigabit hop to 192.168.1.13 doesn't benefit from compression
     # and burns CPU on the PVE host that's already busy with cluster IO.
@@ -110,9 +261,11 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
     # left, ~100 GiB/day) — the Synology leg was ~1 day from stopping. -H makes
     # rsync rebuild the link farm remotely, collapsing the 4 weeks back to ~1x.
     # Costs an in-memory inode map on the PVE host (267 GiB RAM — affordable).
-    rsync -rltH --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r \
+    FULL_RC=0
+    run_leg sda_full -rltH --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r \
         --exclude='.changed-files' \
         --exclude='.changed-files.lock' \
+        --exclude='.changed-files.new' \
         --exclude='.last-offsite-sync' \
         --exclude='.lv-pvc-mapping.json' \
         --exclude='.nfs-changes.log' \
@@ -122,8 +275,8 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
         --exclude='/tv/replays-mp4/' \
         --exclude='/tv/recordings/' \
         --exclude='/poison-fountain/cache/' \
-        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || FULL_RC=$?
-    if [ "${FULL_RC:-0}" -eq 0 ]; then
+        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" || FULL_RC=$?
+    if [ "${FULL_RC}" -eq 0 ]; then
         rm -f "${FORCE_FULL_FLAG}"
     else
         warn "full sync failed (rc=${FULL_RC}); .force-full-sync kept for the next run"
@@ -137,10 +290,8 @@ elif [ -s "${MANIFEST}" ]; then
     # daily-backup wrote an unchanged hard link ("hf" + 9 spaces) with 9
     # leading spaces after pvc-data/<week>/<namespace>/<pvc>/; those are
     # repaired to the real path first (the first version of this regex had
-    # one directory level too few and dropped them instead). The manifest lock keeps daily-backup and nfs-mirror
-    # from appending while it is rewritten.
+    # one directory level too few and dropped them instead). Filter only our private copy.
     (
-        flock -w 600 200 || exit 0
         CLEAN="${MANIFEST}.clean"
         DROPPED=0
         : > "${CLEAN}"
@@ -154,7 +305,18 @@ elif [ -s "${MANIFEST}" ]; then
         done < "${MANIFEST}"
         mv "${CLEAN}" "${MANIFEST}"
         [ "${DROPPED}" -eq 0 ] || log "Dropped ${DROPPED} manifest lines whose path is not on sda"
-    ) 200>"${MANIFEST}.lock" || warn "manifest clean-up failed; syncing it as it is"
+        # A batch path that expired may have been the link donor of a path
+        # still listed. Sent without it, those files arrive as copies on the
+        # Synology. Only a full -H walk restores the links, so leave the
+        # whole queue to the final pass and make that pass a full one.
+        if (( BATCH && DROPPED )); then
+            touch "${FORCE_FULL_FLAG}"
+            log "a batch path expired before its copy: the final pass is a full sync"
+        fi
+    )
+    if (( BATCH )) && [ -e "${FORCE_FULL_FLAG}" ]; then
+        exit 0
+    fi
     MANIFEST_LINES=$(wc -l < "${MANIFEST}")
     log "Incremental sync (${MANIFEST_LINES} files from manifest)..."
     # anca-elements: now in Immich (canonical); /mnt/backup copy deleted
@@ -182,15 +344,24 @@ elif [ -s "${MANIFEST}" ]; then
     # when infra's .claude/skills/<name> dirs became links inside the renovate
     # cache. --force only removes a destination directory that the source has
     # replaced with a non-directory, which is what a mirror should do.
-    rsync -rltH --force --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --files-from="${MANIFEST}" \
+    run_leg sda_incremental -rltH --force --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --files-from="${MANIFEST}" \
         --exclude='anca-elements/' \
         --exclude='f1-stream/replays-mp4/' \
         --exclude='tv/replays-mp4/' \
         --exclude='tv/recordings/' \
         --exclude='poison-fountain/cache/' \
-        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || STATUS=1
+        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" || STATUS=1
 else
     log "No changed files in manifest, nothing to sync"
+fi
+
+if (( BATCH )); then
+    for l in preseed sda_incremental; do
+        printf '%s %s %s %s %s %s\n' "$l" "${LEG_RAN[$l]}" "${LEG_FILES[$l]}" "${LEG_BYTES[$l]}" "${LEG_SECONDS[$l]}" "${LEG_RC[$l]}"
+    done >>"$COUNTERS"
+    if (( STATUS == 0 )) && ! acknowledge; then STATUS=1; fi
+    log "mirror batch: status=$STATUS literal_bytes=$((LEG_BYTES[preseed] + LEG_BYTES[sda_incremental])) files=$((LEG_FILES[preseed] + LEG_FILES[sda_incremental]))"
+    exit "$STATUS"
 fi
 
 # ============================================================
@@ -215,8 +386,9 @@ fi
 # ebook2audiobook, prometheus-backup).
 log "--- Step 2: NFS → Synology (immich-only on both nfs/ and nfs-ssd/) ---"
 
-# Regex matching paths NOT on sda (must reach Synology directly).
-NFS_SDA_BYPASS_RE='^/srv/nfs/immich/'
+# Path prefixes NOT on sda (must reach Synology directly).
+NFS_SDA_BYPASS="${NFS_ROOT}/immich/"
+NFS_SSD_BYPASS="${NFS_SSD_ROOT}/immich/"
 
 # Take the change log's entries out before syncing them, and keep them in
 # NFS_PENDING until a sync succeeds. Until 2026-12-05 the log was emptied
@@ -247,48 +419,83 @@ if [ "${DAY_OF_MONTH}" -le 7 ]; then
     # audiblez, ebook2audiobook, *-backup, prometheus, loki, temp,
     # alertmanager) since they're no longer in NFS_FULL_INCLUDES.
     log "Monthly full NFS sync (immich-only — reaps legacy bypass dirs)..."
-    rsync -rlt --delete "${NFS_FULL_INCLUDES[@]}" /srv/nfs/ "${NFS_DEST}/" 2>&1 \
+    run_leg nfs_full -rlt --delete "${NFS_FULL_INCLUDES[@]}" "${NFS_ROOT}/" "${NFS_DEST}/" \
         && log "  OK: nfs/ full sync (immich-only)" || { warn "nfs/ full sync failed"; STEP2_STATUS=1; }
     # nfs-ssd: immich-only (2026-06-01) — --delete reaps legacy ollama/llamacpp.
-    rsync -rlt --delete "${NFS_FULL_INCLUDES[@]}" /srv/nfs-ssd/ "${NFS_SSD_DEST}/" 2>&1 \
+    run_leg nfs_ssd_full -rlt --delete "${NFS_FULL_INCLUDES[@]}" "${NFS_SSD_ROOT}/" "${NFS_SSD_DEST}/" \
         && log "  OK: nfs-ssd/ full sync (immich-only)" || { warn "nfs-ssd/ full sync failed"; STEP2_STATUS=1; }
 elif [ -s "${NFS_PENDING}" ]; then
     # Incremental: only sync changed files matching the bypass leg (immich).
-    sort -u "${NFS_PENDING}" > /tmp/nfs-changes-deduped
+    DEDUPED="${WORKDIR}/nfs-changes-deduped"
+    NFS_LIST="${WORKDIR}/sync-nfs.list"
+    SSD_LIST="${WORKDIR}/sync-nfs-ssd.list"
+    sort -u "${NFS_PENDING}" > "${DEDUPED}"
 
-    # HDD NFS — include only /srv/nfs/immich/ paths.
-    # `|| true` is REQUIRED: if the last iteration's `[ -f "$f" ]` is false
-    # (file was deleted between inotify capture and now — e.g., immich
-    # encoded-video temp file that got cleaned up), the while loop returns
-    # 1, pipefail propagates, and `set -e` kills the script silently before
-    # reaching the rsync. Matches the SSD section's pattern below.
-    grep -E "${NFS_SDA_BYPASS_RE}" /tmp/nfs-changes-deduped | \
-        while IFS= read -r f; do [ -f "$f" ] && echo "${f#/srv/nfs/}"; done \
-        > /tmp/sync-nfs.list 2>/dev/null || true
-    NFS_COUNT=$(wc -l < /tmp/sync-nfs.list 2>/dev/null || echo 0)
-    if [ "${NFS_COUNT:-0}" -gt 0 ]; then
-        rsync -rlt --files-from=/tmp/sync-nfs.list /srv/nfs/ "${NFS_DEST}/" 2>&1 \
+    # Keep only files still present under each Immich prefix. A file deleted
+    # between inotify capture and now (an Immich encoded-video temp file) is
+    # skipped.
+    : > "${NFS_LIST}"; : > "${SSD_LIST}"
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        case "$f" in
+            "${NFS_SDA_BYPASS}"*) printf '%s\n' "${f#"${NFS_ROOT}"/}" >> "${NFS_LIST}" ;;
+            "${NFS_SSD_BYPASS}"*) printf '%s\n' "${f#"${NFS_SSD_ROOT}"/}" >> "${SSD_LIST}" ;;
+        esac
+    done < "${DEDUPED}"
+
+    # HDD NFS — include only immich/ paths.
+    NFS_COUNT=$(wc -l < "${NFS_LIST}")
+    if [ "${NFS_COUNT}" -gt 0 ]; then
+        run_leg nfs_incremental -rlt --files-from="${NFS_LIST}" "${NFS_ROOT}/" "${NFS_DEST}/" \
             && log "  OK: nfs/ (${NFS_COUNT} immich files)" \
             || { warn "nfs/ incremental failed"; STEP2_STATUS=1; }
     fi
 
     # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no Synology copy.
-    grep '^/srv/nfs-ssd/immich/' /tmp/nfs-changes-deduped | \
-        while IFS= read -r f; do [ -f "$f" ] && echo "${f#/srv/nfs-ssd/}"; done \
-        > /tmp/sync-nfs-ssd.list 2>/dev/null || true
-    SSD_COUNT=$(wc -l < /tmp/sync-nfs-ssd.list 2>/dev/null || echo 0)
-    if [ "${SSD_COUNT:-0}" -gt 0 ]; then
-        rsync -rlt --files-from=/tmp/sync-nfs-ssd.list /srv/nfs-ssd/ "${NFS_SSD_DEST}/" 2>&1 \
+    SSD_COUNT=$(wc -l < "${SSD_LIST}")
+    if [ "${SSD_COUNT}" -gt 0 ]; then
+        run_leg nfs_ssd_incremental -rlt --files-from="${SSD_LIST}" "${NFS_SSD_ROOT}/" "${NFS_SSD_DEST}/" \
             && log "  OK: nfs-ssd/ (${SSD_COUNT} files)" \
             || { warn "nfs-ssd/ incremental failed"; STEP2_STATUS=1; }
     fi
 
-    TOTAL=$(wc -l < /tmp/nfs-changes-deduped)
-    log "  Processed ${TOTAL} change events (${NFS_COUNT} nfs/immich + ${SSD_COUNT} nfs-ssd files synced)"
-    rm -f /tmp/nfs-changes-deduped /tmp/sync-nfs.list /tmp/sync-nfs-ssd.list
+    TOTAL=$(wc -l < "${DEDUPED}")
+    log "  Processed ${TOTAL} change events (${NFS_COUNT} nfs/immich + ${SSD_COUNT} nfs-ssd files listed)"
 else
     log "  No NFS changes to sync"
 fi
+# Immich Postgres WAL archive and weekly bases (2026-12-27): the whole
+# folders every night, whatever the change log holds. One dropped inotify
+# event would leave a hole in the WAL, and every restore past a hole fails.
+# rsync skips files already there by size and mtime, so a quiet night reads
+# two directory listings. No --delete: the restore test prunes the host copy
+# after a pass, and the monthly full sync above reaps the Synology's.
+WAL_MISSING=0
+PG_ARCHIVE_DIRS=()
+for d in postgresql-wal postgresql-base; do
+    [ -d "${NFS_ROOT}/immich/${d}" ] && PG_ARCHIVE_DIRS+=("${NFS_ROOT}/./immich/${d}")
+done
+if (( ${#PG_ARCHIVE_DIRS[@]} )); then
+    if run_leg immich_pg_archive -rlt --relative "${PG_ARCHIVE_DIRS[@]}" "${NFS_DEST}/"; then
+        log "  OK: Immich Postgres archive folders"
+    else
+        warn "Immich Postgres archive copy failed"; STEP2_STATUS=1
+    fi
+    # Then list what the Synology holds and count the segments missing there
+    # between the host's oldest and newest (ImmichWalOffsiteGap).
+    if [ -d "${NFS_ROOT}/immich/postgresql-wal" ]; then
+        SYNO_WAL="${WORKDIR}/synology-wal.list"
+        if ssh -o BatchMode=yes "${SYNOLOGY}" "ls -1 /volume1/Backup/Viki/nfs/immich/postgresql-wal" > "${SYNO_WAL}"; then
+            wal_missing "${NFS_ROOT}/immich/postgresql-wal" "${SYNO_WAL}" > "${WORKDIR}/wal-missing.list"
+            WAL_MISSING=$(wc -l < "${WORKDIR}/wal-missing.list")
+            head -5 "${WORKDIR}/wal-missing.list" | while IFS= read -r m; do warn "missing WAL segment ${m} on the Synology"; done
+            log "  Immich WAL on the Synology: ${WAL_MISSING} segment(s) missing"
+        else
+            warn "could not list the Synology's Immich WAL copy"; STEP2_STATUS=1; WAL_MISSING=""
+        fi
+    fi
+fi
+
 if [ "${STEP2_STATUS}" -eq 0 ]; then
     rm -f "${NFS_PENDING}"
 else
@@ -299,9 +506,11 @@ fi
 # ============================================================
 # Finish
 # ============================================================
+if [ "${STATUS}" -eq 0 ] && ! acknowledge; then
+    STATUS=1
+fi
 if [ "${STATUS}" -eq 0 ]; then
     touch "${BACKUP_ROOT}/.last-offsite-sync"
-    > "${MANIFEST}"
     log "=== Offsite sync complete (success) ==="
 else
     warn "Offsite sync had errors — manifest preserved for retry"
@@ -331,15 +540,51 @@ if SYNO_DF=$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=
     SYNO_AVAIL=$(echo "${SYNO_DF}" | awk '{print $4 * 1024}')
 fi
 
-{
-    echo "backup_last_success_timestamp $(date +%s)"
-    echo "offsite_sync_last_status ${STATUS}"
-    case "${SYNO_AVAIL}" in
-        ''|*[!0-9]*) warn "could not read Synology /volume1 capacity — skipping gauges" ;;
-        *) echo "offsite_dest_available_bytes ${SYNO_AVAIL}"
-           echo "offsite_dest_size_bytes ${SYNO_SIZE}" ;;
-    esac
-} | curl -s --connect-timeout 5 --max-time 10 --data-binary @- \
-      "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
+# backup_last_success_timestamp moves only when every leg that decides
+# STATUS succeeded; until 2026-12-27 it moved on failed nights too. A failed
+# preseed does not fail the night (the pass after it copies the directory),
+# so it shows as a failed leg only.
+METRICS=("offsite_sync_last_status ${STATUS}")
+[ "${STATUS}" -ne 0 ] || METRICS+=("backup_last_success_timestamp $(date +%s)")
+if [ -f "$COUNTERS" ]; then
+    while read -r l ran files bytes elapsed code; do
+        [[ $l == preseed || $l == sda_incremental ]] || continue
+        [[ "$ran $files $bytes $elapsed $code" =~ ^1\ [0-9]+\ [0-9]+\ [0-9.]+\ [0-9]+$ ]] || continue
+        LEG_RAN[$l]=1
+        LEG_FILES[$l]=$((LEG_FILES[$l] + files))
+        LEG_BYTES[$l]=$((LEG_BYTES[$l] + bytes))
+        LEG_SECONDS[$l]=$(awk -v a="${LEG_SECONDS[$l]}" -v b="$elapsed" 'BEGIN {printf "%.3f",a+b}')
+        if (( code != 0 )); then LEG_RC[$l]=$code; fi
+    done <"$COUNTERS"
+    rm -f "$COUNTERS"
+fi
+FAILED_LEGS=0 TOTAL_FILES=0 TOTAL_BYTES=0
+for l in "${LEGS[@]}"; do
+    failed=0; [ "${LEG_RC[$l]}" -eq 0 ] || failed=1
+    FAILED_LEGS=$((FAILED_LEGS + failed))
+    TOTAL_FILES=$((TOTAL_FILES + LEG_FILES[$l]))
+    TOTAL_BYTES=$((TOTAL_BYTES + LEG_BYTES[$l]))
+    METRICS+=(
+        "offsite_sync_leg_ran{leg=\"${l}\"} ${LEG_RAN[$l]}"
+        "offsite_sync_leg_duration_seconds{leg=\"${l}\"} ${LEG_SECONDS[$l]}"
+        "offsite_sync_leg_files_transferred{leg=\"${l}\"} ${LEG_FILES[$l]}"
+        "offsite_sync_leg_literal_bytes{leg=\"${l}\"} ${LEG_BYTES[$l]}"
+        "offsite_sync_leg_failed{leg=\"${l}\"} ${failed}"
+        "offsite_sync_leg_exit_code{leg=\"${l}\"} ${LEG_RC[$l]}"
+    )
+done
+METRICS+=(
+    "offsite_sync_duration_seconds $(awk -v s="${RUN_START}" -v e="${EPOCHREALTIME}" 'BEGIN { printf "%.3f", e - s }')"
+    "offsite_sync_files_transferred ${TOTAL_FILES}"
+    "offsite_sync_literal_bytes ${TOTAL_BYTES}"
+    "offsite_sync_failed_legs ${FAILED_LEGS}"
+)
+[ -z "${WAL_MISSING}" ] || METRICS+=("offsite_immich_wal_missing_segments ${WAL_MISSING}")
+case "${SYNO_AVAIL}" in
+    ''|*[!0-9]*) warn "could not read Synology /volume1 capacity — skipping gauges" ;;
+    *) METRICS+=("offsite_dest_available_bytes ${SYNO_AVAIL}" "offsite_dest_size_bytes ${SYNO_SIZE}") ;;
+esac
+log "totals: files=${TOTAL_FILES} literal_bytes=${TOTAL_BYTES} failed_legs=${FAILED_LEGS}"
+push_metrics "${METRICS[@]}"
 
 exit "${STATUS}"

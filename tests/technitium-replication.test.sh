@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the "Internal DNS freshness" alert group in stacks/monitoring
-# (prometheus_chart_values.tpl) offline with a real promtool: the group passes
+# (alert_rules/internal-dns-freshness.yaml) offline with a real promtool: the group passes
 # `promtool check rules`, and the unit tests in
 # tests/technitium-replication/alerts.test.yml say what fires and when
 # (replica SOA serial behind the primary, SOA probe failing, internal-view-sync
@@ -9,19 +9,14 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${PROM_IMAGE:-prom/prometheus:v3.5.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# Rule groups sit at six spaces; the group ends at the next one.
-awk '
-  /^      - name: "Internal DNS freshness"$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on && /^      #/ { next }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/dns.rules.yml"
-grep -q '^- name: "Internal DNS freshness"$' "$TMP/dns.rules.yml" || { echo "FAIL: no \"Internal DNS freshness\" rule group in $TPL"; exit 1; }
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Internal DNS freshness")" || exit 1
+cp "$RULES" "$TMP/dns.rules.yml"
 
 mkdir -p "$TMP/t"
 cp "$HERE/tests/technitium-replication/alerts.test.yml" "$TMP/t/"

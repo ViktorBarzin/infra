@@ -6,11 +6,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/zsh-guard.py ] || [ -f /usr/local/libexec/agent-hooks/zsh-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/zsh-guard.py",
-            "timeout": 5
-          },
-          {
-            "type": "command",
             "command": "[ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/scan-guard.py",
             "timeout": 10
           },
@@ -18,6 +13,16 @@
             "type": "command",
             "command": "[ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/rm-guard.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/sleep-guard.py ] || [ -f /usr/local/libexec/agent-hooks/sleep-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/sleep-guard.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/build-gate-hook.py ] || [ -f /usr/local/libexec/agent-hooks/build-gate-hook.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+            "timeout": 5
           },
           {
             "type": "command",

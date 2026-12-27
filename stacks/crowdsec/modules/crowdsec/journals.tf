@@ -112,7 +112,6 @@ resource "kubernetes_deployment" "crowdsec_journals" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           name  = "crowdsec-agent"
           image = "crowdsecurity/crowdsec:v1.8.3"

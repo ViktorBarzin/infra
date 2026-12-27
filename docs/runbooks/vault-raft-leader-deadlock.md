@@ -233,7 +233,7 @@ curl -s https://alertmanager.viktorbarzin.me/api/v2/alerts | \
 
 - **The stuck-leader alert has not been tested against a real hang.**
   `VaultRaftLeaderStuck` and `VaultHAStatusUnavailable` are live
-  (`prometheus_chart_values.tpl`, scraped by the `vault` job on port 8202
+  (`alert_rules/infrastructure-health.yaml`, scraped by the `vault` job on port 8202
   since 2026-09-03). The stuck-leader rule assumes a hung leader stops
   completing requests, as it did on 2026-04-22, and that its metrics
   listener still answers. If the metrics listener hangs as well, the

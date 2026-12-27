@@ -26,17 +26,12 @@
 # subagentPromptCacheTtl to 1h, so the cap is gone.
 #
 # This hook rewrites last because Claude Code keeps only the LAST
-# PreToolUse hook's updatedInput (verified 2026-12-18, 2.1.352): a second hook
-# that rewrote the input would silently undo the other's change. The one other
-# PreToolUse hook that rewrites is zsh-guard (agent-hooks/zsh-guard.py:
-# `$G push` becomes `${=G} push` for a zsh user). This hook is the last
-# PreToolUse Bash hook in agent-hooks/hooks.json (test_render.py checks), and
-# when it rewrites it starts from zsh-guard's rewrite, so a subagent's
-# `G="git -c ..."; $G push` keeps both. When zsh-guard blocks, its block
-# stands whatever this hook answers.
+# PreToolUse hook's updatedInput (verified 2026-12-18, 2.1.352): a later hook
+# that rewrote the input would silently undo this change. It is the last
+# PreToolUse Bash hook in agent-hooks/hooks.json (test_render.py checks) and
+# the only one that rewrites since zsh-guard was retired on 2026-12-27, when
+# Claude's Bash tool moved to bash (CLAUDE_CODE_SHELL in managed-settings.json).
 set -uo pipefail
-
-ZSH_GUARD="${AGENT_HOOKS_ZSH_GUARD:-/usr/local/libexec/agent-hooks/zsh-guard.py}"
 
 IN="$(cat)"
 # Cheap exits first: this runs before every Bash call of every session.
@@ -53,15 +48,5 @@ rewrite() { jq -c '
       updatedInput: (.tool_input + {command: ("export PRESENCE_AGENT_ID=" + .agent_id + "\n" + .tool_input.command)})}}
 ' 2>/dev/null; }
 
-OUT="$(rewrite <<<"$IN")"
-[[ -n "$OUT" ]] || exit 0
-if [[ -f "$ZSH_GUARD" ]]; then
-    ZSH_INPUT="$(python3 "$ZSH_GUARD" <<<"$IN" 2>/dev/null \
-        | jq -c '.hookSpecificOutput.updatedInput | objects' 2>/dev/null)"
-    if [[ -n "$ZSH_INPUT" ]]; then
-        REWRITTEN="$(jq -c --argjson in "$ZSH_INPUT" '.tool_input = $in' <<<"$IN" 2>/dev/null | rewrite)"
-        [[ -n "$REWRITTEN" ]] && OUT="$REWRITTEN"
-    fi
-fi
-printf '%s\n' "$OUT"
+rewrite <<<"$IN"
 exit 0

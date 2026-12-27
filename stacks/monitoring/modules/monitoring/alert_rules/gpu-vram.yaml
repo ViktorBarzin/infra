@@ -1,0 +1,68 @@
+groups:
+  # GPU VRAM budget (ADR-0016). The post-mortem 2026-06-02 follow-up — alert
+  # on GPU free-VRAM — finally built. Physical T4 = 15360 MiB; free =
+  # physical - sum(gpu_pod_memory_used_bytes) (the host-PID exporter gauge).
+  - name: GPU VRAM
+    rules:
+      - alert: GPUVRAMLow
+        # keep_firing_for: free VRAM crosses the threshold as tenants load
+        # and unload models, producing 4 fire/resolve pairs of exactly 5m
+        # each in 7 days (measured 2026-08-10) for one oversubscription
+        # episode.
+        # Threshold raised 1024 -> 2048 on 2026-08-31: it sat BELOW the
+        # watchdog's 1536 MiB emergency floor, so the notification arrived
+        # only after the guard had already intervened. Above the floor it is
+        # a warning that the card is filling, which is what it was for.
+        expr: (15360 * 1024 * 1024 - sum(gpu_pod_memory_used_bytes)) / 1024 / 1024 < 2048 and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 10m
+        keep_firing_for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU free VRAM {{ $value | printf \"%.0f\" }} MiB (<2048) — T4 filling up. The gpu-vram-watchdog recycles the biggest over-budget tenant once something is actually blocked (Pending on gpumem, or GpuCudaOom firing). See ADR-0016."
+      - alert: GPUVRAMTelemetryDown
+        expr: absent(gpu_pod_memory_used_bytes)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU VRAM telemetry (gpu-pod-exporter) absent 15m — the free-VRAM alert AND the watchdog are blind to per-pod usage."
+      - alert: GPUVRAMWatchdogDown
+        expr: kube_deployment_status_replicas_available{namespace="nvidia", deployment="gpu-vram-watchdog"} < 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "gpu-vram-watchdog has no available replica for 15m — runtime VRAM enforcement (over-budget recycle) is OFF. Budget still scheduler-enforced."
+      # A tenant sustained ABOVE its declared viktorbarzin.me/gpumem seat.
+      # The gpu-vram-watchdog already sees this and deliberately allows it
+      # while nothing is blocked (ADR-0016) — correct behaviour that
+      # produces log lines and no signal, which is how claude-memory sat
+      # 2,314 MiB over its seat for a day before anyone noticed (infra#85).
+      #
+      # min_over_time on the LHS means EVERY sample in the window must be
+      # over, so a single burst cannot fire it and the watchdog's deliberate
+      # burst tolerance is preserved. Summed per POD because
+      # gpu_pod_memory_used_bytes is PER-PROCESS and a pod can run several —
+      # reading one series is exactly the trap that hid the incident.
+      #
+      # 1536 MiB, no per-tenant exceptions (Viktor, 2026-09-02): it clears
+      # immich-ml's tolerated plateau by 488 MiB and would have caught the
+      # claude-memory incident by 778. A tighter threshold needs an
+      # exception list, and a stale exception list is how a real alert gets
+      # tuned out.
+      - alert: GPUTenantOverSeatSustained
+        expr: |
+          min_over_time(
+            (sum by (namespace, pod) (gpu_pod_memory_used_bytes) / 1024 / 1024)[45m:2m]
+          )
+          - on(namespace, pod) group_left()
+          sum by (namespace, pod) (kube_pod_container_resource_limits{resource="viktorbarzin_me_gpumem"})
+          > 1536
+        for: 5m
+        labels:
+          severity: warning
+          subsystem: gpu
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} has been >1.5 GiB over its gpumem seat for 45m"
+          description: "Sustained overshoot of the declared viktorbarzin.me/gpumem budget, so the seating chart no longer describes the card. The watchdog only acts under contention, so this stays invisible until something is starved. Check whether the tenant genuinely needs a bigger seat or whether its allocator is at fault — an onnxruntime CUDA arena left on the default kNextPowerOfTwo strategy doubles on demand and never returns memory, which is what caused infra#85. See docs/adr/0016-gpu-vram-extended-resource-budget.md."

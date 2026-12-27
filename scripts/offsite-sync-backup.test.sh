@@ -1,0 +1,236 @@
+#!/bin/bash
+# Tests for scripts/offsite-sync-backup.sh. No host access: the Synology is a
+# local directory, and stubs on PATH stand in for ssh, curl, mountpoint and
+# date. rsync is the real binary, so the per-leg numbers come from rsync's own
+# --stats output. Fixtures are a few small files.
+# Run: bash scripts/offsite-sync-backup.test.sh
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+SCRIPT="$HERE/offsite-sync-backup.sh"
+REAL_RSYNC=$(command -v rsync)
+REAL_DATE=$(command -v date)
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+fails=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+# metric <push file> <series>: the value pushed for one series, or empty.
+metric() { [ -f "$1" ] && awk -v s="$2" '$1 == s { print $2 }' "$1"; }
+
+mkbin() {
+  local bin="$1/bin"
+  mkdir -p "$bin"
+  cat > "$bin/mountpoint" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+  # ssh: "true" is the reachability probe; any other command runs locally
+  # with /volume1 mapped into the fake Synology.
+  cat > "$bin/ssh" <<'EOF'
+#!/bin/bash
+cmd="${!#}"
+[ "$cmd" = true ] && exit "${FAKE_SSH_RC:-0}"
+[ "${FAKE_SSH_RC:-0}" = 0 ] || exit 255
+exec sh -c "${cmd//\/volume1/$FAKE_REMOTE/volume1}"
+EOF
+  # rsync: the real binary against the fake Synology. FAKE_RSYNC_FAIL makes a
+  # call whose arguments contain that text exit 23 after it ran.
+  cat > "$bin/rsync" <<EOF
+#!/bin/bash
+args=()
+for a in "\$@"; do args+=("\${a/Administrator@192.168.1.13:\/volume1/\$FAKE_REMOTE/volume1}"); done
+"$REAL_RSYNC" "\${args[@]}"; rc=\$?
+if [ -n "\${FAKE_APPEND:-}" ]; then echo t3-state/arrived >>"\$FAKE_APPEND"; fi
+if [ -n "\${FAKE_REWRITE:-}" ]; then echo rewritten/by-another-writer >"\$FAKE_REWRITE"; fi
+if [ -n "\${FAKE_RSYNC_FAIL:-}" ] && [[ " \${args[*]}" == *"\$FAKE_RSYNC_FAIL"* ]]; then
+  echo "rsync error: some files/attrs were not transferred (code 23)" >&2; exit 23
+fi
+exit \$rc
+EOF
+  cat > "$bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_PUSH.args"
+cat >> "$FAKE_PUSH"
+EOF
+  cat > "$bin/date" <<EOF
+#!/bin/bash
+[ "\${1:-}" = "+%d" ] && { echo "\$FAKE_DAY"; exit 0; }
+exec "$REAL_DATE" "\$@"
+EOF
+  cat > "$bin/nfs-changes-take" <<'EOF'
+#!/bin/bash
+cat "$NFS_CHANGES_LOG" >> "$OFFSITE_NFS_PENDING" && : > "$NFS_CHANGES_LOG"
+EOF
+  chmod +x "$bin"/*
+}
+
+# fixture <dir>: sda, NFS, NFS-SSD and a Synology that already holds last
+# night's state. New tonight: two manifest files on sda (300 + 500 bytes), a
+# dated cloud-buckets directory with one moved object (already on the Synology
+# under current/) and one new 100-byte object, and Immich files on both NFS
+# roots (700 bytes, 1100 bytes).
+fixture() {
+  local t="$1" s
+  mkbin "$t"
+  s="$t/remote/volume1/Backup/Viki"
+  mkdir -p "$t/sda/pvc-data/2026-52/ns/pvc" "$t/sda/cloud-buckets/current" "$t/sda/cloud-buckets/2026-12-26" \
+           "$t/nfs/immich/upload" "$t/nfs-ssd/immich/thumbs" "$t/state" \
+           "$s/pve-backup/cloud-buckets/current" "$s/nfs" "$s/nfs-ssd"
+  head -c 300 /dev/urandom > "$t/sda/pvc-data/2026-52/ns/pvc/a"
+  head -c 500 /dev/urandom > "$t/sda/pvc-data/2026-52/ns/pvc/b"
+  printf 'pvc-data/2026-52/ns/pvc/a\npvc-data/2026-52/ns/pvc/b\n' > "$t/sda/.changed-files"
+  head -c 4000 /dev/urandom > "$t/sda/cloud-buckets/2026-12-26/moved"
+  cp -p "$t/sda/cloud-buckets/2026-12-26/moved" "$s/pve-backup/cloud-buckets/current/moved"
+  head -c 100 /dev/urandom > "$t/sda/cloud-buckets/2026-12-26/new"
+  head -c 700 /dev/urandom > "$t/nfs/immich/upload/p.jpg"
+  head -c 1100 /dev/urandom > "$t/nfs-ssd/immich/thumbs/p.webp"
+  printf '%s\n' "$t/nfs/immich/upload/p.jpg" "$t/nfs-ssd/immich/thumbs/p.webp" \
+    "$t/nfs/immich/upload/gone.jpg" "$t/nfs/other/x" > "$t/sda/.nfs-changes.log"
+}
+
+# run <dir> <day> [VAR=value ...]: run the script once; rc in <dir>/rc.
+run() {
+  local t="$1" day="$2"; shift 2
+  env PATH="$t/bin:$PATH" FAKE_REMOTE="$t/remote" FAKE_PUSH="$t/push" FAKE_DAY="$day" \
+    OFFSITE_BACKUP_ROOT="$t/sda" OFFSITE_NFS_ROOT="$t/nfs" OFFSITE_NFS_SSD_ROOT="$t/nfs-ssd" \
+    NFS_MIRROR_STATE="$t/state" NFS_MIRROR_LOCKFILE="$t/state/mirror.lock" OFFSITE_LOCKFILE="$t/state/lock" OFFSITE_NFS_PENDING="$t/state/pending" \
+    NFS_CHANGES_TAKE="$t/bin/nfs-changes-take" "$@" \
+    bash "$SCRIPT" > "$t/out" 2>&1
+  echo $? > "$t/rc"
+}
+
+leg() { metric "$1/push" "offsite_sync_leg_$2{leg=\"$3\"}"; }
+
+# 1. Ordinary night, every leg succeeds.
+T="$WORK/ok"; fixture "$T"; run "$T" 15
+check "ok: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "ok: success timestamp pushed" '[ -n "$(metric "$T/push" backup_last_success_timestamp)" ]'
+check "ok: status 0 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 0 ]'
+check "ok: preseed sent 1 file, 100 literal bytes (moved object linked)" \
+  '[ "$(leg "$T" files_transferred preseed)" = 1 ] && [ "$(leg "$T" literal_bytes preseed)" = 100 ]'
+check "ok: sda incremental sent 2 files, 800 bytes" \
+  '[ "$(leg "$T" files_transferred sda_incremental)" = 2 ] && [ "$(leg "$T" literal_bytes sda_incremental)" = 800 ]'
+check "ok: nfs Immich sent 1 file, 700 bytes" \
+  '[ "$(leg "$T" files_transferred nfs_incremental)" = 1 ] && [ "$(leg "$T" literal_bytes nfs_incremental)" = 700 ]'
+check "ok: nfs-ssd Immich sent 1 file, 1100 bytes" \
+  '[ "$(leg "$T" files_transferred nfs_ssd_incremental)" = 1 ] && [ "$(leg "$T" literal_bytes nfs_ssd_incremental)" = 1100 ]'
+check "ok: legs that did not run report ran 0" \
+  '[ "$(leg "$T" ran sda_full)" = 0 ] && [ "$(leg "$T" ran nfs_full)" = 0 ] && [ "$(leg "$T" ran preseed)" = 1 ]'
+check "ok: every leg has an elapsed time" \
+  '[ -n "$(leg "$T" duration_seconds sda_incremental)" ] && [ -n "$(leg "$T" duration_seconds nfs_full)" ]'
+check "ok: totals are the leg sums (5 files, 2700 bytes, 0 failed)" \
+  '[ "$(metric "$T/push" offsite_sync_files_transferred)" = 5 ] && [ "$(metric "$T/push" offsite_sync_literal_bytes)" = 2700 ] && [ "$(metric "$T/push" offsite_sync_failed_legs)" = 0 ]'
+check "ok: run duration pushed" '[ -n "$(metric "$T/push" offsite_sync_duration_seconds)" ]'
+check "ok: files really reached the Synology" \
+  '[ -f "$T/remote/volume1/Backup/Viki/pve-backup/pvc-data/2026-52/ns/pvc/b" ] && [ -f "$T/remote/volume1/Backup/Viki/nfs-ssd/immich/thumbs/p.webp" ]'
+check "ok: manifest cleared, pending removed, marker touched" \
+  '[ ! -s "$T/sda/.changed-files" ] && [ ! -e "$T/state/pending" ] && [ -e "$T/sda/.last-offsite-sync" ]'
+check "ok: push is a POST, so it replaces only the names it sends" \
+  '! grep -qE -- "-X *(PUT|DELETE)|--request *(PUT|DELETE)" "$T/push.args"'
+
+# 2. The nfs-ssd Immich leg fails: no success timestamp, failure visible,
+# retry state kept.
+T="$WORK/fail"; fixture "$T"; run "$T" 15 FAKE_RSYNC_FAIL=Viki/nfs-ssd
+check "fail: exits 1" '[ "$(cat "$T/rc")" = 1 ]'
+check "fail: no success timestamp pushed" '[ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
+check "fail: status 1 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ]'
+check "fail: leg marked failed with rsync's exit code" \
+  '[ "$(leg "$T" failed nfs_ssd_incremental)" = 1 ] && [ "$(leg "$T" exit_code nfs_ssd_incremental)" = 23 ]'
+check "fail: 1 failed leg in total" '[ "$(metric "$T/push" offsite_sync_failed_legs)" = 1 ]'
+check "fail: other legs still report what they sent" '[ "$(leg "$T" literal_bytes nfs_incremental)" = 700 ]'
+check "fail: manifest and pending kept for the retry, marker not touched" \
+  '[ -s "$T/sda/.changed-files" ] && grep -q immich "$T/state/pending" && [ ! -e "$T/sda/.last-offsite-sync" ]'
+
+# 3. Preseed fails: the main pass still copies the directory, so the night
+# succeeds, but the failed leg is visible.
+T="$WORK/preseed"; fixture "$T"; run "$T" 15 FAKE_RSYNC_FAIL=cloud-buckets/2026-12-26
+check "preseed fail: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "preseed fail: leg marked failed" '[ "$(leg "$T" failed preseed)" = 1 ] && [ "$(metric "$T/push" offsite_sync_failed_legs)" = 1 ]'
+
+# 4. Full mode (days 1-7) covers the three full legs.
+T="$WORK/full"; fixture "$T"; run "$T" 03
+check "full: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "full: sda full sent manifest and bucket files" '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(leg "$T" files_transferred sda_full)" -ge 2 ]'
+check "full: Immich full legs sent 700 and 1100 bytes" \
+  '[ "$(leg "$T" literal_bytes nfs_full)" = 700 ] && [ "$(leg "$T" literal_bytes nfs_ssd_full)" = 1100 ]'
+check "full: incremental legs did not run" '[ "$(leg "$T" ran sda_incremental)" = 0 ]'
+
+# 5. Synology unreachable: no timestamp, not even 0; status 1.
+T="$WORK/ssh"; fixture "$T"; run "$T" 15 FAKE_SSH_RC=255
+check "ssh down: exits 1" '[ "$(cat "$T/rc")" = 1 ]'
+check "ssh down: no success timestamp pushed" '[ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
+check "ssh down: status 1 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ]'
+
+# 6. Immich Postgres archive folders go whole every night, even when the
+# change log does not list them, and a hole in the WAL is reported.
+T="$WORK/pgwal"; fixture "$T"
+w="$T/nfs/immich/postgresql-wal"; mkdir -p "$w" "$T/nfs/immich/postgresql-base/20261224T130000Z"
+for seg in 00000001000000100000001A 00000001000000100000001B 00000001000000100000001D 0000000100000010000000FF 000000010000001100000000; do
+  echo "$seg" > "$w/$seg.zst"
+done
+echo label > "$w/00000001000000100000001B.00000028.backup.zst"
+echo base > "$T/nfs/immich/postgresql-base/20261224T130000Z/base.tar.gz"
+run "$T" 15
+r="$T/remote/volume1/Backup/Viki/nfs/immich"
+check "pg archive: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "pg archive: segments and base copied without a change-log entry" \
+  '[ -f "$r/postgresql-wal/00000001000000100000001D.zst" ] && [ -f "$r/postgresql-base/20261224T130000Z/base.tar.gz" ]'
+check "pg archive: leg reported" '[ "$(leg "$T" ran immich_pg_archive)" = 1 ]'
+check "pg archive: holes 1C and 1E..FE counted (226), across the 10/FF -> 11/00 boundary" \
+  '[ "$(metric "$T/push" offsite_immich_wal_missing_segments)" = 226 ]'
+check "pg archive: the first hole is named in the log" 'grep -q "missing WAL segment 00000001000000100000001C.zst" "$T/out"'
+check "ok night: no archive folder, nothing missing" '[ "$(metric "$WORK/ok/push" offsite_immich_wal_missing_segments)" = 0 ] && [ "$(leg "$WORK/ok" ran immich_pg_archive)" = 0 ]'
+
+# A mirror batch starts while volume files can still arrive. Only its
+# confirmed prefix may be acknowledged and the night remains unconfirmed.
+batch_fixture() {
+  fixture "$1"
+  mkdir -p "$1/sda/claude-sessions-backup" "$1/sda/t3-state"
+  echo a > "$1/sda/claude-sessions-backup/a"
+  ln "$1/sda/claude-sessions-backup/a" "$1/sda/claude-sessions-backup/b"
+  echo b > "$1/sda/t3-state/arrived"
+  printf '%s\n' claude-sessions-backup/a claude-sessions-backup/b >> "$1/sda/.changed-files"
+}
+T="$WORK/batch"; batch_fixture "$T"
+run "$T" 15 OFFSITE_MIRROR_BATCH=1 FAKE_APPEND="$T/sda/.changed-files"
+s="$T/remote/volume1/Backup/Viki/pve-backup"
+check "batch preserves donor and link" '[ "$s/claude-sessions-backup/a" -ef "$s/claude-sessions-backup/b" ]'
+check "batch leaves volume copies alone" '[ ! -e "$s/pvc-data" ] && grep -q "^pvc-data/" "$T/sda/.changed-files"'
+check "batch leaves concurrent appends pending" 'grep -q "^t3-state/arrived" "$T/sda/.changed-files"'
+check "batch never clears Immich or reports a complete night" '[ -s "$T/sda/.nfs-changes.log" ] && [ ! -f "$T/sda/.last-offsite-sync" ] && [ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
+check "batch only removes confirmed paths" '! grep -q "^claude-sessions-backup/" "$T/sda/.changed-files"'
+run "$T" 15
+check "final pass includes late arrival and both volume files" '[ -f "$s/t3-state/arrived" ] && [ -f "$s/pvc-data/2026-52/ns/pvc/b" ] && [ ! -s "$T/sda/.changed-files" ]'
+check "final totals include earlier batch once" '[ "$(metric "$T/push" offsite_sync_literal_bytes)" = 2704 ]'
+T="$WORK/incomplete"; fixture "$T"; touch "$T/state/manifest-pending"
+run "$T" 15
+check "interrupted producer cannot publish success" '[ "$(cat "$T/rc")" != 0 ] && [ -s "$T/sda/.changed-files" ] && [ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
+T="$WORK/batch-failure"; batch_fixture "$T"
+run "$T" 15 OFFSITE_MIRROR_BATCH=1 FAKE_RSYNC_FAIL=--files-from
+check "failed batch keeps its work" '[ "$(cat "$T/rc")" != 0 ] && grep -q "^claude-sessions-backup/" "$T/sda/.changed-files"'
+T="$WORK/missing-donor"; batch_fixture "$T"
+echo claude-sessions-backup/expired >>"$T/sda/.changed-files"
+run "$T" 15 OFFSITE_MIRROR_BATCH=1
+check "missing donor requires full reconciliation" '[ -e "$T/sda/.force-full-sync" ] && [ -s "$T/sda/.changed-files" ]'
+run "$T" 15
+check "reconstruction restores links and clears flag" '[ "$(leg "$T" ran sda_full)" = 1 ] && [ ! -e "$T/sda/.force-full-sync" ]'
+T="$WORK/batch-full"; batch_fixture "$T"; touch "$T/sda/.force-full-sync"
+run "$T" 15 OFFSITE_MIRROR_BATCH=1
+check "batch cannot start a full pass or remove the flag" '[ -f "$T/sda/.force-full-sync" ] && [ -s "$T/sda/.changed-files" ] && [ ! -e "$T/remote/volume1/Backup/Viki/pve-backup/pvc-data" ]'
+
+# A writer that rewrites the queue instead of appending makes the
+# acknowledgement refuse. The night must still report its failure.
+T="$WORK/rewrite"; fixture "$T"
+run "$T" 15 FAKE_REWRITE="$T/sda/.changed-files"
+check "rewritten queue: exits 1" '[ "$(cat "$T/rc")" = 1 ]'
+check "rewritten queue: status 1 pushed, no success timestamp" \
+  '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ] && [ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
+check "rewritten queue: the other writer's line is kept" 'grep -q "^rewritten/by-another-writer" "$T/sda/.changed-files"'
+
+echo
+[ "$fails" = 0 ] && echo "all passed" || echo "$fails failed"
+[ "$fails" = 0 ]

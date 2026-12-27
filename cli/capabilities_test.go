@@ -427,3 +427,34 @@ func TestHowRoutesTrafficAndDNSHistoryToNetsec(t *testing.T) {
 		}
 	}
 }
+
+// docs.how: the service graph row answers blast-radius questions only
+// (TestHowRoutesBlastRadiusToDependents). Its first draft carried generic words
+// (down, outage, uses, restart, migrate) and took "my service is down" away
+// from the net check row.
+func TestServiceGraphRowLeavesGeneralQuestionsAlone(t *testing.T) {
+	const edges = "homelab edges --dependents"
+	pinned := []struct{ task, want string }{
+		{"my service is down", "homelab net check"},
+	}
+	for _, p := range pinned {
+		hits := matchCapabilities(capabilities(), p.task)
+		if len(hits) == 0 || !strings.Contains(hits[0].Use, p.want) {
+			got := "nothing"
+			if len(hits) > 0 {
+				got = hits[0].Use
+			}
+			t.Errorf("task %q -> %q, want %q", p.task, got, p.want)
+		}
+	}
+	for _, task := range []string{
+		"my service is down",
+		"restart a service",
+		"migrate a service to another node",
+	} {
+		hits := matchCapabilities(capabilities(), task)
+		if len(hits) > 0 && strings.Contains(hits[0].Use, edges) {
+			t.Errorf("task %q should not route to %q first", task, edges)
+		}
+	}
+}

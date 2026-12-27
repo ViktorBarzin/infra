@@ -1285,6 +1285,39 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
+              # The T3 user service (docs/architecture/t3-user-service.md):
+              # upstream's launcher trial-started a new release, the trial
+              # failed, and it restored the pre-update database and went back
+              # to the previous release. Self-healed, but that release is bad
+              # for this user and t3-update will try it again next run.
+              # Source: each user's ~/.t3/userdata/logs/boot-service.log
+              # (promtail job t3-user-service).
+              alert  = "T3LauncherRolledBack"
+              expr   = "sum by (user) (count_over_time({job=\"devvm-t3\"} |= \"[service-launcher] Update failed\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "T3 for {{ $labels.user }} rolled back a failed update"
+                description = "T3's launcher started a new release for {{ $labels.user }}, the release failed its trial start, and the launcher restored the database copy it took before the update and went back to the previous release. {{ $labels.user }}'s T3 runs, on the old release. Read why: homelab logs query '{job=\"devvm-t3\", user=\"{{ $labels.user }}\"} |= \"service-launcher\"' --since 1h. The kept database copy is in ~/.t3/runtime/db-backup/<id>.retained until the next update."
+                runbook     = "docs/runbooks/t3-user-service.md"
+              }
+            },
+            {
+              # t3-update logs behind=<n> for every user every 15 minutes: the
+              # stable releases newer than the one that user's T3 runs. Above 1
+              # for a whole day means updates keep failing or keep rolling back,
+              # since a busy user is forced after 24 h.
+              alert  = "T3ServerBehind"
+              expr   = "min by (user) (min_over_time({job=\"devvm-journal\", identifier=\"t3-update\"} |= \" behind=\" | regexp \"user=(?P<user>\\\\S+) .* behind=(?P<behind>\\\\d+)\" | unwrap behind [24h])) > 1"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "T3 for {{ $labels.user }} has been more than one release behind for 24 h"
+                description = "t3-update has seen {{ $labels.user }}'s T3 at least two stable releases behind on every run for a day. Read its decisions: homelab logs query '{job=\"devvm-journal\", identifier=\"t3-update\"} |= \"user={{ $labels.user }}\"' --since 24h. result=failed lines carry the output of `t3 update`; T3LauncherRolledBack fires when the new release failed its trial."
+                runbook     = "docs/runbooks/t3-user-service.md"
+              }
+            },
+            {
               # DEAD-MAN switch for the devvm log pipeline. Every rule in this
               # group is blind if the devvm journal stops reaching Loki — which
               # happened SILENTLY 2026-06-30..07-09 (journald went Storage=volatile,
@@ -1767,7 +1800,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # SA deleting Secrets or ConfigMaps still fires.
             # system:kube-scheduler deleting PODS is also excluded (2026-12-27):
             # those deletes are preemption, the designed load-shedding step
-            # (tier-4-aux and lower pods make room for protected pods when a
+            # (nice-to-have, ci and guest pods make room for protected pods when a
             # node leaves; see ClusterCannotTolerateNonGpuNodeLoss, which is the
             # capacity alert for it). On 12-27 a manual drain of k8s-node5
             # (10:20-10:40) made the scheduler preempt 6-25 pods/60s across ~30
@@ -1916,7 +1949,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # crowdsec-bouncer-plugin) runs under Yaegi, where Prometheus
               # counters are not cheaply available, so its decisions are
               # structured log lines and this is where they are alerted on.
-              # Liveness lives in prometheus_chart_values.tpl instead
+              # Liveness lives in alert_rules/infrastructure-health.yaml instead
               # (CrowdSecL7BouncerNotPolling, off LAPI's per-bouncer counter).
               #
               # Fail-open means a LAPI outage is NOT an availability incident —

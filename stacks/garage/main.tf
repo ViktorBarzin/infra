@@ -71,7 +71,7 @@ resource "kubernetes_namespace" "garage" {
     name = local.namespace
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "2-must-have"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

@@ -23,7 +23,7 @@ resource "kubernetes_namespace" "this" {
     name = local.name
     labels = {
       tier            = local.tiers.cluster
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

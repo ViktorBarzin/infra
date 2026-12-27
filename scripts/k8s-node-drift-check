@@ -28,7 +28,7 @@
 # HOW IT REACHES SLACK
 # --------------------
 # It pushes gauges to the Prometheus pushgateway (NodePort 30091 on k8s-master).
-# Five rules in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl
+# Five rules in stacks/monitoring/modules/monitoring/alert_rules/node-runtime-health.yaml
 # read them -- K8sNodeConfigDrift, K8sNodeKubeletTuneDrift, K8sNodeDriftCheckStale,
 # K8sNodeDriftCheckNeverRun, K8sNodeDriftCheckFailing -- and Alertmanager routes
 # `severity: warning` to the `slack-warning` receiver, which posts to #alerts with
@@ -133,8 +133,11 @@ log "--- scripts/check-node-kubelet-tune (live /configz) ---"
 KUBELET_OUT=$(timeout 300 ./scripts/check-node-kubelet-tune 2>&1)
 KUBELET_RC=$?
 printf '%s\n' "$KUBELET_OUT"
-KUBELET_DRIFT_NODES=$(grep -c 'DRIFTED' <<<"$KUBELET_OUT")
-KUBELET_UNREACHABLE=$(grep -c 'UNREACHABLE' <<<"$KUBELET_OUT")
+# Count only the per-node lines ("<node>  DRIFTED  missing: ..."). The
+# checker's footer also says "A node reads DRIFTED between that apply...",
+# and a bare grep -c counted it as a seventh node.
+KUBELET_DRIFT_NODES=$(grep -cE '^[^ ]+ +DRIFTED ' <<<"$KUBELET_OUT")
+KUBELET_UNREACHABLE=$(grep -cE '^[^ ]+ +UNREACHABLE ' <<<"$KUBELET_OUT")
 
 # ---- 3) verdict --------------------------------------------------------------
 STATUS=0

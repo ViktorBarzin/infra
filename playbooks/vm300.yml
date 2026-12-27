@@ -446,7 +446,6 @@
       register: vm300_account_pw
       delegate_to: localhost
       changed_when: false
-      failed_when: false   # Valia's is not stored yet
       check_mode: false
       no_log: true
       tags: [accounts, secrets]
@@ -461,7 +460,6 @@
       loop: "{{ vm300_account_pw.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.rc == 0
       no_log: true
       tags: [accounts, secrets]
 

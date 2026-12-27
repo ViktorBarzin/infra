@@ -1,5 +1,7 @@
 # ADR-0055: A maintenance window moves every app that fits, by tier, with Authentik on the island
 
+> Superseded in part by ADR-0066 (2026-12-27): the Island tiers and the maintenance-* PriorityClasses are gone. Each Twin takes its namespace's restart-group class, and namespace `island` is in group `1-critical`. Spec 005's twin.class-from-group replaces tier.classes.
+
 - Status: accepted
 - Date: 2026-12-22
 - Amends: ADR-0053 ("One list" and the Island's parts)

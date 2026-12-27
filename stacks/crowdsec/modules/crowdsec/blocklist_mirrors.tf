@@ -116,7 +116,6 @@ resource "kubernetes_deployment" "blocklist_mirror" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           name  = "mirror"
           image = "crowdsecurity/blocklist-mirror:v0.0.6"

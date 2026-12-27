@@ -43,8 +43,13 @@ import (
 )
 
 type storedRef struct {
-	Path       string `json:"path"`
-	Session    string `json:"session_id"`
+	Path    string `json:"path"`
+	Session string `json:"session_id"`
+	Agent   string `json:"agent_id"`
+	// Tail is a transcript's path below its project directory, which names
+	// it across moves: agent_id alone does not, every workflow run's
+	// journal.jsonl has agent_id "journal".
+	Tail       string `json:"tail"`
 	Generation string `json:"generation"`
 	MtimeMs    int64  `json:"mtime_ms"`
 }
@@ -266,6 +271,45 @@ func fileMode(m uint32) fs.FileMode {
 	return fs.FileMode(m) & fs.ModePerm
 }
 
+// sessionRelocator returns a function that moves a path under
+// .claude/projects/<project>/ to the project directory the session's
+// transcript is restored to. Claude Code moves all of a session's files
+// together when the session enters or leaves a worktree, and the store keeps
+// each file under the path it was first sent from (the ingest follows the
+// move without sending it again), so a session's files can sit under several
+// projects in the store. Paths of other sessions, and other paths, are
+// returned as they are.
+func sessionRelocator(user string, transcripts []storedRef) func(rel string) string {
+	const prefix = ".claude/projects/"
+	current := map[string]string{}
+	for _, ref := range transcripts {
+		rel := transcriptRel(user, ref.Path)
+		proj, _, ok := strings.Cut(strings.TrimPrefix(rel, prefix), "/")
+		if !ok || !strings.HasPrefix(rel, prefix) {
+			continue
+		}
+		if _, seen := current[ref.Session]; !seen || ref.Agent == "" {
+			current[ref.Session] = proj
+		}
+	}
+	return func(rel string) string {
+		rest, ok := strings.CutPrefix(rel, prefix)
+		if !ok {
+			return rel
+		}
+		proj, sub, ok := strings.Cut(rest, "/")
+		if !ok {
+			return rel
+		}
+		sess, _, _ := strings.Cut(sub, "/")
+		sess = strings.TrimSuffix(sess, ".jsonl")
+		if cur, ok := current[sess]; ok && cur != proj {
+			return prefix + cur + "/" + sub
+		}
+		return rel
+	}
+}
+
 // runRestore writes everything the store holds for user (or for one session)
 // into sink. pageRows bounds each query.
 func runRestore(src restoreSource, user, session string, sink restoreSink, pageRows int) (restoreStats, error) {
@@ -273,6 +317,13 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 	if pageRows <= 0 {
 		pageRows = 500
 	}
+	// Transcripts first, for where each session is now: a session's other
+	// files are written next to it (relocate).
+	transcripts, err := src.transcriptFiles(user, session)
+	if err != nil {
+		return st, err
+	}
+	relocate := sessionRelocator(user, transcripts)
 	// Paths home_files holds, so a binary tool result's base64 copy there
 	// wins over its lossy text copy in claude.files.
 	inHomeFiles := map[string]bool{}
@@ -287,6 +338,7 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 		}
 		for _, f := range rows {
 			after = f.Path
+			f.Path = relocate(f.Path)
 			inHomeFiles[f.Path] = true
 			content, ok := decodeStored(f)
 			if !ok {
@@ -355,7 +407,7 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 		}
 		for _, f := range rows {
 			after = f.Path
-			rel := transcriptRel(user, f.Path)
+			rel := relocate(transcriptRel(user, f.Path))
 			if rel == "" {
 				st.Refused++
 				continue
@@ -369,12 +421,8 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 		}
 	}
 	// Transcripts, main and subagent.
-	files, err := src.transcriptFiles(user, session)
-	if err != nil {
-		return st, err
-	}
-	for _, ref := range files {
-		rel := transcriptRel(user, ref.Path)
+	for _, ref := range transcripts {
+		rel := relocate(transcriptRel(user, ref.Path))
 		if rel == "" {
 			st.Refused++
 			continue
@@ -583,21 +631,28 @@ func queryRows[T any](s sqlSource, q string, params map[string]string) ([]T, err
 }
 
 func (s sqlSource) transcriptFiles(user, session string) ([]storedRef, error) {
-	return queryRows[storedRef](s, `SELECT lines.file AS path, session_id, toUnixTimestamp64Milli(max(ts)) AS mtime_ms
+	return queryRows[storedRef](s, `SELECT argMax(lines.file, ingested_at) AS path, session_id, agent_id,
+		replaceRegexpOne(lines.file, '^.*/\\.claude/projects/[^/]+/', '') AS tail, toUnixTimestamp64Milli(max(ts)) AS mtime_ms
 		FROM claude.lines WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})
-		GROUP BY path, session_id ORDER BY path`, map[string]string{"u": user, "s": session})
+		GROUP BY session_id, agent_id, tail ORDER BY path`, map[string]string{"u": user, "s": session})
 }
 
 func (s sqlSource) transcriptLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
 	return queryRows[storedLine](s, `SELECT byte_offset, raw FROM claude.lines
-		WHERE os_user = {u:String} AND session_id = {s:String} AND lines.file = {f:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
+		WHERE os_user = {u:String} AND session_id = {s:String} AND agent_id = {a:String}
+		AND replaceRegexpOne(lines.file, '^.*/\\.claude/projects/[^/]+/', '') = {t:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
 		ORDER BY byte_offset, ingested_at DESC LIMIT 1 BY byte_offset LIMIT `+strconv.Itoa(limit),
-		map[string]string{"u": user, "s": ref.Session, "f": ref.Path})
+		map[string]string{"u": user, "s": ref.Session, "a": ref.Agent, "t": ref.Tail})
 }
 
 func (s sqlSource) sideFiles(user, session, after string, limit int) ([]storedFile, error) {
+	// A file Claude Code moved with its session is kept under each project
+	// it was sent from; only the newest copy is read.
 	return queryRows[storedFile](s, `SELECT path, toUnixTimestamp64Milli(mtime) AS mtime_ms, content FROM claude.files FINAL
 		WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String}) AND path > {a:String}
+		AND path IN (SELECT argMax(path, (mtime, path)) FROM claude.files FINAL
+			WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})
+			GROUP BY session_id, replaceRegexpOne(path, '/\\.claude/projects/[^/]+/', '/.claude/projects/*/'))
 		ORDER BY path LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "s": session, "a": after})
 }
 
@@ -606,6 +661,9 @@ func (s sqlSource) homeFiles(user, session, after string, limit int) ([]storedFi
 	return queryRows[storedFile](s, `SELECT path, toUnixTimestamp64Milli(mtime) AS mtime_ms, mode, encoding, redacted, content
 		FROM claude.home_files FINAL
 		WHERE os_user = {u:String} AND path > {a:String} AND ({s:String} = '' OR position(path, concat('/', {s:String}, '/')) > 0 OR position(path, concat('_', {s:String}, '/')) > 0)`+s.pathFilter(params)+`
+		AND (NOT startsWith(path, '.claude/projects/') OR path IN (SELECT argMax(path, (mtime, path)) FROM claude.home_files FINAL
+			WHERE os_user = {u:String} AND startsWith(path, '.claude/projects/')
+			GROUP BY replaceRegexpOne(path, '^\\.claude/projects/[^/]+/', '')))
 		ORDER BY path LIMIT `+strconv.Itoa(limit), params)
 }
 
@@ -628,6 +686,15 @@ func (s sqlSource) homeLines(user string, ref storedRef, from uint64, limit int)
 // would break the WHERE with ILLEGAL_AGGREGATION.
 func (s sqlSource) agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error) {
 	params := map[string]string{"u": user, "s": session}
+	if t == codexLinesTable {
+		// A rollout Codex moved to archived_sessions (or back) is one file:
+		// the ingest follows the move in the same generation, so its lines
+		// are kept under both paths. It is written once, at the newest one.
+		return queryRows[storedRef](s, `SELECT argMax(path, ingested_at) AS path, session_id, argMax(generation, ingested_at) AS generation,
+		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms
+		FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
+		GROUP BY session_id ORDER BY path`, params)
+	}
 	return queryRows[storedRef](s, `SELECT path, session_id, argMax(generation, ingested_at) AS generation,
 		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms
 		FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
@@ -635,9 +702,13 @@ func (s sqlSource) agentLineFiles(t agentLinesTable, user, session string) ([]st
 }
 
 func (s sqlSource) agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
+	path := ` AND path = {p:String}`
+	if t == codexLinesTable {
+		path = "" // the rollout's lines under every path it had (agentLineFiles)
+	}
 	return queryRows[storedLine](s, `SELECT byte_offset, raw FROM `+string(t)+` FINAL
-		WHERE os_user = {u:String} AND session_id = {s:String} AND path = {p:String} AND generation = {g:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
-		ORDER BY byte_offset LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "s": ref.Session, "p": ref.Path, "g": ref.Generation})
+		WHERE os_user = {u:String} AND session_id = {s:String}`+path+` AND generation = {g:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
+		ORDER BY byte_offset, ingested_at DESC LIMIT 1 BY byte_offset LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "s": ref.Session, "p": ref.Path, "g": ref.Generation})
 }
 
 // ---- the verb --------------------------------------------------------------

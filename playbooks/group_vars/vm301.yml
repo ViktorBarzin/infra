@@ -16,10 +16,15 @@ vm300_backup_on: false
 vm300_relays_on: false
 
 # Office is not part of the move; Viber is installed and linked at the switch.
+# SQL Server and TRZ Pro are not wanted on VM 301 (Viktor, 2026-12-27).
 vm300_installs_skip:
   - Office 2024 and Project 2024
+  - SQL Server 2022 Express
+  - SQL Server 2022 security update
+  - Microinvest TRZ Pro
   - Viber for wizard
   - Viber for Emo
+
 
 # iVMS-4200, LocalServiceComponents and BabyWare are installed in a later
 # step of the move, so their missing installs are listed, not a stop.

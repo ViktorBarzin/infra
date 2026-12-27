@@ -810,22 +810,22 @@ func wfMoved() []mtApp {
 	vwRoute.BasicAuthSecret = "vaultwarden/" + wfBasicAuthSecret
 	outpost.Path = "/outpost.goauthentik.io"
 	return []mtApp{
-		{Namespace: "authentik", Deployment: "goauthentik-server", Tier: mtTierIsland,
+		{Namespace: "authentik", Deployment: "goauthentik-server",
 			Routes: []mtRoute{route("authentik.viktorbarzin.me", "goauthentik-server", 80, 9000, mtAuthAnonymous), outpost},
 			Ports: []mtPort{
 				{Service: "ak-outpost-authentik-embedded-outpost", Port: 9000, TargetPort: 9000, HostPort: 18100, HTTP: true},
 				{Service: "goauthentik-server", Port: 80, TargetPort: 9000, HostPort: 18100, HTTP: true},
 			}},
-		{Namespace: "tatkovagradina", Deployment: "tatkovagradina", Tier: mtTierUserFacing,
+		{Namespace: "tatkovagradina", Deployment: "tatkovagradina",
 			Routes: []mtRoute{
 				route("tatkovagradina.com", "tatkovagradina", 80, 3000, mtAuthAnonymous),
 				route("www.tatkovagradina.com", "tatkovagradina", 80, 3000, mtAuthAnonymous),
 			},
 			Ports: []mtPort{{Service: "tatkovagradina", Port: 80, TargetPort: 3000, HostPort: 18102, HTTP: true}}},
-		{Namespace: "vaultwarden", Deployment: "vaultwarden", Tier: mtTierUserFacing,
+		{Namespace: "vaultwarden", Deployment: "vaultwarden",
 			Routes: []mtRoute{vwRoute},
 			Ports:  []mtPort{{Service: "vaultwarden", Port: 80, TargetPort: 8080, HostPort: 18103, HTTP: true}}},
-		{Namespace: "learn", Deployment: "learn", Tier: mtTierInternal,
+		{Namespace: "learn", Deployment: "learn",
 			Routes: []mtRoute{route("learn.viktorbarzin.me", "learn", 80, 3000, mtAuthForward)},
 			Ports:  []mtPort{{Service: "learn", Port: 80, TargetPort: 3000, HostPort: 18101, HTTP: true}}},
 	}

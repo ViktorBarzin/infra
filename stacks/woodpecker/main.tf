@@ -24,12 +24,12 @@ locals {
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
   # disk, and the workspace PVC is local-path on the same disk; spread over
-  # five workers, every new image was unpacked five times. Two nodes, so a
-  # drain of one leaves the other. Same two nodes as the claude-agent-service
-  # pods: node2 and node4 had the most memory request headroom for the infra
-  # apply step's 3Gi request; node1 is the GPU node and its memory requests sit
-  # above 90%. A step pod waits Pending while both nodes are full.
-  ci_nodes = ["k8s-node2", "k8s-node4"]
+  # five workers, every new image was unpacked five times. Three nodes, not
+  # all five: with only node2 and node4, both sat at 98-99% memory requests
+  # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
+  # ~16Gi free. node1 is the GPU node and its memory requests sit above 90%.
+  # A step pod waits Pending while all three are full.
+  ci_nodes = ["k8s-node2", "k8s-node4", "k8s-node5"]
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
@@ -58,7 +58,7 @@ resource "kubernetes_namespace" "woodpecker" {
     labels = {
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.edge
-      "restart-group"                    = "4-nice-to-have"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -186,13 +186,18 @@ resource "kubernetes_manifest" "db_external_secret" {
 # and with it decrypt every git-crypt'd file in infra. ADR-0046 lists it as a
 # Residual secret: its Vault copy is in secret/recovery, which ESO may not
 # read, so the stack still builds it from the local key file.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 
@@ -409,7 +414,7 @@ locals {
   # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left alone.
   woodpecker_crons = [
     # The Scheduled run (ADR-0064): every Pending stack, hourly.
-    { repo = "1", name = "ci-scheduled", schedule = "7 * * * *", enabled = true },
+    { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
     { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
     { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
     { repo = "1", name = "renovate-rails-redispatch", schedule = "47 * * * *", enabled = true },

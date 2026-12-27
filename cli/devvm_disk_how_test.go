@@ -33,8 +33,27 @@ func TestHowRoutesT3LogSearchesToLoki(t *testing.T) {
 		"t3 server log",
 		"codex app-server did not answer in t3",
 	} {
-		if got := topUse(task); !strings.Contains(got, `unit=~"t3-serve@.*"`) {
+		if got := topUse(task); !strings.Contains(got, `{job="devvm-t3"}`) {
 			t.Errorf("homelab how %q: top hit %q, want Loki's T3 journal", task, got)
 		}
+	}
+}
+
+// [agent-friction] 2026-12-27: `homelab how "drain and reboot a kubernetes
+// node"` returned only the Proxmox host restart row, and the session drained
+// and rebooted node4 by hand with no capacity or CNPG check.
+func TestHowRoutesNodeDrainsToNodeVerbs(t *testing.T) {
+	for _, task := range []string{
+		"drain and reboot a kubernetes node",
+		"cordon k8s-node4",
+		"test reboot a node",
+		"uncordon a node",
+	} {
+		if got := topUse(task); !strings.Contains(got, "homelab node drain") {
+			t.Errorf("homelab how %q: top hit %q, want homelab node", task, got)
+		}
+	}
+	if got := topUse("restart the proxmox host r730"); strings.Contains(got, "homelab node") {
+		t.Errorf("the host restart went to the node verbs: %q", got)
 	}
 }

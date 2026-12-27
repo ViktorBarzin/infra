@@ -1,0 +1,210 @@
+groups:
+  - name: Terminal Lobby
+    rules:
+      # Added 2026-09-12 with the tmux-api /metrics endpoint. Before it,
+      # nothing could answer "is the lobby up": t3-serve, tmux-api and ttyd
+      # exposed nothing to Prometheus and node_exporter was the only target
+      # on the host. SessionWatchSilent is a dead-man switch on
+      # tl-session-watch's journal and T3ProbeLegDown watches the probe leg
+      # from inside the cluster, but neither sees the API process itself.
+      - alert: DevvmSlowKeystrokes
+        # Viktor, 2026-09-13: "as soon as a user presses a key and there's
+        # any latency before that key gets typed into their shell. that's
+        # one of the most user-visible indicators something is wrong."
+        #
+        # This is the only signal here measured from the seat rather than
+        # the machine. Every other devvm alert reads a counter on the box;
+        # this one reads the round trip a person actually waits through,
+        # so it can fire while CPU, memory and disk all look fine, and it
+        # can stay quiet while the box looks busy but nobody is typing.
+        #
+        # The measurement is the lobby's own and predates this alert. A
+        # sample is taken only for a lone keystroke into a terminal quiet
+        # for 300ms, an echo slower than 2s counts as unmatched rather
+        # than being guessed at, and a second keystroke arriving before
+        # the echo makes the pairing ambiguous and discards it. Those
+        # three rules are what make the number mean anything on a TUI that
+        # redraws on its own schedule. See terminal-lobby frontend/diag.js.
+        #
+        # TWO GATES, both load-bearing, both from measurement.
+        #
+        # samples >= 5: the rollup carries whatever it collected in its
+        # 60s window, and wizard's median window holds ONE sample. A p95
+        # over one sample is that sample.
+        #
+        # freshness < 5m: nothing in tmux-api ever clears a gauge, and a
+        # browser stops posting the instant its tab is hidden. Measured
+        # 2026-09-13, emo's p95 read 527ms unchanged to the millisecond
+        # across 29 consecutive scrapes covering 145 minutes: one real
+        # measurement and then a frozen number. Without this gate the
+        # alert latches onto a stale reading and never resolves. The
+        # timestamp ships from tmux-api for exactly this.
+        #
+        # 400ms against a measured distribution, gated windows only:
+        # wizard p50 99ms, p90 316ms, p95 748ms over 14 windows. So this
+        # sits just above p90, which is the intent: 100ms feels instant,
+        # 400ms is a visible wait. Calibration is thin, 14 gated windows
+        # rather than a week, and it is deliberately on the sensitive side
+        # because Viktor asked for sensitivity here. Warnings notify once
+        # and then stay quiet, so the cost of being early is low. Re-derive
+        # once a week of gated windows exists.
+        expr: |
+          (tl_echo_latency_p95_ms > 400)
+          and on(user) (tl_echo_latency_samples >= 5)
+          and on(user) (time() - tl_echo_latency_updated_timestamp_seconds < 300)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.user }} waits {{ $value | printf \"%.0f\" }}ms to see a keystroke appear — typing feels broken to them right now"
+          description: "Someone is sitting in front of this and feeling it, so treat it as live. Check whether it is the box or their link: tl_input_latency_p95_ms is keydown to ws.send and never leaves their device, so input high with echo high is their laptop or network, while input low with echo high is us. If it is us, DevvmIOStalled and DevvmUserIOStarved say whether the disk is the cause and whose work is doing it; homelab metrics query 'devvm_slice_pressure_ratio{resource=\"io\"}' breaks it down per user. A quiet board with slow echo points at the pty path rather than the machine: check ttyd and tmux-api in the devvm journal. The metric only exists while a browser is open and posting, so absence means nobody is typing, not that typing is fast."
+      - alert: LobbyFirstPromptSlow
+        # Viktor, 2026-10-04: "it takes ~20 seconds from me sending the
+        # prompt in the composer until i see it in the session and claude
+        # working on it." The target agreed then: Send to Accepted under
+        # 2s, timed by the New-session composer on the browser's clock
+        # (terminal-lobby docs/plans/2026-10-04-warm-slot-at-send-design.md).
+        #
+        # A daily p90 over 2s is the same as more than 10% of a day's first
+        # prompts over 2s, so the lobby exports two counters rather than a
+        # histogram whose buckets jump from 1s to 2.5s. Before the fix, 4 of
+        # 17 first prompts were slow (24%); a slot that is still booting at
+        # Send costs a Claude boot, 3 to 10s.
+        #
+        # Gated on at least five first prompts in the day, so one slow
+        # create on a quiet day does not page anyone. The counters reset
+        # when tmux-api restarts on an install, which increase() absorbs.
+        # Samples from a tab hidden after Send are not counted at all.
+        expr: |
+          (
+            sum by (user) (increase(tl_first_prompt_slow_total[1d]))
+            / sum by (user) (increase(tl_first_prompt_total[1d]))
+          ) > 0.1
+          and on(user) (sum by (user) (increase(tl_first_prompt_total[1d])) >= 5)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.user }}'s new sessions are slow to start: {{ $value | humanizePercentage }} of today's first prompts took over 2s to reach Claude"
+          description: "Send in the New-session composer should reach Claude in under 2s, because a pre-warmed Claude is waiting. Split by what the claim found: homelab metrics query 'sum by (slot) (increase(tl_first_prompt_slow_total{user=\"{{ $labels.user }}\"}[1d]))'. stale means slots were not replaced after an install (tmux-api's stale-slot sweep, grep 'slots:' in its journal); booting means Send came while the slot's Claude was still starting; none means no slot existed for that directory or model. For one prompt's timeline, homelab logs query '{job=\"devvm-journal\"} |= \"TLEVENT\" |= \"prompt.\"' --since 24h."
+      - alert: TerminalLobbyDown
+        # The scrape IS the liveness check. /metrics answers 200 with build
+        # and uptime even when tmux is unreachable and every session gauge
+        # is therefore unknown, precisely so a failed scrape means the
+        # process is gone rather than that tmux hiccuped.
+        #
+        # 5m rather than the 15m used for load rules: this is binary and
+        # does not need smoothing. It covers the deb upgrade restart, which
+        # is seconds.
+        expr: up{job="terminal-lobby"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Terminal Lobby's API is not answering — nobody can open or list a session"
+          description: "tmux-api serves every session list, open, rename and kill in the lobby, so while it is down the UI loads and does nothing. Check it: systemctl status tmux-api on devvm, and journalctl -u tmux-api -n 50. It binds 0.0.0.0:7684 and is scraped there directly. If the box itself is gone, DevvmDown fires alongside this and is the one to act on first; if the box is up and stalled on disk, DevvmIOStalled is the better description and this may just be the scrape timing out behind it."
+      # The lobby's calls to each user's T3 (terminal-lobby ADR-0046).
+      # tmux-api lists and starts T3 threads over the user's T3 MCP
+      # endpoint, and agent-api passes Muse's and the WhatsApp bot's /mcp
+      # calls through to it. Both count every call as
+      # tl_t3_calls_total{service,user,tool,result}.
+      #
+      # Fires when a (service, user) pair made calls that failed to get an
+      # answer from T3 and made no successful call, over the same 15m.
+      # tool_error is left out: it means T3 answered and refused that one
+      # call (a thread id that does not exist, say), so T3 is reachable.
+      # Counters reset when either service restarts on an install, which
+      # increase() absorbs.
+      - alert: T3LobbyCallsFailing
+        expr: |
+          sum by (service, user) (increase(tl_t3_calls_total{result!~"ok|tool_error"}[15m])) > 0
+          unless on(service, user)
+          sum by (service, user) (increase(tl_t3_calls_total{result="ok"}[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} cannot reach {{ $labels.user }}'s T3: every call in the last 15m failed"
+          description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server on the devvm: sudo systemctl --user -M {{ $labels.user }}@ status t3code (t3-serve@{{ $labels.user }} for a user not on the T3 user service). If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
+      # The lobby's T3 mode (terminal-lobby spec 002-t3-mode) shows a
+      # user's T3 inside the lobby pane, in an iframe. When the pane does
+      # not load, the browser reports it and tmux-api counts it as
+      # tl_t3_open_failures_total{user,cause}. cause is set by the
+      # frontend (frontend-v2 t3pane.logic.ts t3OpenFailure), first match
+      # wins: error when the owner's row has no t3.url or the frame fired
+      # an error event; timeout when the frame did not fire load within
+      # 10s. A row whose MCP poll failed (t3.stale) counts nothing:
+      # T3LobbyCallsFailing covers it. A cross-origin frame fires load for
+      # any page, so the browser's own error page (DNS, TLS, refused), an HTTP error page,
+      # Authentik's denial and a frame that T3's headers block or that
+      # shows T3's home page all count nothing: T3PaneContractChanged
+      # below covers the T3 ones. There is no count of opens that worked,
+      # so a failure ratio cannot be computed; the rule counts failures.
+      #
+      # Three in 30m: one failure is a user on a bad link or a T3 that
+      # was restarting, and the pane offers a retry. Three for the same
+      # user and cause means a person kept trying and kept failing.
+      # A (user, cause) series exists only from its first failure, and
+      # increase() does not count a series' first sample, so for a series
+      # born inside the window the rule takes its value instead (all of
+      # it is failures from that window). A tmux-api restart resets the
+      # counter under the same labels, which increase() absorbs.
+      - alert: T3PaneOpensFailing
+        expr: |
+          sum by (user, cause) (
+              (increase(tl_t3_open_failures_total[30m]) and tl_t3_open_failures_total offset 30m)
+            or
+              tl_t3_open_failures_total
+          ) >= 3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.user }}'s T3 does not open in the lobby pane ({{ $labels.cause }}): {{ $value | humanize }} failures in 30m"
+          description: "The lobby could not show {{ $labels.user }}'s T3 in the pane. timeout means the frame did not load within 10s: the request hung on the way to T3 or in it. Check {{ $labels.user }}'s T3 (sudo systemctl --user -M {{ $labels.user }}@ status t3code), then t3-dispatch (systemctl status t3-dispatch) and the T3ProbeLegDown legs, then the user's own network. error means the owner's row came without a t3.url, or the frame raised an error event, which browsers rarely do for a cross-origin frame. tmux-api sets t3.url on every row it lists for the owner, so check that tmux-api and the lobby frontend come from the same install (dpkg -s terminal-lobby) and the browser console in the lobby. Not counted at all: a page that answered, even with an error (the browser's DNS or TLS error page, a 502, Authentik's denial, a CrowdSec 403), and a row whose tmux-api MCP poll failed (t3.stale), which T3LobbyCallsFailing covers; the pane shows that as a note above a frame that still works. A T3 release that blocks framing or moves the thread route does not raise this alert; T3PaneContractChanged covers it. Runbook: docs/runbooks/t3-drop-attribution.md section 1a. Trend: homelab metrics query 'sum by (cause) (increase(tl_t3_open_failures_total{user=\"{{ $labels.user }}\"}[1d]))'."
+      # t3-probe (stacks/t3code probe.py) checks wizard's t3 serve every
+      # 5m for the two things the lobby's T3 pane assumes of each T3
+      # release: T3's own CSP is exactly frame-ancestors 'none' (the
+      # ingress replaces it, so any other directive would be lost), and
+      # T3's client still has the route /$environmentId/$threadId the
+      # lobby's deep links open. A broken one makes the pane show a
+      # blocked frame or T3's home page; both fire the frame's load
+      # event, so T3PaneOpensFailing never sees them.
+      #
+      # Both gauges are NaN until the first check completes and keep
+      # their last value while t3 serve does not answer, so == 0 is a
+      # measured change, never an outage (T3ProbeLegDown covers that).
+      # 15m is three checks: one release that is still settling is not
+      # an alert.
+      - alert: T3PaneContractChanged
+        expr: |
+          t3probe_framing_contract_ok{job="t3-probe"} == 0
+          or t3probe_deep_link_route_ok{job="t3-probe"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A T3 release broke what the lobby's T3 pane needs: {{ $labels.__name__ }} is 0"
+          description: "t3probe_framing_contract_ok at 0 means T3's own Content-Security-Policy is no longer exactly frame-ancestors 'none': the ingress override would drop the new directives, or framing is blocked another way. t3probe_deep_link_route_ok at 0 means T3's client no longer has the /$environmentId/$threadId route, so lobby deep links open T3's home page. Which build: t3probe_t3_build_info. Hold further T3 releases with sudo touch /etc/t3-autoupdate.freeze, open a T3 thread in the lobby pane to see the failure, then adapt stacks/t3code (t3-frame-headers) or the lobby's deep link. Runbook: docs/runbooks/t3-drop-attribution.md section 1a."
+      # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0052):
+      # agent-api stores agent messages in the inbox database on the shared
+      # Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and
+      # serves them on /run/agent-api/inbox.sock to `homelab inbox`.
+      # tl_inbox_up is 1 while the socket serves and agent-api's last ping
+      # of the database succeeded. A socket that failed to start leaves /v1
+      # serving, so only this gauge shows it.
+      - alert: TLInboxDown
+        expr: tl_inbox_up{job="agent-api"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent inbox is down: agents cannot message other people's agents"
+          description: "agent-api is running but its inbox is not working: either the socket /run/agent-api/inbox.sock is not serving, or the inbox database does not answer. While it lasts every homelab inbox command fails (exit 3, or store_unavailable for a send). Check agent-api first: journalctl -u agent-api | grep inbox on the devvm (TL_INBOX_DATABASE_URL missing from /etc/terminal-lobby.local.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-api."
+      # NOT ADDED YET, deliberately: error-rate and latency rules on
+      # tl_http_requests_total and tl_http_request_duration_ms. Both series
+      # start today, so there is no history to set a threshold against, and
+      # a guessed threshold is how an alert becomes noise nobody reads.
+      # The sdc rules in the R730 group above were set against measured
+      # p99s; do the same here after a week, with
+      # homelab metrics query 'rate(tl_http_requests_total{outcome="server_error"}[15m])' --since 7d

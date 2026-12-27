@@ -28,8 +28,8 @@ class Fake:
         return self.started
 
 
-def run(data, fake, on_push=False, head="h" * 40):
-    return cj.plan_job("job", PATHS, on_push, data, head, fake.status_of, fake.changed, fake.start)
+def run(data, fake, head="h" * 40):
+    return cj.plan_job("job", PATHS, data, head, fake.status_of, fake.changed, fake.start)
 
 
 class GlobTest(unittest.TestCase):
@@ -45,35 +45,25 @@ variables:
   job_paths: &job_paths
     - scripts/a.sh
 when:
-  - event: push
-    branch: master
-    path:
-      include: *job_paths
   - event: manual
     evaluate: 'PIPELINE == "x"'
 """
 
-    def test_paths_from_anchor_and_push_trigger(self):
-        self.assertEqual(cj.job_config(self.YML), (["scripts/a.sh"], True))
+    def test_paths_from_anchor(self):
+        self.assertEqual(cj.job_config(self.YML), ["scripts/a.sh"])
 
-    def test_no_push_trigger(self):
-        self.assertEqual(cj.job_config(self.YML.replace("event: push", "event: cron")), (["scripts/a.sh"], False))
-
-    def test_every_job_names_its_files(self):
+    def test_every_job_names_its_files_and_none_starts_on_push(self):
+        """A push trigger would run a job beside the one the Scheduled run
+        starts for the same change (ADR-0064: an infra push starts nothing)."""
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
         for name in cj.JOBS:
             with open(os.path.join(root, ".woodpecker", name + ".yml")) as f:
-                paths, _ = cj.job_config(f.read())
-            self.assertTrue(paths, name)
+                text = f.read()
+            self.assertTrue(cj.job_config(text), name)
+            self.assertNotIn("event: push", text, name)
 
 
 class PlanTest(unittest.TestCase):
-    def test_push_still_runs_it(self):
-        f = Fake(files=["scripts/kured-lock.sh"])
-        upd, _ = run({"job.job": "a" * 40}, f, on_push=True)
-        self.assertEqual(upd["job.job"], "h" * 40)
-        self.assertEqual(f.starts, [])
-
     def test_seeded_without_a_run(self):
         f = Fake(files=["scripts/kured-lock.sh"])
         upd, _ = run({}, f)

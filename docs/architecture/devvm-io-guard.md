@@ -1,10 +1,12 @@
 # Devvm disk guard
 
-The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. Two pieces keep agent disk scans from stalling it:
+The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. These pieces keep agent disk work from stalling it:
 
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
 - `scan-guard.py`, a hook that runs before each shell command of Claude Code and Pi and blocks the known whole-disk, whole-transcript and whole-T3-log scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
+- iocost, the kernel's IO cost controller, switched on by `devvm-iocost.service` on 2026-12-27, so cgroup IO weights decide who gets the disk when it is saturated.
+- The build gate, which runs at most 3 heavy builds and tests from agents at once: [devvm-build-gate.md](devvm-build-gate.md).
 - Two 1 GiB RAM disks that hold the Go builds of agent-evals runs, added on 2026-12-26: [devvm-agent-evals-scratch.md](devvm-agent-evals-scratch.md).
 
 Both were added on 2026-10-11. The guard logged without acting until 2026-10-12, when it was switched to enforcing after about 5 hours of log-only data instead of the three days first planned. Setting `devvm_io_guard_dry_run: 1` in `playbooks/devvm.yml` puts it back in log-only mode.
@@ -33,6 +35,32 @@ flowchart LR
   H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript and T3 log scans,<br/>du/find/grep -r on /, ~ or a home,<br/>also through loops and scripts,<br/>NAS walks of /volume1 over ssh,<br/>docker run postgres"]
 ```
 
+## iocost
+
+Source: `playbooks/files/devvm/devvm-iocost`, unit `devvm-iocost.service` (oneshot, `RemainAfterExit`). At start it finds the whole disk under `/` (dm-0, then sda3, then sda, `8:0`) and writes two root cgroup files:
+
+```
+io.cost.model  8:0 ctrl=auto
+io.cost.qos    8:0 enable=1 ctrl=user rpct=95.00 rlat=100000 wpct=95.00 wlat=200000 min=50.00 max=100.00
+```
+
+The kernel's auto model for this disk is `rrandiops=370 wrandiops=378`. With the target set, the kernel slows the whole disk to as low as 50% of the model's rate while the 95th percentile read takes over 100 ms or write over 200 ms, and divides what is left by `io.weight`. It works with the `none` scheduler; BFQ, the other path that reads weights, was 2.5x worse on reads here.
+
+| cgroup | IOWeight | set by |
+|---|---|---|
+| `system.slice` | 200 | `50-devvm-priority.conf` |
+| a person's tmux pane, other user processes | 100 | systemd default |
+| an agent's command scope | 50 | `claude-command-scope`, `agent-shell` (`-p IOWeight=50`) |
+| `docker.slice` | 50 | `docker.slice.j2` |
+
+iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights.
+
+An A/B on 2026-12-27 used ten heavy fio jobs and one light reader in separate cgroups, with `rlat=50ms min=25`. The light reader's p95 went from 597 ms to 219 ms and its max from 1,780 ms to 376 ms, and the heavy jobs fell from 426 to 44 IOPS. The box's IO full stall stayed at 72-77%: iocost decides who waits, but cannot cut the total wait when too much heavy work runs at once. The build gate ([devvm-build-gate.md](devvm-build-gate.md)) limits how many heavy jobs run.
+
+iocost acts on the devvm's own queue. When other VMs saturate the host's `sdc`, requests wait in the host's queue, which guest weights do not reach, and iocost's latency target is never met, so it holds the devvm at its 50% floor. Measured the same evening with the host busy: the light reader's p95 was 910 ms off and 719 ms and 1,800 ms on.
+
+Rollback: `sudo systemctl stop devvm-iocost` writes `enable=0`. Tests: `bash playbooks/files/devvm/devvm-iocost-test.sh` (against a fake sysfs).
+
 ## devvm-io-guard
 
 Source: `playbooks/files/devvm/devvm-io-guard` (its docstring is the full contract). Unit: `devvm-io-guard.service`, `Type=simple`, as root with the same sandboxing as `playwright-reaper`. Settings: `/etc/default/devvm-io-guard`, rendered from the `devvm_io_guard_*` vars in `playbooks/devvm.yml`.
@@ -45,6 +73,7 @@ Each user has two cgroups, and both guards treat them as that user's work:
 |---|---|
 | `user.slice/user-<uid>.slice`, the login slice | tmux, ssh, agents started in a terminal and their Bash scopes |
 | `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server in `<unit>/server`, and every T3 agent with the commands it runs in `<unit>/agents` |
+| `user-<uid>.slice/user@<uid>.service/app.slice/t3code.service`, the T3 user service (`docs/architecture/t3-user-service.md`) | The same split, inside the login slice: the slice is clamped once, and the guard moves the agents into `t3code.service/agents` |
 
 The T3 unit was added on 2026-12-11. Before that, both guards saw only login slices. Over the 7 days before, the T3 units made 57% of the devvm's disk reads and the login slices 12%. During two stalls that day, the guard clamped the login slices (`readers=-`), found no victim, and the agents in T3 kept the disk saturated.
 
@@ -154,7 +183,7 @@ It blocks, with exit code 2 and a message naming the alternative:
 - One command that walks three or more of the big system trees (`/usr`, `/var/lib`, `/var/log`, `/opt`, `/root`, `/srv` and the others in `BIG_TREES`), such as `du -sh /usr /opt /srv`. One or two at a time is allowed, as is anything below them, such as `sudo du -sh /var/lib/docker/*`.
 - Recursive `grep`/`rg`, or `ls -R`, rooted at the same places.
 - On the Synology NAS, a command sent with `ssh` to `192.168.1.13` or `nas.viktorbarzin.lan`: `du`, `ncdu`, a recursive `grep`/`rg`, `ls -R`, or `find` deeper than `-maxdepth 2`, over `/volume1`, `/` or a relative path after a `cd` into `/volume1`. The NAS is a different disk from the devvm's, but the same kind of walk: on 2026-12-14 an agent's `find /volume1 -maxdepth 7 -iname ...` kept its two spinning disks busy for minutes. The remote command is checked as the NAS's shell sees it, through an ssh command or a literal path held in a variable, and inside `bash -c`. A script sent on stdin (`ssh ... 'sudo bash -s' < x.sh`) is not visible to the hook. The message names the runbook's non-walking sources (`docs/runbooks/synology-storage.md`).
-- `grep`, `rg`, `ugrep`, `jq`, `cat`, `find` or `xargs grep` across T3's logs, `~/.t3/userdata/logs` (612 MB on 2026-12-26), by glob, directory, recursion, or after a `cd` into it. That evening an agent read them all for a Codex timeout that Loki already held. The message names `homelab logs query '{job="devvm-journal", unit=~"t3-serve@.*"}'` for T3 server output and `homelab claude-sessions sql` for what an agent did. One named file is allowed.
+- `grep`, `rg`, `ugrep`, `jq`, `cat`, `find` or `xargs grep` across T3's logs, `~/.t3/userdata/logs` (612 MB on 2026-12-26), by glob, directory, recursion, or after a `cd` into it. That evening an agent read them all for a Codex timeout that Loki already held. The message names `homelab logs query '{job="devvm-t3"}'` for T3 server output (each user's `boot-service.log`) and `homelab claude-sessions sql` for what an agent did. One named file is allowed.
 - `docker run`, `docker container run` or `podman run` of a Postgres server image: `postgres`, `postgis`, `pgvector`, `timescaledb` or cloudnative-pg's `postgresql`. A client run from the image (a command such as `psql` or `pg_dump` after the image, or `--entrypoint`) is allowed. The message names `devpg`.
 
 It follows a path through shell variables. A variable set from tmux's `@claude_transcript`, or to a path under `~/.claude/projects`, stands for that file; `dirname` of it stands for the whole project directory; and a `for` loop over a glob there stands for every file it matches. On 2026-10-12 a session ran `D=$(dirname "$T"); grep -rl ... "$D"` with `T` from `@claude_transcript`, which the first version did not see; `devvm-io-guard` stopped it after 29 MB.
@@ -164,6 +193,8 @@ It follows a walk's path through `for` loops, nested or not, and plain `X=value`
 It reads a script a command runs and checks its text the same way, up to three levels deep: `bash x.sh`, `sh -c '...'`, `source x.sh`, `bash < x.sh`, or `./x.sh` when the file has no `#!` line or a shell's. It reads only a regular file of at most 64 KiB that the user owns, so a FIFO, a device, another user's file or a binary is never opened or parsed. It follows a symlink, then checks that the file it opened is the one it checked. The block message names the script and the kind of scan, never the script's own text. Commands that only read a script, such as `cat x.sh`, are not affected. Before this change a `#` comment line also hid every later line of a multi-line command from the hook.
 
 It works on shell tokens, so the same words inside a quoted pattern, a commit message or a heredoc body do not trigger it. There is no override: the guard daemon already leaves scans alone while the disk is quiet, and a transcript question has an indexed source (`homelab claude-sessions sql`, ClickHouse). Every message names the indexed source for its question: ClickHouse for agent sessions, Loki for logs, Prometheus for disk use. Replayed against 2,854 real Bash commands from 14 recent sessions, it blocked 14 (0.5%): 8 `find /` or `find ~` searches for a screenshot, 5 walks or greps of `~/.claude/projects`, and 1 `find` of the home directory at depth 4. With the variable and `~/.claude` rules, a replay of 3,431 commands from the same sessions blocks the same 14. With the loop, home, breadth and script rules, a replay of 20,000 Bash commands from the 7 days to 2026-12-26 (`homelab claude-sessions`) blocks 28 instead of 26: the run of `scan.sh` and a `sudo du` over 9 system trees. None of the repo's 334 `*.sh` files is blocked when run. With the T3 log rule, a replay of another 20,000 commands from the 7 days to 2026-12-26 blocks 65 instead of 59: two greps over the T3 logs, and four `docker run` or `podman run` of a Postgres server that the hook had missed. It had read `2>&1` as a stray argument `1`, which after an image name looked like a client command and inside a `cd`'d folder looked like a path; every redirection's target is now dropped.
+
+A `find /` usually hunts one file by a known name: 265 of 526 blocks in the 30 days to 2026-12-27, 70 of them subagents looking for `promtool`. So the whole-disk message first names `plocate NAME` and `command -v NAME`. plocate's index is rebuilt once a night at 01:30 UTC by `plocate-updatedb.service` with the devvm drop-in: idle IO class, at most 100 reads/s, skipping container storage, `/var/tmp`, T3's data, each home's `~/.claude/projects` and `~/.t3/userdata`, and network filesystems (`playbooks/files/devvm/updatedb.conf`, `devvm-updatedb`).
 
 Tests: `python3 -m pytest -q scripts/workstation/agent-hooks/test_scan_guard.py`.
 

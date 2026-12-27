@@ -24,11 +24,10 @@ resource "kubernetes_namespace" "trivy_system" {
   metadata {
     name = "trivy-system"
     labels = {
-      # Aux tier: tier-4-aux priority (scan jobs are the first thing evicted
-      # under memory pressure) and the aux ResourceQuota (2 CPU / 3Gi
+      # Aux tier: the aux ResourceQuota (2 CPU / 3Gi
       # requests, 20 pods), which fits the operator, server and 3 scan jobs.
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -289,12 +288,8 @@ resource "helm_release" "trivy_operator" {
       # own after a restart, and a PVC would add a Proxmox LUN or pin the pod
       # to one node for data that needs no backup.
       storageClassEnabled = false
-      # The server's layer cache is what keeps rescans from pulling layers
-      # again, and it lives in an emptyDir. At the namespace's tier-4-aux
-      # priority the scheduler preempted trivy-server-0 at 14:11 on
-      # 2026-10-10, emptying the cache. tier-3-edge keeps it from being
-      # displaced by ordinary workloads; scan jobs stay at tier-4-aux.
-      priorityClassName = "tier-3-edge"
+      # Empty: Kyverno sets the class from the namespace's restart group.
+      priorityClassName = ""
       server = {
         resources = {
           requests = { cpu = "100m", memory = "512Mi" }

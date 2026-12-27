@@ -6,7 +6,7 @@ variable "tls_secret_name" {
 variable "image_version" {
   type = string
   # renovate: datasource=docker depName=freikin/dawarich
-  default = "1.26.4"
+  default = "1.26.5"
 }
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
@@ -18,7 +18,7 @@ resource "kubernetes_namespace" "dawarich" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.edge
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
 }
@@ -659,7 +659,7 @@ module "ingress" {
   }
 }
 
-# Paired with DawarichIngestionStale alert in monitoring/prometheus_chart_values.tpl.
+# Paired with DawarichIngestionStale alert in monitoring/alert_rules/application-health.yaml.
 # Runs hourly: the alert reads the pushed gauge, so the gauge can only be as
 # fresh as the last run. When this ran once a day (06:30), a phone that
 # resumed uploading at 18:38 on 2026-12-16 after a 42 h gap still tripped the

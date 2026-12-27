@@ -55,6 +55,18 @@ Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the dev
 2. Apply the playbook. It installs restic and writes the repository files: `ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml`.
 3. Install the apps, then restore as above. Restore an app's data before its first start, so the app does not make a fresh profile.
 
+### Create the Windows VM in Terraform
+
+A new Windows VM on the Proxmox host (as VM 301, `stacks/windows-server-eval`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
+
+- **System disk:** a plain SATA disk, as on VM 300 and VM 301: `interface = "sata3"`, `datastore_id = "local-lvm"`, a `size`, and nothing else. Setup has the SATA driver built in. Do not set `discard`, `ssd` or a `speed {}` block (I/O caps). With them, Setup writes the partition table and then stays at "Searching for disks"; `diskpart` hangs too. This happens on virtio-scsi as well. Setting the I/O limit to 0 on the running VM does not release it.
+- **Install media:** the provider allows one `cdrom` block, the Windows ISO. Give extra media through `kvm_arguments`: VM 301 puts the answer file and the guest tools on a FAT image attached as `usb-storage` on its own `qemu-xhci` controller. Do not add more CDs on the SATA controller; Setup hangs the same way. `kvm_arguments` needs the provider to sign in as `root@pam` (password in `secret/ha-fleet-sim`, `pve_root_password`); an API token cannot set QEMU args.
+- **Boot:** `bios = "seabios"`. On an empty disk the CD then boots with no "press any key" prompt, which OVMF shows.
+- **Answer file:** `/IMAGE/NAME` in `autounattend.xml` is the WIM image name, such as `Windows Server 2025 SERVERSTANDARD` (Desktop Experience), not the name Setup shows.
+- **Guest agent off at create.** With `agent { enabled = true }` the provider waits for the agent on create and on every refresh, and the agent exists only after Windows installs the guest tools at first logon, 20 to 30 minutes later. The apply holds the state lock all that time. It ignores Ctrl-C until `agent.timeout`, and a second Ctrl-C drops the VM from the state. Create the VM with `agent { enabled = false }`. After the install, check the agent from the Proxmox host with `qm guest cmd <vmid> ping` (no output and exit code 0 means it answers). Then set `enabled = true` and apply again. Proxmox adds the agent channel only when the VM starts again, so plan a restart (see the last point). VM 301 was created with the agent on and a 45-minute timeout, before this was known.
+- **Watching the install:** read the screen with `screendump /tmp/<name>.ppm` in `qm monitor <vmid>` on the Proxmox host (wait about 6 seconds before you close the monitor), or use the guest agent once it answers. Do not type with `qm sendkey`: it drops characters.
+- **Changes that restart the VM:** the provider shuts the VM down to apply a change of cores or memory. If Windows has a staged update (`C:\Windows\WinSxS\pending.xml` exists), it installs the update during that shutdown, which can take 30 minutes or more. Let Windows finish its update restart before such an apply, and never kill a Proxmox shutdown task: Proxmox then stops QEMU hard, and an update cut off halfway left VM 301 unable to boot.
+
 ## iVMS-4200 and BabyWare on another Windows
 
 These steps moved both apps to VM 301 on 2026-12-26 with their data. Copy data into place with `robocopy /E /COPY:DAT /DCOPY:DAT`, so the files take their permissions from the target folder and no SIDs from the old machine come along.
@@ -87,7 +99,7 @@ runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 \
 
 ## SQL Server and TRZ Pro
 
-Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. VM 301 runs SQL Server 2022 Express, which `playbooks/vm300.yml` installs and sets up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled. On VM 301 the Administrators group is sysadmin.
+Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. `playbooks/vm300.yml` can install SQL Server 2022 Express on a new machine and set it up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled, the Administrators group sysadmin. VM 301 skips SQL Server and TRZ (`vm300_installs_skip` in `playbooks/group_vars/vm301.yml`).
 
 What TRZ reads:
 

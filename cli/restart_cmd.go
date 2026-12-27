@@ -24,7 +24,7 @@ func restartCommands() []Command {
 		{Path: []string{"restart"}, Tier: TierRead, Summary: "restart waves after a Proxmox host restart: check|hold|release|status|auto (run `homelab restart` for help)", Run: restartHelp},
 		{Path: []string{"restart", "check"}, Tier: TierRead, Summary: "list each restart group's namespaces and workload counts, and what would stop a hold; changes nothing", Run: restartCheckMain},
 		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print each held namespace with its end time and each group's Ready workloads; changes nothing", Run: restartStatusMain},
-		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 to 4 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
+		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 and 3 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
 		{Path: []string{"restart", "release"}, Tier: TierWrite, Summary: "after the boot, wait for group 1, then release groups 2, 3 and 4 in batches that wait for Ready", Run: restartReleaseMain},
 		{Path: []string{"restart", "quiet"}, Tier: TierRead, Summary: "quiet mode for a planned restart: on|off|status (run `homelab restart quiet` for help)", Run: restartQuietMain},
 		{Path: []string{"restart", "quiet", "on"}, Tier: TierWrite, Summary: "silence Alertmanager, put HetrixTools monitors in maintenance and stop the rpi-sofia uplink watcher, each until a time; scales nothing", Run: func(a []string) error { return restartQuietMain(append([]string{"on"}, a...)) }},
@@ -79,7 +79,7 @@ still holds at 0 is not Ready. It changes nothing.
 `,
 	"hold": `usage: homelab restart hold [--for 6h] [--namespace <ns>]... [--auto-release] [--dry-run]
 
-Run before a host shutdown. Annotates each namespace in groups 2 to 4 with
+Run before a host shutdown. Annotates each namespace in groups 2 and 3 with
 downscaler/force-downtime="until <now + --for>", and GoKubeDownscaler
 scales their Deployments and StatefulSets to 0 and suspends their CronJobs,
 keeping each count on the workload. Then it waits up to 5 min until all are

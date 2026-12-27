@@ -26,7 +26,7 @@ resource "kubernetes_namespace" "k8s-dashboard" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.cluster
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

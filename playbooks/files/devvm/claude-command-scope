@@ -17,8 +17,13 @@
 # call starts by sourcing a shell snapshot, and only those are scoped. The rest
 # are frequent (hooks fire on every tool call, the status line on every render)
 # and small, so they skip the systemd round trip and run under bash, as the
-# Claude Code docs specify for a prefix. A Bash tool call runs under the user's
-# own shell, which is what Claude runs it with when no prefix is set.
+# Claude Code docs specify for a prefix. A Bash tool call runs under the shell
+# its snapshot was written for: snapshot-bash-* under bash, snapshot-zsh-*
+# under zsh. Claude picks that shell from CLAUDE_CODE_SHELL, which
+# managed-settings.json sets to /bin/bash for every user since 2026-12-27,
+# because agents write bash and zsh's nomatch and a human's aliases broke 640
+# of their commands in 30 days. A bash snapshot fed to zsh breaks on its first
+# line, so the name decides, not $SHELL.
 #
 # Every command also gets AGENT_SESSION_ID=$CLAUDE_CODE_SESSION_ID, or none
 # outside a session. presence reads it before any harness's own variable, and
@@ -64,15 +69,22 @@ unset _ccs_keys _ccs_line _ccs_name _ccs_have
 
 case "$1" in
   *"/.claude/shell-snapshots/snapshot-"*)
+    case "$1" in
+      *"/.claude/shell-snapshots/snapshot-bash-"*) shell=bash ;;
+      *"/.claude/shell-snapshots/snapshot-zsh-"*) shell=zsh ;;
+      *) shell="${SHELL:-/bin/bash}" ;;
+    esac
     # The user bus is in $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's
     # service starts claude without XDG_RUNTIME_DIR, and its commands went
     # uncapped until 2026-12-19. No user bus (no user manager) means no scope,
     # but the command still runs.
     run_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if [ -e "$run_dir/bus" ] && command -v systemd-run >/dev/null 2>&1; then
-      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -- "${SHELL:-/bin/bash}" -c "$1"
+      # IOWeight=50: iocost (devvm-iocost) serves a person's tmux pane (default
+      # 100) before an agent's command when both want the disk.
+      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -p IOWeight=50 -- "$shell" -c "$1"
     fi
-    exec "${SHELL:-/bin/bash}" -c "$1"
+    exec "$shell" -c "$1"
     ;;
 esac
 exec bash -c "$1"

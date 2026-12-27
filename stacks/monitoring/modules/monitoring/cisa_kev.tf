@@ -3,7 +3,7 @@
 # =============================================================================
 # Once a day, loads CISA's catalogue of CVEs exploited in the wild and PUTs one
 # cisa_kev_listed{vuln_id} series per CVE (about 1,800). The
-# TrivyKnownExploitedCVE alert (prometheus_chart_values.tpl, group Trivy) joins
+# TrivyKnownExploitedCVE alert (alert_rules/trivy.yaml) joins
 # it with Trivy's findings, so an exploited CVE in an internet-reachable image
 # alerts at once, whether or not any fix exists. CisaKevFeedStale fires when
 # the catalogue has not refreshed for 3 days.

@@ -144,7 +144,7 @@ resource "kubernetes_namespace" "immich_memories" {
       # assembly at 4-8 GB, so this namespace carries its own pair below.
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
-      "restart-group"                         = "4-nice-to-have"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -305,7 +305,6 @@ resource "kubernetes_deployment" "immich_memories" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         security_context {
           run_as_non_root        = true
           run_as_user            = 1000

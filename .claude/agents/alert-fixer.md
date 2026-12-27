@@ -39,7 +39,7 @@ and the repo's `AGENTS.md`.
 The rule's own text is in this repo. Find it before you judge the alert:
 
 ```bash
-grep -rn -- "alert: <AlertName>$" stacks/        # Prometheus rules (YAML in .tpl)
+grep -rn -- "alert: <AlertName>$" stacks/        # Prometheus rules: stacks/monitoring/modules/monitoring/alert_rules/<group>.yaml
 grep -rn -- "<AlertName>" stacks/monitoring/      # Loki rules are HCL, alert = "..."
 ```
 
@@ -93,6 +93,10 @@ its evidence, a rule that misfires and why, a diagnostic that misled you. Tag
 
 `homelab services` lists what we self-host and the verb that reaches it.
 
+The prompt's dependency section lists each alerting Service's neighbours one
+hop out. For a follow-up blast-radius question, such as what else breaks when
+`dbaas` is down, run `homelab edges --dependents <service> --hops 2`.
+
 ## For each alert
 
 Work the alerts in the order given. Group alertnames that share one root cause
@@ -129,7 +133,7 @@ Trace the symptom back to the first thing that went wrong, and fix it there.
 
 ### 4. Fix it in code
 
-- Change the `.tf`, `.tpl` or script in this repo. Update every doc that
+- Change the `.tf`, `.tpl`, alert rule file (`stacks/monitoring/modules/monitoring/alert_rules/`) or script in this repo. Update every doc that
   describes what you changed, in the same commit (`AGENTS.md`, "Update docs
   with every change").
 - `scripts/tg plan` the stack. **If the plan destroys anything, stop:** that

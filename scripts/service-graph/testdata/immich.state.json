@@ -1,0 +1,264 @@
+{
+ "format_version": "1.0",
+ "terraform_version": "1.13.9",
+ "values": {
+  "root_module": {
+   "child_modules": [
+    {
+     "address": "module.ingress-immich",
+     "resources": [
+      {
+       "address": "module.ingress-immich.kubernetes_ingress_v1.proxied-ingress",
+       "mode": "managed",
+       "name": "proxied-ingress",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_ingress_v1",
+       "values": {
+        "metadata": [
+         {
+          "annotations": {
+           "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-immich-rate-limit@kubernetescrd"
+          },
+          "name": "immich",
+          "namespace": "immich"
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "address": "module.nfs_library_host",
+     "resources": [
+      {
+       "address": "module.nfs_library_host.kubernetes_persistent_volume.this",
+       "mode": "managed",
+       "name": "this",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_persistent_volume",
+       "values": {
+        "metadata": [
+         {
+          "name": "immich-library-host"
+         }
+        ],
+        "spec": [
+         {
+          "claim_ref": [
+           {
+            "name": "immich-library-host",
+            "namespace": "immich"
+           }
+          ],
+          "persistent_volume_source": [
+           {
+            "csi": [
+             {
+              "driver": "nfs.csi.k8s.io",
+              "volume_attributes": {
+               "server": "192.168.1.127",
+               "share": "/srv/nfs/immich/library"
+              },
+              "volume_handle": "immich-library-host"
+             }
+            ],
+            "host_path": [],
+            "nfs": []
+           }
+          ],
+          "storage_class_name": "nfs-pve"
+         }
+        ]
+       }
+      },
+      {
+       "address": "module.nfs_library_host.kubernetes_persistent_volume_claim.this",
+       "mode": "managed",
+       "name": "this",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_persistent_volume_claim",
+       "values": {
+        "metadata": [
+         {
+          "name": "immich-library-host",
+          "namespace": "immich"
+         }
+        ],
+        "spec": [
+         {
+          "storage_class_name": "nfs-pve",
+          "volume_name": "immich-library-host"
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "address": "module.nfs_thumbs_host",
+     "resources": [
+      {
+       "address": "module.nfs_thumbs_host.kubernetes_persistent_volume.this",
+       "mode": "managed",
+       "name": "this",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_persistent_volume",
+       "values": {
+        "metadata": [
+         {
+          "name": "immich-thumbs-host"
+         }
+        ],
+        "spec": [
+         {
+          "claim_ref": [
+           {
+            "name": "immich-thumbs-host",
+            "namespace": "immich"
+           }
+          ],
+          "persistent_volume_source": [
+           {
+            "csi": [
+             {
+              "driver": "nfs.csi.k8s.io",
+              "volume_attributes": {
+               "server": "192.168.1.127",
+               "share": "/srv/nfs-ssd/immich/thumbs"
+              },
+              "volume_handle": "immich-thumbs-host"
+             }
+            ],
+            "host_path": [],
+            "nfs": []
+           }
+          ],
+          "storage_class_name": "nfs-pve"
+         }
+        ]
+       }
+      },
+      {
+       "address": "module.nfs_thumbs_host.kubernetes_persistent_volume_claim.this",
+       "mode": "managed",
+       "name": "this",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_persistent_volume_claim",
+       "values": {
+        "metadata": [
+         {
+          "name": "immich-thumbs-host",
+          "namespace": "immich"
+         }
+        ],
+        "spec": [
+         {
+          "storage_class_name": "nfs-pve",
+          "volume_name": "immich-thumbs-host"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ],
+   "resources": [
+    {
+     "address": "kubernetes_manifest.external_secret",
+     "mode": "managed",
+     "name": "external_secret",
+     "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+     "type": "kubernetes_manifest",
+     "values": {
+      "manifest": {
+       "apiVersion": "external-secrets.io/v1",
+       "kind": "ExternalSecret",
+       "metadata": {
+        "name": "immich-secrets",
+        "namespace": "immich"
+       },
+       "spec": {
+        "secretStoreRef": {
+         "kind": "ClusterSecretStore",
+         "name": "vault-kv"
+        }
+       }
+      }
+     }
+    },
+    {
+     "address": "kubernetes_manifest.redis_external_secret",
+     "mode": "managed",
+     "name": "redis_external_secret",
+     "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+     "type": "kubernetes_manifest",
+     "values": {
+      "manifest": {
+       "apiVersion": "external-secrets.io/v1",
+       "kind": "ExternalSecret",
+       "metadata": {
+        "name": "immich-redis",
+        "namespace": "immich"
+       },
+       "spec": {
+        "data": [
+         {
+          "remoteRef": {
+           "key": "redis/users"
+          },
+          "secretKey": "password"
+         }
+        ],
+        "secretStoreRef": {
+         "kind": "ClusterSecretStore",
+         "name": "vault-kv"
+        }
+       }
+      }
+     }
+    },
+    {
+     "address": "kubernetes_namespace.immich",
+     "mode": "managed",
+     "name": "immich",
+     "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+     "type": "kubernetes_namespace",
+     "values": {
+      "metadata": [
+       {
+        "labels": {
+         "goldilocks.fairwinds.com/vpa-update-mode": "off",
+         "resource-governance/custom-quota": "true",
+         "restart-group": "3-user-facing",
+         "tier": "2-gpu"
+        },
+        "name": "immich"
+       }
+      ]
+     }
+    },
+    {
+     "address": "kubernetes_persistent_volume_claim.immich_postgresql_encrypted",
+     "mode": "managed",
+     "name": "immich_postgresql_encrypted",
+     "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+     "type": "kubernetes_persistent_volume_claim",
+     "values": {
+      "metadata": [
+       {
+        "name": "immich-postgresql-data-encrypted",
+        "namespace": "immich"
+       }
+      ],
+      "spec": [
+       {
+        "storage_class_name": "proxmox-lvm-encrypted-sas",
+        "volume_name": "pvc-6f0f8a28-ea19-4a8b-b124-41827f8343c0"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

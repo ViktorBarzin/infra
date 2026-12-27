@@ -52,7 +52,7 @@ same name with underscores.
        name            = "<slug>"
        display_name    = "<Display Name>"
        tier            = local.tiers.aux
-       restart_group   = "4-nice-to-have" # see "Restart group" below
+       restart_group   = "3-nice-to-have" # see "Restart group" below
        image           = "ghcr.io/viktorbarzin/<slug>"
        image_tag       = var.image_tag
        postgresql_host  = var.postgresql_host
@@ -74,8 +74,8 @@ same name with underscores.
      Vault `secret/glitchtip`, and gives the pod `SENTRY_DSN` and
      `SENTRY_BROWSER_DSN` (module README, "Env contract"). Do not set those
      two names yourself.
-5. Apply in order: dbaas, vault, then the new stack (CI does this on push to
-   master; check each one landed, see `docs/agents/terraform.md`). The stack
+5. Apply in order: dbaas, vault, then the new stack (the hourly infra
+   Scheduled run does this, or `homelab work land --now`; check each one landed, see `docs/agents/terraform.md`). The stack
    can go in before the app's first image exists: the module does not wait
    for the rollout, and the pod sits in `ImagePullBackOff` until the first
    build pushes `:latest` and the Woodpecker deploy sets the tag. That pod
@@ -108,8 +108,8 @@ same name with underscores.
    `"<id>" = "<slug>"` to `ci_deploy_repos` in
    `stacks/woodpecker/repo-accounts.tf`, or the deploy step runs with no
    rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
-   ends. Apply it from the main checkout, not a worktree: the stack reads
-   `.git/git-crypt/keys/default`, and a worktree's `.git` is a file.
+   ends. The stack reads the git-crypt key from the common git dir, so a
+   `homelab work` worktree applies it as well as the main checkout.
 
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in
@@ -120,21 +120,22 @@ anonymously: add the namespace to `ghcr_private_namespaces` in
 ## Restart group
 
 Every namespace carries the label `restart-group`. After a Proxmox host
-restart, `homelab restart` holds groups 2 to 4 at zero and brings them back
+restart, `homelab restart` holds groups 2 and 3 at zero and brings them back
 one group at a time (`docs/runbooks/proxmox-host-restart.md`, spec
 `specs/007-restart-waves/spec.md`). The module sets the label from
-`restart_group`, default `4-nice-to-have`. Pick the first group that fits:
+`restart_group`, default `3-nice-to-have`. The group also sets the priority
+class of the namespace's pods, which decides who is evicted when the cluster
+is full (ADR-0066). Pick the first group that fits:
 
 | Group | Pick it when |
 |---|---|
 | `1-critical` | Other apps cannot start or be reached without it: networking, DNS, ingress, sign-in, secrets, databases, storage. A hold never stops it. |
-| `2-must-have` | Losing it for an hour hurts: mail, passwords, monitoring, alerts, home security. |
-| `3-user-facing` | People use it every day and notice when it is down: the shop, photos, files, chat, TV. |
-| `4-nice-to-have` | Everything else. Most new apps belong here. |
+| `2-user-facing` | People use it every day and notice when it is down, or losing it for an hour hurts: the shop, photos, files, TV, mail, passwords, monitoring and alerts, home security. |
+| `3-nice-to-have` | Everything else. Most new apps belong here. |
 
 A stack that makes its own `kubernetes_namespace` sets the same label in
 `metadata.labels`. `homelab restart check` names every namespace with no
-label, or with a value that is not one of the four, and exits non-zero.
+label, or with a value that is not one of the three, and exits non-zero.
 `kube-system`, `kube-public`, `kube-node-lease`, `default` and Cloud's
 `p-*` namespaces need no label: they count as group 1.
 

@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, and device identity across sites; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load and router configuration; add other areas as their terms settle.
 
 ## Language
 
@@ -121,12 +121,8 @@ The set of services on the Dell Precision that serves the **Moved apps** without
 _Avoid_: standby cluster, DR site, failover cluster
 
 **Island service**:
-A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It has the highest **Island tier**.
+A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It runs in restart group `1-critical`, so no **Twin** outranks it.
 _Avoid_: platform app, core app
-
-**Island tier**:
-The rank that decides which **Twins** keep their place on the **Island** when it runs out of room. From highest: **Island services**, user-facing apps, internal apps.
-_Avoid_: priority level, class, tier-1
 
 **Twin**:
 The copy of one Deployment of a **Moved app** that runs on the **Island**, generated from that Deployment.
@@ -496,8 +492,12 @@ _Avoid_: T3 disk, userdata disk
 ### Host restarts
 
 **Restart group**:
-One of four ranks that says how early a namespace's apps come back after the R730 restarts: critical, must-have, user-facing, nice-to-have.
-_Avoid_: wave, tier
+One of three ranks of a namespace: critical, user-facing, nice-to-have. It says how early the namespace's apps come back after the R730 restarts, and its **Priority class** says whose pods are evicted first when the cluster is full. It is the only ranking of a service.
+_Avoid_: wave, tier, P0
+
+**Priority class**:
+The eviction rank a pod gets from its namespace's **Restart group**: critical, user-facing or nice-to-have, a GPU twin of each that wins only inside its group, ci for CI pods and guest for Cloud Project namespaces. No workload picks its own.
+_Avoid_: tier-0-core and the other tier-* names, gpu-workload
 
 **Hold**:
 Keeping the apps of restart groups 2 to 4 stopped from before a shutdown until they are released or the hold's end time passes.
@@ -552,6 +552,10 @@ _Avoid_: early release (a **Release** is the return of held apps), manual build,
 An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, used while the month's free private GitHub minutes are used up.
 _Avoid_: fallback runner, self-hosted build
 
+
+**Build rule**:
+What makes a push to an app's repo start a build: by default a push to its default branch. A repo may narrow it by path, tag or branch.
+_Avoid_: relay, route step, trigger config
 ### Device identity across sites
 
 **Known device**:
@@ -577,3 +581,46 @@ _Avoid_: London role, permission, group, VLAN
 **Device merge**:
 Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
 _Avoid_: dedupe, link (alone)
+
+### Service dependency graph
+
+**Service**:
+One node of the dependency graph: a Kubernetes namespace, or a dependency outside the cluster such as the NFS server.
+_Avoid_: stack, app, workload
+
+**Dependency edge**:
+A directed link saying one **Service** needs another to work. Each edge has exactly one kind: observed, declared or live.
+_Avoid_: link, connection
+
+**Observed edge**:
+A **Dependency edge** seen as network traffic between two **Services**. It records that they talk, not that one is declared to need the other.
+
+**Declared edge**:
+A **Dependency edge** that the Terraform code says should exist, such as a volume on the NFS server, a secret read from Vault, a database role or forward-auth through Authentik.
+
+**Live edge**:
+A **Dependency edge** that the running cluster's configuration shows exists, whoever created it.
+
+**Edge drift**:
+A **Live edge** with no matching **Declared edge**, or a **Declared edge** with no matching **Live edge**. **Observed edges** never count as edge drift.
+_Avoid_: missing dependency
+
+**Dependent**:
+A **Service** with a **Dependency edge** pointing at the Service in question; it may break when that Service breaks.
+_Avoid_: consumer, client
+
+**Blast radius**:
+The set of **Dependents** a change or outage of one **Service** can reach.
+
+
+### Node disk load
+
+**Memory thrash**:
+A container held at its memory limit that keeps re-reading its own program files from the node's disk, because the kernel evicts them to stay under the limit.
+_Avoid_: OOM, memory pressure
+
+### Router configuration
+
+**Router apply**:
+Applying the routers' configuration from the repo to the **Home router** and the London router, done by hand. Nothing applies it on a schedule, so the repo is the record of what was last applied.
+_Avoid_: router provisioning run, router sync

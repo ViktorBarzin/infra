@@ -175,5 +175,21 @@ run_mirror
 lines=$(wc -l <"$MANIFEST")
 [ "$lines" -eq 0 ] && ok "nothing changed: manifest stays empty" || bad "nothing changed: manifest stays empty ($lines lines)"
 
+# --- night 3: a dump still being written ---
+# The postgresql and mysql backup Jobs write each dump under a .part name and
+# rename it when complete. A .part is a dump still being written (or one whose
+# Job died), so the mirror must not copy it (2026-12-27: nfs-mirror started
+# while pg_dump still wrote wrongmove's 4.5 GB dump in place).
+mkdir -p "$SRC/postgresql-backup/per-db/wrongmove" "$SRC/mysql-backup/per-db/app"
+echo done >"$SRC/postgresql-backup/per-db/wrongmove/dump_2026_12_26_00_00.dump"
+echo half >"$SRC/postgresql-backup/per-db/wrongmove/dump_2026_12_27_00_00.dump.part"
+echo half >"$SRC/mysql-backup/per-db/app/dump_2026_12_27_00_00.sql.gz.part"
+run_mirror
+[ -f "$DST/postgresql-backup/per-db/wrongmove/dump_2026_12_26_00_00.dump" ] \
+  && ok "a finished dump is mirrored" || bad "a finished dump is mirrored"
+[ ! -e "$DST/postgresql-backup/per-db/wrongmove/dump_2026_12_27_00_00.dump.part" ] \
+  && [ ! -e "$DST/mysql-backup/per-db/app/dump_2026_12_27_00_00.sql.gz.part" ] \
+  && ok "a dump still being written (.part) is not mirrored" || bad "a dump still being written (.part) is not mirrored"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

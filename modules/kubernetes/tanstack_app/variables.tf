@@ -39,12 +39,12 @@ variable "tier" {
 
 variable "restart_group" {
   type        = string
-  default     = "4-nice-to-have"
-  description = "restart-group label on the namespace: the wave it comes back in after a Proxmox host restart (docs/agents/new-app.md, specs/007-restart-waves)."
+  default     = "3-nice-to-have"
+  description = "restart-group label on the namespace: the wave it comes back in after a Proxmox host restart, and the priority class of its pods (docs/agents/new-app.md, specs/007-restart-waves)."
 
   validation {
-    condition     = contains(["1-critical", "2-must-have", "3-user-facing", "4-nice-to-have"], var.restart_group)
-    error_message = "restart_group is one of 1-critical, 2-must-have, 3-user-facing or 4-nice-to-have."
+    condition     = contains(["1-critical", "2-user-facing", "3-nice-to-have"], var.restart_group)
+    error_message = "restart_group is one of 1-critical, 2-user-facing or 3-nice-to-have."
   }
 }
 

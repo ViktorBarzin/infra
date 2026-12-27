@@ -24,7 +24,8 @@
 # It is deliberately NOT moved to --avoid: a leaked claude has to stay killable,
 # or the box has no way out. The per-pane cap in 10a-bis is what should normally
 # fire; this stays the aggregate net for consumers with no pane scope
-# (t3-serve-hosted claudes in system-t3-serve.slice, docker, stray scripts).
+# (T3-hosted claudes in t3code.service or system-t3-serve.slice, docker,
+# stray scripts).
 #
 # `[0-9]+\.[0-9]+\.[0-9]+` was ADDED the same day, and it is the pattern that
 # matches the actual balloon. Claude Code spawns its search tools through its own

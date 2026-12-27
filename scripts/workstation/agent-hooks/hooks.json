@@ -2,15 +2,6 @@
   "version": 1,
   "hooks": [
     {
-      "name": "zsh-guard",
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/zsh-guard.py",
-      "requires": "/usr/local/libexec/agent-hooks/zsh-guard.py",
-      "timeout": 5,
-      "harnesses": {"claude": "hook"}
-    },
-    {
       "name": "scan-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
@@ -27,6 +18,24 @@
       "requires": "/usr/local/libexec/agent-hooks/rm-guard.py",
       "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
+    },
+    {
+      "name": "sleep-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/sleep-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/sleep-guard.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "build-gate",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "requires": "/usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
     },
     {
       "name": "presence-tag-agent",

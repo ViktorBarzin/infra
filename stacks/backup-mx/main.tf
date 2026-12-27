@@ -13,6 +13,11 @@
 # them in any case. They are needed only when mx2 is created (metadata is in
 # ignore_changes), but a normal argument cannot take an ephemeral value.
 # sensitive() keeps them out of plan output.
+# The shared Error page template (modules/error_page, specs/009-error-pages).
+module "error_page" {
+  source = "../../modules/error_page"
+}
+
 module "vault_field" {
   source = "../../modules/vault/kv_field"
   for_each = {
@@ -264,6 +269,10 @@ resource "oci_core_instance" "mx2" {
       oci_reality_privkey  = local.vault.oci_reality_privkey
       oci_reality_shortid  = local.vault.oci_reality_shortid
       dnstt_privkey        = local.vault.dnstt_privkey
+      # /var/www/failover/error.html: the Outage page with the shared name,
+      # from the shared Error page template (mx2.same-page). A template
+      # variable is not parsed again, so the page's own text needs no escaping.
+      error_page_html = module.error_page.outage_page_shared
     }))
   }
 

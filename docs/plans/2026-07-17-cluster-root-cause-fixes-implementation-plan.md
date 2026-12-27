@@ -30,7 +30,7 @@
 
 **Fix 2 — monitoring = user path:**
 - Modify: `stacks/backup-mx/` gatus config (mx2) — add user-facing non-Anubis probes with content assertions.
-- Modify: `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` — Anubis `:9090` scrape job + `AnubisNotValidating` alert (infra#78).
+- Modify: `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` — Anubis `:9090` scrape job; `stacks/monitoring/modules/monitoring/alert_rules/slow-ingress-latency.yaml` — `AnubisNotValidating` alert (infra#78).
 - Modify: `stacks/uptime-kuma/modules/uptime-kuma/main.tf` — rename the in-cluster "[External]" monitors' prefix to reflect internal-reachability.
 
 **Fix 3 — CSI wedge:**
@@ -277,7 +277,7 @@ Expected: all 200/302/307 (healthy), none 5xx. Anubis pods show `x-real-ip` = re
 
 ### Task 2.2: Anubis validated/issued ratio alert (infra#78)
 
-**Files:** Modify `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (scrape job + alert rule).
+**Files:** Modify `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (scrape job) and `stacks/monitoring/modules/monitoring/alert_rules/slow-ingress-latency.yaml` (alert rule).
 
 - [ ] **Step 1: Add a scrape job** for the anubis pods' `:9090` metrics across the 7 namespaces (annotation-based or `extraScrapeConfigs`), keeping `anubis_challenges_issued`, `anubis_challenges_validated`, `anubis_proxied_requests_total`.
 - [ ] **Step 2: Add the alert:**
@@ -370,7 +370,7 @@ Expected: correct `WOULD delete` lines only.
 
 ### Task 3.2: Flip wedge remediation to live + alert
 
-**Files:** Modify `stacks/proxmox-csi/ghost-reconcile.tf` (`WEDGE_DRY_RUN=false`); Modify `stacks/monitoring/.../prometheus_chart_values.tpl` (a `CSIVolumeWedged` alert so the event is visible even after auto-heal).
+**Files:** Modify `stacks/proxmox-csi/ghost-reconcile.tf` (`WEDGE_DRY_RUN=false`); Modify `stacks/monitoring/.../alert_rules/storage-drivers.yaml` (a `CSIVolumeWedged` alert so the event is visible even after auto-heal).
 
 - [ ] **Step 1: Set `WEDGE_DRY_RUN=false`.** Commit + push + apply.
 - [ ] **Step 2: Add `CSIVolumeWedged` alert** (fires on the wedge signature / a `csi_wedge_detected` pushgateway gauge, so a human sees it even though it auto-heals). Commit in the same push.

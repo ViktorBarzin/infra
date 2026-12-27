@@ -101,10 +101,71 @@ Last updated: 2026-12-26
 > every 180 s, 5 tries in all (`NIGHTLY_CHAIN_START_TRIES`,
 > `NIGHTLY_CHAIN_RETRY_DELAY`), while the other dumps go on. Before
 > 2026-11-12 a failed start was final: that night the host lost its route to
-> the API from 00:01:56 to about 00:06 and 8 of 12 dumps were skipped. Alerts: `NightlyChainNotSucceeding` (30 h),
+> the API from 00:01:56 to about 00:06 and 8 of 12 dumps were skipped.
+> While it follows a dump, only a NotFound answer means its Job is gone (and
+> is then judged by the CronJob's `lastSuccessfulTime`). A timeout or other
+> API error on the Job or the CronJob means "look again next poll", bounded
+> by `NIGHTLY_CHAIN_DUMP_TIMEOUT` (2 h); a failed create whose check also
+> errors is followed on its last try. Before 2026-12-27 any error read as
+> gone: with the host disk at 100% one slow `get job` ended the wait on the
+> running postgresql dump, and nfs-mirror started while it still wrote.
+> Since the same day the postgresql and mysql dumps are written as
+> `<name>.part` and renamed when complete, and nfs-mirror skips `*.part` in
+> those two trees. Alerts: `NightlyChainNotSucceeding` (30 h),
 > `NightlyChainStepFailed`, `NightlyChainRanWithoutLock` (info). Test one
 > piece by hand with `nightly-chain --only backup-etcd,t3-state-pull`.
 > The times in the older sections below are the pre-chain schedule.
+
+> **2026-12-27: the host chain.** The changes below are in the scripts; the
+> first nights they run on are not recorded here.
+>
+> - **One chain at a time.** `nightly-chain` holds `flock` on
+>   `/run/nightly-chain.lock`; a second start logs "another chain is active"
+>   and exits 1. nfs-mirror also locks with `flock` now, so a killed run leaves
+>   no stale lock file.
+> - **Dumps.** The dump list is read with the same tries as a Job start, and
+>   an API error or a cut-off answer fails the night
+>   (`nightly_chain_dump_list_ok 0`) instead of reading as "no dumps". Dumps
+>   start longest first, from each one's last run time in
+>   `/var/lib/nightly-chain/dump-seconds`; a dump with no record goes first.
+>   Each dump's result is kept (complete, failed, timeout, unstarted).
+>   Per-step timings: `nightly_chain_dump_seconds`,
+>   `nightly_chain_dump_queue_seconds`, `nightly_chain_dumps_seconds`,
+>   `nightly_chain_step_seconds`.
+> - **Early Synology batch.** After nfs-mirror, the chain may start
+>   `offsite-sync-backup` with `OFFSITE_MIRROR_BATCH=1` (nice 10, idle IO, 2 h
+>   cap, `MemoryHigh=4G` on the chain unit) while lvm-pvc-snapshot and
+>   daily-backup run. It starts only when all of these hold: the kured lock
+>   is held, every dump completed, the dump list was read, no `--only`, not
+>   Sunday, not days 1-7, this week's `pvc-data/<YYYY-WW>/` exists, no
+>   `.force-full-sync`, and host IO pressure `full avg10` is under 0.5. The
+>   batch sends only completed mirror trees (`claude-sessions-backup`,
+>   `cloud-buckets`, `postgresql-backup`, `mysql-backup`,
+>   `clickhouse-backup`, `etcd-backup`). The chain waits for it before the
+>   final offsite-sync, and earlier if IO pressure rises. A failed batch
+>   leaves its paths queued for the final pass. `NIGHTLY_CHAIN_OVERLAP=0`
+>   in a drop-in (`systemctl edit nightly-chain`, `Environment=`) turns it
+>   off. Metrics `nightly_chain_mirror_batch_ran` and
+>   `nightly_chain_step_ok{step="mirror-batch"}`.
+> - **Target.** An ordinary night, through the Synology, under 13 minutes.
+>   The weekly full walk (first run of the week, Sundays, days 1-7) is
+>   counted on its own. No measured night is claimed here; check the step
+>   metrics. PostgreSQL dump schedules stay as they are until three restore
+>   tests in a row pass (`docs/runbooks/restore-postgresql.md`).
+> - **Mirror handoff.** nfs-mirror writes
+>   `/var/lib/nfs-mirror/manifest-pending` before its rsync and removes it
+>   after it appends to the manifest. A run that dies between the two leaves
+>   the file; the next nfs-mirror sets `.force-full-sync`, and offsite-sync
+>   refuses to run (status 1) while the file exists. nfs-mirror skips
+>   ClickHouse generations under `claude-sessions-backup/` whose source and
+>   destination identity match the record from the last clean run
+>   (`/var/lib/nfs-mirror/clickhouse-generations`); a full walk, a missing
+>   record or any change copies the generation again.
+> - **Manifest acknowledgement.** offsite-sync works from a private copy of
+>   `.changed-files`. After a successful pass it removes from the queue only
+>   the prefix it copied, under the manifest lock, and only if that prefix is
+>   unchanged; lines appended during the pass stay. A failed pass removes
+>   nothing.
 
 > **2026-12-26: the backup units require their mounts** (spec 008,
 > `specs/008-host-boot/`). `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup`
@@ -198,6 +259,7 @@ The homelab runs a 3-2-1 strategy with a **two-leg** path to Synology so every N
 ```
 sdc /srv/nfs/<svc>/   ──nfs-mirror (nightly chain)──→  sda /mnt/backup/<svc>/   ──offsite-sync Step 1──→  Synology /Backup/Viki/pve-backup/<svc>/  [leg 1]
 sdc /srv/nfs/immich/  ──inotify (nfs-change-tracker)──→  offsite-sync Step 2  ──→  Synology /Backup/Viki/nfs/immich/                          [leg 2]
+sdc /srv/nfs/immich/postgresql-{wal,base}/  ──whole folders, nightly──→  offsite-sync Step 2  ──→  Synology /Backup/Viki/nfs/immich/   [leg 2]
 sdc PVCs (LVM thin)   ──daily-backup~snapshot~rsync──→  sda /mnt/backup/{pvc-data,sqlite-backup,opnsense,pve-config}/  ──Step 1──→  Synology /Backup/Viki/pve-backup/
 ```
 
@@ -477,6 +539,7 @@ graph LR
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
 | etcd Backup | Nightly chain dumps, 30d | CronJob `backup-etcd` in `default` (`stacks/infra-maintenance`) | etcdctl snapshot, gzip then age → `/srv/nfs/etcd-backup/etcd-snapshot-<ts>.db.gz.age` |
 | Vaultwarden Backup | Every 6h, 30d retention | CronJob in `vaultwarden` | sqlite3 .backup + integrity |
+| Nextcloud files | Sundays in the nightly chain, one copy | CronJob `nextcloud-backup` in `nextcloud` | `rsync -a --link-dest` of the Nextcloud PVC (minus `html/`, `nextcloud.log*`, previews) → `/srv/nfs/nextcloud-backup/current/`. Each run writes `.in-progress/` hard-linked to `current/` and renames it to `current/` only when complete, so unchanged files keep their inode and a failed run never replaces the last good copy. `current/.backup-completed` holds the run date. The path stays the same on purpose: nfs-mirror and offsite-sync compare by path, so they copy only changed files; with a new dated folder each run they copied all 8.8 GB again. Restore: `restore.sh` in ConfigMap `nextcloud-backup-script`; older versions are in pvc-data |
 | Vault Backup | Sundays in the nightly chain (about 00:40 UTC), 30d | CronJob in `vault` | raft snapshot |
 | Redis Backup | Weekly Sunday 03:00, 30d | CronJob in `redis` | BGSAVE + copy |
 | Vaultwarden Integrity Check | Hourly | CronJob in `vaultwarden` | PRAGMA integrity_check → metric |
@@ -509,7 +572,7 @@ Single PVCs that rebuild themselves are excluded too, by `LVM_SNAP_EXCLUDE_PVC_R
 
 The hand-managed Linux VMs are **intentionally not in Terraform** (telmate/bpg provider bugs — see `compute.md`) and were historically **not imaged at all**: nothing took a whole-disk backup of the VM itself. For most that is acceptable — k8s nodes are reprovisioned from cloud-init and their data lives in PVCs covered above. But **devvm** (the shared multi-user Claude Code workstation, VMID 102) holds irreplaceable state that lives nowhere else: per-user home dirs (`~/.claude`, `~/.t3`, shell history), manually-installed tooling, and **local-only git repos** — the monorepo root at `/home/wizard/code` has no git remote. A lost devvm disk = unrecoverable.
 
-**Script**: `/usr/local/bin/vzdump-vms` on PVE host (source: `infra/scripts/vzdump-vms.sh`). Deploy: push to master — `.woodpecker/pve-scripts-sync.yml` copies the script and its units to the host (see "Deploying the PVE host scripts" below). It was `scp` by hand until 2026-09-03.
+**Script**: `/usr/local/bin/vzdump-vms` on PVE host (source: `infra/scripts/vzdump-vms.sh`). Deploy: land it on master; the next infra apply run (ADR-0064) starts `.woodpecker/pve-scripts-sync.yml`, which copies the script and its units to the host (see "Deploying the PVE host scripts" below). It was `scp` by hand until 2026-09-03.
 **Schedule**: **Weekly, Sunday 01:00** via systemd timer — ahead of the other backup jobs so a fresh image is on sda before offsite-sync runs. Nightly until 2026-08-16, when a full `.vma` re-reading devvm's whole 228 GiB disk every night turned out to be ~40% of all reads on sdc; `devvm-home-backup` took over the daily job.
 **Mode**: `vzdump --mode snapshot` — live, no downtime. devvm has the qemu guest agent enabled (`agent: 1`), so the snapshot is **filesystem-consistent** (fs-freeze) rather than merely crash-consistent. Runs `Nice=10` + `IOSchedulingClass=idle` + `--ionice 7` so it never starves etcd on the contended sdc IO domain.
 **Scope**: VMIDs in `VZDUMP_VMIDS` (default `102` = devvm). Add VMIDs there to image other hand-managed VMs.
@@ -686,8 +749,8 @@ All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in 
 
 **2. Auto SQLite Backup** (`/mnt/backup/sqlite-backup/`):
 - Detects SQLite databases in PVC snapshots via magic number check (`SQLite format 3`)
-- Opens each database with `?mode=ro` (read-only, safe — no WAL replay)
-- Runs `.backup` to create a consistent copy
+- Opens each database with `?mode=ro` and runs `VACUUM INTO`. If that fails, copies the `.db` with its `-wal` and `-journal`, replays them in the copy and folds them in with `journal_mode=DELETE` (method `raw+wal`)
+- Each copy is built in `<dest>.partial` and replaces the last copy only after `PRAGMA quick_check` passes. A database with no checked copy keeps its last one, the error text is logged, and the run fails
 - Covers all SQLite files across all PVC snapshots automatically
 
 **3. OPNsense Backup** (`/mnt/backup/opnsense/`, ADR-0038):
@@ -713,11 +776,13 @@ All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in 
 - `/etc/systemd/system/` (timers)
 - Single copy (no rotation)
 
-**Auto-discovered BACKUP_DIRS**: Uses glob-based discovery instead of a hardcoded list. Any new PVC LV matching `vm-*-pvc-*` is automatically included.
+**Snapshot inventory** (since 2026-12-27): `lvm-pvc-snapshot` writes `/var/lib/lvm-pvc-snapshot/inventory`, renamed into place whole, with one line per PVC volume it meant to snapshot: `snap`, `failed` or `nospace`, and an `end <count>` line. daily-backup copies exactly the `snap` volumes it lists. A `failed` or `nospace` volume is counted as missing: its earlier copies stay and the run fails. A missing, cut-short or malformed inventory, or one older than 20 h (`DAILY_BACKUP_SNAP_MAX_AGE`), copies nothing and fails the run. Before, daily-backup took each origin's newest snapshot, so a volume the snapshot run skipped was copied silently from an older run. Any new PVC LV matching `vm-*-pvc-*` is still included automatically, through the inventory.
+
+**rsync exit 23** (partial transfer) now counts the volume as partial and fails the run; the files rsync could not read keep their earlier copy.
 
 **Snapshot Pruning**: Deletes LVM snapshots older than 7 days (safety net for snapshots that outlive `lvm-pvc-snapshot` timer).
 
-**Monitoring**: Pushes `daily_backup_last_run_timestamp`, `daily_backup_last_status`, and `daily_backup_bytes_synced` to Pushgateway (job `daily-backup`). Alerts: `WeeklyBackupStale` (>9d on `daily_backup_last_run_timestamp`), `WeeklyBackupFailing` (`daily_backup_last_status != 0`). The metric is pushed both on clean exit AND from a `trap TERM INT` handler — a 2026-04-30 → 2026-05-09 silent-failure incident traced to systemd SIGTERMing the script before it reached its final push, leaving the alert blind.
+**Monitoring**: Pushes `daily_backup_last_run_timestamp`, `daily_backup_last_status`, and `daily_backup_bytes_synced` to Pushgateway (job `daily-backup`). Since 2026-12-27 `daily_backup_bytes_synced` is the bytes this run wrote (rsync's literal data plus the SQLite exports), not `du -sb` of the week's folder, which is capacity used, not work done. Also pushed: `daily_backup_duration_seconds`, `daily_backup_rsync_bytes`, `daily_backup_sqlite_bytes`, `daily_backup_pvc_{ok,partial,failed,missing}`, `daily_backup_sqlite_{ok,raw_wal,failed}`. Alerts: `WeeklyBackupStale` (>9d on `daily_backup_last_run_timestamp`), `WeeklyBackupFailing` (`daily_backup_last_status != 0`). The metric is pushed both on clean exit AND from a `trap TERM INT` handler — a 2026-04-30 → 2026-05-09 silent-failure incident traced to systemd SIGTERMing the script before it reached its final push, leaving the alert blind.
 
 ### Layer 2b: Application-Level Backups
 
@@ -729,10 +794,11 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 - Need point-in-time recovery for specific apps without full LVM rollback
 
 **Daily backups (00:00-00:30)**:
-- **PostgreSQL** (`postgresql-backup`, 00:00): `pg_dumpall --globals-only` to `globals_*.sql.gz`, then `pg_dump -Fc` of each database to `/mnt/main/postgresql-backup/per-db/<dbname>/dump_*.dump`. Cloud's Project databases (`p_*`) go to `cloud-per-db/<dbname>/` beside it, and Cloud's on-demand dumps to `cloud-manual/<dbname>/`; Cloud's backup Jobs mount only those two (docs/runbooks/cloud.md). Single-database restore via `pg_restore -d <db> --clean --if-exists`; whole-cluster restore is globals then each database. 14-day rotation, except `per-db/wrongmove/` at 7 days (`wrongmove_retention_days`, about 4 GB a dump; Viktor's call on 2026-12-26, as the WAL archive gives 14 days of point-in-time restore). Until 2026-11-03 a full `pg_dumpall` and a separate per-db job (00:15) each read every database.
+- **PostgreSQL** (`postgresql-backup`, 00:00): `pg_dumpall --globals-only` to `globals_*.sql.gz`, then `pg_dump -Fc` of each database to `/mnt/main/postgresql-backup/per-db/<dbname>/dump_*.dump`. Each file is written as `<name>.part` and renamed when complete, so nfs-mirror, which skips `*.part` there, never copies a dump still being written; a `.part` over a day old is deleted at rotation. Cloud's Project databases (`p_*`) go to `cloud-per-db/<dbname>/` beside it, and Cloud's on-demand dumps to `cloud-manual/<dbname>/`; Cloud's backup Jobs mount only those two (docs/runbooks/cloud.md). Single-database restore via `pg_restore -d <db> --clean --if-exists`; whole-cluster restore is globals then each database. 14-day rotation, except `per-db/wrongmove/` at 7 days (`wrongmove_retention_days`, about 4 GB a dump; Viktor's call on 2026-12-26, as the WAL archive gives 14 days of point-in-time restore). Since 2026-12-27 a database's dumps are pruned only on a night it dumped well, so a failed or empty dump never removes its last good one; a directory whose database is gone is pruned as before, unless the database list came back empty. A per-db dump must start with the `PGDMP` signature and be non-empty, and a failed or empty globals dump fails the job before rotation. Until 2026-11-03 a full `pg_dumpall` and a separate per-db job (00:15) each read every database.
 - **PostgreSQL WAL archive** (since 2026-12-26, continuous): the CloudNativePG Barman Cloud plugin (`stacks/cnpg`) archives every WAL segment of `pg-cluster-v18` to the Garage bucket `pg-cluster-v18-wal` (at least every 5 minutes, `archive_timeout`), and takes a base backup on a standby every Wednesday 13:00 UTC and after each failover. Retention 14 days, so any second of the last 14 days can be restored. `garage-backup` copies the bucket to `/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal` in the nightly chain, and from there it reaches sda and the Synology. CronJob `pg-restore-test` restores from that copy every Thursday and checks the result. The nightly dumps stay until the test has passed 3 weeks running (`docs/plans/2026-12-26-postgres-wal-archive.md`). Runbook: `docs/runbooks/restore-postgresql.md`, "Point-in-time restore".
+- Immich's Postgres also archives its WAL continuously to `/srv/nfs/immich/postgresql-wal/` (since 2026-12-27), with a base every Thursday in `/srv/nfs/immich/postgresql-base/`. offsite-sync Step 2 copies both folders whole every night (leg `immich_pg_archive`), not only what the change log lists, then counts segments missing on the Synology (`offsite_immich_wal_missing_segments`, alert `ImmichWalOffsiteGap`). With the weekly base backup and restore test of `docs/plans/2026-12-27-mysql-immich-delta-backups.md` it replaces the nightly `pg_dumpall`; until that test has passed 3 weeks running both run. Details: `docs/agents/storage-backup.md`.
 - The PostgreSQL job above and Immich's `postgresql-backup` (00:00, `pg_dumpall` of `immich-postgresql`) run on `docker.io/library/postgres:16.15-trixie`, so the client stays on PostgreSQL 16 like `pg-cluster`. Each job pushes `backup_last_success_timestamp` to the Pushgateway (jobs `postgresql-backup`, `postgresql-backup-per-db`, `immich-postgresql-backup`) with Perl's core `HTTP::Tiny`, because the image has no curl or wget. Until 2026-10-10 the jobs ran `postgres:16.4-bullseye` and installed curl at run time; that step failed once `bullseye-pgdg` left `apt.postgresql.org`, so the dumps kept succeeding while the timestamp stopped updating around 2026-09-06. The push result is logged as `pushgateway: <status>`.
-- **MySQL** (`mysql-backup`, 00:30): users and grants to `grants_*.sql.gz`, then `mysqldump --single-transaction --routines --events` of each database to `/mnt/main/mysql-backup/per-db/<dbname>/dump_*.sql.gz`. 14-day rotation. Until 2026-11-03 a full `--all-databases` dump and a separate per-db job (00:45) each read every database.
+- **MySQL** (`mysql-backup`, 00:30): users and grants to `grants_*.sql.gz`, then `mysqldump --single-transaction --routines --events` of each database to `/mnt/main/mysql-backup/per-db/<dbname>/dump_*.sql.gz`, each written as `<name>.part` and renamed when complete, as for PostgreSQL. 14-day rotation. Until 2026-11-03 a full `--all-databases` dump and a separate per-db job (00:45) each read every database.
 - **ClickHouse** (rybbit, 01:10): CronJob `clickhouse-backup` writes schema plus Native-format rows per table to `/srv/nfs/clickhouse-backup/<yyyymmdd-hhmm>/`, after restoring the dump into `clickhouse-local` to check it. `session_replay_events` is dumped by UTC day into a shared store, `/srv/nfs/clickhouse-backup/chunks/`, and a day already stored is reused, so a night writes only the days that changed (infra#215). 14-day rotation; chunks no retained run lists are deleted. Runbook: `docs/runbooks/restore-clickhouse.md`.
 - **ClickHouse** (claude-sessions, nightly chain ~00:01): CronJob `clickhouse-backup` runs `files/snapshot.sh` (since 2026-12-27, ADR-0063 amendment): Altinity `clickhouse-backup create` freezes every table of `claude`, `langfuse` and `netsec` on the server's own volume, and the job writes `/srv/nfs/claude-sessions-backup/snap-<yyyymmdd-hhmmss>/`, one tar per data part plus `metadata.tar`. A part tar the previous snapshot already holds becomes a hard link to it, so a night writes only the parts made since the night before, and each snapshot is complete on its own: no chains, any snapshot can be deleted alone. The job runs on the ClickHouse node with the data volume mounted (pod affinity), and tar sleeps a second after each 8 MiB, so it writes under 8 MiB/s to sdc. Kept 35 days, each snapshot on its own; `keep-*` is never expired. The native `full-*`/`incr-*` chains written before the switch expire by their chain rule, the last about 2027-01-31. nfs-mirror and offsite-sync copy with `-H`, so sda and the Synology keep the links. Runbook: `docs/runbooks/restore-claude-sessions.md`.
 - **Dolt** (beads-server, 01:25): CronJob `dolt-backup` writes a mysqldump per database to `/srv/nfs/dolt-backup/<yyyymmdd-hhmm>/`, after restoring it into a scratch Dolt directory to check it. Current rows only, no commit history. 14-day rotation. Runbook: `docs/runbooks/restore-dolt.md`.
@@ -827,7 +893,7 @@ Pushes `nfs_mirror_last_run_timestamp` + `nfs_mirror_last_status` + `nfs_mirror_
 - `Synology/Backup/Viki/nfs/` — immich only (post-2026-05-26)
 - `Synology/Backup/Viki/nfs-ssd/` — mirrors `/srv/nfs-ssd` (immich-ML, ollama, llamacpp)
 
-**Monitoring**: Pushes `offsite_backup_sync_last_success_timestamp` to Pushgateway. Alerts: `OffsiteBackupSyncStale` (>8d), `OffsiteBackupSyncFailing`.
+**Monitoring**: Pushes `offsite_backup_sync_last_success_timestamp` to Pushgateway. Alerts: `OffsiteBackupSyncStale` (>8d), `OffsiteBackupSyncFailing`. Since 2026-12-27 the script pushes with POST, and `backup_last_success_timestamp` moves only when every leg succeeded; a run that stops early (Synology unreachable, unfinished mirror handoff) pushes `offsite_sync_last_status 1` and leaves the timestamp alone. Before, an unreachable Synology pushed the timestamp as 0. Each leg pushes `offsite_sync_leg_{ran,duration_seconds,files_transferred,literal_bytes,failed,exit_code}` from rsync `--stats`; literal bytes are what was sent, not the size of the copy. The final run reports the early batch and itself together.
 
 #### ~~TrueNAS Cloud Sync~~ — DECOMMISSIONED 2026-04-13
 
@@ -1034,14 +1100,15 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 ### Deploying the PVE host scripts
 
 `lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`, `devvm-home-backup`,
-`vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull` and
-`vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Push a change to any of their files under
-`infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
-`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
+`vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull`,
+`immich-synology-pull` and `vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Land a change to any of their files under
+`infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) on master, and the next
+infra apply run (the hourly Scheduled run or a Run now, ADR-0064) starts
+`.woodpecker/pve-scripts-sync.yml`, which copies the script to `/usr/local/bin/<name>.new`, runs
 `bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
 `/etc/systemd/system/`, then runs `systemctl daemon-reload` and prints the timer list.
 Failures post to Slack. The rename leaves a job that is running on the old file, so a
-push during the nightly chain no longer breaks the step in progress; the next run picks
+deploy during the nightly chain no longer breaks the step in progress; the next run picks
 up the new script.
 
 The pipeline follows `pve-nfs-exports-sync.yml` and uses the same `pve_ssh_key` repo
@@ -1095,7 +1162,8 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/.changed-files` | sync manifest: files written to sda since the last successful offsite-sync run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
 | `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
-| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also on every push by `.woodpecker/pve-scripts-sync.yml`) |
+| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also by `.woodpecker/pve-scripts-sync.yml` when an infra apply run sees them change) |
+| `/usr/local/bin/immich-synology-pull` | PVE host: first Friday of a month, 12:00 UTC, pulls the Synology's copy of `immich/postgresql-{wal,base}` over SSH into `/srv/nfs/immich-synology-copy/` for the Immich restore test (source `infra/scripts/immich-synology-pull.{sh,service,timer}`; nfs-mirror excludes that folder) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite-sync Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
@@ -1257,6 +1325,8 @@ wc -l /var/lib/offsite-sync-backup/nfs-changes.pending  # lines taken, not yet s
 ```
 
 A failed `nfs-changes-take` leaves its lines in the log, or in `/var/lib/nfs-changes/inbox` when it died after emptying the log; the next take hands those out first.
+
+If the journal says `mirror did not finish its manifest, waiting for recovery`, an nfs-mirror run died between its rsync and its manifest append and left `/var/lib/nfs-mirror/manifest-pending`. Do not delete the file by hand. Run `/usr/local/bin/nfs-mirror` while the chain is idle (or wait for the next night): it sets `.force-full-sync` and removes the file when it finishes, and the next offsite-sync then walks everything with `-H --delete`. A successful offsite-sync removes only the manifest lines it copied, so `wc -l /mnt/backup/.changed-files` after a good night counts what arrived during the pass, not what was lost.
 
 ### nfs-mirror: force a full walk
 

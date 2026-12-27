@@ -90,7 +90,7 @@ resource "kubernetes_namespace" "k8s_upgrade" {
     name = local.namespace
     labels = {
       tier            = local.tiers.cluster
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

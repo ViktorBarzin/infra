@@ -30,8 +30,8 @@ It blocks these shapes, with no override:
      from the image (psql, pg_dump, --entrypoint) is allowed.
   5. The same readers, find, or `xargs grep` across T3's logs under
      ~/.t3/userdata/logs (612 MB on 2026-12-26). That evening an agent read
-     them all to find a Codex timeout that Loki already held, from the
-     t3-serve@<user> journals. One named file is allowed.
+     them all to find a Codex timeout that Loki already held (job devvm-t3,
+     each user's boot-service.log). One named file is allowed.
 
 Each message names the indexed source that answers the question instead:
 ClickHouse for agent sessions, Loki for logs, Prometheus for disk use.
@@ -128,13 +128,15 @@ T3_LOGS_MSG = (
     "T3's logs are 600 MB on a disk shared with the Kubernetes control plane,\n"
     "and they are already indexed. Instead:\n"
     "  - T3 server output and errors, every user:\n"
-    "    homelab logs query '{{job=\"devvm-journal\", unit=~\"t3-serve@.*\"}} |= \"<text>\"' --since 24h\n"
+    "    homelab logs query '{{job=\"devvm-t3\"}} |= \"<text>\"' --since 24h\n"
     "  - what an agent said or ran in a thread:  homelab claude-sessions sql\n"
     "  - or tail or grep one named file there, which is allowed.\n"
     "There is no override."
 )
 WIDE_MSG = (
     "{what}\n"
+    "Looking for a file by name? `plocate NAME` reads a nightly index of the\n"
+    "whole box. A program: `command -v NAME` or `type -a NAME`.\n"
     "This walks a whole filesystem on a disk shared with the Kubernetes control\n"
     "plane; `find /` and `du` runs were part of the 2026-10-11 etcd stall.\n"
     "Instead, narrow the path to the directory you mean, or for find add\n"

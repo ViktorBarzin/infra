@@ -1,0 +1,123 @@
+groups:
+  - name: Storage
+    rules:
+      - alert: NodeFilesystemFull
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|fuse.*"} / node_filesystem_size_bytes) * 100 < 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }}: {{ $value | printf \"%.1f\" }}% free (threshold: 5%)"
+      # PVAutoExpanding removed — was info-only at >80% used, but
+      # pvc-autoresizer's threshold is 10% free (= 90% used), so the
+      # alert always fired ~10 percentage points before any action
+      # was needed. Real failures are caught by PVFillingUp (autoresizer
+      # didn't keep up) and PVPredictedFull (trend toward exhaustion).
+      - alert: PVFillingUp
+        expr: (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) * 100 > 95 and kubelet_volume_stats_capacity_bytes < 1099511627776
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: {{ $value | printf \"%.0f\" }}% used — pvc-autoresizer didn't expand in time (storage_limit reached, expansion failing, or no autoresizer annotations)"
+      # The `used > 50%` floor (added 2026-12-10): a 6h predict_linear
+      # reads the rising half of any sawtooth volume as a trend. Redis
+      # rewrites its AOF only at 1gb (43 MB base, ~240 MB/h climb, 5Gi
+      # PVC), so every climb projected to ~6.6 GB and fired at 9% used;
+      # it can never pass ~1.1 GB. Measured over 26 weeks to 2026-12-10:
+      # the rule fired on 20 PVCs, and only 2 ever filled (vault
+      # audit-vault-1, technitium primary config). Both fired at >= 98%
+      # used. Every firing below 50% (redis 9%, garage-data 14%, rybbit
+      # clickhouse 17%, the dbaas pg/mysql PVCs 31-45%, ...) was a WAL,
+      # merge or AOF sawtooth that never got past 90%. Above 50%, a
+      # volume that really fills within 24h still leaves >= 12h warning.
+      #
+      # The ceiling is the larger of the volume's size now and its
+      # pvc-autoresizer storage_limit (added 2026-12-10). A volume with a
+      # limit grows by itself at its threshold, so it is full only when
+      # the projection passes the limit. garage-data-encrypted (limit
+      # 100Gi, 30Gi now) fired at 59% used on 2026-12-10: a 4 h wrongmove
+      # image upload (2.9 GB, ~25k PUTs, then flat) projected 51.6 GB in
+      # 24 h against its 31.5 GB size, while the resizer would have taken
+      # it to 45Gi at 80%. The two real fills in 26 weeks (vault audit at
+      # its 10Gi limit, technitium) and garage-meta at its old 10Gi limit
+      # (infra#241) still fire: there size == limit.
+      - record: pvc:resize_storage_limit:bytes
+        # PromQL cannot turn "100Gi" into a number, so each storage_limit
+        # value used in the repo is listed. A PVC whose value is missing
+        # here falls back to its current size, the old behaviour; add
+        # the value when you use a new one
+        # (grep -rh 'resize.topolvm.io/storage_limit' stacks modules).
+        expr: |
+          max by (namespace, persistentvolumeclaim) (
+            kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="5Gi"} * (5 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="8Gi"} * (8 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="10Gi"} * (10 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="20Gi"} * (20 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="30Gi"} * (30 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="40Gi"} * (40 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="50Gi"} * (50 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="60Gi"} * (60 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="80Gi"} * (80 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="100Gi"} * (100 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="120Gi"} * (120 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="200Gi"} * (200 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="260Gi"} * (260 * 1073741824)
+            or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="500Gi"} * (500 * 1073741824)
+          )
+      # A storage_limit value the record above does not list makes
+      # PVPredictedFull compare with the volume's current size and warn
+      # early. garage-data-encrypted moved to 260Gi on 2026-12-26 (Postgres
+      # WAL archive bucket) without a line here, and its first WAL base
+      # backup (22.7 -> 38 GB in 6h) fired PVPredictedFull at 54% used
+      # against a 66Gi volume that may grow to 260Gi. This names the
+      # value to add instead of a false alarm.
+      - alert: PVCResizeLimitUnmapped
+        expr: |
+          kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit!=""}
+            unless on(namespace, persistentvolumeclaim) pvc:resize_storage_limit:bytes
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "PVC {{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }} has storage_limit {{ $labels.annotation_resize_topolvm_io_storage_limit }}, which the pvc:resize_storage_limit:bytes record does not list"
+          description: "Add a line for this value to the pvc:resize_storage_limit:bytes record in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl. Until then PVPredictedFull compares this PVC with its current size, not its autoresize limit."
+      # woodpecker/buildkitd-cache is left out: BuildKit's own GC caps it
+      # (maxUsedSpace 40 GB of the 60Gi volume, stacks/woodpecker/buildkitd.tf),
+      # so it fills in bursts and GC cuts it back, and a 6h linear fit of a
+      # burst says nothing about the volume filling. On 2026-12-27 the new
+      # cache went 17.6 -> 37.1 GiB in 8 h (up to 10 GiB in one hour of
+      # builds) while settling at its 37.3 GiB cap, and this rule projected
+      # 116 GiB. BuildkitdCacheNotCollected (85% used, infrastructure-health)
+      # is the check for that volume: it fires when GC stops holding the cap.
+      - alert: PVPredictedFull
+        expr: |
+          (
+            predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
+              > on(namespace, persistentvolumeclaim) group_left()
+                max by (namespace, persistentvolumeclaim) (
+                  pvc:resize_storage_limit:bytes or kubelet_volume_stats_capacity_bytes
+                )
+            and kubelet_volume_stats_capacity_bytes < 1099511627776
+            and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
+          )
+          unless on(namespace, persistentvolumeclaim)
+            kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"}
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: predicted past its size and its autoresize limit within 24h (projected: {{ $value | humanize1024 }}B)"
+      - alert: NFSServerUnresponsive
+        expr: |
+          (
+            count by () (
+              sum by (instance) (changes(node_nfs_requests_total[15m])) > 0
+            ) or on() vector(0)
+          ) < 2
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Only {{ $value | printf \"%.0f\" }} node(s) have NFS activity — Proxmox NFS (192.168.1.127) may be down (need ≥2)"

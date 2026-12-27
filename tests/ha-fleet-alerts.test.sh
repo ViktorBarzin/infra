@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the HA fleet manager alerts offline: the "HA fleet manager" group in
-# stacks/monitoring (prometheus_chart_values.tpl) passes `promtool check
+# stacks/monitoring (alert_rules/ha-fleet-manager.yaml) passes `promtool check
 # rules` and tests/ha-fleet-alerts/alerts.test.yml. The backup store warns
 # 30 minutes after it passes 80% of its quota and names how full it is
 # (backup.alert-near-quota); a Site whose newest backup is over 8 days old
@@ -19,21 +19,14 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${HA_FLEET_PROM_IMAGE:-prom/prometheus:v3.16.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# The rule group, cut out of the chart values. Rule groups sit at six spaces;
-# the group ends at the next one.
-awk '
-  /^      - name: HA fleet manager$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/ha-fleet.rules.yml"
-if ! grep -q '^- name: HA fleet manager$' "$TMP/ha-fleet.rules.yml"; then
-  echo "FAIL: no \"- name: HA fleet manager\" rule group in $TPL"; exit 1
-fi
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "HA fleet manager")" || exit 1
+cp "$RULES" "$TMP/ha-fleet.rules.yml"
 for a in HAFleetBackupStoreNearFull HAFleetSiteBackupStale HAFleetBackupStatusStale \
   HAFleetBackupUploadRefused HAFleetConfigExportStale HAFleetRepoMirrorBroken; do
   grep -q "alert: $a\$" "$TMP/ha-fleet.rules.yml" || { echo "FAIL: no alert $a"; FAILS=$((FAILS + 1)); }

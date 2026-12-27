@@ -68,3 +68,12 @@ Viktor decided, after a grilling session and two challenger reviews of a first s
 A review of the build added one rule: a verify pipeline applies beside push pipelines, so a ConfigMap lock (`woodpecker/infra-apply-lock`) keeps a push pipeline's apply-to-state-push and a verify's revert-to-push apart, a push pipeline holding it rebases onto the newest master first, and a verify pushes its revert before the rollback apply.
 
 The verify pipelines and the redispatch cron run on Woodpecker repo 1 (the GitHub registration of this repo), because the CI token belongs to the GitHub-forge Woodpecker user and cannot start pipelines on repo 82. The diff base of a push pipeline comes from the previous push pipeline, not `CI_PREV_COMMIT_SHA`: Woodpecker sets that from the previous pipeline of any event, so any manual or cron pipeline on repo 82 would move it. Details: `docs/runbooks/renovate.md`, "Rails".
+
+## Amendment 2026-12-27: the rails run in the Scheduled run (ADR-0064)
+
+An infra push starts no pipeline since ADR-0064. The rails' prepare, apply, state push and hand-off run in the hourly Scheduled run or a Run now instead of a push pipeline; the verify pipeline, the redispatch cron and the lock are unchanged. What changes in the decisions above:
+
+- Point 5: the next apply run's range starts at the last good apply (`woodpecker/infra-last-applied`), not at the previous push pipeline's commit, so it still includes a revert.
+- Point 9: the Renovate wrapper no longer reads pipelines. It waits until the rails marker (`woodpecker/renovate-rails`, `last_handled`) covers its last commit, and runs at :47, so one bump lands per hour.
+- Point 10: InfraCIRed reads the Scheduled runs (cron `ci-scheduled` on repo 1) and the age of the oldest pending stack, not push pipelines.
+- The lock rule: an apply run takes the lock before it checks out master, so it no longer rebases onto the newest master; `scripts/ci-run newer` skips a stack master changed after the checkout, and the next run applies it.

@@ -8,6 +8,7 @@ zsh
 tmux
 ripgrep
 fd-find
+plocate                # `plocate NAME` finds a file by name; nightly index (devvm.yml)
 jq
 curl
 ca-certificates
@@ -161,6 +162,7 @@ nethogs
 iotop
 ncdu
 bubblewrap           # bwrap, Claude Code's sandbox
+vmtouch              # t3-preview-pin locks T3's preview browser in page cache
 uuid-runtime
 qemu-guest-agent     # vzdump's fs-consistent snapshots of this VM need it
 # Build inputs for Python and native modules: mysqlclient needs

@@ -65,12 +65,6 @@ eq "pending: range starts after the marker" "$R2" "$(pending_commits "$H1" HEAD 
 git revert --no-edit "$R1" >/dev/null
 eq "pending: a reverted renovate commit is no longer pending" "$R2" "$(pending_commits "$BASE" HEAD | tr '\n' ' ' | sed 's/ $//')"
 
-# --- renovate_pushed_commits (infra#197) --------------------------------------
-# A renovate-bot push counts its own commits, never a human commit in range.
-mkrepo
-eq "pushed: trailer commits only, the human one left out" "$R1 $R2" "$(renovate_pushed_commits "$BASE" HEAD "$R2" | tr '\n' ' ' | sed 's/ $//')"
-eq "pushed: the pushed commit counts without a trailer" "$R1 $H1 $R2" "$(renovate_pushed_commits "$BASE" HEAD "$H1" | tr '\n' ' ' | sed 's/ $//')"
-
 # --- commit_stacks -----------------------------------------------------------
 mkrepo
 eq "stacks: renovate commit -> its stack" "app" "$(commit_stacks "$R1")"
@@ -250,7 +244,7 @@ tg_apply() { echo "stub apply $1"; APPLIED="${APPLIED:-} $1"; }
 # The rolled-back version runs unless a test says otherwise.
 rollback_broken() { [ -n "${STUB_ROLLBACK_BROKEN:-}" ] && { echo "$STUB_ROLLBACK_BROKEN"; return 0; }; return 1; }
 echo "$R1" >.diff_base; echo "" >.platform_stacks; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 eq "catch-up: renovate commit from the cancelled pipeline is pending" "$R1" "$(cat .rails_commits)"
 eq "catch-up: its stack is added to the apply list" "app" "$(cat .app_apply)"
 eq "catch-up: mode verify" "verify" "$(cat .rails_mode)"
@@ -288,7 +282,7 @@ sleep 2
 exit 0
 STUB
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 echo chart >>.rails_stacks
 VERIFY_LOG=$(mktemp); export VERIFY_LOG
 t0=$(date +%s)
@@ -306,7 +300,7 @@ rm -f "$VERIFY_LOG"; unset VERIFY_LOG
 mkrepo; git reset -q --hard "$R1"; mkdir -p scripts/verify
 printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 out=$(CI_COMMIT_SHA=$R1 stage_finish)
 case "$out" in *SHOULD-NOT-RUN*) bad "apply fail: verify skipped" ;; *) ok "apply fail: verify skipped" ;; esac
 eq "apply fail: reverted" "This reverts commit $R1." "$(git log -1 --format=%B | grep '^This reverts')"
@@ -317,7 +311,7 @@ eq "apply fail: ignore entry" "v1.1.0" "$(jq -r '.packageRules[0].matchNewValue'
 mkrepo; mkdir -p scripts/verify
 printf '#!/bin/bash\nexit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R2 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R2 stage_prepare >/dev/null
 eq "renovate push: the human commit in range is not pending" "$R1 $R2" "$(tr '\n' ' ' <.rails_commits | sed 's/ $//')"
 
 # Apply failed on a CI-side error after the loop's retries (the loop lists the
@@ -326,7 +320,7 @@ eq "renovate push: the human commit in range is not pending" "$R1 $R2" "$(tr '\n
 mkrepo; git reset -q --hard "$R1"; mkdir -p scripts/verify
 printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" MARKED="" METRIC="" SLACKED="" FILED=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 echo app >.apply_transient
 CI_COMMIT_SHA=$R1 stage_finish >"$T/finish.out"
 out=$(cat "$T/finish.out")
@@ -344,14 +338,14 @@ eq "transient apply fail: pipeline stays green" "0" "$(stage_exit >/dev/null; ec
 mkrepo; git reset -q --hard "$R1"
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER=""
 echo app >.apply_transient
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 CI_COMMIT_SHA=$R1 stage_finish >/dev/null
 eq "stale .apply_transient: a real apply failure still writes the ignore entry" "v1.1.0" "$(jq -r '.packageRules[0].matchNewValue' renovate/ignored-versions.json)"
 
 # Gate blocked: hold = revert without ignore entry, applied by the normal loop.
 mkrepo; git reset -q --hard "$R1"
 echo "$BASE" >.diff_base; : >.platform_apply; echo app >.app_apply; : >.platform_failed; : >.app_failed; MARKER="" MARKED=""
-RAILS_GATE_WAIT=0 GATE_WAIT=0 STUB_GATE=NodeDown CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+RAILS_GATE_WAIT=0 GATE_WAIT=0 STUB_GATE=NodeDown CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 eq "hold: mode" "hold" "$(cat .rails_mode)"
 eq "hold: reverted before the apply" "tag: v1.0.0" "$(cat stacks/app/values.yaml)"
 eq "hold: no ignore entry" "0" "$(jq '.packageRules|length' renovate/ignored-versions.json)"
@@ -376,7 +370,7 @@ STUB
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline '00:00:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n' '00:10:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n'
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC="" SLACKED=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 CI_COMMIT_SHA=$H1 stage_finish >/dev/null
 eq "baseline: pre-existing failure only -> no revert" "$H1" "$(git rev-parse HEAD)"
 eq "baseline: pre-existing failure only -> outcome 0" "0" "$METRIC"
@@ -387,7 +381,7 @@ eq "baseline: pre-existing failure only -> pipeline green" "0" "$(stage_exit >/d
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline '00:00:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n' '00:10:01 failed: floor: ingress immich/frame\n00:10:02 failed: floor: rollout app/Deployment/app\nVERIFY RESULT: FAIL app\n'
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 CI_COMMIT_SHA=$H1 stage_finish >/dev/null
 eq "baseline: a new failure -> reverted" "This reverts commit $R1." "$(git log -1 --format=%B | grep '^This reverts')"
 eq "baseline: a new failure -> outcome 1" "1" "$METRIC"
@@ -396,7 +390,7 @@ eq "baseline: a new failure -> outcome 1" "1" "$METRIC"
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline '00:00:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n' '00:10:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n'
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE METRIC=""
-RAILS_BASELINE=0 CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+RAILS_BASELINE=0 CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 CI_COMMIT_SHA=$H1 stage_finish >/dev/null
 eq "baseline off: same failure -> reverted" "This reverts commit $R1." "$(git log -1 --format=%B | grep '^This reverts')"
 
@@ -406,7 +400,7 @@ eq "baseline off: same failure -> reverted" "This reverts commit $R1." "$(git lo
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline 'verify: stacks/app has no verify.sh; it is in the chart/database/GPU groups, so it fails closed\nVERIFY RESULT: FAIL app\n' 'verify: stacks/app has no verify.sh; it is in the chart/database/GPU groups, so it fails closed\nVERIFY RESULT: FAIL app\n' 3 3
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE METRIC=""
-out=$(CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare 2>&1)
+out=$(CI_COMMIT_SHA=$H1 stage_prepare 2>&1)
 case "$out" in *"every check passes"*) bad "baseline: fails closed -> not logged as a pass" "$out" ;; *"fails closed"*) ok "baseline: fails closed -> not logged as a pass" ;; *) bad "baseline: fails closed -> not logged as a pass" "$out" ;; esac
 CI_COMMIT_SHA=$H1 stage_finish >/dev/null
 eq "baseline: fails closed -> still reverted" "This reverts commit $R1." "$(git log -1 --format=%B | grep '^This reverts')"
@@ -416,7 +410,7 @@ eq "baseline: fails closed -> still reverted" "This reverts commit $R1." "$(git 
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n' 0 1
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC="" SLACKED="" APPLIED=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 FILED=""
 CI_COMMIT_SHA=$H1 STUB_ROLLBACK_BROKEN="app/app container app: 3 restarts, CrashLoopBackOff" stage_finish >/dev/null
 eq "roll forward: one broken issue" "Renovate rails reverted: app: bump ghcr.io/x/app v1.0.0 -> v1.1.0" "$FILED"
@@ -441,7 +435,7 @@ oneway_file() { # package...
 mkrepo; git reset -q --hard "$H1"; oneway_file ghcr.io/x/app
 stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n' 0 1
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC="" SLACKED="" APPLIED="" FILED="" FILED_BODY=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 before=$(git rev-parse HEAD)
 CI_COMMIT_SHA=$H1 CI_PIPELINE_URL=https://ci.example/p/11 stage_finish >/dev/null
 eq "one-way: verify fail -> no revert commit" "$before" "$(git rev-parse HEAD)"
@@ -459,7 +453,7 @@ eq "one-way: pipeline red (a human must look)" "1" "$(stage_exit >/dev/null; ech
 mkrepo; git reset -q --hard "$R1"; oneway_file ghcr.io/x/app; mkdir -p scripts/verify
 printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" APPLIED="" FILED=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 before=$(git rev-parse HEAD)
 CI_COMMIT_SHA=$R1 stage_finish >/dev/null
 eq "one-way: apply fail -> no revert commit" "$before" "$(git rev-parse HEAD)"
@@ -470,7 +464,7 @@ eq "one-way: apply fail -> outcome 5" "5" "$METRIC"
 mkrepo; git reset -q --hard "$R1"; oneway_file ghcr.io/x/app; mkdir -p scripts/verify
 printf '#!/bin/bash\nexit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" APPLIED=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 echo app >.apply_transient
 before=$(git rev-parse HEAD)
 CI_COMMIT_SHA=$R1 stage_finish >/dev/null
@@ -482,7 +476,7 @@ eq "one-way: transient apply fail -> outcome 5" "5" "$METRIC"
 mkrepo; oneway_file ghcr.io/x/app
 stub_verify_with_baseline 'VERIFY RESULT: PASS\n' '00:10:01 failed: floor: ingress x/x\nVERIFY RESULT: FAIL\n' 0 1
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER="" METRIC="" APPLIED="" FILED=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$(git rev-parse HEAD) stage_prepare >/dev/null
+CI_COMMIT_SHA=$(git rev-parse HEAD) stage_prepare >/dev/null
 CI_COMMIT_SHA=$(git rev-parse HEAD) stage_finish >/dev/null
 eq "one-way mixed: the chart bump is reverted" "This reverts commit $R2." "$(git log -1 --format=%B | grep '^This reverts')"
 eq "one-way mixed: only one revert (the app bump is kept)" "1" "$(git log --format=%B "$R2..HEAD" | grep -c '^This reverts')"
@@ -504,7 +498,7 @@ case " $(jq -r '[.apps[].packages[]] | join(" ")' "$REPO/renovate/one-way.json")
 
 # No Renovate commits: nothing to do, marker moves.
 mkrepo; git reset -q --hard "$H1"; echo "$R1" >.diff_base; MARKER=$R1 MARKED=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 eq "idle: no commits" "" "$(cat .rails_commits)"
 CI_COMMIT_SHA=$H1 stage_settle >/dev/null
 eq "idle: marker moves" "$H1" "$MARKED"
@@ -515,7 +509,7 @@ eq "idle: marker moves" "$H1" "$MARKED"
 mkrepo; git reset -q --hard "$R1"; mkdir -p scripts/verify
 printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
 echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" FILED=""
-CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
 echo app >.apply_locked
 CI_COMMIT_SHA=$R1 stage_finish >"$T/finish.out"
 out=$(cat "$T/finish.out")
@@ -531,7 +525,7 @@ eq "locked: outcome 2 (held)" "2" "$METRIC"
 mkrepo; git reset -q --hard "$H1"
 stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n' 0 1
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE METRIC=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 git revert --no-edit "$R1" >/dev/null
 before=$(git rev-parse HEAD)
 APPLIED=""
@@ -547,13 +541,6 @@ git commit -q --allow-empty -F "$T/big"
 git revert --no-edit "$R1" >/dev/null
 eq "already_reverted: found above a long log" "yes" "$(already_reverted "$R1" && echo yes || echo no)"
 eq "already_reverted: a commit not reverted" "no" "$(already_reverted "$R2" && echo yes || echo no)"
-
-# --- prev_push_commit: the diff base skips manual and cron pipelines ----------
-list='[{"number":12,"event":"manual","branch":"master","commit":"m12"},{"number":11,"event":"cron","branch":"master","commit":"c11"},
- {"number":10,"event":"push","branch":"master","commit":"p10"},{"number":9,"event":"push","branch":"master","commit":"p9"},
- {"number":14,"event":"push","branch":"master","commit":"p14"}]'
-eq "prev push: newest push pipeline below this one" "p10" "$(prev_push_commit 13 <<<"$list")"
-eq "prev push: none -> empty" "" "$(prev_push_commit 9 <<<"$list")"
 
 # --- ci_push: CI SKIP head, rebase and retry ---------------------------------
 # Two writers push to master (the push pipeline's state push, the verify
@@ -609,6 +596,18 @@ kc() {
       if [ "$1" = pod ]; then
         case " ${PODS:-} " in *" $2 "*) echo "pod/$2" ;; esac; return 0
       fi
+      if [ "$1" = pods ]; then # --field-selector status.podIP=<ip>,... -> names from POD_IPS="<ip>=<pod> ..."
+        # PODS_API_ERRORS=<file holding n>: the next n lookups fail like an API 500.
+        if [ -n "${PODS_API_ERRORS:-}" ] && [ "$(cat "$PODS_API_ERRORS")" -gt 0 ]; then
+          echo $(($(cat "$PODS_API_ERRORS") - 1)) >"$PODS_API_ERRORS"
+          echo "Error from server (InternalError): an error on the server has prevented the request from succeeding" >&2
+          return 1
+        fi
+        local ip=${3#status.podIP=} e
+        ip=${ip%%,*}
+        for e in ${POD_IPS:-}; do [ "${e%%=*}" = "$ip" ] && printf '%s' "${e#*=}"; done
+        return 0
+      fi
       if [ "$2" = -l ]; then
         if compgen -G "$CMS/renovate-rails-*" >/dev/null; then jq -s '{items: .}' "$CMS"/renovate-rails-*; else echo '{"items":[]}'; fi
       else
@@ -649,7 +648,7 @@ cm_field() { jq -r --arg k "$2" '.data[$k] // empty' "$CMS/$1" 2>/dev/null; }
 mkrepo; git reset -q --hard "$H1"; reset_fakes
 stub_verify_with_baseline '00:00:01 failed: floor: ingress immich/frame\nVERIFY RESULT: FAIL app\n' 'VERIFY RESULT: PASS app\n'
 echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED=""
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 printf 'app' >.apply_transient; echo " app" >.app_failed; : >.apply_locked
 files=".rails_mode .rails_commits .rails_stacks .rails_since .rails_snapshots .rails_reason .platform_failed .app_failed .apply_transient .apply_locked .rails_baseline_app"
 manifest=$(CI_PIPELINE_NUMBER=77 handoff_manifest renovate-rails-77 "$H1")
@@ -675,7 +674,7 @@ eq "handoff: the marker ConfigMap is not touched by it" "renovate-rails-77" "$(l
 # The next pipeline does not prepare the handed-off commits again, even when
 # the marker did not move (pipeline killed between hand-off and marker).
 MARKER=$BASE
-CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
 eq "prepare: commits in an open hand-off are not pending" "" "$(cat .rails_commits)"
 
 # Re-dispatch is idempotent: a live verify pipeline is left alone.
@@ -714,7 +713,7 @@ setup_verify() { # verify-stub-rc: build origin + a hand-off for R1 pinned to H1
   git add -A scripts && git commit -qm "verify stub"
   PINNED=$(git rev-parse HEAD)
   echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE
-  CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$PINNED stage_prepare >/dev/null
+  CI_COMMIT_SHA=$PINNED stage_prepare >/dev/null
   CI_PIPELINE_NUMBER=88 handoff_manifest renovate-rails-88 "$PINNED" | handoff_put >/dev/null
   rm -rf "$T/origin.git" "$T/v"
   git clone -q --bare . "$T/origin.git"
@@ -808,7 +807,7 @@ RAILS_HANDOFF=renovate-rails-90 stage_overlap app >/dev/null
 eq "overlap: a verify pipeline's own applies do not count" "1" "$(cm_field renovate-rails-90 overlap.app)"
 rm -f .rails_open_handoffs
 
-# --- the CI apply lock: push pipelines and verify reverts never apply at once --
+# --- the CI apply lock: apply runs and verify reverts never apply at once -----
 reset_fakes
 HOSTNAME=wp-a PODS="wp-a wp-b" apply_lock >/dev/null
 eq "lock: taken when free" "woodpecker/wp-a" "$(cm_field infra-apply-lock holder)"
@@ -821,20 +820,29 @@ eq "lock: release by a non-holder leaves it" "woodpecker/wp-b" "$(cm_field infra
 HOSTNAME=wp-b PODS="wp-b" apply_unlock >/dev/null
 eq "lock: released by its holder" "" "$(ls "$CMS")"
 
-# stage_sync: once a push pipeline holds the lock, it moves to the newest
-# master (only CI-skip commits can be there: a normal push cancels it) and
-# applies the stacks those commits change, so it never re-applies a bump that
-# a verify pipeline reverted while it waited.
-mkrepo; reset_fakes
-rm -rf "$T/origin.git" "$T/p"; git clone -q --bare . "$T/origin.git"
-git clone -q "$T/origin.git" "$T/p" 2>/dev/null
-git revert --no-edit "$R2" >/dev/null && git push -q "$T/origin.git" HEAD:master
-cd "$T/p" || exit 1
-: >.platform_apply; echo app >.app_apply; echo "" >.platform_stacks
-HOSTNAME=wp-p PODS=wp-p stage_sync >/dev/null
-eq "sync: at the newest master" "$(git --git-dir="$T/origin.git" rev-parse master)" "$(git rev-parse HEAD)"
-eq "sync: the reverted stack joins the apply list" "app chart" "$(paste -sd' ' .app_apply)"
-eq "sync: holds the lock" "woodpecker/wp-p" "$(cm_field infra-apply-lock holder)"
+# In a Woodpecker pod the hostname is the step name, "apply" in every apply
+# pipeline. Two pipelines must still be two holders: each is its pod, found
+# by its IP.
+reset_fakes
+mkdir -p "$T/sa" && echo woodpecker >"$T/sa/namespace"
+export RAILS_SA_DIR="$T/sa" POD_IPS="10.1.0.1=wp-one 10.1.0.2=wp-two"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.1 PODS="wp-one wp-two" apply_lock >/dev/null
+eq "lock: in a pod the holder is the pod, not the step hostname" "woodpecker/wp-one" "$(cm_field infra-apply-lock holder)"
+eq "lock: a second pipeline with the same step hostname waits, then fails" "1" "$(HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-one wp-two" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null 2>&1; echo $?)"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-one wp-two" apply_unlock >/dev/null
+eq "lock: the second pipeline does not release the first one's lock" "woodpecker/wp-one" "$(cm_field infra-apply-lock holder)"
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null
+eq "lock: taken over once the first pod is gone" "woodpecker/wp-two" "$(cm_field infra-apply-lock holder)"
+eq "lock: a pod that cannot name itself fails at once" "1" "$(HOSTNAME=apply RAILS_POD_IP=10.9.9.9 PODS="wp-two" RAILS_APPLY_LOCK_WAIT=60 apply_lock >/dev/null 2>&1; echo $?)"
+# An API error on the pod lookup says nothing about which pod this is; the
+# waiter keeps waiting (pipeline 8856 on 2026-12-27 died on one HTTP 500
+# after 40 minutes in the queue).
+HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" apply_unlock >/dev/null
+echo 1 >"$T/pods_api_errors"
+eq "lock: a failed pod lookup while waiting is retried, not fatal" "0" "$(HOSTNAME=apply RAILS_POD_IP=10.1.0.2 PODS="wp-two" PODS_API_ERRORS="$T/pods_api_errors" RAILS_APPLY_LOCK_WAIT=60 RAILS_APPLY_LOCK_POLL=0 apply_lock >/dev/null 2>&1; echo $?)"
+eq "lock: taken after the failed lookup" "woodpecker/wp-two" "$(cm_field infra-apply-lock holder)"
+unset RAILS_SA_DIR POD_IPS
+
 unset -f kc wp_api git_auth
 
 # --- file_issue: dedupe and token handling ----------------------------------

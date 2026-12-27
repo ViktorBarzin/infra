@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "71d10b2e"
+  default = "4e108d89"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -288,9 +288,9 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
         # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
-        # this pod the gpu-workload class (1,200,000). The emulator
-        # (800,000) is the only GPU tenant below it, so a surge pod that
-        # finds node1 short of gpumem preempts the emulator at once; the
+        # the Transcoder its restart group's -gpu class, which outranks the
+        # emulator's nice-to-have, so a surge pod that finds node1 short of
+        # gpumem preempts the emulator at once; the
         # gate's yield then keeps it asleep until the seat is free.
         # `homelab deploy tv --server` refuses a release when node1 has less
         # free gpumem than the seat, so only a roll from Reloader or a
@@ -604,9 +604,9 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
 # and the gate already lets every non-GET through, so only a Connect GET would
 # have met it. real-ip first, for X-Real-Ip (viewing intake) and
 # X-Client-Prefix (the video rate limiter keys on it), the ingress proof, and
-# x402 as on the main ingress. No error pages: a Connect error is a JSON body
-# on a 4xx or 5xx, and the error-pages middleware would replace the 5xx ones
-# with HTML. tv.internal.v1 is not routed: those calls stay in the cluster.
+# x402 as on the main ingress. A Connect error is a JSON body on a 4xx or 5xx;
+# the error-page plugin leaves it alone because a Connect call is not a page
+# load. tv.internal.v1 is not routed: those calls stay in the cluster.
 # Cloudflare caches none of it (cloudflare-cache.tf, rule 1c).
 module "ingress_tv_contract" {
   for_each = local.app_hosts
@@ -627,7 +627,6 @@ module "ingress_tv_contract" {
   anti_ai_scraping = false
   # auth = "app": the Gateway checks the session cookie or TV bearer on each call
   auth                    = "app"
-  skip_error_pages        = true
   skip_default_rate_limit = true
   extra_middlewares = [
     "traefik-real-ip@kubernetescrd",
@@ -646,9 +645,9 @@ module "ingress_tv_contract" {
 #
 # Middlewares as on the main ingress, minus the Turnstile gate and Anubis,
 # which already let every one of these paths through (stacks/turnstile-gate,
-# tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, error
-# pages, CSP, x402 and the video rate limiter keyed on X-Client-Prefix.
-# crowdsec, strip-client-identity and compress are entrypoint middlewares.
+# tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, CSP, x402
+# and the video rate limiter keyed on X-Client-Prefix. crowdsec,
+# strip-client-identity, compress and error-page are entrypoint middlewares.
 # Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
 #
 # The extracted sites' Feed paths (aceztrims, ppv, /feed/<sig>/f1/...) moved
@@ -661,7 +660,6 @@ locals {
   tv_video_middlewares = [
     { name = "real-ip", namespace = "traefik" },
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "csp-headers", namespace = "traefik" },
     { name = "x402", namespace = "traefik" },
     { name = "f1-rate-limit", namespace = "traefik" },
@@ -731,7 +729,6 @@ locals {
     { name = "real-ip", namespace = "traefik" },
     { name = "strip", namespace = "turnstile-gate" },
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "csp-headers", namespace = "traefik" },
     { name = "auth", namespace = "turnstile-gate" },
     { name = "anubis", namespace = "turnstile-gate" },

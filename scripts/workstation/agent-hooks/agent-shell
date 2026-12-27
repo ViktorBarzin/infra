@@ -301,8 +301,10 @@ def main(argv):
         systemd_run = shutil.which("systemd-run", path=env.get("PATH"))
         if os.path.exists(os.path.join(runtime, "bus")) and systemd_run:
             env["XDG_RUNTIME_DIR"] = runtime
+            # IOWeight=50: iocost (devvm-iocost) serves a person's tmux pane
+            # (default 100) before an agent's command when both want the disk.
             os.execve(systemd_run, [systemd_run, "--user", "--scope", "--quiet", "--collect",
-                                    "--", BASH, *argv], env)
+                                    "-p", "IOWeight=50", "--", BASH, *argv], env)
     os.execve(BASH, [BASH, *argv], env)
 
 

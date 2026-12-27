@@ -75,8 +75,9 @@ resource "helm_release" "prometheus" {
   # cleanup_on_fail only removes resources a failed upgrade created.
   cleanup_on_fail = true
 
-  # Keep at most 10 release records (Helm's own CLI default). Every alert-rule
-  # edit is a values change and so a new revision, and with no cap this release
+  # Keep at most 10 release records (Helm's own CLI default). Until the alert
+  # rules moved to the prometheus-alert-rules ConfigMap (below) every rule edit
+  # was a values change and so a new revision, and with no cap this release
   # had grown to 105 records by 2026-09-23, most of the namespace's 160. The
   # helm-unstick CronJob lists every release record here and its kubectl peak
   # grows about 1 MiB per record, which OOM-killed it twice (96Mi, then 256Mi).
@@ -99,10 +100,33 @@ resource "helm_release" "prometheus" {
   # The scrape jobs and Alertmanager read their credentials from these
   # Secrets' mounts, so the Secrets have to exist first.
   depends_on = [
+    kubernetes_config_map_v1.prometheus_alert_rules,
     kubernetes_manifest.external_secret["haos_scrape_token"],
     kubernetes_manifest.external_secret["alertmanager_secrets"],
     kubernetes_cluster_role_binding.prometheus_server_nodes_proxy,
   ]
+}
+
+# Every Prometheus alert and recording rule. One file per rule group in
+# alert_rules/, each a complete Prometheus rules file (`groups:` with one
+# group), and each file one key of this ConfigMap. The chart values mount it
+# at /etc/alert-rules for both prometheus-server and its configmap-reload
+# sidecar, and rule_files loads /etc/alert-rules/*.yaml, so a rule edit, a new
+# group or a removed one changes only this ConfigMap and Prometheus reloads it
+# in place: no Helm revision, no pod restart. Before 2026-12-27 the rules were
+# serverFiles.alerting_rules.yml in prometheus_chart_values.tpl (10,800 of its
+# 13,400 lines), so every rule edit was a Helm upgrade with a 25,900-line plan.
+# The files are read with file(), not templatefile(): write `${...}` as is.
+# A ConfigMap holds at most 1 MiB; the rules were 395 KB at the move.
+resource "kubernetes_config_map_v1" "prometheus_alert_rules" {
+  metadata {
+    name      = "prometheus-alert-rules"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+  data = {
+    for f in fileset("${path.module}/alert_rules", "*.yaml") :
+    f => file("${path.module}/alert_rules/${f}")
+  }
 }
 
 # Chart 29 dropped `nodes/proxy` from the prometheus-server ClusterRole (25.x

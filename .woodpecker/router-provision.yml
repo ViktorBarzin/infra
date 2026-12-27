@@ -15,16 +15,13 @@
 # RouterProvisionFailing, RouterProvisionStale, RouterProvisionReverted and
 # RouterProvisionWarnings read them.
 #
-# The schedule lives in Woodpecker, not here (`GET/PATCH /api/repos/1/cron`),
-# so it is recorded in this comment to stay findable: cron name
-# `router-provision`, `17 * * * *`. Also runnable by hand:
+# The schedule is cron `router-provision`, `17 * * * *`, in
+# local.woodpecker_crons in stacks/woodpecker/main.tf; the vault-woodpecker-sync
+# job creates or updates it on repo 1 and always sends "enabled" (Woodpecker
+# 3.x creates a cron disabled without it). An infra push starts nothing
+# (ADR-0064), so a change to the files this job runs reaches the routers on
+# the next hourly run. Also runnable by hand:
 # POST /api/repos/1/pipelines {"branch":"master","variables":{"PIPELINE":"router-provision"}}.
-#
-# Woodpecker 3.x creates a cron DISABLED unless the POST body carries
-# "enabled": true. This one was created without it on 2026-12-19, ran only when
-# triggered by hand, and RouterProvisionStale fired three hours later; it was
-# switched on with PATCH /api/repos/1/cron/72 {"enabled":true}. GET it and check
-# "enabled" (and that "next_exec" moves) after recreating it.
 #
 # Credentials: Vault through the ci Kubernetes role. The routers accept the
 # key in secret/woodpecker/router_provision_ssh_key (Sofia's script pins it;
@@ -32,19 +29,6 @@
 # secret/woodpecker/pve_ssh_key. Host keys: scripts/ci/router-known-hosts.
 
 when:
-  - event: push
-    branch: master
-    path:
-      - .woodpecker/router-provision.yml
-      - scripts/ci/router-provision.sh
-      - scripts/ci/router-known-hosts
-      - scripts/sofia-flint/**
-      - scripts/london-flint/**
-      - scripts/site-agent/**
-      - playbooks/files/opnsense/nat_port_forwards.yml
-      - stacks/phpipam/files/sofia_flint_dump.sh
-      - stacks/infra-map/files/sofia_flint_topology.sh
-      - stacks/netsec/files/sofia_agh_querylog.sh
   - event: cron
     cron: router-provision
     # A bare `event: manual` matches EVERY manual pipeline; same guard as the

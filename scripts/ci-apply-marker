@@ -1,27 +1,22 @@
 #!/usr/bin/env bash
 # The infra apply pipeline's "last good apply" marker (infra#286).
 #
-# Woodpecker cancels a running push pipeline when the next push arrives. The
-# apply step used to diff only from the previous push, so the stacks of a
-# killed pipeline were never applied. Now each push pipeline diffs from the
-# last commit whose apply finished, and stacks that failed there stay pending
-# until an apply of them succeeds. Both live in one ConfigMap,
-# woodpecker/infra-last-applied:
+# Each apply run (the hourly Scheduled run or a Run now, ADR-0064) diffs from
+# the last commit whose apply finished, and stacks that failed there stay
+# pending until an apply of them succeeds, so a killed run loses nothing.
+# Both live in one ConfigMap, woodpecker/infra-last-applied:
 #
-#   sha      the last commit whose push pipeline got through its apply loops,
+#   sha      the last commit whose run got through its apply loops,
 #            its state push and the Renovate hand-off (written only then, so a
-#            killed pipeline never moves it)
-#   pending  stacks that pipeline did not apply: they failed, the maintenance
+#            killed run never moves it)
+#   pending  stacks that run did not apply: they failed, the maintenance
 #            gate held them, or the Renovate rails took a bump they could not
-#            revert off the lists; the next pipeline applies them again
+#            revert off the lists; the next run applies them again
 #
 # Called from .woodpecker/default.yml:
-#   ci-apply-marker base <fallback> <head>  the commit to diff from: the marker
-#                          when it is an ancestor of <head>, else <fallback>
-#                          (the previous push); fails when the API does not
-#                          answer or a fetch fails. <fallback> "none" (a
-#                          Scheduled run or Run now, which has no previous
-#                          push) fails instead of falling back
+#   ci-apply-marker base <head>             the commit to diff from: the marker
+#                          when it is an ancestor of <head>; fails when there
+#                          is none, the API does not answer or a fetch fails
 #   ci-apply-marker changed <base> <head>   files changed in base..head: the
 #                          tree diff plus every file a commit in the range
 #                          touched, so a change a killed run applied and a later
@@ -115,23 +110,16 @@ usable_marker() { # data-json head
   return 0
 }
 
-stage_base() { # fallback head
-  local fallback=$1 head=$2 data sha
+stage_base() { # head
+  local head=$1 data sha
   data=$(marker_data) || { log "ERROR: cannot read ConfigMap $MARKER_NS/$MARKER_CM; not guessing a diff base"; return 1; }
   sha=$(usable_marker "$data" "$head") || return 1
-  if [ -n "$sha" ]; then
-    log "diffing from the last good apply ${sha:0:9} (pipeline #$(jq -r '.pipeline // "?"' <<<"$data"))"
-    echo "$sha"
-  elif [ "$fallback" = none ]; then
-    log "ERROR: no last-applied marker that is an ancestor of ${head:0:9}, and a run with no previous push has no other base; set sha in $MARKER_NS/$MARKER_CM to the last commit applied"
+  if [ -z "$sha" ]; then
+    log "ERROR: no last-applied marker that is an ancestor of ${head:0:9}; set sha in $MARKER_NS/$MARKER_CM to the last commit applied"
     return 1
-  elif [ -z "$(jq -r '.sha // empty' <<<"$data")" ]; then
-    log "no last-applied marker yet; diffing from the previous push ${fallback:0:9}"
-    echo "$fallback"
-  else
-    log "the last-applied commit $(jq -r '.sha[0:9]' <<<"$data") is not an ancestor of ${head:0:9} (an older pipeline restarted, or history was rewritten); diffing from the previous push ${fallback:0:9}"
-    echo "$fallback"
   fi
+  log "diffing from the last good apply ${sha:0:9} (pipeline #$(jq -r '.pipeline // "?"' <<<"$data"))"
+  echo "$sha"
 }
 
 # Lines whose change moves a route or its class: cloudflared's outage Worker
@@ -312,14 +300,14 @@ main() {
   set -uo pipefail
   if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
   case "${1:-}" in
-    base) stage_base "${2:?fallback}" "${3:?head}" ;;
+    base) stage_base "${2:?head}" ;;
     changed) changed_files "${2:?base}" "${3:?head}" ;;
     pending) stage_pending "${2:?head}" ;;
     followers) stage_followers "${2:?base}" "${3:?head}" ;;
     save) stage_save "${2:?sha}" ;;
     metrics) stage_metrics "$(date +%s)" ;;
     unapplied) stage_unapplied "${2:?head}" ;;
-    *) echo "usage: ci-apply-marker base <fallback> <head>|changed <base> <head>|pending <head>|followers <base> <head>|save <sha>|metrics|unapplied <head>" >&2; return 2 ;;
+    *) echo "usage: ci-apply-marker base <head>|changed <base> <head>|pending <head>|followers <base> <head>|save <sha>|metrics|unapplied <head>" >&2; return 2 ;;
   esac
 }
 

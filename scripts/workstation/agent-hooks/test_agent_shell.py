@@ -260,7 +260,16 @@ def test_with_a_user_bus_the_command_runs_in_its_own_scope(box):
     log = box.user_bus()
     r = box.run("-c", "echo scoped")
     assert r.stdout == "scoped\n"
-    assert log.read_text().strip() == "--user --scope --quiet --collect -- /bin/bash -c echo scoped"
+    assert log.read_text().strip() == "--user --scope --quiet --collect -p IOWeight=50 -- /bin/bash -c echo scoped"
+
+
+def test_an_agent_command_scope_gets_half_the_io_weight_of_a_persons_pane(box):
+    # iocost (devvm-iocost) shares the disk by io.weight. A person's tmux pane
+    # keeps the default 100; an agent's command scope asks for 50, so a person's
+    # reads go first when both want the disk (2026-12-27 devvm IO stall SEV).
+    log = box.user_bus()
+    box.run("-c", "true")
+    assert "-p IOWeight=50" in log.read_text()
 
 
 def test_the_scope_passes_the_exit_status_back(box):

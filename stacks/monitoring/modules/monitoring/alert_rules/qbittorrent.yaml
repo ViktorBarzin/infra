@@ -1,0 +1,23 @@
+groups:
+  - name: qbittorrent
+    rules:
+      - alert: MAMJanitorStuckBacklog
+        expr: mam_janitor_skipped_active > 400
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Janitor is skipping {{ $value | printf \"%.0f\" }} in-progress torrents — queue not draining"
+      - alert: QBittorrentDisconnected
+        expr: qbt_connected == 0
+        for: 10m
+        labels:
+          # Downgraded critical -> warning 2026-08-24. Only four distinct
+          # alertnames reached critical in the preceding 7 days, and this was
+          # one of them, sharing a channel and a badge with PVFillingUp on the
+          # Vault audit volume (a 28h secrets outage). A disconnected torrent
+          # client is not in that class; keeping it critical costs the badge
+          # its meaning. Still alerts, just at the severity it warrants.
+          severity: warning
+        annotations:
+          summary: "qBittorrent is disconnected from the network"

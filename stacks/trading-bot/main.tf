@@ -46,7 +46,7 @@ resource "kubernetes_namespace" "trading-bot" {
     name = "trading-bot"
     labels = {
       tier            = local.tiers.edge
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
 }
@@ -677,13 +677,17 @@ resource "kubernetes_deployment" "trading-bot-workers" {
               name = "trading-bot-db-creds"
             }
           }
+          # yt-dlp and ffmpeg run inside this container next to the ~130 MiB
+          # watcher. At a 256Mi limit they re-read their own files from the node
+          # disk for hours (912 reads/s on 2026-12-23). The request stays low:
+          # the extra room is used for a minute or two per new video.
           resources {
             requests = {
               cpu    = "10m"
               memory = "128Mi"
             }
             limits = {
-              memory = "256Mi"
+              memory = "1Gi"
             }
           }
         }

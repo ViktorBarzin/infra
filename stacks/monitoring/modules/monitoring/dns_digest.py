@@ -30,7 +30,7 @@ cover consecutive windows.
 
 Every successful run pushes dns_digest_* metrics to the Pushgateway, so an
 alert fires if the digest stops running or checks no names (see
-prometheus_chart_values.tpl, "DNS digest").
+alert_rules/dns-anomaly-detection.yaml).
 
 London client addresses become device names through the probe's
 {job="london-neigh"} snapshots; Sofia addresses through reverse DNS.

@@ -2,11 +2,12 @@
 # Checks the infra CI red alert offline:
 #
 #   1. The infra-ci-status poller (stacks/ci-pipeline-health/files/
-#      infra_ci_status.py): red streak and last success from repo 82's
-#      pipelines, the metrics it pushes.
-#   2. The Infra CI alert group in stacks/monitoring (prometheus_chart_values.tpl)
+#      infra_ci_status.py): red streak, last success and last finish of the
+#      Scheduled runs on repo 1, the metrics it pushes.
+#   2. The Infra CI alert group in stacks/monitoring (alert_rules/infra-ci.yaml)
 #      passes `promtool check rules` and tests/infra-ci-status/alerts.test.yml:
-#      InfraCIRed fires on 2+ red with no success for 1h, not on 1 red, and
+#      InfraCIRed fires on 2 red runs or a stack pending over 2 h, not on one
+#      red run; InfraCIScheduledRunMissing fires when no run finished for 2 h;
 #      InfraCIStatusStale fires when the poller stops.
 #   3. shellcheck finds no warning or error in the daily sweep
 #      (stacks/ci-pipeline-health/files/sweep.sh).
@@ -15,7 +16,6 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${INFRA_CI_PROM_IMAGE:-prom/prometheus:v3.5.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 FILES="$HERE/stacks/ci-pipeline-health/files"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -24,16 +24,10 @@ FAILS=0
 # 1. The poller.
 (cd "$FILES" && python3 infra_ci_status_test.py) || { echo "FAIL: infra_ci_status_test.py"; FAILS=$((FAILS + 1)); }
 
-# 2. The rule group, cut out of the chart values. Rule groups sit at six
-# spaces; the group ends at the next one.
-awk '
-  /^      - name: Infra CI$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/infra-ci.rules.yml"
-if ! grep -q '^- name: Infra CI$' "$TMP/infra-ci.rules.yml"; then
-  echo "FAIL: no \"- name: Infra CI\" rule group in $TPL"; exit 1
-fi
+# 2. The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Infra CI")" || exit 1
+cp "$RULES" "$TMP/infra-ci.rules.yml"
 cp "$HERE/tests/infra-ci-status/alerts.test.yml" "$TMP/"
 # promtool runs as nobody in the container; mktemp -d is 0700.
 chmod 755 "$TMP" && chmod 644 "$TMP"/*.yml

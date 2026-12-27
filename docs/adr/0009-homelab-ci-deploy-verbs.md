@@ -19,7 +19,9 @@ retrigger logic for a single CI incident).
   empties with backoff so `ci watch` is reliable exactly when it's needed.
 - **`work land` now waits for CI.** After pushing, `work land` calls `ci watch`
   on the landed commit and fails if the pipeline does — closing the gap ADR-0005
-  deferred. `--no-ci-watch` opts out.
+  deferred. `--no-ci-watch` opted out until ADR-0064 removed it: infra lands no
+  longer watch a pipeline (the hourly Scheduled run applies them, `--now`
+  starts a Run now), and every other repo's land always watches.
 - **`deploy wait` encodes the "rollout status lies" rule:** it first waits for
   the deployment image to reference the expected sha, *then* blocks on rollout
   status (kubectl-based; reuses the k8s helpers).

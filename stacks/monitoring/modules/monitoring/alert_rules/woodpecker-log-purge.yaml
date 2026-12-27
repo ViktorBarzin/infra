@@ -1,0 +1,19 @@
+groups:
+  - name: Woodpecker log purge
+    # The woodpecker-log-purge CronJob (stacks/woodpecker/log_purge.tf,
+    # 20:00 UTC) deletes pipelines older than 30 days, keeping each repo's
+    # newest 50, and pushes job="woodpecker-log-purge". A failed run keeps
+    # the previous last-success timestamp, so one rule covers a run that
+    # fails, one that never starts, and a Pushgateway that lost it.
+    rules:
+      - alert: WoodpeckerLogPurgeStale
+        expr: |
+          (time() - max(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})) > 50 * 3600
+          or
+          absent(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'woodpecker-log-purge has not finished cleanly in 50h+, so Woodpecker pipelines and logs are piling up in the woodpecker database again'
+          description: 'kubectl -n woodpecker get jobs -l app=woodpecker-log-purge; kubectl -n woodpecker logs job/<latest> -c purge. woodpecker_log_purge_repos_failed counts the repos whose purge failed in the last run. The job reads http://woodpecker-server.woodpecker.svc.cluster.local/api with Vault secret/ci/global woodpecker_api_token, so WoodpeckerDown or a rotated token are likely causes.'

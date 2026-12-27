@@ -42,7 +42,7 @@
       - { vmid: 102,  name: devvm,           state: active,   order: 2,  up: 0,  down: 120 }
       # k8s nodes use down=180 (not 120): kubelet graceful-node-shutdown drains
       # pods lowest-priority-tier first, and 180s gives it headroom to reach and
-      # drain the database tier (tier-1-cluster, 90s grace) before the host
+      # drain the databases (class critical, 90s grace) before the host
       # force-stops the VM. The five workers share order 20, so Proxmox stops
       # them in parallel (stopall runs one order group at a time, up to 8 guests
       # at once) and starts them back to back: one 180 s ceiling, not five.

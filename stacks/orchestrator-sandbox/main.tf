@@ -17,7 +17,7 @@ resource "kubernetes_namespace_v1" "sandbox" {
   metadata {
     name = local.namespace
     labels = {
-      # Lowest scheduling priority (Kyverno injects the tier-4-aux PriorityClass).
+      # Aux quota tier; the restart-group label below sets the priority class.
       tier = local.tiers.aux
       # Pod Security Admission at baseline: pods cannot run privileged, join the
       # host namespaces or mount hostPath volumes.
@@ -27,7 +27,7 @@ resource "kubernetes_namespace_v1" "sandbox" {
       # The quota and LimitRange below replace the Kyverno-generated tier ones.
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
-      "restart-group"                         = "4-nice-to-have"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {

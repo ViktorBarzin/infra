@@ -84,7 +84,7 @@ module "app" {
   display_name  = "Jobs"
   host          = "jobs.viktorbarzin.me"
   tier          = local.tiers.aux
-  restart_group = "3-user-facing"
+  restart_group = "3-nice-to-have"
   replicas      = 1
 
   # Built by GitHub Actions on the public mirror ViktorBarzin/jobs and pushed

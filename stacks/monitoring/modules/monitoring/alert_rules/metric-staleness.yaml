@@ -1,0 +1,94 @@
+groups:
+  - name: Metric Staleness
+    rules:
+      - alert: UPSMetricsMissing
+        expr: absent(ups_upsInputVoltage)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS metrics missing for 10m - check SNMP exporter and ups.viktorbarzin.lan"
+      - alert: iDRACRedfishMetricsMissing
+        expr: absent(r730_idrac_powerSupplyCurrentInputVoltage)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "iDRAC SNMP PSU input voltage metric missing for 10m - check SNMP exporter and idrac.viktorbarzin.lan"
+      - alert: iDRACSNMPMetricsMissing
+        expr: absent(r730_idrac_globalSystemStatus)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "iDRAC SNMP health metric (globalSystemStatus) missing for 10m - check SNMP exporter and idrac.viktorbarzin.lan"
+      - alert: ATSMetricsMissing
+        expr: absent(automatic_transfer_switch_power_mode)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ATS metrics missing for 15m - check tuya-bridge pod"
+      - alert: FuseMainMetricsMissing
+        expr: absent(fuse_main_voltage)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fuse main panel metrics missing for 15m - check tuya-bridge pod"
+      - alert: FuseGarageMetricsMissing
+        expr: absent(fuse_garage_voltage)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fuse garage panel metrics missing for 15m - check tuya-bridge pod"
+      - alert: ThermostatHolMetricsMissing
+        expr: absent(thermostat_hol_temp_current)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat hol metrics missing for 15m - check tuya-bridge pod"
+      - alert: ThermostatMasterBedroomMetricsMissing
+        expr: absent(thermostat_master_bedroom_temp_current)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat master bedroom metrics missing for 15m - check tuya-bridge pod"
+      - alert: ThermostatOfficeMetricsMissing
+        expr: absent(thermostat_office_temp_current)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat office metrics missing for 15m - check tuya-bridge pod"
+      - alert: ThermostatKidsRoomMetricsMissing
+        expr: absent(thermostat_kids_room_temp_current)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat kids room metrics missing for 15m - check tuya-bridge pod"
+      - alert: TuyaCloudDown
+        expr: count(({__name__=~".*_tuya_cloud_up"}) == 0) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tuya Cloud rejecting calls for a certain auth/permission/subscription reason ({{ $value }} device(s) affected) — transient 501/5xx errors no longer trip this alert. Find the actual code in the bridge logs: kubectl -n tuya-bridge logs deploy/tuya-bridge | grep auth=true  (28841002 = trial expired, renew at iot.tuya.com; 1106 = permission deny; ERR_CLOUDKEY = bad key/secret, rotate TINYTUYA_API_KEY)."
+      - alert: ProxmoxMetricsMissing
+        expr: absent(pve_up)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Proxmox metrics missing for 10m - check proxmox-exporter pod"
+      - alert: HomeAssistantMetricsMissing
+        expr: absent(up{job="haos"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Home Assistant (ha-sofia) metrics missing for 10m - check HA Prometheus integration"

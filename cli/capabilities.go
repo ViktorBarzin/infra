@@ -278,8 +278,8 @@ func capabilities() []capability {
 				"        not above the one televisions are offered. --check builds nothing.",
 				"Credential: Vault secret/ci/tv-release (wizard, emo).",
 				"Server: waits for the tv-server image of master's server files, lands",
-				"        the ts_image_tag move in infra stacks/tv/typescript.tf, and waits",
-				"        until CI applied it and all five Deployments are ready on it.",
+				"        the ts_image_tag move in infra stacks/tv/typescript.tf, starts an infra",
+				"        Run now, and waits until all five Deployments are ready on it.",
 				"        Never moves the tag back; --server releases only the server.",
 			},
 		},
@@ -293,6 +293,7 @@ func capabilities() []capability {
 				"work start reads the real remote; git-crypt files decrypt in the worktree when the clone is unlocked.",
 				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
 				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
+				"        In infra the hourly Scheduled run applies it; `work land --now` starts a Run now and waits for the apply.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",
 				"        pytest, a Makefile test target, a package.json test script); otherwise pass --verify-cmd.",
 			},
@@ -327,6 +328,8 @@ func capabilities() []capability {
 			Instead: "docker run postgres, whose data lands in a Docker volume on the disk etcd shares",
 			Synonyms: []string{"postgres", "postgresql", "test database", "throwaway", "scratch",
 				"local database", "docker", "postgis", "pgvector", "initdb", "test db"},
+			// "what depends on postgres" asks for the service graph (spec 009).
+			Unless: []string{"depends", "depend", "dependents", "blast radius"},
 			Detail: []string{
 				"Data in RAM, fsync off, a free port on 127.0.0.1; prints only the URL.",
 				"One initdb on disk costs about 2,000 fsyncs; scan-guard blocks the plain docker run.",
@@ -552,12 +555,12 @@ func capabilities() []capability {
 			// 2026-12-26: an agent grepped all 612 MB of ~/.t3/userdata/logs
 			// for an error that Loki already held.
 			Intent:  "find an error or event in T3's logs: a thread that failed, timed out or would not resume",
-			Use:     "homelab logs query '{job=\"devvm-journal\", unit=~\"t3-serve@.*\"} |= \"<text>\"' --since 24h",
+			Use:     "homelab logs query '{job=\"devvm-t3\"} |= \"<text>\"' --since 24h",
 			Instead: "grep, rg or find over ~/.t3/userdata/logs",
 			Synonyms: []string{"t3 logs", "t3 log", "t3 server", "t3 error", "t3 thread", "resume", "did not answer",
 				"app-server", "provider log", "server log", "trace", "timed out", "timeout"},
 			Detail: []string{
-				"Every user's T3 server output and errors, from the t3-serve@<user> units' journals.",
+				"Every user's T3 server and launcher output, from each user's ~/.t3/userdata/logs/boot-service.log; narrow to one with user=\"<os user>\".",
 				"What an agent said or ran in a thread: homelab claude-sessions sql (Claude, Codex and Pi).",
 				"One named file under ~/.t3/userdata/logs is fine to tail; scan-guard blocks globs and recursion there.",
 			},
@@ -594,10 +597,13 @@ func capabilities() []capability {
 		},
 		{
 			Intent:   "check a CI pipeline",
-			Use:      "homelab ci status [commit]  /  homelab ci watch",
-			Instead:  "hand-polling the Woodpecker or GitHub API",
-			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green"},
-			Detail:   []string{"For a rollout specifically: homelab deploy wait <ns>/<deploy>."},
+			Use:      "homelab ci status [commit]  /  homelab ci watch  /  homelab ci run",
+			Instead:  "hand-polling the Woodpecker or GitHub API, or pushing an empty commit to make infra apply",
+			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green", "apply", "run now", "scheduled"},
+			Detail: []string{
+				"For a rollout specifically: homelab deploy wait <ns>/<deploy>.",
+				"Infra applies in an hourly Scheduled run at :00; ci status/watch there read the last good apply, and ci run starts a Run now.",
+			},
 		},
 		{
 			Intent:   "wait for a deployment rollout to finish with the new image",
@@ -912,6 +918,26 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// [agent-friction] 2026-12-27: a drain of k8s-node4 left ClickHouse
+			// Pending for about 100 min (no node had room), and the night
+			// before node4 was rebooted with the CNPG primary on it.
+			Intent:  "drain, cordon, uncordon or test-reboot a Kubernetes node",
+			Use:     "homelab node drain <node> [--dry-run] [--force] | node test-reboot <node> | node uncordon <node>",
+			Instead: "kubectl cordon/drain/uncordon and ssh reboot by hand, which check neither room for the evicted pods nor the CNPG primary",
+			Synonyms: []string{"drain", "cordon", "uncordon", "unschedulable", "evict", "eviction", "node reboot",
+				"reboot a node", "reboot node", "test reboot", "boot test", "kubernetes node", "k8s node", "worker node",
+				"k8s-node1", "k8s-node2", "k8s-node3", "k8s-node4", "k8s-node5", "k8s-master"},
+			Unless: []string{"proxmox", "r730", "pve", "hypervisor"},
+			Detail: []string{
+				"drain claims presence node:<name>, simulates the scheduler with preemption, refuses when a critical or user-facing pod",
+				"        has nowhere to go, lists the nice-to-have pods that go Pending,",
+				"        switches a CNPG primary on the node to a ready replica and steps Vault down, then drains.",
+				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
+				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
+				"--dry-run prints the plan, the preemptions and every pod that would go Pending, and changes nothing.",
+			},
+		},
+		{
 			// 2026-12-23 (ADR-0058): after a host restart about 460 pods
 			// started at once on one HDD mirror, and the cluster took 96 min
 			// to recover.
@@ -923,10 +949,25 @@ func capabilities() []capability {
 			Unless: []string{"pod", "pods", "deployment", "rollout"},
 			Detail: []string{
 				"check lists each namespace's restart-group and what would stop a hold; run it in the pre-flight.",
-				"hold annotates groups 2 to 4 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
+				"hold annotates groups 2 and 3 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
 				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
 				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
 				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+			},
+		},
+		{
+			// Spec 009 (docs.how): the service graph answers "what depends on X"
+			// across config edges and observed traffic in one call.
+			Intent:  "see what depends on a service: its dependents and blast radius",
+			Use:     "homelab edges --dependents <service> [--hops 1-3] [--json]",
+			Instead: "grepping stacks/ for the service name, reading ExternalSecrets and PVCs by hand, or homelab edges --dst (observed traffic only)",
+			Synonyms: []string{"depends", "depend", "dependents", "dependency", "dependencies", "blast radius",
+				"downstream", "consumers", "service graph"},
+			Detail: []string{
+				"One row per Dependent: SERVICE HOP KINDS VIA. Kinds: declared (Terraform plan), live (cluster objects), observed (Goldmane traffic).",
+				"via names the shared dependency: database (dbaas), vault, authentik or nfs. Outside dependencies are keyed nfs:<server>, e.g. nfs:192.168.1.127.",
+				"Declared and Live Edges refresh on each CI apply and nightly drift detection; the footer prints the graph's age.",
+				"Docs: ADR-0065, specs/009-service-graph/spec.md.",
 			},
 		},
 	}

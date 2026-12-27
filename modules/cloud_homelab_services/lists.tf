@@ -242,14 +242,13 @@ locals {
   # (2026-12-20); raise it as GPU apps move to Cloud. maxMemoryMib caps one
   # Grant; the largest first-party GPU app holds 2048 today. The node has no
   # taint since 2026-12-10 (stacks/nvidia); the toleration is the one every
-  # GPU app carries, for when it returns. GPU pods get priority class
-  # gpu-workload (Kyverno inject-gpu-workload-priority, BD12).
+  # GPU app carries, for when it returns. Cloud GPU pods get priority class
+  # guest, like every Cloud pod (Kyverno inject-priority-class-from-restart-group).
   cloud_gpu = {
     runtimeClass  = "nvidia"
     nodeSelector  = { "nvidia.com/gpu.present" = "true" }
     tolerations   = [{ key = "nvidia.com/gpu", operator = "Equal", value = "true", effect = "NoSchedule" }]
     gpuResource   = "nvidia.com/gpu"
-    priorityClass = "gpu-workload"
     # Cloud's fields from here.
     memoryResource = "viktorbarzin.me/gpumem"
     maxMemoryMib   = 4096

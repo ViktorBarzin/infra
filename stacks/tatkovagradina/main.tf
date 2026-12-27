@@ -46,8 +46,14 @@ module "app" {
   name          = "tatkovagradina"
   vault_kv_name = "ivanpetrov/tatkovagradina/app"
   display_name  = "Tatkova Gradina"
-  tier          = local.tiers.aux
-  restart_group = "3-user-facing"
+  # 3-edge, the user-facing tier: the live shop takes real orders. At 4-aux
+  # (preemptionPolicy Never) its pod was preempted by tier-3 pods and its
+  # replacement could not preempt anything back, so on 2026-12-27, with one
+  # worker cordoned and the rest ~95% requested, the shop was down twice
+  # (15:34-15:40 and 17:06-17:12 UTC, infra#353, #354). The namespace label
+  # also covers the tunnel (domain.tf) and Listmonk (listmonk.tf).
+  tier          = local.tiers.edge
+  restart_group = "2-user-facing"
 
   # PRIVATE ghcr package from the private repo: Kyverno copies
   # ghcr-credentials into the namespace (stacks/kyverno ghcr_private_namespaces).
@@ -55,11 +61,18 @@ module "app" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  replicas = 1
+  # Two pods on different nodes (the module's anti-affinity) and a
+  # PodDisruptionBudget, so a drain or a preemption leaves one serving. The
+  # app holds nothing in memory (docs/architecture.md there: sessions, rate
+  # limits and the jobs outbox are in Postgres, realtime is LISTEN/NOTIFY,
+  # migrations and the deploy purge take advisory locks). Each pod holds 5
+  # connections, so 10, and 16 while a rollout surges a third pod and its
+  # migrate init container.
+  replicas      = 2
+  min_available = 1
   # Rolling, not Recreate: Recreate gave ~25 s of 503s on every deploy (91 in
-  # one day, 2026-12-17). Two pods overlap for about a minute; the jobs worker
-  # claims with SKIP LOCKED and plans schedules under an advisory lock, and the
-  # surge holds 10 database connections while it lasts.
+  # one day, 2026-12-17). A third pod surges in and an old one leaves only
+  # once it is Ready.
   strategy = "RollingUpdate"
 
   # The pod resizes product photos with sharp (libvips) for /img/<id>/<width>,

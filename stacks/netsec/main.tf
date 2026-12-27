@@ -26,7 +26,7 @@ resource "kubernetes_namespace" "netsec" {
     name = local.namespace
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -518,8 +518,15 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
                   cpu    = "10m"
                   memory = "64Mi"
                 }
+                # clickhouse-client is the clickhouse-server image's single binary,
+                # several hundred MB. Its pages count against this limit, so at 256Mi
+                # each run sat at 99.7% of the limit and re-read the binary from the
+                # node disk: 83% of the run stalled on IO, 3,700 refaults/s
+                # (measured 2026-12-27 while calibrating ContainerMemoryThrashing).
+                # The request stays at 64Mi: a run lasts about a minute every 15
+                # minutes.
                 limits = {
-                  memory = "256Mi"
+                  memory = "1Gi"
                 }
               }
             }

@@ -50,7 +50,9 @@ resource "kubernetes_namespace" "claude_agent" {
       tier                                    = local.tiers.aux
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
-      "restart-group"                         = "4-nice-to-have"
+      # 2-user-facing (Viktor, 2026-12-27): the fixer runs here, and at
+      # nice-to-have the CI class could preempt it mid-run, as on 2026-12-20.
+      "restart-group"                         = "2-user-facing"
     }
   }
   lifecycle {
@@ -343,13 +345,18 @@ resource "kubernetes_config_map" "alert_fixer_known_hosts" {
 
 # git-crypt key for repo decryption. A Secret since 2026-11-15: as a
 # ConfigMap every read-only role in the cluster could read it.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = kubernetes_namespace.claude_agent.metadata[0].name
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 
@@ -579,17 +586,6 @@ resource "kubernetes_deployment" "claude_agent" {
       spec {
         service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
         node_selector        = local.image_node_selector
-        # Above the namespace's tier-4-aux. This pod runs the fixer and alert
-        # fixer jobs as child processes, and it may run on k8s-node2 and
-        # k8s-node4 only, the same two nodes as the Woodpecker step pods,
-        # which run at tier-3-edge (400000). At tier-4-aux (200000) every CI
-        # step that needed room preempted it: on 2026-12-20 23:40, 23:59 and
-        # 00:00 UTC three pods were preempted by wp-* step pods on k8s-node4,
-        # each killing any run in flight, and node2 (99% of memory requested)
-        # had no room for the replacement, so it sat Pending 1h and fired
-        # DeploymentReplicasMismatch. At equal priority CI cannot preempt it.
-        # The restricted and error-runner pods stay tier-4-aux.
-        priority_class_name = "tier-3-edge"
 
         image_pull_secrets {
           name = "registry-credentials"
@@ -949,8 +945,11 @@ resource "kubernetes_deployment" "claude_agent" {
             name  = "FIXER_NTFY_TOPIC"
             value = "fixer"
           }
-          # Woodpecker is the decisive CI stage for infra: .woodpecker/default.yml
-          # runs on push and is what applies the change.
+          # The apply is the decisive CI stage for infra. app/fixer/ci.py reads
+          # it from ConfigMap woodpecker/infra-last-applied (this pod's service
+          # account reads ConfigMaps cluster-wide) and Forgejo's compare API
+          # (FIXER_FORGEJO_TOKEN), and starts one Run now per unapplied commit
+          # on Woodpecker repo 1 with the token below (ADR-0064).
           env {
             name  = "FIXER_WOODPECKER_URL"
             value = "http://woodpecker-server.woodpecker.svc.cluster.local"

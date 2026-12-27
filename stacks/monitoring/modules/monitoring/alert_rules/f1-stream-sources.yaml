@@ -1,0 +1,690 @@
+groups:
+  # =====================================================================
+  # F1 Stream sources
+  # =====================================================================
+  # The failure these rules exist for: f1.viktorbarzin.me served ZERO
+  # streams from 2026-08-26 10:36 to 2026-09-05, about ten days, and
+  # nothing told anyone. Two upstreams broke independently (pitsport
+  # rewrote its API to /v1/live-now and started 404ing the old paths;
+  # aceztrims' embed host swapped a base64 blob for a pair of XORed hex
+  # strings). tv/docs/archive/playback-guard.md has the incident.
+  #
+  # These rules are the always-on floor under the tv Watcher (stacks/tv
+  # /watcher.tf). Since tv plan 2026-11-01-f1-channels-build F1 live
+  # streams are Feeds of Channels: the Watcher watches the 24/7 F1
+  # Channels all the time and F1 Live from 60 minutes before a session,
+  # and files a `channel-source` issue that dispatches source-fixer when
+  # one has no smooth Feed. That replaced the hourly playback guard
+  # CronJob. The Watcher alerts per Channel, so a single source going dry
+  # while the Channel plays on its other Feeds is still these rules' job.
+  #
+  # Metric contract (tv/, tv repo): tv_f1_streams_served is a gauge
+  # labelled by `source` (site_key: pitsport, aceztrims, streamed) counting
+  # currently-served verified streams. The two *_timestamp_seconds gauges
+  # report 0 — NOT the current time — for a source that has never
+  # succeeded, because a now-valued timestamp reads as healthy and is how a
+  # ten-day outage stays invisible. No total is exposed; sum() it here.
+  #
+  # Scrape job: `tv` (extraScrapeConfigs), 1m, every app pod by pod
+  # discovery, each series labelled with the pod's `role`.
+  # `up{job="tv"} == 0` is already covered by ScrapeTargetDown (30m,
+  # warning) — no rule here duplicates it.
+  #
+  # WHY role="control" ON THE EXTRACTION GAUGES. Only tv-control (the
+  # TypeScript Role that took the Python Worker's and Watcher's jobs)
+  # extracts. Until 2026-12-08 these read role=~"worker|control|" to
+  # cover the Python Worker and the pre-ADR-0029 monolith; the Python
+  # server was deleted that day. The playback counters
+  # (TvPlaybackFailing and below) are summed across every pod on purpose.
+  - name: F1 Stream Sources
+    rules:
+      # THE rule. Sustained zero across every source is the ten-day
+      # outage's own signature, and it fires on day one of a repeat.
+      #
+      # 2h, from the extraction logs in Loki rather than a guess. Over
+      # 2026-08-18..08-23 — midweek, no F1 on — tv logged 284
+      # extraction runs and NOT ONE of them returned zero streams;
+      # aceztrims published 1-2 streams around the clock, 02:00 UTC
+      # included. Over 2026-08-27..08-30, inside the outage, 156 runs
+      # returned zero in a row. So an all-zero run is not a quiet period
+      # here, it is a fault, and there is no measured healthy stretch this
+      # threshold has to clear. Extraction runs every 10800s while idle
+      # and every 900s pre-session and live (CHECK_INTERVALS in
+      # tv/f1/session_clock.py, reached from _scheduled_extraction), so
+      # the 12h hold below is 4 consecutive idle cycles: past any single
+      # bad run or a deploy, well short of a day.
+      #
+      # keep_firing_for damps the half-recovered shape: a site that goes
+      # dry, catches one stream on one cycle, and goes dry again is still
+      # broken, and without this it would resolve and re-fire on that.
+      #
+      # Two defences against reading its own metric wrong. `or on()
+      # vector(0)` covers tv_f1_streams_served emitting NO series for a dry
+      # source rather than an explicit 0 — sum() over an empty vector
+      # returns no series, not zero, so without this the rule would go
+      # silent in precisely the all-sources-dry case it is named after.
+      # The `and on()` guard then requires the exposition to be live, so a
+      # dead pod produces F1MetricsMissing alone instead of both.
+      # tv_f1_extraction_last_run_timestamp_seconds is the anchor because the
+      # contract makes it a single unlabelled gauge that is always present
+      # while /metrics answers.
+      # dlhd (tv/channels/dlhd.py, tv/channels/dlhd_tickets.py): since
+      # 2026-11 a dlhd Feed plays only with a Ticket a chrome-fleet pool
+      # worker redeems through Cloudflare Turnstile, once per Channel every
+      # 12 h. 806 Channels exist on dlhd alone, and the site changed its flow
+      # without notice in 2026-11 (tv docs/investigation-2026-11-30-dlhd-
+      # tickets.md). Redeems are tried by presses and proving checks; when
+      # every one fails for 6 h the site has changed again.
+      - alert: DlhdTicketsFailing
+        expr: |
+          sum(increase(tv_dlhd_tickets_total{result="redeemed"}[6h])) == 0
+          and on() sum(increase(tv_dlhd_tickets_total{result="failed"}[6h])) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv: no dlhd Ticket redeemed in 6 h while redeems were tried, so dlhd Channels do not play"
+          description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
+      - alert: F1AllSourcesDry
+        expr: |
+          (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
+          and on() tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
+        # 12h is Viktor's choice, asked directly on 2026-09-06 when offered
+        # 20m / 2h / 12h. It still catches the failure that prompted all of
+        # this: during the 2026-08-26..09-05 outage 156 consecutive runs
+        # came back empty, so this fires on day one rather than day nine.
+        # What it gives up is a Friday-evening break surfacing before
+        # Saturday morning, which he accepted because the repair agent is
+        # autonomous and race weekends were the playback guard's job. Since
+        # 2026-11 they are the Watcher's (F1 Live from 60 minutes before a
+        # session) and TvF1LiveWithoutFeeds's.
+        for: 12h
+        keep_firing_for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv has served zero streams from every source for over 12h, so the site shows nothing"
+          description: "sum(tv_f1_streams_served) has been 0 across all sources for twelve hours, which is the hold this rule actually carries. Measured over 284 healthy extraction runs (2026-08-18..08-23, midweek) this never once happened, so treat it as every upstream extractor being broken rather than a quiet period. Check tv_f1_source_last_extraction_ok per source to see whether they are raising or returning empty, then `homelab logs query '{namespace=\"tv\"} |= \"Extraction run complete\"'`. The tv Watcher reports only Channels with no smooth Feed (its health card is https://tv.viktorbarzin.me/admin/channels), and watches F1 Live only from 60 minutes before a session, so between race weekends nothing else reports this."
+      # Without this every other rule in the group evaluates nothing and
+      # goes quiet, which is the same silence the ten-day outage had.
+      # sum() over an empty vector returns NO series rather than 0, so
+      # F1AllSourcesDry cannot fire when the endpoint disappears — only
+      # this can. Causes worth expecting: /metrics removed or renamed, the
+      # scrape job misconfigured, or the Worker pod (the single tv
+      # pod before ADR-0029) not running. The scrape reads pods directly, so
+      # Anubis is not in its path.
+      #
+      # 30m matches ScrapeTargetDown's hold so a dead pod produces one
+      # alert rather than two at different times.
+      #
+      # Anchored on the extraction timestamp, NOT on tv_f1_streams_served.
+      # If the backend omits a source's gauge while that source is dry,
+      # then tv_f1_streams_served vanishes entirely when everything is dry —
+      # and keying on it would report a healthy pod as a missing endpoint
+      # while the real fault (nothing being served) went unnamed. The
+      # extraction timestamp is a single unlabelled gauge that is always
+      # exposed, so its absence means the exposition itself is gone.
+      - alert: F1MetricsMissing
+        expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role="control"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv /metrics has returned nothing for 30m — every F1 stream alert is now blind"
+          description: "Prometheus has no tv_f1_extraction_last_run_timestamp_seconds series at all, so F1AllSourcesDry, F1ExtractionStalled, F1SourceStale, F1SourceExtractionErroring and F1ExtractionNotResolving are all evaluating nothing. The series is read from tv-control only (role=\"control\"), so either the tv-control pod is down (ScrapeTargetDown says so too) or /metrics moved. Confirm with `homelab k8s status tv` and a direct read of http://tv-control.tv.svc.cluster.local/metrics from in-cluster."
+      # The extraction loop itself stopping. Distinct from every source
+      # failing: the sources look frozen at their last values rather than
+      # empty, so nothing above notices while the site quietly serves
+      # yesterday's links.
+      #
+      # 7h, and the arithmetic behind it moved on 2026-09-18.
+      #
+      # This said "2h = 4 missed runs at the idle 30-minute cadence", which
+      # stopped being true when the cadence table grew phases. The idle
+      # interval is CHECK_INTERVALS[Phase.IDLE] = 10800s
+      # (tv/f1/session_clock.py), so 2h was BELOW one normal idle gap and
+      # the rule fired on healthy midweek behaviour: measured over the 30
+      # days to 2026-09-18, the 7200s condition held in 730 of ~8640 5-min
+      # samples, 8.4% of the time. 25200s held in 0 of them.
+      #
+      # 7h is a little over two missed idle cycles, so it still catches a
+      # scheduler that died while clearing every ordinary gap. The
+      # live-session cadence is 900s, so this stays loose by design during
+      # a session and should not fire on a slow run holding a chrome-fleet
+      # lease.
+      - alert: F1ExtractionStalled
+        # Same `> 0` guard as F1SourceStale, and for the same reason: this
+        # gauge reads 0 until the first extraction completes after a pod
+        # restart, so without it every deploy fires this instantly.
+        expr: |
+          (time() - tv_f1_extraction_last_run_timestamp_seconds{role="control"}) > 25200
+          and tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv has not run an extraction in {{ $value | humanizeDuration }} (>2 missed idle cycles)"
+          description: "The stream_extraction job on tv-control (3h idle, 15 min pre-session and live, server/roles/control/src/extraction/runner.ts in the tv repo) has not completed a run in over seven hours, so every stream the site is serving is stale and no new ones are being found. This is the scheduler, not the upstreams — check tv-control's logs (`kubectl -n tv logs deploy/tv-control`) for an exception that killed the job, and whether the pod restarted into a bad state."
+      # Per-source staleness, scoped to aceztrims ON PURPOSE.
+      #
+      # 6h, kept, with its arithmetic corrected on 2026-09-18.
+      #
+      # This claimed "6h = 12 consecutive dry cycles" and "two orders of
+      # magnitude above" the normal gap. Both were written against a
+      # 30-minute idle cadence that no longer exists: the idle interval is
+      # CHECK_INTERVALS[Phase.IDLE] = 10800s (tv/f1/session_clock.py), so
+      # 21600s is TWO idle cycles, not twelve.
+      #
+      # The threshold is nonetheless the right one, which is why it did not
+      # move. aceztrims still has the only measured around-the-clock
+      # baseline (284 of 284 runs over five midweek days returned its
+      # streams), and over the 30 days to 2026-09-18 its worst observed gap
+      # between successes was 12330s, 3.4h. So 6h is 1.75x the worst real
+      # gap and it held in 0 of ~8640 5-min samples. Widening it to a
+      # literal twelve cycles would be 36h, which fires no less often and
+      # costs 30 hours of detection latency on a source the repair agent
+      # fixes unattended.
+      #
+      # pitsport and streamed are deliberately NOT in this selector.
+      # pitsport publishes per session, so returning nothing between race
+      # weekends is CORRECT — a wall-clock staleness rule for it cannot
+      # tell "extractor broken" from "no F1 on" without a threshold wider
+      # than the summer break, which is too slow to be worth having. Their
+      # season-independent signal is F1SourceExtractionErroring below, and
+      # their in-session coverage is the Watcher's F1 Live gate and
+      # TvF1LiveWithoutFeeds. Add a source
+      # to this regex only once it has a measured around-the-clock
+      # baseline of its own.
+      #
+      # The `> 0` guard is load-bearing: the contract makes 0 mean "never
+      # succeeded", and time() - 0 is 56 years, so without it this fires
+      # instantly for any source that has not yet had a first success.
+      # severity=info ON PURPOSE. Asked directly on 2026-09-06, Viktor
+      # chose "repair silently, tell me only if the fix fails" for a
+      # single dead source while the site still plays. info routes to
+      # #alerts with repeat_interval 8760h, so this posts one line and
+      # never nags while the repair agent works, and source-fixer's own
+      # Slack message covers the case where that repair fails.
+      #
+      # Not removed altogether, because nothing else watches one source:
+      # the Watcher alerts on a Channel with no smooth Feed, and Sky
+      # Sports F1 stays up on its other sites' Feeds while one source is
+      # dead, so without this a source dying on a Tuesday is seen by
+      # nobody.
+      - alert: F1SourceStale
+        # The age must be the LEFT operand: `A and B` returns the samples
+        # of A, so with the operands the other way round $value renders the
+        # raw unix timestamp and the Slack line reads "dry for 56.7 years".
+        expr: |
+          (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"}) > 21600
+          and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"} > 0
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "tv source {{ $labels.source }} has produced no streams in {{ $value | humanizeDuration }} (normal gap is one 3h idle cycle; worst measured 3.4h)"
+          description: "This source publishes around the clock — measured 1-2 streams on every one of 284 extraction runs over 2026-08-18..08-23, including 02:00 UTC midweek — so six hours of nothing means its extractor or its upstream has changed. This is the shape aceztrims broke in on 2026-08-26, when the embed host swapped a base64 encodedUrl blob for a pair of XORed hex strings and the resolver returned nothing while the page still looked fine."
+      # The season-independent per-source check, and the one that catches
+      # what actually happened to pitsport: it rewrote its API, the old
+      # /v1/streams/live and /v1/streams/24h started 404ing, and the
+      # extractor raised. A source returning nothing can be correct at any
+      # hour; a source whose extraction attempt does not complete cannot.
+      #
+      # 2h = 4 consecutive failed cycles at the idle cadence. Upstreams
+      # rate-limit and time out transiently, so a single bad run must not
+      # page; four in a row is a change, not weather.
+      # severity=info ON PURPOSE. Asked directly on 2026-09-06, Viktor
+      # chose "repair silently, tell me only if the fix fails" for a
+      # single dead source while the site still plays. info routes to
+      # #alerts with repeat_interval 8760h, so this posts one line and
+      # never nags while the repair agent works, and source-fixer's own
+      # Slack message covers the case where that repair fails.
+      #
+      # Not removed altogether, because nothing else watches one source:
+      # the Watcher alerts on a Channel with no smooth Feed, and Sky
+      # Sports F1 stays up on its other sites' Feeds while one source is
+      # dead, so without this a source dying on a Tuesday is seen by
+      # nobody.
+      - alert: F1SourceExtractionErroring
+        expr: tv_f1_source_last_extraction_ok{role="control"} == 0
+        for: 2h
+        labels:
+          severity: info
+        annotations:
+          summary: "tv extractor for {{ $labels.source }} has been raising for 2h"
+          description: "This source's last four extraction attempts ended in an exception rather than returning a (possibly empty) list, so the site has lost it entirely. Unlike an empty result, this is wrong in any season — pitsport returning nothing between race weekends is normal, pitsport throwing is not. That is the exact 2026-09-05 failure: pitsport moved to /v1/live-now and 404'd the paths the extractor still asked for. Read the error in tv-control's logs (`kubectl -n tv logs deploy/tv-control`) before assuming the upstream is down."
+      # The gap the three rules above leave: a source that finds F1,
+      # recognises it, and still ends the run with nothing. Every rule so
+      # far reads the END of the funnel — served, cached, or an exception —
+      # and at the end those are all 0 whether the upstream had nothing,
+      # our F1 detector rejected everything, or resolution failed. All
+      # three look like a quiet Sunday.
+      #
+      # Added 2026-09-13, the day the middle stage broke and nothing said
+      # so. streamed.pk changed its `language` field from
+      # "English - Sky Sports F1" to a bare "English"; the series regex had
+      # only ever been matching the broadcaster's brand, so both English
+      # feeds of the Spanish GP stopped being recognised as Formula 1 and
+      # the site served one aceztrims channel through a live race. sum() was
+      # 1, not 0, so F1AllSourcesDry stayed quiet; F1SourceStale watches
+      # aceztrims alone; the extractor raised nothing. Viktor noticed by
+      # looking at the page.
+      #
+      # Metric contract (tv/metrics.py, tv repo): the funnel is
+      # measured at two points per source. tv_f1_extraction_discovered is what
+      # the upstream offered before any series filtering — always non-zero
+      # for streamed, whose motorsport endpoint carries NASCAR and rally
+      # year-round. tv_f1_extraction_matched is how many of those the
+      # extractor recognised as F1 and tried to serve. Neither is
+      # zero-filled: an extractor that does not report its funnel emits no
+      # series rather than a standing 0, so this rule only ever speaks for
+      # sources that actually measure themselves.
+      #
+      # Why match and not discovered. `discovered > 0 and cached == 0` is
+      # equally an ordinary Tuesday — five NASCAR candidates, no F1, cache
+      # correctly empty — and would fire most days of the year until
+      # someone muted it. `matched > 0` is only true when we believe F1 is
+      # there, which makes the rule silent between race weekends without
+      # needing a calendar gate.
+      #
+      # 2h = 4 idle cycles, matching F1SourceExtractionErroring. Resolution
+      # leans on a shared chrome-fleet lease and a third-party embed host,
+      # so single-cycle failures are expected and must not page.
+      - alert: F1ExtractionNotResolving
+        expr: |
+          tv_f1_extraction_matched{role="control"} > 0
+          and on(source) tv_f1_streams_cached{role="control"} == 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv found {{ $value }} F1 stream(s) from {{ $labels.source }} and could not turn any of them into a playable one for 2h"
+          description: "Discovery and F1 detection both worked — this source recognised Formula 1 — and nothing reached the cache, so the failure is in resolution: the browser capture returned no playlist, or every candidate resolved to something unplayable. Check `homelab logs query '{namespace=\"tv\"} |= \"yielded a playlist\"'` for the capture's own count, then whether chrome-fleet is leasing (`homelab k8s status chrome-service`). A dead embed host after a session ends is the benign case and clears itself; four consecutive cycles during a race weekend is not. Compare tv_f1_extraction_discovered against tv_f1_extraction_matched to rule out a detection problem instead."
+      # The last stage of the funnel, and the one no rule watched: streams
+      # cached and none of them served. Added 2026-09-18 from the live
+      # streaming audit.
+      #
+      # F1ExtractionNotResolving above stops at the cache. Past it the
+      # verifier can still reject every candidate, and when it does the
+      # exposition reads cached > 0 with served == 0 while the site shows
+      # an empty list. Nothing in this group spoke for that shape:
+      # F1AllSourcesDry needs every source at zero AND fires on 12h,
+      # F1SourceStale watches aceztrims alone, and the extractor raises
+      # nothing because it did its job.
+      #
+      # SITE-WIDE, deliberately, and not the per-source `and on(source)`
+      # form the audit first proposed. Measured before writing it: the
+      # per-source condition held for `streamed` in 1091 of 2012 5-min
+      # samples over 7 days, 54% of the time, because that source
+      # habitually caches candidates the verifier then rejects. An alert
+      # true half the time is an alert someone mutes. The site-wide form
+      # held in 26 of ~8640 samples over 30 days and in none at all over
+      # the last 7, so it speaks only when the whole site has candidates
+      # and is serving nobody.
+      #
+      # 30m is five idle scrapes and well inside one 10800s extraction
+      # cycle, so a verifier that comes back on the next pass is not
+      # reported. The `or on() vector(0)` on the served side is the same
+      # defence F1AllSourcesDry carries: sum() over an empty vector returns
+      # no series rather than 0.
+      #
+      # GATED on the calendar since 2026-12-10 (Viktor): a stream nobody
+      # will watch soon does not matter, so the rule speaks only when a
+      # session is at most 30h away, running, or just ended (phases
+      # weekend, pre_session, live, post_session). In idle and off_season
+      # it stays quiet whatever the verifier says. max() for the same
+      # reason TvPlaybackFailing uses it: one series per phase.
+      - alert: F1ZeroSupply
+        expr: |
+          sum(tv_f1_streams_cached{role="control"}) > 0
+          and on() (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
+          and on() (max(tv_f1_schedule_phase{phase=~"weekend|pre_session|live|post_session"}) == 1)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv has {{ $value }} stream(s) cached and is serving none of them, with an F1 session near"
+          description: "Extraction found streams and verification rejected all of them, so the site lists nothing while the pipeline reports itself healthy. This is the stage past F1ExtractionNotResolving: the cache has entries and tv_f1_streams_served is 0 across every source. Check what the verifier is rejecting with `homelab logs query '{namespace=\"tv\"} |= \"candidate(s) rejected\"' --since 1h`, which names the HTTP status per candidate. A whole-site rejection usually means the upstreams rotated a token format or an origin started refusing our egress, not that six independent streams died at once."
+      # The daily source probe stopping. Added 2026-11 with the probe (tv
+      # plan 2026-11-01-f1-channels-build, decision 9). Once a day at
+      # 06:00 UTC the Worker asks each dormant extractor's upstream whether
+      # it answers in the shape the extractor reads, and files a
+      # `channel-source` issue for source-fixer when one starts to. A probe
+      # that has stopped running looks exactly like every dormant site
+      # staying dead, so this is the only thing that tells them apart.
+      #
+      # 129600s is 36 hours: one missed daily run plus 12 hours, past a
+      # Worker restart across 06:00 and short of a second missed run.
+      #
+      # The `> 0` guard is not in the design's expression and was added
+      # for the same reason F1SourceStale carries one: a gauge the Worker
+      # has not set since it started exports 0, and time() - 0 is 56
+      # years, so without it every Worker restart outside 06:00 would fire
+      # this an hour later. The cost is that a Worker restarted before its
+      # first run says nothing until that run. Seeding the gauge at start
+      # from the last run the Worker stored (tv:v1:source-probe) would
+      # close that window.
+      - alert: TvSourceProbeStale
+        expr: |
+          (time() - tv_source_probe_last_run_timestamp_seconds{role="control"}) > 129600
+          and tv_source_probe_last_run_timestamp_seconds{role="control"} > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv daily source probe has not run for {{ $value | humanizeDuration }}"
+          description: "tv-control's source_probe job (daily at 06:00 UTC, server/roles/control/src/sources/probe.ts in the tv repo) has not completed a run in over 36 hours, so a dormant F1 site that starts answering again would not be noticed and nothing dispatches source-fixer for it. Check tv-control's log for the job with `homelab logs query '{namespace=\"tv\"} |= \"source_probe\"' --since 48h`, and the last run it recorded: the contract call SourceService.GetSourceProbe as an admin. SourceService.RunSourceProbe with dry set runs it now without filing."
+      # F1 Live on air with no Feed at all. Added 2026-11 with F1 Live
+      # (tv plan 2026-11-01-f1-channels-build). F1 Live is the Channel
+      # whose Feeds are the per-session streams (streamed, ppv); it is
+      # listed from 30 minutes before a session to 30 minutes after it.
+      # The Watcher already files an issue at T-30 minutes when F1 Live
+      # has no Feed; this is the floor under it, in case the Watcher is
+      # down or its issue could not be filed.
+      #
+      # rehearsal="0" keeps an admin rehearsal out of it: a rehearsal runs
+      # with whatever streamed and ppv list at the time, and its alerts are
+      # drills. max() because more than one pod may report the on-air
+      # gauge; the `or on() vector(0)` covers tv_f1_live_feeds emitting no
+      # series when F1 Live has no Feed, since sum() over an empty vector
+      # returns no series rather than 0.
+      #
+      # 20m: F1 Live goes on air 30 minutes before the session, so this
+      # fires about 10 minutes before lights out at the earliest, after
+      # the extraction cadence (900s pre-session) has had two runs to find
+      # a stream.
+      #
+      # Not while Sky Sports F1 plays (2026-11-06, Viktor): it carries every
+      # session in English, so an empty F1 Live then leaves the session
+      # watchable. Brazil FP1 fired this and the Watcher's sev2 issue
+      # (viktor/infra#167) with Sky Sports F1 up the whole time, because
+      # streamed.pk has closed and ppv listed the session at T-29 minutes.
+      # tv_watcher_channel_up is the Watcher's own up gauge (a Feed played
+      # in the last 2 minutes); the `or on() vector(0)` keeps the rule a
+      # floor when the Watcher is down and exports nothing.
+      - alert: TvF1LiveWithoutFeeds
+        expr: |
+          max(tv_f1_live_on_air{rehearsal="0"}) == 1
+          and on() (sum(tv_f1_live_feeds) or on() vector(0)) == 0
+          and on() (max(tv_watcher_channel_up{channel="sky-sports-f1"}) or on() vector(0)) == 0
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv F1 Live is on air with no Feed and Sky Sports F1 is down, for 20m"
+          description: "A session is on (tv_f1_live_on_air), F1 Live has no Feed from any site, and the Watcher sees Sky Sports F1 down too, so the F1 group has no English stream of the session. Check what extraction found with `homelab logs query '{namespace=\"tv\"} |= \"Extraction run complete\"' --since 1h`, and whether F1 detection or English-only rejected the session's streams. The Watcher files a `channel-source` issue for f1-live at T-30 minutes when it has no Feed; look for it on viktor/infra before filing another."
+      # Playback failing at the client, which no rule watched either.
+      #
+      # ADR-0003 decided against alerting on client-reported playback,
+      # because a counter fed by browsers is attacker-writable and noisy,
+      # and that reasoning still holds for the general case. This amends it
+      # rather than reverses it: the rule is GATED on the calendar phase,
+      # so it can only speak during pre-session and live, which is the one
+      # window where a burst of client fatals means the thing Viktor is
+      # about to watch is broken and nothing else will say so in time.
+      # Between sessions it is inert whatever the clients report, so the
+      # noise ADR-0003 was avoiding stays out.
+      #
+      # Threshold measured against 30 days of real data before writing it:
+      # `sum(increase(tv_playback_fatal_errors_total[15m]))` peaked at 35.4,
+      # the ungated `> 5` condition held in 17 of ~8640 5-min samples, and
+      # the phase-gated one in 6. So it can fire, it has room above the
+      # routine, and it is not going to talk during a quiet Tuesday.
+      #
+      # max() on the guard rather than a bare selector: tv_f1_schedule_phase
+      # is one series per phase, so an unaggregated `== 1` would match the
+      # live series and the pre_session series separately and the `and on()`
+      # would find no shared label set.
+      - alert: TvPlaybackFailing
+        expr: |
+          sum(increase(tv_playback_fatal_errors_total[15m])) > 5
+          and on() (max(tv_f1_schedule_phase{phase=~"live|pre_session"}) == 1)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "tv clients reported {{ $value | printf \"%.0f\" }} fatal playback errors in 15m during a session"
+          description: "Playback is dying outright on viewers' devices while a session is on. Break it down by site, device and rung with `sum by (site, device, rung) (increase(tv_playback_fatal_errors_total[15m]))` before touching anything: one site failing is a source problem and the answer is to switch feeds, every site failing on one device class is ours. This rule is calendar-gated by design (ADR-0003), so it says nothing between sessions no matter what clients report."
+      # Added 2026-10-09. The live quality ladder did not start on the
+      # strmd.st source from 2026-09-12 to 2026-10-09: the provider moved its
+      # segments behind a fake WebP header, the relay only stripped a fake
+      # PNG one, and ffmpeg exited "Invalid data found when processing
+      # input". Browsers kept playing the source, so every phone quietly
+      # got full quality and the only sign was a log line.
+      #
+      # Not calendar-gated, unlike TvPlaybackFailing. That rule reads
+      # client telemetry (ADR-0003); this counter is server-side and moves
+      # only when a viewer asks for the ladder. The 30 days of failure logs
+      # before this rule put the peaks in live (2026-10-04, 324 in an hour),
+      # post_session (2026-10-09, the one a viewer reported) and idle
+      # (2026-09-25/26), so a live|pre_session gate would have missed two
+      # of the three.
+      #
+      # Threshold: healthy days show isolated failures, 1-2 per 15m at
+      # most, counted per waiting client in the logs. The counter counts
+      # once per encoder, which is fewer. More than 3 in 30m is a source
+      # the ladder cannot read, not a hiccup.
+      - alert: TvLadderStartFailing
+        expr: |
+          sum(increase(tv_transcode_start_failures_total[30m])) > 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv live quality ladder failed to start {{ $value | printf \"%.0f\" }} times in 30m"
+          description: "Viewers who asked for 540p/360p are being sent back to the full-quality source. Read the reason off the encoder's stderr: `homelab logs query '{namespace=\"tv\"} |~ \"transcode: .* (exited rc=|produced nothing)\"' --since 1h`. 'Invalid data found when processing input' usually means a provider changed how it disguises segments (see Disguised segment in tv's CONTEXT.md); run ffprobe in the pod against the /proxy URL to see what ffmpeg thinks the segment is. reason=timeout with no exits points at the encoder or the GPU instead."
+      # Added 2026-10-10 with tv's Member sign-in (ADR-0021). The
+      # app asks Authentik whether a signed-in Member is still in
+      # "TV Users" each time the site loads in their browser and each time
+      # one of their TVs launches. When Authentik does not answer, the last
+      # known answer stands so nobody is locked out, which also means a
+      # person removed from the group keeps access until a check gets
+      # through. This rule is how that window gets noticed.
+      #
+      # Threshold: checks run only on a page load or a TV launch, a few
+      # dozen a day in this household, so three failures in half an hour
+      # is a pattern rather than one dropped request.
+      - alert: TvMembershipCheckUnreachable
+        expr: |
+          sum(increase(tv_membership_check_total{outcome="unreachable"}[30m])) >= 3
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv could not reach Authentik for {{ $value | printf \"%.0f\" }} membership checks in 30m"
+          description: "Signed-in Members and their TVs are being admitted on their last known TV Users membership. Find the reason with `homelab logs query '{namespace=\"tv\"} |= \"membership\"' --since 1h`. A 401 or 403 from Authentik means the svc-tv API token (infra stacks/tv/members.tf) was revoked or lost its role; a timeout means Authentik itself is down."
+      # Added 2026-10-16. The viewing record (tv ADR-0014) drops a
+      # beat rather than make a viewer wait, and until now counted each
+      # drop only on its admin page. On 2026-10-15 the record looked dead
+      # for hours and nothing outside that page could say whether beats
+      # were being written or dropped. (That evening it was neither: the
+      # rows were on pg-cluster-v18 and the reads went to the frozen PG16
+      # cluster.) tv_viewing_beats_written_total now answers the first
+      # question; this rule covers the second.
+      #
+      # reason="rate" is excluded: it is a client beating faster than one
+      # write per ten seconds with nothing new, and those rows are not
+      # lost. Every other reason is a beat that will never be a row.
+      #
+      # Threshold: one failed write rests the recorder for 30 s, which
+      # drops one or two beats per viewer at a 20 s beat. More than 10 in
+      # 30m is several failures or a sustained outage, not one hiccup. A
+      # database down for 30 minutes with two viewers is about 180.
+      - alert: TvViewingRecordDropping
+        expr: |
+          sum(increase(tv_viewing_beats_dropped_total{reason!="rate"}[30m])) > 10
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv dropped {{ $value | printf \"%.0f\" }} viewing beats in 30m"
+          description: "Viewing beats are not reaching Postgres. Split by reason with `sum by (reason, pod) (increase(tv_viewing_beats_dropped_total[30m]))`. error and cooloff mean writes are failing: read `homelab logs query '{namespace=\"tv\"} |= \"[viewing] could not\"' --since 1h`. in-flight means writes are slow to return. cap or playback-cap means a client is looping. To confirm rows are landing, read the database the apps use: `homelab k8s db pg-cluster --db tv -- \"select max(at) from viewing_beats\"` (CLI v0.27.2 or later follows the postgresql Service)."
+      # The tv Watcher's download over its budget. Added 2026-10-16.
+      # The plan and ADR-0044 give the Watcher 45 Mbit/s of the house
+      # downlink (which averages 214 Mbit/s) while Feeds learn; it was 30
+      # until 2026-10-18. Before the
+      # budget it measured about 51 Mbit/s around the clock and 86-90 after
+      # restarts. The Watcher now holds its full watches to
+      # WATCHER_DOWNLOAD_BUDGET_MBPS by its own measured rates and exports
+      # that budget, so this compares what the Watcher's reads actually
+      # receive with 1.2 times it.
+      # Since 2026-12-08 the left side is tv_watcher_received_bytes_total,
+      # the body bytes the Watcher's reads receive (home and UK exit), not
+      # tv-control's container receive counter, which also carries
+      # extraction, scrapes and database traffic (tv plan
+      # 2026-12-08-finish-the-rewrite).
+      # `or on() vector(45)` keeps the rule working if the gauge is missing;
+      # keep it equal to WATCHER_DOWNLOAD_BUDGET_MBPS in watcher.tf.
+      # The 30m rate and 30m hold leave out the minutes after a restart,
+      # when unmeasured Feeds are costed at an estimate.
+      # Since 2026-12-02 the gauge reads 45 in an F1 window and 15 outside
+      # (tv ADR-0044, Spot checks); the threshold takes the gauge's 30m
+      # max so the 30m rate of a window that just ended does not fire.
+      - alert: TvWatcherDownloadOverBudget
+        expr: |
+          sum(rate(tv_watcher_received_bytes_total[30m])) * 8 / 1e6
+          > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Watcher is downloading {{ $value | printf \"%.0f\" }} Mbit/s, over its budget"
+          description: "The Watcher's reads (tv_watcher_received_bytes_total) have received more than 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/typescript.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in the tv repo's server/roles/control/src/watcher/plan.ts misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
+      - alert: TvCloudflareProfileStale
+        # Added 2026-11-09 with the Cloudflare cache profile (tv/cf_cache.py,
+        # job cf_cache_profile, one Edge every 5 minutes; tv ADR
+        # 2026-11-09-presses-record-a-start-timeline and the tv-streaming
+        # dashboard). Without it the hit ratio panels quietly stop moving.
+        expr: |
+          (max(tv_cf_scrape_ok) < 1)
+          or (time() - max(tv_cf_window_end_timestamp_seconds) > 1800)
+          or absent(tv_cf_window_end_timestamp_seconds)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Cloudflare cache profile has not updated for 30 minutes"
+          description: "The cf_cache_profile job on tv-control has failed its Cloudflare analytics query (tv_cf_scrape_ok 0) or its newest window is over 30 minutes old. Check tv-control's logs for cf_cache, and that Secret tv-cloudflare-analytics (stacks/tv/cloudflare-analytics.tf) still holds a token Cloudflare accepts. The free plan allows 300 analytics queries per 5 minutes."
+      - alert: TvPreloadOverBudget
+        # Added 2026-11-09 with Server preload (tv ADR
+        # 2026-11-09-presses-open-from-a-server-preload): 40 Mbit/s of the
+        # Sofia line for all preloads together.
+        expr: |
+          max(tv_preload_mbps) > on() 1.2 * (max(tv_preload_budget_mbps) or on() vector(40))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Server preload is downloading {{ $value | printf \"%.0f\" }} Mbit/s, over its budget"
+          description: "tv_preload_mbps has stayed above 1.2 times tv_preload_budget_mbps for 30 minutes. The preloader (tv/server_preload/, job channel_preload) should admit Feeds only within the budget; compare tv_preload_admitted_mbps and tv_preload_feeds. A Feed whose real bitrate is far above its measured one is the usual cause."
+      - alert: TvCloudflareWarmOverCap
+        # Added 2026-11-09 with Cloudflare warming of preloaded segments (tv
+        # ADR 2026-11-09-channel-starts-in-three-seconds): it spends the
+        # house upload, about 150 Mbit/s, so it has a cap of its own.
+        expr: |
+          max(tv_preload_cf_warm_upload_mbps) > on() 1.2 * max(tv_preload_cf_warm_cap_mbps)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Cloudflare warming is uploading {{ $value | printf \"%.0f\" }} Mbit/s, over its cap"
+          description: "tv_preload_cf_warm_upload_mbps has stayed above 1.2 times tv_preload_cf_warm_cap_mbps for 30 minutes. Warming sends each preloaded segment through the Cloudflare tunnel once; check tv_preload_cf_warms_total and tv_preload_feeds for a Feed being warmed more than once."
+      - alert: TvTranscoderOnCpu
+        # Added 2026-12-08 (tv plan 2026-12-08-finish-the-rewrite). The
+        # Transcoder chooses its ladder encoder at start-up and exports it
+        # as tv_transcode_encoder. x264 means ffmpeg saw no usable GPU, so
+        # live ladders encode on the CPU and fall behind realtime. On
+        # 2026-12-08 a Bun.file().exists() check on the NVIDIA device
+        # nodes (fixed in tv 43c383c5, released at 29cc7536) sent every
+        # ladder to the CPU with no alert. tv_capacity_gpu_utilisation is
+        # not a proxy: an idle card reads 0 too. 5 minutes is past a
+        # pod's start-up.
+        expr: |
+          max(tv_transcode_encoder{encoder="x264"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Transcoder is encoding ladders on the CPU"
+          description: "A tv-transcoder pod chose libx264 at start-up, so live ladders encode on the CPU and fall behind. Find the pod with `max by (pod) (tv_transcode_encoder{encoder=\"x264\"})`. Its log says why: `homelab logs query '{namespace=\"tv\"} |= \"no GPU visible\"' --since 1h`. Check that the pod sees /dev/nvidia0 and /dev/nvidiactl (`kubectl -n tv get pods -l role=transcoder`, then `kubectl -n tv exec <pod> -- ls -l /dev/nvidia*`), that it holds its GPU resource in stacks/tv/typescript.tf, and that `ffmpeg -hide_banner -encoders` there lists h264_nvenc. On 2026-12-08 the device check itself was wrong (Bun.file().exists() on a device node, fixed in tv 43c383c5). TRANSCODE_ENCODER=x264 set on purpose also fires this."
+      - alert: TvRecorderDown
+        # Added 2026-11-08 with the Recorder (tv docs/design/2026-11-08-recordings.md).
+        # The Recorder archives every Channel a Recording asks for; while it is
+        # down, every running Recording has a gap and Timeshift stops at the
+        # moment it went. One replica that rolls with overlap, so a release
+        # never takes it to zero ready pods; 5 minutes is past any roll.
+        expr: |
+          max(up{job="tv",role="recorder"}) < 1 or absent(up{job="tv",role="recorder"})
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv Recorder has been down for 5 minutes"
+          description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is tv-recorder in stacks/tv/typescript.tf. Recordings that ran through the outage show their gap in the Recordings list."
+      - alert: TvRelayUpstreamFailing
+        # Added 2026-09-11, when AnubisChallengeStoreErrors was narrowed to
+        # 500 and stopped reporting these. /relay and /proxy fetch segments
+        # from third-party origins, and tv answers 502 when one of
+        # them refuses. A few of those a day is the normal state of a
+        # grey-market source, so this alerts on a SUSTAINED rate rather than
+        # on any single failure.
+        #
+        # Threshold from the 7-day distribution of this service's own 502
+        # rate: p50 0, p99 0.033, max 0.833 req/s. 0.3 for 15m sits well
+        # above the routine hiccup and below a full source outage, which
+        # takes every segment request with it. Warning, not critical: the
+        # site stays up on its other sources, and F1AllSourcesDry covers
+        # the case where none are left.
+        expr: |
+          sum(rate(traefik_service_requests_total{service=~"tv-tv-80@kubernetes|tv-tv-video-.*@kubernetescrd",code=~"50[24]"}[5m])) > 0.3
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv relay failing upstream ({{ $value | printf \"%.2f\" }} req/s of 502/504 for 15m)"
+          description: "Segment fetches through /relay or /proxy are erroring at a sustained rate, so one of the stream sources is refusing requests rather than hiccupping. Confirm which with `homelab k8s logs tv --since 30m | grep 'Upstream segment returned'` — the warning names the upstream host. A single source failing is expected between sessions; all of them failing shows up as F1AllSourcesDry."
+      # The replay library filling up. Added 2026-09-11 because a refusal
+      # was not just unalerted, it had no signal at all: neither a metric
+      # nor a log rule that survived its own dedupe, so the first anyone
+      # would hear of a full library is a race session that never appears
+      # on the site.
+      #
+      # DEPENDENCY, and the reason this rule may sit inert for a while:
+      # tv_f1_library_used_bytes and tv_f1_library_cap_bytes DO NOT EXIST YET.
+      # They are being added to tv's tv/metrics.py alongside
+      # this change. Until that ships, both selectors match nothing, the
+      # expression returns no series, and the rule is silent — verified
+      # 2026-09-11 by evaluating it against live Prometheus, which parsed it
+      # and returned an empty result. Prometheus does not reject a rule that
+      # names a metric nobody exports, so this costs nothing while it waits.
+      # If the gauges land under different names, THIS is the rule to fix.
+      #
+      # 0.70 AND NOT 0.85, which is the number a disk-fill alert would
+      # normally use. The unit that matters here is a session, not a
+      # percentage. Measured in-pod 2026-09-11, the library holds three
+      # sessions at 56.91 GB, and each session is its mp4 plus its ladder:
+      # 21.24 GB, 17.84 GB and 17.83 GB. Against the cap now set in
+      # stacks/tv/main.tf (180 GiB = 193.3 GB) one largest-session is
+      # 11% of the cap, so 0.85 leaves 16% — one and a half sessions, less
+      # than half a weekend, and not enough warning to do anything about it.
+      # 0.70 leaves 58 GB, which is two full sessions plus room to think.
+      #
+      # The `cap_bytes > 0` guard is load-bearing rather than tidy: a gauge
+      # that reads 0 before the library has initialised would make the
+      # division +Inf, and +Inf > 0.70 fires instantly on every pod start.
+      #
+      # severity=warning, not critical. A full library refuses NEW arrivals
+      # and breaks nothing that is already there, so it needs someone to
+      # look before the next session lands, not a page. 6h damps the
+      # sawtooth a conversion writing and a ladder building produce.
+      - alert: F1LibraryFilling
+        expr: |
+          (tv_f1_library_used_bytes{role="control"} / tv_f1_library_cap_bytes{role="control"}) > 0.70
+          and tv_f1_library_cap_bytes{role="control"} > 0
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "tv replay library is {{ $value | humanizePercentage }} full — new sessions will be refused soon"
+          description: "The converted-replay library is past 70% of REPLAY_LIBRARY_CAP_GB. Two things free space on their own: expiry deletes every session raced more than 14 days ago (hourly tv-control job replay_expire, REPLAY_LIBRARY_EXPIRE_AFTER_DAYS, tv ADR 2026-11-08), and eviction deletes sessions untouched for 7 days when an arrival needs room. So this firing means the sessions raced in the last two weeks alone are near the cap, or expiry has stopped (look for '[library] expired' in the tv-control log). One session measures 17.8-21.2 GB (its mp4 plus its four-rung ladder) and a race weekend is five of them, so 70% is roughly two sessions of warning. Three things to check, cheapest first: `homelab k8s exec tv-control -n tv -- du -sh /data/replays-mp4` for what is actually held; whether the shared /srv/nfs pool has room, since 41 namespaces share it and PVFillingUp covers the volume itself; and whether the duplication is worth reclaiming — the v0 rung is a stream copy of the mp4 it was built from, measured at a 1.029 byte ratio, so about 41% of the library is the same video stored twice."

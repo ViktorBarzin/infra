@@ -55,7 +55,7 @@ resource "kubernetes_namespace" "langfuse" {
     name = local.namespace
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -511,11 +511,9 @@ module "ingress_ingest" {
   allow_local_access_only = true
   dns_type                = "internal"
   external_monitor        = false
-  # Machine clients only: no AI-crawler filter, no browser-sized rate limit,
-  # and the recorders need the upstream error body.
+  # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
   anti_ai_scraping        = false
   skip_default_rate_limit = true
-  skip_error_pages        = true
   homepage_enabled        = false
 }
 

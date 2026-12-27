@@ -164,7 +164,7 @@ compressed (92 uncompressed), so roughly 50 MB a day and 0.7 GB for the 14
 days kept. Memory: netsec-vector 54 MiB, goflow2 18 MiB, its sidecar 38 MiB;
 the ClickHouse pod 295 MiB.
 
-**Alerts** (lane `security`, `prometheus_chart_values.tpl`):
+**Alerts** (lane `security`, `alert_rules/application-health.yaml`):
 `NetsecVectorDown`, `NetsecSinkErrors`, `NetsecFlowsStale` (no row written to
 `flows` for 30 minutes), `NetsecEveStale` (the same for `eve`),
 `NetsecHaproxyStale` (no mail connection row for an hour),

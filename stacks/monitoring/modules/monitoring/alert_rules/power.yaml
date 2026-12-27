@@ -1,0 +1,228 @@
+groups:
+  - name: Power
+    rules:
+      - alert: OnBattery
+        expr: ups_upsSecondsOnBattery > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS on battery: {{ $value | printf \"%.0f\" }}s"
+      # Email to Viktor every 10 minutes while on battery (route
+      # email-viktor). upsOutputSource 5 = battery; the seconds counter is
+      # the second signal. for: 1m needs three 30s scrapes, so a sub-minute
+      # transfer, which the NAS already emails about, sends nothing here.
+      # Not an OnBattery inhibit target, so it keeps going in a PowerOutage.
+      - alert: UPSOnBatteryEmail
+        expr: count by (instance) (ups_upsOutputSource == 5 or ups_upsSecondsOnBattery > 0)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ with query "ups_upsEstimatedChargeRemaining" }}{{ . | first | value | printf "%.0f" }}{{ end }}% charge, {{ with query "ups_upsEstimatedMinutesRemaining" }}{{ . | first | value | printf "%.0f" }}{{ end }} min left'
+          description: 'Sofia UPS (ups.viktorbarzin.lan) is on battery. Input {{ with query "ups_upsInputVoltage" }}{{ . | first | value | printf "%.0f" }}{{ end }}V, load {{ with query "ups_upsOutputPercentLoad" }}{{ . | first | value | printf "%.0f" }}{{ end }}%, on battery for {{ with query "ups_upsSecondsOnBattery" }}{{ . | first | value | humanizeDuration }}{{ end }}. The NAS watchdog shuts the R730 down below 20 min left.'
+          notification_title: 'Sofia UPS on battery: {{ with query "ups_upsEstimatedChargeRemaining" }}{{ . | first | value | printf "%.0f" }}{{ end }}% charge, {{ with query "ups_upsEstimatedMinutesRemaining" }}{{ . | first | value | printf "%.0f" }}{{ end }} min left'
+          notification_resolved_title: "Sofia UPS is back on mains power"
+          notification_resolved_body: "Mains power is back; the UPS has stopped running on battery."
+      - alert: LowUPSBattery
+        expr: ups_upsEstimatedMinutesRemaining < 25 and on(instance) ups_upsInputVoltage < 150
+        for: 3m  # bumped from 1m for global scrape_interval=2m; snmp-ups job pinned to 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS battery low: {{ $value | printf \"%.0f\" }} min remaining (threshold: 25 min)"
+      - alert: PowerOutage
+        expr: ups_upsInputVoltage < 150
+        for: 3m  # bumped from 1m for global scrape_interval=2m; snmp-ups job pinned to 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Power outage - input voltage: {{ $value | printf \"%.0f\" }}V (threshold: <150V)"
+      # --- NAS power watchdog (scripts/server_safe_poweroff, code-xgcg) ---
+      # These fire once the fixed watchdog is deployed to the NAS and pushes
+      # to Pushgateway job=powercheck. Until it is deployed, only
+      # PowercheckWatchdogNeverReported fires (a deploy nudge).
+      - alert: PowercheckWatchdogNeverReported
+        expr: absent(powercheck_last_run_timestamp_seconds{job="powercheck"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS power watchdog has never pushed metrics — binary/Synology-task/pushgateway path not live yet"
+      - alert: PowercheckWatchdogStale
+        expr: time() - powercheck_last_run_timestamp_seconds{job="powercheck"} > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 6 missed 5-min cycles)"
+      - alert: PowercheckUnhealthy
+        expr: powercheck_up{job="powercheck"} == 0
+        for: 12m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS power watchdog cannot read iDRAC power-state and/or UPS SNMP — cannot protect the host"
+      - alert: PowercheckShutdownPostFailed
+        expr: powercheck_last_shutdown_error{job="powercheck"} == 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NAS watchdog GracefulShutdown POST FAILED — the shutdown safety path is broken"
+      - alert: PowercheckPowerOnPostFailed
+        expr: powercheck_last_poweron_error{job="powercheck"} == 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NAS watchdog power-On POST FAILED — the (now sole) power-on path is broken"
+      - alert: PowercheckShutdownIneffective
+        expr: powercheck_server_power_on{job="powercheck"} == 1 and (time() - powercheck_last_shutdown_attempt_timestamp_seconds{job="powercheck"}) > 300 and (time() - powercheck_last_shutdown_attempt_timestamp_seconds{job="powercheck"}) < 1800
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Watchdog issued a GracefulShutdown but the server is STILL ON — shutdown ineffective"
+      # Boot watchdog (spec 008): the same binary's boot mode. During a
+      # boot window the host's ssh wrapper may be down on purpose; outside
+      # one, a silent wrapper means the watchdog is blind to the next boot
+      # (key or host key changed, sshd down). Runbook:
+      # docs/runbooks/proxmox-host-restart.md, "The NAS watchdog".
+      - alert: PowercheckBootWatchdogBlind
+        expr: powercheck_boot_wrapper_up{job="powercheck"} == 0 and on() powercheck_boot_window_open{job="powercheck"} == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS boot watchdog cannot reach the R730's ssh wrapper outside a boot window: it would miss the next hung boot"
+      - alert: PowercheckBootReportStuck
+        expr: powercheck_boot_pending_posts{job="powercheck"} > 0 or powercheck_boot_pending_issues{job="powercheck"} > 0
+        for: 3h
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
+      - alert: PowercheckBootLogBlind
+        expr: powercheck_boot_lc_mark_age_seconds{job="powercheck"} > 7200 and on() powercheck_boot_wrapper_up{job="powercheck"} == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS boot watchdog has not read the iDRAC lifecycle log for 2h while the R730 answers: without it a hang before the network comes up gets no ForceRestart (see the NAS log)"
+      # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
+      # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
+      # under one alertname means Alertmanager (which groups by alertname)
+      # can batch them together, the inhibit-rule target lists cannot address
+      # one without the other, and a Slack line reading "[INFO]
+      # HighPowerUsage" does not say whether the server or the GPU is hot --
+      # only the summary text distinguished them. Both were live; the 6
+      # fire/resolve pairs in the 7 days to 2026-08-10 were all this one
+      # ("Server power: 322W"). Not in kured's alertFilterRegexp, so the
+      # rename does not change reboot gating.
+      #
+      # Threshold (Viktor, 2026-12-08): the hourly average above 320W. The
+      # R730's "System Board Pwr Consumption" reads about 294W in normal use,
+      # agent work included, so the old instant reading above 300W fired on
+      # an ordinary day. The 1h average smooths the 308-322W spikes that
+      # made it cross and clear; keep_firing_for holds one episode together.
+      - alert: ServerHighPowerUsage
+        expr: avg_over_time(r730_idrac_amperageProbeReading{amperageProbeLocationName="System Board Pwr Consumption"}[1h]) > 320
+        for: 15m
+        keep_firing_for: 2h
+        labels:
+          severity: info
+          subsystem: r730
+        annotations:
+          summary: "Server power: {{ $value | printf \"%.0f\" }}W averaged over 1h (threshold: 320W)"
+      - alert: UsingInverterEnergyForTooLong
+        expr: automatic_transfer_switch_power_mode > 0 and on() ups_upsEstimatedChargeRemaining < 80
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "On inverter with battery draining ({{ $value }}% charge) - may be stuck on inverter"
+      - alert: UPSAlarmsActive
+        expr: ups_upsAlarmsPresent > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS has {{ $value }} active alarm(s)"
+      - alert: UPSBatteryDegraded
+        expr: ups_upsBatteryStatus != 2
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS battery status abnormal ({{ $value }}, expected 2=normal)"
+      - alert: UPSOverloaded
+        expr: ups_upsOutputPercentLoad{upsOutputLineIndex="1"} > 80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "UPS load: {{ $value }}% (threshold: 80%)"
+      - alert: UPSOutputVoltageAbnormal
+        expr: ups_upsOutputVoltage{upsOutputLineIndex="1"} < 210 or ups_upsOutputVoltage{upsOutputLineIndex="1"} > 250
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "UPS output voltage: {{ $value }}V (expected 210-250V)"
+      - alert: ATSFault
+        expr: automatic_transfer_switch_fault != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ATS fault detected (value: {{ $value }})"
+      - alert: ATSPowerFault
+        expr: automatic_transfer_switch_power_fault != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ATS power fault detected (value: {{ $value }})"
+      # UNITS: automatic_transfer_switch_load_power_watts carries DECIWATTS
+      # despite its name. tuya_bridge passes the raw Tuya datapoint straight
+      # through (metrics_definition.py does `metrics[code].set(float(val))`
+      # with no scaling), and this device reports 0.1 W units.
+      # Confirmed 2026-08-10: the raw 1d average is 2218. Read as watts that
+      # is 2218 W from this one ATS, against a whole-house
+      # fuse_main_active_power averaging 0.651 kW (min 0.238 / max 4.061) --
+      # 3.4x the entire house, so the raw reading cannot be watts. The
+      # dashboards/ups.json "Current Consumption" panel already divides by 10
+      # for the same reason; this rule was the one consumer that did not, so
+      # it reported "ATS load: 3351W" for a real 335 W load.
+      # Dividing here keeps the trip point at the same 300 W of real load it
+      # has always had -- the threshold is deliberately unchanged, only the
+      # arithmetic and the message are corrected. The device's rated
+      # continuous capacity is not recorded anywhere in this repo; revisit
+      # the 300 W number once it is known.
+      # keep_firing_for: real load sits between p50 (262 W) and p90 (320 W),
+      # so 10m excursions crossed and cleared 32 times in 7 days = 64 Slack
+      # posts (fire + resolve). One post per episode now.
+      # Threshold raised 300W -> 380W on 2026-08-31. The measured load
+      # oscillates between ~165W and ~337W on a roughly 4-minute duty cycle,
+      # and the DAILY peak was 304-337W on each of the preceding 7 days
+      # (08-24 322, 08-25 315, 08-26 308, 08-27 304, 08-28 325, 08-29 328,
+      # 08-30 337). 300W therefore sat inside normal operation and the alert
+      # fired whenever the cycle happened to stay high for 10 consecutive
+      # minutes, which says nothing about the ATS. 380W is above the
+      # observed peak with margin, so a fire means the load genuinely grew.
+      - alert: ATSOverload
+        expr: (automatic_transfer_switch_load_power_watts / 10) > 380
+        for: 10m
+        keep_firing_for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "ATS load: {{ $value | printf \"%.0f\" }}W (threshold: 380W)"
+      - alert: ATSInputVoltageAbnormal
+        expr: automatic_transfer_switch_voltage_l1_volts < 200 or automatic_transfer_switch_voltage_l1_volts > 260
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ATS input voltage: {{ $value | printf \"%.0f\" }}V (expected 200-260V)"

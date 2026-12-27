@@ -18,7 +18,7 @@
 #
 # Implementation follows the alert-digest pattern: stock python:3.12-alpine,
 # pure-stdlib script from a ConfigMap, no pip/apk at runtime (memory id=559).
-# Alert: ShareLinkGeoStale (prometheus_chart_values.tpl) fires after two
+# Alert: ShareLinkGeoStale (alert_rules/application-health.yaml) fires after two
 # missed dailies.
 # =============================================================================
 
