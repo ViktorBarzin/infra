@@ -9690,14 +9690,18 @@ serverFiles:
             annotations:
               summary: "image-flipflop-detect hasn't reported in {{ $value | humanizeDuration }} — the image-ownership signal is stale, check the CronJob in monitoring"
       - name: Infra CI
-        # Is canonical infra CI applying? The infra-ci-status CronJob
-        # (stacks/ci-pipeline-health, every 30 minutes) reads Woodpecker repo
-        # 82's newest master push pipelines and pushes these to the
-        # Pushgateway (job="infra-ci-status"). Repo 82 is Forgejo viktor/infra,
-        # the registration whose push pipelines terragrunt-apply; repo 1 (the
-        # GitHub mirror) is always green and is not read.
+        # Is infra CI applying? Infra applies in an hourly Scheduled run
+        # (ADR-0064, cron ci-scheduled on Woodpecker repo 1). Two series feed
+        # these rules:
+        # - job="infra-ci-status": the infra-ci-status CronJob
+        #   (stacks/ci-pipeline-health, every 30 minutes) reads the newest
+        #   Scheduled runs and pushes the red streak, the last success and the
+        #   last finish of any status;
+        # - job="infra-ci-pending": each run pushes ci_pending_stacks and
+        #   ci_oldest_pending_seconds after it records the last good apply
+        #   (scripts/ci-apply-marker metrics).
         #
-        # From 2026-11-26 12:08 every repo-82 pipeline ended `error` at lint
+        # From 2026-11-26 12:08 every infra pipeline ended `error` at lint
         # time with no steps, so default.yml's notify-failure step never ran,
         # nothing applied for a day, and nothing alerted. A lint or config
         # error, a failed stack apply and a killed run all count as red;
@@ -9705,19 +9709,32 @@ serverFiles:
         # docs/runbooks/infra-ci-red.md.
         rules:
           - alert: InfraCIRed
-            # Two red in a row rides out one failed apply that the next push
-            # fixes; the 1h since the last success keeps a burst of quick
-            # pushes from firing before anyone could react.
+            # Two red Scheduled runs in a row: one failed apply is retried by
+            # the next hour. Or a stack still pending after 2 h: a run that
+            # stays green while one stack keeps failing (each run applies it
+            # again) or a run that silently applies nothing.
             expr: |
               max(infra_ci_red_streak{job="infra-ci-status"}) >= 2
-              and on()
-              (time() - max(infra_ci_last_success_timestamp_seconds{job="infra-ci-status"})) > 3600
+              or
+              max(ci_oldest_pending_seconds{job="infra-ci-pending"}) > 7200
             for: 5m
             labels:
               severity: critical
             annotations:
-              summary: 'Infra CI is red: the last {{ $value | printf "%.0f" }} master pushes on Woodpecker repo 82 failed, newest #{{ with query `max(infra_ci_newest_red_pipeline{job="infra-ci-status"})` }}{{ . | first | value | printf "%.0f" }}{{ end }}. Nothing applies from CI until this clears.'
-              description: 'The newest {{ $value | printf "%.0f" }} push pipelines on master of Woodpecker repo 82 (Forgejo viktor/infra) ended error, failure or killed, and none succeeded for over 1h (last success {{ with query `max(infra_ci_last_success_timestamp_seconds{job="infra-ci-status"})` }}{{ . | first | value | humanizeTimestamp }}{{ end }}). While this fires, master commits are not applied to the cluster. Read the error: GET https://ci.viktorbarzin.me/api/repos/82/pipelines/<n> and look at .errors (a lint or config error has no steps), else the failed step log. Runbook: docs/runbooks/infra-ci-red.md'
+              summary: 'Infra CI is red: {{ with query `max(infra_ci_red_streak{job="infra-ci-status"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }} Scheduled runs in a row failed (newest #{{ with query `max(infra_ci_newest_red_pipeline{job="infra-ci-status"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }}), and {{ with query `max(ci_pending_stacks{job="infra-ci-pending"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }} stack(s) are pending, the oldest for {{ with query `max(ci_oldest_pending_seconds{job="infra-ci-pending"}) or vector(0)` }}{{ . | first | value | humanizeDuration }}{{ end }}.'
+              description: 'Either the newest two Scheduled runs (cron ci-scheduled, Woodpecker repo 1) ended error, failure or killed, or a stack has stayed pending (failed in every run since) for over 2 h. While this fires, master is not fully applied to the cluster. Pending stacks: kubectl -n woodpecker get cm infra-last-applied -o yaml. The run: GET https://ci.viktorbarzin.me/api/repos/1/pipelines/<n> and look at .errors (a lint or config error has no steps), else the failed step log. Runbook: docs/runbooks/infra-ci-red.md'
+          - alert: InfraCIScheduledRunMissing
+            # The cron stopped firing, was disabled, or every run is stuck:
+            # nothing applies and InfraCIRed cannot see it. 2 h is two missed
+            # hours. 0 (no run in the window) counts as missing.
+            expr: |
+              (time() - max(infra_ci_last_finished_timestamp_seconds{job="infra-ci-status"})) > 7200
+            for: 10m
+            labels:
+              severity: critical
+            annotations:
+              summary: 'No infra Scheduled run has finished for {{ $value | humanizeDuration }}: master is not being applied'
+              description: 'No pipeline of the cron ci-scheduled on Woodpecker repo 1 finished in the last 2 h. Check the cron (GET https://ci.viktorbarzin.me/api/repos/1/cron, enabled and next_exec), the newest repo-1 pipelines, and the apply lock (kubectl -n woodpecker get cm infra-apply-lock -o yaml: a Scheduled run skips while a live pipeline holds it). The vault-woodpecker-sync job recreates the cron. Start one now: homelab ci run. Runbook: docs/runbooks/infra-ci-red.md'
           - alert: InfraCIStatusStale
             # Dead-man for the poller: a run that cannot read Woodpecker or
             # reach the Pushgateway pushes nothing, so the heartbeat ages.

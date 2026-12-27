@@ -1,53 +1,64 @@
-# Infra CI is red (InfraCIRed)
+# Infra CI is red (InfraCIRed, InfraCIScheduledRunMissing)
 
-`InfraCIRed` fires when the canonical infra CI stops applying. While it fires, commits on master are not applied to the cluster.
+Infra applies in an hourly **Scheduled run** (ADR-0064). `InfraCIRed` fires when those runs fail or a stack stays pending; `InfraCIScheduledRunMissing` fires when no run finishes at all. While either fires, master is not fully applied to the cluster.
 
 ## How it works
 
 ```
+cron ci-scheduled (Woodpecker repo 1, 7 * * * *) --> .woodpecker/default.yml
+  --after the marker save: PUT /metrics/job/infra-ci-pending--> Pushgateway
 CronJob infra-ci-status (ns ci-pipeline-health, */30)
-  --GET /api/repos/82/pipelines?branch=master&event=push--> woodpecker-server (in-cluster)
+  --GET /api/repos/1/pipelines?branch=master&event=cron--> woodpecker-server (in-cluster)
   --PUT /metrics/job/infra-ci-status--> Pushgateway --> Prometheus group "Infra CI"
 ```
 
-- Woodpecker repo 82 is Forgejo `viktor/infra`. Its push pipelines run `.woodpecker/default.yml`, the terragrunt apply of changed stacks. Repo 1, the GitHub mirror, runs the same file, but its apply is a forge-guard no-op and is always green, so the poller does not read it.
-- The poller is `stacks/ci-pipeline-health/files/infra_ci_status.py`. It reads the newest master push pipelines and pushes four gauges:
+- Woodpecker repo 1 is the GitHub registration of this repo, where the cron lives (`docs/architecture/ci-cd.md`, "Scheduled runs and Run now"). The cron is kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons`, `stacks/woodpecker/main.tf`).
+- The poller is `stacks/ci-pipeline-health/files/infra_ci_status.py`. It reads the newest runs of the cron `ci-scheduled` and pushes:
 
 | Metric | Meaning |
 |---|---|
-| `infra_ci_red_streak` | Newest pipelines in a row that ended `error`, `failure` or `killed`. `running` and `pending` count neither way, and neither does a `killed` pipeline that a newer push superseded (a newer pipeline was created within 120 s before it ended). A kill by timeout still counts. |
-| `infra_ci_last_success_timestamp_seconds` | When the newest successful pipeline finished. 0 when none is in the last 500. |
-| `infra_ci_newest_red_pipeline` | Number of the newest red pipeline, 0 when the streak is 0. |
+| `infra_ci_red_streak` | Newest finished runs in a row that ended `error`, `failure` or `killed`. `running` and `pending` count neither way. A run that skipped (apply lock held, Maintenance window) is green. |
+| `infra_ci_last_success_timestamp_seconds` | When the newest successful run finished. 0 when none is in the window. |
+| `infra_ci_newest_red_pipeline` | Number of the newest red run, 0 when the streak is 0. |
+| `infra_ci_last_finished_timestamp_seconds` | When the newest run finished, any status. 0 when none is in the window. |
 | `infra_ci_status_last_run_timestamp_seconds` | Heartbeat: the poller read Woodpecker and pushed. |
 
-- `InfraCIRed` (critical, re-pings every 6h): streak >= 2 and no success for 1h, for 5m.
-- `InfraCIStatusStale` (warning): no heartbeat for 30m, for 10m, or no series at all. `InfraCIRed` is blind while it fires.
+- Each run pushes, from the marker `woodpecker/infra-last-applied` (`scripts/ci-apply-marker metrics`): `ci_pending_stacks` and `ci_oldest_pending_seconds`, the age of the oldest stack still pending since it first failed.
+- `InfraCIRed` (critical): streak >= 2, or a stack pending for over 2 h, for 5m.
+- `InfraCIScheduledRunMissing` (critical): no run finished for 2 h, for 10m.
+- `InfraCIStatusStale` (warning): no heartbeat for 90m, for 10m, or no series at all. The other two are blind while it fires.
 - Tests: `tests/infra-ci-status.test.sh` (the poller, `promtool` on the rule group, shellcheck on the daily sweep).
 
-Why it exists: from 2026-11-26 12:08, every repo-82 pipeline ended `error` at lint time ("Insufficient trust level to use privileged mode", infra#226). A lint error creates no steps, so `default.yml`'s `notify-failure` step never ran, and nothing applied for a day before anyone noticed.
+Why it exists: from 2026-11-26 12:08, every infra pipeline ended `error` at lint time ("Insufficient trust level to use privileged mode", infra#226). A lint error creates no steps, so `default.yml`'s `notify-failure` step never ran, and nothing applied for a day before anyone noticed.
 
-## When it fires
+## When InfraCIRed fires
 
-1. Read the newest red pipeline. The alert names its number.
+1. See what is pending and read the newest red run. The alert names its number.
 
    ```sh
-   curl -s https://ci.viktorbarzin.me/api/repos/82/pipelines/<n> | python3 -c 'import json,sys; d=json.loads(sys.stdin.read(), strict=False); print(d["status"], d["errors"]); print([s["name"]+":"+s["state"] for w in d.get("workflows") or [] for s in w.get("children") or []])'
+   kubectl -n woodpecker get cm infra-last-applied -o yaml
+   curl -s https://ci.viktorbarzin.me/api/repos/1/pipelines/<n> | python3 -c 'import json,sys; d=json.loads(sys.stdin.read(), strict=False); print(d["status"], d["errors"]); print([s["name"]+":"+s["state"] for w in d.get("workflows") or [] for s in w.get("children") or []])'
    ```
 
    GETs need no token. The JSON can hold raw control characters, so parse it with `strict=False`.
 
 2. Match what you see:
 
-| What `.errors` and the steps show | Meaning | Next step |
+| What `.errors`, the steps and the marker show | Meaning | Next step |
 |---|---|---|
-| `.errors` is not empty, no workflows | Lint or config error. Nothing ran. | Fix the `.woodpecker/*.yml` file or the repo setting named in the message. Woodpecker lints every file in `.woodpecker/` on every pipeline. Repo settings are not in Terraform: `docs/architecture/ci-cd.md`, "Routing builds through Woodpecker". |
-| `could not load config from forge` or `pipeline definition not found` | The config fetch from Forgejo failed. | Woodpecker's Forgejo login or the network to Forgejo: `docs/agents/known-issues.md` (infra#116) and `docs/runbooks/woodpecker-onboard-forgejo-repo.md`. A pipeline that never fetched its config cannot be restarted; push again. |
-| A step failed | A stack apply failed. | Read the step log: `GET /api/repos/82/logs/<n>/<step id>`, where the step id is `.workflows[].children[].id`. The log lists `=== FAILED STACKS`. |
-| `killed` | It timed out (a kill by a newer push is not counted). | Read the step log for the stack that hung. A pipeline killed by a newer push loses nothing: the next one applies from the last good apply (`docs/architecture/ci-cd.md`, "Which stacks a push applies"). |
+| `.errors` is not empty, no workflows | Lint or config error. Nothing ran. | Fix the `.woodpecker/*.yml` file or the repo setting named in the message. Woodpecker lints every file in `.woodpecker/` on every pipeline. |
+| `could not load config from forge` | The config fetch from GitHub failed (repo 1 reads its config there). | The next hour retries; a GitHub outage clears by itself. Start one now with `homelab ci run`. |
+| A step failed, `=== FAILED STACKS` in the log | A stack apply failed. It stays in `pending` and every later run applies it again; Slack named it once, in the run where it first failed. | Read the step log: `GET /api/repos/1/logs/<n>/<step id>`, where the step id is `.workflows[].children[].id`. Fix the stack and land the fix; the next run applies it. |
+| Green runs, but `pending` keeps a stack and `ci_oldest_pending_seconds` grows | Same as above: the run is red only while that stack fails. | As above. |
+| `killed` | It ran out the 120-minute timeout, the Woodpecker server restarted, or someone stopped it. Nothing is lost: the marker moves only at the end, so the next run applies the range again. | Read the step log for the stack that hung. |
 
-3. While CI is red, apply by hand from the main checkout (`homelab tf apply <stack>`) for anything urgent, and commit as usual.
+3. While CI is red, apply by hand from the main checkout (`homelab tf apply <stack>`) for anything urgent, and commit as usual. A manual apply does not move the marker; the next run repeats it, which changes nothing.
 
-4. Once the cause is fixed, the next master push applies the stacks in its own diff only. Plan the stacks that changed while CI was red, and apply what shows a diff. The alert resolves after the poller sees a success (up to 30 minutes, plus one Pushgateway scrape).
+## When InfraCIScheduledRunMissing fires
+
+1. Is the cron there and enabled? `curl -s -H "Authorization: Bearer $(vault kv get -field=woodpecker_api_token secret/ci/global)" https://ci.viktorbarzin.me/api/repos/1/cron` must list `ci-scheduled` with `enabled: true` and a `next_exec` in the next hour. If not, run the sync now: `kubectl -n woodpecker create job --from=cronjob/vault-woodpecker-sync vws-now`.
+2. Is a run stuck? The newest repo-1 pipelines with `event: cron`. A run holding the apply lock makes every later one skip: `kubectl -n woodpecker get cm infra-apply-lock -o yaml` names the holder's pod. A lock whose pod is gone is taken over by the next run.
+3. Is a Maintenance window open? The runs skip green while one is, but the poller still sees them finish, so this alert does not fire for a window.
 
 ## When InfraCIStatusStale fires
 
