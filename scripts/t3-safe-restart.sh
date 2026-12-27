@@ -113,9 +113,9 @@ backup_user() {
   src="$(state_db "$u")"; [ -f "$src" ] || return 1
   ts="$(date +%Y%m%d-%H%M%S)"
   out="$BACKUP_DIR/$u"; dst="$out/state-prebump-$target-$ts.sqlite"
-  # Hidden temp name, renamed when complete: devvm-cleanup gzips every *.sqlite
-  # here but the newest, so a copy in progress next to t3-backup-state's must
-  # not match it (2026-11-12, see t3-backup-state.sh).
+  # Hidden temp name, renamed when complete: the retention globs here and in
+  # t3-backup-state.sh, and devvm-cleanup's gzip of day-old pre-bump copies,
+  # must never match a copy in progress (2026-11-12, see t3-backup-state.sh).
   tmp="$out/.state-prebump-$ts.partial"
   install -d -o "$u" -g "$u" -m700 "$out" 2>/dev/null || mkdir -p "$out"
   # One read snapshot, pages copied in file order. VACUUM INTO walks the b-tree

@@ -1765,9 +1765,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # traefik, immich-api, anubis...) and fired this as critical every
             # weekly upgrade. The exclusion is the pair (actor AND pods), so the
             # SA deleting Secrets or ConfigMaps still fires.
+            # system:kube-scheduler deleting PODS is also excluded (2026-12-27):
+            # those deletes are preemption, the designed load-shedding step
+            # (tier-4-aux and lower pods make room for protected pods when a
+            # node leaves; see ClusterCannotTolerateNonGpuNodeLoss, which is the
+            # capacity alert for it). On 12-27 a manual drain of k8s-node5
+            # (10:20-10:40) made the scheduler preempt 6-25 pods/60s across ~30
+            # namespaces, all events reason=Preempted. Its per-minute peak went
+            # over 5 on 7 of the 14 days to 12-27 (6, 7, 16, 13, 11, 11, 25), so
+            # this fired as critical whenever a node drained or rebooted. The
+            # scheduler deletes nothing but pods; the pair (actor AND pods)
+            # keeps any other delete under that identity firing.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

@@ -11,6 +11,7 @@ Design: docs/plans/2026-07-13-chrome-service-pool-design.md
 """
 import dataclasses
 import hmac
+import http.client
 import json
 import os
 import ssl
@@ -312,6 +313,21 @@ def create_failure(exc):
     if isinstance(exc, urllib.error.HTTPError):
         return (503 if exc.code == 403 and "exceeded quota" in _http_error_body(exc) else 500), False
     return 500, True
+
+
+def handler_failure(exc):
+    """(status, reason) for a request whose handler raised `exc`.
+
+    A Kubernetes API that did not answer, or answered 5xx, is the pool being
+    unavailable for a while: 503, which tv reads as "no lease". Anything
+    else is a broker fault: 500."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code >= 500:
+            return 503, "Kubernetes API unavailable"
+        return 500, "Kubernetes API refused the request"
+    if isinstance(exc, (urllib.error.URLError, OSError, http.client.HTTPException)):
+        return 503, "Kubernetes API unavailable"
+    return 500, "broker error"
 
 
 def _http_error_body(exc):
@@ -686,6 +702,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype="application/json", extra=None):
+        self._answered = True
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
@@ -716,6 +733,30 @@ class Handler(BaseHTTPRequestHandler):
         return next((w for w in workers_for(hub, list_workers()) if w["session"] == session), None)
 
     def do_GET(self):
+        self._always_answer(self._get)
+
+    def do_POST(self):
+        self._always_answer(self._post)
+
+    def _always_answer(self, handle):
+        """Run `handle` and make sure the caller gets an answer.
+
+        Every lease call reads the Kubernetes API. When it is down (an
+        apiserver restart refuses connections) a handler raises, and
+        socketserver then closes the socket with no answer, which a client
+        sees as a reset connection (infra#317). Answer 503 for that, or 500
+        for any other fault, and keep the traceback in the log."""
+        self._answered = False
+        try:
+            handle()
+        except Exception as e:
+            if self._answered:
+                raise  # the answer was on its way; the client went away
+            traceback.print_exc()
+            status, reason = handler_failure(e)
+            self._send(status, {"error": f"{reason}: {type(e).__name__}: {e}"})
+
+    def _get(self):
         path = self.path.split("?", 1)[0]
         if path == "/healthz":
             return self._send(200, b"ok", "text/plain")
@@ -749,7 +790,7 @@ class Handler(BaseHTTPRequestHandler):
         # static FleetView SPA
         return self._serve_static(path)
 
-    def do_POST(self):
+    def _post(self):
         path = self.path.split("?", 1)[0]
         hub = self._hub()
         if hub is None:

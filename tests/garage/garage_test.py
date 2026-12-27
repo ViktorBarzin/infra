@@ -357,7 +357,7 @@ class Garage(unittest.TestCase):
         key_id, secret = "GK" + secrets.token_hex(12), secrets.token_hex(32)
         conf = os.path.join(self.tmp, "app_buckets.json")
         with open(conf, "w") as f:
-            json.dump({"app-test": {"quota_bytes": 1000}}, f)
+            json.dump({"app-test": {"quota_bytes": 1000, "abort_incomplete_upload_days": 1}}, f)
         env_file = os.path.join(self.tmp, "app-keys.env")
         fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -377,6 +377,11 @@ class Garage(unittest.TestCase):
         self.assertNotIn(secret, r.stdout + r.stderr)
         info = self.api("GET", "/v2/GetBucketInfo?globalAlias=app-test")
         self.assertEqual(info["quotas"], {"maxSize": 1000, "maxObjects": None})
+        # The admin API answers the rule in the same JSON shape the script sends.
+        self.assertEqual(
+            info["lifecycleRules"],
+            [{"ID": "abort-incomplete-multipart-uploads", "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}],
+        )
         self.assertEqual(
             [(k["accessKeyId"], k["name"], k["permissions"]) for k in info["keys"]],
             [(key_id, "app:app-test", {"read": True, "write": True, "owner": False})],

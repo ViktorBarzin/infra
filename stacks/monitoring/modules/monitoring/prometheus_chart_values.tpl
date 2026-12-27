@@ -4088,6 +4088,28 @@ serverFiles:
             annotations:
               summary: "{{ with $labels.vg }}Thin pool {{ . }}/data{{ else }}{{ $labels.mountpoint }}{{ end }} on the PVE host fills in {{ $value | printf \"%.0f\" }} days on its {{ $labels.trend }} trend"
               description: "A linear trend, not a measurement: a one-off bulk write inside the window (a restore, a library filling to its cap) steepens it until the window moves past. Find what grew before freeing or growing anything. Runbook: docs/runbooks/proxmox-host.md, \"Storage forecast\"."
+          # The hours-scale companion. lvm_snapshot_thinpool_free_pct moves
+          # once a day, so StorageForecastFull cannot see a pool that fills
+          # overnight: on 2026-12-26/27 the Woodpecker builder left a 0.9 GB
+          # Retain volume per pipeline on sas/data, about 12 GB an hour, and
+          # the pool would have been full about 10 hours after it started.
+          # This reads the Proxmox exporter's storage figures (scraped every
+          # 5 min; for an lvmthin storage the used bytes are the thin pool's
+          # data). The value is hours until full on the last hour's slope.
+          # for: 2h is longer than the window, so one bulk write (a VM disk
+          # move of 32 GB took 15 min) leaves the window before the alert can
+          # fire, while a write that keeps going does fire. Replayed on the
+          # night of the leak it read 6 to 20 hours.
+          - alert: ThinPoolFillingFast
+            expr: |
+              (pve_disk_size_bytes{id=~"storage/pve/(sas-lvm|local-lvm)"} - pve_disk_usage_bytes{id=~"storage/pve/(sas-lvm|local-lvm)"})
+                / deriv(pve_disk_usage_bytes{id=~"storage/pve/(sas-lvm|local-lvm)"}[1h]) / 3600 > 0 < 24
+            for: 2h
+            labels:
+              severity: critical
+            annotations:
+              summary: "Proxmox storage {{ $labels.id }} fills in {{ $value | printf \"%.0f\" }} hours at the last hour's rate"
+              description: "Thin pool sas/data (sas-lvm) holds every database volume and local-lvm (pve/data) holds the VM disks and the sdc PVCs; when a thin pool is full, writes to every volume on it fail. Something has written steadily for 2 hours. Find the LV that grows (node_disk_written_bytes_total on the PVE host joined with node_disk_device_mapper_info, or lvs sorted by data_percent) and stop the writer. Released PVs on a Retain class are a known cause. Runbook: docs/runbooks/proxmox-host.md, \"Storage forecast\"."
       - name: K8s Health
         rules:
           # keep_firing_for: a pod that crashloops, recovers, and crashloops again
