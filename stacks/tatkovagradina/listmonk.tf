@@ -226,7 +226,7 @@ resource "kubernetes_deployment" "listmonk" {
   metadata {
     name      = "listmonk"
     namespace = module.app.namespace
-    labels    = merge(local.listmonk_labels, { tier = local.tiers.aux })
+    labels    = merge(local.listmonk_labels, { tier = local.tiers.edge })
     annotations = {
       # Listmonk reads the database password and settings only at start.
       "secret.reloader.stakater.com/reload"    = "listmonk-db,listmonk-secrets,${local.mail_secret}"
