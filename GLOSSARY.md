@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, and the service dependency graph; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, the shared Postgres, node disk load and router configuration; add other areas as their terms settle.
 
 ## Language
 
@@ -552,6 +552,10 @@ _Avoid_: early release (a **Release** is the return of held apps), manual build,
 An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, used while the month's free private GitHub minutes are used up.
 _Avoid_: fallback runner, self-hosted build
 
+
+**Build rule**:
+What makes a push to an app's repo start a build: by default a push to its default branch. A repo may narrow it by path, tag or branch.
+_Avoid_: relay, route step, trigger config
 ### Device identity across sites
 
 **Known device**:
@@ -607,3 +611,26 @@ _Avoid_: consumer, client
 
 **Blast radius**:
 The set of **Dependents** a change or outage of one **Service** can reach.
+
+
+### Shared Postgres
+
+**Pooler**:
+The one service in front of the shared Postgres that apps connect to. It lends each transaction one of a few server connections, so an app's idle connections cost Postgres nothing.
+_Avoid_: bouncer, proxy, PgBouncer (the product)
+
+**Direct connection**:
+A connection to the shared Postgres that bypasses the **Pooler**, for work that must keep one server session throughout: backups, migrations, change notifications and session locks.
+_Avoid_: raw connection, primary connection
+
+### Node disk load
+
+**Memory thrash**:
+A container held at its memory limit that keeps re-reading its own program files from the node's disk, because the kernel evicts them to stay under the limit.
+_Avoid_: OOM, memory pressure
+
+### Router configuration
+
+**Router apply**:
+Applying the routers' configuration from the repo to the **Home router** and the London router, done by hand. Nothing applies it on a schedule, so the repo is the record of what was last applied.
+_Avoid_: router provisioning run, router sync
