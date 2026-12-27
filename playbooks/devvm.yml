@@ -4173,8 +4173,9 @@
         - devvm-pane-swap-guard.timer
       notify: reload systemd
 
-    # io.weight would be the natural way to do this and is inert without BFQ,
-    # which was measured 2.5x worse on reads here and reverted. io.max works
+    # io.weight was inert here until iocost (below) because the only other
+    # weight-honouring path is BFQ, measured 2.5x worse on reads and
+    # reverted. io.max works
     # under any scheduler but is a fixed number, so a share sized for several
     # users still caps a lone user at 3am. io.latency would solve both and is
     # not compiled into this kernel. So the work-conserving half is done in
@@ -4199,6 +4200,36 @@
     - name: Enable the IO fairshare timer
       ansible.builtin.systemd_service:
         name: devvm-io-fairshare.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    # iocost makes cgroup io.weight real under any scheduler: when the disk is
+    # saturated, each cgroup gets a share in proportion to its weight. Weights:
+    # system.slice 200, a person's tmux pane 100, an agent's command scope 50
+    # (claude-command-scope and agent-shell pass -p IOWeight=50), docker.slice
+    # 50. Added after the 2026-12-27 agent IO stall; an A/B on this disk cut a
+    # light reader's p95 from 597 ms to 219 ms with ten heavy jobs running.
+    # Rollback: systemctl stop devvm-iocost (writes enable=0).
+    - name: Install the iocost switch
+      tags: [iocost]
+      ansible.builtin.copy:
+        src: files/devvm/devvm-iocost
+        dest: /usr/local/bin/devvm-iocost
+        mode: "0755"
+
+    - name: Install the iocost unit
+      tags: [iocost]
+      ansible.builtin.copy:
+        src: files/devvm/devvm-iocost.service
+        dest: /etc/systemd/system/devvm-iocost.service
+        mode: "0644"
+      notify: reload systemd
+
+    - name: Enable iocost on the root disk
+      tags: [iocost]
+      ansible.builtin.systemd_service:
+        name: devvm-iocost.service
         enabled: true
         state: started
         daemon_reload: true

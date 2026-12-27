@@ -24,6 +24,12 @@ controller:
         emptyDir:
           medium: Memory
           sizeLimit: 1Gi
+      # Alloy's storage path, read positions included, in RAM since
+      # 2026-12-27. See alloy.storagePath below.
+      - name: alloy-data
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Mi
   extraContainers:
     - name: journal-remote
       image: ghcr.io/viktorbarzin/journal-remote:1.0.0
@@ -45,6 +51,17 @@ controller:
         limits:
           memory: 768Mi
 alloy:
+  # The chart default, /tmp/alloy, is the container layer on the node disk.
+  # Alloy saves its journal cursor there every 10 s with fsync and rename
+  # (hard-coded in positions.go), and each fsync forced an ext4 journal commit
+  # on k8s-node4: all 30 commits in each 5-minute window measured on
+  # 2026-12-27. The cursor points into the journal files on the remote-journal
+  # emptyDir, so it lives in a Memory emptyDir with the same lifetime: an alloy
+  # container restart keeps both and resumes at the cursor; a new pod starts
+  # with empty files and no cursor, and each uploader carries on from its own
+  # cursor on its host. Before this, an alloy container restart lost the
+  # cursor and re-read up to max_age (12h) of the files still in the pod.
+  storagePath: /var/lib/alloy
   resources:
     requests:
       cpu: 20m
@@ -56,6 +73,8 @@ alloy:
       - name: remote-journal
         mountPath: /var/log/journal/remote
         readOnly: true
+      - name: alloy-data
+        mountPath: /var/lib/alloy
   configMap:
     content: |-
       logging {
