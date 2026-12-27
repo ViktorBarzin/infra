@@ -41,3 +41,7 @@ October 2026 used all 2,000 private minutes, and private builds and deploys stop
 - This is the only in-cluster build. It runs on one Woodpecker agent with one slot, because Docker-in-Docker IO lands on the sdc spindle that holds etcd. The Forgejo OOM and registry PVC reasons do not apply, because nothing pushes to Forgejo's registry.
 - infra and cloud-builder keep their GitHub push triggers, so the images that repair the cluster never depend on it.
 
+
+## Amendment 2026-12-27: in-cluster builds only for a run now
+
+ADR-0064 moves CI to hourly scheduled runs. Once that is built, an in-cluster build runs only for a run now that someone asked for while the private minutes are used up. A scheduled build waits for the monthly reset.
