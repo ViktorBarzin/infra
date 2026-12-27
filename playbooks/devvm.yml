@@ -4319,17 +4319,21 @@
     - name: Root mount options and T3 data volume
       tags: [t3-data]
       block:
-        # noatime: reads stop writing inode times. commit=60: the ext4 journal
-        # commits every 60 s instead of 5, which batches the rewrites of inode
-        # tables, bitmaps and directory blocks on the shared HDD. Added for the
-        # SSD read cache (removed 2026-12-21), kept for the HDD. On a crash, up
-        # to 60 s of writes that were not fsynced can
-        # be lost; fsynced data, such as every database's, is not affected.
-        - name: Mount the root filesystem noatime with a 60 s journal commit
+        # relatime,lazytime: a read updates a file's access time at most once
+        # a day, and lazytime keeps that update in memory until the inode is
+        # written for another reason or a day passes, so reads cost almost no
+        # HDD writes. devvm-cleanup ages caches by access time, so noatime
+        # (2026-12-17 to 2026-12-27) made it delete by creation date instead.
+        # commit=60: the ext4 journal commits every 60 s instead of 5, which
+        # batches the rewrites of inode tables, bitmaps and directory blocks
+        # on the shared HDD. On a crash, up to 60 s of writes that were not
+        # fsynced can be lost; fsynced data, such as every database's, is not
+        # affected.
+        - name: Mount the root filesystem relatime,lazytime with a 60 s journal commit
           ansible.builtin.lineinfile:
             path: /etc/fstab
             regexp: '^(\S+\s+/\s+ext4\s+)\S+(\s+\d+\s+\d+\s*)$'
-            line: '\1defaults,noatime,commit=60\2'
+            line: '\1defaults,relatime,lazytime,commit=60\2'
             backrefs: true
 
         - name: Read the live root mount options
@@ -4339,8 +4343,8 @@
           check_mode: false
 
         - name: Apply them to the live root mount
-          ansible.builtin.command: mount -o remount,noatime,commit=60 /
-          when: "'noatime' not in devvm_root_opts.stdout.split(',') or 'commit=60' not in devvm_root_opts.stdout.split(',')"
+          ansible.builtin.command: mount -o remount,relatime,lazytime,commit=60 /
+          when: "'noatime' in devvm_root_opts.stdout.split(',') or 'lazytime' not in devvm_root_opts.stdout.split(',') or 'commit=60' not in devvm_root_opts.stdout.split(',')"
           changed_when: true
 
         - name: Look for the T3 data disk

@@ -1763,9 +1763,11 @@ link_claude_skills() {
 }
 
 # Pi's starting model, the same one Claude Code starts every user on: Opus 5.5
-# at high effort (Viktor, 2026-09-25), which pi calls anthropic/claude-opus-5-5
-# at thinking level high. Pi's own default for Anthropic is claude-opus-4-8 at
-# medium. Asked for 2026-09-26.
+# at medium effort, which pi calls anthropic/claude-opus-5-5 at thinking level
+# medium. Asked for 2026-09-26 at high; medium since 2026-12-27 (Viktor), with
+# Claude Code and T3, because the effort eval found medium as good as high at
+# about two thirds of the cost. Pi's own default for Anthropic is
+# claude-opus-4-8 at medium.
 #
 # Pi has no machine-wide settings file, only ~/.pi/agent/settings.json and a
 # project's .pi/settings.json, so this writes the user's file. IF-ABSENT: pi writes these keys itself when someone saves a
@@ -1780,7 +1782,7 @@ install_pi_defaults() {
   home="$(getent passwd "$user" | cut -d: -f6)"
   pi="$home/.pi/agent"
   [[ -n "$home" && -d "$pi" && ! -L "$home/.pi" && ! -L "$pi" ]] || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi defaults (opus 5.5, high) -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi defaults (opus 5.5, medium) -> $user"; return 0; fi
 
   added="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$pi/settings.json" <<'PYEOF'
 import json, os, sys
@@ -1806,7 +1808,7 @@ if "defaultModel" not in data and "defaultProvider" not in data:
     data["defaultModel"] = "claude-opus-5-5"
     added.append("defaultModel")
 if "defaultThinkingLevel" not in data:
-    data["defaultThinkingLevel"] = "high"
+    data["defaultThinkingLevel"] = "medium"
     added.append("defaultThinkingLevel")
 if added:
     tmp = path + ".tmp"
@@ -1827,7 +1829,7 @@ PYEOF
 # way (Viktor, 2026-12-23). T3 has no machine-wide settings file and watches
 # this one, applying a change live.
 #   - Labs: thread groups and guest sharing on (both off in T3 by default).
-#   - New threads start on Opus 5.5 at high effort, as Claude Code and Pi do.
+#   - New threads start on Opus 5.5 at medium effort, as Claude Code does.
 #   - Pi offered as a provider. Codex is left out: it runs on one shared
 #     account with a budget (`homelab codex budget`).
 # IF-ABSENT, per key: a value the user set in T3's Settings is theirs and stays,
@@ -1872,7 +1874,7 @@ if "defaultModelSelection" not in data:
     data["defaultModelSelection"] = {
         "instanceId": "claudeAgent",
         "model": "claude-opus-5-5",
-        "options": [{"id": "effort", "value": "high"}],
+        "options": [{"id": "effort", "value": "medium"}],
     }
     added.append("defaultModelSelection")
 instances = data.get("providerInstances")

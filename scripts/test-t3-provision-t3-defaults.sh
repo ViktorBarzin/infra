@@ -35,7 +35,7 @@ mkdir -p "$tmp/home/new"
 install_t3_defaults new
 eq "new: thread groups on" true "$(q new .threadGroupsEnabled)"
 eq "new: guest sharing on" true "$(q new .guestSharingEnabled)"
-eq "new: Opus 5.5 at high" '{"instanceId":"claudeAgent","model":"claude-opus-5-5","options":[{"id":"effort","value":"high"}]}' "$(q new .defaultModelSelection)"
+eq "new: Opus 5.5 at medium" '{"instanceId":"claudeAgent","model":"claude-opus-5-5","options":[{"id":"effort","value":"medium"}]}' "$(q new .defaultModelSelection)"
 eq "new: Pi provider on" '{"driver":"pi","enabled":true,"config":{"binaryPath":"/usr/bin/pi"}}' "$(q new .providerInstances.pi)"
 eq "new: logged" 1 "$(grep -c 't3 defaults set -> new' "$LOG")"
 

@@ -1,10 +1,16 @@
 """Buckets for apps outside Cloud (stacks/garage/main.tf, local.app_buckets).
 
 The Job garage-app-buckets-<hash> runs this once per change to that map or
-to this file. For each bucket in APP_BUCKETS, JSON {"<bucket>": {"quota_bytes": N}}
+to this file. For each bucket in APP_BUCKETS, JSON
+{"<bucket>": {"quota_bytes": N, "abort_incomplete_upload_days": D}}
 (or the file APP_BUCKETS_FILE names):
 
   - the bucket, by its global alias, with that size quota and no object limit;
+  - one lifecycle rule and no other: abort every multipart upload still
+    unfinished D days after it began. Garage's lifecycle worker applies it
+    once a day at midnight UTC. The rule is set through the admin API
+    (UpdateBucket lifecycleRules), because over S3 it needs the owner bit,
+    which app keys never get;
   - its key, named app:<bucket>, imported with the id and secret that
     Terraform made (env APP_KEY_ID_<NAME> and APP_KEY_SECRET_<NAME>, <NAME>
     upper-cased with dashes as underscores), with read and write on that
@@ -31,6 +37,7 @@ import urllib.parse
 import urllib.request
 
 KEY_PREFIX = "app:"
+LIFECYCLE_RULE_ID = "abort-incomplete-multipart-uploads"
 
 
 class Admin:
@@ -64,8 +71,19 @@ def env_name(bucket):
     return bucket.upper().replace("-", "_")
 
 
+def lifecycle_rules(abort_days):
+    """The rule list as the admin API takes it and GetBucketInfo answers it."""
+    return [
+        {
+            "ID": LIFECYCLE_RULE_ID,
+            "Status": "Enabled",
+            "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": abort_days},
+        }
+    ]
+
+
 def wanted(environ):
-    """[(bucket, quota bytes, key id, key secret)], or exit if any is missing."""
+    """[(bucket, quota bytes, abort days, key id, key secret)], or exit if any is missing."""
     try:
         if environ.get("APP_BUCKETS_FILE"):
             with open(environ["APP_BUCKETS_FILE"]) as f:
@@ -79,15 +97,18 @@ def wanted(environ):
         quota = buckets[bucket].get("quota_bytes")
         if not isinstance(quota, int) or quota <= 0:
             sys.exit(f"{bucket}: quota_bytes must be a positive integer")
+        abort_days = buckets[bucket].get("abort_incomplete_upload_days")
+        if not isinstance(abort_days, int) or abort_days <= 0:
+            sys.exit(f"{bucket}: abort_incomplete_upload_days must be a positive integer")
         names = [f"APP_KEY_ID_{env_name(bucket)}", f"APP_KEY_SECRET_{env_name(bucket)}"]
         missing = [n for n in names if not environ.get(n, "").strip()]
         if missing:
             sys.exit(f"{bucket}: {', '.join(missing)} not set")
-        out.append((bucket, quota, environ[names[0]].strip(), environ[names[1]].strip()))
+        out.append((bucket, quota, abort_days, environ[names[0]].strip(), environ[names[1]].strip()))
     return out
 
 
-def ensure_bucket(admin, alias, quota):
+def ensure_bucket(admin, alias, quota, abort_days):
     info = admin.call("GET", "GetBucketInfo", {"globalAlias": alias}, missing_ok=True)
     if info is None:
         info = admin.call("POST", "CreateBucket", body={"globalAlias": alias})
@@ -97,6 +118,11 @@ def ensure_bucket(admin, alias, quota):
         # Both fields must be sent: an absent one is not "unchanged".
         admin.call("POST", "UpdateBucket", {"id": info["id"]}, {"quotas": {"maxSize": quota, "maxObjects": None}})
         print(f"{alias}: quota set to {quota} bytes")
+    rules = lifecycle_rules(abort_days)
+    if info.get("lifecycleRules") != rules:
+        # The list replaces every rule the bucket had.
+        admin.call("POST", "UpdateBucket", {"id": info["id"]}, {"lifecycleRules": rules})
+        print(f"{alias}: unfinished multipart uploads abort after {abort_days} day(s)")
     return info
 
 
@@ -132,8 +158,8 @@ def ensure_grant(admin, alias, bucket_info, key_id):
 def main(environ):
     todo = wanted(environ)
     admin = Admin(environ["GARAGE_ADMIN_URL"], environ["GARAGE_ADMIN_TOKEN"])
-    for alias, quota, key_id, secret in todo:
-        ensure_bucket(admin, alias, quota)
+    for alias, quota, abort_days, key_id, secret in todo:
+        ensure_bucket(admin, alias, quota, abort_days)
         ensure_key(admin, alias, key_id, secret)
         # Read again: the grants of a key deleted above are gone.
         info = admin.call("GET", "GetBucketInfo", {"globalAlias": alias})

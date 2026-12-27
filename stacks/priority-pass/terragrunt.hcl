@@ -18,8 +18,9 @@ dependency "external-secrets" {
 }
 
 inputs = {
-  # priority-pass repo HEAD — auto-bumped by GHA `build-and-deploy.yml`
-  # on every successful build. Manual edits welcome for local trials,
-  # but CI will overwrite on the next push to main.
+  # Seeds the images only when the deployment is first created. After that
+  # the images are ignore_changes (CI_SETS_IMAGE) and priority-pass's own CI
+  # sets them: GitHub `build-and-deploy.yml` builds, then starts the manual
+  # Woodpecker deploy on repo 589. Nothing bumps this value.
   image_tag = "63e118c3"
 }

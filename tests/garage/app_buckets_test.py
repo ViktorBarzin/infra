@@ -24,13 +24,16 @@ TOKEN = "admin-token"
 KEY_ID = "GK" + "ab" * 12
 SECRET = "cd" * 32
 QUOTA = 50 * 1024**3
+# What GetBucketInfo answers for the lifecycle rule the script sets
+# (checked against the real Garage in garage_test.py test_8_app_bucket).
+RULES_1D = [{"ID": "abort-incomplete-multipart-uploads", "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]
 
 
 class FakeGarage:
     """The admin API calls app_buckets.py makes, with Garage's answers."""
 
     def __init__(self):
-        self.buckets = {}  # id -> {"alias", "maxSize", "maxObjects"}
+        self.buckets = {}  # id -> {"alias", "maxSize", "maxObjects", "lifecycleRules"}
         self.keys = {}  # id -> {"name", "secret"}
         self.grants = {}  # (bucket id, key id) -> permissions
         self.writes = []  # (op, body) of every POST
@@ -47,6 +50,7 @@ class FakeGarage:
                 if bid == bucket_id
             ],
             "quotas": {"maxSize": b["maxSize"], "maxObjects": b["maxObjects"]},
+            "lifecycleRules": b["lifecycleRules"],
         }
 
     def key_info(self, key_id, show_secret):
@@ -72,11 +76,17 @@ class FakeGarage:
             return 404, {"code": "NoSuchBucket", "message": "Bucket not found"}
         if op == "CreateBucket":
             bid = "b%d" % (len(self.buckets) + 1)
-            self.buckets[bid] = {"alias": body["globalAlias"], "maxSize": None, "maxObjects": None}
+            self.buckets[bid] = {"alias": body["globalAlias"], "maxSize": None, "maxObjects": None, "lifecycleRules": None}
             return 200, self.bucket_info(bid)
         if op == "UpdateBucket":
-            self.buckets[query["id"]]["maxSize"] = body["quotas"]["maxSize"]
-            self.buckets[query["id"]]["maxObjects"] = body["quotas"]["maxObjects"]
+            # An absent field leaves that setting as it is; an empty rule list
+            # removes the lifecycle configuration (Garage's UpdateBucket).
+            b = self.buckets[query["id"]]
+            if body.get("quotas") is not None:
+                b["maxSize"] = body["quotas"]["maxSize"]
+                b["maxObjects"] = body["quotas"]["maxObjects"]
+            if body.get("lifecycleRules") is not None:
+                b["lifecycleRules"] = body["lifecycleRules"] or None
             return 200, self.bucket_info(query["id"])
         if op == "ListKeys":
             return 200, [{"id": k, "name": v["name"], "created": None, "expired": False} for k, v in self.keys.items()]
@@ -136,11 +146,11 @@ def serve(fake):
     return server
 
 
-def env(url, quota=QUOTA, key_id=KEY_ID, secret=SECRET):
+def env(url, quota=QUOTA, key_id=KEY_ID, secret=SECRET, abort_days=1):
     return {
         "GARAGE_ADMIN_URL": url,
         "GARAGE_ADMIN_TOKEN": TOKEN + "\n",
-        "APP_BUCKETS": json.dumps({"wrongmove": {"quota_bytes": quota}}),
+        "APP_BUCKETS": json.dumps({"wrongmove": {"quota_bytes": quota, "abort_incomplete_upload_days": abort_days}}),
         "APP_KEY_ID_WRONGMOVE": key_id,
         "APP_KEY_SECRET_WRONGMOVE": secret,
     }
@@ -171,7 +181,7 @@ class AppBucketsTest(unittest.TestCase):
         code, output = self.run_script()
         self.assertEqual(code, 0, output)
         [(bid, bucket)] = self.fake.buckets.items()
-        self.assertEqual(bucket, {"alias": "wrongmove", "maxSize": QUOTA, "maxObjects": None})
+        self.assertEqual(bucket, {"alias": "wrongmove", "maxSize": QUOTA, "maxObjects": None, "lifecycleRules": RULES_1D})
         self.assertEqual(self.fake.keys, {KEY_ID: {"name": "app:wrongmove", "secret": SECRET}})
         self.assertEqual(self.fake.grants, {(bid, KEY_ID): {"read": True, "write": True, "owner": False}})
         self.assertNotIn(SECRET, output)
@@ -192,6 +202,32 @@ class AppBucketsTest(unittest.TestCase):
             self.fake.writes,
             [("UpdateBucket", {"quotas": {"maxSize": 10 * 1024**3, "maxObjects": None}})],
         )
+
+    def test_lifecycle_rules_set_by_someone_else_are_replaced(self):
+        self.run_script()
+        [bucket] = self.fake.buckets.values()
+        bucket["lifecycleRules"] = [{"ID": "other", "Status": "Enabled", "Expiration": {"Days": 3}}]
+        self.fake.writes.clear()
+        code, output = self.run_script()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.fake.writes, [("UpdateBucket", {"lifecycleRules": RULES_1D})])
+        self.assertEqual(bucket["lifecycleRules"], RULES_1D)
+
+    def test_a_new_abort_age_is_set_on_the_existing_bucket(self):
+        self.run_script()
+        self.fake.writes.clear()
+        code, _ = self.run_script(abort_days=3)
+        self.assertEqual(code, 0)
+        [(op, body)] = self.fake.writes
+        self.assertEqual(body["lifecycleRules"][0]["AbortIncompleteMultipartUpload"], {"DaysAfterInitiation": 3})
+
+    def test_a_missing_abort_age_stops_the_run_before_any_call(self):
+        e = env(self.url)
+        e["APP_BUCKETS"] = json.dumps({"wrongmove": {"quota_bytes": QUOTA}})
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                ab.main(e)
+        self.assertEqual(self.fake.writes, [])
 
     def test_a_replaced_key_is_imported_and_the_old_one_deleted(self):
         self.run_script()
@@ -236,7 +272,7 @@ class AppBucketsTest(unittest.TestCase):
     def test_the_buckets_can_come_from_a_file(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "app_buckets.json"
-            path.write_text(json.dumps({"wrongmove": {"quota_bytes": QUOTA}}))
+            path.write_text(json.dumps({"wrongmove": {"quota_bytes": QUOTA, "abort_incomplete_upload_days": 1}}))
             e = env(self.url)
             e["APP_BUCKETS"] = "not json"
             e["APP_BUCKETS_FILE"] = str(path)

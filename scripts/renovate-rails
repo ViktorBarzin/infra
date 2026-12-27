@@ -40,8 +40,10 @@
 #                            baseline, revert the commit on the newest master,
 #                            add the version to renovate/ignored-versions.json,
 #                            apply the reverted tree, and roll forward again if
-#                            the previous version does not run; post to Slack;
-#                            push; delete the hand-off
+#                            the previous version does not run; a bump of an
+#                            app in renovate/one-way.json is kept instead and
+#                            pages Viktor; post to Slack; push; delete the
+#                            hand-off
 #   renovate-rails exit      non-zero when a bump failed
 #   renovate-rails redispatch  (hourly cron) start a verify pipeline for every
 #                            hand-off that has none running
@@ -69,6 +71,7 @@ GATE_WAIT=${RAILS_GATE_WAIT:-600}
 GATE_POLL=${RAILS_GATE_POLL:-60}
 SNAPSHOT_TIMEOUT=${RAILS_SNAPSHOT_TIMEOUT:-1800}
 IGNORE_FILE=renovate/ignored-versions.json
+ONE_WAY_FILE=renovate/one-way.json
 CI_NAME='Woodpecker CI'
 CI_EMAIL=ci@viktorbarzin.me
 # Stacks whose data lives in another namespace's backup CronJob.
@@ -160,6 +163,17 @@ commits_have_helm() {
     commit_deps "$c" | awk '$1 == "helm" {f = 1} END {exit !f}' && return 0
   done
   return 1
+}
+
+# The one-way apps a commit bumps (infra#189): apps in renovate/one-way.json
+# with a package named in one of the commit's Renovate-Dep trailers, one per
+# line. The previous version of such an app cannot read what the new one
+# migrated, so the rails never revert these bumps.
+one_way_app() { # sha
+  local pkgs
+  [ -f "$ONE_WAY_FILE" ] || return 0
+  pkgs=$(commit_deps "$1" | awk '{print $2}' | jq -Rsc 'split("\n") | map(select(length > 0))')
+  jq -r --argjson p "$pkgs" '.apps[] | select(any(.packages[]; . as $k | $p | index($k))) | .app' "$ONE_WAY_FILE"
 }
 
 # One packageRule that makes Renovate skip that exact version. A digest-only
@@ -450,18 +464,30 @@ file_issue() { # title body
   return 0
 }
 
-push_metrics() { # outcome: 0 verified, 1 reverted, 2 held, 3 incomplete, 4 rolled forward
-  local now body
+# Outcomes: 0 verified, 1 reverted, 2 held, 3 not fully handled, 4 reverted and
+# rolled forward, 5 kept a one-way bump that failed. A run that kept a one-way
+# bump and also reverted or held another passes that outcome second, so its
+# timestamps are pushed as well.
+push_metrics() { # outcome [other outcome]
+  local now body o
   now=$(date +%s)
   body="renovate_rails_last_run_timestamp_seconds $now
 renovate_rails_last_outcome $1
 "
-  case "$1" in 1 | 4) body="${body}renovate_rails_last_revert_timestamp_seconds $now
-" ;; esac
-  [ "$1" = 4 ] && body="${body}renovate_rails_roll_forward_timestamp_seconds $now
-"
-  [ "$1" = 2 ] && body="${body}renovate_rails_hold_timestamp_seconds $now
-"
+  for o in "$1" ${2:-}; do
+    case "$o" in
+      1) body="${body}renovate_rails_last_revert_timestamp_seconds $now
+" ;;
+      2) body="${body}renovate_rails_hold_timestamp_seconds $now
+" ;;
+      4) body="${body}renovate_rails_last_revert_timestamp_seconds $now
+renovate_rails_roll_forward_timestamp_seconds $now
+" ;;
+      # RenovateRailsOneWayHeld pages on this.
+      5) body="${body}renovate_rails_one_way_hold_timestamp_seconds $now
+" ;;
+    esac
+  done
   printf '%s' "$body" | curl -s --max-time 20 --data-binary @- "$PGW/metrics/job/renovate-rails" >/dev/null ||
     log "WARN: Pushgateway push failed"
 }
@@ -1230,10 +1256,33 @@ stage_finish() {
     rm -f ".verify_$s.log" ".verify_$s.rc" ".verify_$s.earlier"
   done
 
+  # One-way apps (renovate/one-way.json, infra#189): the previous version
+  # cannot read what the bump migrated, so a revert breaks the app instead of
+  # saving it (Nextcloud 2026-11-14, Langfuse 2026-12-24). Such a bump is
+  # kept, live and on master, and Viktor is paged. This holds for every way a
+  # stack fails, an apply failure included: a killed pipeline may have
+  # applied the bump already.
+  local i kept="" need_revert=0 app revert_stacks=()
+  for i in "${!failed[@]}"; do
+    for c in $(cat .rails_commits); do
+      commit_stacks "$c" | grep -qx "${failed[$i]}" || continue
+      grep -qx "$c" <<<"$kept" && continue
+      app=$(one_way_app "$c" | paste -sd, -)
+      if [ -n "$app" ]; then
+        kept=$(printf '%s\n%s' "$kept" "$c")
+        log "${c:0:8} bumps $app, whose data migrates one way ($ONE_WAY_FILE): kept, not reverted"
+      else
+        need_revert=1
+        printf '%s\n' "${revert_stacks[@]}" | grep -qx "${failed[$i]}" || revert_stacks+=("${failed[$i]}")
+      fi
+    done
+  done
+  kept=$(awk 'NF' <<<"$kept")
+
   # In the verify pipeline the checkout is the pinned commit. Revert on the
   # newest master instead, so the rollback apply keeps every later change to
   # the stack (a human edit, another bump, a newer Tier-0 state commit).
-  if [ "${#failed[@]}" -gt 0 ] && [ "${RAILS_REVERT_ON_MASTER:-0}" = 1 ]; then
+  if [ "$need_revert" = 1 ] && [ "${RAILS_REVERT_ON_MASTER:-0}" = 1 ]; then
     # The verdict is kept; the hand-off stays for the hourly redispatch.
     apply_lock || return 2
     local pinned
@@ -1243,17 +1292,19 @@ stage_finish() {
       log "reverting on the newest master, $(git rev-parse --short HEAD)"
     else
       log "ERROR: cannot check out the newest master holding ${pinned:0:8}"
-      incomplete+=("${failed[@]}")
-      failed=()
+      incomplete+=("${revert_stacks[@]}")
+      need_revert=0
     fi
   fi
 
-  local i stack_why
+  local stack_why
   for i in "${!failed[@]}"; do
+    [ "$need_revert" = 1 ] || break
     s=${failed[$i]} stack_why="stack $s failed after this bump: ${why[$i]}"
     for c in $(tac .rails_commits); do
       commit_stacks "$c" | grep -qx "$s" || continue
       grep -qx "$c" <<<"$reverted" && continue
+      grep -qx "$c" <<<"$kept" && continue
       if already_reverted "$c"; then
         # An earlier verify of this hand-off pushed the revert and stopped,
         # perhaps before its rollback apply: apply and report it again.
@@ -1282,18 +1333,22 @@ $(snapshot_text)"; then
     # Drop the unpushed revert, so the final push cannot carry it to master
     # without its rollback.
     git reset -q --hard origin/master
-    incomplete+=("${failed[@]}")
-    failed=() reverted="" held=""
+    incomplete+=("${revert_stacks[@]}")
+    reverted="" held=""
   fi
 
+  local outcome=""
   if [ -n "$reverted" ]; then
     # Apply the reverted tree now, so this pipeline confirms the rollback. Then
     # watch the previous version's new pods: a version that cannot read state
     # the bump migrated (a database schema, a data format, a CRD) crash-loops,
     # and leaving it there is worse than the bump (aiostreams, 2026-10-14). In
-    # that case put the bump back.
+    # that case put the bump back. A stack whose only failed bumps were kept
+    # (one-way) is not applied again.
     local since_rb broken rolled="" forward="" fwd_ok mine
     for s in "${failed[@]}"; do
+      mine=$(for c in $reverted; do commit_stacks "$c" | grep -qx "$s" && echo "$c"; done)
+      [ -n "$mine" ] || continue
       log "[$s] applying the reverted tree"
       since_rb=$(date +%s)
       if tg_apply "$s"; then rollback="$rollback $s:ok"; else rollback="$rollback $s:FAILED"; fi
@@ -1365,24 +1420,65 @@ $(if grep -qx "$c" <<<"${rolled:-}"; then echo "The previous version did not run
 What to do: find out from the pipeline log and the live cluster why this version failed (an apply error, a chart schema or values change, a rollout that did not finish, a verify check) and fix the cause in the stack, so the version applies and passes its checks. In the same commit remove the version's entry from renovate/ignored-versions.json, so Renovate lands it again on a later run through the rails. If the failure was not caused by the bump (a flaky check, a busy cluster), say so with the evidence and remove the entry. If the version is broken upstream and nothing here can fix it, say so with the evidence, leave the entry, and close the issue. Runbook: docs/runbooks/renovate.md (Rails)."
     done
     if [ -n "$forward" ]; then
-      push_metrics 4; echo 1 >.rails_exit
+      outcome=4; echo 1 >.rails_exit
     elif [ -n "$ignored" ]; then
-      push_metrics 1; echo 1 >.rails_exit
+      outcome=1; echo 1 >.rails_exit
     else
       # Only held reverts: like a gate hold, outcome 2 and a green pipeline.
-      push_metrics 2
+      outcome=2
     fi
+  fi
+
+  if [ -n "$kept" ]; then
+    # Kept one-way bumps: Slack, a `broken` issue each (the fixer fixes
+    # forward), outcome 5 (RenovateRailsOneWayHeld pages Viktor), red.
+    local reasons
+    msg=":rotating_light: Renovate rails kept a bump that failed, because the app's data migrates one way ($ONE_WAY_FILE) and its previous version cannot read it.
+$(for c in $kept; do
+      echo "- $(git log -1 --format=%s "$c")"
+      commit_deps "$c" | sed 's/^/    kept: /'
+    done)
+Failed: $(for i in "${!failed[@]}"; do printf '%s (%s) ' "${failed[$i]}" "${why[$i]}"; done)
+The bump stays on master and live, without an ignore entry. A human needs to fix it forward.
+Snapshot taken before the apply:
+$(snapshot_text)
+Pipeline: ${CI_PIPELINE_URL:-}"
+    slack "$msg"
+    log "$msg"
+    for c in $kept; do
+      reasons=$(for i in "${!failed[@]}"; do
+        commit_stacks "$c" | grep -qx "${failed[$i]}" && echo "- stack ${failed[$i]}: ${why[$i]}"
+      done)
+      file_issue "Renovate rails kept a one-way bump that failed: $(git log -1 --format=%s "$c")" "The Renovate rails kept this bump after it failed on master, instead of reverting it: it bumps $(one_way_app "$c" | paste -sd, -), which $ONE_WAY_FILE marks as migrating data one way. The previous version cannot read the data this version migrated, so a revert would take the app down (Nextcloud 2026-11-14, Langfuse 2026-12-24).
+
+Bump: $(git log -1 --format=%s "$c") (commit ${c:0:10})
+$reasons
+Pipeline with the apply and verify output: ${CI_PIPELINE_URL:-unknown}
+Snapshot taken before the apply:
+$(snapshot_text)
+
+The bump is on master and live; no ignore entry was written.
+
+What to do: find out from the pipeline log and the live cluster why this version failed and fix it forward in the stack: finish a migration that stopped, fix the values or the config, or move to a newer release. Do not pin the previous version again unless you also restore the app's data from the snapshot above. If the failure was not caused by the bump (a flaky check, a busy cluster), say so with the evidence and close the issue. Runbook: docs/runbooks/renovate.md (Rails)."
+    done
+    echo 1 >.rails_exit
   fi
 
   if [ "${#incomplete[@]}" -gt 0 ]; then
     # Reported like a bump prepare could not revert: Slack, outcome 3, red.
     slack ":warning: Renovate rails could not revert the bump in stack(s) ${incomplete[*]} after it failed: $(for c in $(cat .rails_commits); do git log -1 --format='%s' "$c"; done | paste -sd';' -). The bump is on master and live. A human needs to revert it. Pipeline: ${CI_PIPELINE_URL:-}"
     log "not handled: ${incomplete[*]}"
-    [ -n "$reverted" ] || push_metrics 3
+    [ -n "$outcome" ] || outcome=3
     echo 1 >.rails_exit
-    return 0
   fi
-  [ -n "$reverted" ] || { log "verified: ${verified[*]}"; push_metrics 0; }
+  if [ -n "$kept" ]; then
+    push_metrics 5 "$outcome"
+  elif [ -n "$outcome" ]; then
+    push_metrics "$outcome"
+  else
+    log "verified: ${verified[*]}"
+    push_metrics 0
+  fi
   return 0
 }
 
