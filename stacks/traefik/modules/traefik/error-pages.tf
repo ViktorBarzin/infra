@@ -1,135 +1,21 @@
-# Custom error pages using tarampampam/error-pages
-# Serves themed error pages for 5xx errors and catch-all 404 for unknown hosts
+# Error pages (spec 009). The error-page plugin on the websecure entrypoint
+# (main.tf, Middleware `error-page` owned by stacks/cloudflared) swaps a 5xx,
+# and the network-block 403, for the shared Error page. This file holds the
+# catch-all route for unrouted hosts and the two old errors Middlewares, now
+# no-ops until no ingress names them (plan stage 6).
 
-resource "kubernetes_deployment" "error_pages" {
-  metadata {
-    name      = "error-pages"
-    namespace = kubernetes_namespace.traefik.metadata[0].name
-    labels = {
-      app = "error-pages"
-    }
-  }
-
-  spec {
-    replicas = 2
-    strategy {
-      type = "RollingUpdate"
-      rolling_update {
-        max_unavailable = 0
-        max_surge       = 1
-      }
-    }
-    selector {
-      match_labels = {
-        app = "error-pages"
-      }
-    }
-    template {
-      metadata {
-        labels = {
-          app = "error-pages"
-        }
-      }
-      spec {
-        topology_spread_constraint {
-          max_skew           = 1
-          topology_key       = "kubernetes.io/hostname"
-          when_unsatisfiable = "DoNotSchedule"
-          label_selector {
-            match_labels = {
-              app = "error-pages"
-            }
-          }
-        }
-        container {
-          name  = "error-pages"
-          image = "ghcr.io/tarampampam/error-pages:4.2.8"
-
-          port {
-            container_port = 8080
-          }
-
-          env {
-            name  = "TEMPLATE_NAME"
-            value = "shuffle"
-          }
-          # The catch-all route (unrouted *.viktorbarzin.me hosts) answers 404 with
-          # a 404 status, not 200, so a deleted App's host no longer looks alive.
-          # The errors middlewares keep the backend's status either way.
-          env {
-            name  = "SEND_SAME_HTTP_CODE"
-            value = "true"
-          }
-
-          liveness_probe {
-            http_get {
-              path = "/healthz"
-              port = 8080
-            }
-            initial_delay_seconds = 3
-            period_seconds        = 10
-          }
-          readiness_probe {
-            http_get {
-              path = "/healthz"
-              port = 8080
-            }
-            initial_delay_seconds = 2
-            period_seconds        = 5
-          }
-
-          resources {
-            requests = {
-              cpu = "5m"
-              # Request stays 32Mi. Measured high-water is 25 MiB and the
-              # 5-minute peak over 7d is 31 MiB, so 32Mi is the right
-              # reservation. Requests are the scarce thing on this cluster.
-              memory = "32Mi"
-            }
-            limits = {
-              # 32Mi -> 128Mi, 2026-09-06. OOM-killed on 2026-09-05 with a
-              # 31 MiB peak against a 32Mi cap, i.e. no headroom at all for a
-              # burst. Limits do not reserve, so this costs no schedulable
-              # capacity. Namespace LimitRange allows 8Gi.
-              memory = "128Mi"
-            }
-          }
-        }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # The tier label is stamped on the live object by resource governance.
-      metadata[0].labels["tier"],
-    ]
-  }
+# The one template and the words per cause (look.one-template).
+module "error_page" {
+  source = "../../../../modules/error_page"
 }
 
-resource "kubernetes_service" "error_pages" {
-  metadata {
-    name      = "error-pages"
-    namespace = kubernetes_namespace.traefik.metadata[0].name
-    labels = {
-      app = "error-pages"
-    }
-  }
-
-  spec {
-    selector = {
-      app = "error-pages"
-    }
-    port {
-      name        = "http"
-      port        = 8080
-      target_port = 8080
-    }
-  }
-}
-
-# Errors middleware — intercepts 5xx from backends and serves themed error pages
+# `error-pages` (500-504) and `error-pages-403` used to send those answers to
+# the tarampampam/error-pages service. The plugin does that job for every host
+# now, so both keep their names, which about 113 ingresses still list, and do
+# nothing: a Middleware an ingress names must exist, or Traefik drops that
+# router. Clearing a header nobody sends is the no-op. Plan stage 6 removes
+# every reference (ingress_factory, stacks/immich, stacks/tv, stacks/t3code),
+# then these two resources.
 resource "kubernetes_manifest" "middleware_error_pages" {
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
@@ -139,37 +25,15 @@ resource "kubernetes_manifest" "middleware_error_pages" {
       namespace = kubernetes_namespace.traefik.metadata[0].name
     }
     spec = {
-      errors = {
-        status = ["500-504"]
-        service = {
-          name      = "error-pages"
-          namespace = kubernetes_namespace.traefik.metadata[0].name
-          port      = 8080
-        }
-        query = "/{status}"
+      headers = {
+        customRequestHeaders = { "X-Retired-Error-Pages" = "" }
       }
     }
   }
 
-  depends_on = [helm_release.traefik, kubernetes_service.error_pages]
+  depends_on = [helm_release.traefik]
 }
 
-# Errors middleware for 403 — opt-in, for ingresses whose gate is an ipAllowList.
-# Traefik's own ipAllowList denial is a bare text/plain "Forbidden", which is an
-# opaque dead end for a household member who opened a LAN-only host from the
-# wrong network. Attaching this serves the themed error page instead, on the
-# original 403 status.
-#
-# Deliberately NOT merged into the `error-pages` middleware above (500-504):
-# that one rides the DEFAULT ingress_factory chain, so widening it would rewrite
-# every 403 in the cluster — Authentik denials and app/API JSON 403s included.
-# Opt-in per ingress keeps the blast radius at the sites that want it.
-#
-# ORDER MATTERS at the call site: list this BEFORE the ipAllowList in
-# extra_middlewares. A middleware only sees responses from what is downstream of
-# it, and the allowlist short-circuits without calling next — so listed after it,
-# this would never fire. Users: the two immich-frame kiosk ingresses
-# (docs/plans/2026-07-04-immich-frame-lan-only-design.md).
 resource "kubernetes_manifest" "middleware_error_pages_403" {
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
@@ -179,19 +43,13 @@ resource "kubernetes_manifest" "middleware_error_pages_403" {
       namespace = kubernetes_namespace.traefik.metadata[0].name
     }
     spec = {
-      errors = {
-        status = ["403"]
-        service = {
-          name      = "error-pages"
-          namespace = kubernetes_namespace.traefik.metadata[0].name
-          port      = 8080
-        }
-        query = "/{status}"
+      headers = {
+        customRequestHeaders = { "X-Retired-Error-Pages" = "" }
       }
     }
   }
 
-  depends_on = [helm_release.traefik, kubernetes_service.error_pages]
+  depends_on = [helm_release.traefik]
 }
 
 # Default TLSStore — serves wildcard cert for unknown hosts instead of self-signed fallback
@@ -213,26 +71,29 @@ resource "kubernetes_manifest" "tlsstore_default" {
   depends_on = [helm_release.traefik]
 }
 
-# Rewrites every path on the catch-all route to /404. error-pages answers its
-# own health path /healthz with 200 "OK", so before this an unrouted host
-# (for example a deleted Cloud App) answered /healthz 200 while / answered
-# 404, and an uptime check on a dead host read healthy (Cloud round-4
-# end-to-end test). The kubelet probes reach the pod directly, not through
-# this route.
-resource "kubernetes_manifest" "middleware_catchall_404_path" {
-  manifest = {
+# The error-page plugin in unknown-host mode (swap.unknown-host): it answers
+# every request itself with 404, the "No site at <host>" page on a page load
+# and Traefik's plain "404 page not found" otherwise, so no path on a dead
+# host (a deleted Cloud App's /healthz included) ever reads 200. kubectl_manifest
+# for the same reason as the plugin Middlewares in middleware.tf.
+resource "kubectl_manifest" "middleware_error_page_unknown_host" {
+  yaml_body = yamlencode({
     apiVersion = "traefik.io/v1alpha1"
     kind       = "Middleware"
     metadata = {
-      name      = "catchall-404-path"
+      name      = "error-page-unknown-host"
       namespace = kubernetes_namespace.traefik.metadata[0].name
     }
     spec = {
-      replacePath = {
-        path = "/404"
+      plugin = {
+        error-page = {
+          mode     = "unknown-host"
+          template = module.error_page.template
+          causes   = module.error_page.causes_json
+        }
       }
     }
-  }
+  })
 
   depends_on = [helm_release.traefik]
 }
@@ -256,17 +117,17 @@ resource "kubernetes_manifest" "ingressroute_catchall" {
         priority = 1
         middlewares = [
           { name = "rate-limit", namespace = kubernetes_namespace.traefik.metadata[0].name },
-          { name = "catchall-404-path", namespace = kubernetes_namespace.traefik.metadata[0].name },
+          { name = kubectl_manifest.middleware_error_page_unknown_host.name, namespace = kubernetes_namespace.traefik.metadata[0].name },
         ]
+        # The plugin answers every request, so the service is never called.
         services = [{
-          name      = "error-pages"
-          namespace = kubernetes_namespace.traefik.metadata[0].name
-          port      = 8080
+          kind = "TraefikService"
+          name = "noop@internal"
         }]
       }]
       tls = {}
     }
   }
 
-  depends_on = [helm_release.traefik, kubernetes_service.error_pages, kubernetes_manifest.middleware_catchall_404_path]
+  depends_on = [helm_release.traefik, kubectl_manifest.middleware_error_page_unknown_host]
 }
