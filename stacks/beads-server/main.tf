@@ -776,7 +776,10 @@ resource "kubernetes_config_map" "workbench_store" {
       connectionUrl    = "mysql://beads@dolt.beads-server.svc.cluster.local:3306/code"
       hideDoltFeatures = false
       useSSL           = false
-      type             = "Mysql"
+      # The stored value of the DatabaseType enum (lowercase), not its GraphQL
+      # name "Mysql": the API cannot serialise "Mysql" back out, and the page
+      # then shows 'Enum "DatabaseType" cannot represent value: "Mysql"'.
+      type = "mysql"
     }])
   }
 }
@@ -809,6 +812,11 @@ resource "kubernetes_deployment" "workbench" {
       metadata {
         labels = {
           app = "dolt-workbench"
+        }
+        annotations = {
+          # seed-config copies the store only at pod start, so a store change
+          # rolls the pod.
+          "checksum/workbench-store" = sha1(kubernetes_config_map.workbench_store.data["store.json"])
         }
       }
       spec {
