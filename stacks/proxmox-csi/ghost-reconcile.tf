@@ -6,7 +6,7 @@
 # are invisible to the NodeVolumeLimits scheduler (it counts VAs, not real scsi
 # disks), so the node gets oversubscribed until query-pci wedges — the doom loop.
 #
-# This CronJob closes the loop: every 15 min it compares each worker VM's real
+# This CronJob closes the loop: every 6 hours it compares each worker VM's real
 # scsi disks (Proxmox API) against k8s VolumeAttachments, and safely detaches any
 # ghost (`PUT .../config delete=scsiN` — frees the LUN slot, retains the LV, same
 # as `qm set --delete scsiN`). Detection mirrors cluster-health check #47.
@@ -15,6 +15,15 @@
 # that PV on that node; re-confirms after a 60s sleep (so an in-flight attach is
 # never caught); caps detaches per run. Uses the scoped CSI API token (VM.Config.Disk),
 # NOT root SSH. Detach is non-destructive to data (the LV is retained).
+#
+# Every 6 hours since 2026-12-27 (was 30 min, before that 15; Viktor's etcd
+# write cut, docs/plans/2026-12-27-iops-ci-programme.md): each run is a pod,
+# about 40 etcd writes on k8s-master. COST: it detached a ghost on 4 of the 14
+# days to 2026-12-27, and a ghost now lives up to 6 hours instead of 30 min.
+# That matters on a node at its 20-attachment cap (k8s-node5 was at 20 that
+# day), where the ghost is a 21st disk the scheduler cannot see.
+# Cluster-health check #47 finds a ghost on demand, and a manual Job from this
+# CronJob removes it.
 
 locals {
   ghost_reconcile_ns = "proxmox-csi"
@@ -184,7 +193,7 @@ resource "kubernetes_cron_job_v1" "ghost_reconcile" {
     namespace = local.ghost_reconcile_ns
   }
   spec {
-    schedule                      = "*/30 * * * *"
+    schedule                      = "17 */6 * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 3
     failed_jobs_history_limit     = 3
