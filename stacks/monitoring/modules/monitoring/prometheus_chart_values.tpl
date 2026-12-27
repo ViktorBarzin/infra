@@ -7309,6 +7309,21 @@ serverFiles:
             annotations:
               summary: "The hourly Renovate rails redispatch has not reported for 3h"
               description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
+          # One-way apps (infra#189, renovate/one-way.json): when a bump of an
+          # app whose data migrates one way fails its apply or its checks, the
+          # rails keep it instead of reverting (a revert took Nextcloud and
+          # Langfuse down) and push this timestamp (scripts/renovate-rails,
+          # outcome 5). The app is live on a version that failed, so this
+          # pages Viktor (Phone, switched on at notify.viktorbarzin.me). It
+          # fires for an hour after each such run; the event lane sends it once.
+          - alert: RenovateRailsOneWayHeld
+            expr: (time() - max(renovate_rails_one_way_hold_timestamp_seconds{job="renovate-rails"})) < 3600
+            labels:
+              severity: critical
+              lane: event
+            annotations:
+              summary: "Renovate rails kept a failed bump of a one-way app instead of reverting it"
+              description: "A Renovate bump of an app in renovate/one-way.json failed its apply or verify checks. Its previous version cannot read the data the bump migrated, so the rails kept it on master and live and filed a broken issue titled 'Renovate rails kept a one-way bump that failed: <bump>' on viktor/infra; work it there. Slack #alerts has the failed checks and the snapshot taken before the apply. Fix forward; do not pin the old version again without restoring that snapshot. Runbook: docs/runbooks/renovate.md, Rails."
           # The renovate-cloud-apps CronJob (Cloud Users' App repos, Cloud B13)
           # runs every 2 hours, so 7h is three runs in a row that did not
           # succeed (the etcd calm gate skips count as not succeeding). Quiet

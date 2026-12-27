@@ -430,6 +430,78 @@ eq "roll forward: outcome 4" "4" "$METRIC"
 eq "roll forward: pipeline red (a human must look)" "1" "$(stage_exit >/dev/null; echo $?)"
 eq "roll forward: finish leaves the marker alone" "" "$MARKED"
 
+# --- one-way apps (infra#189): a failed bump is kept, never reverted ---------
+# The old version cannot read data the new one migrated (Nextcloud occ
+# upgrade, Langfuse ClickHouse migrations), so a revert causes the outage it
+# should prevent. The rails keep the bump, page and file an issue instead.
+oneway_file() { # package...
+  jq -n --args '{apps: [{app: "x-app", packages: $ARGS.positional, why: "test", evidence: "test"}]}' "$@" >renovate/one-way.json
+  git add renovate/one-way.json && git commit -qm "mark one-way"
+}
+mkrepo; git reset -q --hard "$H1"; oneway_file ghcr.io/x/app
+stub_verify_with_baseline 'VERIFY RESULT: PASS app\n' '00:10:01 failed: floor: ingress app/app\nVERIFY RESULT: FAIL app\n' 0 1
+echo "$R1" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER=$BASE MARKED="" METRIC="" SLACKED="" APPLIED="" FILED="" FILED_BODY=""
+CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
+before=$(git rev-parse HEAD)
+CI_COMMIT_SHA=$H1 CI_PIPELINE_URL=https://ci.example/p/11 stage_finish >/dev/null
+eq "one-way: verify fail -> no revert commit" "$before" "$(git rev-parse HEAD)"
+eq "one-way: verify fail -> app stays on the new tag" "tag: v1.1.0" "$(cat stacks/app/values.yaml)"
+eq "one-way: verify fail -> no ignore entry" "0" "$(jq '.packageRules|length' renovate/ignored-versions.json)"
+eq "one-way: verify fail -> no rollback apply" "" "$APPLIED"
+eq "one-way: verify fail -> one broken issue saying the bump was kept" "Renovate rails kept a one-way bump that failed: app: bump ghcr.io/x/app v1.0.0 -> v1.1.0" "$FILED"
+case "$FILED_BODY" in *"renovate/one-way.json"*"verify checks failed"*"https://ci.example/p/11"*) ok "one-way: issue body has the reason, the pipeline and the one-way file" ;; *) bad "one-way: issue body has the reason, the pipeline and the one-way file" "$FILED_BODY" ;; esac
+case "$SLACKED" in *"kept"*"ghcr.io/x/app v1.1.0"*) ok "one-way: Slack says the bump was kept" ;; *) bad "one-way: Slack says the bump was kept" "$SLACKED" ;; esac
+eq "one-way: outcome 5 (kept a one-way bump; pages)" "5" "$METRIC"
+eq "one-way: pipeline red (a human must look)" "1" "$(stage_exit >/dev/null; echo $?)"
+
+# The apply failed (Nextcloud 2026-11-14: a killed pipeline's helm leftover,
+# after the new pod had migrated): kept as well, never rolled back.
+mkrepo; git reset -q --hard "$R1"; oneway_file ghcr.io/x/app; mkdir -p scripts/verify
+printf '#!/bin/bash\necho SHOULD-NOT-RUN; exit 0\n' >scripts/verify/run
+echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" APPLIED="" FILED=""
+CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+before=$(git rev-parse HEAD)
+CI_COMMIT_SHA=$R1 stage_finish >/dev/null
+eq "one-way: apply fail -> no revert commit" "$before" "$(git rev-parse HEAD)"
+eq "one-way: apply fail -> no rollback apply" "" "$APPLIED"
+eq "one-way: apply fail -> outcome 5" "5" "$METRIC"
+# A held apply (CI-side error) of a one-way app is kept too: a killed
+# pipeline may have applied it already.
+mkrepo; git reset -q --hard "$R1"; oneway_file ghcr.io/x/app; mkdir -p scripts/verify
+printf '#!/bin/bash\nexit 0\n' >scripts/verify/run
+echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; echo " app" >.app_failed; MARKER="" METRIC="" APPLIED=""
+CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$R1 stage_prepare >/dev/null
+echo app >.apply_transient
+before=$(git rev-parse HEAD)
+CI_COMMIT_SHA=$R1 stage_finish >/dev/null
+eq "one-way: transient apply fail -> no revert commit" "$before" "$(git rev-parse HEAD)"
+eq "one-way: transient apply fail -> outcome 5" "5" "$METRIC"
+
+# Only the marked package is kept: in the same run another stack's bump that
+# is not one-way is still reverted with its ignore entry.
+mkrepo; oneway_file ghcr.io/x/app
+stub_verify_with_baseline 'VERIFY RESULT: PASS\n' '00:10:01 failed: floor: ingress x/x\nVERIFY RESULT: FAIL\n' 0 1
+echo "$BASE" >.diff_base; : >.platform_apply; : >.app_apply; : >.platform_failed; : >.app_failed; MARKER="" METRIC="" APPLIED="" FILED=""
+CI_COMMIT_AUTHOR=renovate-bot CI_COMMIT_SHA=$(git rev-parse HEAD) stage_prepare >/dev/null
+CI_COMMIT_SHA=$(git rev-parse HEAD) stage_finish >/dev/null
+eq "one-way mixed: the chart bump is reverted" "This reverts commit $R2." "$(git log -1 --format=%B | grep '^This reverts')"
+eq "one-way mixed: only one revert (the app bump is kept)" "1" "$(git log --format=%B "$R2..HEAD" | grep -c '^This reverts')"
+eq "one-way mixed: app stays on the new tag" "tag: v1.1.0" "$(cat stacks/app/values.yaml)"
+eq "one-way mixed: only the reverted stack is applied again" " chart" "$APPLIED"
+eq "one-way mixed: ignore entries only for the chart bump" "chart example/sidecar" "$(jq -r '[.packageRules[].matchPackageNames[0]] | join(" ")' renovate/ignored-versions.json)"
+case "$FILED" in *"reverted: chart"*"kept a one-way bump that failed: app"*|*"kept a one-way bump that failed: app"*"reverted: chart"*) ok "one-way mixed: one issue each" ;; *) bad "one-way mixed: one issue each" "$FILED" ;; esac
+eq "one-way mixed: outcome 5 wins over 1 (it pages)" "5" "$METRIC"
+
+# one_way_app: matched by package name from the commit's Renovate-Dep trailers.
+mkrepo; oneway_file ghcr.io/x/app other/pkg
+eq "one_way_app: marked package -> its app" "x-app" "$(one_way_app "$R1")"
+eq "one_way_app: unmarked packages -> nothing" "" "$(one_way_app "$R2")"
+rm renovate/one-way.json
+eq "one_way_app: no file -> nothing" "" "$(one_way_app "$R1")"
+# The real file: valid, every app has packages, a why and evidence.
+eq "one-way file: every app has packages, why and evidence" "true" "$(jq '.apps | length > 0 and all(.[]; (.packages | length > 0) and all(.packages[]; type == "string" and length > 0) and (.why | length > 0) and (.evidence | length > 0))' "$REPO/renovate/one-way.json")"
+case " $(jq -r '[.apps[].packages[]] | join(" ")' "$REPO/renovate/one-way.json") " in *" nextcloud "*" langfuse/langfuse "*) ok "one-way file: nextcloud and langfuse are marked" ;; *) bad "one-way file: nextcloud and langfuse are marked" ;; esac
+
 # No Renovate commits: nothing to do, marker moves.
 mkrepo; git reset -q --hard "$H1"; echo "$R1" >.diff_base; MARKER=$R1 MARKED=""
 CI_COMMIT_AUTHOR=viktor CI_COMMIT_SHA=$H1 stage_prepare >/dev/null
