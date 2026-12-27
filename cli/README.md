@@ -94,9 +94,15 @@ there: GitHub ran it only after the push, and its failures went unnoticed from
 **`work land` refuses to push when it cannot verify** (no `--verify-cmd` and no
 auto-detected suite) unless you pass `--no-verify` — landing to master unverified
 must be deliberate. After pushing it **watches CI to green** (`ci watch` on the
-landed commit) and fails if the pipeline does; pass `--no-ci-watch` to skip.
+landed commit) and fails if the pipeline does.
 A commit that never gets a pipeline is reported as a note and exits zero, not as
 a failed build — repos that build off-infra legitimately never get one.
+
+**In infra, a push starts no pipeline** (ADR-0064): the hourly Scheduled run at
+:07 applies master. So an infra land prints when that run starts and returns.
+`work land --now` starts a Run now instead, waits for it, and then judges the
+landed changes against the last good apply: zero when the apply contains them
+and none of their stacks is pending, non-zero otherwise.
 
 When the push is refused because master moved during verify, `work land`
 fetches, merges master and **runs the verify command again on the merged tree**
@@ -156,12 +162,18 @@ name neither knows fails at once with both names it tried (infra#285).
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ci status [commit]` | read | pipeline status for HEAD (or a commit) |
+| `ci status [commit]` | read | pipeline status for HEAD (or a commit). In infra: whether the last good apply (ConfigMap `woodpecker/infra-last-applied`) contains the commit, and whether a stack it changed stays pending |
 | `ci watch [commit] [--timeout D] [--appear-grace D]` | read | poll the pipeline to terminal; exit non-zero on failure. Once a pipeline is found it waits **as long as the build takes** — `--timeout` bounds that if you want it bounded (default unbounded). Waiting for one to first *appear* stays bounded (`--appear-grace`, default 10m) and reports a missing pipeline as its own outcome rather than a red build. |
+| `ci run [infra] [--wait]` | write | start an infra Run now on Woodpecker repo 1 (manual pipeline, `PIPELINE=ci-run`): the same apply as the hourly Scheduled run. It waits up to an hour for the apply lock. `--wait` follows the run to its end |
 | `deploy wait <ns>/<deploy> [--sha SHA]` | read | wait for the deployment image to match the sha, *then* rollout status (rollout status alone lies on the old ReplicaSet) |
 
-`work land` now calls `ci watch` on the landed commit automatically (skip with
-`--no-ci-watch`), closing the v0.1 "doesn't wait for CI" gap, and forwards
+In infra, `ci watch` polls that marker until the commit is applied (default
+bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
+its stacks failed to apply. For a merge, the commit's stacks are those changed
+on either side since the fork point.
+
+`work land` calls `ci watch` on the landed commit automatically outside infra,
+closing the v0.1 "doesn't wait for CI" gap, and forwards
 `--timeout`/`--appear-grace` to it. The fixed 20-minute deadline this replaced
 (v0.22.0, 2026-09-04) reported a still-running build as "CI did not go green",
 which was a claim about the build the CLI had not earned. `ci logs` (failing
