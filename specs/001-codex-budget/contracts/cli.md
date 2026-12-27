@@ -17,7 +17,7 @@
 When the gate is open, `gate` prints `{}`. When it is closed, it prints:
 
 ```json
-{"continue": false, "stopReason": "Codex budget: weekly window 58% used, Allowance 56% (Reserve for Anca 44%). Opens at reset Fri 18 Dec 09:12, or earlier as the Reserve shrinks. See: homelab codex budget"}
+{"continue": false, "stopReason": "Codex budget: weekly allowance reached. Estimated opening Thu 17 Dec 14:00. Weekly 58% used, Allowance 56%, Reserve for Anca 44%, resets Fri 18 Dec 09:12. 5h 12% used, Allowance 70%, resets Wed 16 Dec 19:00. See homelab codex budget"}
 ```
 
 Verdict line in the table:
@@ -26,3 +26,11 @@ Verdict line in the table:
 - `closed: weekly over Allowance until ~Thu 17 Dec 14:00`
 - `closed: Yield to Anca until 15:42`
 - `closed: no fresh reading (stop: 429 at 12:03, issue #312)`
+
+## T3 pace snapshot
+
+`$codex-pace` uses one agent turn. It shows the current window first and offers the previous window when present. Its inputs are the existing budget verdict and time-ordered account readings. Exclude user identifiers, prompt content and credentials. The normal refusal path must work before the skill can run.
+
+## Automatic launch check
+
+Proposed `homelab codex budget --automatic --json` returns the ordinary verdict, the automatic verdict, the deciding rule, reading time, provisional status and estimated catch-up when known. A closed or unavailable automatic result prevents dispatch. Direct requests keep the ordinary interface. The chart can display the same result but a displayed snapshot cannot authorise a later launch.

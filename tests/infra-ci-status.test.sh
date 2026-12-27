@@ -2,11 +2,12 @@
 # Checks the infra CI red alert offline:
 #
 #   1. The infra-ci-status poller (stacks/ci-pipeline-health/files/
-#      infra_ci_status.py): red streak and last success from repo 82's
-#      pipelines, the metrics it pushes.
+#      infra_ci_status.py): red streak, last success and last finish of the
+#      Scheduled runs on repo 1, the metrics it pushes.
 #   2. The Infra CI alert group in stacks/monitoring (prometheus_chart_values.tpl)
 #      passes `promtool check rules` and tests/infra-ci-status/alerts.test.yml:
-#      InfraCIRed fires on 2+ red with no success for 1h, not on 1 red, and
+#      InfraCIRed fires on 2 red runs or a stack pending over 2 h, not on one
+#      red run; InfraCIScheduledRunMissing fires when no run finished for 2 h;
 #      InfraCIStatusStale fires when the poller stops.
 #   3. shellcheck finds no warning or error in the daily sweep
 #      (stacks/ci-pipeline-health/files/sweep.sh).

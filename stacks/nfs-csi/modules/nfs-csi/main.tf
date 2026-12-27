@@ -133,6 +133,14 @@ resource "helm_release" "nfs_csi_driver" {
       create = false
     }
   })]
+
+  # Slower leader-election renewals for the three controller sidecars: 15 s
+  # instead of 5 s, lease 60 s. The chart has no setting for this, so a
+  # post-renderer adds the flags (files/nfs-csi-lease-postrender.sh, which says
+  # why; tests/nfs-csi-lease-postrender.test.sh).
+  postrender = {
+    binary_path = "${path.module}/files/nfs-csi-lease-postrender.sh"
+  }
 }
 
 # Legacy name, now being migrated away from (Viktor, 2026-09-01 — this reverses

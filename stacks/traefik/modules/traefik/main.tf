@@ -1,5 +1,6 @@
 variable "tier" { type = string }
 variable "tls_secret_name" {}
+variable "kube_config_path" { type = string }
 resource "kubernetes_namespace" "traefik" {
   metadata {
     name = "traefik"
@@ -262,6 +263,12 @@ resource "helm_release" "traefik" {
           # it is a helm upgrade plus a 3-replica roll, not an annotation edit, so
           # a rollback here costs minutes rather than seconds.
           middlewares = [
+            # First, so every answer carries X-Homelab-Origin, crowdsec's and
+            # Traefik's own 502-504 included; the outage Worker treats a
+            # 502-504 without it as an unreachable cluster (middleware.tf
+            # origin-stamp, spec 004 serve.edge-5xx-unreachable). The
+            # Middleware was created by an earlier apply.
+            "traefik-origin-stamp@kubernetescrd",
             "traefik-crowdsec@kubernetescrd",
             # Drops client-sent X-Authentik-* (and X-Auth-Fallback) before any
             # router, so only forward auth can set them (2026-11-12 audit,

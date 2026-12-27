@@ -11,8 +11,9 @@
 # privacy policy says so. The site token is public: it goes into every page.
 #
 # The token reads analytics and nothing else: zone Analytics Read for the
-# request log, account Analytics Read for Web Analytics. Rotate it by
-# tainting cloudflare_api_token.shop_analytics.
+# request log, account Analytics Read for Web Analytics. It reaches the pod
+# through Vault and an ExternalSecret (provider-secrets.tf), which also says
+# how to rotate it.
 
 locals {
   # "Analytics Read" (zone scope) and "Account Analytics Read" (account scope).
@@ -51,14 +52,4 @@ resource "cloudflare_api_token" "shop_analytics" {
       resources         = jsonencode({ "com.cloudflare.api.account.${local.com_account_id}" = "*" })
     },
   ]
-}
-
-resource "kubernetes_secret_v1" "analytics" {
-  metadata {
-    name      = local.analytics_secret
-    namespace = module.app.namespace
-  }
-  data = {
-    token = cloudflare_api_token.shop_analytics.value
-  }
 }

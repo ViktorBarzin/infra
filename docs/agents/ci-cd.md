@@ -125,11 +125,14 @@ verdict. It acts only on renovate-bot commits not yet handed off, tracked by
 the ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
 pipeline reverts it. Push pipelines and verify reverts take the ConfigMap lock
-`woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
+`woodpecker/infra-apply-lock`, so they never apply at once. A push does not
+cancel a running push pipeline (since 2026-12-27): pushes queue on that lock,
+and a waiting pipeline stops green when a newer push pipeline is queued
+(`docs/architecture/ci-cd.md`, "Pushes queue"). Every CI push to
 master ends in a commit with the CI skip marker. A push pipeline applies the
 stacks changed since the last good apply (ConfigMap
 `woodpecker/infra-last-applied`, `scripts/ci-apply-marker`) plus the stacks
-still pending there, so a pipeline a later push killed loses nothing
+still pending there, so a superseded or killed pipeline loses nothing
 (`docs/architecture/ci-cd.md`, "Which stacks a push applies"). Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
@@ -150,9 +153,10 @@ trading-bot, travel-agent, trip-planner), and all `build-fallback.yml` files
 **Woodpecker API**: numeric repo IDs (`/api/repos/<id>/pipelines`), NOT
 owner/name (those return HTML). The deploy registration for each app is the
 **GitHub mirror** repo (github-forge). Infra: Forgejo forge = repo 82, legacy
-GitHub forge = repo 1. `InfraCIRed` (critical) fires when repo 82's master
-push pipelines stay red: 2+ in a row and no success for 1h. While it fires,
-nothing applies from CI. Runbook `docs/runbooks/infra-ci-red.md`.
+GitHub forge = repo 1 (crons, Scheduled runs, Run now). `InfraCIRed`
+(critical) fires on two red Scheduled runs in a row or a stack pending over
+2 h; `InfraCIScheduledRunMissing` (critical) when no Scheduled run finished for
+2 h. Runbook `docs/runbooks/infra-ci-red.md`.
 
 **Retention**: the CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
 20:00 UTC) deletes every repo's pipelines older than 30 days, keeping the

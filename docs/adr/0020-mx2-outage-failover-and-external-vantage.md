@@ -239,6 +239,15 @@ All verified as-of 2026-07-08:
     **Maintenance window**, when it gets the outage page. The Worker reads the
     window marker (Workers KV namespace `maintenance-marker`, key `active`) only
     on that path.
+  - **A 502-504 must come from the cluster to pass through** (2026-12-27).
+    During an OPNsense restart the cluster lost its internet link while
+    Cloudflare still held the tunnel's connections, so Cloudflare answered
+    502 itself and visitors saw its page. Traefik's `websecure` entrypoint now
+    adds `X-Homelab-Origin` to every answer (middleware `origin-stamp`), and
+    a 502-504 without it counts as unreachable (spec 004
+    serve.edge-5xx-unreachable). Cloudflare replaces an origin's 502 and 504
+    before the Worker sees them, so app 502s and 504s get the outage page
+    too; a cluster 503 still passes through.
   - **The mx2 page is no longer fetched.** The `/error.html` subrequest to
     `status.viktorbarzin.me` is gone. The outage page is `error_page.html`,
     inlined into the script and filled per site from the ingress's

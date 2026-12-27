@@ -153,6 +153,18 @@ resource "helm_release" "nvidia-gpu-operator" {
 
   values     = [templatefile("${path.module}/values.yaml", {})]
   depends_on = [kubernetes_config_map.time_slicing_config]
+
+  # No operator leader election, and the Recreate strategy. Until 2026-12-27
+  # the operator ran with a 45s renew deadline (it lost its lease and exited
+  # on slow etcd writes with the 10s default: 62 restarts in the 3 days to
+  # 2026-10-19), but it still rewrote the Lease every 2.4 s because the binary
+  # has no retry-period flag. One replica that never overlaps itself needs no
+  # election. The chart hard-codes the flag, so a post-renderer removes it and
+  # sets the strategy (files/gpu-operator-postrender.sh, which says why;
+  # tests/gpu-operator-postrender.test.sh).
+  postrender = {
+    binary_path = "${path.module}/files/gpu-operator-postrender.sh"
+  }
 }
 
 # CONSOLIDATED 2026-07-18 (Viktor: "fix the nvidia issues, consolidate tf"):

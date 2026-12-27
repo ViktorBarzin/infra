@@ -966,7 +966,7 @@ refined by a `service-identity` label in the few multi-Service namespaces
    `#alerts`; the `#security` channel was abandoned 2026-06-25 because that
    webhook's Slack app isn't a member of it (a `#security` override 404s). See
    runbook.
-4. **Service dependency graph** (ADR-0064) — the same aggregator serves the
+4. **Service dependency graph** (ADR-0065) — the same aggregator serves the
    trail merged with two more edge kinds: **Declared Edges** from each stack's
    plan or state JSON and **Live Edges** from the cluster's PVs, ExternalSecrets
    and Ingresses (NFS, Vault, database and Authentik dependencies). CI writes

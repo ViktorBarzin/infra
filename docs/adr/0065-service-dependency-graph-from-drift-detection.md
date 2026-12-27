@@ -1,4 +1,4 @@
-# ADR-0064: The service dependency graph comes from drift-detection and reaches agents unasked
+# ADR-0065: The service dependency graph comes from drift-detection and reaches agents unasked
 
 - Status: proposed
 - Date: 2026-12-27

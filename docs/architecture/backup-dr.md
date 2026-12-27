@@ -477,6 +477,7 @@ graph LR
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
 | etcd Backup | Nightly chain dumps, 30d | CronJob `backup-etcd` in `default` (`stacks/infra-maintenance`) | etcdctl snapshot, gzip then age → `/srv/nfs/etcd-backup/etcd-snapshot-<ts>.db.gz.age` |
 | Vaultwarden Backup | Every 6h, 30d retention | CronJob in `vaultwarden` | sqlite3 .backup + integrity |
+| Nextcloud files | Sundays in the nightly chain, one copy | CronJob `nextcloud-backup` in `nextcloud` | `rsync -a --link-dest` of the Nextcloud PVC (minus `html/`, `nextcloud.log*`, previews) → `/srv/nfs/nextcloud-backup/current/`. Each run writes `.in-progress/` hard-linked to `current/` and renames it to `current/` only when complete, so unchanged files keep their inode and a failed run never replaces the last good copy. `current/.backup-completed` holds the run date. The path stays the same on purpose: nfs-mirror and offsite-sync compare by path, so they copy only changed files; with a new dated folder each run they copied all 8.8 GB again. Restore: `restore.sh` in ConfigMap `nextcloud-backup-script`; older versions are in pvc-data |
 | Vault Backup | Sundays in the nightly chain (about 00:40 UTC), 30d | CronJob in `vault` | raft snapshot |
 | Redis Backup | Weekly Sunday 03:00, 30d | CronJob in `redis` | BGSAVE + copy |
 | Vaultwarden Integrity Check | Hourly | CronJob in `vaultwarden` | PRAGMA integrity_check → metric |

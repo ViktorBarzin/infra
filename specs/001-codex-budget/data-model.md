@@ -26,3 +26,13 @@ Each file holds one JSON object per line, in `/var/lib/codex-budget/`. Times are
   6. otherwise open.
 
 Records older than 12 weeks are trimmed when the reader runs.
+
+## Derived pace snapshot
+
+Use one clock and one budget verdict. Each weekly point contains observation time and 100 minus account use. Split on a reset boundary or an early return from positive use to zero. Group consecutive provisional zeros and anchor the week to the reported reset once use resumes. Keep observed points only. Never join separate windows or infer missing consumption.
+
+For an open verdict, let R be the positive hours until weekly reset and A the current weekly Allowance minus used points. The recommendation is max(0, A) × min(24, R) / R. Round to one decimal for display. If R is missing or nonpositive, show that the estimate is unavailable. The five-hour figure is its own unused Allowance. An Override grants no extra suggested spend.
+
+## Pace block
+
+For a valid weekly window, elapsed fraction is the time since its start divided by its duration. Compare the reported account usage percentage with 90 times that fraction before display rounding. Equality permits a review if the ordinary verdict is open. Above the line, estimate catch-up at window start plus window duration times usage divided by 90. Recompute from the latest reading. Never promise an opening when another rule could still block it.

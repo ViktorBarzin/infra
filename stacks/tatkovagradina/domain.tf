@@ -92,15 +92,8 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "com" {
   depends_on = [cloudflare_zero_trust_tunnel_cloudflared.com]
 }
 
-resource "kubernetes_secret_v1" "com_tunnel_token" {
-  metadata {
-    name      = "tatkovagradina-tunnel"
-    namespace = module.app.namespace
-  }
-  data = {
-    TUNNEL_TOKEN = data.cloudflare_zero_trust_tunnel_cloudflared_token.com.token
-  }
-}
+# The token reaches cloudflared through Vault and the ExternalSecret
+# tatkovagradina-tunnel (provider-secrets.tf).
 
 # Two copies on different nodes, so a node drain does not take the shop down.
 resource "kubernetes_deployment_v1" "com_cloudflared" {
@@ -144,7 +137,7 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
             name = "TUNNEL_TOKEN"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret_v1.com_tunnel_token.metadata[0].name
+                name = kubernetes_manifest.provider_secret["tunnel"].manifest.spec.target.name
                 key  = "TUNNEL_TOKEN"
               }
             }

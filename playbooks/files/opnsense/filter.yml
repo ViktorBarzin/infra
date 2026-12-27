@@ -832,6 +832,26 @@ rules:
   disabled: false
   statetype: keep state
   reply_to_disabled: true
+# infra#176: the NVR log archive, same shape and same reasons as the rule
+# above (above the block rule, reply-to off).
+- description: 'Vermont NVR: k8s nodes on TCP 81 only (infra#176)'
+  interface:
+  - wan
+  floating: true
+  direction: out
+  action: pass
+  quick: true
+  ipprotocol: inet
+  protocol: tcp
+  source:
+    alias: vermont_acs_pollers
+  destination:
+    alias: vermont_nvr
+    port: '81'
+  log: false
+  disabled: false
+  statetype: keep state
+  reply_to_disabled: true
 - pfsense_tracker: '1792256910'
   description: 'Vermont complex alias: only k8s nodes and devvm (ADR-0035)'
   interface:

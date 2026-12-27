@@ -5,7 +5,7 @@ An agent about to restart dbaas, apply the vault stack or drain a node rarely
 looks up who depends on what it is about to touch. This hook does it for the
 agent: it reads the command, maps it to the Services it changes, and adds one
 note with each Service's Dependents from the service graph (spec
-specs/009-service-graph, requirements hook.*; ADR-0064).
+specs/009-service-graph, requirements hook.*; ADR-0065).
 
   * **Only mutating verbs** (hook.triggers). Anything else exits before any
     network call, so a read-only command costs one parse and adds nothing.

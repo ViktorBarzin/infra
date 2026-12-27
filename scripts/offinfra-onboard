@@ -28,9 +28,9 @@
 #   (an app made from viktor/app-template ships tested ones) instead of
 #   rendering the generic templates over them.
 #
-#   --deploy is repeatable. --test-steps points at a YAML fragment of extra
-#   steps for the lint-and-test job (indented for a `steps:` list); omitted =
-#   a no-op test job.
+#   --deploy is repeatable. --test-steps points at a YAML fragment of test
+#   steps (indented for a `steps:` list) that run in the build job while the
+#   image builds, and gate its push; omitted = no test steps.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -202,7 +202,7 @@ done
 if [ -n "$TEST_STEPS_FILE" ]; then
   TEST_STEPS=$(cat "$TEST_STEPS_FILE")
 else
-  TEST_STEPS='      - run: echo "no test steps configured"'
+  TEST_STEPS=''
 fi
 
 export T_NAME=$NAME T_IMAGE=$IMAGE T_CONTEXT=$CONTEXT T_DOCKERFILE=$DOCKERFILE T_WPID=$WP_REPO_ID T_TEST="$TEST_STEPS" T_DEPLOY="$DEPLOY_CMDS"

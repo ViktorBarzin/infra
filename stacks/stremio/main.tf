@@ -3,9 +3,11 @@
 # =============================================================================
 # Custom image ghcr.io/viktorbarzin/stremio-nvenc (repo ~/code/stremio-nvenc):
 # tsaridas layout re-based to Debian/glibc + jellyfin-ffmpeg 4.4.1-4 NVENC,
-# bundled web client + nginx HTTP basic-auth on ALL paths INCLUDING the
-# /{infohash} torrent path (no open torrent gateway). Behind Traefik (TLS
-# terminated at the edge), the pod serves plain HTTP on 8080.
+# bundled web client. Its own nginx basic-auth is off: Authentik on the ingress
+# gates every path including the /{infohash} torrent path, and a NetworkPolicy
+# admits only Traefik and the aiostreams P2P relay inside the cluster, so there
+# is no open torrent gateway. Behind Traefik (TLS terminated at the edge), the
+# pod serves plain HTTP on 8080.
 #
 # GPU: one time-slice of the shared T4, no reserved gpumem seat — it recorded
 # zero VRAM use over the 7 days to 2026-08-31, so the old 1500 MiB reservation
@@ -52,29 +54,6 @@ resource "kubernetes_namespace" "stremio" {
 # does NOT call setup_tls_secret (which reads a per-stack secrets/fullchain.pem
 # this stack doesn't ship). The ingress references tls_secret_name directly.
 
-# basic-auth USERNAME/PASSWORD from Vault secret/stremio -> k8s Secret stremio-secrets.
-resource "kubernetes_manifest" "external_secret" {
-  field_manager { force_conflicts = true }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "stremio-secrets"
-      namespace = local.namespace
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
-      target          = { name = "stremio-secrets" }
-      data = [
-        { secretKey = "webui_user", remoteRef = { key = "stremio", property = "webui_user" } },
-        { secretKey = "webui_password", remoteRef = { key = "stremio", property = "webui_password" } },
-      ]
-    }
-  }
-  depends_on = [kubernetes_namespace.stremio]
-}
-
 resource "kubernetes_deployment" "stremio" {
   metadata {
     name      = "stremio"
@@ -108,27 +87,11 @@ resource "kubernetes_deployment" "stremio" {
             name           = "http"
           }
 
-          # basic-auth creds (entrypoint generates htpasswd from these).
-          env {
-            name = "USERNAME"
-            value_from {
-              secret_key_ref {
-                name = "stremio-secrets"
-                key  = "webui_user"
-              }
-            }
-          }
-          env {
-            name = "PASSWORD"
-            value_from {
-              secret_key_ref {
-                name = "stremio-secrets"
-                key  = "webui_password"
-              }
-            }
-          }
+          # No USERNAME/PASSWORD: the image then turns its nginx basic-auth off.
+          # Authentik on the ingress gates the public host, and the NetworkPolicy
+          # below gates the Service inside the cluster.
           # Web client points its streaming-server URL at the browser origin
-          # (same-origin https://stremio.viktorbarzin.me) so basic-auth carries.
+          # (same-origin https://stremio.viktorbarzin.me) so the Authentik cookie carries.
           env {
             name  = "AUTO_SERVER_URL"
             value = "1"
@@ -158,8 +121,7 @@ resource "kubernetes_deployment" "stremio" {
             mount_path = "/data"
           }
 
-          # /manifest.json is served statically by nginx WITHOUT basic-auth, so
-          # it's a valid probe target (every other path 401s pre-auth).
+          # /manifest.json is a static nginx file, a cheap probe target.
           startup_probe {
             http_get {
               path = "/manifest.json"
@@ -233,7 +195,6 @@ resource "kubernetes_deployment" "stremio" {
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
   }
-  depends_on = [kubernetes_manifest.external_secret]
 }
 
 resource "kubernetes_service" "stremio" {
@@ -252,17 +213,49 @@ resource "kubernetes_service" "stremio" {
   }
 }
 
+# Inside the cluster the server has no login, so only Traefik (the public host,
+# behind Authentik) and the "P2P via Sofia" relay (stacks/servarr/aiostreams,
+# files/p2p_row.py) may reach it. Ingress only: torrent egress stays open.
+resource "kubernetes_network_policy_v1" "stremio" {
+  metadata {
+    name      = "stremio-server-ingress"
+    namespace = kubernetes_namespace.stremio.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "stremio" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      ports {
+        port     = 8080
+        protocol = "TCP"
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "traefik" }
+        }
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "aiostreams" }
+        }
+      }
+    }
+  }
+}
+
 module "ingress" {
   source = "../../modules/kubernetes/ingress_factory"
-  # auth = "none": the stremio-nvenc image serves its OWN HTTP basic-auth (nginx)
-  # on ALL paths incl. the /{infohash} torrent path. Authentik forward-auth breaks
-  # Stremio's browser client (can't follow the OAuth 302), and basic-auth is the
-  # proven-working gate for the media/HLS/torrent paths. Non-proxied (bypasses
-  # Cloudflare's CDN-video ToS); CrowdSec nftables covers the origin IP. See infra#80.
-  auth      = "none"
-  dns_type  = "non-proxied"
-  namespace = kubernetes_namespace.stremio.metadata[0].name
-  name      = "stremio"
+  # Authentik forward-auth gates every path, including the /{infohash} torrent
+  # path. The web client's requests are same-origin, so they carry the Authentik
+  # cookie. Non-proxied (bypasses Cloudflare's CDN-video ToS); CrowdSec nftables
+  # covers the origin IP. See infra#80.
+  auth           = "required"
+  allowed_groups = ["Stremio Users"] # stacks/authentik/stremio-users.tf
+  dns_type       = "non-proxied"
+  namespace      = kubernetes_namespace.stremio.metadata[0].name
+  name           = "stremio"
   # No Turnstile gate: Stremio apps, including TV (docs/plans/2026-10-16-turnstile-sitewide-design.md).
   turnstile       = false
   tls_secret_name = var.tls_secret_name

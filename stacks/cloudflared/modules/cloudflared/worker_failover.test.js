@@ -34,6 +34,10 @@ const { handle } = worker;
 
 const TEN_MB = 10 * 1024 * 1024;
 
+// Traefik's websecure entrypoint adds this to every answer from the cluster
+// (stacks/traefik middleware origin-stamp).
+const FROM_CLUSTER = { "x-homelab-origin": "traefik" };
+
 function html(body = "<html><body><h1>Hello</h1></body></html>", headers = {}) {
 	return new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
 }
@@ -336,7 +340,7 @@ describe("serving copies", () => {
 
 	test("serve.5xx-passthrough: 502-504 with no copy pass through when no window is open", async () => {
 		for (const status of [502, 503, 504]) {
-			const t = setup(() => new Response("app error", { status, headers: { "x-app": "1" } }));
+			const t = setup(() => new Response("app error", { status, headers: { "x-app": "1", ...FROM_CLUSTER } }));
 			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
 			expect(res.status).toBe(status);
 			expect(res.headers.get("x-app")).toBe("1");
@@ -347,7 +351,7 @@ describe("serving copies", () => {
 
 	test("serve.5xx-passthrough: 502-504 with no copy give the outage page while the marker is set", async () => {
 		for (const status of [502, 503, 504]) {
-			const t = setup(() => new Response("app error", { status }), { marker: "true" });
+			const t = setup(() => new Response("app error", { status, headers: FROM_CLUSTER }), { marker: "true" });
 			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
 			expect(res.status).toBe(503);
 			expect(res.headers.get("x-failover")).toBe("outage");
@@ -355,8 +359,37 @@ describe("serving copies", () => {
 		}
 	});
 
+	test("serve.edge-5xx-unreachable: a 502-504 without the cluster header gives the outage page, with no marker read", async () => {
+		for (const status of [502, 503, 504]) {
+			const t = setup(() => new Response("<title>502: Bad gateway</title>", { status, headers: { "content-type": "text/html" } }));
+			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
+			expect(res.status, String(status)).toBe(503);
+			expect(res.headers.get("x-failover")).toBe("outage");
+			expect(await res.text()).toContain("Recipes &lt;Tandoor&gt;");
+			expect(t.calls.marker).toBe(0);
+		}
+	});
+
+	test("serve.edge-5xx-unreachable: a 502 without the cluster header still gets the stored copy", async () => {
+		const s = switchable(502);
+		const t = setup(s.origin);
+		await handle(req("anon.viktorbarzin.me"), t.deps);
+		await t.settle();
+		s.state.down = true;
+		const res = await handle(req("anon.viktorbarzin.me"), t.deps);
+		expect(res.status).toBe(200);
+		expect(res.headers.get("x-failover")).toBe("saved");
+	});
+
+	test("serve.edge-5xx-unreachable: machine clients still get the 502 as it was", async () => {
+		const t = setup(() => new Response("bad gateway", { status: 502 }));
+		const res = await handle(req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } }), t.deps);
+		expect(res.status).toBe(502);
+		expect(await res.text()).toBe("bad gateway");
+	});
+
 	test("serve.5xx-passthrough: a failed marker read passes the origin response through", async () => {
-		const t = setup(() => new Response("app error", { status: 502 }), { markerThrows: true });
+		const t = setup(() => new Response("app error", { status: 502, headers: FROM_CLUSTER }), { markerThrows: true });
 		const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
 		expect(res.status).toBe(502);
 		expect(await res.text()).toBe("app error");
@@ -368,6 +401,7 @@ describe("serving copies", () => {
 			[() => new Response("x", { status: 500 }), req("anon.viktorbarzin.me")],
 			[() => new Response("x", { status: 404 }), req("anon.viktorbarzin.me")],
 			[() => new Response("x", { status: 530 }), req("anon.viktorbarzin.me")],
+			[() => new Response("x", { status: 502 }), req("anon.viktorbarzin.me")],
 			[() => new Response("x", { status: 502 }), req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } })],
 			[() => new Response("x", { status: 502 }), req("anon.viktorbarzin.me", "/x", { method: "POST" })],
 		];

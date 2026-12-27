@@ -1,0 +1,7 @@
+# Checks `homelab work land` runs on every land of this repo, before the
+# lander's own --verify-cmd and despite --no-verify (cli/cmd_work_always.go).
+# One shell command per line, run from the repo root.
+#
+# ADR-0046: a Stack holds Secret references, not values. GitHub's "Lint state
+# secrets" runs the same check after the push.
+python3 scripts/check-state-secrets.py .

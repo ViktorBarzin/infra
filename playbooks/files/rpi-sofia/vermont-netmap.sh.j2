@@ -16,7 +16,7 @@
 # k8s node and devvm addresses; each gets a return route via pfSense's WAN
 # address so replies do not hairpin through the TP-Link. A source may be
 # limited to an address range and a TCP port (the k8s nodes: the access
-# devices .111-.117 on port 80 only, infra#176).
+# devices .111-.117 on port 80 and the NVR .150 on port 81, infra#176).
 # Usage: vermont-netmap.sh start|stop|status
 set -u
 NS=guestns

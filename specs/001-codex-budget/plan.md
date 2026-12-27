@@ -94,6 +94,26 @@ stacks/openclaw/main.tf          # drop the account email from a comment
 
 The **Yield** test (yield.owner-activity) runs over consecutive **Readings** inside the current 5h window. A rise counts unless a **Borrower turn** overlaps the span from 5 minutes before the earlier **Reading** to the later one. A turn that has no end record counts as running for at most 2 hours.
 
+### Weekly pace proposal for approval
+
+The five-hour window can run out while much of the week remains. A Borrower needs to see both limits before deciding whether to bring useful work forward.
+
+1. Keep `/usage-limits` for current figures. Add a repo skill named `codex-pace` to the existing skill directory and expose it through T3's skill menu. Render the chart in the thread with the built-in HTML tools. No service, scheduled agent or T3 patch is needed.
+2. Derive the snapshot from the same history and verdict as `homelab codex budget --json`. Keep calculations in the budget code. Include only the current and preceding windows in the skill input. Use the existing reading schedule and freshness rules.
+3. Keep the weekly line fixed. Recalculate the suggestion from today's Allowance using the [snapshot formula](data-model.md). Show the five-hour figure in its own units.
+4. Extend the existing refusal formatter without changing gate order. Test each story 7 example first with stored fixtures and a fixed clock. Verify open and closed paths against the [contract](contracts/cli.md).
+
+The proposal adds no stored state or credentials. Existing infrastructure and test rules still apply.
+
+### Automatic Astra selection proposal for approval
+
+Viktor wants another model family to challenge hard decisions without switching his main thread. A separate launch check protects later work when usage runs ahead.
+
+1. Use Viktor's personal agent instructions to qualify the question and choose a standalone review or council seat. Use the existing T3 delegate interface. Keep other users' defaults and the installed council skill intact.
+2. Before dispatch, require the [automatic check](contracts/cli.md) to return open. Compute it from the ordinary verdict and the [Pace block](data-model.md). Refuse automatic dispatch on errors. Keep the existing Codex prompt hook for ordinary access.
+3. Give each reviewer the question and evidence independently. Use two Opus reviewers and one Astra when eligible, otherwise three Opus. Verify findings after the round. Check again before assigning Astra a separate implementation task. The main agent continues immediately if blocked.
+4. Reuse the eligibility calculation in the chart. Test the selection rules with recorded dispatches and a fixed clock before changing personal instructions.
+
 ## Complexity Tracking
 
 None.

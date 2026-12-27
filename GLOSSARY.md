@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, device identity across sites, and the service dependency graph; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, and the service dependency graph; add other areas as their terms settle.
 
 ## Language
 
@@ -139,6 +139,14 @@ _Avoid_: allowed failure, optional dependency, soft dependency
 **Saved page**:
 A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
 _Avoid_: cached page, snapshot, mirror
+
+**Error page**:
+The page a browser gets when a request to one of our sites fails. Every Error page has the same design; its words name the site and the cause.
+_Avoid_: themed error page, Cloudflare error page (Cloudflare's own pages are not ours)
+
+**Outage page**:
+The **Error page** for a site that cannot be reached at all, served from Cloudflare so it shows while the homelab is down.
+_Avoid_: failover page, maintenance page, downtime page
 
 ### Deal watches
 
@@ -399,6 +407,24 @@ _Avoid_: buffer, headroom
 How far **Borrowers** may push a **Usage window**'s account total: everything above the **Reserve**.
 _Avoid_: quota, cap, budget
 
+**Weekly pace**:
+The even rate of use that would take the **Shared Codex account** to its weekly **Ceiling** over seven days. Everyone's use counts toward this shared target.
+_Avoid_: daily allowance, daily quota
+
+**Pace recommendation**:
+The share of the weekly **Usage window** suggested for the next 24 hours or until reset, whichever comes first. It spreads the unused **Allowance** over the time left and changes as the **Reserve** changes.
+_Avoid_: daily limit
+
+**Provisional window**:
+A weekly **Usage window** whose reset time is still an estimate after reported use returns to zero. Its **Readings** are separate from the previous week's history.
+
+**Automatic second opinion**:
+An independent review that the main agent requests from a different model family to resolve a specific blocker or a high-stakes choice between credible alternatives.
+
+**Pace block**:
+A pause on new **Automatic second opinions** from Astra while account use exceeds the **Weekly pace** target. It ends when the target catches up.
+_Avoid_: Yield, shared account closure
+
 **Yield**:
 The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
 _Avoid_: pause, backoff, cooldown
@@ -507,6 +533,24 @@ _Avoid_: grace period, boot phase
 **Boot report**:
 The running account of one boot of the R730: each milestone and fix as it happens, in one thread, and an issue for each fix.
 _Avoid_: restart timeline, boot log
+
+### CI runs
+
+**Scheduled run**:
+The hourly infra CI run that applies every **Pending stack**.
+_Avoid_: batch, periodic CI, nightly build
+
+**Pending stack**:
+A stack whose code has changed since its last successful apply. It stays pending until an apply of it succeeds, whichever run that is.
+_Avoid_: changed stack (it says nothing about whether it was applied)
+
+**Run now**:
+A **Scheduled run** started on request instead of at the next hour.
+_Avoid_: early release (a **Release** is the return of held apps), manual build, hotfix deploy
+
+**In-cluster build**:
+An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, used while the month's free private GitHub minutes are used up.
+_Avoid_: fallback runner, self-hosted build
 
 ### Device identity across sites
 

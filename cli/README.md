@@ -83,6 +83,14 @@ rather than to whoever lands (an agent once landed a revert with a placeholder
 check although the repo's AGENTS.md named the real ones). The file is read
 from the merged tree, so a retry merge that brings a newer one uses it.
 
+**A repo can also declare checks that every land adds** in a `.land-always`
+file at its root: one shell command per line, blank lines and `#` comments
+skipped. They run from the repo root before the verify command, on every land
+and every retry merge, beside `--verify-cmd` and despite `--no-verify`; the
+first that fails stops the land. infra lists `scripts/check-state-secrets.py`
+there: GitHub ran it only after the push, and its failures went unnoticed from
+2026-12-13 to 12-27.
+
 **`work land` refuses to push when it cannot verify** (no `--verify-cmd` and no
 auto-detected suite) unless you pass `--no-verify` — landing to master unverified
 must be deliberate. After pushing it **watches CI to green** (`ci watch` on the

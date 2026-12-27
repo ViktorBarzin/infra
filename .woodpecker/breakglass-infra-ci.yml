@@ -12,6 +12,10 @@ when:
     # compares as empty, so a bare manual run (no variables) still enters here.
   - event: manual
     evaluate: 'PIPELINE == "" || PIPELINE == "breakglass-infra-ci"'
+    # Only on the GitHub registration (Woodpecker repo 1): a bare manual run
+    # on repo 82 is a Run now of default.yml (emo's button), not a request
+    # for this job.
+    repo: ViktorBarzin/infra
 
 steps:
   - name: breakglass-tarball

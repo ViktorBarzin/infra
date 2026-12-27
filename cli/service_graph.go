@@ -14,7 +14,7 @@ import (
 
 // `homelab edges --dependents <svc>` (spec 009, cli.dependents): the Services
 // that depend on <svc>, read from the service graph the Goldmane edge
-// aggregator serves (ADR-0064). Edge shapes are in
+// aggregator serves (ADR-0065). Edge shapes are in
 // specs/009-service-graph/contracts/README.md.
 
 const (

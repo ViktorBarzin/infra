@@ -37,3 +37,15 @@ Codex 0.177.3 writes the auth file through the link: it writes a temp file with 
 ## Issue filing
 
 The reader runs as `wizard`, whose Forgejo token is in `~/.git-credentials` (the `file-issue` skill route). A gate that hits 401, 403 or 429 while running as emo writes a **Stop**. The next timed run then files the issue.
+
+## Burndown in T3
+
+The installed T3 release, v0.1.17-nightly.20261218.6412, documents current limits in `docs/user/usage.md`. The built-in `/usage-limits` needs no agent turn. The Limits view shows current pace, but lacks the shared Reserve and historical line. The skill menu and thread renderer can present a snapshot without a new service or T3 edits.
+
+Stored readings can return to zero before the reported reset. A moving reset at zero gives no reliable measure of unused capacity that expired.
+
+## Automatic second opinions
+
+The ordinary budget answers whether a Borrower may start a turn. A separate question is whether the agent should spend that allowance on a second opinion. Only the agent deciding to request the review knows the unresolved question and the main model family. The shared meter describes the whole account.
+
+At 4% weekly usage the straight line catches up 7 hours and 28 minutes after the window begins, assuming no further usage. Both explicit access and an automatic Pace block can therefore be shown at the same time.

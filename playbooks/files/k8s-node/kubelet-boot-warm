@@ -1,0 +1,35 @@
+#!/bin/sh
+# Reads the files containerd and the kubelet read first, as soon as the file
+# systems are mounted, so they find them in the page cache. Started by
+# kubelet-boot-warm.service (playbooks/k8s-node-tuning.yml, tag boot).
+#
+# Why: at boot both read many small files one at a time, each a cold random
+# read on the shared host HDD. On node3 on 2026-12-27 containerd opened its
+# 1,295 content-store blobs (image manifests and configs) in its 32 s start,
+# and the kubelet took 9.9 s to its first log line and 190 s on its image
+# pull records. Reading the binaries in one sequential pass each, and the
+# small files with many reads in flight in inode order, lets the host disk
+# sort the requests. With this, node3's kubelet went from start to
+# registered in 17 s instead of 229 s.
+#
+# It only reads, so a failure costs nothing but the time it would have saved.
+
+set -u
+
+# One sequential read per binary: containerd starts first, crictl runs in
+# the kubelet's pull record prune, then the kubelet.
+for bin in /usr/bin/containerd /usr/bin/crictl /usr/bin/kubelet; do
+	[ -f "$bin" ] && cat "$bin" >/dev/null
+done &
+
+# Small files, 16 reads in flight, in inode order, which on ext4 is close to
+# the order on disk: containerd's content store (only manifests and configs
+# remain there once layers are unpacked, about 10 MB), then the pull records.
+for dir in /var/lib/containerd/io.containerd.content.v1.content/blobs/sha256 \
+	/var/lib/kubelet/image_manager/pulled; do
+	[ -d "$dir" ] || continue
+	find "$dir" -maxdepth 1 -type f -printf '%i %p\n' | sort -n | cut -d' ' -f2- |
+		xargs -r -d '\n' -n 16 -P 16 cat >/dev/null
+done
+
+wait

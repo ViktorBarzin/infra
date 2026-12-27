@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# The parts of the infra apply pipeline (.woodpecker/default.yml) that a
+# Scheduled run or a Run now needs and a push pipeline does not (ADR-0064,
+# docs/architecture/ci-cd.md "Scheduled runs and Run now").
+#
+# A Scheduled run is the hourly cron `ci-scheduled` on Woodpecker repo 1 (the
+# GitHub registration of this repo, whose crons and API-started pipelines
+# already live there). A Run now is a manual pipeline: on repo 1 with
+# PIPELINE=ci-run (`homelab ci run`, the fixer), or on repo 82 from the "Run
+# pipeline" button. Repo 1 clones the GitHub mirror, which can lag Forgejo, so
+# the run applies Forgejo master, not the commit Woodpecker cloned.
+#
+#   ci-run start <cron|manual>  after Vault auth and the kubeconfig, before
+#                     the stack detection:
+#                     - a Maintenance window is open: skip (exit 10, green);
+#                     - the CI apply lock (woodpecker/infra-apply-lock): a
+#                       Scheduled run tries once and skips when a live
+#                       pipeline holds it; a Run now waits for it;
+#                     - fetches Forgejo master and checks it out, then writes
+#                       its commit to .run_sha. Pending stacks are computed
+#                       after the lock, so a Run now queued behind another run
+#                       does not apply them twice.
+#   ci-run notify     after a red apply: one Slack line for the stacks that
+#                     failed in this run and were not pending before it
+#                     (.red_stacks minus .pending_stacks), so a stack that
+#                     keeps failing is reported once, not every hour; writes
+#                     .notified, which tells notify-failure not to post again
+#   ci-run metrics    pending stacks to the Pushgateway (job infra-ci-pending)
+#
+# Unit tests: scripts/ci-run.test.sh.
+
+CI_RUN_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# apply_lock, apply_unlock, kc, slack, PGW and the marker names come from the
+# rails, which hold the lock in a push pipeline and a verify pipeline too.
+# shellcheck source=renovate-rails
+source "$CI_RUN_HOME/renovate-rails"
+FORGEJO_INFRA_URL=https://forgejo.viktorbarzin.me/viktor/infra.git
+SKIP=10
+
+log() { echo "[ci-run] $*"; }
+
+# Exit 0 when no Maintenance window is open. scripts/tg refuses every stack
+# while one is (gate.window-wide), so a run would only fail each one.
+window_closed() {
+  python3 "$CI_RUN_HOME/maintenance-gate.py" stack infra >/dev/null 2>&1
+}
+
+# The apply lock. A Scheduled run that finds it held by a live pipeline skips:
+# that pipeline applies, and the next hour picks up the rest. Waiting would
+# time out after 30 minutes (apply_lock) and turn the run red. A Run now waits.
+take_lock() { # cron|manual
+  local cur holder
+  if [ "$1" != cron ]; then
+    apply_lock
+    return
+  fi
+  RAILS_APPLY_LOCK_WAIT=0 apply_lock >/dev/null 2>&1 && { log "apply lock taken"; return 0; }
+  cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || { log "ERROR: cannot read the apply lock"; return 1; }
+  holder=$(jq -r '.data.holder // empty' <<<"${cur:-null}" 2>/dev/null)
+  if [ -n "$holder" ]; then
+    log "the apply lock is held by $holder ($(jq -r '.data.pipeline // "?"' <<<"$cur")): skipping this Scheduled run; the next one applies what is still pending"
+    return "$SKIP"
+  fi
+  log "ERROR: could not take the free apply lock"
+  return 1
+}
+
+# Check out Forgejo master: the GitHub mirror this pipeline cloned can lag.
+checkout_master() {
+  git remote set-url origin "${CI_RUN_FORGEJO_URL:-$FORGEJO_INFRA_URL}" || return 1
+  git fetch -q --depth=2 origin master || { log "ERROR: git fetch of Forgejo master failed"; return 1; }
+  git checkout -q --detach FETCH_HEAD || { log "ERROR: cannot check out Forgejo master"; return 1; }
+  git rev-parse HEAD >.run_sha
+  log "applying Forgejo master $(git log -1 --format='%h %s')"
+}
+
+stage_start() { # cron|manual
+  local kind=${1:?cron or manual} rc
+  if ! window_closed; then
+    log "a Maintenance window is open (or its Vault marker cannot be read): scripts/tg refuses every stack, so this run applies nothing; skipping"
+    return "$SKIP"
+  fi
+  take_lock "$kind"
+  rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  checkout_master || { apply_unlock; return 1; }
+}
+
+stage_notify() {
+  local new s
+  new=$(for s in $(cat .red_stacks 2>/dev/null); do grep -qx "$s" .pending_stacks 2>/dev/null || echo "$s"; done | awk 'NF && !seen[$0]++' | paste -sd' ' -)
+  : >.notified
+  if [ -z "$new" ]; then
+    log "every failed stack was pending before this run and was reported then: no Slack post"
+    return 0
+  fi
+  slack ":red_circle: infra CI: $new failed to apply. They stay pending; every later run applies them again and reports nothing new until a different stack fails. ${CI_PIPELINE_URL:-}"
+}
+
+stage_metrics() {
+  local body
+  body=$(bash "$CI_RUN_HOME/ci-apply-marker" metrics) || { log "WARN: cannot read the marker for the metrics"; return 0; }
+  printf '%s\n' "$body" | curl -sf --max-time 20 --data-binary @- "$PGW/metrics/job/infra-ci-pending" >/dev/null ||
+    log "WARN: Pushgateway push failed"
+  log "metrics: $(grep -v '^#' <<<"$body" | paste -sd' ' -)"
+}
+
+ci_run_main() {
+  set -uo pipefail
+  if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
+  case "${1:-}" in
+    start) stage_start "${2:-}" ;;
+    notify) stage_notify ;;
+    metrics) stage_metrics ;;
+    *) echo "usage: ci-run start <cron|manual>|notify|metrics" >&2; return 2 ;;
+  esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ci_run_main "$@"
+fi

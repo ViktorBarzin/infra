@@ -2,7 +2,7 @@
 """Service graph extractor: Declared and Live Edges for the edge aggregator.
 
 Spec: specs/009-service-graph/spec.md. Contract: specs/009-service-graph/
-contracts/ (README.md, ingest.example.json). Decision: ADR-0064. Terms:
+contracts/ (README.md, ingest.example.json). Decision: ADR-0065. Terms:
 GLOSSARY.md, section "Service dependency graph".
 
 CI runs it after the master apply (default.yml) and after the nightly plans

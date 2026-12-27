@@ -1776,9 +1776,18 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # this fired as critical whenever a node drained or rebooted. The
             # scheduler deletes nothing but pods; the pair (actor AND pods)
             # keeps any other delete under that identity firing.
+            # Deletes answered 404 are not counted (2026-12-27): they removed
+            # nothing. When the weekly pg-restore-test cleanup deleted its
+            # throwaway Cluster on 12-27, the CNPG operator
+            # (cnpg-system:cnpg-cloudnative-pg) sent 13 deletes of
+            # pg-restore-test/cnpg-default-monitoring in 51s, 1 answered 200
+            # and 12 answered 404, and fired this as critical. That repeats on
+            # every weekly restore test. Without the 404s that minute counts 1.
+            # Every actor is still counted for a delete that succeeded (200),
+            # or one that was refused (403), which can be a probe.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | responseStatus_code!=\"404\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

@@ -1,6 +1,6 @@
 # Implementation Plan: Service dependency graph
 
-**Branch**: `wizard/service-graph` | **Date**: 2026-12-27 | **Spec**: [spec.md](spec.md) | **Decision record**: ADR-0064
+**Branch**: `wizard/service-graph` | **Date**: 2026-12-27 | **Spec**: [spec.md](spec.md) | **Decision record**: ADR-0065
 
 ## Summary
 

@@ -7,7 +7,7 @@
 > Implements infra issues #57 (Whisker ingress), #58 (aggregator), #61
 > (monitoring), #62 (egress allowlist queries), #63 (these docs). The service
 > dependency graph built on top of the trail is
-> [ADR-0064](../adr/0064-service-dependency-graph-from-drift-detection.md),
+> [ADR-0065](../adr/0065-service-dependency-graph-from-drift-detection.md),
 > spec `specs/009-service-graph/spec.md`; see "Service dependency graph" below.
 
 ## What the trail is
@@ -22,7 +22,7 @@ namespaces (`monitoring`, `kube-system`, `dbaas`) — see ADR-0014.
 | **Live map** | Calico **Goldmane** + **Whisker** | ~60-min in-memory ring buffer (lost on Goldmane restart) | `calico-system`; Whisker UI at `whisker.viktorbarzin.me` |
 | **Durable trail** | `goldmane-edge-aggregator` (`aggregate` mode) | persistent | CNPG Postgres DB `goldmane_edges`, table `edge` |
 | **Notification** | `goldmane-edges-digest` CronJob (`digest` mode) | daily | Slack `#alerts` |
-| **Dependency graph** | the same aggregator's HTTP server on `:8080` (ADR-0064) | refreshed by CI | tables `config_edge`, `stack_namespace`, `graph_meta` in `goldmane_edges`; `GET /v1/graph` |
+| **Dependency graph** | the same aggregator's HTTP server on `:8080` (ADR-0065) | refreshed by CI | tables `config_edge`, `stack_namespace`, `graph_meta` in `goldmane_edges`; `GET /v1/graph` |
 
 **Goldmane** aggregates identity-stamped flows (namespace / pod / workload /
 labels + allow-deny + policy-trace) streamed from Felix (the existing
@@ -450,7 +450,7 @@ is tracked under `code-8ywc`. Cross-links:
 > complete. The `first_seen` column tells you how long an edge has been known;
 > the digest surfaces brand-new ones daily.
 
-## Service dependency graph (ADR-0064)
+## Service dependency graph (ADR-0065)
 
 The trail above records only pod traffic. The dependency graph adds the
 dependencies that never show up as traffic between pods, and merges them with
@@ -657,7 +657,7 @@ pod picks up a new token through Reloader. A 403 from the host means the
 caller is outside the home LANs.
 
 ## Related
-- [ADR-0064 — Service dependency graph](../adr/0064-service-dependency-graph-from-drift-detection.md)
+- [ADR-0065 — Service dependency graph](../adr/0065-service-dependency-graph-from-drift-detection.md)
 - [ADR-0014 — Service identity & east-west observability](../adr/0014-service-identity-and-east-west-observability.md)
 - [security.md — NetworkPolicy Default-Deny Egress + east-west flow observability](../architecture/security.md)
 - [monitoring.md — east-west flow observability + alerts](../architecture/monitoring.md)

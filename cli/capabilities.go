@@ -943,7 +943,7 @@ func capabilities() []capability {
 				"One row per Dependent: SERVICE HOP KINDS VIA. Kinds: declared (Terraform plan), live (cluster objects), observed (Goldmane traffic).",
 				"via names the shared dependency: database (dbaas), vault, authentik or nfs. Outside dependencies are keyed nfs:<server>, e.g. nfs:192.168.1.127.",
 				"Declared and Live Edges refresh on each CI apply and nightly drift detection; the footer prints the graph's age.",
-				"Docs: ADR-0064, specs/009-service-graph/spec.md.",
+				"Docs: ADR-0065, specs/009-service-graph/spec.md.",
 			},
 		},
 	}

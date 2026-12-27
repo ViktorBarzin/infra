@@ -62,6 +62,7 @@ locals {
     "Chrome Users"  = authentik_group.chrome_users.id
     "Proxy Users"   = authentik_group.proxy_users.id
     "Deal Watchers" = authentik_group.deal_watchers.id
+    "Stremio Users" = authentik_group.stremio_users.id
   }
 
   forward_auth_group_ids = merge(

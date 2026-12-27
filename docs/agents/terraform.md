@@ -76,6 +76,22 @@ Rules:
 
 A data source removed from the configuration stays in the state until the next apply of that stack. `homelab tf apply <stack> -refresh-only` writes the state without it and changes no resource.
 
+## Reading live objects across every namespace
+
+A stack that derives something from objects in every namespace (Ingress
+hosts, IngressRoutes, Middlewares, Services) reads them with
+`modules/kubernetes/live_objects`: one `kubectl get <resource> --all-namespaces`
+per kind through `data "external"`, given the stack's `var.kube_config_path`.
+Do not loop `data "kubernetes_resources"` over the namespaces: it reads one
+namespace per data source (provider 3.3.0 lists only `default` when namespace
+is omitted or empty), and each read costs about 2 s. Over 192 namespaces that
+was 75 s of each `cloud` apply and 576 reads per `cloudflared` plan, until
+2026-12-27 (`cloud`, `cloudflared`, `traefik` and `metallb` use the module
+since). The module's objects are the API's JSON, so a field an object does not
+set is absent rather than null: read fields through `try()` or `can()`. In a
+`tofu test`, replace the call with `override_module { target = module.<name>
+outputs = { objects = { <resource> = [...] } } }` (`stacks/metallb`).
+
 ## Stack state: two-tier backend, encrypted by OpenTofu
 - **Tier 0 (bootstrap)**: Local state, encrypted by OpenTofu and committed to git as `state/stacks/<stack>/terraform.tfstate.tofu`. Stacks: `infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`. These must exist before PG is reachable.
 - **Tier 1 (everything else)**: PostgreSQL backend (`pg`) on the CNPG cluster `pg-cluster-v18`, reached at `10.0.20.200:5432/terraform_state` (the `postgresql-lb` MetalLB address) with `sslmode=require`. pg_hba refuses any connection to `terraform_state` without TLS (`hostnossl terraform_state all all reject`, `local.pg_cluster_v18_pg_hba` in `stacks/dbaas`, ADR-0046), so a checkout whose `scripts/tg` predates 2026-12-06 fails with `pg_hba.conf rejects connection ... no encryption` until it is rebased on master. The CNPG certificate has no IP SAN, so `verify-full` is out of scope. Native `pg_advisory_lock` for concurrent safety. Each stack gets its own PG schema. **Lock contention is non-fatal**: `scripts/tg` passes `-lock-timeout` (default `5m`) so a contended lock waits rather than hard-failing — this was the #1 cause of infra CI failures (a Woodpecker-killed run's unreaped PG lock, a concurrent local apply, or the daily drift `plan`; Tier-1 stacks have no Vault advisory-lock skip to fall back on, unlike Tier-0).

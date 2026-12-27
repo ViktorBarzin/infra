@@ -6,7 +6,7 @@
 
 **Status**: Approved (design settled with Viktor in the grilling session of 2026-12-27; "yes, go build it", with the refresh tied to CI instead of a 5-minute timer)
 
-**Input**: User description: "Let's design it first. Ideally agents get this for free without having to know about it explicitly." Decision record: ADR-0064. Terms: `GLOSSARY.md`, section "Service dependency graph".
+**Input**: User description: "Let's design it first. Ideally agents get this for free without having to know about it explicitly." Decision record: ADR-0065. Terms: `GLOSSARY.md`, section "Service dependency graph".
 
 Agents change shared services (pg-cluster, the NFS server, Vault, Authentik) without seeing which Services depend on them. Observed Edges already exist in `homelab edges`, but no agent uses them, and dependencies that are not pod traffic are recorded nowhere. This feature records Declared and Live Edges, merges them with Observed Edges, and puts each Service's Blast radius in front of an agent at the moment it acts, with no step by the agent.
 

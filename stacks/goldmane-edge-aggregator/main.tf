@@ -390,7 +390,7 @@ resource "kubernetes_manifest" "slack_external_secret" {
 }
 
 # -----------------------------------------------------------------------------
-# 4b. Service graph ingest token (ADR-0064, specs/009-service-graph)
+# 4b. Service graph ingest token (ADR-0065, specs/009-service-graph)
 # -----------------------------------------------------------------------------
 # CI sends Declared and Live Edges to PUT /v1/config-edges with this bearer
 # token; it reads the same value from Vault secret/goldmane-edge-aggregator,
@@ -508,7 +508,7 @@ resource "kubernetes_deployment" "aggregate" {
             }
           }
 
-          # Service graph HTTP server (ADR-0064): GET /v1/graph for the
+          # Service graph HTTP server (ADR-0065): GET /v1/graph for the
           # devvm hook, the CLI and alert-fixer; PUT /v1/config-edges for CI;
           # GET /healthz for the readiness probe.
           port {
@@ -609,7 +609,7 @@ resource "kubernetes_deployment" "aggregate" {
 }
 
 # -----------------------------------------------------------------------------
-# 5b. Service graph endpoint: Service and internal ingress (ADR-0064)
+# 5b. Service graph endpoint: Service and internal ingress (ADR-0065)
 # -----------------------------------------------------------------------------
 # In-cluster readers (alert-fixer, CI ingest) use the Service; the devvm hook
 # and `homelab edges --dependents` use service-graph.viktorbarzin.me.
