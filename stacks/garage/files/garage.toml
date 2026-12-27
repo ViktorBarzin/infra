@@ -16,6 +16,15 @@ replication_factor = 1
 # directories under data_dir, so "snapshots" cannot collide with them.
 metadata_auto_snapshot_interval = "24h"
 metadata_snapshots_dir = "/var/lib/garage/data/snapshots"
+# Garage writes metadata for every block of an upload: it rewrites the
+# object's version entry and adds a block_ref, each of them several scattered
+# 4 KB writes to the metadata disk (the SAS pair every database shares). At
+# the default 1 MiB, a Postgres WAL segment (6-13 MB after zstd) took 11-13
+# blocks and about 25 metadata writes, and a base backup part (21.5 MB) took
+# 21 blocks. 16 MiB holds a whole WAL segment in one block and a part in two.
+# Only new uploads use it; older objects keep their 1 MiB blocks and stay
+# readable. Objects under 1 MiB are one block either way.
+block_size = "16MiB"
 
 # RPC is for other Garage nodes. There are none; the CLI in the pod
 # (`kubectl exec deploy/garage -- /garage status`) uses it over localhost.

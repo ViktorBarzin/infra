@@ -902,6 +902,34 @@ stage_redispatch() { # [skip]
   return "$rc"
 }
 
+# Pushgateway lines for the hourly redispatch, from a hand-off list on stdin:
+# how many hand-offs are open, the age of the oldest, and the run time.
+# Alerts RenovateRailsHandoffStuck and RenovateRailsRedispatchStale read them.
+handoff_metrics() { # now-epoch
+  jq -r --argjson now "$1" '[.items[] | .metadata.creationTimestamp | fromdateiso8601] as $t |
+    "renovate_rails_handoffs_open \($t | length)",
+    "renovate_rails_handoff_oldest_age_seconds \(if ($t | length) > 0 then $now - ($t | min) else 0 end)",
+    "renovate_rails_redispatch_last_run_timestamp_seconds \($now)"'
+}
+
+pgw_push() { # job; exposition body on stdin
+  curl -sf --max-time 20 --data-binary @- "$PGW/metrics/job/$1" >/dev/null
+}
+
+# The hourly cron (.woodpecker/renovate-redispatch.yml): redispatch, then
+# report. A failed metrics push fails the run, so its Slack step says so.
+stage_redispatch_cron() {
+  local rc=0 items
+  stage_redispatch || rc=1
+  items=$(handoff_list) || { log "ERROR: cannot list the hand-offs for the metrics"; return 1; }
+  if ! handoff_metrics "$(date +%s)" <<<"$items" | pgw_push renovate-rails-redispatch; then
+    log "ERROR: Pushgateway push failed"
+    return 1
+  fi
+  log "metrics: $(handoff_metrics "$(date +%s)" <<<"$items" | head -2 | paste -sd' ' -)"
+  return "$rc"
+}
+
 # The newest time another pipeline applied a stack in <stack>'s namespaces
 # while this hand-off was open.
 handoff_overlap() { # stack
@@ -1448,7 +1476,7 @@ main() {
     push) stage_push "${2:-deploy}" ;;
     handoff) stage_handoff ;;
     verify) stage_verify ;;
-    redispatch) stage_redispatch ;;
+    redispatch) stage_redispatch_cron ;;
     prev-push) stage_prev_push ;;
     exit) stage_exit ;;
     *) echo "usage: renovate-rails prepare|owned|sync|overlap <stack>|settle|push <label>|unlock|handoff|verify|redispatch|prev-push|exit" >&2; return 2 ;;

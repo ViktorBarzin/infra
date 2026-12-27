@@ -38,12 +38,16 @@ packages:
   - cloud-guest-utils # to enable resizing of disk via growpart
   - qemu-guest-agent
   - nginx
-  # docker
+  - containerd.io
+  %{if !is_k8s_template}
+  # docker. Not on k8s nodes: kubelet uses containerd, and Docker there only
+  # added a service and iptables rules to every boot (removed from the nodes
+  # 2026-12-26, playbooks/k8s-node-tuning.yml "Kubernetes node boot path").
   - docker-ce
   - docker-ce-cli
-  - containerd.io
   - docker-buildx-plugin
   - docker-compose-plugin
+  %{endif}
   %{if is_k8s_template}
   # kubernetes
   - kubeadm

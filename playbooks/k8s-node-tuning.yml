@@ -1957,3 +1957,232 @@
       changed_when: false
       when: not ansible_check_mode
       tags: gpu-driver
+
+# ---------------------------------------------------------------------------
+# Boot path: what holds a node back between power-on and a working kubelet
+# ---------------------------------------------------------------------------
+# Measured 2026-12-26. A node's boot is a long chain of small reads from the
+# shared sdc spindle, so it slows with the host's load: a read took 12 ms at
+# node2's quiet 13:29 reboot and 127 ms at node4's 22:38 one. Running more at
+# once does not help on one disk. Removing waits and reads does:
+#
+#   * The network wait. On Ubuntu 26.04 netplan 1.2 generates
+#     systemd-networkd-wait-online with --dns, which waits until
+#     systemd-resolved counts a DNS server as reachable. At the 07:2x host
+#     restart it timed out after 122 s on k8s-master and node3 while OPNsense
+#     was still starting. It cost nothing that time only because slower steps
+#     came after it (master had no IPv4 until DHCP answered at +600 s, and
+#     containerd took minutes); once those are fixed it would hold the
+#     kubelet, which is After=network-online.target, for up to 122 s.
+#     The kubelet reaches the API by IP (10.0.20.100:6443), so it needs
+#     a routable IPv4 address and no DNS. The drop-in waits for exactly
+#     that (-4: the static IPv6 address alone makes the link routable), on
+#     the interface with the default route, on every VM node. A Physical node
+#     keeps its own network wait: its network may not be systemd-networkd's,
+#     and its State volume unlock (_netdev) hangs off network-online.target.
+#   * kubelet had no ordering on containerd, started first, failed its CRI
+#     check and restarted every 10 s (2-3 times per boot). It now starts once
+#     containerd reports ready.
+#   * Cloud-image services with nothing to do here, on node4 and node5:
+#     snapd with no snaps installed (snapd.apparmor took 11 s on the path to
+#     containerd), ModemManager, udisks2, apport and multipathd (no maps).
+#     They are masked, not removed: they are dependencies of the ubuntu-server
+#     metapackage, which removing them would take with it.
+#   * Docker on node2 and node3, from the old VM template, with no containers
+#     and no images. Removed. containerd.io was marked as installed only for
+#     Docker there, so it is marked manual first, or an autoremove after the
+#     purge would take the container runtime. The template no longer installs
+#     Docker on k8s nodes (modules/create-template-vm/cloud_init.yaml).
+#   * Timers that catch up at boot. After downtime, Persistent=true makes
+#     apt-daily, apt-daily-upgrade, man-db, dpkg-db-backup, fstrim, e2scrub_all
+#     and logrotate run soon after the boot, on the same disk. On node3 on
+#     12-26 apt-daily ran from +509 s to +619 s, before the node was Ready;
+#     apt-daily-upgrade (2 min 15 s) ran at +3442 s. They now wait for their
+#     next slot. Missing one daily or weekly run after a host restart costs
+#     nothing.
+#
+# Nothing here restarts a running service except the masked ones, which stop.
+# The waits change at the next boot.
+#
+#   ansible-playbook -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml \
+#     --tags boot --check --diff
+#
+# Tag: `boot`.
+- name: Kubernetes node boot path
+  hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    boot_unused_units:
+      - snapd.service
+      - snapd.socket
+      - snapd.seeded.service
+      - snapd.apparmor.service
+      - snapd.autoimport.service
+      - snapd.core-fixup.service
+      - snapd.recovery-chooser-trigger.service
+      - snapd.system-shutdown.service
+      - snapd.snap-repair.timer
+      - ModemManager.service
+      - udisks2.service
+      - apport.service
+      - apport-autoreport.path
+      - apport-autoreport.timer
+      - apport-forward.socket
+      - multipathd.service
+      - multipathd.socket
+    boot_docker_packages:
+      - docker-ce
+      - docker-ce-cli
+      - docker-ce-rootless-extras
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    boot_no_catch_up_timers:
+      - apt-daily
+      - apt-daily-upgrade
+      - man-db
+      - dpkg-db-backup
+      - fstrim
+      - e2scrub_all
+      - logrotate
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+  tasks:
+    - name: Find the interface with the default route
+      ansible.builtin.shell:
+        cmd: ip -o -4 route show default | awk '{print $5; exit}'
+      register: boot_default_iface
+      changed_when: false
+      check_mode: false
+      when: not (physical_node | default(false) | bool)
+      tags: boot
+
+    - name: The default route exists
+      ansible.builtin.assert:
+        that: boot_default_iface.stdout | length > 0
+        fail_msg: "{{ inventory_hostname }} has no IPv4 default route; the network wait has nothing to wait for."
+      when: not (physical_node | default(false) | bool)
+      tags: boot
+
+    - name: The network wait drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/systemd-networkd-wait-online.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: not (physical_node | default(false) | bool)
+      tags: boot
+
+    - name: The boot waits for a routable address, not for DNS
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/systemd-networkd-wait-online.service.d/20-k8s-routable.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          # Replaces netplan's generated wait, which on Ubuntu 26.04 also waits for
+          # DNS (--dns) and timed out after 122 s at a host restart. The kubelet
+          # reaches the API by IP and needs only a routable IPv4 address. -4
+          # matters: every node also has a static IPv6 address, which alone
+          # makes the link routable before DHCP has given it IPv4.
+          [Service]
+          ExecStart=
+          ExecStart=/usr/lib/systemd/systemd-networkd-wait-online -4 -i {{ boot_default_iface.stdout }}:routable
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+      when: not (physical_node | default(false) | bool)
+      tags: boot
+
+    - name: kubelet starts after containerd is ready
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/kubelet.service.d/30-after-containerd.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          # Without this the kubelet starts before containerd answers, fails its
+          # CRI check and restarts every 10 s.
+          [Unit]
+          Wants=containerd.service
+          After=containerd.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload systemd
+      tags: boot
+
+    - name: Timer drop-in directories
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ item }}.timer.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ boot_no_catch_up_timers }}"
+      tags: boot
+
+    - name: Timers wait for their next slot instead of running at boot
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item }}.timer.d/20-no-boot-catch-up.conf"
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes node boot path).
+          # A run missed while the node was down waits for the next slot, so it
+          # does not read the disk during the boot.
+          [Timer]
+          Persistent=false
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ boot_no_catch_up_timers }}"
+      notify: Reload systemd
+      tags: boot
+
+    - name: List the installed unit files
+      ansible.builtin.command: systemctl list-unit-files --no-legend --no-pager
+      register: boot_unit_files
+      changed_when: false
+      check_mode: false
+      tags: boot
+
+    - name: Unused cloud-image services are masked
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: false
+        masked: true
+        state: stopped
+      loop: "{{ boot_unused_units }}"
+      when: >-
+        boot_unit_files.stdout_lines
+        | map('split') | map('first') | select('equalto', item) | list | length > 0
+      tags: boot
+
+    - name: List the packages marked as installed only as a dependency
+      ansible.builtin.command: apt-mark showauto
+      register: boot_auto_packages
+      changed_when: false
+      check_mode: false
+      tags: boot
+
+    - name: containerd.io stays when Docker goes
+      ansible.builtin.command: apt-mark manual containerd.io
+      when: "'containerd.io' in boot_auto_packages.stdout_lines"
+      changed_when: true
+      tags: boot
+
+    - name: Docker is not installed
+      ansible.builtin.apt:
+        name: "{{ boot_docker_packages }}"
+        state: absent
+        purge: true
+      tags: boot
+
+    - name: containerd is still installed and running
+      ansible.builtin.command: systemctl is-active containerd
+      changed_when: false
+      check_mode: false
+      tags: boot

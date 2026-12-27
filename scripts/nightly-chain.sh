@@ -14,6 +14,8 @@
 #      nfs-mirror saturated the host's IO and leaked Proxmox CSI slots). If the
 #      lock is still busy after the wait, the night runs anyway and reports it:
 #      backups matter more than the overlap.
+#   0. Wait for the cluster API: /readyz every POLL seconds, API_TRIES times
+#      (20 min). Still not ready: skip the dumps, run the host steps.
 #   1. DB and app dumps: every CronJob annotated
 #      backup.viktorbarzin.me/nightly-chain=daily (and =sunday on Sundays),
 #      started with `kubectl create job --from=cronjob/...`, at most
@@ -56,6 +58,7 @@ LOCK_WAIT=${NIGHTLY_CHAIN_LOCK_WAIT:-7200}     # 2 h
 DUMP_PARALLEL=${NIGHTLY_CHAIN_DUMP_PARALLEL:-3}
 DUMP_TIMEOUT=${NIGHTLY_CHAIN_DUMP_TIMEOUT:-7200}
 POLL=${NIGHTLY_CHAIN_POLL:-30}
+API_TRIES=${NIGHTLY_CHAIN_API_TRIES:-41}       # 41 checks POLL apart: 20 min
 START_TRIES=${NIGHTLY_CHAIN_START_TRIES:-5}
 RETRY_DELAY=${NIGHTLY_CHAIN_RETRY_DELAY:-180}   # 5 tries cover ~12 min of no API
 ANNOTATION=backup.viktorbarzin.me/nightly-chain
@@ -207,6 +210,23 @@ run_host_steps() {
   return "$rc"
 }
 
+# api_ready -> true once /readyz answers, checked API_TRIES times POLL apart.
+# etcd shares the HDD with bulk IO and stays there by choice (2026-10-19,
+# docs/architecture/storage.md): its clients wait out slow spells. On
+# 2026-12-27 etcd timed out from 00:00:01 to 00:00:08, the one check at 00:00
+# failed, and the night ran without a single dump.
+api_ready() {
+  local try
+  for ((try = 1; try <= API_TRIES; try++)); do
+    if $KUBECTL get --raw /readyz >/dev/null 2>&1; then
+      [ "$try" -gt 1 ] && log "cluster API ready after $((try - 1)) failed checks"
+      return 0
+    fi
+    [ "$try" -lt "$API_TRIES" ] && sleep "$POLL"
+  done
+  return 1
+}
+
 main() {
   local start rc=0 locked=0
   while [ $# -gt 0 ]; do
@@ -222,7 +242,7 @@ main() {
   metric "nightly_chain_last_start_timestamp $start"
   push
 
-  if $KUBECTL get --raw /readyz >/dev/null 2>&1; then
+  if api_ready; then
     if [ -z "$ONLY" ]; then
       if kured_lock_acquire "$HOLDER" "$LOCK_TTL" "$LOCK_WAIT"; then
         locked=1
@@ -234,7 +254,7 @@ main() {
     fi
     run_dumps || rc=1
   else
-    log "cluster API not answering: skipping the dumps, running the host steps"
+    log "cluster API not ready after $API_TRIES checks ${POLL}s apart: skipping the dumps, running the host steps"
     metric "nightly_chain_api_up 0"
     rc=1
   fi
