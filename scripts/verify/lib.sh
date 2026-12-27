@@ -706,18 +706,42 @@ expect_no_log_errors() {
 # "middleware ... does not exist" when the Ingress provider builds routers
 # before the CRD provider has listed the Middlewares. A real break keeps
 # logging on later config rebuilds and still fails. Lines from a container
-# with no known start time are always counted.
+# with no known start time, or with no readable timestamp, are always counted.
+#
+# Times are compared as epoch seconds. kubectl --timestamps prints the
+# kubelet's local time with its offset (2026-12-25T00:23:17.5+02:00), not
+# UTC, so a string comparison with a UTC cutoff counted every startup line as
+# late on a +02:00 node and reverted traefik 43.4.0 (infra#324).
 expect_no_log_errors_after_start() {
   local ns=$1 sel=$2 re=$3 grace=$4 since=${5:-15m} cutoffs hits
   cutoffs=$(k get pods -n "$ns" -l "$sel" -o json | jq -r --argjson g "$grace" '
     .items[] | .metadata.name as $p | .status.containerStatuses[]? |
     select(.state.running.startedAt) |
-    "\($p)/\(.name) \((.state.running.startedAt | fromdateiso8601) + $g | todate)"') || return 1
+    "\($p)/\(.name) \((.state.running.startedAt | fromdateiso8601) + $g)"') || return 1
   hits=$(k logs -n "$ns" -l "$sel" --all-containers --since="$since" --tail=2000 --prefix --timestamps 2>/dev/null |
     grep -Ei -- "$re" |
-    awk 'NR == FNR { if ($1 != "") c[$1] = substr($2, 1, 19); next }
-      { key = $1; sub(/^\[pod\//, "", key); sub(/\]$/, "", key)
-        if (!(key in c) || substr($2, 1, 19) >= c[key]) print }' <(printf '%s\n' "$cutoffs") - |
+    awk '
+      # RFC 3339 timestamp (any offset, optional fraction) -> epoch seconds,
+      # or -1 if it is not one. Days from civil date, so no gawk mktime/TZ.
+      function epoch(s,   y, m, d, rest, off, sg, era, yoe, doy, doe) {
+        if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return -1
+        y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+        rest = substr(s, 20); sub(/^[.,][0-9]*/, "", rest)
+        off = 0
+        if (rest ~ /^[-+][0-9][0-9]:?[0-9][0-9]/) {
+          sg = substr(rest, 1, 1) == "-" ? -1 : 1
+          sub(/^[-+]/, "", rest); sub(/:/, "", rest)
+          off = sg * (substr(rest, 1, 2) * 3600 + substr(rest, 3, 2) * 60)
+        }
+        if (m <= 2) y--
+        era = int(y / 400); yoe = y - era * 400
+        doy = int((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1
+        doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+        return (era * 146097 + doe - 719468) * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2) - off
+      }
+      NR == FNR { if ($1 != "") c[$1] = $2 + 0; next }
+      { key = $1; sub(/^\[pod\//, "", key); sub(/\]$/, "", key); t = epoch($2)
+        if (!(key in c) || t < 0 || t >= c[key]) print }' <(printf '%s\n' "$cutoffs") - |
     head -5)
   if [ -n "$hits" ]; then
     echo "$hits"
