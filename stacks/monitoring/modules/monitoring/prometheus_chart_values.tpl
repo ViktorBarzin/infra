@@ -4185,12 +4185,14 @@ serverFiles:
               severity: warning
             annotations:
               summary: "{{ $labels.namespace }}/{{ $labels.pod }}: running with no priority class (priority 0, first to be preempted)"
-              description: "Set priorityClassName explicitly in the workload's Terraform or chart values (tier-<n> matching the namespace), or recreate the pod if Kyverno missed it at admission. See docs/agents/known-issues.md, 'Pods without a priority class'."
+              description: "Kyverno gives every pod the class of its namespace's restart-group label (ADR-0066); post-boot-reconcile recycles a pod it missed. Check the namespace has a restart-group label and Kyverno was up, then recreate the pod. See docs/agents/known-issues.md, 'Pods without a priority class'."
           - alert: PodUnschedulable
             # Until 2026-12-14 this read kube_pod_status_conditions, which
             # kube-state-metrics does not export, so it could never fire. It
-            # now reads kube_pod_status_unschedulable. Pods of tier-4-aux or
-            # with no priority class are left out: Viktor accepted on
+            # now reads kube_pod_status_unschedulable. Pods of the low classes
+            # (nice-to-have, nice-to-have-gpu, ci, guest; tier-4-aux until the
+            # old classes are deleted, ADR-0066) or with no priority class are
+            # left out: Viktor accepted on
             # 2026-12-10 that they stop until capacity returns when a worker is
             # lost (ClusterCannotTolerateNonGpuNodeLoss), and on the 2026-12-14
             # drain of k8s-node4 about 15 of them waited 15-22 min for memory.
@@ -4198,7 +4200,7 @@ serverFiles:
             # scheduler cannot place (mysql-v26-0 waited 15 min that night).
             expr: |
               kube_pod_status_unschedulable == 1
-                unless on(namespace, pod) kube_pod_info{priority_class=~"|tier-4-aux"}
+                unless on(namespace, pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux"}
             for: 5m
             labels:
               severity: critical
@@ -4528,20 +4530,20 @@ serverFiles:
           # kube_pod_info{created_by_kind} marks DaemonSet pods; kube_pod_owner
           # has no series on this Prometheus.
           #
-          # PREEMPTION IS THE LOAD-SHEDDING STEP (2026-12-10). tier-4-aux pods and
-          # pods with no priority class rank below every other tier, so when a
-          # worker dies the scheduler preempts them to place the lost node's
-          # tier-3-edge and higher pods. So the rule now asks the question that
-          # matters: would the PROTECTED pods (any class but tier-4-aux or none)
+          # PREEMPTION IS THE LOAD-SHEDDING STEP (2026-12-10). The low classes
+          # (nice-to-have, nice-to-have-gpu, ci, guest; tier-4-aux until it is
+          # deleted) and pods with no class rank below restart groups 1 and 2
+          # (ADR-0066), so when a worker dies the scheduler preempts them to
+          # place the lost node's critical and user-facing pods. So the rule
+          # asks the question that matters: would the PROTECTED pods (groups 1
+          # and 2: critical, user-facing and their -gpu twins)
           # fit, once every low pod on the rest of the pool is evicted? The
           # numerator leaves out the lost node's low pods; they go Pending until
           # capacity returns. room(N) counts a node's low non-DaemonSet requests
           # as free. Viktor accepted that low pods stop on a node loss after
           # node1 shrank 48->40 GB on 2026-12-10. On that day the old rule read
           # 4.45 GiB short, and this one 36.9 GiB of spare room.
-          # Limits: tier-3-edge pods with preemptionPolicy Never (renovate,
-          # wrongmove-worker) are counted as protected but cannot preempt; and
-          # preemption cannot free proxmox-csi volume slots, which
+          # Limits: preemption cannot free proxmox-csi volume slots, which
           # BlockVolumeHeadroomLow guards on its own.
           - alert: ClusterCannotTolerateNonGpuNodeLoss
             expr: |
@@ -4554,7 +4556,7 @@ serverFiles:
                           kube_pod_status_phase{phase=~"Running|Pending"} == 1
                         )
                       unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
-                      unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux"}
+                      unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux"}
                     )
                     * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
                   )
@@ -4570,7 +4572,7 @@ serverFiles:
                           * on(namespace,pod) group_left() max by (namespace,pod) (
                               kube_pod_status_phase{phase=~"Running|Pending"} == 1
                             )
-                          unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux",created_by_kind!="DaemonSet"}
+                          unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux",created_by_kind!="DaemonSet"}
                         ),
                       0
                     )
@@ -4590,7 +4592,7 @@ serverFiles:
                         * on(namespace,pod) group_left() max by (namespace,pod) (
                             kube_pod_status_phase{phase=~"Running|Pending"} == 1
                           )
-                        unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux",created_by_kind!="DaemonSet"}
+                        unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux",created_by_kind!="DaemonSet"}
                       ),
                     0
                   )
@@ -4612,13 +4614,13 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "Cluster cannot tolerate losing any non-GPU worker — protected memory requests won't fit on the rest even after preempting tier-4-aux (short by {{ $value | humanize1024 }}B)"
+              summary: "Cluster cannot tolerate losing any non-GPU worker — protected memory requests won't fit on the rest even after preempting the low classes (short by {{ $value | humanize1024 }}B)"
               description: |
                 One non-GPU worker holds more protected memory requests (not
-                DaemonSet, not tier-4-aux or unclassed) than the other eligible
-                nodes (incl. the GPU node, whose taint is soft) would have free
-                after preempting every tier-4-aux pod. If that node went down,
-                some tier-3-edge or higher pods would stay Pending.
+                DaemonSet, restart group 1 or 2) than the other eligible nodes
+                (incl. the GPU node, whose taint is soft) would have free after
+                preempting every nice-to-have, ci and guest pod. If that node
+                went down, some critical or user-facing pods would stay Pending.
                 Remediation: right-size the top memory reservers with `krr` (trim
                 over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
                 authentik-worker), or add/return a worker node.
@@ -4698,7 +4700,7 @@ serverFiles:
                 This is about SCHEDULING, not memory exhaustion: actual usage
                 runs near 50%.
                 Remediation: trim over-provisioned requests with `krr`, park an
-                unused service, move one to tier-4-aux, or add capacity (the
+                unused service, move one to restart group 3-nice-to-have, or add capacity (the
                 Proxmox host has no spare RAM since 2026-12-10). Do not read
                 `kubectl describe` percentages for this: they count finished
                 CronJob pods and overstate by ~4.5 GiB cluster-wide.
