@@ -2865,16 +2865,15 @@
         owner: root
         group: root
 
-    # Borrowing Anca's Codex account (specs/001-codex-budget, added 2026-12-12).
-    # The shared login above is Anca's (ancamilea, the Owner); wizard and emo
-    # borrow it. `homelab codex budget` keeps Borrowers inside an Allowance:
-    # a managed UserPromptSubmit hook (`homelab codex budget gate`, in
-    # /etc/codex/hooks.json, installed below after the state directory)
-    # refuses Borrower prompts over it, and a Reader
-    # timer reads the account's usage every 30 minutes.
+    # Anca's Codex account (specs/001-codex-budget, added 2026-12-12). The
+    # shared login above is Anca's (ancamilea); wizard and emo use it too. A
+    # Reader timer records the account's usage every 30 minutes and
+    # `homelab codex budget` shows it. Nothing gates Codex prompts: since
+    # 2026-12-27 Viktor manages the account by hand.
     #
-    # The state directory is shared by every user's gate, so it is setgid
-    # codex-shared and group-writable; the CLI creates its records 0660.
+    # The state directory is written by the Reader and by any user who runs
+    # the view, so it is setgid codex-shared and group-writable; the CLI
+    # creates its records 0660.
     - name: Create the Codex budget state directory
       ansible.builtin.file:
         path: /var/lib/codex-budget
@@ -2883,21 +2882,18 @@
         group: codex-shared
         mode: "2770"
 
-    # The org policy and the managed hooks for Codex, after the state
-    # directory above: the budget gate keeps its records there and refuses
-    # every Borrower prompt without it. The hooks are /etc/codex/hooks.json,
-    # the system layer, which Codex 0.179.0 marks managed (hooks/list
-    # isManaged; review of 2026-12-19): scan-guard, rm-guard, fixer-suggest,
-    # presence, auto-learn and the Codex budget gate and turn-end
-    # (specs/001-codex-budget). requirements.toml is Codex's enforced layer:
-    # the policy as additional_developer_instructions, and
-    # [features] hooks = true, because Codex drops every non-builtin hook,
-    # managed ones included, when a user turns the feature off. hooks.json
-    # goes first: until 2026-12-19 requirements.toml held the budget gate as
-    # [[hooks.*]] tables, and replacing it first would leave Codex without a
-    # gate until the next task. A file Codex cannot parse makes it exit for
-    # every user, so each is validated first. Tests:
-    # agent-hooks/test_playbook_agent_files.py.
+    # The org policy and the managed hooks for Codex. The hooks are
+    # /etc/codex/hooks.json, the system layer, which Codex 0.179.0 marks
+    # managed (hooks/list isManaged; review of 2026-12-19): scan-guard,
+    # rm-guard, fixer-suggest, presence, auto-learn and the Langfuse trace.
+    # requirements.toml is Codex's enforced layer: the policy as
+    # additional_developer_instructions, and [features] hooks = true, because
+    # Codex drops every non-builtin hook, managed ones included, when a user
+    # turns the feature off. hooks.json goes first: until 2026-12-19
+    # requirements.toml held hooks as [[hooks.*]] tables, and replacing it
+    # first would leave Codex without them until the next task. A file Codex
+    # cannot parse makes it exit for every user, so each is validated first.
+    # Tests: agent-hooks/test_playbook_agent_files.py.
     - name: Deploy the Codex hooks
       ansible.builtin.copy:
         src: "{{ workstation_dir }}/agent-hooks/rendered/codex-hooks.json"
@@ -2943,7 +2939,7 @@
         label: "{{ item.item }}"
       when: item.stat.exists
 
-    - name: Install the Codex budget and sign-in permission units
+    - name: Install the Codex usage Reader and sign-in permission units
       ansible.builtin.copy:
         src: "files/devvm/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"

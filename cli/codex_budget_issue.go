@@ -83,7 +83,7 @@ func codexStopAdvice(status int) string {
 	}
 	return fmt.Sprintf("HTTP %d means OpenAI refused a sign-in that was still in date, so it was revoked or replaced. "+
 		"Check it: `jq -r .last_refresh /opt/codex-shared/auth.json` prints when Codex last renewed it. "+
-		"If the sign-in is no longer valid, the account needs a new sign-in, and that needs the Owner. "+
+		"If the sign-in is no longer valid, the account needs a new sign-in, and that needs Anca. "+
 		"Clearing the Stop before that only makes the next Reading fail the same way.", status)
 }
 
@@ -113,7 +113,7 @@ func fileCodexStopIssue(client *http.Client, api, token string, stop codexStop) 
 	req := codexIssueRequest{
 		Title: fmt.Sprintf("Codex budget: usage readings stopped after HTTP %d", stop.Status),
 		Body: fmt.Sprintf("The Codex budget reader got HTTP %d from the usage endpoint at %s, while running as %s.\n\n"+
-			"Readings are stopped, so the gate refuses every Borrower prompt. The Owner is not affected.\n\n"+
+			"Readings are stopped, so the usage history has a gap. Codex itself keeps working.\n\n"+
 			"%s\n\n"+
 			"Then clear the Stop as an admin and take a Reading:\n\n"+
 			"    homelab codex budget --clear-stop\n"+

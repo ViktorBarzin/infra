@@ -13,20 +13,18 @@ import (
 )
 
 // codexStore is the Codex budget's state: JSON-lines files in one directory
-// (data-model.md) that every devvm user in the codex-shared group writes. One
+// (data-model.md) that the Reader and any devvm user in the codex-shared
+// group who runs the view write. One
 // lock file guards every append and rewrite. Rewrites (trim, Stop updates) go
 // in place, never temp + rename: an appender holding the old inode would lose
 // its line, and a rename would change the file's owner.
 type codexStore struct{ Dir string }
 
 const (
-	codexDefaultDir    = "/var/lib/codex-budget"
-	codexReadingsFile  = "readings.jsonl"
-	codexTurnsFile     = "turns.jsonl"
-	codexOverridesFile = "overrides.jsonl"
-	codexStopsFile     = "stops.jsonl"
-	codexOwnerFile     = "owner.jsonl"
-	codexLockFile      = ".lock"
+	codexDefaultDir   = "/var/lib/codex-budget"
+	codexReadingsFile = "readings.jsonl"
+	codexStopsFile    = "stops.jsonl"
+	codexLockFile     = ".lock"
 	// The last usage request that failed without a refusal, one JSON object.
 	// It holds back retries for 2 min (outcome.reading-budget).
 	codexAttemptFile = "last-failed-attempt.json"
@@ -161,19 +159,7 @@ func (s codexStore) load() (codexHistory, int, error) {
 		return h, bad, err
 	}
 	bad += n
-	if h.Turns, n, err = codexLoadFile[codexTurnEvent](s, codexTurnsFile); err != nil {
-		return h, bad, err
-	}
-	bad += n
-	if h.Overrides, n, err = codexLoadFile[codexOverride](s, codexOverridesFile); err != nil {
-		return h, bad, err
-	}
-	bad += n
 	if h.Stops, n, err = codexLoadFile[codexStop](s, codexStopsFile); err != nil {
-		return h, bad, err
-	}
-	bad += n
-	if h.Owner, n, err = codexLoadFile[codexOwnerSwitch](s, codexOwnerFile); err != nil {
 		return h, bad, err
 	}
 	return h, bad + n, nil
@@ -247,14 +233,14 @@ func (s codexStore) writeStops(stops []codexStop) error {
 }
 
 // trim drops records older than cutoff (reading.history keeps 12 weeks), and
-// lines that do not parse. An uncleared Stop is kept whatever its age, and so
-// is the latest Owner switch (away.kept). The caller holds the exclusive lock.
+// lines that do not parse. An uncleared Stop is kept whatever its age. The
+// caller holds the exclusive lock.
 func (s codexStore) trim(cutoff time.Time) error {
 	type stamped struct {
 		At        time.Time       `json:"at"`
 		ClearedAt json.RawMessage `json:"cleared_at"`
 	}
-	for _, file := range []string{codexReadingsFile, codexTurnsFile, codexOverridesFile, codexStopsFile, codexOwnerFile} {
+	for _, file := range []string{codexReadingsFile, codexStopsFile} {
 		path := filepath.Join(s.Dir, file)
 		lines, err := codexReadLines(path)
 		if err != nil {
@@ -263,24 +249,14 @@ func (s codexStore) trim(cutoff time.Time) error {
 		if lines == nil {
 			continue
 		}
-		latestSwitch := -1
-		if file == codexOwnerFile {
-			var latestAt time.Time
-			for i, l := range lines {
-				var st stamped
-				if json.Unmarshal(l, &st) == nil && (latestSwitch < 0 || !st.At.Before(latestAt)) {
-					latestSwitch, latestAt = i, st.At
-				}
-			}
-		}
 		kept := make([][]byte, 0, len(lines))
-		for i, l := range lines {
+		for _, l := range lines {
 			var st stamped
 			if err := json.Unmarshal(l, &st); err != nil {
 				continue
 			}
 			uncleared := file == codexStopsFile && (len(st.ClearedAt) == 0 || string(st.ClearedAt) == "null")
-			if uncleared || i == latestSwitch || !st.At.Before(cutoff) {
+			if uncleared || !st.At.Before(cutoff) {
 				kept = append(kept, l)
 			}
 		}

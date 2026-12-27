@@ -511,12 +511,11 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "run a Codex agent or delegate, or see how much Codex we may use now on Anca's shared account: check the budget first and start Codex only when it is open",
-			Use:     "homelab codex budget  /  --override 2h  /  --owner-away | --owner-back",
-			Instead: "Codex /status, which shows the account total but not the Reserve kept for Anca",
+			Intent:  "see how much of Anca's shared Codex account is used: both usage windows and their resets, with 12 weeks of history",
+			Use:     "homelab codex budget [--json]",
+			Instead: "Codex /status or T3's /usage-limits, which show the current numbers but keep no history",
 			Synonyms: []string{"codex usage", "codex limit", "codex quota", "usage limit", "rate limit",
-				"chatgpt plus", "codex refused", "prompt refused", "codex budget", "second model",
-				"codex agent", "run codex", "delegate to codex", "codex delegate", "gpt agent", "openai model"},
+				"chatgpt plus", "codex budget", "codex agent", "run codex", "delegate to codex", "codex delegate"},
 		},
 		{
 			Intent:  "query or search every past Claude Code, Pi and Codex session in bulk: cost, tool failures, slow turns, what was worked on",

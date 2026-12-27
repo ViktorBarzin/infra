@@ -49,3 +49,7 @@ Stored readings can return to zero before the reported reset. A moving reset at 
 The ordinary budget answers whether a Borrower may start a turn. A separate question is whether the agent should spend that allowance on a second opinion. Only the agent deciding to request the review knows the unresolved question and the main model family. The shared meter describes the whole account.
 
 At 4% weekly usage the straight line catches up 7 hours and 28 minutes after the window begins, assuming no further usage. Both explicit access and an automatic Pace block can therefore be shown at the same time.
+
+## Removing the gate (2026-12-27)
+
+Viktor removed the prompt gate and chose to manage the account by hand. The managed `UserPromptSubmit`, `Stop` and `SubagentStop` hooks left `/etc/codex/hooks.json` and the Pi extension, and with them the Reserve, Allowance, Yield, Override, Ceiling and Owner-away rules and the turn records. The "Where the gate hooks in" decision above is superseded. The Readings stay: they are the only record that includes Anca's use off the devvm, and the proposed burndown needs their history. The Pi extension's `when.piProvider` filter existed only for these hooks and went too.
