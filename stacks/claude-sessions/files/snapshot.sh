@@ -39,15 +39,15 @@
 # Bandwidth: tar sleeps one second after each BACKUP_BANDWIDTH bytes it
 # writes. The share is on the Proxmox host's sdc, and so is etcd: unthrottled
 # writes there pushed etcd WAL fsync p99 to 8 s and restarted kube-apiserver
-# (2026-11-29 to 2026-12-12, files/backup.sh before this script).
+# (2026-11-29 to 2026-12-12, under the native backup this script replaced).
 #
 # Retention: a snapshot is deleted once the stamp in its name is KEEP_DAYS
 # old, each on its own; the newest is always kept. snap-*.part is a run that
 # did not finish: the next run links from it, and it is deleted once a day
 # old. Only snap-* is ever deleted, so a copy kept by hand (keep-*) stays.
-# The native BACKUP chains that files/backup.sh wrote until 2026-12-27
-# (full-*, incr-*) expire by the rules they were written under, below; once
-# the last chain is gone, that step finds nothing.
+# The native BACKUP chains written until 2026-12-27 (full-*, incr-*) expire
+# by the rules they were written under, below; once the last chain is gone,
+# about 2027-01-31, that step finds nothing.
 set -euo pipefail
 
 BACKUP_BANDWIDTH=${BACKUP_BANDWIDTH:-8388608}
@@ -75,6 +75,9 @@ clickhouse-backup clean
 
 clickhouse-backup create --tables "$TABLES" "$name"
 trap 'clickhouse-backup delete local "$name" || true' EXIT
+# create makes a folder backup/ on every ClickHouse disk, the server's disk
+# "backups" on this share included; nothing is ever written there.
+rmdir "$ROOT/backup" 2>/dev/null || true
 
 # Link sources, newest complete snapshot first, then unfinished runs.
 prev=
@@ -171,10 +174,10 @@ for d in "$ROOT"/snap-*; do
   fi
 done
 
-# Retention of the native chains (full-*, incr-*), unchanged from
-# files/backup.sh: each backup names its base in .backup; a chain is deleted
-# when its newest backup is older than KEEP_DAYS, and no backup is deleted
-# while a kept one depends on it.
+# Retention of the native chains (full-*, incr-*), unchanged from the native
+# backup script (files/backup.sh in git history): each backup names its base
+# in .backup; a chain is deleted when its newest backup is older than
+# KEEP_DAYS, and no backup is deleted while a kept one depends on it.
 perl -e '
   use strict; use warnings;
   my ($root, $keep_days, $now) = @ARGV;
@@ -188,8 +191,11 @@ perl -e '
       push @partial, $d if -M "$root/$d" > 2;
       next;
     }
+    # <base_backup> is in the first few hundred bytes; the rest of .backup
+    # lists every file (224 MB across the chains on 2026-12-27).
     open(my $fh, "<", "$root/$d/.backup") or die "$d/.backup: $!";
-    local $/; my $x = <$fh>; close $fh;
+    defined(read($fh, my $x, 4096)) or die "$d/.backup: $!";
+    close $fh;
     ($base{$d}) = $x =~ m{<base_backup>Disk\(&apos;[^&]*&apos;, &apos;([^&]+)&apos;\)</base_backup>};
     my ($y, $mo, $da, $h, $mi, $s) = $d =~ /-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/;
     $stamp{$d} = sprintf("%04d%02d%02d%02d%02d%02d", $y, $mo, $da, $h, $mi, $s);

@@ -828,8 +828,8 @@ ORDER BY (client, ts);
 -- What the network IDS records (docs/plans/2026-11-10-network-ids.md,
 -- docs/architecture/network-security-monitoring.md). Written by the netsec
 -- Vector (stacks/netsec) as netsec_writer; read by Viktor as netsec_reader.
--- backup.sh saves the *_hourly rollups (kept forever) but not the raw tables,
--- so per-connection detail stays off NFS and offsite (Viktor, 2026-11-11).
+-- The nightly snapshot (snapshot.sh) saves every table here, the raw tables
+-- included since 2026-12-26 (ADR-0063).
 -- Addresses are IPv6 columns; IPv4 arrives as text and is stored mapped.
 CREATE DATABASE IF NOT EXISTS netsec;
 
@@ -1458,6 +1458,6 @@ LAYOUT(COMPLEX_KEY_HASHED());
 -- owns every table here: its migrations create and change them as the langfuse
 -- user (users.xml), which can reach nothing outside this database. Only the
 -- empty database is made by hand, as default, before Langfuse first starts.
--- backup.sh saves DATABASE claude and the netsec rollups, never this one: the
--- data is a copy, rebuilt by replaying transcripts (store.no-backup).
+-- The nightly snapshot (snapshot.sh) saves this database too since
+-- 2026-12-26 (ADR-0063, store.backed-up).
 CREATE DATABASE IF NOT EXISTS langfuse;

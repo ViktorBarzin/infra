@@ -5588,16 +5588,17 @@ serverFiles:
               severity: warning
             annotations:
               summary: "ClickHouse (rybbit) backup has never reported a successful run to Pushgateway"
-          # claude-sessions (ADR-0039): native BACKUP to NFS, weekly full plus
-          # daily incrementals at 01:40 UTC. The job pushes only after
-          # ClickHouse reports BACKUP_CREATED and the .backup file exists.
+          # claude-sessions (ADR-0039, ADR-0063): a clickhouse-backup snapshot
+          # to NFS, started by the nightly chain at about 00:01 UTC
+          # (stacks/claude-sessions/files/snapshot.sh). The job pushes only
+          # after the snapshot is complete and renamed from snap-*.part.
           - alert: ClaudeSessionsBackupStale
             expr: (time() - backup_last_success_timestamp{job="claude-sessions-backup"}) > 129600
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "Claude session store backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs daily 01:40)"
+              summary: "Claude session store backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs nightly about 00:01)"
               description: "claude-sessions/clickhouse-backup has not pushed a successful backup. Read the last job's logs; restore steps are in docs/runbooks/restore-claude-sessions.md."
           - alert: ClaudeSessionsBackupNeverRun
             expr: absent(backup_last_success_timestamp{job="claude-sessions-backup"})

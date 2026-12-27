@@ -318,12 +318,10 @@ else
                 log "  skip ${ns_pvc} (covered by agent-pool/agent-pool-auths-backup to Vault)"
                 continue ;;
             claude-sessions/claude-sessions-data-encrypted)
-                # claude-sessions/clickhouse-backup: ClickHouse native BACKUP,
-                # weekly full plus daily incrementals, to
-                # /srv/nfs/claude-sessions-backup/. It leaves out the raw
-                # netsec tables on purpose (Viktor, 2026-11-11; files/backup.sh
-                # in stacks/claude-sessions), so they now have no copy here
-                # either.
+                # claude-sessions/clickhouse-backup: a nightly clickhouse-backup
+                # snapshot of every table, raw netsec included, to
+                # /srv/nfs/claude-sessions-backup/snap-* (files/snapshot.sh in
+                # stacks/claude-sessions, ADR-0063).
                 log "  skip ${ns_pvc} (covered by claude-sessions/clickhouse-backup)"
                 continue ;;
             mailserver/mailserver-data-encrypted)
