@@ -173,7 +173,9 @@
       # came back on 2026-11-11 for the weekly access-event archive
       # (stacks/vermont-access, infra#176), limited to the seven access
       # devices on TCP 80. Keep them in step with the OPNsense aliases
-      # vermont_acs_pollers and vermont_acs_devices.
+      # vermont_acs_pollers and vermont_acs_devices. Since 2026-12-27 they
+      # also reach the NVR's ISAPI (.150, TCP 81) for the NVR log archive
+      # (OPNsense alias vermont_nvr).
       - { cidr: 192.168.1.230, why: "VM 300, runs iVMS-4200 (infra#121)" }
       - { cidr: 10.0.10.10, why: "devvm" }
       - { cidr: 10.0.20.100, why: "k8s-master", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
@@ -182,6 +184,12 @@
       - { cidr: 10.0.20.103, why: "k8s-node3", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
       - { cidr: 10.0.20.104, why: "k8s-node4", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
       - { cidr: 10.0.20.105, why: "k8s-node5", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.100, why: "k8s-master, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
+      - { cidr: 10.0.20.101, why: "k8s-node1, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
+      - { cidr: 10.0.20.102, why: "k8s-node2, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
+      - { cidr: 10.0.20.103, why: "k8s-node3, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
+      - { cidr: 10.0.20.104, why: "k8s-node4, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
+      - { cidr: 10.0.20.105, why: "k8s-node5, NVR log", dst_range: "10.77.1.150-10.77.1.150", tcp_port: 81 }
 
   tasks:
     - name: Render the script
@@ -247,6 +255,7 @@
           - "'-i eth1 -o veth-host -j VERMONT_NETMAP' in status.stdout"
           # iptables -S may reorder the matches, so only their presence is checked.
           - "status.stdout is search('-s 10.0.20.101/32 .*--dst-range 10.77.1.111-10.77.1.117 .*--dport 80 -j RETURN')"
+          - "status.stdout is search('-s 10.0.20.101/32 .*--dst-range 10.77.1.150-10.77.1.150 .*--dport 81 -j RETURN')"
           - "'NETMAP --to 192.168.1.0/24' in status.stdout"
           - "status.stdout_lines | select('search', '-A VERMONT_NETMAP -s') | list | length == vermont_allowed_sources | length"
         fail_msg: "{{ status.stdout }}"

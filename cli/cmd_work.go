@@ -136,6 +136,9 @@ func workLand(args []string) error {
 	// Read on every run, from the merged tree, so a retry merge that brings a
 	// newer .land-verify uses it.
 	verify := func() error {
+		if err := runLandAlways(repoRoot); err != nil {
+			return err
+		}
 		cmd, skip := effectiveVerify(repoRoot, verifyCmd, containsArg(args, "--no-verify"))
 		return runVerify(repoRoot, cmd, skip)
 	}

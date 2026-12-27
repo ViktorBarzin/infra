@@ -175,8 +175,8 @@ def psql(sql, *extra):
     return r.stdout.strip()
 
 
-def insert_rows(rows):
-    """Insert rows; returns how many were new."""
+def insert_rows(rows, insert_sql=INSERT_SQL):
+    """Insert rows through insert_sql, which reads the staging table; returns how many were new."""
     if not rows:
         return 0
     with tempfile.TemporaryDirectory() as d:
@@ -190,7 +190,7 @@ def insert_rows(rows):
             # JSON line intact, backslashes included.
             f.write("BEGIN;\nCREATE TEMP TABLE staging (line text) ON COMMIT DROP;\n")
             f.write(f"\\copy staging FROM '{data}' WITH (FORMAT csv, QUOTE E'\\x01', DELIMITER E'\\x02')\n")
-            f.write(INSERT_SQL)
+            f.write(insert_sql)
             f.write("COMMIT;\n")
         r = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-f", script],
                            capture_output=True, text=True, timeout=600)

@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+"""Lists the AppArmor profiles that only let an absent program use user namespaces.
+
+Since Ubuntu 24.04 the apparmor package ships about 75 to 90 profiles of the
+form "profile NAME PATH flags=(unconfined) { userns, }". Each lets one desktop
+program (browsers, editors, chat apps) create user namespaces and confines
+nothing. A k8s node has none of these programs, but apparmor.service still
+parses every profile and its includes before sysinit.target, on the boot's
+critical path: 13.7 s on node3 at its 2026-12-27 reboot, 3,128 reads of
+tunables files alone.
+
+It prints the file name of each profile that is unconfined, grants userns,
+and attaches to no path that exists. A path with an AppArmor variable (@{...})
+counts as present, so that profile is never listed. playbooks/
+k8s-node-tuning.yml (tag boot) moves each listed file out of /etc/apparmor.d
+with dpkg-divert, which apparmor package upgrades respect. The disable/
+links do not work here: apparmor_parser loads the whole directory and
+ignores them (checked on 24.04 and 26.04, 2026-12-27).
+"""
+
+import argparse
+import glob
+import os
+import re
+import shlex
+import sys
+
+USERNS = re.compile(r"^\s*userns,\s*$", re.MULTILINE)
+HEADER = re.compile(r"^\s*profile\s+(.*?)\s*\{\s*$", re.MULTILINE)
+
+
+def expand_braces(path: str) -> list[str]:
+    """Expands AppArmor's {a,b} alternatives, innermost first."""
+    match = re.search(r"\{([^{}]*)\}", path)
+    if not match:
+        return [path]
+    head, tail = path[: match.start()], path[match.end():]
+    result: list[str] = []
+    for option in match.group(1).split(","):
+        result.extend(expand_braces(head + option + tail))
+    return result
+
+
+def attachments(text: str) -> list[str]:
+    paths = []
+    for header in HEADER.findall(text):
+        tokens = [t for t in shlex.split(header) if not t.startswith("flags=")]
+        if len(tokens) >= 2:
+            paths.append(tokens[1])
+        elif tokens and tokens[0].startswith("/"):
+            paths.append(tokens[0])
+    return paths
+
+
+def program_present(path: str, root: str) -> bool:
+    if "@{" in path:
+        return True
+    for candidate in expand_braces(path):
+        if glob.glob(root + candidate.replace("**", "*")):
+            return True
+    return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dir", default="/etc/apparmor.d")
+    parser.add_argument("--root", default="")
+    args = parser.parse_args()
+
+    for name in sorted(os.listdir(args.dir)):
+        profile = os.path.join(args.dir, name)
+        if not os.path.isfile(profile):
+            continue
+        with open(profile, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if "flags=(unconfined)" not in text or not USERNS.search(text):
+            continue
+        paths = attachments(text)
+        if not paths or any(program_present(p, args.root) for p in paths):
+            continue
+        print(name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

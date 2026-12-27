@@ -294,6 +294,27 @@ steps:
           mv "$CONFIRMED" "$RESULTS"
         fi
 
+        # ── A Pending stack is not drift (ADR-0064) ──
+        # Infra applies hourly, so a stack whose change landed after the last
+        # Scheduled run, or whose apply failed and is retried every hour,
+        # differs from the cluster without anyone having changed the cluster.
+        # scripts/ci-apply-marker unapplied lists them (the marker's pending
+        # stacks plus those changed since its commit); they are counted clean
+        # here. A stack pending for over 2 h fires InfraCIRed instead.
+        if awk '$2 == 2 {f = 1} END {exit !f}' "$RESULTS"; then
+          if UNAPPLIED=$(bash scripts/ci-apply-marker unapplied HEAD); then
+            for stack in $UNAPPLIED; do
+              awk -v s="$stack" '$1 == s && $2 == 2 {f = 1} END {exit !f}' "$RESULTS" || continue
+              echo "[$stack] differs, but it is a Pending stack: the next Scheduled run applies it, so it is not drift"
+              awk -v s="$stack" '$1 == s {$2 = 0} 1' "$RESULTS" > "$RESULTS.tmp" && mv "$RESULTS.tmp" "$RESULTS"
+              echo 0 > "$PLANS/$stack.exit"
+              : > "$PLANS/$stack.out"
+            done
+          else
+            echo "(could not read the pending stacks; reporting every difference as drift)"
+          fi
+        fi
+
         # ── Emit metrics from the confirmed results ──
         # Emitted here rather than inside the plan loop so the confirmation
         # pass can reclassify a stack without any already-written metric line

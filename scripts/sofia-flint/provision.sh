@@ -346,6 +346,19 @@ uset net_changed network.secondwan.proto static
 uset net_changed network.secondwan.ipaddr 172.31.255.5
 uset net_changed network.secondwan.netmask 255.255.255.252
 uset net_changed network.secondwan.gateway 172.31.255.6
+# kmwan probes the backup line past the kernel's neighbour layer, so the ARP
+# entry for the Pi looks unused. Each time the IPv4 neighbour table grows past
+# gc_thresh1 (128), the neighbour GC deleted it; kmwan's probes then stayed in
+# the router, it sends no ARP of its own, and secondwan went offline for 3 s
+# about 40 times a day, each time clearing LAN conntrack entries (infra#352).
+# netifd installs a neighbor section as a permanent entry, which the GC never
+# deletes. The MAC is the Pi's USB Ethernet adapter (r8152, its eth1, which
+# carries VLAN 40): a new adapter needs its MAC here, or the backup line stops
+# (FlintSofiaBackupWanDown).
+uset net_changed network.sofia_backupwan_gw neighbor
+uset net_changed network.sofia_backupwan_gw.interface secondwan
+uset net_changed network.sofia_backupwan_gw.ipaddr 172.31.255.6
+uset net_changed network.sofia_backupwan_gw.mac 00:e0:4c:06:44:60
 
 # Break-glass WireGuard: a netifd interface of its own, not GL's
 # wireguard_server (that one takes 51820 and GL's UI rewrites it). UDP 51830
@@ -747,6 +760,7 @@ ping -c 1 -W 2 172.31.255.2 >/dev/null 2>&1 && echo "transit: OPNsense answers o
 ping -c 1 -W 2 172.31.255.6 >/dev/null 2>&1 && echo "backup wan: rpi-sofia answers on 172.31.255.6" || echo "WARNING backup wan: rpi-sofia does not answer on 172.31.255.6 (backup-wan.service on the Pi)"
 bwan=$(sed -n 's/^secondwan://p' /proc/gl-kmwan/config 2>/dev/null)
 [ "$bwan" = online ] && echo "backup wan: kmwan sees secondwan online" || echo "WARNING backup wan: kmwan sees secondwan '$bwan', not online (/proc/gl-kmwan/config, /proc/gl-kmwan/status)"
+ip neigh show 172.31.255.6 dev eth1.40 | grep -q PERMANENT && echo "backup wan: the ARP entry for rpi-sofia is permanent" || echo "WARNING backup wan: the ARP entry for 172.31.255.6 is not permanent: $(ip neigh show 172.31.255.6 dev eth1.40) (network.sofia_backupwan_gw, infra#352)"
 for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done

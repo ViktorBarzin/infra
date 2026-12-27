@@ -46,7 +46,7 @@ Why it exists: from 2026-11-26 12:08, every infra pipeline ended `error` at lint
 
 | What `.errors`, the steps and the marker show | Meaning | Next step |
 |---|---|---|
-| `.errors` is not empty, no workflows | Lint or config error. Nothing ran. | Fix the `.woodpecker/*.yml` file or the repo setting named in the message. Woodpecker lints every file in `.woodpecker/` on every pipeline. |
+| `.errors` is not empty, no workflows | Lint or config error. Nothing ran. | Fix the `.woodpecker/*.yml` file or the repo setting named in the message. Woodpecker lints every file in `.woodpecker/` on every pipeline. Repo settings are not in Terraform: `docs/architecture/ci-cd.md`, "Routing builds through Woodpecker". |
 | `could not load config from forge` | The config fetch from GitHub failed (repo 1 reads its config there). | The next hour retries; a GitHub outage clears by itself. Start one now with `homelab ci run`. |
 | A step failed, `=== FAILED STACKS` in the log | A stack apply failed. It stays in `pending` and every later run applies it again; Slack named it once, in the run where it first failed. | Read the step log: `GET /api/repos/1/logs/<n>/<step id>`, where the step id is `.workflows[].children[].id`. Fix the stack and land the fix; the next run applies it. |
 | Green runs, but `pending` keeps a stack and `ci_oldest_pending_seconds` grows | Same as above: the run is red only while that stack fails. | As above. |

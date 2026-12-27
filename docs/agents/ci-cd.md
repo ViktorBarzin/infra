@@ -125,11 +125,14 @@ verdict. It acts only on renovate-bot commits not yet handed off, tracked by
 the ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
 pipeline reverts it. Push pipelines and verify reverts take the ConfigMap lock
-`woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
+`woodpecker/infra-apply-lock`, so they never apply at once. A push does not
+cancel a running push pipeline (since 2026-12-27): pushes queue on that lock,
+and a waiting pipeline stops green when a newer push pipeline is queued
+(`docs/architecture/ci-cd.md`, "Pushes queue"). Every CI push to
 master ends in a commit with the CI skip marker. A push pipeline applies the
 stacks changed since the last good apply (ConfigMap
 `woodpecker/infra-last-applied`, `scripts/ci-apply-marker`) plus the stacks
-still pending there, so a pipeline a later push killed loses nothing
+still pending there, so a superseded or killed pipeline loses nothing
 (`docs/architecture/ci-cd.md`, "Which stacks a push applies"). Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set

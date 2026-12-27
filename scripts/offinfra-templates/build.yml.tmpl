@@ -17,27 +17,63 @@ permissions:
   packages: write
 
 # Private repos spend a 2,000-minute monthly allowance shared by the whole
-# account, and GitHub bills every job rounded up to a whole minute. So there
-# are as few jobs as the gates need, and each has a timeout: without one a
-# hung step runs to GitHub's six-hour default, as an f1-stream test run did on
-# 2026-09-12, billing 360 minutes.
+# account, and GitHub bills every job rounded up to a whole minute. So one job
+# runs the checks, builds and pushes the image, triggers the deploy and posts
+# a failure, and it has a timeout: without one a hung step runs to GitHub's
+# six-hour default, as an f1-stream test run did on 2026-09-12, billing 360
+# minutes.
 jobs:
-  lint-and-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-{{TEST_STEPS}}
-
   build:
-    needs: lint-and-test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      actions: read # the Slack step reads earlier runs, so a failure streak posts once
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0 # full history + tags so svu sees the last vX.Y.Z
           fetch-tags: true
+      - id: meta
+        run: echo "sha=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
+      # On the homelab fallback runner (runner=homelab) the image builds on the
+      # cluster's shared buildkitd, whose layer cache stays on its own disk
+      # (infra stacks/woodpecker/buildkitd.tf). GitHub's runners build on
+      # their own Docker Engine: starting a buildx container cost 11-20 s a
+      # job, and exporting the Actions cache 30-100 s (job logs, 2026-12-27).
+      - if: inputs.runner == 'homelab'
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver: remote
+          endpoint: tcp://buildkitd.woodpecker.svc.cluster.local:1234
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The image builds in the background while the test steps below run, so
+      # the two overlap instead of billing one after the other. "Wait for the
+      # image build" joins it, and only then does the push run: a commit that
+      # fails a test never reaches ghcr. Keep the Dockerfile, context, platform
+      # and cache source the same as the push's, so the push takes every layer
+      # from the builder's cache. GitHub's runners read the layer cache back
+      # from the last pushed image (an inline cache, no export time).
+      - name: Start the image build
+        env:
+          CACHE_FROM: ${{ inputs.runner != 'homelab' && 'type=registry,ref=ghcr.io/viktorbarzin/{{IMAGE}}:latest' || '' }}
+        run: |
+          # The background part holds none of the step's output streams, so
+          # the step ends at once instead of waiting for the build. `|| status=`
+          # keeps the shell's -e from ending it before it records the result.
+          ( status=0
+            docker buildx build --platform linux/amd64 --provenance=false \
+              ${CACHE_FROM:+--cache-from "$CACHE_FROM"} \
+              --file {{DOCKERFILE}} {{CONTEXT}} || status=$?
+            echo "$status" > "$RUNNER_TEMP/image-build.exit"
+          ) > "$RUNNER_TEMP/image-build.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/image-build.pid"
+{{TEST_STEPS}}
       # Auto-semver (svu): tag-only, pushed to CANONICAL Forgejo (GitHub tags
       # would be wiped by the next mirror sync). Best-effort: never blocks the build.
       - name: Compute + tag semver (svu)
@@ -57,14 +93,19 @@ jobs:
             git push "https://viktor:${FORGEJO_GIT_TOKEN}@forgejo.viktorbarzin.me/viktor/{{NAME}}.git" "$NEXT" && echo "pushed tag $NEXT to forgejo" || echo "tag push failed (non-blocking)"
           fi
           exit 0
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        run: echo "sha=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
+      # The tests and svu leave files in the workspace; the push builds
+      # from the commit alone, as the background build did.
+      - name: Restore the checkout
+        run: git reset --hard --quiet && git clean -ffdxq
+      - name: Wait for the image build
+        run: |
+          pid=$(cat "$RUNNER_TEMP/image-build.pid")
+          while kill -0 "$pid" 2>/dev/null; do sleep 0.5; done
+          cat "$RUNNER_TEMP/image-build.log"
+          if [ ! -s "$RUNNER_TEMP/image-build.exit" ]; then
+            echo "::error::the image build stopped without a result"; exit 1
+          fi
+          exit "$(cat "$RUNNER_TEMP/image-build.exit")"
       - uses: docker/build-push-action@v7
         with:
           context: {{CONTEXT}}
@@ -77,8 +118,8 @@ jobs:
           tags: |
             ghcr.io/viktorbarzin/{{IMAGE}}:${{ steps.meta.outputs.sha }}
             ghcr.io/viktorbarzin/{{IMAGE}}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: ${{ inputs.runner != 'homelab' && 'type=registry,ref=ghcr.io/viktorbarzin/{{IMAGE}}:latest' || '' }}
+          cache-to: ${{ inputs.runner != 'homelab' && 'type=inline' || '' }}
       # >>> deploy trigger: offinfra-onboard removes this line and the <<< one, or with --no-deploy the whole block
       # The deploy trigger is a step here rather than a job of its own, which
       # billed a whole minute for a two-second curl.
@@ -107,17 +148,9 @@ jobs:
           package-name: {{IMAGE}}
           package-type: container
           min-versions-to-keep: 10
-
-  notify-failure:
-    needs: [lint-and-test, build]
-    if: failure()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # Reads this workflow's earlier runs, so a failure streak posts once.
-    permissions:
-      actions: read
-    steps:
-      - name: Slack notify
+      # A step, not a job of its own that bills another minute.
+      - name: Slack notify on failure
+        if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

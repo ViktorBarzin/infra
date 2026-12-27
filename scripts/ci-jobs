@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Start the infra jobs whose files changed, from a Scheduled run (ADR-0064).
+
+Four jobs used to start on an infra push, filtered by the files the push
+changed: pve-scripts-sync, pve-nfs-exports-sync, registry-config-sync and
+postmortem-todos. Their files are listed once, in each job's own
+.woodpecker/<job>.yml, as the YAML anchor `variables: {job_paths: [...]}`.
+
+The Scheduled run and Run now call `ci-jobs plan <head>` after the marker save.
+For each job it keeps three keys in ConfigMap woodpecker/infra-last-applied:
+
+  job.<name>          the last commit the job ran at successfully: its files
+                      are applied up to there
+  job.<name>.run      "<pipeline> <commit>" of the job pipeline it started
+  job.<name>.failed   the commit a run failed at: no new run until its files
+                      change again, so a broken job is reported once
+
+and, per job:
+
+  - while the job's .yml still starts it on push, push runs it: the key moves
+    to <head> and nothing starts;
+  - a started run that is still live: wait for it;
+  - a started run that succeeded: the key moves to its commit; one that failed
+    sets job.<name>.failed;
+  - no key yet: the key is seeded at <head>, nothing starts;
+  - the job's files changed since the key (and since the failed commit, if
+    any): start a manual pipeline on Woodpecker repo 1 with PIPELINE=<name>;
+    otherwise the key moves to <head>.
+
+The run's commit is the one Woodpecker resolved for the pipeline (repo 1 clones
+the GitHub mirror, which can lag), so a lagging clone is caught next hour.
+
+Usage: ci-jobs plan <head>   (cwd: the infra checkout; KUBECONFIG, WOODPECKER_TOKEN)
+Tests: python3 scripts/ci_jobs_test.py
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+
+JOBS = ("pve-scripts-sync", "pve-nfs-exports-sync", "registry-config-sync", "postmortem-todos")
+NS = os.environ.get("CI_APPLIED_NS", "woodpecker")
+CM = os.environ.get("CI_APPLIED_CM", "infra-last-applied")
+WP_API = os.environ.get("CI_JOBS_WOODPECKER_API", "http://woodpecker-server.woodpecker.svc.cluster.local/api")
+WP_REPO = os.environ.get("CI_JOBS_WOODPECKER_REPO", "1")
+LIVE = frozenset({"pending", "running", "blocked"})
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def log(msg):
+    print("[ci-jobs] %s" % msg, flush=True)
+
+
+def glob_re(pattern):
+    """A Woodpecker path glob (doublestar) as a regex: ** crosses /, * does not."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif pattern[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif pattern[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(pattern[i])
+            i += 1
+    return re.compile(out + r"\Z")
+
+
+def touches(paths, files):
+    res = [glob_re(p) for p in paths]
+    return [f for f in files if any(r.match(f) for r in res)]
+
+
+def job_config(text):
+    """(job_paths, starts_on_push) from a job's .woodpecker yml."""
+    import yaml  # py3-yaml is in the CI image; the pure parts above need nothing
+    doc = yaml.safe_load(text) or {}
+    paths = list((doc.get("variables") or {}).get("job_paths") or [])
+    when = doc.get("when") or []
+    if isinstance(when, dict):
+        when = [when]
+    on_push = any(w.get("event") == "push" or (isinstance(w.get("event"), list) and "push" in w["event"]) for w in when)
+    return paths, on_push
+
+
+def plan_job(name, paths, on_push, data, head, status_of, changed, start):
+    """The new values of this job's keys (None deletes one) and a log line.
+
+    status_of(number) -> pipeline status; changed(base, head) -> files;
+    start(name) -> (number, commit).
+    """
+    key, run_key, failed_key = "job.%s" % name, "job.%s.run" % name, "job.%s.failed" % name
+    last, run, failed = data.get(key) or "", data.get(run_key) or "", data.get(failed_key) or ""
+    upd = {}
+    if on_push:
+        return ({key: head, run_key: None, failed_key: None} if last != head or run or failed else {}), \
+            "%s: its .yml still starts it on push; push runs it" % name
+    if run:
+        number, commit = run.split()
+        status = status_of(number)
+        if status in LIVE:
+            return {}, "%s: pipeline #%s is %s" % (name, number, status)
+        upd[run_key] = None
+        if status == "success":
+            last = upd[key] = commit
+            upd[failed_key] = None
+            failed = ""
+        else:
+            failed = upd[failed_key] = commit
+    if not last:
+        upd[key] = head
+        return upd, "%s: no key yet; seeded at %s" % (name, head[:9])
+    hits = touches(paths, changed(last, head))
+    if hits and failed:
+        hits = touches(paths, changed(failed, head))
+        if not hits:
+            return upd, "%s: failed at %s and its files have not changed since; not starting it again" % (name, failed[:9])
+    if not hits:
+        if last != head:
+            upd[key] = head
+        return upd, "%s: its files did not change" % name
+    number, commit = start(name)
+    upd[run_key] = "%s %s" % (number, commit)
+    return upd, "%s: %s changed; started pipeline #%s at %s" % (name, ", ".join(hits[:3]) + (" ..." if len(hits) > 3 else ""), number, commit[:9])
+
+
+# --- the cluster, Woodpecker and git ------------------------------------------
+
+def kubectl(*args, stdin=None):
+    return subprocess.run(["kubectl", "-n", NS, *args], input=stdin, capture_output=True, text=True, check=True).stdout
+
+
+def marker_data():
+    out = kubectl("get", "configmap", CM, "-o", "json")
+    return json.loads(out).get("data") or {}
+
+
+def patch_marker(upd):
+    if upd:
+        kubectl("patch", "configmap", CM, "--type", "merge", "-p", json.dumps({"data": upd}))
+
+
+def wp(method, path, body=None):
+    req = urllib.request.Request(WP_API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer %s" % os.environ.get("WOODPECKER_TOKEN", "")})
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        return json.loads(resp.read().decode("utf-8"), strict=False)
+
+
+def changed_files(base, head):
+    out = subprocess.run(["bash", os.path.join(HERE, "ci-apply-marker"), "changed", base, head],
+                         capture_output=True, text=True, check=True).stdout
+    return [line for line in out.splitlines() if line]
+
+
+def start_job(name):
+    p = wp("POST", "/repos/%s/pipelines" % WP_REPO, {"branch": "master", "variables": {"PIPELINE": name}})
+    return str(p["number"]), p["commit"]
+
+
+def plan(head):
+    data = marker_data()
+    rc = 0
+    for name in JOBS:
+        try:
+            with open(".woodpecker/%s.yml" % name) as f:
+                paths, on_push = job_config(f.read())
+            if not paths:
+                raise ValueError(".woodpecker/%s.yml has no variables.job_paths" % name)
+            upd, line = plan_job(name, paths, on_push, data, head,
+                                 lambda n: wp("GET", "/repos/%s/pipelines/%s" % (WP_REPO, n)).get("status", ""),
+                                 changed_files, start_job)
+            patch_marker(upd)
+            log(line)
+        except Exception as e:  # noqa: BLE001 - one job's error must not stop the others
+            log("ERROR: %s: %s: %s" % (name, type(e).__name__, e))
+            rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "plan":
+        print("usage: ci-jobs plan <head>", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(plan(sys.argv[2]))

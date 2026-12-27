@@ -18,10 +18,10 @@
 # already runs the deploy and cron pipelines. Its clone comes from the GitHub
 # mirror; the verify step fetches the pinned commit from Forgejo.
 #
-# Woodpecker cancels running push pipelines on each push
-# (cancel_previous_pipeline_events = push, pull_request), never a manual one,
-# so a human push no longer cancels a bump's 10-minute alert watch or waits
-# for it. Repo 1's timeout was raised from 60 to 120 minutes on 2026-12-26
+# Woodpecker cancels nothing on a push to master any more
+# (cancel_previous_pipeline_events = pull_request only, since 2026-12-27),
+# and never cancelled a manual pipeline, so a human push neither cancels a
+# bump's 10-minute alert watch nor waits for it. Repo 1's timeout was raised from 60 to 120 minutes on 2026-12-26
 # (PATCH /api/repos/1 {"timeout":120}), like repo 82's: the watch can restart
 # up to 60 minutes after the apply, and a revert waits for the apply lock. This pipeline claims the hand-off, checks out the pinned commit,
 # verifies each stack, reverts a failed bump on the newest master, applies the
