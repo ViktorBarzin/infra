@@ -181,6 +181,17 @@ eq "a container with no known start time is not excused" "rc=1" "$(tail -1 <<<"$
 out=$(LOGS="$L_START" run_after_start "$RE" 0)
 eq "grace 0 behaves like expect_no_log_errors" "rc=1" "$(tail -1 <<<"$out")"
 
+# kubectl --timestamps prints the kubelet's local time with an offset, not
+# UTC (pipeline #6062, infra#324: +02:00 lines all counted as late).
+L_START_TZ='[pod/traefik-a/traefik] 2026-10-12T02:03:46.512557067+02:00 ERR error="middleware \"traefik-anti-ai-headers@kubernetescrd\" does not exist"'
+L_LATE_TZ='[pod/traefik-a/traefik] 2026-10-12T02:09:02.100+02:00 ERR error="middleware \"traefik-broken@kubernetescrd\" does not exist"'
+L_START_NEG='[pod/traefik-a/traefik] 2026-10-11T19:03:46.000-05:00 ERR error="middleware \"traefik-neg@kubernetescrd\" does not exist"'
+out=$(LOGS="$L_START_TZ"$'\n'"$L_START_NEG" run_after_start "$RE" 60)
+eq "startup errors with a +02:00 or -05:00 timestamp pass" "rc=0" "$(tail -1 <<<"$out")"
+out=$(LOGS="$L_START_TZ"$'\n'"$L_LATE_TZ" run_after_start "$RE" 60)
+eq "a late error with a +02:00 timestamp fails" "rc=1" "$(tail -1 <<<"$out")"
+grep -q "anti-ai-headers" <<<"$out" && bad "+02:00 startup error reported: $out" || ok "the +02:00 startup error is not reported"
+
 # --- check names carry the workload ----------------------------------------------
 # The Renovate rails compare failed check names before and after a bump, so a
 # name must say which workload failed, not only which floor.
