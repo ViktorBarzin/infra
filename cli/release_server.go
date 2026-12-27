@@ -119,7 +119,7 @@ func serverCommitMessage(from, to, target string, changes []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Release the TypeScript tv server at %s\n\n", to)
 	fmt.Fprintf(&b, "homelab deploy tv moves ts_image_tag from %s to %s, the newest\n", from, to)
-	fmt.Fprintf(&b, "tv-server image for tv master %s. Infra CI applies stacks/tv.\n", short8(target))
+	fmt.Fprintf(&b, "tv-server image for tv master %s. A Run now applies stacks/tv.\n", short8(target))
 	if len(changes) > 0 {
 		b.WriteString("\nThe tv commits since the last release that changed server/,\ncontract/ or web/:\n\n")
 		const max = 30
@@ -462,7 +462,11 @@ func (r *releaseRun) releaseServer() error {
 	if err != nil {
 		return err
 	}
-	r.say("landed infra %s: ts_image_tag %s -> %s; infra CI applies stacks/tv", short8(commit), r.serverLive, r.serverImage)
+	r.say("landed infra %s: ts_image_tag %s -> %s; a Run now applies stacks/tv", short8(commit), r.serverLive, r.serverImage)
+	if err := infraRunNowAndJudge(r.wp, commit, commit+"^", r.out); err != nil {
+		return fmt.Errorf("%w\ninfra %s landed; the hourly Scheduled run applies it, `homelab ci run` starts another Run now, and `homelab tf apply tv` applies it by hand",
+			err, short8(commit))
+	}
 
 	deadline := time.Now().Add(serverRolloutWait)
 	for _, d := range r.spec.ServerDeployments {
@@ -471,8 +475,8 @@ func (r *releaseRun) releaseServer() error {
 			left = time.Minute
 		}
 		if err := waitDeployImage(r.spec.Namespace, d, r.serverImage, left); err != nil {
-			return fmt.Errorf("%w\ninfra %s landed; `homelab ci watch %s --repo viktor/infra` shows its apply, and `homelab tf apply tv` applies it by hand",
-				err, short8(commit), short8(commit))
+			return fmt.Errorf("%w\ninfra %s is applied; `kubectl -n %s describe deploy %s` shows why the rollout stalled",
+				err, short8(commit), r.spec.Namespace, d)
 		}
 	}
 	r.say("tv-server:%s is live and ready on %s", r.serverImage, strings.Join(r.spec.ServerDeployments, ", "))

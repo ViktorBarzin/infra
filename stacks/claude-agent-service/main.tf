@@ -949,8 +949,11 @@ resource "kubernetes_deployment" "claude_agent" {
             name  = "FIXER_NTFY_TOPIC"
             value = "fixer"
           }
-          # Woodpecker is the decisive CI stage for infra: .woodpecker/default.yml
-          # runs on push and is what applies the change.
+          # The apply is the decisive CI stage for infra. app/fixer/ci.py reads
+          # it from ConfigMap woodpecker/infra-last-applied (this pod's service
+          # account reads ConfigMaps cluster-wide) and Forgejo's compare API
+          # (FIXER_FORGEJO_TOKEN), and starts one Run now per unapplied commit
+          # on Woodpecker repo 1 with the token below (ADR-0064).
           env {
             name  = "FIXER_WOODPECKER_URL"
             value = "http://woodpecker-server.woodpecker.svc.cluster.local"

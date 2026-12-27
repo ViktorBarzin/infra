@@ -1,0 +1,400 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Infra applies in an hourly Scheduled run, or a Run now on request (ADR-0064,
+// docs/architecture/ci-cd.md "Scheduled runs and Run now"). A push to infra
+// master is applied by whichever run comes next, so "did my commit apply?" is
+// answered from the last good apply, ConfigMap woodpecker/infra-last-applied
+// (scripts/ci-apply-marker), not from a pipeline of the commit's own.
+
+// infraRunRepo is the Woodpecker repo that runs the Scheduled runs and takes a
+// Run now: the GitHub registration of infra, where the admin token in
+// secret/ci/global can start pipelines (it cannot on repo 82).
+const infraRunRepo = infraWoodpeckerRepo
+
+// infraRunNowVars marks a manual pipeline as a Run now of default.yml; every
+// other manual workflow in infra wants its own PIPELINE value.
+var infraRunNowVars = map[string]string{"PIPELINE": "ci-run"}
+
+// infraScheduleMinute is the minute past each hour of the cron ci-scheduled
+// (local.woodpecker_crons in stacks/woodpecker/main.tf).
+const infraScheduleMinute = 7
+
+// infraWatchTimeout bounds `ci watch` on infra when no --timeout is given: two
+// Scheduled runs and their applies.
+const infraWatchTimeout = 150 * time.Minute
+
+// applyMarker is the ConfigMap's data.
+type applyMarker struct {
+	SHA      string `json:"sha"`
+	Pending  string `json:"pending"`
+	Pipeline string `json:"pipeline"`
+	Updated  string `json:"updated"`
+}
+
+func (m applyMarker) pendingStacks() []string { return strings.Fields(m.Pending) }
+
+// readApplyMarker reads the marker with the caller's kubectl.
+func readApplyMarker() (applyMarker, error) {
+	out, err := exec.Command("kubectl", "-n", "woodpecker", "get", "configmap", "infra-last-applied", "-o", "jsonpath={.data}").Output()
+	if err != nil {
+		return applyMarker{}, fmt.Errorf("reading ConfigMap woodpecker/infra-last-applied: %w (kubectl needs read on the woodpecker namespace)", err)
+	}
+	var m applyMarker
+	if err := json.Unmarshal(out, &m); err != nil {
+		return applyMarker{}, fmt.Errorf("ConfigMap woodpecker/infra-last-applied: %w", err)
+	}
+	if m.SHA == "" {
+		return applyMarker{}, errors.New("ConfigMap woodpecker/infra-last-applied has no sha yet")
+	}
+	return m, nil
+}
+
+// infraVerdict is what a commit's apply looks like from the marker.
+type infraVerdict int
+
+const (
+	infraWaiting infraVerdict = iota // the last good apply does not contain it yet
+	infraApplied                     // contained, and none of its stacks is pending
+	infraFailed                      // contained, but a stack it changed failed and stays pending
+)
+
+// commitStacks maps a commit's changed files to the stacks they live in.
+func commitStacks(files []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range files {
+		parts := strings.SplitN(f, "/", 3)
+		if len(parts) < 3 || parts[0] != "stacks" || seen[parts[1]] {
+			continue
+		}
+		seen[parts[1]] = true
+		out = append(out, parts[1])
+	}
+	sort.Strings(out)
+	return out
+}
+
+// judgeInfraCommit decides from the facts: whether the marker's commit
+// contains this one, the stacks the commit changed, and the pending list.
+// It returns the commit's stacks that are pending when it failed.
+func judgeInfraCommit(contained bool, stacks, pending []string) (infraVerdict, []string) {
+	if !contained {
+		return infraWaiting, nil
+	}
+	p := map[string]bool{}
+	for _, s := range pending {
+		p[s] = true
+	}
+	var failing []string
+	for _, s := range stacks {
+		if p[s] {
+			failing = append(failing, s)
+		}
+	}
+	if len(failing) > 0 {
+		return infraFailed, failing
+	}
+	return infraApplied, nil
+}
+
+// nextScheduledRun is when the next Scheduled run starts after now.
+func nextScheduledRun(now time.Time) time.Time {
+	now = now.UTC()
+	t := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), infraScheduleMinute, 0, 0, time.UTC)
+	if !t.After(now) {
+		t = t.Add(time.Hour)
+	}
+	return t
+}
+
+// isInfraRepo reports whether owner/name is infra under either registration.
+func isInfraRepo(owner, name string) bool {
+	return name == "infra" && (strings.EqualFold(owner, defaultRepoOwner) || strings.EqualFold(owner, githubMirrorOwner))
+}
+
+// targetsInfra reports whether a ci verb aimed by --repo (or the cwd remote)
+// means infra.
+func targetsInfra(repoFlag string) bool {
+	var owner, name string
+	var err error
+	if repoFlag != "" {
+		owner, name, err = parseRepoFlag(repoFlag)
+	} else {
+		owner, name, err = repoOwnerName()
+	}
+	return err == nil && isInfraRepo(owner, name)
+}
+
+// infraGit answers the git questions in a local infra clone: the cwd one when
+// it is infra, else a blob-less clone fetched for the purpose.
+type infraGit struct{ dir string }
+
+func openInfraGit() (*infraGit, func(), error) {
+	cwd, _ := os.Getwd()
+	if root, err := gitRepoRoot(cwd); err == nil {
+		if o, n, err := repoOwnerName(); err == nil && isInfraRepo(o, n) {
+			remote := preferRemote(remotesOrEmpty(root))
+			if err := exec.Command("git", "-C", root, "fetch", "-q", remote, "master").Run(); err != nil {
+				return nil, nil, fmt.Errorf("git fetch %s master in %s: %w", remote, root, err)
+			}
+			return &infraGit{dir: root}, func() {}, nil
+		}
+	}
+	dir, err := os.MkdirTemp("", "homelab-infra-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { os.RemoveAll(dir) }
+	if err := exec.Command("git", "clone", "-q", "--bare", "--filter=blob:none", "--single-branch", "--branch", "master",
+		"https://forgejo.viktorbarzin.me/viktor/infra.git", dir).Run(); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("cloning infra to read its history: %w", err)
+	}
+	return &infraGit{dir: dir}, cleanup, nil
+}
+
+func (g *infraGit) resolve(rev string) (string, error) {
+	return gitOutput(g.dir, "rev-parse", "--verify", rev+"^{commit}")
+}
+
+func (g *infraGit) contains(marker, commit string) (bool, error) {
+	err := exec.Command("git", "-C", g.dir, "merge-base", "--is-ancestor", commit, marker).Run()
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("git merge-base %s %s: %w", short(commit), short(marker), err)
+}
+
+// commitBase is what a commit is judged against: its parent, or for a merge
+// the fork point of its parents, so a merge answers for both sides.
+func (g *infraGit) commitBase(commit string) (string, error) {
+	parents, err := gitOutput(g.dir, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return "", err
+	}
+	p := strings.Fields(parents)[1:]
+	switch len(p) {
+	case 0:
+		return "", fmt.Errorf("%s is a root commit", short(commit))
+	case 1:
+		return p[0], nil
+	}
+	return gitOutput(g.dir, append([]string{"merge-base", "--octopus"}, p...)...)
+}
+
+func (g *infraGit) files(base, commit string) ([]string, error) {
+	out, err := gitOutput(g.dir, "diff", "--no-renames", "--name-only", base, commit)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
+// infraCommitStatus is one answer about a commit: the verdict and the line
+// that explains it. The commit's stacks are those changed between base and it.
+func infraCommitStatus(g *infraGit, base, commit string) (infraVerdict, string, error) {
+	m, err := readApplyMarker()
+	if err != nil {
+		return 0, "", err
+	}
+	if _, err := g.resolve(m.SHA); err != nil {
+		return 0, "", fmt.Errorf("the last good apply %s is not in infra master's history: %w", short(m.SHA), err)
+	}
+	contained, err := g.contains(m.SHA, commit)
+	if err != nil {
+		return 0, "", err
+	}
+	files, err := g.files(base, commit)
+	if err != nil {
+		return 0, "", err
+	}
+	v, failing := judgeInfraCommit(contained, commitStacks(files), m.pendingStacks())
+	last := fmt.Sprintf("last good apply %s by pipeline #%s at %s", short(m.SHA), m.Pipeline, m.Updated)
+	switch v {
+	case infraApplied:
+		return v, fmt.Sprintf("infra %s: applied (%s)", short(commit), last), nil
+	case infraFailed:
+		return v, fmt.Sprintf("infra %s: %s failed to apply and stays pending; every Scheduled run applies it again (%s)",
+			short(commit), strings.Join(failing, ", "), last), nil
+	}
+	return v, fmt.Sprintf("infra %s: not applied yet; the next Scheduled run starts at %s UTC, `homelab ci run` starts one now (%s)",
+		short(commit), nextScheduledRun(time.Now()).Format("15:04"), last), nil
+}
+
+// infraTarget opens infra's history and resolves the commit to judge and its
+// base. An empty base means the commit's own (commitBase).
+func infraTarget(commit, base string) (*infraGit, func(), string, string, error) {
+	g, cleanup, err := openInfraGit()
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	fail := func(err error) (*infraGit, func(), string, string, error) {
+		cleanup()
+		return nil, nil, "", "", err
+	}
+	if commit == "" {
+		commit = "HEAD"
+	}
+	full, err := g.resolve(commit)
+	if err != nil {
+		return fail(fmt.Errorf("commit %s is not in infra master's history: %w", commit, err))
+	}
+	if base == "" {
+		base, err = g.commitBase(full)
+	} else {
+		base, err = g.resolve(base)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return g, cleanup, full, base, nil
+}
+
+func infraCIStatus(commit string) error {
+	g, cleanup, full, base, err := infraTarget(commit, "")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	_, line, err := infraCommitStatus(g, base, full)
+	if err != nil {
+		return err
+	}
+	fmt.Println(line)
+	return nil
+}
+
+// infraCIWatch polls the marker until the commit is applied (nil) or one of
+// its stacks failed (an error), or the timeout passes.
+func infraCIWatch(commit, base string, timeout time.Duration) error {
+	g, cleanup, full, base, err := infraTarget(commit, base)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if timeout <= 0 {
+		timeout = infraWatchTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	last := ""
+	for {
+		v, line, err := infraCommitStatus(g, base, full)
+		if err != nil {
+			return err
+		}
+		if line != last {
+			fmt.Fprintln(os.Stderr, "homelab: "+line)
+			last = line
+		}
+		switch v {
+		case infraApplied:
+			fmt.Println(line)
+			return nil
+		case infraFailed:
+			return errors.New(line)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("gave up after %s: infra %s is still not applied", timeout, short(full))
+		}
+		time.Sleep(30 * time.Second)
+	}
+}
+
+// infraRunNowWait bounds a Run now: up to an hour waiting for the apply lock
+// (RAILS_APPLY_LOCK_WAIT in default.yml) plus the apply itself.
+const infraRunNowWait = 2 * time.Hour
+
+// infraRunNowAndJudge starts a Run now, waits for it, then judges the commit
+// against the marker it left. A red run can still have applied this commit's
+// stacks (another stack failed), and a run that found the lock busy or a
+// Maintenance window open leaves the commit waiting, so the verdict comes from
+// the marker, not from the run's colour.
+func infraRunNowAndJudge(c *wpClient, commit, base string, out io.Writer) error {
+	n, err := startInfraRunNow(c)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "homelab: Run now started: infra pipeline #%d %s\n", n, infraRunURL(n))
+	p, err := c.waitPipeline(infraRunRepo, n, infraRunNowWait, out)
+	if err != nil {
+		return err
+	}
+	g, cleanup, full, base, err := infraTarget(commit, base)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	v, line, err := infraCommitStatus(g, base, full)
+	if err != nil {
+		return err
+	}
+	switch v {
+	case infraApplied:
+		fmt.Fprintf(out, "homelab: Run now #%d %s; %s\n", n, p.Status, line)
+		return nil
+	case infraFailed:
+		return fmt.Errorf("Run now #%d %s; %s", n, p.Status, line)
+	}
+	return fmt.Errorf("Run now #%d %s (failed steps: %s) and %s", n, p.Status, strings.Join(p.failedSteps(), ", "), line)
+}
+
+// startInfraRunNow starts a Run now and returns its pipeline number.
+func startInfraRunNow(c *wpClient) (int, error) {
+	n, err := c.startManualPipeline(infraRunRepo, infraRunNowVars)
+	if err != nil {
+		return 0, fmt.Errorf("starting a Run now: %w", err)
+	}
+	return n, nil
+}
+
+func infraRunURL(n int) string {
+	return fmt.Sprintf("https://%s/repos/%d/pipeline/%d", wpHost, infraRunRepo, n)
+}
+
+// ciRun is `homelab ci run [repo] [--wait]`.
+func ciRun(args []string) error {
+	repo := ciPositionalCommit(args)
+	if repo == "" {
+		repo = "infra"
+	}
+	if o, n, err := parseRepoFlag(repo); err != nil || !isInfraRepo(o, n) {
+		return fmt.Errorf("only infra has a Run now (ADR-0064); app repos build on every push, so push to run one")
+	}
+	c, err := newWPClient()
+	if err != nil {
+		return err
+	}
+	n, err := startInfraRunNow(c)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Run now started: infra pipeline #%d %s\n", n, infraRunURL(n))
+	if !containsArg(args, "--wait") {
+		return nil
+	}
+	p, err := c.waitPipeline(infraRunRepo, n, 2*time.Hour, os.Stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("#%d %s\n", n, p.Status)
+	if isFailureStatus(p.Status) {
+		return fmt.Errorf("Run now #%d %s; failed steps: %s", n, p.Status, strings.Join(p.failedSteps(), ", "))
+	}
+	return nil
+}
