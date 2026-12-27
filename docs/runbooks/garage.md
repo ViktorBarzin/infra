@@ -98,6 +98,21 @@ Cause: every deleted object leaves tombstones in `object`, `version` and `block_
 
 Compaction does not help here. It is an IO-capacity limit of the HDD pool. What helps is less delete churn from the writer, or faster storage for the metadata volume. The memory limit (3Gi) keeps the database cached so that LMDB's reused pages coalesce before writeback.
 
+## Metadata disk busy during uploads
+
+Symptom: the metadata volume does tens to hundreds of writes a second while S3 traffic looks light (a few requests a second, mostly HeadObject) and every worker in `/garage worker list` is idle. The writes come from the uploads themselves, not from a background job.
+
+Cause: for each block of an upload, Garage rewrites the object's `version` entry and inserts a `block_ref`, and each of those is an LMDB transaction of scattered 4 KB pages. Count the metadata rows per upload and the disk writes per row:
+
+```sh
+homelab metrics query 'sum(rate(table_put_request_counter{job="garage"}[30m])) / sum(rate(api_s3_request_counter{job="garage",api_endpoint=~"PutObject|UploadPart"}[30m]))'
+homelab metrics query 'sum by (table_name) (rate(table_put_request_counter{job="garage"}[30m]))'
+```
+
+For the disk side, join `node_disk_writes_completed_total{job="proxmox-host"}` with `node_disk_device_mapper_info` on the `garage-meta-encrypted` LV (`kubectl -n garage get pvc` gives the volume name in the LV name). Measured on 2026-12-26: 30 to 45 metadata-disk writes per table row, and about 25 rows per WAL segment at the old 1 MiB `block_size` (11-13 blocks each). `block_size = "16MiB"` makes a segment one block, about 8 rows. Objects under 1 MiB (wrongmove, tatkovagradina, langfuse) are one block at any size, so their cost is per object: a bulk PUT run of small objects still shows here.
+
+`block_size` applies to new uploads only. Changing it restarts Garage (Reloader) and leaves existing objects as they are.
+
 ## Storage cost
 
 For B GiB of objects of which C GiB change or are deleted each night:
