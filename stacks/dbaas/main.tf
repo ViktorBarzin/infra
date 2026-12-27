@@ -17,7 +17,7 @@ ephemeral "vault_kv_secret_v2" "platform" {
   name  = "platform"
 }
 
-# Personal/app-user secrets (forgejo, roundcubemail and freshrss MySQL passwords live here,
+# Personal/app-user secrets (the ha-london and inbox Postgres passwords live here,
 # not under secret/platform, to match the "secret/viktor as the go-to personal
 # vault" convention documented in .claude/CLAUDE.md).
 # secret/viktor holds a null value, and the vault 5.13 ephemeral
@@ -33,16 +33,13 @@ locals {
 }
 
 module "dbaas" {
-  source                       = "./modules/dbaas"
-  prod                         = var.prod
-  tls_secret_name              = var.tls_secret_name
-  nfs_server                   = var.nfs_server
-  dbaas_root_password          = ephemeral.vault_kv_secret_v2.platform.data["dbaas_root_password"]
-  mysql_forgejo_password       = local.viktor["mysql_forgejo_password"]
-  mysql_roundcubemail_password = local.viktor["mysql_roundcubemail_password"]
-  mysql_freshrss_password      = local.viktor["mysql_freshrss_password"]
-  pg_ha_london_password        = local.viktor["pg_ha_london_password"]
-  pg_inbox_password            = local.viktor["pg_inbox_password"]
-  kube_config_path             = var.kube_config_path
-  tier                         = local.tiers.cluster
+  source                = "./modules/dbaas"
+  prod                  = var.prod
+  tls_secret_name       = var.tls_secret_name
+  nfs_server            = var.nfs_server
+  dbaas_root_password   = ephemeral.vault_kv_secret_v2.platform.data["dbaas_root_password"]
+  pg_ha_london_password = local.viktor["pg_ha_london_password"]
+  pg_inbox_password     = local.viktor["pg_inbox_password"]
+  kube_config_path      = var.kube_config_path
+  tier                  = local.tiers.cluster
 }

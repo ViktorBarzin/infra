@@ -21,23 +21,6 @@ variable "kube_config_path" {
   sensitive = true
 }
 
-# MySQL static application users (not rotated by Vault DB engine; baked into
-# each app's config). Codified here so future MySQL rebuilds cannot silently
-# drop them.
-variable "mysql_forgejo_password" {
-  type      = string
-  ephemeral = true
-}
-variable "mysql_roundcubemail_password" {
-  type      = string
-  ephemeral = true
-}
-# FreshRSS keeps this one in data/config.php on its PVC.
-variable "mysql_freshrss_password" {
-  type      = string
-  ephemeral = true
-}
-
 resource "kubernetes_namespace" "dbaas" {
   metadata {
     name = "dbaas"
@@ -434,69 +417,6 @@ resource "kubernetes_service" "mysql_v26" {
       port        = 3306
       target_port = 3306
     }
-  }
-}
-
-# MySQL static application users — not rotated by Vault DB engine.
-# Each app stores its password in its own config (forgejo app.ini, roundcube
-# ROUNDCUBEMAIL_DB_PASSWORD env). During the 2026-04-16 InnoDB Cluster →
-# standalone migration these users were accidentally dropped and recreated with
-# mismatched passwords; this block codifies them so a future rebuild cannot
-# silently break the apps.
-#
-# Pattern matches `null_resource.pg_terraform_state_db` below (local-exec into
-# the DB pod). The provisioner runs CREATE IF NOT EXISTS + ALTER USER. The
-# passwords are ephemeral, so no trigger sees a change in Vault: after
-# changing one, bump its password_version and apply, and the provisioner sets
-# the new password. The user/database triggers re-run if identifiers change.
-locals {
-  mysql_static_users = {
-    forgejo = {
-      database         = "forgejo"
-      password_version = 1
-    }
-    roundcubemail = {
-      database         = "roundcubemail"
-      password_version = 1
-    }
-    # The freshrss user was missing on mysql-standalone and therefore on
-    # mysql-v26 too; FreshRSS feed refresh had failed with error 1045 since
-    # 2026-07-07 while the freshrss schema and its data stayed intact.
-    freshrss = {
-      database         = "freshrss"
-      password_version = 1
-    }
-  }
-  # Ephemeral, so it cannot sit in the for_each map above.
-  mysql_static_passwords = {
-    forgejo       = var.mysql_forgejo_password
-    roundcubemail = var.mysql_roundcubemail_password
-    freshrss      = var.mysql_freshrss_password
-  }
-}
-
-resource "null_resource" "mysql_static_user" {
-  for_each = local.mysql_static_users
-
-  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
-
-  triggers = {
-    username         = each.key
-    database         = each.value.database
-    password_version = each.value.password_version
-    instance         = local.mysql_active
-  }
-
-  provisioner "local-exec" {
-    command = <<EOT
-kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas ${local.mysql_active}-0 -c mysql -- sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<'SQL'
-CREATE DATABASE IF NOT EXISTS `${each.value.database}`;
-CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
-ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
-GRANT ALL PRIVILEGES ON `${each.value.database}`.* TO '${each.key}'@'%';
-FLUSH PRIVILEGES;
-SQL
-EOT
   }
 }
 
