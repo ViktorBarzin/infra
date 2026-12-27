@@ -1827,7 +1827,7 @@ PYEOF
 # way (Viktor, 2026-12-23). T3 has no machine-wide settings file and watches
 # this one, applying a change live.
 #   - Labs: thread groups and guest sharing on (both off in T3 by default).
-#   - New threads start on Opus 5.5 at high effort, as Claude Code and Pi do.
+#   - New threads start on Opus 5.5 at medium effort, as Claude Code does.
 #   - Pi offered as a provider. Codex is left out: it runs on one shared
 #     account with a budget (`homelab codex budget`).
 # IF-ABSENT, per key: a value the user set in T3's Settings is theirs and stays,
@@ -1872,7 +1872,7 @@ if "defaultModelSelection" not in data:
     data["defaultModelSelection"] = {
         "instanceId": "claudeAgent",
         "model": "claude-opus-5-5",
-        "options": [{"id": "effort", "value": "high"}],
+        "options": [{"id": "effort", "value": "medium"}],
     }
     added.append("defaultModelSelection")
 instances = data.get("providerInstances")
