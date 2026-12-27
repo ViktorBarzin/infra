@@ -405,7 +405,7 @@ resource "helm_release" "langfuse" {
   namespace  = kubernetes_namespace.langfuse.metadata[0].name
   repository = "https://langfuse.github.io/langfuse-k8s"
   chart      = "langfuse"
-  version    = "2.4.3"
+  version    = "2.4.1"
 
   values = [
     templatefile("${path.module}/values.yaml", {
