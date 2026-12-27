@@ -167,6 +167,14 @@ ssh root@192.168.1.1 'iptables -S site_agent | tail -3; /usr/bin/site-agent repo
   line means a stopped agent; `rule-mismatch` means a lost or extra jump.
 - `sync ok: <site> state now at version N` is logged whenever the state
   changed. `lastsync` is the time of the last good poll.
+- `reservations not applied at version N; asking for it again` means the
+  reservations of that version did not reach dnsmasq (`refused by dnsmasq
+  --test`, or a failed step: `the plan failed`, `staging them failed`). The
+  agent keeps the old version, so its next poll fetches version N again and
+  retries, backing off to once a minute. `version=` in the status stays at
+  the last version that applied. A restarted agent asks for the whole state
+  on its first poll, so it also redoes reservations an older agent failed to
+  apply.
 - London: `mode=enforce jumps=1`, the jump
   `-s 192.168.8.0/24 -o wgclient1 -j site_agent`.
 - Sofia at observe: `mode=observe jumps=0`, no `site_agent` chain, no `sa_`

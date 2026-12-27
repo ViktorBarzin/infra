@@ -254,7 +254,9 @@ a MAC the registry never sent stays. The agent
 stages the change, renders it into a copy of each dnsmasq config and runs
 `dnsmasq --test`; a failure rolls the change back and is reported, because
 dnsmasq 2.85 does not start with two reservations of one address
-(`sync.never-breaks-dhcp`). phpipam-import then publishes
+(`sync.never-breaks-dhcp`). The agent records a version only once its
+reservations applied, so a refused or failed apply is fetched and tried
+again on the next poll. phpipam-import then publishes
 `<name>.viktorbarzin.lan` as the registry holds it within 30 minutes (it runs
 every 30; `docs/architecture/dns.md`, "London devices"). A new fixed address
 takes effect when the device next renews its lease. Fixed addresses are for

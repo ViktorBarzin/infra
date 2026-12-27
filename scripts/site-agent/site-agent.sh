@@ -160,9 +160,10 @@ BEGIN { H = "[0-9a-f][0-9a-f]" }
 # The main LAN's dhcp host sections as the router has them, one line per
 # section: "host <macs> <ip> <name|->", MACs lowercase, sorted and joined by
 # commas; lines sorted bytewise. A name with spaces (GL's UI allows them) has
-# them as _. Fails when uci cannot read the config.
+# them as _. Fails when uci cannot read the config or the awk fails.
 host_lines() {
 	uci -q -X show dhcp >"$SA_RUN/dhcp.show" || return 1
+	raw=$SA_RUN/hosts.raw.$$
 	awk -v cidr="$SA_LAN_CIDR" "$AWKLIB"'
 		BEGIN { lanset(cidr) }
 		{
@@ -186,7 +187,9 @@ host_lines() {
 				print "host", macs, ip, (name == "" ? "-" : name)
 			}
 		}
-	' "$SA_RUN/dhcp.show" | LC_ALL=C sort
+	' "$SA_RUN/dhcp.show" >"$raw" || { rm -f "$raw"; return 1; }
+	LC_ALL=C sort "$raw"
+	rm -f "$raw"
 }
 
 # The set hash the poll sends: sha256 of the host lines, each ending in a
@@ -528,7 +531,9 @@ cut_connections() { # file of macs
 # The change is staged in a private uci save directory, rendered into a copy
 # of every running dnsmasq config and checked with dnsmasq --test; a failure
 # drops the staged change and is reported (sync.never-breaks-dhcp), and the
-# applied set stays as it was. Caller holds the dhcp lock.
+# applied set stays as it was. So does any step that fails (an awk the
+# router's busybox cannot run, a uci write): the lines count as applied only
+# once dnsmasq has them. Caller holds the dhcp lock.
 apply_hosts() { # file of host lines
 	guard reservations || return 1
 	stage=$SA_RUN/uci
@@ -598,23 +603,33 @@ apply_hosts() { # file of host lines
 				print "new|dr_" hex "|" list "|" lip[l] "|" lname[l]
 			}
 		}
-	' "$SA_RUN/dhcp.show" "$SA_RUN/hosts.applied" "$1" >"$SA_RUN/dhcp.plan"
+	' "$SA_RUN/dhcp.show" "$SA_RUN/hosts.applied" "$1" >"$SA_RUN/dhcp.plan" || {
+		log "reservations not applied: the plan failed"
+		return 1
+	}
 	[ -s "$SA_RUN/dhcp.plan" ] || { keep_applied "$1"; return 0; }
+	staged=1
 	while IFS='|' read -r op s a b c; do
 		case $op in
-		set) uci_stage set "dhcp.$s.$a=$b" ;;
-		mac) uci_stage set "dhcp.$s.mac=$a" ;;
-		drop) uci_stage delete "dhcp.$s" ;;
+		set) uci_stage set "dhcp.$s.$a=$b" || staged=0 ;;
+		mac) uci_stage set "dhcp.$s.mac=$a" || staged=0 ;;
+		drop) uci_stage delete "dhcp.$s" || staged=0 ;;
 		new)
-			uci_stage set "dhcp.$s=host"
-			uci_stage set "dhcp.$s.mac=$a"
-			uci_stage set "dhcp.$s.ip=$b"
-			[ "$c" = - ] || uci_stage set "dhcp.$s.name=$c"
+			uci_stage set "dhcp.$s=host" &&
+				uci_stage set "dhcp.$s.mac=$a" &&
+				uci_stage set "dhcp.$s.ip=$b" &&
+				{ [ "$c" = - ] || uci_stage set "dhcp.$s.name=$c"; } || staged=0
 			;;
 		esac
 	done <"$SA_RUN/dhcp.plan"
 	# The staged reservations as dnsmasq would get them.
-	uci -q -X -t "$stage" show dhcp | awk '
+	if [ "$staged" = 0 ] || ! uci -q -X -t "$stage" show dhcp >"$SA_RUN/dhcp.staged"; then
+		uci -t "$stage" revert dhcp
+		rm -rf "$stage"
+		log "reservations not applied: staging them failed"
+		return 1
+	fi
+	awk '
 		{ eq = index($0, "="); key = substr($0, 1, eq - 1); val = substr($0, eq + 1); n = split(key, k, ".") }
 		n == 2 { if (val == "host") { sec[++ns] = k[2]; ishost[k[2]] = 1 }; next }
 		n == 3 && (k[2] in ishost) { gsub(/\047/, "", val); opt[k[2], k[3]] = val }
@@ -624,7 +639,12 @@ apply_hosts() { # file of host lines
 				if (macs != "" && opt[s, "ip"] != "") print "dhcp-host=" macs "," opt[s, "ip"]
 			}
 		}
-	' >"$SA_RUN/dhcp-hosts"
+	' "$SA_RUN/dhcp.staged" >"$SA_RUN/dhcp-hosts" || {
+		uci -t "$stage" revert dhcp
+		rm -rf "$stage"
+		log "reservations not applied: rendering them for dnsmasq --test failed"
+		return 1
+	}
 	ok=1
 	confs=$(ls "$SA_DNSMASQ_CONFS"/dnsmasq.conf.* 2>/dev/null)
 	[ -n "$confs" ] || confs=none
@@ -644,7 +664,8 @@ apply_hosts() { # file of host lines
 		uci -t "$stage" revert dhcp
 		rm -rf "$stage"
 		msg=$(grep -v -e 'syntax check OK' -e '^[[:space:]]*$' "$SA_RUN/dnsmasq.out" | head -n 1 | tr -s ' \t' ' ')
-		echo "error dhcp-test ${msg:-dnsmasq --test failed}" >>"$SA_RUN/errors"
+		err="error dhcp-test ${msg:-dnsmasq --test failed}"
+		grep -qxF "$err" "$SA_RUN/errors" 2>/dev/null || echo "$err" >>"$SA_RUN/errors"
 		log "reservations refused by dnsmasq --test, kept the old ones: $msg"
 		return 1
 	fi
@@ -693,15 +714,14 @@ apply_body() { # body-file version
 }
 
 # The reservations of an applied body: none at observe, where the applied
-# set is forgotten.
+# set is forgotten. Fails when they did not apply.
 apply_body_hosts() { # file of host lines
 	manage || return 0
 	if [ "$(mode_now)" = observe ]; then
-		[ -f "$SA_HOSTS" ] && rm -f "$SA_HOSTS"
-	else
-		locked dhcp apply_hosts "$1"
+		rm -f "$SA_HOSTS"
+		return 0
 	fi
-	return 0
+	locked dhcp apply_hosts "$1"
 }
 
 # `set needed` at a managed site: the router's set is not the one the
@@ -713,10 +733,15 @@ apply_body_hosts() { # file of host lines
 # registry asks again for the set this agent already reported at this
 # version, it kept that set out (a mass delete held for an admin), and its
 # own lines are applied as they are.
+#
+# A version is recorded only once its reservations applied. Until then the
+# poll asks for the whole state again (and run() backs off between tries),
+# so a failed apply is retried rather than forgotten; held lines that fail
+# stay held and are tried on the next answer.
 poll_once() { # wait
 	runtime
 	since=$(cat "$SA_RUN/version" 2>/dev/null)
-	[ -f "$SA_STATE" ] || since=0
+	{ [ -f "$SA_STATE" ] && [ "${whole:-0}" = 0 ]; } || since=0
 	hash=$(set_hash)
 	q="format=3&since=${since:-0}&set=$hash"
 	# Held lines are applied on the next answer; it need not wait.
@@ -735,7 +760,10 @@ poll_once() { # wait
 		ver=${head1#unchanged }
 		echo "$ver" >"$SA_RUN/version"
 		if [ -f "$SA_RUN/hosts.held" ]; then
-			[ "$(cat "$SA_RUN/held-version" 2>/dev/null)" = "$ver" ] && apply_body_hosts "$SA_RUN/hosts.held"
+			if [ "$(cat "$SA_RUN/held-version" 2>/dev/null)" = "$ver" ] && ! apply_body_hosts "$SA_RUN/hosts.held"; then
+				log "reservations not applied at version $ver; trying again"
+				return 4
+			fi
 			rm -f "$SA_RUN/hosts.held" "$SA_RUN/held-version"
 		fi
 		;;
@@ -749,7 +777,6 @@ poll_once() { # wait
 		# A section edited during the long poll: report it before applying.
 		now=$(set_hash) && [ "$now" != "$hash" ] && { hash=$now; needed=1; }
 		apply_body "$SA_RUN/body" "$ver"
-		echo "$ver" >"$SA_RUN/version"
 		if [ "$needed" = 1 ] && [ "$(mode_now)" != observe ] &&
 			[ "$(cat "$SA_RUN/reported" 2>/dev/null)" != "$ver $hash" ]; then
 			if report; then
@@ -758,9 +785,11 @@ poll_once() { # wait
 				echo "$ver" >"$SA_RUN/held-version"
 			fi
 			needed=0
-		else
-			apply_body_hosts "$SA_RUN/hosts.new"
+		elif ! apply_body_hosts "$SA_RUN/hosts.new"; then
+			log "reservations not applied at version $ver; asking for it again"
+			return 4
 		fi
+		echo "$ver" >"$SA_RUN/version"
 		;;
 	*)
 		log "unexpected reply: $head1"
@@ -816,6 +845,9 @@ heartbeat() {
 	beat=$(date +%s)
 }
 
+# Until its first good poll a started agent asks for the whole state
+# (since=0) and applies it, so one installed over an agent whose apply
+# failed unnoticed converges by itself.
 run() {
 	runtime
 	mkdir -p "${SA_PIDFILE%/*}"
@@ -825,10 +857,12 @@ run() {
 	heartbeat
 	report || true
 	wait_s=5
+	whole=1
 	while :; do
 		# In the background, so a TERM is handled at once, not after the poll.
 		once 1 &
 		if wait $!; then
+			whole=0
 			wait_s=5
 		else
 			sleep "$wait_s" &

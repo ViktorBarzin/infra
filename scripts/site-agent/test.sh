@@ -729,6 +729,78 @@ t_awk_no_name_paren() {
 	check "no name followed by \" (\" in the agent's awk: $found" [ -z "$found" ]
 }
 
+# An awk that crashes on the routers' busybox (as `name (` once did) when its
+# program text holds $SA_AWK_FAIL; every other awk runs as it is. busybox sh
+# runs its own awk whatever PATH says, so these runs use the system sh.
+mkdir -p "$T/awkfail"
+cat >"$T/awkfail/awk" <<'EOF'
+#!/bin/sh
+case "$*" in *"$SA_AWK_FAIL"*)
+	echo "awk: cmd. line:64: Call to undefined function" >&2
+	exit 2
+	;;
+esac
+exec busybox awk "$@"
+EOF
+chmod +x "$T/awkfail/awk"
+sa_awkfail() { # pattern verb...
+	p=$1
+	shift
+	SA_AWK_FAIL=$p SA_ROOT=$R PATH="$T/awkfail:$STUBS:$PATH" SA_IP=$STUBS/ip SA_LOGGER=$STUBS/logger sh "$AGENT" "$@" 2>>"$R/log/stderr"
+}
+
+t_hosts_retry() {
+	new_root manage
+	sed -i 's/^host 46:ae:bb:74:a8:e6 192.168.8.199 /host 46:ae:bb:74:a8:e6 192.168.8.40 /' "$SRV/state.body"
+	sa once
+	check "a refused apply fails the poll" [ $? -ne 0 ]
+	check "and records no version (got $(status_of version))" [ "$(status_of version)" = - ]
+	check "and says so" logged logger 'reservations not applied at version 7'
+	sa once
+	check "the next poll asks for the whole state again" [ "$(grep -c 'since=0&' "$SRV/requests")" = 2 ]
+	check "the error waits for the report once, not once per try" [ "$(grep -c '^error dhcp-test' "$R/tmp/site-agent/errors")" = 1 ]
+	cp "$FIX/london.body" "$SRV/state.body"
+	sa once
+	check "with the clash gone the lines apply" uci_has "dhcp.dr_46aebb74a8e6.ip='192.168.8.199'"
+	check "and the version is recorded" [ "$(status_of version)" = 7 ]
+}
+
+t_awk_crash() {
+	new_root manage
+	cp "$R/etc/config/dhcp.show" "$T/before"
+	sa_awkfail 'new|dr_' once
+	check "a crashed plan fails the poll" [ $? -ne 0 ]
+	check "and changes no reservation" cmp -s "$T/before" "$R/etc/config/dhcp.show"
+	check "and records no lines as applied" [ ! -e "$R/etc/site-agent.hosts" ]
+	check "and no version" [ "$(status_of version)" = - ]
+	sa_awkfail 'print "dhcp-host="' once
+	check "a crashed dnsmasq check commits nothing" cmp -s "$T/before" "$R/etc/config/dhcp.show"
+	check "and reloads nothing" [ ! -s "$R/log/dnsmasq.init" ]
+	check "and records no lines as applied" [ ! -e "$R/etc/site-agent.hosts" ]
+	check "a crashed host_lines is unreadable, not the empty set (got $(sa_awkfail 'print "host", macs' set-hash))" [ "$(sa_awkfail 'print "host", macs' set-hash)" = unreadable ]
+	sa once
+	check "the next good poll applies the lines" uci_has "dhcp.dr_46aebb74a8e6.ip='192.168.8.199'"
+	check "and records them" cmp -s "$R/etc/site-agent.hosts" "$R/tmp/site-agent/hosts.new"
+}
+
+t_restart_resyncs() {
+	new_root manage
+	sa once
+	# An older agent recorded version 7 and its lines without applying them.
+	cp "$FIX/dhcp.show" "$R/etc/config/dhcp.show"
+	SA_ROOT=$R PATH="$STUBS:$PATH" SA_IP=$STUBS/ip SA_LOGGER=$STUBS/logger $SH "$AGENT" run 2>>"$R/log/stderr" &
+	pid=$!
+	i=0
+	while [ "$i" -lt 50 ] && ! grep -q 'since=7' "$SRV/requests" 2>/dev/null; do
+		sleep 0.2
+		i=$((i + 1))
+	done
+	kill "$pid"
+	wait "$pid"
+	check "a starting agent asks for the whole state" [ "$(grep -c 'since=0&' "$SRV/requests")" = 2 ]
+	check "and applies the lines the older one did not" uci_has "dhcp.dr_46aebb74a8e6.ip='192.168.8.199'"
+}
+
 run_test "sync.every-site: set hash matches the shared canonical vector" t_set_hash
 run_test "role.enforced-every-site: rules and sets rebuilt from the state file on every firewall reload" t_enforced
 run_test "role.agent-down-fails-open: one jump while the agent lives, none when it is dead" t_fails_open
@@ -753,6 +825,10 @@ run_test "role.log-would-block: ICMP and numeric protocols give contract-valid b
 run_test "reservation.one-per-mac-per-site: host lines with several MACs, duplicates refused" t_multi_mac_hosts
 run_test "sync.every-site: on set needed the router's edits are reported before the registry's lines apply" t_report_before_apply
 run_test "sync.never-breaks-dhcp: the agent's awk parses on the routers' busybox (no name followed by \" (\")" t_awk_no_name_paren
+
+run_test "sync.never-breaks-dhcp: a refused apply records no version and is asked for again" t_hosts_retry
+run_test "sync.never-breaks-dhcp: a crashed awk applies and records nothing" t_awk_crash
+run_test "sync.every-site: a starting agent asks for the whole state and applies it" t_restart_resyncs
 
 echo "$pass passed, $failed failed"
 [ "$failed" = 0 ]
