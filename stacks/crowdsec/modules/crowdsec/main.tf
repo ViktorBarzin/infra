@@ -1973,132 +1973,6 @@ resource "kubernetes_config_map" "crowdsec_ipv6_ban_widen" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
-  metadata {
-    name      = "crowdsec-ipv6-ban-widen"
-    namespace = kubernetes_namespace.crowdsec.metadata[0].name
-    labels = {
-      app  = "crowdsec-ipv6-ban-widen"
-      tier = var.tier
-    }
-  }
-
-  spec {
-    # Every 5 minutes since 2026-12-05 (was 2): a ban takes effect at the /64
-    # within ~5 minutes of the address ban, and the Traefik plugin polls LAPI
-    # every 30 s on top. 5,038 runs in a week widened 4 bans.
-    schedule                      = "*/5 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-
-    job_template {
-      metadata {
-        labels = {
-          app = "crowdsec-ipv6-ban-widen"
-        }
-      }
-
-      spec {
-        # Retries happen inside the pod (see the script), so one pod per run.
-        backoff_limit = 0
-        # 270 s (was 100): a run does ~4 s of work, but the deadline counts
-        # from Job start, through pod scheduling, sandbox setup and two
-        # apiserver round trips. When etcd stalls on the shared HDD (the
-        # nightly-chain dumps at 00:00, drains, the 03:00 burst) that took
-        # longer than 100 s: 49 runs in 30 days to 2026-12-11 died
-        # DeadlineExceeded, every one of them, and CronJobFailingRepeatedly
-        # fired ~94 h for this job. On 2026-12-11 the 00:05 run's container
-        # started 198 s after its Job. 270 s stays under the 5 min schedule,
-        # so with Forbid a slow run never skips the next tick.
-        active_deadline_seconds = 270
-        template {
-          metadata {
-            labels = {
-              app = "crowdsec-ipv6-ban-widen"
-            }
-          }
-
-          spec {
-            service_account_name = kubernetes_service_account.blocklist_import.metadata[0].name
-            restart_policy       = "Never"
-
-            volume {
-              name = "script"
-              config_map {
-                name = kubernetes_config_map.crowdsec_ipv6_ban_widen.metadata[0].name
-              }
-            }
-
-            container {
-              name    = "widen"
-              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
-              command = ["/bin/bash", "-c"]
-              args = [
-                <<-EOF
-                set -euo pipefail
-                # A Ready agent pod that is not shutting down.
-                ready_agent() {
-                  kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=agent \
-                    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
-                    while read -r name ready deleting; do
-                      if [ "$ready" = "True" ] && [ -z "$deleting" ]; then echo "$name"; break; fi
-                    done
-                }
-                # After a host boot the agents and LAPI come up after this job
-                # can first run: on 2026-12-26 four runs found no Running agent
-                # and one got "You must be logged in to the server" (infra#338).
-                # Retry for 3 minutes, inside the 270 s deadline, as
-                # crowdsec-lapi-reconcile does; a fault that lasts longer still
-                # fails the job. A run only adds /64 bans not yet present.
-                start=$SECONDS
-                attempt=1
-                while :; do
-                  pod=$(ready_agent) || pod=""
-                  if [ -z "$pod" ]; then
-                    echo "attempt $attempt: no Ready CrowdSec agent pod"
-                  elif kubectl exec -i -n crowdsec "$pod" -c crowdsec-agent -- sh -s < /script/ipv6-ban-widen.sh; then
-                    exit 0
-                  else
-                    echo "attempt $attempt on $pod failed"
-                  fi
-                  if [ $((SECONDS - start)) -ge 180 ]; then
-                    echo "giving up after $((SECONDS - start)) s and $attempt attempts"
-                    exit 1
-                  fi
-                  attempt=$((attempt + 1))
-                  sleep 15
-                done
-                EOF
-              ]
-
-              volume_mount {
-                name       = "script"
-                mount_path = "/script"
-                read_only  = true
-              }
-
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
-
 # LAPI-side allowlist and the OPNsense agent's machine (docs/runbooks/opnsense.md).
 # The edge firewall's CrowdSec agent sends its alerts here, and a remote
 # agent's alerts never pass the cluster agents' parser whitelist
@@ -2106,9 +1980,9 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
 # own space. A centralized allowlist ("trusted-infra") does that for every
 # agent and also filters our addresses out of the community blocklists. It is
 # the parser whitelist's ip/cidr entries plus our IPv6 prefixes, which a
-# firewall sees on its own blocked traffic. The CronJob below keeps the LAPI's
-# list equal to this one and registers the agent (password in Vault
-# secret/opnsense crowdsec_agent_password).
+# firewall sees on its own blocked traffic. The crowdsec-reconciler Deployment
+# below keeps the LAPI's list equal to this one and registers the agent
+# (password in Vault secret/opnsense crowdsec_agent_password).
 locals {
   lapi_allowlist = [
     { value = "2620:10d:c090::/44", comment = "Meta corporate egress, Viktor's work VPN (v6)" },
@@ -2165,7 +2039,7 @@ locals {
     { value = "2606:50c0::/32", comment = "GitHub and ghcr.io" },
     { value = "2a0a:a440::/29", comment = "GitHub and ghcr.io" },
   ]
-  # Our sites with a dynamic public IPv4. The CronJob resolves each name on
+  # Our sites with a dynamic public IPv4. The reconciler resolves each name on
   # every run and allowlists the current address. Valchedrym's router forwards
   # its WAN :443 to Sofia's xray REALITY (a second VPN entrypoint) and
   # masquerades, so every internet scan of Valchedrym reaches Suricata with
@@ -2221,147 +2095,181 @@ resource "kubernetes_manifest" "crowdsec_opnsense_agent_secret" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "crowdsec_lapi_reconcile" {
+# crowdsec-reconciler (2026-12-27): one long-running pod that runs the LAPI
+# reconcile (lapi-reconcile.sh in a LAPI pod: list and CAPI decisions on the
+# home IP, the trusted-infra allowlist with the dynamic site addresses, the
+# OPNsense and journals agents) and then the IPv6 ban widener
+# (ipv6-ban-widen.sh in an agent pod) every 5 minutes, start to start. Until
+# 2026-12-27 they were the crowdsec-lapi-reconcile and crowdsec-ipv6-ban-widen
+# CronJobs, each */5: 576 pods a day (Viktor, R730 disk-operations plan,
+# docs/plans/2026-12-27-iops-ci-programme.md). The cadence is unchanged: a
+# dynamic site address (lapi_allowlist_dns) is unprotected from its change
+# until the next run, and a ban reaches its /64 within one interval.
+#
+# Each task retries for 3 minutes inside a run, as the CronJobs did (LAPI
+# restarts re-add the shared cscli machine, infra#331; agents come up after a
+# host boot, infra#338), and pushes its own last-success timestamp
+# (crowdsec_reconciler_last_success_timestamp{task}) for CrowdSecReconcilerStale.
+#
+# Leak guard: a long-lived bash loop that forks kubectl grows until the cgroup
+# OOM-kills children while bash survives (kured's gate, 2026-05-31). The loop
+# exits 0 after 12 runs, about an hour, and kubelet starts the container
+# fresh: a container restart, not a new pod. One replica with Recreate keeps
+# one run at a time, as concurrency_policy = "Forbid" did.
+resource "kubernetes_deployment" "crowdsec_reconciler" {
   metadata {
-    name      = "crowdsec-lapi-reconcile"
+    name      = "crowdsec-reconciler"
     namespace = kubernetes_namespace.crowdsec.metadata[0].name
     labels = {
-      app  = "crowdsec-lapi-reconcile"
+      app  = "crowdsec-reconciler"
       tier = var.tier
     }
   }
-
   spec {
-    # Every 5 minutes: a dynamic site address (lapi_allowlist_dns) is
-    # unprotected from its change until the next run.
-    schedule                      = "*/5 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-
-    job_template {
+    replicas = 1
+    strategy {
+      type = "Recreate"
+    }
+    selector {
+      match_labels = {
+        app = "crowdsec-reconciler"
+      }
+    }
+    template {
       metadata {
         labels = {
-          app = "crowdsec-lapi-reconcile"
+          app = "crowdsec-reconciler"
         }
       }
-
       spec {
-        # Retries happen inside the pod (see the script), so one pod per run.
-        backoff_limit           = 0
-        active_deadline_seconds = 240
-        template {
-          metadata {
-            labels = {
-              app = "crowdsec-lapi-reconcile"
+        service_account_name = kubernetes_service_account.blocklist_import.metadata[0].name
+
+        volume {
+          name = "config"
+          config_map {
+            name = kubernetes_config_map.crowdsec_lapi_reconcile.metadata[0].name
+          }
+        }
+        volume {
+          name = "widen"
+          config_map {
+            name = kubernetes_config_map.crowdsec_ipv6_ban_widen.metadata[0].name
+          }
+        }
+        volume {
+          name = "agent"
+          secret {
+            secret_name = "crowdsec-opnsense-agent"
+          }
+        }
+        volume {
+          name = "journals-agent"
+          secret {
+            secret_name = "crowdsec-journals-agent"
+          }
+        }
+
+        container {
+          name    = "reconcile"
+          image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
+          command = ["/bin/bash", "-c"]
+          args = [
+            <<-EOF
+            set -uo pipefail
+            INTERVAL=300
+            MAX_RUNS=12
+            PUSH=http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/crowdsec-reconciler/task
+            # A Ready pod of type $1 (lapi or agent) that is not shutting down.
+            ready_pod() {
+              kubectl get pods -n crowdsec -l k8s-app=crowdsec,type="$1" \
+                -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
+                while read -r name ready deleting; do
+                  if [ "$ready" = "True" ] && [ -z "$deleting" ]; then echo "$name"; break; fi
+                done
             }
+            lapi_reconcile() {
+              # Password and list go in on stdin, never in the exec command.
+              {
+                printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
+                printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
+                printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
+                printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
+                cat /config/allowlist.txt
+                printf "ALLOWLIST\n"
+                printf "cat > /tmp/allowlist-dns.txt <<'ALLOWLIST'\n"
+                cat /config/allowlist-dns.txt
+                printf "ALLOWLIST\n"
+                cat /config/lapi-reconcile.sh
+                printf "rm -f /tmp/allowlist.txt /tmp/allowlist-dns.txt\n"
+              } | kubectl exec -i -n crowdsec "$1" -c crowdsec-lapi -- sh -s
+            }
+            ipv6_ban_widen() {
+              # A run only adds /64 bans not yet present.
+              kubectl exec -i -n crowdsec "$1" -c crowdsec-agent -- sh -s < /widen/ipv6-ban-widen.sh
+            }
+            # run_task <task> <pod type> <function>: retries for 3 minutes; every
+            # step is idempotent. Pushes the task's timestamp on success.
+            run_task() {
+              local task=$1 type=$2 fn=$3 start=$SECONDS attempt=1 pod
+              while :; do
+                pod=$(ready_pod "$type") || pod=""
+                if [ -z "$pod" ]; then
+                  echo "$task attempt $attempt: no Ready CrowdSec $type pod"
+                elif "$fn" "$pod"; then
+                  printf 'crowdsec_reconciler_last_success_timestamp %s\n' "$(date +%s)" |
+                    curl -fsS --max-time 15 --data-binary @- "$PUSH/$task" >/dev/null ||
+                    echo "$task: heartbeat push failed"
+                  return 0
+                else
+                  echo "$task attempt $attempt on $pod failed"
+                fi
+                if [ $((SECONDS - start)) -ge 180 ]; then
+                  echo "$task: giving up after $((SECONDS - start)) s and $attempt attempts"
+                  return 1
+                fi
+                attempt=$((attempt + 1))
+                sleep 15
+              done
+            }
+            for run in $(seq "$MAX_RUNS"); do
+              start=$SECONDS
+              run_task lapi-reconcile lapi lapi_reconcile
+              run_task ipv6-ban-widen agent ipv6_ban_widen
+              left=$((INTERVAL - (SECONDS - start)))
+              if [ "$left" -gt 0 ]; then sleep "$left"; fi
+            done
+            echo "leak guard: $MAX_RUNS runs done, exit 0 for a fresh container"
+            EOF
+          ]
+
+          volume_mount {
+            name       = "config"
+            mount_path = "/config"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "widen"
+            mount_path = "/widen"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "agent"
+            mount_path = "/agent"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "journals-agent"
+            mount_path = "/journals-agent"
+            read_only  = true
           }
 
-          spec {
-            service_account_name = kubernetes_service_account.blocklist_import.metadata[0].name
-            restart_policy       = "Never"
-
-            volume {
-              name = "config"
-              config_map {
-                name = kubernetes_config_map.crowdsec_lapi_reconcile.metadata[0].name
-              }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
             }
-            volume {
-              name = "agent"
-              secret {
-                secret_name = "crowdsec-opnsense-agent"
-              }
-            }
-            volume {
-              name = "journals-agent"
-              secret {
-                secret_name = "crowdsec-journals-agent"
-              }
-            }
-
-            container {
-              name    = "reconcile"
-              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
-              command = ["/bin/bash", "-c"]
-              args = [
-                <<-EOF
-                set -euo pipefail
-                # A Ready LAPI pod that is not shutting down.
-                ready_lapi() {
-                  kubectl get pods -n crowdsec -l k8s-app=crowdsec,type=lapi \
-                    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.metadata.deletionTimestamp}{"\n"}{end}' |
-                    while read -r name ready deleting; do
-                      if [ "$ready" = "True" ] && [ -z "$deleting" ]; then echo "$name"; break; fi
-                    done
-                }
-                reconcile() {
-                  # Password and list go in on stdin, never in the exec command.
-                  {
-                    printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
-                    printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
-                    printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
-                    printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
-                    cat /config/allowlist.txt
-                    printf "ALLOWLIST\n"
-                    printf "cat > /tmp/allowlist-dns.txt <<'ALLOWLIST'\n"
-                    cat /config/allowlist-dns.txt
-                    printf "ALLOWLIST\n"
-                    cat /config/lapi-reconcile.sh
-                    printf "rm -f /tmp/allowlist.txt /tmp/allowlist-dns.txt\n"
-                  } | kubectl exec -i -n crowdsec "$1" -c crowdsec-lapi -- sh -s
-                }
-                # While LAPI restarts, each replica re-adds the shared cscli
-                # machine with --force, and cscli calls in that window get
-                # "incorrect Username or Password" (infra#331). Retry for
-                # 3 minutes, inside the 240 s deadline; a fault that lasts
-                # longer still fails the job. Every step is idempotent.
-                start=$SECONDS
-                attempt=1
-                while :; do
-                  pod=$(ready_lapi) || pod=""
-                  if [ -z "$pod" ]; then
-                    echo "attempt $attempt: no Ready CrowdSec LAPI pod"
-                  elif reconcile "$pod"; then
-                    exit 0
-                  else
-                    echo "attempt $attempt on $pod failed"
-                  fi
-                  if [ $((SECONDS - start)) -ge 180 ]; then
-                    echo "giving up after $((SECONDS - start)) s and $attempt attempts"
-                    exit 1
-                  fi
-                  attempt=$((attempt + 1))
-                  sleep 15
-                done
-                EOF
-              ]
-
-              volume_mount {
-                name       = "config"
-                mount_path = "/config"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "agent"
-                mount_path = "/agent"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "journals-agent"
-                mount_path = "/journals-agent"
-                read_only  = true
-              }
-
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
+            limits = {
+              memory = "128Mi"
             }
           }
         }
@@ -2370,8 +2278,11 @@ resource "kubernetes_cron_job_v1" "crowdsec_lapi_reconcile" {
   }
   depends_on = [kubernetes_manifest.crowdsec_opnsense_agent_secret, kubernetes_manifest.crowdsec_journals_agent_secret]
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      metadata[0].annotations["kubernetes.io/change-cause"],
+      metadata[0].annotations["deployment.kubernetes.io/revision"],
+    ]
   }
 }
 

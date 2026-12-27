@@ -827,7 +827,7 @@ How it works (`stacks/crowdsec/modules/crowdsec/main.tf`,
   the address or a registered prefix that holds it. The agent logs each one
   and sends no alert: no decision, no Central API signal.
 - Blocklists may not ban the address. Every 5 minutes the
-  `crowdsec-lapi-reconcile` CronJob deletes decisions that hold it with
+  `crowdsec-reconciler` Deployment deletes decisions that hold it with
   origin `CAPI`, `lists` or `cscli-import`. It keeps origin `crowdsec` (our
   scenarios) and `cscli` (manual bans). A blocklist ban can last up to 5
   minutes before the CronJob deletes it.

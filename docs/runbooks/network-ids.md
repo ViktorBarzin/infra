@@ -406,9 +406,9 @@ homelab metrics query 'cs_node_hits_ok_total{pod=~"crowdsec-journals.*", name="c
 ```
 
 If the agent cannot log in to the LAPI, the machine `journals` is not
-registered yet: the `crowdsec-lapi-reconcile` CronJob registers it every 5
-minutes, or run it now with
-`kubectl -n crowdsec create job --from=cronjob/crowdsec-lapi-reconcile reconcile-now`.
+registered yet: the `crowdsec-reconciler` Deployment registers it every 5
+minutes, or start a run now by deleting its pod:
+`kubectl -n crowdsec delete pod -l app=crowdsec-reconciler`.
 
 Its bans are enforced since 2026-11-11, together with the OPNsense agent's.
 

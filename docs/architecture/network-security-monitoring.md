@@ -241,7 +241,7 @@ flowchart TD
   2026-11-11, so decisions go to the bouncers; the playbook asserts it after
   every run. No scenario bans on UDP.
 - **Allowlist**: the LAPI's `trusted-infra` list (`stacks/crowdsec`
-  `lapi_allowlist`, kept by the `crowdsec-lapi-reconcile` CronJob) holds our
+  `lapi_allowlist`, kept by the `crowdsec-reconciler` Deployment) holds our
   address space plus what we depend on: the HE tunnel server, upstream
   resolvers, Cloudflare and GitHub's own ranges. `lapi_allowlist_dns` adds our
   sites with a dynamic public IPv4: the CronJob (every 5 minutes) resolves
@@ -314,7 +314,7 @@ flowchart TD
 - **Server journals**: nothing runs on the servers. The sshd journals that
   Proxmox and the devvm ship to Loki are read by one CrowdSec agent Deployment, `crowdsec-journals`
   (`stacks/crowdsec/modules/crowdsec/journals.tf`), registered with the LAPI as
-  machine `journals` by the `crowdsec-lapi-reconcile` CronJob (password: Vault
+  machine `journals` by the `crowdsec-reconciler` Deployment (password: Vault
   `secret/platform` `crowdsec_journals_agent_password`). A Loki acquisition in
   the DaemonSet agents would count each event once per node, hence the single
   replica. The journal lines in Loki are bare messages, so each LogQL query
