@@ -7,9 +7,9 @@ set -euo pipefail
 # Every VG whose thin pool "data" holds Proxmox-CSI PVCs. pve is sdc; sas is
 # the 600GB SAS RAID1 added 2026-11-03. A VG that does not exist (or has no
 # "data" pool) is skipped, so the list can name a pool before it is built.
-# daily-backup's PVC_VGS must list the same VGs, or snapshots made here are
-# never copied to sda. Functions below act on ${VG}; the commands loop over
-# active_vgs and set it.
+# daily-backup copies what the run's inventory (INVENTORY below) lists, so
+# every VG here reaches sda. Functions below act on ${VG}; the commands loop
+# over active_vgs and set it.
 VGS="${LVM_SNAP_VGS:-pve sas}"
 VG="pve"
 THINPOOL="data"
@@ -21,6 +21,18 @@ PUSHGATEWAY_JOB="lvm-pvc-snapshot"
 LOCKFILE="${LVM_SNAP_LOCKFILE:-/run/lvm-pvc-snapshot.lock}"
 KUBECONFIG="${KUBECONFIG:-/root/.kube/config}"
 export KUBECONFIG
+# The snapshot run's inventory, the only list daily-backup copies from. One
+# run writes it whole and renames it into place, so a reader sees one run's
+# list or none. Tab-separated lines:
+#   run <YYYYmmdd_HHMM> <epoch>          the run, once, second line
+#   snap <vg> <origin-lv> <snapshot-lv>  a snapshot this run made
+#   failed <vg> <origin-lv> -            lvcreate failed
+#   nospace <vg> <origin-lv> -           its pool was below MIN_FREE_PCT
+#   end <entries>                        last line, the count of the above
+# Every PVC LV this run was meant to snapshot has one entry; excluded LVs
+# have none. A run that dies leaves no inventory, since the old one is
+# removed when the run starts.
+INVENTORY="${LVM_SNAP_INVENTORY:-/var/lib/lvm-pvc-snapshot/inventory}"
 
 # Namespaces to exclude from snapshots (high-churn, have app-level dumps)
 # These PVCs cause significant CoW write amplification (~36% overhead)
@@ -83,15 +95,14 @@ build_exclude_lv_list() {
 
 discover_pvc_lvs() {
     # List thin LVs matching PVC pattern, excluding snapshots, pre-restore backups,
-    # and LVs belonging to excluded namespaces (high-churn databases/metrics)
-    local all_lvs exclude_lvs
+    # and LVs belonging to excluded namespaces (high-churn databases/metrics).
+    # $1 is build_exclude_lv_list's output, read once per run.
+    local all_lvs exclude_lvs="${1:-}"
     all_lvs=$(lvs --noheadings -o lv_name,pool_lv "${VG}" 2>/dev/null \
         | awk -v pool="${THINPOOL}" '$2 == pool { print $1 }' \
         | grep -E '^vm-[0-9]+-pvc-' \
         | grep -v '_snap_' \
         | grep -v '_pre_restore_')
-
-    exclude_lvs=$(build_exclude_lv_list)
 
     if [[ -n "${exclude_lvs}" ]]; then
         # Filter out excluded LVs
@@ -164,26 +175,41 @@ METRICS
 cmd_snapshot() {
     log "Starting PVC LVM thin snapshot run"
 
-    local count=0 failed=0 total=0 skipped_vgs=0
-    local snap_ts vg
+    local count=0 failed=0 total=0 skipped_vgs=0 entries=0
+    local snap_ts vg inv exclude_lvs
     snap_ts=$(date +"${SNAP_SUFFIX_FORMAT}")
+
+    # The last run's list goes now, with any temporary one a killed run left.
+    rm -f "${INVENTORY}" "${INVENTORY}".??????
+    mkdir -p "$(dirname "${INVENTORY}")"
+    inv=$(mktemp "${INVENTORY}.XXXXXX")
+    INVENTORY_TMP=${inv}
+    trap 'rm -f "${INVENTORY_TMP}"' EXIT
+    printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\n' "${snap_ts}" "$(date +%s)" >"${inv}"
+    exclude_lvs=$(build_exclude_lv_list)
 
     for vg in $(active_vgs); do
         VG="${vg}"
 
-        # Check thin pool free space. A full pool skips only its own VG.
+        # Discover PVC LVs
+        local lvs_list vg_total lv
+        lvs_list=$(discover_pvc_lvs "${exclude_lvs}")
+
+        # Check thin pool free space. A full pool skips only its own VG, and
+        # its volumes go in the inventory as nospace.
         local free_pct
         free_pct=$(get_thinpool_free_pct)
         log "[${VG}] Thin pool free space: ${free_pct}%"
         if (( $(echo "${free_pct} < ${MIN_FREE_PCT}" | bc -l) )); then
             warn "[${VG}] Thin pool has only ${free_pct}% free (minimum: ${MIN_FREE_PCT}%). Skipping this VG."
             skipped_vgs=$((skipped_vgs + 1))
+            for lv in ${lvs_list}; do
+                printf 'nospace\t%s\t%s\t-\n' "${VG}" "${lv}" >>"${inv}"
+                entries=$((entries + 1))
+            done
             continue
         fi
 
-        # Discover PVC LVs
-        local lvs_list vg_total
-        lvs_list=$(discover_pvc_lvs)
         if [[ -z "${lvs_list}" ]]; then
             log "[${VG}] No PVC LVs to snapshot"
             continue
@@ -200,10 +226,16 @@ cmd_snapshot() {
         # boot, so daily-backup reads it later in the same night.
         while IFS= read -r lv; do
             local snap_name="${lv}_snap_${snap_ts}"
+            entries=$((entries + 1))
             if ! lvcreate -s -kn -n "${snap_name}" "${VG}/${lv}" >/dev/null 2>&1; then
                 warn "  Failed to create snapshot for ${VG}/${lv}"
+                printf 'failed\t%s\t%s\t-\n' "${VG}" "${lv}" >>"${inv}"
                 failed=$((failed + 1))
-            elif lvchange --setautoactivation n "${VG}/${snap_name}" >/dev/null 2>&1; then
+                continue
+            fi
+            # Made, so daily-backup copies it, whatever lvchange does next.
+            printf 'snap\t%s\t%s\t%s\n' "${VG}" "${lv}" "${snap_name}" >>"${inv}"
+            if lvchange --setautoactivation n "${VG}/${snap_name}" >/dev/null 2>&1; then
                 log "  Created: ${VG}/${snap_name}"
                 count=$((count + 1))
             else
@@ -215,6 +247,10 @@ cmd_snapshot() {
             fi
         done <<< "${lvs_list}"
     done
+
+    printf 'end\t%s\n' "${entries}" >>"${inv}"
+    mv -f "${inv}" "${INVENTORY}"
+    log "Inventory: ${entries} volume(s) in ${INVENTORY}"
 
     if (( total == 0 && skipped_vgs == 0 )); then
         warn "No PVC LVs found matching pattern in any of: ${VGS}"

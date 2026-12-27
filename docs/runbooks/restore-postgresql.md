@@ -293,6 +293,8 @@ ls -lt /mnt/main/postgresql-backup/per-db/<dbname>/
 ssh root@192.168.1.127 ls -lt /srv/nfs/postgresql-backup/per-db/<dbname>/
 ```
 
+The newest file may be older than last night: since 2026-12-27 a database whose dump failed or came out empty keeps all its older dumps (the job log says `<db>: no good dump tonight, older dumps kept`), so pick by date, not by position.
+
 ### 2. Restore a single database
 ```bash
 # Port-forward to the CNPG primary

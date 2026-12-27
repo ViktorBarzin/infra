@@ -35,7 +35,16 @@ case "$*" in
     n=$(($(cat "$WORK_DIR/readyz" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/readyz"
     [ "$n" -le "${API_SLOW:-0}" ] && exit 1
     echo ok ;;
-  "get cronjobs -A -o json") cat "$CRONJOBS_FILE" ;;
+  "get cronjobs -A -o json")
+    # LIST_FAIL=<n>: the first n lists time out. LIST_BAD=1: kubectl exits 0
+    # with a cut-off answer; LIST_BAD=empty: with no answer at all.
+    n=$(($(cat "$WORK_DIR/list_errs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/list_errs"
+    [ "$n" -le "${LIST_FAIL:-0}" ] && { echo 'Unable to connect to the server: net/http: TLS handshake timeout' >&2; exit 1; }
+    case "${LIST_BAD:-}" in
+      1) head -c 120 "$CRONJOBS_FILE"; exit 0 ;;
+      empty) exit 0 ;;
+    esac
+    cat "$CRONJOBS_FILE" ;;
   create\ job*)
     # create job -n <ns> <job> --from=...; CREATE_FAIL=<cronjob>:<n> fails the
     # first n creates of that CronJob's Job (API unreachable, as 2026-11-12).
@@ -50,7 +59,12 @@ case "$*" in
       fi
     fi
     grep -qx "$job" "$WORK_DIR/created" 2>/dev/null && { echo "jobs.batch \"$job\" already exists" >&2; exit 1; }
-    echo "$job" >>"$WORK_DIR/created"; exit 0 ;;
+    echo "$job" >>"$WORK_DIR/created"
+    echo "$job $(cat "$WORK_DIR/clock" 2>/dev/null || echo 0)" >>"$WORK_DIR/created_at"
+    # how many dumps run at once, as the cluster sees it
+    a=$(($(cat "$WORK_DIR/active" 2>/dev/null || echo 0) + 1)); echo "$a" >"$WORK_DIR/active"
+    [ "$a" -gt "$(cat "$WORK_DIR/max_active" 2>/dev/null || echo 0)" ] && echo "$a" >"$WORK_DIR/max_active"
+    exit 0 ;;
   get\ cronjob\ -n*)
     # CJ_ERR=<n>: the first n reads time out, as on the saturated host disk
     # of 2026-12-27.
@@ -70,11 +84,26 @@ case "$*" in
     # A missing Job: NotFound, or exit 0 with no output under --ignore-not-found,
     # as kubectl does.
     gone() { [[ "$*" == *--ignore-not-found* ]] && exit 0; echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1; }
+    # JOB_SECONDS="<cronjob>:<s> ...": on the fake clock that Job runs s seconds
+    # after its create; unlisted Jobs finish at once.
+    running() {
+      local cj=${1%-chain-*} need at
+      need=$(tr ' ' '\n' <<<"${JOB_SECONDS:-}" | awk -F: -v c="$cj" '$1 == c { print $2 }')
+      [ -n "$need" ] || return 1
+      at=$(awk -v j="$1" '$1 == j { print $2 }' "$WORK_DIR/created_at")
+      [ "$(cat "$WORK_DIR/clock")" -lt $((at + need)) ]
+    }
+    finished() { # the first answer that a Job ended frees its slot
+      grep -qx "$1" "$WORK_DIR/finished" 2>/dev/null && return 0
+      echo "$1" >>"$WORK_DIR/finished"
+      echo $(($(cat "$WORK_DIR/active") - 1)) >"$WORK_DIR/active"
+    }
     case "$*" in
       *"${GONE_JOB:-none}"*) gone "$@" ;;
       *) grep -qx "$5" "$WORK_DIR/created" 2>/dev/null || gone "$@" ;;&
-      *"${FAIL_JOB:-none}"*) echo '{"status":{"conditions":[{"type":"Failed","status":"True"}]}}' ;;
-      *) echo '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}' ;;
+      *) running "$5" && { echo '{"status":{}}'; exit 0; } ;;&
+      *"${FAIL_JOB:-none}"*) finished "$5"; echo '{"status":{"conditions":[{"type":"Failed","status":"True"}]}}' ;;
+      *) finished "$5"; echo '{"status":{"conditions":[{"type":"Complete","status":"True"}]}}' ;;
     esac ;;
   *) exit 1 ;;
 esac
@@ -90,15 +119,36 @@ cat >"$WORK/curl" <<'STUB'
 cat >>"$WORK_METRICS"
 exit 0
 STUB
-chmod +x "$WORK/kubectl" "$WORK/systemctl" "$WORK/curl"
+# A fake clock, used when $WORK_DIR/clock exists (FAKE_START): date reads it
+# and sleep moves it on, so a night of 30 s polls replays in milliseconds.
+REAL_DATE=$(command -v date)
+cat >"$WORK/date" <<STUB
+#!/bin/bash
+[ -f "\$WORK_DIR/clock" ] || exec $REAL_DATE "\$@"
+exec $REAL_DATE -d "@\$(cat "\$WORK_DIR/clock")" "\$@"
+STUB
+cat >"$WORK/sleep" <<'STUB'
+#!/bin/bash
+echo "sleep $*" >>"$CALLS"
+[ -f "$WORK_DIR/clock" ] && echo $(($(cat "$WORK_DIR/clock") + ${1%.*})) >"$WORK_DIR/clock"
+exit 0
+STUB
+chmod +x "$WORK/kubectl" "$WORK/systemctl" "$WORK/curl" "$WORK/date" "$WORK/sleep"
+SECONDS_FILE=$WORK/state/dump-seconds
 
 run_chain() { # [args...] -> prints the log; leaves $CALLS and $WORK_METRICS
   : >"$CALLS"
   : >"$WORK_METRICS"
-  rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz" "$WORK/get_errs" "$WORK/cj_errs"
+  rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz" "$WORK/get_errs" "$WORK/cj_errs" "$WORK/list_errs" \
+    "$WORK/clock" "$WORK/created_at" "$WORK/active" "$WORK/max_active" "$WORK/finished"
+  [ -n "${FAKE_START:-}" ] && echo "$FAKE_START" >"$WORK/clock"
+  # SEED_SECONDS: last nights' dump durations, "<ns>/<cronjob> <seconds>" lines
+  rm -rf "$WORK/state"
+  [ -n "${SEED_SECONDS:-}" ] && { mkdir -p "$WORK/state"; printf '%s\n' "$SEED_SECONDS" >"$SECONDS_FILE"; }
   (
     export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK
-    export NIGHTLY_CHAIN_POLL=0 NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
+    export NIGHTLY_CHAIN_POLL=${NIGHTLY_CHAIN_POLL:-0} NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
+    export NIGHTLY_CHAIN_DUMP_SECONDS_FILE=$SECONDS_FILE
     # shellcheck source=nightly-chain.sh
     . "$HERE/nightly-chain.sh"
     kured_lock_acquire() { echo "lock acquire $1" >>"$CALLS"; return "${LOCK_RC:-0}"; }
@@ -229,6 +279,79 @@ grep -q 'nightly_chain_step_ok{step="default/backup-etcd"} 1' "$WORK_METRICS" \
 out=$(NIGHTLY_CHAIN_DOW=3 NIGHTLY_CHAIN_START_TRIES=1 GHOST=1 CREATE_FAIL=postgresql-backup:1 GET_ERR=postgresql-backup:1 run_chain)
 grep -q 'nightly_chain_step_ok{step="dbaas/postgresql-backup"} 1' "$WORK_METRICS" \
   && ok "an API error after a failed create on the last try follows the Job" || bad "start check error: $(cat "$WORK_METRICS") $out"
+
+# A list of the dump CronJobs that fails is a failed night, not a night with
+# nothing to dump: before 2026-12-27 a failed `get cronjobs` read as zero
+# dumps and the night could still end rc=0. It is tried again like a start.
+out=$(NIGHTLY_CHAIN_DOW=3 NIGHTLY_CHAIN_START_TRIES=3 LIST_FAIL=99 run_chain)
+[ "$(grep -c 'get cronjobs -A' "$CALLS")" = 3 ] && ok "a failing dump list is tried NIGHTLY_CHAIN_START_TRIES times" || bad "list tries: $(grep -c 'get cronjobs' "$CALLS")"
+grep -q 'nightly_chain_dump_list_ok 0' "$WORK_METRICS" && ok "a dump list that never answers is reported" || bad "list metric: $(cat "$WORK_METRICS")"
+[ "$(tail -1 <<<"$out")" = "rc=1" ] && ok "a dump list that never answers fails the night" || bad "list rc: $out"
+grep -q 'systemctl start --wait nfs-mirror' "$CALLS" && ok "the host steps still run without the dump list" || bad "list host: $(cat "$CALLS")"
+out=$(NIGHTLY_CHAIN_DOW=3 LIST_FAIL=1 run_chain)
+grep -q 'create job -n dbaas postgresql-backup' "$CALLS" && [ "$(tail -1 <<<"$out")" = "rc=0" ] \
+  && ok "a dump list that answers on a retry runs the dumps" || bad "list retry: $out"
+[ "$(grep -c 'create job -n ' "$CALLS")" = 2 ] && ok "retry log never becomes a dump" || bad "extra jobs: $(grep 'create job' "$CALLS")"
+grep -q 'nightly_chain_dump_list_ok 1' "$WORK_METRICS" && ok "a dump list that answered is reported" || bad "list ok metric: $(cat "$WORK_METRICS")"
+for bad_list in 1 empty; do
+  out=$(NIGHTLY_CHAIN_DOW=3 NIGHTLY_CHAIN_START_TRIES=2 LIST_BAD=$bad_list run_chain)
+  [ "$(tail -1 <<<"$out")" = "rc=1" ] && ! grep -q 'create job' "$CALLS" \
+    && ok "a dump list answer that is not whole ($bad_list) fails the night" || bad "list bad $bad_list: $out"
+done
+
+# Longest first, from the durations the chain recorded on earlier nights. A
+# dump with no record yet goes first: it may be the longest. Dec 25: the main
+# Postgres dump started third, at 00:02:20, and ended at 00:51:20.
+out=$(NIGHTLY_CHAIN_DOW=7 SEED_SECONDS=$'default/backup-etcd 600\ndbaas/postgresql-backup 3000' run_chain)
+starts=$(grep -o 'create job -n [a-z]* [a-z-]*-chain' "$CALLS" | awk '{print $5}' | tr '\n' ' ')
+[ "$starts" = "vault-raft-backup-chain postgresql-backup-chain backup-etcd-chain " ] \
+  && ok "dumps start longest first, unrecorded ones before them" || bad "start order: [$starts]"
+
+# On the fake clock, one slot: postgresql 300 s, vault 60 s, etcd 60 s, 30 s polls.
+# The next dump starts in the poll that sees a slot free, not one poll later.
+out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=1 NIGHTLY_CHAIN_POLL=30 FAKE_START=1000000 \
+  JOB_SECONDS="postgresql-backup:300 vault-raft-backup:60 backup-etcd:60" run_chain)
+grep -q 'nightly_chain_dump_queue_seconds{step="default/backup-etcd"} 360' "$WORK_METRICS" \
+  && ok "a freed slot is filled in the poll that sees it free" || bad "refill: $(grep queue "$WORK_METRICS") $out"
+done_line=$(grep -n 'get job -n dbaas postgresql-backup-chain' "$CALLS" | tail -1 | cut -d: -f1)
+next_line=$(order 'create job -n vault')
+[ -n "$done_line" ] && [ -n "$next_line" ] && ! sed -n "${done_line},${next_line}p" "$CALLS" | grep -q '^sleep' \
+  && ok "no poll wait between a dump ending and the next one starting" || bad "refill wait: $(cat "$CALLS")"
+grep -q 'nightly_chain_dump_seconds{step="dbaas/postgresql-backup"} 300' "$WORK_METRICS" \
+  && ok "each dump's run time is reported" || bad "run time: $(grep dump_seconds "$WORK_METRICS")"
+grep -q 'nightly_chain_dump_queue_seconds{step="dbaas/postgresql-backup"} 0' "$WORK_METRICS" \
+  && ok "each dump's queue time is reported" || bad "queue time: $(grep queue "$WORK_METRICS")"
+grep -q 'nightly_chain_dumps_seconds 420' "$WORK_METRICS" && ok "the whole dump phase time is reported" || bad "phase: $(grep dumps_seconds "$WORK_METRICS")"
+grep -q 'dump done: dbaas/postgresql-backup-chain-[0-9]* in 300s, queued 0s' <<<"$out" && ok "the log gives run and queue time" || bad "timing log: $out"
+grep -qx 'dbaas/postgresql-backup 300' "$SECONDS_FILE" && grep -qx 'default/backup-etcd 60' "$SECONDS_FILE" \
+  && ok "run times are kept for the next night's order" || bad "record: $(cat "$SECONDS_FILE" 2>&1)"
+
+# The cap holds while slots refill: two slots, three dumps, never three at once.
+out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=2 NIGHTLY_CHAIN_POLL=30 FAKE_START=1000000 \
+  JOB_SECONDS="postgresql-backup:300 vault-raft-backup:60 backup-etcd:60" run_chain)
+[ "$(cat "$WORK/max_active")" = 2 ] && ok "at most NIGHTLY_CHAIN_DUMP_PARALLEL dumps run at once" || bad "cap: $(cat "$WORK/max_active")"
+
+# A failed dump's time is not a run time: the old record stays, others are kept.
+out=$(NIGHTLY_CHAIN_DOW=3 FAIL_JOB=backup-etcd SEED_SECONDS=$'default/backup-etcd 600\nvault/vault-raft-backup 90' run_chain)
+grep -qx 'default/backup-etcd 600' "$SECONDS_FILE" && grep -qx 'vault/vault-raft-backup 90' "$SECONDS_FILE" \
+  && grep -q '^dbaas/postgresql-backup ' "$SECONDS_FILE" \
+  && ok "a failed dump keeps its old run time; dumps not run tonight keep theirs" || bad "record on fail: $(cat "$SECONDS_FILE")"
+
+# The result of each dump, for steps that copy its output: only "complete"
+# is safe to copy. A dump past DUMP_TIMEOUT may still be writing.
+results=$(
+  export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK NIGHTLY_CHAIN_DOW=7 FAIL_JOB=backup-etcd
+  export NIGHTLY_CHAIN_POLL=30 NIGHTLY_CHAIN_DUMP_TIMEOUT=120 JOB_SECONDS="vault-raft-backup:600"
+  export NIGHTLY_CHAIN_SOURCE_ONLY=1 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_DUMP_SECONDS_FILE=$SECONDS_FILE
+  : >"$CALLS"; rm -f "$WORK/created" "$WORK/created_at" "$WORK/finished" "$WORK/active"; echo 1000000 >"$WORK/clock"
+  . "$HERE/nightly-chain.sh"
+  run_dumps >/dev/null
+  echo "rc=$? list=$DUMP_LIST_OK"
+  for k in "${!DUMP_RESULT[@]}"; do echo "$k ${DUMP_RESULT[$k]}"; done | sort
+)
+rm -f "$WORK/clock"
+[ "$results" = $'rc=1 list=1\ndbaas/postgresql-backup complete\ndefault/backup-etcd failed\nvault/vault-raft-backup timeout' ] \
+  && ok "each dump's result is left in DUMP_RESULT" || bad "results: [$results]"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

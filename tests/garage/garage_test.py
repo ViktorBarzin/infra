@@ -316,6 +316,34 @@ class Garage(unittest.TestCase):
         # A bucket without a size quota reports 0, not a missing series.
         self.assertEqual(series("garage_bucket_quota_bytes", BUCKET), 0)
 
+    def test_9_image_inventory(self):
+        bucket = "wrongmove"
+        b = self.api("POST", "/v2/CreateBucket", {"globalAlias": bucket})
+        env = self.app_key(b["id"], "app:images")
+        a, bkey, c = ("images/" + key * 64 for key in "abc")
+        self.put(env, bucket, a, "same")
+        self.put(env, bucket, bkey, "kept")
+        self.put(env, bucket, c, "gone")
+        self.put(env, bucket, "other/object", "normal")
+        first = self.night("2026-02-02")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.put(env, bucket, a, "edit")
+        self.rclone(env, "deletefile", f"g:{bucket}/{c}")
+        second = self.night("2026-02-03")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("image delta: copy=1 move=1 reuse=1", second.stdout)
+        self.assertEqual(self.read("current", bucket, a), "edit")
+        self.assertEqual(self.read("current", bucket, bkey), "kept")
+        self.assertEqual(self.read("current", bucket, "other/object"), "normal")
+        self.assertEqual(self.read("2026-02-03", bucket, a), "same")
+        self.assertEqual(self.read("2026-02-03", bucket, c), "gone")
+        self.assertFalse(self.exists("current", bucket, c))
+        os.unlink(os.path.join(self.tmp, "backup", "current", bucket, bkey))
+        third = self.night("2026-02-03")
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(self.read("current", bucket, bkey), "kept")
+        self.assertEqual(self.read("2026-02-03", bucket, a), "same")
+
     def test_5_deleted_bucket_ages_out(self):
         b = self.api("POST", "/v2/CreateBucket", {"globalAlias": "p-gone-files"})
         env = self.app_key(b["id"], "cloud:gone/files")
