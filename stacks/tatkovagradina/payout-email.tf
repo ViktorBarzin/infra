@@ -20,14 +20,9 @@
 # (random, written 2026-12-19); the app reads it as PAYOUT_EMAIL_TOKEN
 # (main.tf app_secret_env) and the Worker gets the same value as a secret
 # binding. The shop's Gmail address is shop_owner_email there. Rotate: write a
-# new payout_email_token and apply; the app picks it up from the
-# ExternalSecret within the hour, so a payout email in between is refused with
-# 401 and Gmail retries it.
-
-data "vault_kv_secret_v2" "shop_app" {
-  mount = "secret"
-  name  = "ivanpetrov/tatkovagradina/app"
-}
+# new payout_email_token, raise data_json_wo_version below and apply twice;
+# the app picks it up from the ExternalSecret within the hour, so a payout
+# email in between is refused with 401 and Gmail retries it.
 
 # The Worker's bindings are normal arguments, so the two values stay in the
 # state as Residual secrets (docs/agents/residual-secrets.md). The stack
@@ -53,6 +48,11 @@ resource "vault_kv_secret_v2" "payout_email" {
   disable_read         = true
 }
 
+data "vault_kv_secret_v2" "payout_email" {
+  mount = "secret"
+  name  = vault_kv_secret_v2.payout_email.name
+}
+
 resource "cloudflare_workers_script" "payout_email" {
   account_id         = local.com_account_id
   script_name        = "tatkovagradina-payout-email"
@@ -69,12 +69,12 @@ resource "cloudflare_workers_script" "payout_email" {
     {
       name = "PAYOUT_EMAIL_TOKEN"
       type = "secret_text"
-      text = data.vault_kv_secret_v2.shop_app.data["payout_email_token"]
+      text = data.vault_kv_secret_v2.payout_email.data["payout_email_token"]
     },
     {
       name = "SHOP_GMAIL"
       type = "secret_text"
-      text = data.vault_kv_secret_v2.shop_app.data["shop_owner_email"]
+      text = data.vault_kv_secret_v2.payout_email.data["shop_owner_email"]
     },
   ]
 }

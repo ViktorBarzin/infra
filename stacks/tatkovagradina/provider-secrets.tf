@@ -58,7 +58,7 @@ resource "kubernetes_manifest" "provider_secret" {
     apiVersion = "external-secrets.io/v1"
     kind       = "ExternalSecret"
     metadata = {
-      name      = "${each.value.secret}-eso-check"
+      name      = each.value.secret
       namespace = module.app.namespace
     }
     spec = {
@@ -68,12 +68,35 @@ resource "kubernetes_manifest" "provider_secret" {
         kind = "ClusterSecretStore"
       }
       target = {
-        name     = "${each.value.secret}-eso-check"
+        name     = each.value.secret
         template = { type = "Opaque" }
       }
       data = [
         { secretKey = each.value.key, remoteRef = { key = vault_kv_secret_v2.provider_secret[each.key].name, property = each.value.key } },
       ]
     }
+  }
+}
+
+# Until 2026-12-27 the stack wrote these Secrets itself; ESO adopted them with
+# the same data.
+removed {
+  from = kubernetes_secret_v1.analytics
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = kubernetes_secret_v1.edge_purge
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = kubernetes_secret_v1.com_tunnel_token
+  lifecycle {
+    destroy = false
   }
 }

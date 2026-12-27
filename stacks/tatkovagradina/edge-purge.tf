@@ -2,7 +2,8 @@
 # (viktor/tatkovagradina spec 001 cache.purge-on-change, research R29).
 # Shared pages carry Cache-Tag: tatkovagradina-pages, and the app purges
 # that tag in each zone below. The token can purge cache in those two zones
-# and do nothing else. Rotate by tainting cloudflare_api_token.shop_purge.
+# and do nothing else. It reaches the pod through Vault and an ExternalSecret
+# (provider-secrets.tf), which also says how to rotate it.
 
 locals {
   # viktorbarzin.me, where the demo host lives until launch (as in
@@ -26,14 +27,4 @@ resource "cloudflare_api_token" "shop_purge" {
       for z in local.purge_zone_ids : "com.cloudflare.api.account.zone.${z}" => "*"
     })
   }]
-}
-
-resource "kubernetes_secret_v1" "edge_purge" {
-  metadata {
-    name      = local.edge_purge_secret
-    namespace = module.app.namespace
-  }
-  data = {
-    token = cloudflare_api_token.shop_purge.value
-  }
 }
