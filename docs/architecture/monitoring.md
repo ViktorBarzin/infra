@@ -306,7 +306,11 @@ from start to finish, so it also counts:
   session that worked is counted as code 0, never 2xx: the T3 app's `/ws`
   (`t3code-<host>-native-ws-*`) fired it on 2026-12-16 with 5 x 499 next to 22
   working sessions. Code 0 is not treated as success in general, since an
-  upstream that dies closes its open WebSockets with code 0 too.
+  upstream that dies closes its open WebSockets with code 0 too. headscale's
+  DERP relay (`headscale-headscale-derp-*`) is the same kind of route, so it
+  is left out of the 12h arm (2026-12-27): with no 2xx to clear it, a 5-minute
+  blip held the alert for 12h. Its clients reconnect every few seconds, so the
+  30m arm still catches a real outage.
 - **Streams.** `terminal-session-events` (SSE, 220-260s per response),
   `woodpecker` (`/api/stream/events`) and `paperless-mcp` (`GET /mcp`, up to
   1,001s) keep one response open by design, and are excluded. So is

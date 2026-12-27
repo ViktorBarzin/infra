@@ -7855,6 +7855,17 @@ serverFiles:
             # working sessions in 12h. Code 0 is NOT counted as success in
             # general: an upstream that dies closes its open WebSockets with
             # code 0, which would hide an outage like ha-london's.
+            #
+            # headscale's DERP relay (headscale-headscale-derp-*) is left out
+            # of the 12h arm only. A working DERP connection is an HTTP upgrade
+            # that Traefik logs as code 0, so the route almost never sees a
+            # 2xx: 30 days to 2026-12-27 were 1,619 code 0, 160 x 200 and 142 x
+            # 502, and the 12h before that morning had 44 code 0 and no 2xx at
+            # all. On 2026-12-27 the headscale pod got a new IP at 00:02 and
+            # Traefik sent 59 requests to the old one until 00:07:53; the 12h
+            # arm then held the alert until ~12:08 while 44 sessions worked.
+            # Relay clients reconnect every few seconds, so a real outage keeps
+            # producing 502s and the 30m arm still reports it.
             expr: |
               (
                 sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*"}[30m])) >= 5
@@ -7863,7 +7874,7 @@ serverFiles:
               )
               or
               (
-                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*"}[12h])) >= 5
+                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|headscale-headscale-derp-.*"}[12h])) >= 5
                 unless on(service)
                 sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[12h])) > 0
               )
