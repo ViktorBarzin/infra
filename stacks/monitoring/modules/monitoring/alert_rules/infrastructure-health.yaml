@@ -1,0 +1,1216 @@
+groups:
+  - name: Infrastructure Health
+    rules:
+      - alert: HomeAssistantDown
+        expr: up{job="haos"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Home Assistant down: {{ $labels.instance }}"
+      # ONE alert for the whole critical set, not one per entity.
+      #
+      # This was per-entity and the entities do not fail independently:
+      # they are REST sensors sharing one integration, so they go together.
+      # Measured 2026-09-19, all ten firing series had the IDENTICAL window,
+      # 01:34 to 09:04 UTC, 450 minutes each. That was one event delivered
+      # as ten critical Slack messages, twenty with the resolved pairs, and
+      # it was the single largest source of alert volume after the job
+      # rules. Aggregating to a count per instance keeps the signal, which
+      # is "the R730 / UPS / GPU telemetry is gone", and sends it once.
+      #
+      # Viktor, 2026-09-19: "I don't want to have an alert when a few of
+      # them are down. I want an alert for when a big chunk or group of
+      # them is down."
+      - alert: HomeAssistantCriticalSensorsUnavailable
+        expr: |
+          count by (instance) (
+            haos_entity_available{entity=~"sensor\\.(tesla_t4_gpu_(temperature|power_usage|utilization|memory_used)|r730_(cpu_temperature|power_consumption|power_supply_input_voltage_[12]|system_board_(exhaust|inlet)_temperature)|ups_(input_voltage|output_voltage|load|battery_remaining|output_source))"} == 0
+          ) > 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} critical HA sensor(s) unavailable on {{ $labels.instance }}"
+          description: "The R730 / UPS / Tesla T4 telemetry sensors have been unavailable for 15+ minutes. They share a REST integration and fail together, so this counts them rather than naming one. List them with `homelab metrics query 'haos_entity_available{instance=\"{{ $labels.instance }}\"} == 0'`. Common cause: REST sensor needs an HA restart (reload_all doesn't rebuild the rest: platform). Verify the exporter endpoint from HA: `ssh vbarzin@192.168.1.8` → `curl -sk <exporter-url>`. Fix: `curl -X POST -H \"Authorization: Bearer $HOME_ASSISTANT_SOFIA_TOKEN\" $HOME_ASSISTANT_SOFIA_URL/api/services/homeassistant/restart`."
+      # A BIG CHUNK going at once, which is the thing worth waking up for.
+      #
+      # Per-entity availability is hopeless as an alert here: 175 of 1902
+      # entities on ha-sofia are unavailable at any given moment and that is
+      # the normal state of a house full of cheap WiFi devices. What matters
+      # is a whole group dropping together, an integration or an AP taking
+      # its devices with it, e.g. the Tuya set (13 devices / 23 entities in
+      # the 2026-09-02 triage).
+      #
+      # There is no integration or platform label on haos_entity_available
+      # (only domain, entity, friendly_name), so the group cannot be named
+      # directly. A sudden RISE in the total does the job instead, and the
+      # distribution makes it easy: measured over 7 days at 10-minute
+      # resolution, the 1h rise is p50 +0, p95 +14, then jumps to p99 +244
+      # and max +247. Ordinary churn and a real mass outage are separated by
+      # a wide empty gap, and the two genuine events in that week were
+      # 09-16 21:15 (+244) and 09-17 22:55 (+247).
+      #
+      # 50 sits 3.5x above the p95 of normal churn and 5x below the real
+      # events, so it is not a close call in either direction. It is a
+      # WARNING rather than critical because a mass drop is usually an AP or
+      # an upstream cloud, not something on fire here.
+      #
+      # HYDRAWISE IS EXCLUDED since 2026-09-26, and it turns out it was the
+      # whole signal. Both calibration events above were the Hydrawise
+      # irrigation controller at the Vermont house losing its cloud link
+      # (its outages began 09-16 20:45 and 09-17 22:50): one device that
+      # takes 249 entities with it, 245 zone_* plus four controller ones.
+      # Over the 14 days to 2026-09-26 this rule fired 15 times and 14 were
+      # that controller; with it excluded, 1 remains (09-19 01:35), so the
+      # rule still catches a real group drop. The controller now has its own
+      # alert, HydrawiseControllerOffline, which names the cause.
+      #
+      # Every .zone_ entity on ha-sofia is Hydrawise and Hydrawise has no
+      # others besides the four named below, checked against
+      # integration_entities("hydrawise") on 2026-09-26. Do NOT widen this
+      # to vermont_*: the house's cameras and gateway share that prefix.
+      #
+      # THE BAMBU LAB P2S 3D PRINTER IS EXCLUDED since 2026-12-12, for the
+      # same reason: one device with 71 entities (every one matches .p2s_,
+      # checked 2026-12-12), and all of them go unavailable whenever the
+      # printer is switched off, which is how it sits between prints. In
+      # the 14 days to 2026-12-12 it went off twice (11-29 between 10:00
+      # and 15:45, and 12-12 09:25, +68 each) and the rule fired both times
+      # with nothing broken. The node1 reboot that took Frigate down on
+      # 12-10 (+126 without the printer) still clears 50 easily.
+      #
+      # THE SMARTMGC BENCH UNIT IS EXCLUDED since 2026-12-20, for the same
+      # reason again. It is a Huawei SmartMGC5000 on loan for a client job,
+      # read over Modbus from the temporary HA package smartmgc_test.yaml
+      # through a runtime-only NAT on the Sofia router. One device, 98
+      # entities (92 sensor, 5 number, 1 button, every one matches
+      # .smartmgc_, checked 2026-12-20). Added 12-18 14:00; whenever it is
+      # unplugged or the NAT goes away they all drop together: 12-18 about
+      # 18:00 (+77, until 12-19 13:00) and 12-20 11:45 (+81). It is not a
+      # home system, so its availability is not this rule's business.
+      - alert: HomeAssistantMassUnavailable
+        expr: |
+          count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|.+\\.smartmgc_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} == 0)
+          - count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|.+\\.smartmgc_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} offset 1h == 0)
+          > 50
+        for: 15m
+        # The delta returns to zero an hour after the drop even when
+        # everything is still down, so without this one outage reports as
+        # several. Standing state is the digest's job, not this rule's.
+        keep_firing_for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} more HA entities unavailable on {{ $labels.instance }} than an hour ago"
+          description: "A group of devices dropped together rather than the usual trickle. Find the group with `homelab metrics query 'count by (domain) (haos_entity_available{instance=\"{{ $labels.instance }}\"} == 0)'` and compare against an hour ago. Tuya is the usual suspect and the split that matters is direct-WiFi versus gateway-attached: if only the direct-WiFi devices are gone it is the device VLAN or its AP, not the Tuya cloud or the integration, which reports state=loaded either way."
+      # The Hydrawise irrigation controller at the Vermont house (emo's
+      # Hunter account). binary_sensor.vermont_connectivity is Hunter's cloud
+      # reporting whether the physical controller is online, so 0 means the
+      # device has lost its link, not that HA or the integration failed (the
+      # integration stays state=loaded). When it drops, its 245 zone
+      # entities all go unavailable, which is why it used to surface as
+      # HomeAssistantMassUnavailable with a count and no name.
+      #
+      # Over the 14 days to 2026-09-26, 15 episodes at for 15m / keep 15m,
+      # the same outages the mass rule caught, and getting worse: daily
+      # downtime went 0.5h (09-21), 1.5h, 2.0h, 8.8h, 11.8h (09-25). The
+      # first four drops from 09-23 17:42 were exactly 8h40m apart, which
+      # points at something on a timer on the device or its network rather
+      # than random signal loss.
+      #
+      # for 15m skips the short reconnects (two 6-minute drops on 09-23).
+      # The series is absent rather than 0 when HA itself is down, so this
+      # cannot fire on an HA outage.
+      - alert: HydrawiseControllerOffline
+        expr: haos_binary_sensor_state{entity="binary_sensor.vermont_connectivity"} == 0
+        for: 15m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Hydrawise irrigation controller at the Vermont house is offline; its 245 zone entities are unavailable"
+          description: "Hunter's cloud reports the physical controller offline (binary_sensor.vermont_connectivity off). HA and the hydrawise integration are fine. Watering schedules held on the controller may still run, but nothing can be seen or changed from HA. Check the controller's power and WiFi at the house; the Hydrawise app shows the same status. History: homelab metrics query 'haos_binary_sensor_state{entity=\"binary_sensor.vermont_connectivity\"}'."
+      - alert: CoreDNSErrors
+        expr: rate(coredns_dns_responses_total{rcode="SERVFAIL"}[5m]) > 1 and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CoreDNS SERVFAIL rate: {{ $value | printf \"%.1f\" }}/s (threshold: 1/s)"
+      # CoreDNS has 3 replicas with required pod anti-affinity on hostname
+      # (stacks/technitium coredns.tf). Under the old `preferred` rule the
+      # scheduler put all 3 on k8s-master (2026-12-26), so one node failure
+      # took cluster DNS down to NodeLocal DNSCache's stale answers. The
+      # kube-dns Service selects k8s-app=kube-dns and its job scrapes only
+      # Ready endpoints, each with the pod's node, so this counts the nodes
+      # with a Ready CoreDNS pod. `or on() vector(0)` keeps it firing when
+      # none is left. 10m rides out a rolling restart.
+      - alert: CoreDNSOnOneNode
+        expr: |
+          (
+            count(count by (node) (up{job="kubernetes-service-endpoints", namespace="kube-system", service="kube-dns"} == 1))
+            or on() vector(0)
+          ) < 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ready CoreDNS pods run on {{ $value | printf \"%.0f\" }} node(s): one node failure takes cluster DNS down"
+          description: "Check `kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide` and the Deployment's affinity. The required anti-affinity comes from stacks/technitium/modules/technitium/coredns.tf: `homelab tf apply technitium` puts it back, and the k8s-version-upgrade postflight re-applies it after a Kubernetes upgrade. Pods Pending with it in place mean fewer than 3 nodes can take one. Runbook: docs/architecture/dns.md, \"CoreDNS Configuration\" (how the placement is kept and repaired)."
+      - alert: ScrapeTargetDown
+        # node_role_viktorbarzin_me_opportunistic is copied from the node
+        # label by the kubernetes-nodes and -cadvisor labelmaps; an
+        # Opportunistic worker is offline by design (see the
+        # "Opportunistic nodes" group).
+        expr: up{job!~"istiod|envoy-stats", node_role_viktorbarzin_me_opportunistic!="true"} == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scrape target down: {{ $labels.job }}/{{ $labels.instance }}"
+      - alert: PrometheusStorageFull
+        expr: (prometheus_tsdb_storage_blocks_bytes / (1024*1024*1024)) > 150
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus TSDB: {{ $value | printf \"%.0f\" }} GiB (threshold: 150 GiB)"
+      - alert: PrometheusNotificationsFailing
+        expr: rate(prometheus_notifications_errors_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus notification errors: {{ $value | printf \"%.2f\" }}/s"
+      # Prometheus refused its last config or rules reload. It then keeps the
+      # rules it had, so an edit to alert_rules/ or prometheus.yml applies
+      # cleanly in Terraform and changes nothing live. The configmap-reload
+      # sidecar retries every few seconds, so this clears on the next good
+      # file.
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful{job="prometheus"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus rejected its last config or rules reload and is still running the previous rules"
+          description: "The prometheus-server log says why: look for 'loading groups failed' or 'Error reloading config'. Check the changed file with promtool (docs/agents/monitoring.md, 'Where Prometheus alert rules live'); a Go template that does arithmetic or a scalar compared with a scalar fails the whole reload."
+      # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15).
+      # CronJobFailingRepeatedly covers runs that fail; this covers runs that
+      # stop happening (CronJob suspended, controller not
+      # scheduling, a wedged Job under Forbid blocking every later run), so
+      # it measures when the newest run STARTED, not the last success.
+      # It reads the CronJob's own lastScheduleTime (on the kube-state-metrics
+      # keep-list since 2026-12-15), which a suspended CronJob, a stopped
+      # controller or a Forbid skip leaves unchanged. Until 2026-12-15 it used
+      # the newest kube_job_status_start_time of a phpipam-import-<digits> Job,
+      # assuming the CronJob keeps its newest scheduled Job. It does not: Jobs
+      # made by hand with `kubectl create job --from=cronjob/phpipam-import`
+      # carry the CronJob as owner and count toward its success history limit
+      # of 1, so three manual runs at 21:31 on 2026-12-15 made the controller
+      # delete the 21:30 scheduled Job, and the rule then saw only an
+      # 11-hour-old failed Job and fired while every run was starting on time.
+      # Until 2026-12-14 it measured last_successful_time and so repeated the
+      # failure alert: over the 60 days to 2026-12-14 it was firing in 360
+      # ten-minute steps and in none of them was CronJobFailingRepeatedly for
+      # phpipam-import not already pending or firing. The Job-start version was
+      # true in 5 of ~8400 steps in the same 60 days, all on 2026-12-06 when
+      # runs really did stop starting. The 2026-12-14 firing was one remote
+      # site's ISP outage (Valchedrym PPPoE down about 11:30-13:05 UTC):
+      # every run still wrote the other five sources, and the site now has
+      # its own alert, ValchedrymTunnelDown.
+      - alert: PhpipamImportStale
+        expr: (time() - max by (namespace) (kube_cronjob_status_last_schedule_time{namespace="phpipam", cronjob="phpipam-import"})) > 5400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "phpIPAM import last started {{ $value | humanizeDuration }} ago (threshold: 90m)"
+      - alert: EtcdBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="backup-etcd", namespace="default"}) > 691200
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "etcd backup is {{ $value | humanizeDuration }} old (threshold: 8d)"
+      - alert: EtcdBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="backup-etcd", namespace="default"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "etcd backup CronJob has never completed successfully"
+      - alert: PostgreSQLBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"}) > 129600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL backup is {{ $value | humanizeDuration }} old (threshold: 36h)"
+      - alert: PostgreSQLBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL backup CronJob has never completed successfully"
+      - alert: MySQLBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="mysql-backup", namespace="dbaas"}) > 129600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MySQL backup is {{ $value | humanizeDuration }} old (threshold: 36h)"
+      - alert: MySQLBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="mysql-backup", namespace="dbaas"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "MySQL backup CronJob has never completed successfully"
+      - alert: VaultBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="vault-raft-backup", namespace="vault"}) > 691200
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault backup is {{ $value | humanizeDuration }} old (threshold: 8d)"
+      - alert: VaultBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="vault-raft-backup", namespace="vault"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault backup CronJob has never completed successfully"
+      # 2026-08-23: the audit volume on the active leader filled and Vault
+      # failed closed — HTTP 500 on every audited path for ~28h, all 132
+      # ExternalSecrets stuck, while sys/health kept answering 200 because
+      # liveness endpoints are not audited. PVFillingUp DID fire (critical,
+      # 36h continuous) and was read as a capacity warning, so these three
+      # alerts exist to (a) fire earlier at 80% and (b) say what it actually
+      # means rather than leaving the reader to infer it.
+      # Runbook: docs/runbooks/vault-audit-device-full.md
+      - alert: VaultAuditVolumeFillingUp
+        expr: |
+          (kubelet_volume_stats_used_bytes{namespace="vault", persistentvolumeclaim=~"audit-vault-.+"}
+           / kubelet_volume_stats_capacity_bytes{namespace="vault", persistentvolumeclaim=~"audit-vault-.+"}) * 100 > 80
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "VAULT WILL FAIL CLOSED: audit volume {{ $labels.persistentvolumeclaim }} is {{ $value | printf \"%.0f\" }}% full"
+          description: "Vault's file audit device fails closed — when this volume fills, EVERY authenticated request returns HTTP 500 (logins, secret reads, ESO sync) while sys/health keeps returning 200, so the cluster looks healthy. This is not an ordinary disk-space warning. pvc-autoresizer will grow the volume only up to its storage_limit annotation (10Gi) and then stop. Fix: docs/runbooks/vault-audit-device-full.md"
+      # Keyed on kube-state-metrics, NOT on the job's own pushed heartbeat:
+      # if the CronJob never runs, a pushgateway metric is simply absent and
+      # an alert built on it stays silent forever — the exact blind spot this
+      # is meant to close. kube_cronjob_status_last_successful_time exists as
+      # soon as the CronJob object does. The job also exits non-zero when an
+      # archive fails to verify, so this covers failure as well as absence.
+      - alert: VaultAuditRotationStale
+        expr: |
+          (time() - kube_cronjob_status_last_successful_time{cronjob="vault-audit-rotate", namespace="vault"}) > 129600
+          and kube_cronjob_status_last_successful_time{cronjob="vault-audit-rotate", namespace="vault"} > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault audit-log rotation last succeeded {{ $value | humanizeDuration }} ago (threshold: 36h)"
+          description: "The vault-audit-rotate CronJob runs daily and is what keeps the audit log bounded. While it is not running the log grows unchecked (~150 MiB/day on the active leader) toward the point where Vault fails closed. Runbook: docs/runbooks/vault-audit-device-full.md"
+      - alert: VaultAuditRotationNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="vault-audit-rotate", namespace="vault"} == 0
+        for: 26h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault audit-log rotation CronJob has never completed successfully"
+          description: "Fires 26h after the CronJob is created (one full daily cycle plus margin) if it has still never succeeded — e.g. RBAC denied, the NFS archive volume will not mount, or the exec into the vault pods fails."
+      - alert: VaultAuditRotationFailing
+        expr: audit_rotate_failed > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault audit-log rotation failed to archive {{ $value | printf \"%.0f\" }} pod(s) — logs left intact, volume still growing"
+          description: "The rotation job verifies each gzip archive before truncating the live log, so a failure here means the archive could not be written or did not verify. No audit data was lost, but the volume is not being reclaimed."
+      # db-rotation-watcher (stacks/vault/db_rotation_watcher.tf) pushes one
+      # group per static role after each Tuesday rotation:
+      # db_rotation_sync_lag_seconds (Vault rotation -> last ExternalSecret
+      # refresh) and db_rotation_last_seen_timestamp. The app-side outcome
+      # is the Loki rule DbAuthFailuresAfterRotation.
+      # Runbook: docs/runbooks/db-credential-rotation.md
+      - alert: DbRotationSyncLagHigh
+        # Pushgateway keeps the value all week, so only a lag from the
+        # last 6h counts.
+        expr: |
+          db_rotation_sync_lag_seconds > 120
+          and on(role) (time() - db_rotation_last_seen_timestamp) < 21600
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault role {{ $labels.role }}: ExternalSecrets took {{ $value | humanizeDuration }} to pick up the rotated password (threshold 2m)"
+          description: "The db-rotation-watcher saw the rotation but the role's ExternalSecrets did not refresh within 2 minutes (5 minutes means it gave up). Apps on that role may be failing to log in until ESO's 15m poll. Check the watcher Job logs: kubectl -n vault logs -l app=db-rotation-watcher --tail=200"
+      - alert: DbRotationWatcherSilent
+        # Tuesday from 11:00 UTC, the rotation hour is over: some role
+        # should have been seen rotating today. 3600 * (hour() + 1) is
+        # longer than the time since midnight, so a value from today
+        # always passes. Covers a watcher that never ran, crashed, could
+        # not push, and Vault not rotating at all.
+        expr: |
+          (day_of_week() == 2 and hour() >= 11)
+          and on() (
+            (time() - max(db_rotation_last_seen_timestamp)) > 3600 * (hour() + 1)
+            or on() absent(db_rotation_last_seen_timestamp)
+          )
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "db-rotation-watcher reported no Vault DB rotation this Tuesday"
+          description: "Every database static role is scheduled between 10:00 and 10:45 UTC on Tuesday, and the db-rotation-watcher pushes db_rotation_last_seen_timestamp for each one it sees. Nothing arrived today. Either the CronJob did not run (kubectl -n vault get jobs), it could not log in to Vault or push to the Pushgateway, or Vault did not rotate (vault read database/static-roles/pg-linkwarden, last_vault_rotation)."
+      - alert: DbRotationWatcherFailed
+        expr: kube_job_status_failed{namespace="vault", job_name=~"db-rotation-watcher-.*"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "db-rotation-watcher Job {{ $labels.job_name }} failed"
+          description: "The Tuesday watcher exited with an error or hit its 11:05 deadline. Rotations fall back to the 15m ExternalSecret poll. Logs: kubectl -n vault logs job/{{ $labels.job_name }}"
+      # vault_raft_storage_stats_applied_index, NOT vault_raft_last_index_gauge.
+      # The latter is what this rule shipped with in April and it does not
+      # exist in Vault 1.18.5 — checked against a live /v1/sys/metrics dump
+      # on 2026-09-03, which is also why nobody noticed: a rule referencing
+      # a metric that was never emitted evaluates to nothing, and nothing is
+      # exactly what a healthy cluster looks like.
+      # A flat commit index alone is not enough: an idle cluster commits
+      # nothing for minutes at a time. Vault before 1.18.3 hid this,
+      # because a seal-unwrapper bug (GH-29050) turned reads into
+      # storage writes, about one per minute here; from 1.19.5 this
+      # rule fired on every quiet 5 minutes. A hung leader also stops
+      # completing requests, while a healthy active node always has
+      # some (never under 0.1/s over 7 days, 2026-10-09: ESO refreshes
+      # every 10s), so both must stall before this fires.
+      - alert: VaultRaftLeaderStuck
+        expr: |
+          (vault_core_active == 1)
+          and on(instance)
+          (rate(vault_raft_storage_stats_applied_index[5m]) == 0)
+          and on(instance)
+          (rate(vault_core_handle_request_count[5m]) == 0)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault raft leader {{ $labels.instance }} is active but has committed nothing and completed no requests for >2m"
+          description: "The raft leader is reachable on TCP but its commit index has stalled — likely a stuck goroutine hang (see 2026-04-22 post-mortem). External /v1/sys/health will be 503. Recovery: graceful delete of the stuck pod (see docs/runbooks/vault-raft-leader-deadlock.md)."
+      - alert: VaultHAStatusUnavailable
+        expr: |
+          (count(up{job="vault"} == 1) > 0)
+          and
+          (count(vault_core_active == 1) == 0)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault pods are Up but no pod reports HA active leader"
+          description: "At least one Vault pod is scraping healthy, but no pod has vault_core_active=1. HA layer is broken — external endpoint will be 503 even though the pods themselves are alive. See docs/runbooks/vault-raft-leader-deadlock.md."
+      - alert: VaultwardenBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="vaultwarden-backup", namespace="vaultwarden"}) > 86400
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vaultwarden backup is {{ $value | humanizeDuration }} old (threshold: 24h, runs every 6h)"
+      - alert: VaultwardenBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="vaultwarden-backup", namespace="vaultwarden"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vaultwarden backup CronJob has never completed successfully"
+      - alert: MailserverBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="mailserver-backup", namespace="mailserver"}) > 129600
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Mailserver backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs daily 03:00)"
+      - alert: MailserverBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="mailserver-backup", namespace="mailserver"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Mailserver backup CronJob has never completed successfully"
+      - alert: VaultwardenDown
+        expr: (kube_deployment_status_replicas_available{namespace="vaultwarden", deployment="vaultwarden"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vaultwarden has no available replicas — password manager down"
+      - alert: VaultwardenSQLiteCorrupt
+        expr: vaultwarden_sqlite_integrity_ok == 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vaultwarden SQLite database failed integrity check — data corruption detected"
+      - alert: VaultwardenIntegrityCheckStale
+        expr: (time() - vaultwarden_sqlite_integrity_check_timestamp) > 7200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vaultwarden integrity check hasn't run in {{ $value | humanizeDuration }} (expected hourly)"
+      - alert: RedisBackupStale
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="redis-backup", namespace="redis"}) > 691200
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis backup is {{ $value | humanizeDuration }} old (threshold: 8d)"
+      - alert: RedisBackupNeverSucceeded
+        expr: kube_cronjob_status_last_successful_time{cronjob="redis-backup", namespace="redis"} == 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis backup CronJob has never completed successfully"
+      # ClickHouse (rybbit) and Dolt (beads-server) daily backups, added
+      # 2026-10-10 for the software-currency pre-upgrade snapshot step.
+      # Both jobs push backup_last_success_timestamp only after the dump
+      # has been restored into a scratch copy and checked, so the metric
+      # means "a readable backup exists", not just "the CronJob exited 0".
+      # Daily at 01:10 / 01:25 UTC; 36h matches MySQL/PostgreSQL. Failed
+      # runs are also caught by BackupCronJobFailed below.
+      - alert: ClickHouseBackupStale
+        expr: (time() - backup_last_success_timestamp{job="clickhouse-backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ClickHouse (rybbit) backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs daily 01:10)"
+          description: "rybbit/clickhouse-backup has not pushed a verified backup. Read the last job's logs; restore steps are in docs/runbooks/restore-clickhouse.md."
+      - alert: ClickHouseBackupNeverRun
+        expr: absent(backup_last_success_timestamp{job="clickhouse-backup"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "ClickHouse (rybbit) backup has never reported a successful run to Pushgateway"
+      # claude-sessions (ADR-0039, ADR-0063): a clickhouse-backup snapshot
+      # to NFS, started by the nightly chain at about 00:01 UTC
+      # (stacks/claude-sessions/files/snapshot.sh). The job pushes only
+      # after the snapshot is complete and renamed from snap-*.part.
+      - alert: ClaudeSessionsBackupStale
+        expr: (time() - backup_last_success_timestamp{job="claude-sessions-backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude session store backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs nightly about 00:01)"
+          description: "claude-sessions/clickhouse-backup has not pushed a successful backup. Read the last job's logs; restore steps are in docs/runbooks/restore-claude-sessions.md."
+      - alert: ClaudeSessionsBackupNeverRun
+        expr: absent(backup_last_success_timestamp{job="claude-sessions-backup"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude session store backup has never reported a successful run to Pushgateway"
+      - alert: DoltBackupStale
+        expr: (time() - backup_last_success_timestamp{job="dolt-backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dolt (beads-server) backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs daily 01:25)"
+          description: "beads-server/dolt-backup has not pushed a verified backup. Read the last job's logs; restore steps are in docs/runbooks/restore-dolt.md."
+      - alert: DoltBackupNeverRun
+        expr: absent(backup_last_success_timestamp{job="dolt-backup"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dolt (beads-server) backup has never reported a successful run to Pushgateway"
+      # Dolt history backup (beads-server/dolt-history-backup, added
+      # 2026-10-19): full stores with commit history, restored from the NFS
+      # copy and checked before it pushes backup_last_success_timestamp.
+      # Daily at 01:45 UTC; same 36h threshold as the row backup above.
+      - alert: DoltHistoryBackupStale
+        expr: (time() - backup_last_success_timestamp{job="dolt-history-backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dolt (beads-server) history backup is {{ $value | humanizeDuration }} old (threshold: 36h, runs daily 01:45)"
+          description: "beads-server/dolt-history-backup has not pushed a verified backup. Read the last job's logs; restore steps are in docs/runbooks/restore-dolt.md."
+      - alert: DoltHistoryBackupNeverRun
+        expr: absent(backup_last_success_timestamp{job="dolt-history-backup"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dolt (beads-server) history backup has never reported a successful run to Pushgateway"
+      # PostgreSQL dumps, grouped: the dbaas dump (globals plus one dump per
+      # database since 2026-11-03, when the separate per-db job was merged
+      # into it) and the Immich dump. Each job pushes
+      # backup_last_success_timestamp only after every database dumped. The
+      # kube_cronjob-based PostgreSQLBackupStale above fires on a Job exiting
+      # 0, so this adds Immich and reads the job's own success signal. Same 36h threshold
+      # as ClickHouse/Dolt; all three run daily around 00:00.
+      - alert: PostgresBackupPushStale
+        expr: (time() - backup_last_success_timestamp{job=~"postgresql-backup|immich-postgresql-backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} has not pushed a successful backup for {{ $value | humanizeDuration }} (threshold: 36h, runs daily)"
+          description: "Read the last run of the {{ $labels.job }} CronJob (namespace dbaas, or immich for immich-postgresql-backup). Restore steps: docs/runbooks/restore-postgresql.md."
+      - alert: PostgresBackupNeverPushed
+        expr: |
+          absent(backup_last_success_timestamp{job="postgresql-backup"})
+          or absent(backup_last_success_timestamp{job="immich-postgresql-backup"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} has never reported a successful run to Pushgateway"
+      - alert: PrometheusBackupStale
+        # The backup sidecar runs monthly on the 1st SUNDAY 04:00 UTC.
+        # Consecutive first-Sundays can be up to ~35-37 days apart (e.g.
+        # May 3 → Jun 7 = 35d), so a 32d threshold false-fired every year
+        # in the gap before the next run. 40d (3456000s) clears the max
+        # first-Sunday spacing with margin while still catching a genuinely
+        # missed monthly backup.
+        expr: (time() - prometheus_backup_last_success_timestamp{job="prometheus-backup"}) > 3456000
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus backup is {{ $value | humanizeDuration }} old (threshold: 40d)"
+      - alert: PrometheusBackupNeverRun
+        expr: absent(prometheus_backup_last_success_timestamp{job="prometheus-backup"})
+        for: 32d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus backup has never reported a successful run (sidecar runs monthly, 1st Sunday 04:00 UTC — alert only fires if absent for >32d)"
+      - alert: CSIDriverCrashLoop
+        expr: kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff", namespace=~"nfs-csi|proxmox-csi"} > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CSI driver CrashLoopBackOff in {{ $labels.namespace }}/{{ $labels.pod }} — storage-layer failure risk"
+      # reason!="" picks the series KSM sets once the whole Job has failed
+      # (BackoffLimitExceeded, DeadlineExceeded); the reason-less series
+      # counts failed pods, so a run its retry rescued used to fire too.
+      # The 24h start-time bound stops a failed Job firing until someone
+      # deletes it: one 2026-11-02 broker-sync failure posted four times
+      # over a day. A backup that keeps failing is the *BackupStale rules'
+      # job.
+      - alert: BackupCronJobFailed
+        expr: |
+          kube_job_status_failed{job_name=~".*backup.*", reason!=""} > 0
+            and on(namespace, job_name) (time() - kube_job_status_start_time) < 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup job failed: {{ $labels.namespace }}/{{ $labels.job_name }}"
+      # ha-sofia (VM 103) is not imaged and since 2026-11-11 sits on the single
+      # unmirrored SSD, so HA's own daily backup (to the Synology, key in
+      # secret/emo/ha-sofia-backup-key) is the only way back (infra#120).
+      # HA exports the backup integration's last-success timestamp; 36h
+      # allows one missed daily run. absent() is covered by
+      # HomeAssistantMetricsMissing, so only a stale value fires here.
+      - alert: HomeAssistantSofiaBackupStale
+        expr: (time() - haos_sensor_timestamp_seconds{job="haos", entity="sensor.backup_last_successful_automatic_backup"}) > 129600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ha-sofia has had no successful automatic backup for {{ $value | humanizeDuration }}; VM 103 is on a single unmirrored SSD, see docs/architecture/home-automation.md"
+      # ha-london (the Pi 3 in London) writes its weekly automatic backup
+      # (Sun 05:00 Europe/London) through Supervisor network storage to
+      # /srv/nfs/ha-london-backup on the Proxmox host. Without it the only
+      # copies sit on the Pi's SD card. ha-london-backup-status (hourly,
+      # textfile collector) reports the newest archive's mtime, 0 when there
+      # is none; 8 days allows the weekly run plus a day. absent() covers the
+      # script or the export going away, after 6h so a host reboot is quiet.
+      # docs/architecture/london-site.md, "Backups".
+      - alert: HomeAssistantLondonBackupStale
+        expr: |
+          (time() - ha_london_backup_newest_file_timestamp_seconds{job="proxmox-host"}) > 691200
+            or absent(ha_london_backup_newest_file_timestamp_seconds{job="proxmox-host"})
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "ha-london's newest backup on the Proxmox host (/srv/nfs/ha-london-backup) is over 8 days old or missing; its only other copies are on the Pi's SD card. See docs/architecture/london-site.md, Backups"
+      # ha-london's history lives in Postgres in Sofia (stacks/dbaas,
+      # ha_london_db.tf). The recorder normally writes a state row every
+      # few minutes; the Pi's own watchdog (packages/recorder_watchdog.yaml)
+      # restarts Core after 15 minutes stale once the database answers.
+      # Still stale after an hour means the tunnel is down, the Pi is down,
+      # or the watchdog did not recover it. docs/architecture/london-site.md,
+      # "History (recorder)".
+      - alert: HomeAssistantLondonHistoryStale
+        expr: cnpg_ha_london_recorder_age_seconds > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ha-london has recorded no history for {{ $value | humanizeDuration }}; check the tunnel, the Pi and its recorder watchdog. See docs/architecture/london-site.md, History (recorder)"
+      - alert: LVMSnapshotStale
+        expr: (time() - lvm_snapshot_last_run_timestamp{job="lvm-pvc-snapshot"}) > 108000
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LVM PVC snapshots are {{ $value | humanizeDuration }} old (expected daily)"
+          description: "Timer lvm-pvc-snapshot.timer on 192.168.1.127 hasn't pushed fresh metrics. Runbook: docs/runbooks/restore-lvm-snapshot.md"
+      - alert: LVMSnapshotNeverRun
+        expr: absent(lvm_snapshot_last_run_timestamp{job="lvm-pvc-snapshot"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "LVM PVC snapshot job has never reported metrics to Pushgateway"
+      - alert: LVMSnapshotFailing
+        expr: lvm_snapshot_last_status{job="lvm-pvc-snapshot"} != 0
+        # for: 5m (was 0m) — ride out a single Pushgateway status flip; a real
+        # failure persists until the next run overwrites it (alert-noise 2026-06-12)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LVM PVC snapshot job failed (status={{ $value }})"
+      # The SAS pool is 537 GiB, small enough that one wrongly placed bulk
+      # volume fills it. Warn at 85% used (80% until 2026-12-26). The
+      # Postgres WAL archive in Garage (bucket pg-cluster-v18-wal, up to
+      # about 130 GB with 4 bases and 28 days of WAL) takes the pool to
+      # 74-82% at its weekly peak by design, which Viktor accepted
+      # (docs/plans/2026-12-26-postgres-wal-archive.md); an 80% line would
+      # fire on that planned peak every week. 85% is above it and the same
+      # line as LVMThinPoolLow, which covers every pool.
+      # Fed by lvm-pvc-snapshot, so it updates once a day (about 01:30 UTC,
+      # the end of that nightly-chain step). The gauge is FREE percent, read
+      # after the prune; StorageForecastFull (group "Storage forecast")
+      # watches its trend.
+      - alert: SASThinPoolFilling
+        expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 15
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SAS thin pool sas/data has only {{ $value | printf \"%.0f\" }}% free (warns below 15% free, i.e. 85% used) — it is for small hot volumes and the Postgres WAL archive in Garage; check what landed there and the size of bucket pg-cluster-v18-wal"
+      - alert: LVMThinPoolLow
+        expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"} < 15
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LVM thin pool {{ $labels.vg }}/data has only {{ $value }}% free — snapshot overhead may cause pool exhaustion"
+      # --- 3-2-1 Backup Pipeline Alerts ---
+      - alert: WeeklyBackupStale
+        expr: (time() - daily_backup_last_run_timestamp{job="daily-backup"}) > 777600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Daily backup is {{ $value | humanizeDuration }} old (threshold: 9d)"
+      - alert: WeeklyBackupFailing
+        expr: daily_backup_last_status{job="daily-backup"} != 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Daily backup completed with errors (status={{ $value }})"
+      - alert: OpnsenseBackupStale
+        expr: (time() - backup_last_success_timestamp{job="opnsense-backup"}) > 777600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OPNsense config backup is {{ $value | humanizeDuration }} old (threshold: 9d)"
+      # Site-router config backups (scripts/router-config-backup.sh, weekly
+      # Sunday 04:30 on the PVE host). One series per router (instance).
+      - alert: RouterConfigBackupStale
+        expr: (time() - backup_last_success_timestamp{job="router-config-backup"}) > 777600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Router config backup for {{ $labels.instance }} is {{ $value | humanizeDuration }} old (threshold: 9d)"
+      - alert: RouterConfigBackupFailing
+        expr: backup_last_status{job="router-config-backup"} != 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Router config backup for {{ $labels.instance }} failed on its last run"
+          description: "router-config-backup on the PVE host could not fetch a valid config archive. Run `systemctl start router-config-backup` and read `journalctl -u router-config-backup`; usually the tunnel to the router is down or the router's pinned key line in /etc/dropbear/authorized_keys is missing. Docs: docs/architecture/backup-dr.md."
+      # Site-router provisioning (.woodpecker/router-provision.yml, hourly
+      # and on push): scripts/sofia-flint and scripts/london-flint
+      # provision.sh. One series per router (instance flint-sofia,
+      # flint-london), pushed by scripts/ci/router-provision.sh.
+      - alert: RouterProvisionFailing
+        expr: router_provision_last_status{job="router-provision"} != 0
+        for: 90m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The provision run for {{ $labels.instance }} has failed for over an hour"
+          description: "Read the latest router-provision pipeline log on ci.viktorbarzin.me (step sofia or london). For flint-london a WireGuard tunnel outage fails it too. The router keeps its last good state; nothing is undone by a failed run."
+      - alert: RouterProvisionStale
+        expr: (time() - router_provision_last_success_timestamp{job="router-provision"}) > 10800
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No successful provision run for {{ $labels.instance }} in {{ $value | humanizeDuration }}"
+          description: "The hourly Woodpecker cron router-provision (GET /api/repos/1/cron) may be paused or deleted, or every run fails. A firmware upgrade or reset is not repaired until it runs."
+      - alert: RouterProvisionReverted
+        expr: router_provision_changes{job="router-provision"} > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The hourly provision run repaired {{ $value }} thing(s) on {{ $labels.instance }}"
+          description: "Something on the router had moved away from the provision script: a GL firmware upgrade, a reset, or a change made on the router. The script has put it back. The changed: lines in the latest router-provision pipeline log say what. If a person changed it on purpose, change the script instead, or the next run reverts it again."
+      - alert: RouterProvisionWarnings
+        expr: router_provision_warnings{job="router-provision"} > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value }} provision check(s) warn for over two hours"
+          description: "A setting that a web UI owns differs from the intended value, or a check failed. The script never changes UI settings; the WARNING lines in the latest router-provision pipeline log say which page to fix."
+      - alert: OffsiteBackupSyncStale
+        expr: (time() - backup_last_success_timestamp{job="offsite-backup-sync"}) > 777600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Offsite backup sync is {{ $value | humanizeDuration }} old (threshold: 9d)"
+      - alert: OffsiteBackupSyncFailing
+        expr: offsite_sync_last_status{job="offsite-backup-sync"} != 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Offsite backup sync last run reported errors (status={{ $value }})"
+      # Destination capacity. Until 2026-08-06 NOTHING watched the Synology's
+      # free space: the runbook claimed NodeFilesystemFull covered it via a PVE
+      # NFS mount at /mnt/synology-backup, but that mount does not exist (the
+      # PVE node_exporter exports no nfs4 filesystem), so the rule could never
+      # match. /volume1 reached 99% (103 GiB free, ~1 day from stopping the
+      # offsite leg) and only surfaced because an unrelated navidrome PVC shares
+      # the volume. offsite-sync-backup now publishes the gauges directly.
+      # Warn threshold moved 10% -> 6% free on 2026-09-04, the revisit the
+      # runbook asked for. 10% was a placeholder picked on 2026-08-06 before
+      # any steady state existed. It sits inside this disk's normal
+      # operating band: 95% used is where /volume1 lives and needs no action
+      # (a7fd8211), so a 10% warning reports the baseline, not a problem.
+      # 6% is below the band and still a step ahead of the 4% critical.
+      - alert: OffsiteDestinationFillingUp
+        expr: |
+          (offsite_dest_available_bytes{job="offsite-backup-sync"}
+           / offsite_dest_size_bytes{job="offsite-backup-sync"}) * 100 < 6
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Offsite backup destination (Synology /volume1) is {{ $value | printf \"%.1f\" }}% free"
+          description: "Copy 3 of 3-2-1 stops when this fills. Reclaim order MATTERS: delete share SNAPSHOTS first (snapshot-pinned data frees nothing, and rewriting it allocates new extents while snapshots hold the old). Runbook: docs/runbooks/synology-storage.md; retention lives in synoretentionconf, NOT sharesnap.conf."
+      - alert: OffsiteDestinationAlmostFull
+        expr: |
+          (offsite_dest_available_bytes{job="offsite-backup-sync"}
+           / offsite_dest_size_bytes{job="offsite-backup-sync"}) * 100 < 4
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Offsite backup destination (Synology /volume1) is only {{ $value | printf \"%.1f\" }}% free — offsite backups are about to stop"
+          description: "Act now. Delete the oldest Backup-share snapshots (see docs/runbooks/synology-storage.md), then let the btrfs cleaner reclaim (async, minutes)."
+      # Dead-man: the gauges only exist if the sync can reach the Synology and
+      # read df. Their absence is itself a signal the destination is unreachable.
+      - alert: OffsiteDestinationCapacityUnknown
+        expr: absent(offsite_dest_available_bytes{job="offsite-backup-sync"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No offsite destination capacity metric for 48h — cannot tell if the Synology is filling"
+          description: "offsite-sync-backup could not read df on the Synology (SSH/mount problem), or the script predates the 2026-08-06 capacity push. Check: ssh root@192.168.1.127 journalctl -u offsite-sync-backup."
+      - alert: NfsMirrorStale
+        expr: (time() - nfs_mirror_last_run_timestamp{job="nfs-mirror"}) > 1382400
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NFS local mirror to sda is {{ $value | humanizeDuration }} old (threshold: 16d / 2 weekly cycles)"
+      - alert: NfsMirrorFailing
+        expr: nfs_mirror_last_status{job="nfs-mirror"} != 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "NFS local mirror last run failed (status={{ $value }})"
+      # nightly-chain on the PVE host (scripts/nightly-chain.sh, since
+      # 2026-11-10) is now the only thing that starts the night's dumps and
+      # the six host backup steps, so a chain that stops running stops all
+      # of them. The per-backup *Stale alerts still fire, but only after
+      # 30 h to 9 d; these say which link broke the same morning.
+      - alert: NightlyChainNotSucceeding
+        expr: (time() - nightly_chain_last_success_timestamp{job="nightly-chain"}) > 108000
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The nightly backup chain has not finished cleanly for {{ $value | humanizeDuration }}"
+          description: "nightly-chain on the PVE host starts the DB dumps, then nfs-mirror, lvm-pvc-snapshot, daily-backup, t3-state-pull and offsite-sync-backup. Read `journalctl -u nightly-chain` on the host and check NightlyChainStepFailed for the step. Docs: docs/architecture/backup-dr.md."
+      - alert: NightlyChainStepFailed
+        expr: nightly_chain_step_ok{job="nightly-chain"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Nightly backup chain step {{ $labels.step }} failed on its last run"
+          description: "A step is a host unit (journalctl -u <step> on the PVE host) or a dump as <namespace>/<cronjob> (kubectl get jobs -n <namespace>, Jobs named <cronjob>-chain-<stamp>). The chain carries on after a failed step. Docs: docs/architecture/backup-dr.md."
+      # T3 snapshots off the devvm (scripts/t3-state-pull.sh, a nightly-chain
+      # step since 2026-11-11). The devvm writes one per user on Sundays at
+      # ~03:30 UTC (weekly since 2026-12-05) and the chain pulls it that
+      # night, so the newest copy on sda is up to ~7.9 days old just before
+      # the next one. 9 days means a whole week's snapshot never reached sda.
+      # ancamilea left the roster on 2026-08-17 and her last snapshot stays
+      # on sda on purpose, so she is excluded by name. A user who leaves
+      # T3 later is added here and in docs/architecture/backup-dr.md
+      # ("Freshness"); there is no age cut-off, which would let a missed
+      # page resolve itself after 30 days.
+      - alert: T3SnapshotOffVmStale
+        expr: |
+          (time() - t3_state_pull_newest_snapshot_timestamp{job="t3-state-pull", user!="ancamilea"}) > 777600
+        for: 3h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Newest T3 snapshot of {{ $labels.user }} on the PVE host is {{ $value | humanizeDuration }} old"
+          description: "A rebuilt devvm would lose that user's T3 threads since then. Check the devvm side (`systemctl status t3-backup-state`, `sudo ls -l /var/backups/t3-state/<user>`) and the host side (`journalctl -u t3-state-pull` on 192.168.1.127, `ls -l /mnt/backup/t3-state/<user>`). Docs: docs/architecture/backup-dr.md, T3 snapshots."
+      - alert: T3SnapshotPullNeverReported
+        expr: absent(t3_state_pull_newest_snapshot_timestamp{job="t3-state-pull"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No T3 snapshot on the PVE host has been reported for 48 h"
+          description: "t3-state-pull has not pushed to the Pushgateway, or /mnt/backup/t3-state is empty, so no T3 thread history is kept off the devvm. Run `nightly-chain --only t3-state-pull` on 192.168.1.127 and read its journal. Docs: docs/architecture/backup-dr.md, T3 snapshots."
+      - alert: NightlyChainRanWithoutLock
+        expr: nightly_chain_lock_acquired{job="nightly-chain"} == 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "The nightly backup chain ran without kured's node lock"
+          description: "It waited 2 h and the lock (weave.works/kured-node-lock on kured/kured) was still held, so a kured reboot or an upgrade drain may have overlapped the backups. `kubectl get ds -n kured kured -o jsonpath='{.metadata.annotations}'` shows the holder."
+      # The three vzdump rules (VzdumpBackupStale, VzdumpBackupNeverRun,
+      # VzdumpBackupFailing) were removed on 2026-09-23. The backup they
+      # watched was retired on 2026-09-15 (d05be720): vzdump-vms.timer is
+      # disabled on the PVE host on purpose, and scripts/ci/pve-scripts-sync.sh
+      # keeps it disabled, because each weekly run read all 228 GiB of the
+      # devvm's disk and took sdc read latency from 0.23 ms to 107 ms. The
+      # restore path is now the devvm playbook plus devvm-home-backup.
+      #
+      # Left in place, the rules could only ever report the retirement.
+      # VzdumpBackupStale started firing once the last image (2026-09-13)
+      # passed 8 days old and would have fired forever. VzdumpBackupNeverRun
+      # would have joined it the first time the Pushgateway lost the
+      # series. The last three images stay on /mnt/backup/vzdump as a floor
+      # that no longer advances; reviving the backup means re-enabling the
+      # timer, dropping it from DISABLED_TIMERS, and restoring these rules
+      # from git history.
+      - alert: BackupDiskFull
+        expr: (1 - node_filesystem_avail_bytes{job="proxmox-host", mountpoint="/mnt/backup"} / node_filesystem_size_bytes{job="proxmox-host", mountpoint="/mnt/backup"}) > 0.85
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup disk /mnt/backup is {{ $value | humanizePercentage }} full"
+      - alert: NewTailscaleClient
+        expr: irate(headscale_machine_registrations_total{action="reauth"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "New Tailscale client registered ({{ $value | printf \"%.2f\" }} reauth/s)"
+      - alert: CrowdSecDown
+        # max(), not a bare up==0, since the crowdsec job went from one
+        # service target to per-pod targets on 2026-09-02 (see the job in
+        # extraScrapeConfigs). LAPI is only down when every replica is, and
+        # a single pod restart should not page — two of the three were 44
+        # minutes old when this changed. A partial outage still shows in
+        # the up series and on the dashboard.
+        expr: max(up{job="crowdsec"}) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CrowdSec LAPI down — no new decisions; the Traefik bouncer serves its last known set"
+      # CrowdSec L7 enforcement (the in-process Traefik bouncer). Replaced the
+      # three CrowdSecEdge* alerts on 2026-08-18 when enforcement moved off
+      # the Cloudflare edge — those watched a Rules-List sync that no longer
+      # exists. Their lesson is kept: the edge sync sat broken for days at a
+      # time with `crowdsec_cf_list_sync_success` correctly pushed as 0 and
+      # nothing reading it, so the replacement path gets a liveness signal
+      # from the start.
+      #
+      # The plugin runs under Yaegi and cannot cheaply export Prometheus
+      # counters, so its own decisions are logged (`[crowdsec-bouncer]
+      # action=...`) and alerted on from Loki — see stacks/monitoring loki.tf.
+      # Liveness, though, is measurable from the LAPI side without any of
+      # that: LAPI counts requests per bouncer, so if the plugin stops polling
+      # the counter simply stops moving.
+      #
+      # Guarded on LAPI being up, because when LAPI is down the series goes
+      # ABSENT rather than flat, and CrowdSecDown above already says so.
+      # Selector widened to bouncer=~"traefik.*" on 2026-08-31. Each traefik
+      # POD registers with LAPI under its own name — the plain "traefik"
+      # plus one "traefik@<pod-ip>" per replica — so an exact match pinned
+      # the alert to whichever registration existed when it was written.
+      # After a traefik roll that series stops incrementing while every
+      # current pod polls on schedule, and because the stale registration
+      # keeps the series present at rate 0 the alert could never resolve.
+      # Observed 2026-08-31: firing since 11:32 while cscli showed all three
+      # live pods pulling within the last 60 seconds. Stale registrations
+      # still accumulate (13 of them then); pruning those with
+      # `cscli bouncers delete` is housekeeping, not a fix for this.
+      # COUNTS POLLING PODS, does not SUM their request rate (2026-09-19).
+      # The sum version could only see a TOTAL outage, and the one that
+      # happened was partial: a single traefik pod lost its plugins while
+      # the other two kept polling, so the sum stayed healthy and nothing
+      # fired for seven hours. That is not a third of an outage, because
+      # IPv6 ingress is pinned to one node by externalTrafficPolicy=Local,
+      # so whichever pod sits there handles ALL IPv6 traffic. Measured over
+      # the gap: polling pods 2 of 3, cluster 403 rate collapsed 0.34 -> 0.005
+      # per second (a 98% drop) while total request volume was unchanged at
+      # 7-8/s, and Meta's crawl switched from 403 to a Traefik 404 because
+      # that pod's routers lost their plugin-backed middleware too. It
+      # self-healed on a traefik roll. One polling pod per replica is the
+      # invariant; anything less is an enforcement hole on some slice of
+      # traffic, and which slice depends on routing rather than on luck.
+      #
+      # `or vector(0)` is load-bearing, as it is on every `<` rule here:
+      # count() over an empty match returns NO series, so the comparison
+      # yields nothing and the rule goes silent in exactly the case it
+      # exists to catch.
+      - alert: CrowdSecL7BouncerNotPolling
+        expr: ((count(count by (bouncer) (rate(cs_lapi_bouncer_requests_total{bouncer=~"traefik.*"}[15m]) > 0)) or vector(0)) < max(kube_deployment_spec_replicas{namespace="traefik",deployment="traefik"})) and on() (max(up{job="crowdsec"}) == 1)
+        for: 30m
+        keep_firing_for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} of the Traefik CrowdSec bouncers are polling LAPI — enforcement is partial or off"
+          description: >-
+            The in-process bouncer on the websecure entrypoint polls
+            /v1/decisions every 30s; LAPI has counted no request from it for
+            30 minutes while LAPI itself is up. The plugin fails OPEN on the
+            last known decision set, so traffic keeps flowing and existing
+            bans keep applying — but nothing new is being enforced and an
+            unban will not take effect. Check the traefik pods for
+            `[crowdsec-bouncer] action=refresh-failed`, and that the plugin
+            loaded at all: one broken Traefik plugin disables ALL of them, so
+            confirm `Plugins loaded.` lists crowdsec.
+      # Network IDS phase 3 (docs/runbooks/network-ids.md). The OPNsense
+      # agent heartbeats every 30s, so 15 minutes with no request from it
+      # while LAPI is up means the box stopped reporting Suricata alerts.
+      - alert: CrowdSecOpnsenseAgentSilent
+        expr: ((sum(increase(cs_lapi_machine_requests_total{machine="opnsense-edge"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "OPNsense's CrowdSec agent has not talked to LAPI for 15m: Suricata and firewall detections are not arriving"
+          description: >-
+            Check `service crowdsec status` and /var/log/crowdsec/crowdsec.log
+            on OPNsense (ssh root@10.0.10.1), and that 10.0.20.210:8080 answers.
+      # The Sofia Flint, the perimeter firewall, enforces the bans since
+      # 2026-12-15 (docs/plans/2026-12-15-sofia-perimeter-firewall.md):
+      # the ban mirror pulls them from LAPI, sofia-bans on the Flint pulls
+      # the ban and C2 mirrors every 60 s and Feodo Tracker every hour, and reports the
+      # last good download of each (sofia_blocklists.lua). A failed or
+      # refused download keeps the old set, so these mean "stale", not
+      # "open".
+      - alert: CrowdSecBanMirrorNotPulling
+        expr: ((sum(increase(cs_lapi_bouncer_requests_total{bouncer=~"banmirror.*"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "The ban mirror has not pulled decisions for 15m: the Sofia Flint's ban sets are going stale"
+          description: >-
+            Deployment crowdsec/crowdsec-ban-mirror (stacks/crowdsec
+            blocklist_mirrors.tf) on 10.0.20.216, which the Flint reads
+            every 60 s.
+      - alert: FlintSofiaBanListStale
+        expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="ban"})) > 600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="ban"}) and on() (max(up{job="flint-sofia"}) == 1))
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "The Sofia Flint has not loaded the CrowdSec ban list for over 10 minutes: new bans are not dropped at the perimeter"
+          description: >-
+            On 192.168.1.1: `logread -e sofia-bans` says why (a download
+            that failed, or one refused for holding under half the set);
+            `/etc/init.d/sofia-bans running`; and that
+            `curl http://10.0.20.216:41412/security/blocklist` answers.
+            After a GL firmware upgrade, the hourly router-provision pipeline
+            reinstalls the service (scripts/sofia-flint/provision.sh).
+      - alert: FlintSofiaC2ListStale
+        expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"})) > 600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"}) and on() (max(up{job="flint-sofia"}) == 1))
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "The Sofia Flint has not loaded the CrowdSec C2 list for over 10 minutes: new C2 blocks are not enforced"
+          description: >-
+            On 192.168.1.1: `logread -e sofia-bans` says why, and
+            `curl http://10.0.20.212:41412/security/blocklist` must answer
+            200, or 404 "no decisions available". The mirror admits
+            192.168.1.1 only (stacks/crowdsec blocklist_mirrors.tf).
+      - alert: FlintSofiaFeodoListStale
+        expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"})) > 3 * 3600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"}) and on() (max(up{job="flint-sofia"}) == 1))
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "The Sofia Flint has not loaded Feodo Tracker's C2 list for over 3 hours"
+          description: >-
+            `logread -e sofia-bans` on 192.168.1.1. The list comes from
+            https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt.
+      - alert: CrowdSecC2MirrorNotPulling
+        expr: ((sum(increase(cs_lapi_bouncer_requests_total{bouncer=~"c2mirror.*"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "The C2 blocklist mirror has not pulled decisions for 15m: the Sofia Flint's C2 sets are going stale"
+          description: >-
+            Deployment crowdsec/crowdsec-c2-mirror (stacks/crowdsec
+            blocklist_mirrors.tf) on 10.0.20.212, which the Flint reads
+            every 60 s.
+      # CrowdSec AppSec (ADR-0027): the Traefik bouncer asks these pods about
+      # each request before it reaches the backend. The plugin fails open
+      # when they are down, so an outage here means inspection is OFF, not
+      # that traffic stops. The plugin's own signals (breaker trips, blocks,
+      # added latency) are Loki rules in loki.tf.
+      - alert: CrowdSecAppsecDown
+        expr: (count(up{job="crowdsec-appsec"} == 1) or on() vector(0)) < 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} of 2 CrowdSec AppSec pods are up — request inspection is reduced or off"
+          description: >-
+            The Traefik bouncer fails open, so requests keep flowing, but
+            with no AppSec pod nothing is inspected and the bouncer's
+            breaker will be tripping (see CrowdSecAppsecBreakerOpen).
+            `kubectl -n crowdsec get pods -l type=appsec` and the pod logs;
+            a pod that answers 401 to everything has lost LAPI.
+      - alert: CrowdSecAppsecMemoryHigh
+        expr: max by (pod) (container_memory_working_set_bytes{namespace="crowdsec",container="crowdsec-appsec"}) / on(pod) group_left max by (pod) (kube_pod_container_resource_limits{namespace="crowdsec",container="crowdsec-appsec",resource="memory"}) > 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AppSec pod {{ $labels.pod }} is at {{ $value | humanizePercentage }} of its memory limit"
+          description: >-
+            An OOMKill restarts the pod; the other replica and the bouncer's
+            fail-open cover it, but a pod that keeps climbing is a load or
+            rule problem. Check request volume (cs_appsec_reqs_total).
+      # Traefik regressions to watch since the AppSec check went in. The
+      # check adds an outbound call per request inside the Traefik process.
+      # ContainerOOMKilled and PodCrashLooping already cover hard failures
+      # fleet-wide; these catch the slower ones.
+      - alert: TraefikMemoryHigh
+        expr: max by (pod) (container_memory_working_set_bytes{namespace="traefik",container="traefik"}) / on(pod) group_left max by (pod) (kube_pod_container_resource_limits{namespace="traefik",container="traefik",resource="memory"}) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traefik pod {{ $labels.pod }} is at {{ $value | humanizePercentage }} of its 2560Mi memory limit"
+          description: >-
+            The 7-day peak before the AppSec check (2026-10-02) was 306 MiB.
+            If this follows an AppSec change, suspect the bouncer's body
+            handling first: the plugin should never hold more than 64 KiB per
+            request. Flip appsecEnabled to false in
+            stacks/traefik/modules/traefik/middleware.tf to rule it out; that
+            is a dynamic reload, no restart.
+      - alert: TraefikRestarting
+        # `and ... offset 30m` limits this to pods that already existed 30m
+        # ago. A brand-new pod sometimes fails its first liveness probe
+        # before it prints anything and comes up on the second start (seen
+        # 2026-09-28 and on the 2026-10-02 rollout), which would otherwise
+        # fire this on every rollout.
+        expr: increase(kube_pod_container_status_restarts_total{namespace="traefik",container="traefik"}[30m]) > 0 and on(pod) kube_pod_container_status_restarts_total{namespace="traefik",container="traefik"} offset 30m
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Established Traefik pod {{ $labels.pod }} restarted in the last 30m"
+          description: >-
+            Check `kubectl -n traefik logs <pod> --previous` and
+            last_terminated_reason. If it follows an AppSec change, flip
+            appsecEnabled to false in stacks/traefik/modules/traefik/middleware.tf
+            to rule the AppSec check out.
+      - alert: KyvernoDown
+        expr: (kube_deployment_status_replicas_available{namespace="kyverno", deployment="kyverno-admission-controller"} or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kyverno admission controller down — policy enforcement disabled"
+      - alert: SealedSecretsDown
+        expr: (kube_deployment_status_replicas_available{namespace="sealed-secrets", deployment="sealed-secrets"} or on() vector(0)) < 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sealed Secrets controller down — new secrets can't be decrypted"
+      - alert: WoodpeckerDown
+        expr: (kube_statefulset_status_replicas_ready{namespace="woodpecker", statefulset="woodpecker-server"} or on() vector(0)) < 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Woodpecker CI server down — CI/CD pipelines not running"
+      # buildkitd builds every image of the homelab fallback runner
+      # (stacks/woodpecker/buildkitd.tf). Those workflows have no other
+      # builder on purpose, so while it is down every fallback image build
+      # fails.
+      - alert: BuildkitdDown
+        expr: (kube_deployment_status_replicas_available{namespace="woodpecker", deployment="buildkitd"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "buildkitd down: image builds on the homelab fallback runner fail"
+          description: "kubectl -n woodpecker describe deploy/buildkitd; kubectl -n woodpecker logs deploy/buildkitd. Private repos build here once GitHub's monthly minutes are used up (docs/architecture/ci-cd.md, Routing builds through Woodpecker)."
+      # BuildKit GC holds the cache under 40 GB of the 60Gi volume (67%).
+      # Above 85% the GC is not keeping up or its config was lost.
+      - alert: BuildkitdCacheNotCollected
+        expr: kubelet_volume_stats_used_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} / kubelet_volume_stats_capacity_bytes{namespace="woodpecker", persistentvolumeclaim="buildkitd-cache"} > 0.85
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "buildkitd cache volume {{ $value | humanizePercentage }} full; its GC should hold it under 67%"
+          description: "kubectl -n woodpecker exec deploy/buildkitd -- buildctl du; check the [worker.oci] GC settings in the buildkitd-config ConfigMap (stacks/woodpecker/buildkitd.tf). buildctl prune frees it at once; the cache is rebuildable."

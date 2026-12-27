@@ -18,7 +18,7 @@ resource "kubernetes_namespace" "rybbit" {
     name = "rybbit"
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

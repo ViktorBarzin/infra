@@ -59,10 +59,12 @@ _VALUE_FLAGS = frozenset({
     "--version", "--set", "--set-string", "--set-file", "--repo", "-p", "--patch",
     "--type", "--pod-selector", "--chunk-size", "--description", "--post-renderer"})
 _KUBECTL_MUTATING = frozenset({"delete", "scale", "drain", "cordon"})
-# `homelab restart hold|release` acts on restart groups 2 to 4 unless it names
+# `homelab restart hold|release` acts on restart groups 2 and 3 unless it names
 # namespaces (restart_model.go holdable); `homelab maintenance start|end` on
 # each Deployment that maintenance-apps.yaml does not exclude.
-_HELD_GROUPS = ("2-must-have", "3-user-facing", "4-nice-to-have")
+# The last three are the four-group values from before 2026-12-27, which the
+# CLI still reads until every namespace is relabelled (group.legacy-values).
+_HELD_GROUPS = ("2-user-facing", "3-nice-to-have", "2-must-have", "3-user-facing", "4-nice-to-have")
 _WIDE_VERBS = {("restart", "hold"): "stops", ("restart", "release"): "starts again",
                ("maintenance", "start"): "may move", ("maintenance", "end"): "moves back"}
 _MAINTENANCE_LIST = "maintenance-apps.yaml"
@@ -304,7 +306,7 @@ def node_namespaces(node: str, limit: float) -> list[str]:
 
 
 def held_namespaces(limit: float) -> list[str]:
-    """Namespaces a full `homelab restart hold` holds: groups 2 to 4, never p-*."""
+    """Namespaces a full `homelab restart hold` holds: groups 2 and 3, never p-*."""
     names = _kubectl_words(["get", "namespaces", "-l", f"restart-group in ({','.join(_HELD_GROUPS)})",
                             "-o", "jsonpath={.items[*].metadata.name}"], limit)
     return [n for n in names if not n.startswith("p-")]
@@ -601,7 +603,7 @@ def main() -> int:
     wide_sets = []
     for sub, verb in _unique_pairs(targets.wide):
         if sub == "restart":
-            members, scope = held_namespaces(lookup_limit()), "restart groups 2 to 4"
+            members, scope = held_namespaces(lookup_limit()), "restart groups 2 and 3"
         else:
             members = moved_namespaces(where, lookup_limit())
             scope = ("each namespace with a Deployment that maintenance-apps.yaml does not "

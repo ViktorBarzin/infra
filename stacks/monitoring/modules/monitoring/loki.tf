@@ -1767,7 +1767,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # SA deleting Secrets or ConfigMaps still fires.
             # system:kube-scheduler deleting PODS is also excluded (2026-12-27):
             # those deletes are preemption, the designed load-shedding step
-            # (tier-4-aux and lower pods make room for protected pods when a
+            # (nice-to-have, ci and guest pods make room for protected pods when a
             # node leaves; see ClusterCannotTolerateNonGpuNodeLoss, which is the
             # capacity alert for it). On 12-27 a manual drain of k8s-node5
             # (10:20-10:40) made the scheduler preempt 6-25 pods/60s across ~30
@@ -1916,7 +1916,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # crowdsec-bouncer-plugin) runs under Yaegi, where Prometheus
               # counters are not cheaply available, so its decisions are
               # structured log lines and this is where they are alerted on.
-              # Liveness lives in prometheus_chart_values.tpl instead
+              # Liveness lives in alert_rules/infrastructure-health.yaml instead
               # (CrowdSecL7BouncerNotPolling, off LAPI's per-bouncer counter).
               #
               # Fail-open means a LAPI outage is NOT an availability incident —

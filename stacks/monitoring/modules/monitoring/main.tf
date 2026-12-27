@@ -23,7 +23,7 @@ resource "kubernetes_namespace" "monitoring" {
       "istio-injection" : "disabled"
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "2-must-have"
+      "restart-group"                    = "2-user-facing"
     }
   }
   lifecycle {

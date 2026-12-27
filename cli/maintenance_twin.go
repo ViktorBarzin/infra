@@ -214,8 +214,8 @@ const mtSablierLabel = "sablier."
 
 // mtTwinDeployment copies the live Deployment and applies design section 4:
 // placement on the Precision, public resolvers, hostAliases for the Island
-// and the moved siblings (twin.names), and the tier's PriorityClass
-// (tier.classes).
+// and the moved siblings (twin.names), and no priority of its own: Kyverno
+// gives the Twin its namespace's restart-group class (twin.class-from-group).
 func mtTwinDeployment(src mtSource, p mtPrecision) appsv1.Deployment {
 	app := src.App
 	orig := src.Deployment.DeepCopy()
@@ -265,7 +265,7 @@ func mtTwinDeployment(src mtSource, p mtPrecision) appsv1.Deployment {
 		Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndots}},
 	}
 	s.HostAliases = append(s.HostAliases, corev1.HostAlias{IP: src.NodeIP, Hostnames: mtTwinHostnames(src)})
-	s.PriorityClassName = mtTierClass(app.Tier)
+	s.PriorityClassName = ""
 	s.Priority = nil
 	s.PreemptionPolicy = nil
 	return dep

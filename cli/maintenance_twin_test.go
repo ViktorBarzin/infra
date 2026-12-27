@@ -236,31 +236,20 @@ func mtRenamedEnv(env []corev1.EnvVar) []corev1.EnvVar {
 	return out
 }
 
-// tier.classes: each Twin carries its tier's PriorityClass, with no
-// priority value or policy of its own, so Kyverno's tier class does not
-// replace it.
-func TestMaintenance_TierClasses_PerTier(t *testing.T) {
-	for _, c := range []struct {
-		ns, deploy string
-		tier       mtTier
-		class      string
-	}{
-		{"authentik", "goauthentik-server", mtTierIsland, "maintenance-island"},
-		{"orders", "api", mtTierUserFacing, "maintenance-user-facing"},
-		{"orders", "mailer", mtTierInternal, "maintenance-internal"},
-	} {
-		src := mtFixtureSource(t, c.ns, c.deploy)
-		src.App.Tier = c.tier
-		src.Deployment.Spec.Template.Spec.PriorityClassName = "tier-1-cluster"
-		p := int32(5)
-		src.Deployment.Spec.Template.Spec.Priority = &p
-		never := corev1.PreemptNever
-		src.Deployment.Spec.Template.Spec.PreemptionPolicy = &never
-		tw, _ := mtBuild(t, src)
-		s := tw.Deployment.Spec.Template.Spec
-		if s.PriorityClassName != c.class || s.Priority != nil || s.PreemptionPolicy != nil {
-			t.Errorf("%s/%s (%s): class %q priority %v policy %v", c.ns, c.deploy, c.tier, s.PriorityClassName, s.Priority, s.PreemptionPolicy)
-		}
+// twin.class-from-group: a Twin carries no priority of its own, even when
+// the source Deployment names a class, so Kyverno gives it its namespace's
+// restart-group class and its reject rule does not refuse the pod.
+func TestMaintenance_TwinClassFromGroup_NoOwnClass(t *testing.T) {
+	src := mtFixtureSource(t, "orders", "api")
+	src.Deployment.Spec.Template.Spec.PriorityClassName = "tier-1-cluster"
+	p := int32(5)
+	src.Deployment.Spec.Template.Spec.Priority = &p
+	never := corev1.PreemptNever
+	src.Deployment.Spec.Template.Spec.PreemptionPolicy = &never
+	tw, _ := mtBuild(t, src)
+	s := tw.Deployment.Spec.Template.Spec
+	if s.PriorityClassName != "" || s.Priority != nil || s.PreemptionPolicy != nil {
+		t.Errorf("class %q priority %v policy %v", s.PriorityClassName, s.Priority, s.PreemptionPolicy)
 	}
 }
 

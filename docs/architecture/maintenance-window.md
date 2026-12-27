@@ -1,8 +1,8 @@
 # Maintenance window
 
-A **Maintenance window** keeps as much of the homelab running as fits while the Sofia R730 is off. `homelab maintenance check` and `start` work out the moved set from the live cluster: every Deployment that the exclude list does not name and that passes the move rules, workers included. `start` moves each **Moved app** to the **Island** on the Dell Precision in London, as a **Twin** of its live Deployment, with the PriorityClass of its **Island tier**. `homelab maintenance end` moves the data back. Every host that stays in Sofia shows its **Saved pages** through the outage Worker.
+A **Maintenance window** keeps as much of the homelab running as fits while the Sofia R730 is off. `homelab maintenance check` and `start` work out the moved set from the live cluster: every Deployment that the exclude list does not name and that passes the move rules, workers included. `start` moves each **Moved app** to the **Island** on the Dell Precision in London, as a **Twin** of its live Deployment. Kyverno gives each Twin its namespace's restart-group class (ADR-0066). `homelab maintenance end` moves the data back. Every host that stays in Sofia shows its **Saved pages** through the outage Worker.
 
-Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are ADR-0053 (the Island) and ADR-0055 (the exclude list, the tiers, and Authentik on the Island), which amends it. The first design, with the reasons for each detail, is `docs/plans/2026-12-21-planned-maintenance-failover-design.md`; where it describes one allow list, ADR-0055 replaces it. The requirements and their IDs are in `specs/005-maintenance-window/spec.md`. The operator steps are in `docs/runbooks/maintenance-window.md`.
+Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are ADR-0053 (the Island) and ADR-0055 (the exclude list and Authentik on the Island), which amends it. ADR-0066 replaced ADR-0055's Island tiers with the restart group. The first design, with the reasons for each detail, is `docs/plans/2026-12-21-planned-maintenance-failover-design.md`; where it describes one allow list, ADR-0055 replaces it. The requirements and their IDs are in `specs/005-maintenance-window/spec.md`. The operator steps are in `docs/runbooks/maintenance-window.md`.
 
 ```
                  Cloudflare edge
@@ -30,7 +30,7 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 | The verbs | `cli/`, files `maintenance_*.go` and `cmd_maintenance_*.go`. `homelab maintenance check` is read; `start`, `end`, `abort` and `purge` are write |
 | The moved-set walk | `cli/maintenance_set.go` |
 | The gate | `scripts/maintenance-gate.py`, called by `scripts/tg` and by `scripts/first-party-deploy.sh` |
-| Namespace `island`, PriorityClasses `maintenance-island`, `maintenance-user-facing`, `maintenance-internal` | `stacks/opportunistic-nodes/island.tf` |
+| Namespace `island`, restart group `1-critical` | `stacks/opportunistic-nodes/island.tf` |
 | Host-namespace exclusion | `stacks/kyverno/modules/kyverno/security-policies.tf`, `deny-host-namespaces` only |
 | Twin volume path | `stacks/local-path/main.tf`, `nodePathMap` entry for `dell-worker` |
 | Kubelet eviction override | `playbooks/host_vars/dell-worker.yml`, `kubelet_node_overrides`, merged by `playbooks/k8s-node-tuning.yml` |
@@ -40,7 +40,7 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 
 ## The list
 
-`maintenance-apps.yaml` names what stays, never what moves (**list.excludes**). It has six sections.
+`maintenance-apps.yaml` names what stays, never what moves (**list.excludes**). It has five sections.
 
 | Section | Holds |
 |---|---|
@@ -49,11 +49,10 @@ Terms in bold are in `GLOSSARY.md`, under "Sites and backups". The decisions are
 | `tunnels` | per tunnel: the Sofia cloudflared `namespace`, `deployment`, token `secret` and `key`, the island connector's `metrics_port`, and the `domains` it serves. A host belongs to a tunnel when it is one of the domains or under one |
 | `exclude` | entries `{namespace, deployment?, reason}`. Without `deployment` the whole namespace stays. Platform namespaces are entries with reason `platform` |
 | `absent` | the **Absent services**. `shared` applies to every app, `namespaces.<ns>` to one namespace. A name is a host, a `<service>.<namespace>` name, `ns:<namespace>` for every Service of a namespace, or an IP address |
-| `tiers` | `user_facing` and `internal`: namespaces whose **Island tier** differs from the rule |
 
 The Cloudflare account email is not in the list. The CLI reads `cloudflare_email` from `config.tfvars` at run time. Only the CLI reads the list; the gate does not. Run `homelab maintenance check` to see what moves today. On 2026-12-22, 36 Deployments with public hosts were approved to move, with the headless Deployments of their namespaces (ADR-0055).
 
-The `authentik` namespace is excluded. Its server Deployment, `goauthentik-server`, moves anyway, as an **Island service** in the highest tier. pgbouncer and the outposts stay. The worker does not move either: `start` stops it in Sofia with the server, and `end` starts it again after the server (**island.authentik-no-worker**).
+The `authentik` namespace is excluded. Its server Deployment, `goauthentik-server`, moves anyway, as an **Island service**, first in start order. pgbouncer and the outposts stay. The worker does not move either: `start` stops it in Sofia with the server, and `end` starts it again after the server (**island.authentik-no-worker**).
 
 ### The move rules
 
@@ -77,17 +76,11 @@ The relational rules repeat until nothing changes, because a Deployment that sta
 
 Hosts come from Ingress rules and from the `Host(...)` matches of Traefik IngressRoutes (**move.hosts**). A host outside every tunnel's domains is noted, and the Island does not serve it. When a moved Deployment shares a host with one that stays, the host still moves, and `island-proxy` answers 503 on the staying Deployment's paths (**move.partial-host**).
 
-### Island tiers
+### Priority and start order
 
-Each Twin carries the PriorityClass of its tier (**tier.classes**). All three classes preempt lower ones and sit above `gpu-workload-first` (1300000).
+Neither a Twin nor an Island pod sets a priority class. Kyverno fills each pod's class from its namespace's restart group (ADR-0066), and the CLI clears any class the live Deployment names (**twin.class-from-group**). A Twin runs in its source namespace, so it gets the class its app has in Sofia. Namespace `island` is in group `1-critical`, so the Island pods get the critical class. A Twin of a group 1 app has equal priority and cannot preempt them.
 
-| Tier | PriorityClass | Value | Who |
-|---|---|---|---|
-| island | `maintenance-island` | 1500000 | the Island pods and the Authentik server Twin |
-| user-facing | `maintenance-user-facing` | 1450000 | a Deployment with an anonymous or basic-auth route. A Deployment with no route takes its namespace's routes |
-| internal | `maintenance-internal` | 1400000 | a Deployment whose routes are all Authentik forward auth, or whose namespace has no route |
-
-`tiers.user_facing` and `tiers.internal` in the list override the rule per namespace. `start` creates every Twin and lets the scheduler place them; a higher tier evicts a lower one when the Precision is full (**tier.placement**). Once the R730 is off nothing is scheduled again, so placement is final at `start`.
+`start` creates every Twin and lets the scheduler place them; a higher group evicts a lower one when the Precision is full (**tier.placement**). Once the R730 is off nothing is scheduled again, so placement is final at `start`. The apps run with the Authentik server first, then by restart group, group 1 first and a namespace with no group last, then by namespace and Deployment (**start.db-order**).
 
 ## The Twin
 
@@ -98,7 +91,7 @@ The CLI builds the Twin from the live Deployment with the `k8s.io/api` types. `k
 | Name and labels | `<name>-twin`. The app's labels stay, so the app's Service selects the Twin. The selector and labels add `island-twin: "true"`. `sablier.*` labels are dropped |
 | Dropped annotations | every `reloader.stakater.com/` key, `dependency.kyverno.io/wait-for`, `deployment.kubernetes.io/revision`, `kubernetes.io/change-cause`. Server fields go too |
 | Placement | `nodeSelector` `kubernetes.io/hostname=dell-worker`. Tolerates the node's taints, `unreachable` and `not-ready` with no time limit. Affinity and spread constraints are removed |
-| Shape | 1 replica, strategy Recreate, the PriorityClass of its tier. Memory requests equal limits on every container |
+| Shape | 1 replica, strategy Recreate, no priority class of its own. Memory requests equal limits on every container |
 | Names | `dnsPolicy: None` with the public resolvers and `ndots: 1`. `hostAliases` point the Island names and the moved siblings' Service names at the node IP |
 | Ports | each Service target port gets a hostPort, from 18100 up, apps in name order, then by target port. The ports are kept in the window record |
 | Volumes | each PVC is a `local-path` copy |
@@ -130,19 +123,19 @@ The Island names and the app's **Absent services** pass. A value that is one ema
 
 | Verb | Steps, in order |
 |---|---|
-| `check` | reads only. Prints the moved set with tiers and memory, each Twin with its inline env values printed as `(not printed)`, and each Deployment or namespace that stays with its reason. A moved app that shares a host with a Deployment that stays gets a note naming the paths `island-proxy` closes. Lists window blockers and exits non-zero on any. A Precision that is not Ready, or an open window, is a note, not a blocker |
-| `start` | on a new window, a preflight with `check`'s blockers and a database round-trip check; `marker`, `wake`, `tether-pause`, `island-base`, `island-services`; per app, in tier order, `secret-copies`, `suspend-cronjobs`, `sablier-off`, `scale-down`, `copy-db`, `copy-pvc`, `copy-buckets`, `twin`; then `placement`, `island-edge`, `local-gate`, `sofia-connectors-off`, `public-gate` |
-| `end` | `connectors-back`; per app, in reverse tier order, `twin-down`, `restore-db`, `restore-pvc`, `restore-buckets`, `cleanup-app`; then `island-down`, `marker-clear`, `tether-resume`, `precision-off` |
+| `check` | reads only. Prints the moved set with restart groups and memory, each Twin with its inline env values printed as `(not printed)`, and each Deployment or namespace that stays with its reason. A moved app that shares a host with a Deployment that stays gets a note naming the paths `island-proxy` closes. Lists window blockers and exits non-zero on any. A Precision that is not Ready, or an open window, is a note, not a blocker |
+| `start` | on a new window, a preflight with `check`'s blockers and a database round-trip check; `marker`, `wake`, `tether-pause`, `island-base`, `island-services`; per app, in start order, `secret-copies`, `suspend-cronjobs`, `sablier-off`, `scale-down`, `copy-db`, `copy-pvc`, `copy-buckets`, `twin`; then `placement`, `island-edge`, `local-gate`, `sofia-connectors-off`, `public-gate` |
+| `end` | `connectors-back`; per app, in reverse start order, `twin-down`, `restore-db`, `restore-pvc`, `restore-buckets`, `cleanup-app`; then `island-down`, `marker-clear`, `tether-resume`, `precision-off` |
 | `abort` | `connectors-back`; in reverse start order, `undo-app` for an app that has not finished `copy-db` and `end`'s app steps for the rest; then `end`'s window-wide steps |
 | `purge` | refuses while a window is open; drops every `<db>_prewindow_*` database in Sofia and deletes `/var/lib/state/island` over SSH |
 
 The write verbs hold the presence claim `infra:maintenance-window`. `end`, `abort` and a resumed `start` use the moved set and list saved in the window record, not the file. The runbook explains each step and its failures.
 
-Authentik is first in tier order, so its database copies first, and sign-in is down only while that copy runs. `end` brings it back last, so sign-in stays on its Twin while the other apps restore.
+Authentik is first in start order, so its database copies first, and sign-in is down only while that copy runs. `end` brings it back last, so sign-in stays on its Twin while the other apps restore.
 
 ## The Island
 
-All Island pods are bare Pods in namespace `island` on `dell-worker`, with PriorityClass `maintenance-island` and host networking. A controller could not replace a pod without the API; the kubelet still restarts their containers. `start` creates them and `end` deletes them. Terraform owns only the namespace and the three PriorityClasses (**island.services**).
+All Island pods are bare Pods in namespace `island` on `dell-worker`, with host networking. They set no priority class; Kyverno gives them the critical class of namespace `island`. A controller could not replace a pod without the API; the kubelet still restarts their containers. `start` creates them and `end` deletes them. Terraform owns only the namespace (**island.services**).
 
 | Part | What it is |
 |---|---|
@@ -150,7 +143,7 @@ All Island pods are bare Pods in namespace `island` on `dell-worker`, with Prior
 | `island-garage` | The live Garage image, standalone. Port 3900, data under `/var/lib/state/island/garage` |
 | `island-redis` | The live Redis image on the node IP, port 6379. It starts empty, with no persistence, and no data is copied either way (**island.redis-empty**). It loads Sofia's ACL users, so an app that logs in as its own user still can |
 | `island-proxy` | Caddy, digest-pinned, bound to `127.0.0.1:443` with `tls internal` for `traefik.traefik.svc.cluster.local`. Moved hosts go to their Twins' hostPorts. Other hosts go to Sofia Traefik with a 3 s dial timeout. Answers `/.well-known/maintenance-window` on every moved host with 200 and `maintenance window open since <time>`. It also listens on the node IP on each moved Service port over plain HTTP and routes by Host to the hostPort, so a Twin reaches a moved sibling by its Service name. Those listeners remove client `X-Authentik-*` headers and answer 403 to any caller outside the Calico IPv4 pod pools and the node IP, so a LAN client cannot reach a forward-auth Twin past its guard. They admit the whole pool, not the node's blocks, because Calico gives the Precision another block once about 60 pods run there; during a window the only other pods are London's. `start` stops at `island-services` when there is no enabled IPv4 pod pool |
-| Authentik server Twin | `goauthentik-server`, 1 replica, in namespace `authentik`, highest tier. It serves `authentik.viktorbarzin.me` and the embedded outpost. There is no worker and no outpost controller on the Island, and the Sofia worker is held at 0 for the window (**island.authentik-no-worker**) |
+| Authentik server Twin | `goauthentik-server`, 1 replica, in namespace `authentik`, first in start order. It serves `authentik.viktorbarzin.me` and the embedded outpost. There is no worker and no outpost controller on the Island, and the Sofia worker is held at 0 for the window (**island.authentik-no-worker**) |
 | `island-connector-<tunnel>` | The live cloudflared image with the existing tunnel token, one per tunnel that serves a moved host. `hostAliases` maps `traefik.traefik.svc.cluster.local` to `127.0.0.1` |
 
 The images are copied from the live CNPG Cluster `pg-cluster-v18`, `garage/garage`, the pod behind `redis/redis-master` and `cloudflared/cloudflared`, so they never drift from Sofia. The Caddyfile, `garage.toml` and `pg_hba.conf` are text templates in `.go` files. The devvm rebuild hash covers only `*.go`, `*.js`, `go.mod`, `go.sum` and `ios_assets`.
@@ -189,7 +182,7 @@ The marker is in two stores, so a gate can read it whichever half of the homelab
 | Vault `secret/maintenance` | `active=true`, `started_at`, `state` | `end` writes `active=false`. It does not delete the path |
 | Workers KV, namespace `maintenance-marker`, key `active` | value `true` | the key is deleted |
 
-`state` is JSON: the list as `start` read it, the moved set with tiers and hostPorts, the Twins left Pending, each app's last step, the recorded replicas, the Deployments held at 0 with an app and their replicas (the Authentik worker), the suspended CronJobs and the Sofia connector replicas. `end` and `abort` use that copy, not the file.
+`state` is JSON: the list as `start` read it, the moved set with hostPorts, the Twins left Pending, each app's last step, the recorded replicas, the Deployments held at 0 with an app and their replicas (the Authentik worker), the suspended CronJobs and the Sofia connector replicas. `end` and `abort` use that copy, not the file.
 
 `scripts/maintenance-gate.py` is standard-library Python. While a window may be open it refuses every stack and every deploy (**gate.window-wide**). It reads no list.
 

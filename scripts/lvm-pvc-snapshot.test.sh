@@ -31,7 +31,7 @@ echo "lvs \$*" >>"\$CALLS"
 case "\$*" in
   "pve/data"|"pve/$PVC"|"pve/$SNAP") exit 0 ;;
   "sas/data") exit 5 ;;
-  *"-o data_percent pve/data") echo "  50.00" ;;
+  *"-o data_percent pve/data") echo "  \${DATA_PCT:-50.00}" ;;
   *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" "$CACHE" "$WS" "$RENO" "$MEM" ;;
   *"-o lv_active pve/$PVC") echo "  \${LV_ACTIVE:-}" ;;
   # The node's VM holds the LV open for the first OPEN_POLLS polls, as it did
@@ -79,6 +79,7 @@ STUB
 cat >"$WORK/lvcreate" <<'STUB'
 #!/bin/bash
 echo "lvcreate $*" >>"$CALLS"
+[ -n "${LVCREATE_FAILS:-}" ] && exit 5
 case " $* " in
   *" -s "*"--setautoactivation"*) echo "  Option --setautoactivation is unsupported with snapshots." >&2; exit 3 ;;
 esac
@@ -98,7 +99,7 @@ chmod +x "$WORK"/*
 run() { # <subcommand> [args...] < stdin -> prints the log; leaves $CALLS
   : >"$CALLS"
   rm -f "$CALLS.open"
-  PATH="$WORK:$PATH" CALLS=$CALLS LVM_SNAP_LOCKFILE=$WORK/lock \
+  PATH="$WORK:$PATH" CALLS=$CALLS LVM_SNAP_LOCKFILE=$WORK/lock LVM_SNAP_INVENTORY=$WORK/inv/inventory \
     bash "$HERE/lvm-pvc-snapshot.sh" "$@" 2>&1
   echo "rc=$?"
 }
@@ -123,6 +124,33 @@ grep -q -E "^lvcreate .*($CACHE|$WS)" "$CALLS" \
 grep -q -E "^lvcreate .*($RENO|$MEM)" "$CALLS" \
   && bad "a Renovate or immich-memories cache was snapshotted: $(grep lvcreate "$CALLS")" \
   || ok "the Renovate and immich-memories caches are not snapshotted"
+
+# The run's inventory: daily-backup copies exactly the snapshots one run
+# made, and learns which expected volumes have none. Since 2026-12-27 it no
+# longer picks the newest snapshot per origin, which read two Dec 26
+# Renovate snapshots after their caches were excluded.
+INV=$WORK/inv/inventory
+out=$(run snapshot </dev/null)
+grep -q -P "^run\t[0-9]{8}_[0-9]{4}\t[0-9]+$" "$INV" && ok "inventory: names the run" || bad "inventory: no run line: $(cat "$INV" 2>&1)"
+grep -q -P "^snap\tpve\t$PVC\t${snap_new}$" "$INV" && ok "inventory: lists this run's snapshot" || bad "inventory: $(cat "$INV" 2>&1)"
+grep -q -E "$CACHE|$WS|$RENO|$MEM|_snap_.*_snap_" "$INV" && bad "inventory: lists an excluded volume: $(cat "$INV")" || ok "inventory: no excluded volume"
+grep -q -P "^end\t1$" "$INV" && ok "inventory: ends with its entry count" || bad "inventory: no end line: $(cat "$INV")"
+[ "$(ls "$WORK/inv")" = inventory ] && ok "inventory: no temporary file left" || bad "inventory dir: $(ls "$WORK/inv")"
+[ "$(grep -c '^kubectl get pv' "$CALLS")" = 1 ] && ok "inventory: one PV list per run" || bad "kubectl get pv calls: $(grep -c '^kubectl get pv' "$CALLS")"
+
+out=$(LVCREATE_FAILS=1 run snapshot </dev/null)
+grep -q -P "^failed\tpve\t$PVC\t-$" "$INV" && ok "inventory: a failed snapshot is listed as failed" || bad "inventory after lvcreate failure: $(cat "$INV")"
+
+out=$(DATA_PCT=95.00 run snapshot </dev/null)
+grep -q -P "^nospace\tpve\t$PVC\t-$" "$INV" && ok "inventory: a full pool lists its volumes as nospace" || bad "inventory with full pool: $(cat "$INV") $out"
+[ "$(tail -1 <<<"$out")" = "rc=1" ] && ok "a full pool still fails the run" || bad "full pool rc: $out"
+
+# A run that dies before it finishes leaves no inventory, so daily-backup
+# cannot mistake the previous run's for this one's.
+mkdir -p "$WORK/inv"; printf 'run\told\t1\n' >"$INV"
+out=$(PATH="$WORK:$PATH" CALLS=$CALLS LVM_SNAP_LOCKFILE=$WORK/lock LVM_SNAP_INVENTORY=$INV \
+  timeout -s KILL 5 bash -c 'lvcreate() { kill -9 $$; }; export -f lvcreate; bash "$0" snapshot' "$HERE/lvm-pvc-snapshot.sh" 2>&1)
+[ ! -e "$INV" ] && ok "inventory: a run that dies leaves none" || bad "inventory after a killed run: $(cat "$INV")"
 
 # snapshot.restore-from-inactive: a snapshot is no longer active after a
 # boot, so restore activates it before the swap.

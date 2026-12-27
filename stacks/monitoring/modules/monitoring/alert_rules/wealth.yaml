@@ -1,0 +1,168 @@
+groups:
+  - name: Wealth
+    # The wealth app's job processes (stacks/wealth jobs.tf; wealth repo
+    # src/server/jobs/README.md). The main worker reads the queue state,
+    # failed jobs and connector cards from the database every 30 s, so
+    # these hold across restarts. One household's failing connector is
+    # not here: its card turns red, and it is the household's to fix.
+    rules:
+      - alert: WealthJobsNotRunning
+        # system.schedules completes every 10 minutes while the main
+        # worker runs its cron. No completion in 30 minutes, or no series
+        # at all (the worker is down or not scraped), means no connector,
+        # quote, FX or ledger job is running.
+        expr: |
+          (time() - max(wealth_queue_last_completed_timestamp_seconds{queue="system.schedules"}) > 1800)
+            or absent(wealth_queue_last_completed_timestamp_seconds{queue="system.schedules"})
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's background jobs are not running"
+          description: "The wealth main worker has not completed its 10-minute system.schedules job for over 30 minutes, or exports no queue metrics, so connectors, quotes, FX rates and ledger revalues are not running. Check the pod (kubectl -n wealth get pods -l app=wealth-worker) and its logs (homelab logs query '{namespace=\"wealth\", container=\"jobs\"}'). Design: wealth repo src/server/jobs/README.md."
+      - alert: WealthQueueStuck
+        # A due job no worker has started. Connector jobs are worked one
+        # at a time per queue and take seconds; an hour is a stuck worker.
+        expr: max by (queue) (wealth_queue_oldest_ready_seconds) > 3600
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth queue {{ $labels.queue }} has a job waiting over an hour"
+          description: "The oldest due job on the wealth queue {{ $labels.queue }} has waited over an hour. Its process is down or stuck: engine.fire and engine.sweep are wealth-fire and wealth-sweep, every other queue is wealth-worker (kubectl -n wealth get pods -l component=jobs). Jobs are never retried, so nothing is lost but time."
+      - alert: WealthEngineWorkerDown
+        # The FIRE and Sweep processes work only their queues, so with no
+        # job queued nothing else notices them gone.
+        expr: |
+          sum(up{namespace="wealth", service=~"wealth-(fire|sweep)"}) < 2
+            or absent(up{namespace="wealth", service=~"wealth-(fire|sweep)"})
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "A wealth engine worker is down"
+          description: "wealth-fire or wealth-sweep has not been scraped up for 15 minutes, so FIRE numbers or Sweeps queued for it will wait. Check kubectl -n wealth get pods -l component=jobs and the pod's logs."
+      - alert: WealthSharedJobFailed
+        # A run of a job every household shares (FX rates, quotes, the
+        # ledger revalue, cost-of-living pages) threw or expired. Jobs
+        # are never retried, so the next try is the next scheduled run.
+        # The newest failed job's time comes from pg-boss's table, which
+        # keeps failed jobs 7 to 30 days, so a worker restart does not
+        # clear it. Fires for 26 hours after the last failure, so a daily
+        # job that keeps failing stays one alert.
+        expr: |
+          (time() - max by (queue) (wealth_queue_last_failed_timestamp_seconds{queue=~"market.fx|market.quotes|ledger.revalue|col.refresh"})) < 26 * 3600
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's shared job {{ $labels.queue }} failed"
+          description: "A run of the wealth job {{ $labels.queue }} failed or expired in the last 26 hours. It is shared by every household: market.fx (ECB rates) and market.quotes (Yahoo closes) price every account, ledger.revalue (one job per household) writes the daily values, col.refresh fills the cost-of-living table. The error is in the logs: homelab logs query '{namespace=\"wealth\", container=\"jobs\"} |= \"job failed\"'. A 401, 403 or 429 from ECB or Yahoo is not retried; wait for the next scheduled run. Design: wealth repo src/server/jobs/README.md."
+      - alert: WealthSharedJobStale
+        # The newest completed job per queue, read from pg-boss's table.
+        # Allowed age: market.fx and market.quotes run on weekdays only,
+        # so 26 h Tuesday to Friday (UTC) and 74 h Saturday to Monday,
+        # which covers Friday's run through Monday's; ledger.revalue runs
+        # nightly (26 h); col.refresh on Sundays (7 days + 3 h). The
+        # nightly revalue completion is its fan-out job; a household's
+        # revalue that throws is WealthSharedJobFailed. The absent()
+        # branch covers a worker that reads the queues but finds no
+        # completed fx, quotes or revalue job within pg-boss's retention
+        # (7 to 14 days); col.refresh has none until its first Sunday.
+        # A worker that is down is WealthJobsNotRunning, and a queue
+        # already alerting as failed is not repeated here.
+        expr: |
+          (
+            (time() - max by (queue) (wealth_queue_last_completed_timestamp_seconds{queue=~"market.fx|market.quotes"}))
+              > on() group_left() (vector(26 * 3600) and on() (day_of_week() >= 2 <= 5) or on() vector(74 * 3600))
+            or
+            (time() - max by (queue) (wealth_queue_last_completed_timestamp_seconds{queue="ledger.revalue"})) > 26 * 3600
+            or
+            (time() - max by (queue) (wealth_queue_last_completed_timestamp_seconds{queue="col.refresh"})) > (7 * 24 + 3) * 3600
+            or
+            (
+              (
+                absent(wealth_queue_last_completed_timestamp_seconds{queue="market.fx"})
+                  or absent(wealth_queue_last_completed_timestamp_seconds{queue="market.quotes"})
+                  or absent(wealth_queue_last_completed_timestamp_seconds{queue="ledger.revalue"})
+              )
+                and on() (max(wealth_queue_metrics_scrape_ok) == 1)
+            )
+          )
+            unless on(queue) ALERTS{alertname="WealthSharedJobFailed", alertstate="firing"}
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's shared job {{ $labels.queue }} has not completed on schedule"
+          description: "No {{ $labels.queue }} job has completed within its schedule (market.fx weekdays 17:30 UK, market.quotes weekdays 22:30 UK, ledger.revalue nightly 23:15 UK, col.refresh Sundays 04:20 UK), while the main worker is running. Prices, FX rates or the daily values are going stale for every household. Look for expired or stuck jobs on the queue (homelab k8s db wealth -- \"select state, count(*) from pgboss.job where name = '{{ $labels.queue }}' group by state\") and the worker logs (homelab logs query '{namespace=\"wealth\", container=\"jobs\"}'). Design: wealth repo src/server/jobs/README.md."
+      - alert: WealthEngineJobFailed
+        # A FIRE or Sweep job ran and threw: the engine rejected the Plan
+        # (a schema the solver does not take, a bad withdrawal order) or
+        # the job ran out of time (engine.fire 15 min, engine.sweep 60
+        # min). FIRE numbers then stay stale for that Plan, and a monthly
+        # run that throws for every Plan leaves every household's stale.
+        # Jobs are never retried. Same shape as WealthSharedJobFailed:
+        # the newest failed job's time from pg-boss's table (kept 30
+        # days), read by the main worker, so a restart of any job
+        # process does not clear it.
+        expr: |
+          (time() - max by (queue) (wealth_queue_last_failed_timestamp_seconds{queue=~"engine.fire|engine.sweep"})) < 26 * 3600
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's {{ $labels.queue }} jobs failed"
+          description: "A wealth {{ $labels.queue }} job failed in the last 26 hours (engine.fire solves a Plan's FIRE numbers on save and monthly; engine.sweep runs a Sweep from the Sweeps tab). The Plan's FIRE numbers or Sweep did not update. The error is in the logs: homelab logs query '{namespace=\"wealth\", container=\"jobs\"} |= \"job failed\"'; failed jobs: homelab k8s db wealth -- \"select id, data->>'planId', output from pgboss.job where name = '{{ $labels.queue }}' and state = 'failed' order by created_on desc limit 10\". Jobs are not retried: a save or Solve now runs FIRE again. Design: wealth repo src/server/jobs/README.md."
+      - alert: WealthFireMonthlyStale
+        # Every scheduled Plan (each household's main Plan at least) gets
+        # an engine.fire job on the 1st between 03:00 and 04:59 UK
+        # (syncFireSchedules), so from the 2nd (UTC) on some engine.fire
+        # job must have completed since the month began. The fire queue
+        # keeps completed jobs 30 days, so the newest completion is still
+        # in pg-boss's table. The absent() branch covers a queue with no
+        # completed job at all while the main worker reads the queues.
+        # Not repeated while WealthEngineJobFailed fires for engine.fire.
+        expr: |
+          (
+            (time() - max(wealth_queue_last_completed_timestamp_seconds{queue="engine.fire"}))
+              > on() ((day_of_month() - 1) * 86400 + hour() * 3600 + minute() * 60)
+            or
+            (
+              absent(wealth_queue_last_completed_timestamp_seconds{queue="engine.fire"})
+                and on() (max(wealth_queue_metrics_scrape_ok) == 1)
+            )
+          )
+            and on() (day_of_month() >= 2)
+            unless on() ALERTS{alertname="WealthEngineJobFailed", queue="engine.fire", alertstate="firing"}
+        for: 1h
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's monthly FIRE run has not completed this month"
+          description: "No engine.fire job has completed since the 1st of this month, so the monthly FIRE run (the 1st, 03:00 to 04:59 UK, one job per scheduled Plan) did not run or did not finish, and every household's FIRE numbers are a month old or more. Check the schedules and jobs (homelab k8s db wealth -- \"select name, key, cron from pgboss.schedule where name = 'engine.fire'\" and \"select state, count(*) from pgboss.job where name = 'engine.fire' group by state\"), the wealth-fire pod (kubectl -n wealth get pods -l app=wealth-fire) and the logs (homelab logs query '{namespace=\"wealth\", container=\"jobs\"}'). Design: wealth repo src/server/jobs/README.md."
+      - alert: WealthConnectorKindFailing
+        # One household's failing connector is its red card, not an
+        # alert. This fires while a connector kind has red cards and no
+        # green one: the broker or our connector is broken for every
+        # household that has the kind. wealth_connectors counts the
+        # cards by status from the connectors table, so the alert holds
+        # across worker restarts until a run turns a card green. Only
+        # the latest run of each card counts, so the rule needs no time
+        # window for daily kinds or Fidelity's twice-monthly runs. CSV is
+        # left out: it runs on a member's upload, and a bad file is
+        # theirs to fix.
+        expr: |
+          max by (kind) (wealth_connectors{status="failing", kind!="csv"}) > 0
+            unless on(kind) (max by (kind) (wealth_connectors{status="ok"}) > 0)
+        labels:
+          severity: warning
+          subsystem: wealth
+        annotations:
+          summary: "wealth's {{ $labels.kind }} connector is failing for every household"
+          description: "Every {{ $labels.kind }} connector that has run is failing ({{ $value }} red cards, no green one), so the broker or the connector code is broken for everyone, not one household's credentials. The alert holds until a run turns a card green. Cards: homelab k8s db wealth -- \"select status, last_run_at, last_error from connectors where kind = '{{ $labels.kind }}'\"; runs: homelab k8s db wealth -- \"select status, error_code, error, finished_at from connector_runs where kind = '{{ $labels.kind }}' order by started_at desc limit 20\". Connectors make one attempt per run and stop at the first 401, 403 or 429. Design: wealth repo src/connectors/README.md."

@@ -133,7 +133,7 @@ func TestMaintenance_moveHosts_middlewareClasses(t *testing.T) {
 	}
 	for k, w := range want {
 		if !reflect.DeepEqual(got[k], w) {
-			t.Errorf("tier.classes: middleware %s = %+v, want %+v", k, got[k], w)
+			t.Errorf("island.forward-auth: middleware %s = %+v, want %+v", k, got[k], w)
 		}
 	}
 	// island.forward-auth: a route that chains an IP allow list with

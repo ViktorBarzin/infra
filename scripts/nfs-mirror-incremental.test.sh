@@ -38,7 +38,7 @@ exit 0
 STUB
 cat >"$WORK/bin/curl" <<'STUB'
 #!/bin/bash
-cat >/dev/null
+cat >"$NFS_MIRROR_LOG.metrics"
 exit 0
 STUB
 # The tracker unit: TRACKER_ACTIVE=0 makes it inactive, TRACKER_SINCE is the
@@ -203,6 +203,57 @@ echo quiet >"$SRC/b/quiet"
 run_mirror; rc=$?
 check "nothing logged: exits 0 and walks nothing" [ "$rc" -eq 0 ]
 check "nothing logged: unlogged file not copied" not_on_dst b/quiet
+
+# Only published generations are immutable. Retain the newest common snapshot
+# in the transfer set as the hard-link source for new and recovered runs.
+ch=claude-sessions-backup
+old=full-20261206-000001
+first=snap-20261223-000001
+prev=snap-20261224-000001
+next=snap-20261225-000001
+mkdir -p "$SRC/$ch/$old"
+echo native >"$SRC/$ch/$old/.backup"
+for g in "$first" "$prev"; do
+    mkdir -p "$SRC/$ch/$g"
+    for f in metadata.json metadata.tar parts.tsv; do echo "$g" >"$SRC/$ch/$g/$f"; done
+done
+echo tar >"$SRC/$ch/$first/a.tar"
+ln "$SRC/$ch/$first/a.tar" "$SRC/$ch/$prev/a.tar"
+mkdir -p "$SRC/cloud-buckets"
+echo receipt > "$SRC/cloud-buckets/.wrongmove-images"
+touch "$DST/.force-full-sync"
+run_mirror --full
+check "inventory cache stays on NFS" not_on_dst cloud-buckets/.wrongmove-images
+check "mirror never consumes the NAS reconciliation request" on_dst .force-full-sync
+rm -f "$DST/.force-full-sync"
+mkdir "$WORK/nas"
+rsync -rltH "$DST/$ch" "$WORK/nas/"
+mkdir -p "$SRC/$ch/$next"
+for f in metadata.json metadata.tar parts.tsv; do echo "$next" >"$SRC/$ch/$next/$f"; done
+ln "$SRC/$ch/$prev/a.tar" "$SRC/$ch/$next/a.tar"
+echo delta >"$SRC/$ch/$next/b.tar"
+: >"$DST/.changed-files"
+changed "$ch/$next"
+run_mirror
+check "only the two confirmed old generations were skipped" grep -q 'skipped 2 immutable' "$WORK/log"
+check "snapshot links to its predecessor" test "$DST/$ch/$prev/a.tar" -ef "$DST/$ch/$next/a.tar"
+check "manifest keeps donor" grep -Fxq "$ch/$prev/a.tar" "$DST/.changed-files"
+check "manifest keeps new file" grep -Fxq "$ch/$next/b.tar" "$DST/.changed-files"
+check "mirror reports actual payload" grep -qx "nfs_mirror_literal_bytes $(( 3 * (${#next} + 1) + 6 ))" "$WORK/log.metrics"
+rsync -rltH --files-from="$DST/.changed-files" "$DST/" "$WORK/nas/"
+check "NAS keeps the same link group" test "$WORK/nas/$ch/$first/a.tar" -ef "$WORK/nas/$ch/$next/a.tar"
+check "NAS matches a full pass" test -z "$(rsync -rlHcin --delete "$SRC/$ch/" "$WORK/nas/$ch/")"
+rm "$DST/$ch/$old/.backup"
+changed "$ch/$old"
+run_mirror
+check "lost marker invalidates the checkpoint" on_dst "$ch/$old/.backup"
+mv "$SRC/$ch/$first" "$WORK/expired"
+touch "$STATE/manifest-pending"
+changed "$ch/$first"
+run_mirror
+check "retention still removes expired directories" not_on_dst "$ch/$first"
+check "interruption before manifest publication forces NAS reconciliation" on_dst .force-full-sync
+check "clean finish closes the handoff" test ! -f "$STATE/manifest-pending"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

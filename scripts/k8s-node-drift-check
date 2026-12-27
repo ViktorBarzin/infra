@@ -28,7 +28,7 @@
 # HOW IT REACHES SLACK
 # --------------------
 # It pushes gauges to the Prometheus pushgateway (NodePort 30091 on k8s-master).
-# Five rules in stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl
+# Five rules in stacks/monitoring/modules/monitoring/alert_rules/node-runtime-health.yaml
 # read them -- K8sNodeConfigDrift, K8sNodeKubeletTuneDrift, K8sNodeDriftCheckStale,
 # K8sNodeDriftCheckNeverRun, K8sNodeDriftCheckFailing -- and Alertmanager routes
 # `severity: warning` to the `slack-warning` receiver, which posts to #alerts with

@@ -422,14 +422,14 @@ esac
 
 @pytest.mark.parametrize("command,verb", [("homelab restart hold --auto-release", "stops"),
                                           ("homelab restart release", "starts again")])
-def test_hook_triggers_restart_hold_and_release_name_groups_2_to_4(
+def test_hook_triggers_restart_hold_and_release_name_groups_2_and_3(
         command: str, verb: str, server: GraphServer, env: dict[str, str], tmp_path: Path) -> None:
     """hook.triggers, hook.note: `homelab restart hold|release` acts on every
-    namespace labelled restart-group 2 to 4 (p-* is never held). The note names
+    namespace labelled restart-group 2 or 3 (p-* is never held). The note names
     them and lists the Services outside them that depend on them."""
     env, log = fake_kubectl(tmp_path, env, "redis nextcloud immich forgejo p-fleet-boot", "")
     text = note(command, env)
-    assert f"{verb} 4 namespaces (restart groups 2 to 4): forgejo, immich, nextcloud, redis." in text
+    assert f"{verb} 4 namespaces (restart groups 2 and 3): forgejo, immich, nextcloud, redis." in text
     assert "2 Services outside them depend on them:" in text
     listed = re.findall(r"^- (\S+): ", text, re.MULTILINE)
     assert listed == ["traefik", "authentik"]
@@ -438,7 +438,7 @@ def test_hook_triggers_restart_hold_and_release_name_groups_2_to_4(
     assert "3 more Services depend on those (second hop)." in text
     assert re.search(r"Graph age: \d+[dhm]", text)
     args = log.read_text()
-    assert "get namespaces -l restart-group in (2-must-have,3-user-facing,4-nice-to-have)" in args
+    assert "get namespaces -l restart-group in (2-user-facing,3-nice-to-have,2-must-have,3-user-facing,4-nice-to-have)" in args
 
 
 def test_hook_targets_restart_hold_of_named_namespaces(

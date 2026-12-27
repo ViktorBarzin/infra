@@ -21,23 +21,6 @@ variable "kube_config_path" {
   sensitive = true
 }
 
-# MySQL static application users (not rotated by Vault DB engine; baked into
-# each app's config). Codified here so future MySQL rebuilds cannot silently
-# drop them.
-variable "mysql_forgejo_password" {
-  type      = string
-  ephemeral = true
-}
-variable "mysql_roundcubemail_password" {
-  type      = string
-  ephemeral = true
-}
-# FreshRSS keeps this one in data/config.php on its PVC.
-variable "mysql_freshrss_password" {
-  type      = string
-  ephemeral = true
-}
-
 resource "kubernetes_namespace" "dbaas" {
   metadata {
     name = "dbaas"
@@ -437,69 +420,6 @@ resource "kubernetes_service" "mysql_v26" {
   }
 }
 
-# MySQL static application users — not rotated by Vault DB engine.
-# Each app stores its password in its own config (forgejo app.ini, roundcube
-# ROUNDCUBEMAIL_DB_PASSWORD env). During the 2026-04-16 InnoDB Cluster →
-# standalone migration these users were accidentally dropped and recreated with
-# mismatched passwords; this block codifies them so a future rebuild cannot
-# silently break the apps.
-#
-# Pattern matches `null_resource.pg_terraform_state_db` below (local-exec into
-# the DB pod). The provisioner runs CREATE IF NOT EXISTS + ALTER USER. The
-# passwords are ephemeral, so no trigger sees a change in Vault: after
-# changing one, bump its password_version and apply, and the provisioner sets
-# the new password. The user/database triggers re-run if identifiers change.
-locals {
-  mysql_static_users = {
-    forgejo = {
-      database         = "forgejo"
-      password_version = 1
-    }
-    roundcubemail = {
-      database         = "roundcubemail"
-      password_version = 1
-    }
-    # The freshrss user was missing on mysql-standalone and therefore on
-    # mysql-v26 too; FreshRSS feed refresh had failed with error 1045 since
-    # 2026-07-07 while the freshrss schema and its data stayed intact.
-    freshrss = {
-      database         = "freshrss"
-      password_version = 1
-    }
-  }
-  # Ephemeral, so it cannot sit in the for_each map above.
-  mysql_static_passwords = {
-    forgejo       = var.mysql_forgejo_password
-    roundcubemail = var.mysql_roundcubemail_password
-    freshrss      = var.mysql_freshrss_password
-  }
-}
-
-resource "null_resource" "mysql_static_user" {
-  for_each = local.mysql_static_users
-
-  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
-
-  triggers = {
-    username         = each.key
-    database         = each.value.database
-    password_version = each.value.password_version
-    instance         = local.mysql_active
-  }
-
-  provisioner "local-exec" {
-    command = <<EOT
-kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas ${local.mysql_active}-0 -c mysql -- sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<'SQL'
-CREATE DATABASE IF NOT EXISTS `${each.value.database}`;
-CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
-ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
-GRANT ALL PRIVILEGES ON `${each.value.database}`.* TO '${each.key}'@'%';
-FLUSH PRIVILEGES;
-SQL
-EOT
-  }
-}
-
 # =============================================================================
 # mysqld_exporter for the active MySQL
 # =============================================================================
@@ -828,7 +748,7 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
                   if mysqldump -u root --host $H --single-transaction --set-gtid-purged=OFF --routines --events "$db" | gzip -9 > "$out.part" && mv "$out.part" "$out"; then
                     ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part" "$out"
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part"
                   fi
                 done
 
@@ -2607,15 +2527,20 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 # nothing that copies /backup sees a dump still being written:
                 # nfs-mirror skips *.part (scripts/nfs-mirror.sh). On 2026-12-27 it
                 # started while this job still wrote wrongmove's dump in place.
-                pg_dumpall --globals-only -h postgresql.dbaas -U postgres | gzip -9 > /backup/globals_$now.sql.gz.part
+                # A failed or empty globals dump fails the job before rotation,
+                # so the last good globals file is never pruned.
+                if ! pg_dumpall --globals-only -h postgresql.dbaas -U postgres | gzip -9 > /backup/globals_$now.sql.gz.part \
+                  || [ "$(gzip -dc /backup/globals_$now.sql.gz.part | wc -c)" -eq 0 ]; then
+                  rm -f /backup/globals_$now.sql.gz.part; echo "globals dump failed or empty"; exit 1
+                fi
                 mv /backup/globals_$now.sql.gz.part /backup/globals_$now.sql.gz
                 mkdir -p /backup/per-db /backup/cloud-per-db
                 install -d -o 999 -g 999 -m 0750 /backup/cloud-manual
                 dbs=$(psql -h postgresql.dbaas -U postgres -t -A -c \
                   "SELECT datname FROM pg_database WHERE datistemplate = false AND datname != 'postgres' ORDER BY datname;")
-                total=0; ok=0; failed=0
+                total=0; ok=0; failed=0; ok_dirs=" "; listed=" "
                 for db in $dbs; do
-                  total=$((total + 1))
+                  total=$((total + 1)); listed="$listed$db "
                   case "$db" in
                     p_*) dir="/backup/cloud-per-db/$db" ;;
                     *) dir="/backup/per-db/$db" ;;
@@ -2626,14 +2551,21 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                   out="$dir/dump_$now.dump"
                   if [ "$db" = terraform_state ]; then
                     out="$out.age"
-                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"; }
+                    # age can emit a header even for zero input. Verify the
+                    # archive signature in the pipe without staging plaintext.
+                    dump() {
+                      pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | {
+                        IFS= read -r -N5 magic && [ "$magic" = PGDMP ] && printf '%s' "$magic" && cat
+                      } | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"
+                    }
                   else
                     dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
                   fi
-                  if dump > "$out.part" && mv "$out.part" "$out"; then
-                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
+                  # An empty file with exit 0 counts as a failure.
+                  if dump > "$out.part" && [ -s "$out.part" ] && mv "$out.part" "$out"; then
+                    ok=$((ok + 1)); ok_dirs="$ok_dirs$dir "; echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part" "$out"
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part"
                   fi
                 done
                 # Rotate. Every dump keeps retention_days. wrongmove keeps
@@ -2648,10 +2580,24 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +$retention_days -delete
                 find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +$retention_days -delete
                 find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +$retention_days -delete
-                find /backup/per-db -name "dump_*.dump*" -type f -mtime +$retention_days -delete
-                find /backup/per-db/wrongmove -name "dump_*.dump*" -type f -mtime +$wrongmove_retention_days -delete
-                # Same retention_days for Cloud's nightly and on-demand dumps.
-                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +$retention_days -delete
+                # A database's dumps are pruned only on a night it dumped, so a
+                # failed or empty dump never costs its last good one. A directory
+                # whose database is gone is pruned as before, unless the list came
+                # back empty. Same retention_days for Cloud's nightly dumps.
+                for dir in /backup/per-db/* /backup/cloud-per-db/*; do
+                  [ -d "$dir" ] || continue
+                  db=$${dir##*/}
+                  case "$ok_dirs" in
+                    *" $dir "*) ;;
+                    *) if [ "$total" -eq 0 ] || case "$listed" in *" $db "*) true ;; *) false ;; esac; then
+                         echo "  $db: no good dump tonight, older dumps kept"; continue
+                       fi ;;
+                  esac
+                  days=$retention_days
+                  [ "$dir" = /backup/per-db/wrongmove ] && days=$wrongmove_retention_days
+                  find "$dir" -name "dump_*.dump*" -type f -mtime +$days -delete
+                done
+                # Cloud's on-demand dumps expire by age alone.
                 find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete
                 # A .part older than a day is a dump whose Job died before it
                 # finished: this job's, or an on-demand one in cloud-manual.

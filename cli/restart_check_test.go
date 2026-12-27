@@ -25,11 +25,11 @@ func rsCheckOutput(t *testing.T, f *fakeRsCluster) (rsCheckReport, string) {
 // workload count, and changes nothing.
 func TestRestartCheck_listsGroupsAndChangesNothing(t *testing.T) {
 	f := newFakeRsCluster(t)
-	f.app("mailserver", "2-must-have", 2)
+	f.app("mailserver", "2-user-facing", 2)
 	f.cron("mailserver", "backup", false)
-	f.app("immich", "3-user-facing", 4)
-	f.app("echo", "4-nice-to-have", 1)
-	f.app("forgejo", "4-nice-to-have", 3)
+	f.app("immich", "2-user-facing", 4)
+	f.app("echo", "3-nice-to-have", 1)
+	f.app("forgejo", "3-nice-to-have", 3)
 
 	rep, out := rsCheckOutput(t, f)
 	if len(rep.Problems) != 0 {
@@ -37,11 +37,9 @@ func TestRestartCheck_listsGroupsAndChangesNothing(t *testing.T) {
 	}
 	for _, want := range []string{
 		"1-critical: 7 namespaces, 7 workloads",
-		"2-must-have: 1 namespace, 3 workloads",
-		"mailserver 3",
-		"3-user-facing: 1 namespace, 4 workloads",
-		"immich 4",
-		"4-nice-to-have: 2 namespaces, 4 workloads",
+		"2-user-facing: 2 namespaces, 7 workloads",
+		"immich 4, mailserver 3",
+		"3-nice-to-have: 2 namespaces, 4 workloads",
 		"echo 1, forgejo 3",
 		"Operator: deploy/go-kube-downscaler in kube-downscaler: 1/1 Ready",
 		"No problems: hold may run.",
@@ -61,7 +59,7 @@ func TestRestartCheck_unlabeledAndUnknownValueFail(t *testing.T) {
 	f := newFakeRsCluster(t)
 	f.app("forgejo", "", 1)
 	f.app("echo", "5-whatever", 1)
-	f.app("immich", "3-user-facing", 1)
+	f.app("immich", "2-user-facing", 1)
 
 	rep, out := rsCheckOutput(t, f)
 	if len(rep.Problems) != 2 {
@@ -69,7 +67,7 @@ func TestRestartCheck_unlabeledAndUnknownValueFail(t *testing.T) {
 	}
 	for _, want := range []string{
 		"namespace forgejo: no restart-group label",
-		`namespace echo: restart-group "5-whatever" is not one of 1-critical, 2-must-have, 3-user-facing, 4-nice-to-have`,
+		`namespace echo: restart-group "5-whatever" is not one of 1-critical, 2-user-facing, 3-nice-to-have`,
 		"Problems (2):",
 	} {
 		if !strings.Contains(out, want) {
@@ -137,9 +135,9 @@ func TestRestartCheck_operatorMissingOrNotReadyFails(t *testing.T) {
 // time, and each group's Ready and total workload counts.
 func TestRestartStatus_heldNamespacesAndGroupCounts(t *testing.T) {
 	f := newFakeRsCluster(t)
-	f.app("mailserver", "2-must-have", 2)
-	f.app("echo", "4-nice-to-have", 1)
-	f.app("forgejo", "4-nice-to-have", 3)
+	f.app("mailserver", "2-user-facing", 2)
+	f.app("echo", "3-nice-to-have", 1)
+	f.app("forgejo", "3-nice-to-have", 3)
 	f.hold("echo", rsT0.Add(6*time.Hour))
 	f.hold("forgejo", rsT0.Add(-2*time.Minute))
 	f.advance(30 * time.Second) // the operator holds echo; forgejo's hold has ended
@@ -158,9 +156,9 @@ func TestRestartStatus_heldNamespacesAndGroupCounts(t *testing.T) {
 		"forgejo",
 		"until 2026-12-23T21:58:00Z (ended 2m30s ago; the operator restores it)",
 		"1-critical",
-		"2-must-have",
+		"2-user-facing",
 		"1/2",
-		"4-nice-to-have",
+		"3-nice-to-have",
 		"3/4",
 	} {
 		if !strings.Contains(s, want) {
@@ -178,5 +176,21 @@ func TestRestartStatus_heldNamespacesAndGroupCounts(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Nothing is held.") {
 		t.Fatalf("status with no hold:\n%s", out.String())
+	}
+}
+
+// group.legacy-values: until every namespace is relabelled, the four-group
+// values read as the group each became, so check passes mid-migration.
+func TestRestartGroup_legacyValuesRead(t *testing.T) {
+	for v, want := range map[string]rsGroup{
+		"2-must-have": rsUserFacing, "3-user-facing": rsUserFacing, "4-nice-to-have": rsNiceToHave,
+		"1-critical": rsCritical, "2-user-facing": rsUserFacing, "3-nice-to-have": rsNiceToHave,
+	} {
+		if got, ok := rsParseGroup(v); !ok || got != want {
+			t.Errorf("rsParseGroup(%q) = %v, %v; want %v", v, got, ok, want)
+		}
+	}
+	if _, ok := rsParseGroup("5-whatever"); ok {
+		t.Error("an unknown value parsed")
 	}
 }

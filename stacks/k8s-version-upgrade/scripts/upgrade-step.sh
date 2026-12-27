@@ -71,7 +71,7 @@ PROM='http://prometheus-server.monitoring.svc.cluster.local:80'
 # critical cluster-wide and held v1.35.8 for 2d20h. A denylist cannot win that
 # argument: it grows by one entry per unrelated application alert, forever.
 #
-# THE TEST APPLIED to all 120 critical rules (114 in prometheus_chart_values.tpl,
+# THE TEST APPLIED to all 120 critical rules (114 in stacks/monitoring alert_rules/,
 # 6 in loki.tf). An upgrade drains and reboots one node at a time, so it must not
 # start when the cluster cannot absorb losing a node, when pods cannot move, when
 # the grid or network is already degraded, when the monitoring that would catch a

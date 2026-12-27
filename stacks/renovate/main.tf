@@ -75,12 +75,18 @@ variable "cloud_apps_schedule" {
 
 variable "schedule" {
   type = string
+  # Every hour at :47 (2026-12-27, ADR-0064). An infra push starts nothing:
+  # the Scheduled run at :07 applies the bump, and the rails hand it to its
+  # verify pipeline and move their marker by about :30. run-renovate.sh skips
+  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so at
+  # :17 it would skip whenever the :07 run took over ten minutes, and land a
+  # bump every two hours. At :47 the run has had 40 minutes.
+  #
   # Every hour (2026-11-05). At every 2 hours the queue held 29 to 34 updates
   # from 2026-10-21 to 2026-11-05 while landing 11 to 12 a day, the ceiling,
   # so it never drained and majors never reached the front. Hourly doubles the
-  # ceiling to about 24 a day; RENOVATE_MIN_GAP (20 minutes after the last
-  # Renovate pipeline), the calm gate and the busy-pipeline skip still hold
-  # each bump to its own pipeline, so a run whose predecessor is still
+  # ceiling to about 24 a day; the calm gate and the wait for the last bump
+  # still hold each bump to its own apply, so a run whose predecessor is still
   # settling lands nothing. Viktor chose this over grouping shared base images
   # across stacks, which would verify ~20 stacks per commit and revert them
   # all on one failing check.
@@ -96,7 +102,7 @@ variable "schedule" {
   # chose this over raising prCommitsPerRunLimit, which would push several
   # bumps per run and let their pipelines cancel each other. The wrapper still
   # skips a run while an infra pipeline is running or queued.
-  default = "17 * * * *"
+  default = "47 * * * *"
 }
 
 locals {
@@ -114,9 +120,9 @@ resource "kubernetes_namespace" "renovate" {
   metadata {
     name = local.namespace
     labels = {
-      # Aux tier: tier-4-aux priority, aux quota (2 CPU / 3Gi requests).
+      # Aux tier: aux quota (2 CPU / 3Gi requests).
       tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -239,6 +245,48 @@ resource "kubernetes_persistent_volume_claim" "cache" {
   }
 }
 
+# The infra CronJob reads the Renovate rails marker, ConfigMap
+# woodpecker/renovate-rails, to skip a run while the last bump is not handled
+# (files/run-renovate.sh, RAILS_MARKER_CHECK). This account may read that one
+# ConfigMap and nothing else; the apps and cloud-apps CronJobs keep the
+# namespace's default account.
+resource "kubernetes_service_account" "renovate" {
+  metadata {
+    name      = "renovate"
+    namespace = kubernetes_namespace.renovate.metadata[0].name
+  }
+}
+
+resource "kubernetes_role" "rails_marker_reader" {
+  metadata {
+    name      = "renovate-rails-marker-reader"
+    namespace = "woodpecker"
+  }
+  rule {
+    api_groups     = [""]
+    resources      = ["configmaps"]
+    resource_names = ["renovate-rails"]
+    verbs          = ["get"]
+  }
+}
+
+resource "kubernetes_role_binding" "rails_marker_reader" {
+  metadata {
+    name      = "renovate-rails-marker-reader"
+    namespace = "woodpecker"
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.rails_marker_reader.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.renovate.metadata[0].name
+    namespace = kubernetes_namespace.renovate.metadata[0].name
+  }
+}
+
 resource "kubernetes_cron_job_v1" "renovate" {
   metadata {
     name      = "renovate"
@@ -265,8 +313,8 @@ resource "kubernetes_cron_job_v1" "renovate" {
             labels = local.labels
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy       = "Never"
+            service_account_name = kubernetes_service_account.renovate.metadata[0].name
             security_context {
               # The image runs as uid 12021; fsGroup makes the cache PVC writable.
               fs_group = 12021
@@ -296,9 +344,10 @@ resource "kubernetes_cron_job_v1" "renovate" {
                 value = "info"
               }
               env {
-                # Skip the run while an infra pipeline is running or queued.
-                name  = "WOODPECKER_REPO_ID"
-                value = "82"
+                # Skip the run while the last Renovate bump is not handled by
+                # the rails yet (files/run-renovate.sh).
+                name  = "RAILS_MARKER_CHECK"
+                value = "1"
               }
               env {
                 name  = "RENOVATE_INSTANCE"
@@ -448,8 +497,7 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
             labels = { app = "renovate-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"
@@ -478,8 +526,8 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
                 value = "apps"
               }
               # The rails hold cool-down is about infra bumps; app repos do not
-              # wait on it. No WOODPECKER_REPO_ID either: app builds run on
-              # GitHub Actions, and the infra pipeline guard does not apply.
+              # wait on it. No RAILS_MARKER_CHECK either: app bumps do not go
+              # through the infra rails.
               # The etcd calm gate stays on.
               env {
                 name  = "RAILS_HOLD_COOLDOWN"
@@ -643,8 +691,7 @@ resource "kubernetes_cron_job_v1" "renovate_cloud_apps" {
             labels = { app = "renovate-cloud-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"

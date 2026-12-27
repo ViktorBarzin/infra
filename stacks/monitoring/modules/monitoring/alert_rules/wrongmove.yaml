@@ -1,0 +1,168 @@
+groups:
+  - name: Wrongmove
+    # The Wrongmove app in immovika/realestate-crawler web/ (stacks/real-estate-crawler
+    # wrongmove.tf). The web server reads these families from Postgres when
+    # Prometheus scrapes it (web/src/server/gauges.server.ts and
+    # ingest/run-gauges.server.ts), so they hold across restarts, and every
+    # web pod exports the same values: each rule takes the max over pods.
+    # A read that fails leaves the families without series, which
+    # WrongmoveSiteFreshnessMissing catches. Viktor is subscribed to this
+    # whole group on Slack at notify.viktorbarzin.me, so a rule added here
+    # reaches him with no other step.
+    rules:
+      - alert: WrongmoveSiteStale
+        # Gate A's freshness rule (realestate-crawler web/quality/gates/
+        # freshness.ts): each scrape schedule counts on its own, and its
+        # newest sighting must be under 24 hours old. Every schedule runs
+        # daily (web/src/server/ingest/schedules.server.ts), and a sweep
+        # sets last_seen on each listing it stores from its first page on,
+        # so the next run refreshes the newest one before 24 hours pass.
+        expr: |
+          time() - max by (listing_site, listing_type) (wrongmove_site_newest_seen_timestamp_seconds) > 24 * 3600
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove has not seen a {{ $labels.listing_site }} {{ $labels.listing_type }} listing for over 24 hours"
+          description: "The newest last_seen of {{ $labels.listing_site }} {{ $labels.listing_type }} listings is over 24 hours old, so the daily sweep did not run or stored nothing. Check that the CronJob wrongmove-scrape-{{ $labels.listing_site }}-{{ $labels.listing_type }} is not suspended (kubectl -n wrongmove get cronjobs), then the newest runs: homelab k8s db wrongmove -- \"select started_at, finished_at, outcome, requests_by_status from scrape_runs where listing_site = '{{ $labels.listing_site }}' and listing_type = '{{ $labels.listing_type }}' order by started_at desc limit 5\". The sweep runs on the worker: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"}'."
+      - alert: WrongmoveScrapeBlocked
+        # The newest finished run of a schedule ended blocked: the site
+        # answered 401, 403 or 429, and the run sent nothing more. The
+        # value holds until the next run of the schedule finishes, so a
+        # daily schedule that stays blocked is one alert.
+        expr: |
+          max by (listing_site, listing_type) (wrongmove_site_last_run_outcome{outcome="blocked"}) == 1
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove's last {{ $labels.listing_site }} {{ $labels.listing_type }} scrape was blocked"
+          description: "The newest finished {{ $labels.listing_site }} {{ $labels.listing_type }} scrape run ended blocked: the site answered 401, 403 or 429, and the run stopped. Do not retry by hand from the devvm, which shares the home address. Statuses: homelab k8s db wrongmove -- \"select started_at, finished_at, requests_by_status from scrape_runs where listing_site = '{{ $labels.listing_site }}' and listing_type = '{{ $labels.listing_type }}' order by started_at desc limit 5\"."
+      - alert: WrongmoveQueueFailing
+        # A scrape or alert job (ingest.* and alerts.* pg-boss queues)
+        # failed. The newest failure's time comes from pg-boss's job
+        # table, so a worker restart does not clear it. Fires for 26
+        # hours after the last failure, so a daily job that keeps failing
+        # stays one alert.
+        expr: |
+          (time() - max by (queue) (wrongmove_queue_last_failed_timestamp_seconds{queue=~"(ingest|alerts)[.].+"})) < 26 * 3600
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove job {{ $labels.queue }} failed"
+          description: "A job of the pg-boss queue {{ $labels.queue }} failed in the last 26 hours. Its error is the job's output: homelab k8s db wrongmove -- \"select id, completed_on, output from pgboss.job where name = '{{ $labels.queue }}' and state = 'failed' order by completed_on desc limit 5\". Worker logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"{{ $labels.queue }}\"'."
+      - alert: WrongmoveQueueStuck
+        # A due job has waited over an hour and no job of its queue
+        # finished in the last hour: the worker is down, hung on one job,
+        # or not working the queue. A backlog the worker is draining does
+        # not fire: the worker takes one job at a time per queue, and the
+        # first OnTheMarket sweeps of 2026-12-02 queued about 150 detail
+        # batches of about 9 minutes each, whose oldest waited for hours
+        # while a batch finished every 9 minutes. wrongmove_jobs_total is
+        # the worker's own counter of finished jobs (completed or failed),
+        # so a worker that is down has no series and the rule fires.
+        expr: |
+          max by (queue) (wrongmove_queue_oldest_ready_seconds) > 3600
+            unless on (queue)
+              label_replace(sum by (job_name) (increase(wrongmove_jobs_total[1h])) > 0, "queue", "$1", "job_name", "(.+)")
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove queue {{ $labels.queue }} has a job waiting over an hour"
+          description: "The oldest due job of the pg-boss queue {{ $labels.queue }} has waited over an hour and no job of that queue finished in the last hour, so the worker is down, hung on one job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, homelab metrics query 'wrongmove_jobs_active{job_name=\"{{ $labels.queue }}\"}', and its logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"{{ $labels.queue }}\"'."
+      - alert: WrongmoveSiteFreshnessMissing
+        # Without the series WrongmoveSiteStale cannot fire for the site.
+        # The web server exports it once the site has a listing, so this
+        # also catches a web server that is down, not scraped, or failing
+        # its database read. An hour covers a rollout. OpenRent is
+        # deferred from launch (2026-12-02) and has no listings, so its
+        # term would fire with no end: add
+        # absent(...{listing_site="openrent"}) when its sweep launches.
+        expr: |
+          absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="rightmove"})
+            or absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="onthemarket"})
+        for: 1h
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove exports no {{ $labels.listing_site }} freshness"
+          description: "No Wrongmove web pod has exported wrongmove_site_newest_seen_timestamp_seconds for {{ $labels.listing_site }} for an hour, so WrongmoveSiteStale cannot fire for it. Either the site has no listings yet, the web server is down or not scraped (up{namespace=\"wrongmove\", service=\"wrongmove\"}), or its database read fails: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"metrics read failed\"'."
+      - alert: WrongmoveCacheFeedStalled
+        # Each web pod keeps its own cache of searches, cards and details
+        # and clears entries from the property_changes feed, which it
+        # reads every 30 s (realestate-crawler spec 003,
+        # monitor.feed-lag-alert). A pod that has not read the feed for
+        # 2 minutes already answers from the database, so nothing stale
+        # is served, but the cache stops saving work. The series carry no
+        # pod label; instance is the pod's address. A pod that is gone has
+        # no series, so only live pods are judged. The expression waits
+        # the whole 5 minutes itself, so the rule has no `for`: a `for`
+        # would add its time to the 5 minutes.
+        expr: |
+          max by (instance) (time() - wrongmove_cache_feed_last_read_timestamp_seconds) >= 300
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "A Wrongmove web pod has not read its cache's change feed for 5 minutes"
+          description: "The Wrongmove web pod at {{ $labels.instance }} last read the property_changes feed {{ $value | humanizeDuration }} ago. It skips its cache until it reads the feed again, so answers stay correct but every search and detail goes to Postgres. Check its logs: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"cache\"', and the feed's newest row: homelab k8s db wrongmove -- \"select max(id), max(changed_at) from property_changes\"."
+      # The AI spend cap (launch plan: "hard cap enforced in code with an
+      # alert"). Every Anthropic request goes through the budget guard
+      # (web/src/server/ai/budget.server.ts), which reserves its cost in
+      # ai_spend_ledger only while the month's spend stays within
+      # AI_MONTHLY_BUDGET_USD, so the spend never passes the budget.
+      # wrongmove_ai_spend_usd{month} is that sum for the current UTC
+      # month, read from the ledger by the web pods. wrongmove_ai_budget_usd
+      # is the setting, exported by the web pods from boot and by the
+      # worker from its first AI request. A budget of 0 turns AI off, and
+      # the `> 0` keeps all three rules quiet then.
+      - alert: WrongmoveAiSpendNearCap
+        expr: |
+          max(wrongmove_ai_spend_usd) / (max(wrongmove_ai_budget_usd) > 0) >= 0.8 < 1
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove has spent {{ $value | humanizePercentage }} of this month's AI budget"
+          description: "This UTC month's AI spend (wrongmove_ai_spend_usd) has passed 80% of AI_MONTHLY_BUDGET_USD (wrongmove_ai_budget_usd). At 100% the budget guard refuses every Anthropic request until the month ends. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\". The cap is AI_MONTHLY_BUDGET_USD in infra stacks/real-estate-crawler (wrongmove.tf and wrongmove-jobs.tf); raising it spends more money, so it is the owner's decision."
+      - alert: WrongmoveAiSpendAtCap
+        # The guard lets the spend reach the budget, never pass it. A
+        # request that would pass it is refused, which
+        # WrongmoveAiRequestsRefused reports even while the spend sits
+        # just under 100%.
+        expr: |
+          max(wrongmove_ai_spend_usd) / (max(wrongmove_ai_budget_usd) > 0) >= 1
+        labels:
+          severity: critical
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove has spent this month's AI budget"
+          description: "This UTC month's AI spend (wrongmove_ai_spend_usd) has reached AI_MONTHLY_BUDGET_USD (wrongmove_ai_budget_usd), so the budget guard refuses every Anthropic request until the 1st of next month (UTC). Haiku work waits; the keyword rules and the OCR floor area reader still run. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\". The cap is AI_MONTHLY_BUDGET_USD in infra stacks/real-estate-crawler (wrongmove.tf and wrongmove-jobs.tf); raising it spends more money, so it is the owner's decision."
+      - alert: WrongmoveAiRequestsRefused
+        # wrongmove_ai_requests_refused_total{purpose} counts the
+        # refusals of one process. A web pod makes it at boot at 0, so
+        # increase() sees its first refusal. The worker makes it on its
+        # first AI request, so a refusal then is the series' first
+        # sample, already at 1, which increase() cannot see: the second
+        # term catches a series above 0 that had no sample an hour ago.
+        # Both terms hold for about an hour after the last refusal. Only
+        # a pod whose budget is above 0 counts.
+        expr: |
+          sum by (purpose) (
+            (
+              increase(wrongmove_ai_requests_refused_total[1h]) > 0
+                or (wrongmove_ai_requests_refused_total unless wrongmove_ai_requests_refused_total offset 1h) > 0
+            )
+            and on (instance) wrongmove_ai_budget_usd > 0
+          )
+        labels:
+          severity: warning
+          subsystem: wrongmove
+        annotations:
+          summary: "Wrongmove's AI budget refused a {{ $labels.purpose }} request"
+          description: "The budget guard (realestate-crawler web/src/server/ai/budget.server.ts) refused an Anthropic request for {{ $labels.purpose }} in the last hour before sending it, because this month's spend plus the request's cost would pass AI_MONTHLY_BUDGET_USD. Nothing was spent on it. The alert holds for an hour after the last refusal. Refusals by pod: homelab metrics query 'wrongmove_ai_requests_refused_total > 0'. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\"."

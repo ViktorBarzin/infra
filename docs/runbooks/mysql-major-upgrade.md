@@ -38,7 +38,7 @@ Release notes that mattered for this move:
 | Active instance | StatefulSet `mysql-v26`, image `docker.io/library/mysql:26.10.0` (26.7.0 at the cutover), PVC `data-mysql-v26-0` (30Gi, `proxmox-lvm-encrypted`, autoresizer limit 60Gi) |
 | Rollback copy | StatefulSet `mysql-standalone`, `mysql:8.4.8`, PVC `data-mysql-standalone-0` (30Gi), `super_read_only=ON` and `read_only=ON` set with `SET PERSIST` (stored in its datadir, so a restart keeps them), data as of 23:11 UTC on 2026-10-15. At 0 replicas from 2026-10-19; deleted with its PVC on 2026-12-26 |
 | The switch | `local.mysql_active` in `stacks/dbaas/modules/dbaas/main.tf` |
-| What follows the switch | the `mysql` Service, so every app, Vault's database secrets engine, `mysqld-exporter`, phpMyAdmin and both backup CronJobs (host `mysql.dbaas`); the `mysql_static_user`, `mysql_exporter_user` and `mysql_verify_probe_user` provisioners (they exec into `<active>-0`) |
+| What follows the switch | the `mysql` Service, so every app, Vault's database secrets engine, `mysqld-exporter`, phpMyAdmin and both backup CronJobs (host `mysql.dbaas`); the `mysql_exporter_user` and `mysql_verify_probe_user` provisioners (they exec into `<active>-0`) |
 | Direct addresses | `mysql-v26.dbaas.svc.cluster.local`. The Bitnami leftover Services `mysql-standalone` and `mysql-standalone-headless`, which selected the old pod, were deleted on 2026-12-26 |
 | Config | config map `mysql-v26-cnf`, derived from `mysql-standalone-cnf` with `replace()`. `mysql-standalone-cnf` stays for that reason, and a tuning change goes into it |
 | Backup clients | `mysql-backup` (which absorbed `mysql-backup-per-db` on 2026-11-03) runs `docker.io/library/mysql:26.10.0` (were `mysql:8.0`) |
@@ -86,7 +86,7 @@ the 8.4.8 client, which the old pod has; check FLOAT columns as described under
    and the checks under "Proving it" pass.
 6. Scale Grafana back to 1 and check its `/api/health`.
 7. Point the `MysqlStandaloneDown` and `MySQLNotServing` alerts
-   (`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`) and
+   (`stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml`) and
    `MYSQL_IMAGE` plus the workload name in `stacks/dbaas/verify.sh` back at
    `mysql-standalone` / `mysql:8.4.8`.
 

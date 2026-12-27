@@ -160,8 +160,9 @@ type mtSession struct {
 	env  mtWindowEnv
 	list mtList
 	win  *mtWindow
-	// moved is the window's moved set in start order (tier, then key): the
-	// plan's for a new window, the saved win.Set after that.
+	// moved is the window's moved set in start order (Authentik, then
+	// restart group, then key): the plan's for a new window, the saved
+	// win.Set after that.
 	moved []mtApp
 	twins map[string]mtTwin
 	// marker is the marker as the verb found it, kept current by the marker

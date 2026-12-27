@@ -49,13 +49,10 @@ resource "helm_release" "vault" {
         tag        = local.vault_version
       }
 
-      # Explicit, not left to Kyverno's inject-priority-class-from-tier: that
-      # webhook has failurePolicy Ignore, so a pod created while Kyverno is
-      # unreachable starts with no priority class. vault-1 was created that way
-      # on 2026-09-27 and ran without one, preemptible by any tiered pod.
-      # tier-0-core matches the vault namespace's tier label. The StatefulSet is
-      # OnDelete, so this reaches each pod only when that pod is recreated.
-      priorityClassName = "tier-0-core"
+      # Empty: Kyverno sets the class from the namespace's restart group. The
+      # StatefulSet is OnDelete, so this reaches each pod only when that pod is
+      # recreated.
+      priorityClassName = ""
 
       resources = {
         requests = { memory = "384Mi", cpu = "100m" }
@@ -1721,8 +1718,6 @@ resource "vault_database_secret_backend_connection" "mysql" {
   backend = vault_mount.database.path
   name    = "mysql"
   allowed_roles = [
-    "mysql-speedtest",
-    "mysql-nextcloud", "mysql-shlink", "mysql-grafana",
     "mysql-phpipam",
     "mysql-verify-probe", "mysql-uptimekuma",
     "mysql-phpipam-read",
@@ -1788,11 +1783,11 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
 #   10:02 Grafana and its sources 10:22 pg-roundcubemail (app_db_roles.tf)
-#         (mysql-grafana,         10:24 mysql- and pg-shlink   10:37 pg-nextcloud-todos
-#         pg-grafana,             10:26 pg-tripit              10:38 pg-recruiter-responder
+#         (pg-grafana,            10:24 pg-shlink              10:37 pg-nextcloud-todos
+#         pg-wealth-grafana,      10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
 #         pg-goldmane-edges,      10:30 pg-claude-memory       10:40 pg-trading
-#         pg-wealth-grafana,                                   10:41 pg-alexa-assistant (app_db_roles.tf)
+#                                                              10:41 pg-alexa-assistant (app_db_roles.tf)
 #                                                              10:42 pg-glitchtip (app_db_roles.tf)
 #                                                              10:43 pg-learning (app_db_roles.tf)
 #                                                              10:44 pg-ntfy (app_db_roles.tf)
@@ -1808,8 +1803,8 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:08 pg-paperless-ngx   10:09 pg-forgejo (app_db_roles.tf)   10:10 pg-linkwarden
 #   10:11 pg-freshrss (app_db_roles.tf)
 #   10:12 mysql-uptimekuma   10:13 pg-prowlarr (app_db_roles.tf; owns prowlarr and prowlarr_log)
-#   10:14 mysql- and pg-nextcloud   10:15 pg-reels (app_db_roles.tf)
-#   10:16 mysql- and pg-speedtest
+#   10:14 pg-nextcloud (app_db_roles.tf)   10:15 pg-reels (app_db_roles.tf)
+#   10:16 pg-speedtest (app_db_roles.tf)
 #   10:17 Cloud: pg-cloud (app_db_roles.tf), pg-cloud-provisioner and
 #         pg-cloud-state (cloud.tf)
 #   10:18 Wrongmove: pg-wrongmove and pg-wrongmove-readonly
@@ -1839,46 +1834,6 @@ locals {
 }
 
 # --- MySQL Static Roles ---
-
-resource "vault_database_secret_backend_static_role" "mysql_speedtest" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-speedtest"
-  username            = "speedtest"
-  rotation_schedule   = "16 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_nextcloud" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-nextcloud"
-  username            = "nextcloud"
-  rotation_schedule   = "14 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_shlink" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-shlink"
-  username            = "shlink"
-  rotation_schedule   = "24 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_grafana" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-grafana"
-  username            = "grafana"
-  rotation_schedule   = "2 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
 
 # Uptime Kuma 2.x keeps its monitors in this MySQL database. Before
 # 2026-11-09 the password was recorded only in db-config.json on the app's
@@ -2359,7 +2314,7 @@ resource "kubernetes_namespace" "user_namespace" {
       tier                               = "4-aux"
       "resource-governance/custom-quota" = "true"
       "managed-by"                       = "vault-user-onboarding"
-      "restart-group"                    = "4-nice-to-have"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {

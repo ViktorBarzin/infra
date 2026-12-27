@@ -15,7 +15,6 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${REDIS_ACL_PROM_IMAGE:-prom/prometheus:v3.5.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
@@ -25,16 +24,18 @@ if ! (cd "$HERE/stacks/redis/modules/redis" && python3 -m pytest acl_sync_test.p
   echo "FAIL: acl_sync_test.py"; FAILS=$((FAILS + 1))
 fi
 
-# 2. promtool. The rules sit in a larger group; cut out every RedisAclSync*
-# rule into a group of its own.
+# 2. promtool. The rules sit in the larger "Critical Services" group, one
+# file of the monitoring stack's alert_rules/; copy every RedisAclSync* rule
+# into a group of its own.
 mkdir -p "$TMP/t"
-python3 - "$TPL" "$TMP/redis-acl.rules.yml" "$TMP/t/redis-acl.rules.yml" <<'PY' || { echo "FAIL: cannot cut the RedisAclSync rules out"; exit 1; }
-import re, sys, yaml
-text = open(sys.argv[1]).read()
-blocks = re.findall(r"^( {10}- alert: RedisAclSync\w+\n(?: {12}.*\n|\s*\n)+)", text, re.M)
-if len(blocks) != 2:
-    sys.exit(f"expected 2 RedisAclSync rules, found {len(blocks)}")
-rules = [yaml.safe_load(re.sub(r"^ {10}", "", b, flags=re.M))[0] for b in blocks]
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Critical Services")" || exit 1
+python3 - "$RULES" "$TMP/redis-acl.rules.yml" "$TMP/t/redis-acl.rules.yml" <<'PY' || { echo "FAIL: cannot cut the RedisAclSync rules out"; exit 1; }
+import sys, yaml
+group = yaml.safe_load(open(sys.argv[1]))["groups"][0]
+rules = [r for r in group["rules"] if r.get("alert", "").startswith("RedisAclSync")]
+if len(rules) != 2:
+    sys.exit(f"expected 2 RedisAclSync rules, found {len(rules)}")
 yaml.safe_dump({"groups": [{"name": "redis-acl", "rules": rules}]}, open(sys.argv[2], "w"), sort_keys=False)
 # The unit tests compare labels; `check rules` parses the annotations, so
 # the copy the unit tests run on drops them.

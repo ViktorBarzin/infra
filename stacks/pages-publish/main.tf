@@ -53,7 +53,7 @@ resource "kubernetes_namespace" "pages_publish" {
     name = local.namespace
     labels = {
       tier            = local.tiers.aux
-      "restart-group" = "3-user-facing"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

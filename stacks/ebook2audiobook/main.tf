@@ -11,7 +11,7 @@ resource "kubernetes_namespace" "ebook2audiobook" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.gpu
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

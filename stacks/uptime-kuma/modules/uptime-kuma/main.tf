@@ -22,7 +22,7 @@ resource "kubernetes_namespace" "uptime-kuma" {
     name = "uptime-kuma"
     labels = {
       tier            = var.tier
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
     # labels = {
     #   "istio-injection" : "enabled"

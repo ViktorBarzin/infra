@@ -40,7 +40,7 @@ resource "kubernetes_namespace" "stremio" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "3-user-facing"
+      "restart-group"   = "2-user-facing"
     }
   }
   lifecycle {
@@ -75,7 +75,6 @@ resource "kubernetes_deployment" "stremio" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         image_pull_secrets { name = "ghcr-credentials" } # Kyverno-synced (allowlist in stacks/kyverno)
 
         container {

@@ -104,7 +104,7 @@ kured uncordons, sets cloud.viktorbarzin.me/drain=done, posts Slack notification
   `pytest stacks/k8s-version-upgrade/scripts/test_upgrade_step_drain.py`.
 
 ### Upgrade Gates Prometheus alerts
-- **Source**: `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` group `Upgrade Gates`
+- **Source**: `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group `Upgrade Gates`)
 - **10 alerts**: KubeAPIServerDown, KubeStateMetricsDown, PrometheusRuleEvaluationFailing, PVCStuckPending, RecentNodeReboot, MysqlStandaloneDown, ClusterPodReadyRatioDropped, NodeMemoryPressure, NodeDiskPressure, KubeQuotaAlmostFull
 - **Effect**: kured `--prometheus-url` polls Prometheus before each drain — any non-ignored firing alert halts the rollout
 - **k8s-master reboots**: the control plane is a single VM, so its own reboot takes the apiserver down for 3-5 min. `KubeAPIServerDown` holds off while k8s-master is cordoned and the cordon is under 30 min old (`max_over_time(...[10m])` bridges kube-state-metrics going stale during the outage). A master that does not come back still fires about 12 min after the cordon series goes stale, and a cordon older than 30 min no longer holds it.
@@ -261,7 +261,7 @@ Measured 2026-10-19 on a manual reboot of k8s-node5 (cordon, then `systemctl reb
 | What | Where |
 |------|-------|
 | kured Helm + sentinel-gate | `infra/stacks/kured/main.tf` |
-| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (group "Upgrade Gates") |
+| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Cloud-init for new nodes | `infra/modules/create-template-vm/cloud_init.yaml` |
 | unattended-upgrades config on running nodes | `infra/playbooks/k8s-node-tuning.yml` (tags `patching`, `cloudinit`) |
 | node4 and node5 Proxmox snippets | `infra/playbooks/pve-host.yml` (tag `snippets`) |

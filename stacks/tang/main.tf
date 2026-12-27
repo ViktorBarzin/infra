@@ -33,7 +33,7 @@ resource "kubernetes_namespace" "tang" {
     name = "tang"
     labels = {
       tier            = local.tiers.edge
-      "restart-group" = "2-must-have"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

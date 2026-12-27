@@ -15,9 +15,11 @@ resource "kubernetes_namespace" "beads" {
     name = "beads-server"
     labels = {
       tier = local.tiers.aux
-      # Group 2, not 4: presence keeps its claims in this Dolt, so it must be
-      # back early in a release (spec 007, cli.presence).
-      "restart-group" = "2-must-have"
+      # 2-user-facing, not 3-nice-to-have: presence keeps its claims in this
+      # Dolt, so it must be back early in a release (spec 007, cli.presence),
+      # and every session's bd and presence calls need it on a full cluster
+      # (Viktor, 2026-12-27).
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -110,11 +112,6 @@ resource "kubernetes_deployment" "dolt" {
       }
       spec {
         # Dolt is the shared coordination store behind every session's bd and
-        # presence calls, so it runs above the namespace's tier-4-aux. At
-        # tier-4-aux (priority 200000, preemption Never) the scheduler
-        # preempted it on 2026-10-20 at 00:20 UTC, together with the
-        # workbench. The rest of beads-server stays tier-4-aux.
-        priority_class_name = "tier-3-edge"
         container {
           name = "dolt"
           # Exact pin, owned by Terraform (the image is no longer in

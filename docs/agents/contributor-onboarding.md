@@ -36,8 +36,10 @@ everyone, so master history is append-only.
 infra changes without asking). His roster row has `infra_push: true`, so his
 clone has no push default and `homelab work land` lands on master like an
 admin's. He may also merge his own pull requests. He has no Vault access, so
-he cannot plan or apply locally: CI applies his push. Every push of his is
-posted to Slack by `notify-nonadmin-push`, so he never uses `[ci skip]`.
+he cannot plan or apply locally: the next hourly Scheduled run applies his
+push, or the "Run pipeline" button on Woodpecker repo 82 (a Run now) applies it
+at once. The run that applies his commits names each of them in its Slack
+audit post (`scripts/ci-run audit`).
 
 Each non-admin clone has two Forgejo remotes, wired by the provisioner:
 `forgejo` is viktor/infra, which `master` tracks and which is refreshed hourly;

@@ -13,7 +13,7 @@ resource "kubernetes_namespace" "paperless-ngx" {
     name = "paperless-ngx"
     labels = {
       tier            = local.tiers.edge
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "3-nice-to-have"
     }
     # labels = {
     #   "istio-injection" : "enabled"

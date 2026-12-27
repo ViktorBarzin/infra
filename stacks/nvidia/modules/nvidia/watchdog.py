@@ -9,8 +9,8 @@ Soft runtime enforcement of the per-tenant gpumem budget (ADR-0016). Loops:
        - a seatless tenant hit CUDA OOM (Loki alert via Alertmanager), or
        - free VRAM fell under FLOOR_MIB (emergency backstop).
   3. if both, recycle the biggest offender (its arena clears on restart).
-     Contract enforcement, not priority — co-tenants often share the
-     gpu-workload PriorityClass.
+     Contract enforcement, not priority — co-tenants often share a -gpu
+     PriorityClass.
 
 Why contention and not free space alone (changed 2026-08-31): a free-space
 trigger cannot tell "this tenant has retained garbage" from "this tenant is

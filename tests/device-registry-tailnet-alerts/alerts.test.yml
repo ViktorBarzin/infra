@@ -1,7 +1,7 @@
 # promtool unit tests for the device registry's tailnet alerts (stacks/monitoring
-# prometheus_chart_values.tpl, groups "Device registry tailnet" and "Tailscale
-# subnet router"). tests/device-registry-tailnet-alerts.test.sh cuts both groups
-# out into tailnet.rules.yml and runs these with promtool. promtool starts
+# alert_rules/device-registry-tailnet.yaml and tailscale-subnet-router.yaml).
+# tests/device-registry-tailnet-alerts.test.sh joins both groups into
+# tailnet.rules.yml and runs these with promtool. promtool starts
 # time() at 0. The wifi gauges are the registry's (wifi
 # specs/001-device-registry, contracts/consumers.md "Headscale policy push").
 rule_files:

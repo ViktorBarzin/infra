@@ -17,7 +17,7 @@ Until 2026-10 two other systems handled app images: Keel rolled live Deployments
 
 Design: `docs/plans/2026-10-09-software-currency-design.md` ("Ownership of versions", "Phase 3"). Decision: ADR-0030. Operations: `docs/runbooks/renovate.md`.
 
-Renovate runs as a CronJob in `stacks/renovate` every hour (`17 * * * *`, since 2026-11-05) and skips a run while an infra push pipeline is running, so each run lands at most one bump. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The infra push pipeline applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the push pipeline starts after its state push, so a later push neither cancels the 10-minute watch nor waits for it (ADR-0030, amendment 2026-12-26).
+Renovate runs as a CronJob in `stacks/renovate` every hour (`47 * * * *`, since 2026-12-27) and skips a run while the rails have not handled its last bump (ConfigMap `woodpecker/renovate-rails`), so it lands at most one bump an hour. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The next infra Scheduled run (`:07`, ADR-0064) applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the apply run starts after its state push, so the 10-minute watch does not hold up the next apply (ADR-0030, amendment 2026-12-26).
 
 ```mermaid
 flowchart TD
@@ -181,7 +181,7 @@ Independent of the Renovate path above. Drives apt package updates + reboots on 
 - **Reboot driver**: `kured` (chart `kured-6.1.0`, app `1.23.0`). Window 02:00-06:00 Europe/London every day of the week (Mon-Fri-only restriction dropped 2026-05-16 — see PM), period=1h, concurrency=1, reboot-delay=30s, drainTimeout=30m.
 - **Reboot gate (sentinel)**: `kured-sentinel-gate` DaemonSet creates `/var/run/gated-reboot-required` only when (a) host needs reboot, (b) all nodes Ready, (c) all calico-node pods Running, (d) **no node has transitioned Ready in the last 24h** (24h soak window). Checks (b) to (d) leave out Opportunistic workers (label `node-role.viktorbarzin.me/opportunistic`, ADR-0045), which are offline for days by design. Neither kured nor the gate tolerates their taint, so kured never drains or reboots them; their owner reboots them and `playbooks/physical-node.yml` updates them. The gate runs as an immortal `bash` loop that forks `kubectl` each cycle; the pod whose host has a pending reboot runs the full kubectl-heavy path indefinitely and slowly leaks. Mitigated 2026-05-31 (limit 64Mi→256Mi + `MAX_ITER=72` self-exit ≈6h so kubelet restarts it fresh) — see PM `2026-05-31-kured-sentinel-gate-oom.md`.
 - **Reboot gate (Prometheus)**: kured `--prometheus-url` polls `prometheus-server.monitoring.svc:80` before each drain. ANY firing alert blocks unless it matches the ignore-regex `^(Watchdog|RebootRequired|KuredNodeWasNotDrained|InfoInhibitor)$`.
-- **Health alert library**: 10 alerts in the `Upgrade Gates` group (`prometheus_chart_values.tpl`): `KubeAPIServerDown`, `KubeStateMetricsDown`, `PrometheusRuleEvaluationFailing`, `PVCStuckPending`, `RecentNodeReboot` (the explicit 24h soak signal), `MysqlStandaloneDown`, `ClusterPodReadyRatioDropped`, `NodeMemoryPressure`, `NodeDiskPressure`, `KubeQuotaAlmostFull`. Plus the existing 200+ alerts in the cluster-wide library (anything firing blocks kured).
+- **Health alert library**: 10 alerts in the `Upgrade Gates` group (`alert_rules/upgrade-gates.yaml`): `KubeAPIServerDown`, `KubeStateMetricsDown`, `PrometheusRuleEvaluationFailing`, `PVCStuckPending`, `RecentNodeReboot` (the explicit 24h soak signal), `MysqlStandaloneDown`, `ClusterPodReadyRatioDropped`, `NodeMemoryPressure`, `NodeDiskPressure`, `KubeQuotaAlmostFull`. Plus the existing 200+ alerts in the cluster-wide library (anything firing blocks kured).
 - **Notifications**: kured posts drain-start/drain-finish to Slack through the webhook in Vault `secret/kured.slack_kured_webhook`, which the `kured-notify` ExternalSecret syncs into a Secret and the DaemonSet reads as `KURED_NOTIFY_URL` (not `notifyUrl`, which would put it in the pod args). Alertmanager separately routes critical alerts to `#alerts`.
 
 ### Source of truth
@@ -190,7 +190,7 @@ Independent of the Renovate path above. Drives apt package updates + reboots on 
 | Package config (uu, holds, blacklist) on running nodes | `playbooks/k8s-node-tuning.yml`, play "Kubernetes node security patching" |
 | The same config at a new node's first boot | `modules/create-template-vm/cloud_init.yaml` (within `is_k8s_template`) |
 | kured Helm release + sentinel-gate DS | `stacks/kured/main.tf` |
-| Upgrade Gates alerts | `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` |
+| Upgrade Gates alerts | `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` |
 
 ### Day-2 changes
 Cloud-init runs once, at first boot; the playbook then disables it on the node. Running nodes get the config from `playbooks/k8s-node-tuning.yml`, and the hourly `k8s-node-drift-check` reports a node that has lost it. Since 2026-10-18, after k8s-node5 went without patches from 2026-07-28 because a hand-made bootstrap snippet re-ran and uninstalled the package. Details in the runbook section "Restore / re-apply unattended-upgrades config to existing nodes" in `docs/runbooks/k8s-node-auto-upgrades.md`.
@@ -204,7 +204,7 @@ The 26h cluster outage on 2026-03-16 was triggered by an unattended-upgrades ker
 
   The mismatch it fixes: `severity: critical` in this cluster means "wake a human", while the gate read it as "the cluster is unfit to upgrade", and those are different sets. `BankSyncConsentExpired`, an expired Amex GoCardless consent only a human at the bank can clear, was the sole firing critical cluster-wide and held 1.35.8 for 2 days 20 hours. A denylist could never win that argument, since it grows by one entry per unrelated application alert forever.
 
-  All 120 critical rules were reviewed (114 in `prometheus_chart_values.tpl`, 6 in `loki.tf`) against one test: an upgrade drains and reboots one node at a time, so it must not start when the cluster cannot absorb losing a node, when pods cannot move, when the grid or network is already degraded, when the monitoring that would catch a bad upgrade is blind, or when a platform incident is already under way. 32 qualified.
+  All 120 critical rules were reviewed (114 in the monitoring stack's `alert_rules/`, 6 in `loki.tf`) against one test: an upgrade drains and reboots one node at a time, so it must not start when the cluster cannot absorb losing a node, when pods cannot move, when the grid or network is already degraded, when the monitoring that would catch a bad upgrade is blind, or when a platform incident is already under way. 32 qualified.
 
   **The fail-open inversion this doc warned about is handled two ways.** The allowlist *is* the hardcoded floor of always-blocking alertnames that the earlier note asked for, so there is no second list to keep in step. And if `UPGRADE_GATE_ALERTS` is ever empty or unset, `halt_on_alert_query` falls back to blocking on every firing critical, so a mistake fails closed rather than draining nodes during an outage.
 
@@ -325,7 +325,7 @@ each Job's pod and its drain target are always different nodes.
 | Phase orchestration | `stacks/k8s-version-upgrade/scripts/upgrade-step.sh` |
 | Job template | `stacks/k8s-version-upgrade/job-template.yaml` |
 | Per-node upgrade script | `scripts/update_k8s.sh` |
-| Alerts | `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (group "Upgrade Gates") |
+| Alerts | `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Vault secrets | `secret/k8s-upgrade/{ssh_key, ssh_key_pub, slack_webhook}` |
 | Deprecated agent prompt (reference, removed 2026-10-04) | `git show fd0f4a03:.claude/agents/k8s-version-upgrade.deprecated.md` |
 

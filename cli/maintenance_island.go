@@ -91,11 +91,12 @@ func mtiTolerations() []corev1.Toleration {
 	}
 }
 
-// mtiOnNode pins a pod spec to the Precision with the island priority.
+// mtiOnNode pins a pod spec to the Precision. It sets no priority class:
+// Kyverno gives the pod namespace island's restart-group class, critical
+// (island.services, ADR-0066).
 func mtiOnNode(spec *corev1.PodSpec, node string) {
 	spec.NodeSelector = map[string]string{"kubernetes.io/hostname": node}
 	spec.Tolerations = mtiTolerations()
-	spec.PriorityClassName = mtPriorityClass
 }
 
 func mtIslandPod(p mtIslandParams, name string, spec corev1.PodSpec) corev1.Pod {

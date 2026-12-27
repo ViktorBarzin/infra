@@ -543,11 +543,10 @@ def test_stale_seed_is_refused_when_the_clock_went_backwards():
     assert broker.usable_stale_age(900.0, 1000.0, True) is None
 
 
-def test_worker_template_sets_its_priority_class():
-    # Kyverno's inject-priority-class-from-tier fails open, and post-boot-reconcile
-    # never recycles bare pods, so a worker created while Kyverno is down would
-    # otherwise run at priority 0 for its whole life (2026-12-11).
-    assert TEMPLATE["spec"]["priorityClassName"] == "tier-4-aux"
+def test_worker_template_leaves_its_priority_class_to_kyverno():
+    # Kyverno sets the class from the namespace's restart group, and a pod
+    # that names any other class would rank itself apart from its namespace.
+    assert "priorityClassName" not in TEMPLATE["spec"]
 
 
 def test_discard_worker_deletes_the_named_pod(monkeypatch):

@@ -11,7 +11,7 @@ resource "kubernetes_namespace" "matrix" {
     labels = {
       "istio-injection" : "disabled"
       tier            = local.tiers.aux
-      "restart-group" = "3-user-facing"
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

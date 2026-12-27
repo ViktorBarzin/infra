@@ -948,7 +948,7 @@ func capabilities() []capability {
 			Unless: []string{"pod", "pods", "deployment", "rollout"},
 			Detail: []string{
 				"check lists each namespace's restart-group and what would stop a hold; run it in the pre-flight.",
-				"hold annotates groups 2 to 4 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
+				"hold annotates groups 2 and 3 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
 				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
 				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
 				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",

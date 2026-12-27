@@ -58,7 +58,7 @@ resource "kubernetes_namespace" "woodpecker" {
     labels = {
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.edge
-      "restart-group"                    = "4-nice-to-have"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {

@@ -42,7 +42,7 @@ resource "kubernetes_namespace" "notify" {
       # Alertmanager dropped a notification after 16 attempts
       # (NotifyDeliveryFailing), and at 04:00 the adapter was preempted again.
       tier            = local.tiers.cluster
-      "restart-group" = "2-must-have"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

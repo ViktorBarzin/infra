@@ -1,6 +1,6 @@
 # promtool unit tests for the backup alerts of the "HA fleet manager" group
-# (stacks/monitoring prometheus_chart_values.tpl). tests/ha-fleet-alerts.test.sh
-# cuts the group out into ha-fleet.rules.yml and runs these with promtool.
+# (stacks/monitoring alert_rules/ha-fleet-manager.yaml). tests/ha-fleet-alerts.test.sh
+# copies it to ha-fleet.rules.yml and runs these with promtool.
 # Every fleet manager web pod exports the same gauges from backup_status;
 # promtool starts time() at 0.
 rule_files:

@@ -16,7 +16,7 @@
 # `no_follow_redirects: true` and FAILS the probe iff the `Location` header
 # matches Authentik (`fail_if_header_matches`). Prometheus scrapes the probe
 # (job `blackbox-authentik-walloff` in extraScrapeConfigs) and the
-# `AuthentikWallingOffPublicPath` PrometheusRule (alerting_rules.yml, lane=security)
+# `AuthentikWallingOffPublicPath` PrometheusRule (alert_rules/authentik-walling-off.yaml, lane=security)
 # routes a firing alert to the #security Slack receiver.
 #
 # Chosen over a CronJob+pushgateway probe (the apex-probe pattern) because that

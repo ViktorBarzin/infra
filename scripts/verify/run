@@ -220,11 +220,9 @@ spec:
         verify/stack: "$STACK"
     spec:
       serviceAccountName: $SA
-      # The renovate PriorityClass (stacks/renovate: 400000, the tier-3-edge
-      # value, preemptionPolicy Never), so the Woodpecker step pods that run
-      # alongside a rails verify cannot preempt it, and it never preempts
-      # anything itself. Without it Kyverno gives it tier-4-aux.
-      priorityClassName: renovate
+      # No priorityClassName: Kyverno gives it the verify namespace's class,
+      # nice-to-have (ADR-0066). Woodpecker step pods (ci) may preempt it
+      # on a full node; run the verify again then.
       restartPolicy: Never
       terminationGracePeriodSeconds: 5
       containers:

@@ -1,0 +1,28 @@
+[Unit]
+Description=Keep T3's preview browser locked in page cache
+Documentation=file:/usr/local/bin/t3-preview-pin
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/t3-preview-pin
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=t3-preview-pin
+
+# vmtouch -l needs mlock without a size cap, and reads every user's
+# ~/.t3/tools and ~/.cache/fontconfig, so it runs as root with read-only
+# access to everything.
+User=root
+LimitMEMLOCK=infinity
+CapabilityBoundingSet=CAP_IPC_LOCK CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateNetwork=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

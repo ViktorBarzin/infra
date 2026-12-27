@@ -1,0 +1,162 @@
+groups:
+  - name: Cluster
+    rules:
+      - alert: NodeDown
+        # The kubernetes-nodes job reaches each kubelet THROUGH the
+        # apiserver (/api/v1/nodes/<node>/proxy/metrics), so on its own it
+        # reads an apiserver restart as every node going down at once, and
+        # whichever node stays failed past 3m pages. On 2026-09-26 at 15:58
+        # etcd stalled on the shared HDD, the apiserver was killed by its
+        # liveness probe, and k8s-node4 paged as down while it stayed Ready
+        # and its node-exporter answered throughout.
+        #
+        # So a node counts as down only while its node-exporter, which is
+        # scraped directly at the node IP, is not answering either.
+        # `unless ... == 1` rather than `and ... == 0` on purpose: a dead
+        # node's node-exporter endpoint goes NotReady and the target drops
+        # out of discovery entirely, and a missing series must still let
+        # NodeDown fire. A dead kubelet on a live VM is NodeNotReady's job;
+        # the apiserver restart itself is ControlPlaneStaticPodRestarted's.
+        # Backtest over the 30 days to 2026-09-26: 38 episodes before, 11
+        # after, and every dropped one had the node's node-exporter up.
+        #
+        # Opportunistic workers are offline by design and are left out by
+        # the node label the kubernetes-nodes job copies onto its targets
+        # (labelmap of __meta_kubernetes_node_label_*), so this does not
+        # depend on kube-state-metrics.
+        expr: |
+          (up{job="kubernetes-nodes", node_role_viktorbarzin_me_opportunistic!="true"} or on() vector(0)) == 0
+          unless on(instance)
+          label_replace(max by (node) (up{job="kubernetes-service-endpoints", service="prometheus-prometheus-node-exporter"}), "instance", "$1", "node", "(.+)") == 1
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node down: {{ $labels.instance }}"
+      - alert: DockerRegistryDown
+        expr: (registry_process_start_time_seconds or on() vector(0)) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Docker registry down for 10m"
+      - alert: RegistryLowCacheHitRate
+        expr: (sum by (job) (rate(registry_registry_storage_cache_total{type="Hit"}[15m]))) / (sum by (job) (rate(registry_registry_storage_cache_total{type="Request"}[15m]))) * 100 < 25
+        for: 12h
+        labels:
+          severity: info
+        annotations:
+          summary: "Registry cache hit rate: {{ $value | printf \"%.0f\" }}% (threshold: 25%)"
+      - alert: RegistryManifestIntegrityFailure
+        expr: registry_manifest_integrity_failures > 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }}: {{ $value }} broken manifest reference(s) — orphan index or missing blob"
+          description: "The forgejo-integrity-probe CronJob found {{ $value }} manifest/blob references that return non-200 on {{ $labels.instance }}. Rebuild the affected image per docs/runbooks/forgejo-registry-rebuild-image.md. (registry.viktorbarzin.me retired Phase 4 of forgejo-registry-consolidation 2026-05-07 — only forgejo.viktorbarzin.me remains.)"
+      - alert: RegistryIntegrityProbeStale
+        expr: time() - registry_manifest_integrity_last_run_timestamp > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} integrity probe has not reported in >1h — CronJob may be broken"
+      - alert: RegistryCatalogInaccessible
+        expr: registry_manifest_integrity_catalog_accessible == 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} probe cannot fetch /v2/_catalog — auth failure or registry down"
+      - alert: NodeHighCPUUsage
+        expr: pve_cpu_usage_ratio * 100 > 60
+        for: 6h
+        labels:
+          severity: info
+        annotations:
+          summary: "CPU usage on {{ $labels.node }}: {{ $value | printf \"%.0f\" }}% (threshold: 60%)"
+      # - name: PodStuckNotReady
+      #   rules:
+      #   - alert: PodStuckNotReady
+      #     expr: kube_pod_status_ready{condition="true"} == 0
+      #     for: 5m
+      #     labels:
+      #       severity: page
+      #     annotations:
+      #       summary: Pod stuck not ready.
+      - alert: DeploymentReplicasMismatch
+        # Sablier-enrolled deployments excluded (ADR-0022): their wake
+        # transients would double-fire alongside SablierWakeFailed, which
+        # is the single deep signal for that fleet (fires at 5m, not 30m).
+        expr: |
+          (
+            kube_deployment_spec_replicas
+            - on(namespace, deployment) kube_deployment_status_replicas_available
+          ) > 0
+          unless on(namespace, deployment) (kube_deployment_labels{label_sablier_enable="true"} == 1)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.deployment }}: {{ $value | printf \"%.0f\" }} replica(s) unavailable"
+      - alert: StatefulSetReplicasMismatch
+        expr: |
+          (
+            kube_statefulset_replicas
+            - on(namespace, statefulset) kube_statefulset_status_replicas_ready
+          ) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.statefulset }}: {{ $value | printf \"%.0f\" }} replica(s) unavailable"
+      - alert: DaemonSetMissingPods
+        # Pods on an offline Opportunistic worker are not counted as missing
+        # (record opportunistic_node:daemonset_pods_not_ready:count).
+        expr: |
+          (
+            kube_daemonset_status_desired_number_scheduled
+            - on(namespace, daemonset) kube_daemonset_status_number_ready
+            - on(namespace, daemonset) (
+                opportunistic_node:daemonset_pods_not_ready:count
+                or on(namespace, daemonset) (kube_daemonset_status_desired_number_scheduled * 0)
+              )
+          ) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.daemonset }}: {{ $value | printf \"%.0f\" }} pod(s) missing"
+      - alert: NodeExporterDown
+        expr: up{job="prometheus-prometheus-node-exporter"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node exporter down: {{ $labels.instance }}"
+      # Scope: every node-exporter target except the devvm (job="devvm").
+      # The devvm has its own calibrated IO rules: DevvmIOStalled and
+      # DevvmUserIOStarved, gated on a starved bystander. Its disk sitting
+      # saturated is normal (see DevvmIOStalled), and devvm-io-guard's io.max
+      # clamp makes tasks wait in blk-throttle. That wait counts as iowait
+      # while the device itself is quiet (12-14 CPUs in iowait at 29-100
+      # reads/s, 14 ms await, 2026-12-12). Over the 30 days to 2026-12-12
+      # devvm iowait was over 30% in 74 five-minute samples. Only 11 of them
+      # coincided with a Devvm IO alert, and devvm was this rule's largest
+      # source (130 of 219 firing samples). The shared sdc spindle and etcd
+      # are watched by the HDD* and Etcd* rules.
+      - alert: NodeHighIOWait
+        expr: avg by (instance) (rate(node_cpu_seconds_total{mode="iowait", job!="devvm"}[5m])) * 100 > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "IOWait on {{ $labels.instance }}: {{ $value | printf \"%.0f\" }}% (threshold: 30%)"
+      - alert: NoNodeLoadData
+        expr: absent(node_load1)
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "No node load data for 10m - check Prometheus scraping"

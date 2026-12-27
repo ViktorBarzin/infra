@@ -1,0 +1,36 @@
+groups:
+  - name: Thermostats
+    rules:
+      - alert: ThermostatOverheating
+        expr: >
+          thermostat_hol_temp_current > 400
+          or thermostat_master_bedroom_temp_current > 400
+          or thermostat_office_temp_current > 400
+          or thermostat_kids_room_temp_current > 400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat temperature {{ $value | printf \"%.1f\" }} (x10 °C) exceeds 40°C"
+      - alert: ThermostatFreezing
+        expr: >
+          thermostat_hol_temp_current < 50
+          or thermostat_master_bedroom_temp_current < 50
+          or thermostat_office_temp_current < 50
+          or thermostat_kids_room_temp_current < 50
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Thermostat temperature {{ $value | printf \"%.1f\" }} (x10 °C) below 5°C — risk of freezing"
+      - alert: ThermostatHumidityHigh
+        expr: >
+          thermostat_hol_humidity > 80
+          or thermostat_master_bedroom_humidity > 80
+          or thermostat_office_humidity > 80
+          or thermostat_kids_room_humidity > 80
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Thermostat humidity {{ $value }}% exceeds 80%"

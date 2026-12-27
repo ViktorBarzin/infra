@@ -38,7 +38,7 @@ Co-Authored-By: postmortem-todo-resolver <noreply@anthropic.com>
 
 1. **Read** the relevant Terraform files mentioned in the TODO details
 2. **Implement** the change:
-   - PrometheusRule → edit `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`
+   - PrometheusRule → edit the group's file in `stacks/monitoring/modules/monitoring/alert_rules/` (one file per rule group; a new group is a new file, see `docs/agents/monitoring.md`)
    - Config changes → edit the relevant stack's `.tf` files
 3. **Test**: `cd` to the stack directory, run `scripts/tg plan`, verify the change is safe
 4. **Apply**: `scripts/tg apply --non-interactive`
@@ -72,7 +72,7 @@ Co-Authored-By: postmortem-todo-resolver <noreply@anthropic.com>
 - **Infra repo**: `/home/wizard/code/infra`
 - **Terraform stacks**: `stacks/<name>/`
 - **Apply tool**: `scripts/tg apply --non-interactive` (handles state encryption)
-- **Prometheus alerts**: `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`
+- **Prometheus alerts**: `stacks/monitoring/modules/monitoring/alert_rules/<group>.yaml`, one file per rule group
 - **Post-mortems**: `docs/post-mortems/`
 - **GitHub repo**: `https://github.com/ViktorBarzin/infra`
 
@@ -80,8 +80,8 @@ Co-Authored-By: postmortem-todo-resolver <noreply@anthropic.com>
 
 Given a TODO: `| P2 | Add PrometheusRule for NFS mount failures | Alert | kube_pod_container_status_waiting_reason with NFS volume filter | TODO |`
 
-1. Read `prometheus_chart_values.tpl` to find the right alert group
-2. Add the new alert rule in the appropriate group
+1. Find the right alert group's file in `stacks/monitoring/modules/monitoring/alert_rules/`
+2. Add the new alert rule to that file
 3. `cd stacks/monitoring && scripts/tg plan` → verify 0 destroys
 4. `scripts/tg apply --non-interactive`
 5. `git add . && git commit -m "fix(post-mortem): add NFS mount failure PrometheusRule [PM-2026-04-14]"`

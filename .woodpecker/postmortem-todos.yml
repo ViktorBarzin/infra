@@ -1,17 +1,11 @@
 # variables.job_paths: the files this job deploys. A Scheduled run
 # (scripts/ci-jobs, ADR-0064) starts the job when one of them changed since
-# its last successful run; the push trigger reads the same list.
+# its last successful run.
 variables:
   job_paths: &job_paths
     - 'docs/post-mortems/*.md'
 
 when:
-  - event: push
-    branch: master
-    path:
-      include: *job_paths
-      exclude:
-        - '.woodpecker/**'
   - event: manual
     evaluate: 'PIPELINE == "postmortem-todos"'
     # Only on the GitHub registration (Woodpecker repo 1), where

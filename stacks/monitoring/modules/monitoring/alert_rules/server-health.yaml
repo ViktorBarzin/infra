@@ -1,0 +1,120 @@
+groups:
+  - name: Server Health
+    rules:
+      - alert: iDRACSystemUnhealthy
+        expr: r730_idrac_globalSystemStatus != 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC system health state: {{ $value }} (expected 3=OK)"
+      - alert: iDRACPowerSupplyUnhealthy
+        expr: r730_idrac_powerSupplyStatus != 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC PSU {{ $labels.member_id }} unhealthy (state: {{ $value }})"
+      - alert: iDRACMemoryUnhealthy
+        expr: r730_idrac_systemStateMemoryDeviceStatusCombined != 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC memory subsystem unhealthy (state: {{ $value }})"
+      - alert: iDRACStorageDriveUnhealthy
+        expr: r730_idrac_physicalDiskComponentStatus != 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC: {{ $labels.physicalDiskDisplayName }} unhealthy (state: {{ $value }}, expected 3=OK)"
+      # The PERC's own roll-up: a degraded or failed virtual disk (a RAID1
+      # that lost a mirror), a controller fault or a bad PERC battery turns
+      # it non-OK. The iDRAC storage page names the virtual disk.
+      - alert: iDRACStorageUnhealthy
+        expr: r730_idrac_globalStorageStatus != 3
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC storage roll-up is not OK (state: {{ $value }}, expected 3=OK): a virtual disk, the PERC or its battery needs attention"
+          description: "Check the iDRAC storage page (https://192.168.1.4, Storage > Overview) for which virtual disk or component. A degraded RAID1 is running on one drive."
+      - alert: iDRACBatteryUnhealthy
+        expr: r730_idrac_systemStateBatteryStatusCombined != 3
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "iDRAC battery roll-up is not OK (state: {{ $value }}, expected 3=OK): the PERC (ROMB) or CMOS battery"
+          description: "A failed PERC battery makes the controller drop to write-through, and sdc write latency goes from ~0.5 ms to spindle speed. Check: ssh root@192.168.1.127 ipmitool sdr type Battery"
+      - alert: iDRACServerPoweredOff
+        expr: r730_idrac_systemPowerState != 4
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 server is not powered on (state: {{ $value }}, expected 4=On)"
+      - alert: ProxmoxExporterDown
+        expr: pve_up{id="node/pve"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Proxmox exporter cannot reach PVE host"
+      - alert: FuseMainFault
+        expr: fuse_main_fault != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Main fuse panel fault detected"
+      - alert: FuseGarageFault
+        expr: fuse_garage_fault != 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Garage fuse panel fault detected"
+      - alert: FuseMainHighLeakage
+        expr: fuse_main_leakage_current > 30
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Main fuse leakage current: {{ $value }}mA (threshold: 30mA)"
+      - alert: FuseGarageHighLeakage
+        expr: fuse_garage_leakage_current > 30
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Garage fuse leakage current: {{ $value }}mA (threshold: 30mA)"
+      - alert: FuseMainOvertemperature
+        expr: fuse_main_temperature > 70
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Main fuse temperature: {{ $value }}°C (threshold: 70°C)"
+      - alert: FuseGarageOvertemperature
+        expr: fuse_garage_temperature > 70
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Garage fuse temperature: {{ $value }}°C (threshold: 70°C)"
+      - alert: FuseMainVoltageAbnormal
+        expr: fuse_main_voltage / 10 < 200 or fuse_main_voltage / 10 > 260
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Main fuse voltage: {{ $value }}V (expected 200-260V)"
+      - alert: FuseGarageVoltageAbnormal
+        expr: fuse_garage_voltage / 10 < 200 or fuse_garage_voltage / 10 > 260
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Garage fuse voltage: {{ $value }}V (expected 200-260V)"

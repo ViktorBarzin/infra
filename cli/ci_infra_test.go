@@ -183,3 +183,23 @@ func TestLandBase(t *testing.T) {
 		t.Fatalf("landBase without a merge = %s, want %s", short(got), short(retry))
 	}
 }
+
+// `ci run` is a write verb: an argument it does not know must never start a
+// pipeline. On 2026-12-27 `homelab ci run --help` started Run now #8864.
+func TestCIRunStartsNothingOnHelpOrUnknownArgs(t *testing.T) {
+	// A token Woodpecker refuses and an address nothing answers on, so a
+	// regression fails here instead of reaching the real Woodpecker.
+	t.Setenv("WOODPECKER_TOKEN", "not-a-token")
+	t.Setenv("HOMELAB_WP_IP", "127.0.0.1")
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"infra", "--help"}} {
+		if err := ciRun(args); err != nil {
+			t.Errorf("ciRun(%v) = %v, want usage and nil", args, err)
+		}
+	}
+	for _, args := range [][]string{{"--dry-run"}, {"--wiat"}, {"infra", "tv"}} {
+		err := ciRun(args)
+		if err == nil || !strings.Contains(err.Error(), "usage: homelab ci run") {
+			t.Errorf("ciRun(%v) = %v, want a usage error", args, err)
+		}
+	}
+}
