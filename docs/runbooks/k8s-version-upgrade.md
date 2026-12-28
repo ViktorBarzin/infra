@@ -123,6 +123,14 @@ them in Loki with `{namespace="k8s-upgrade"} |= "[k8s-upgrade-"`.
   `K8sVersionSkew` and the healthcheck's node check leave it out too.
   `test_upgrade_step_opportunistic.py` fails if a new `get nodes` misses the
   exclusion.
+- **Flatcar workers are not upgraded by the chain** (`stacks/k8s-flatcar-workers`):
+  they have no apt, and their kubelet comes from a pinned sysext. The worker
+  sequence, the postflight version check and the detection CronJob's
+  oldest-kubelet probe skip nodes whose kubelet reports a Flatcar `osImage`;
+  the readiness gates still count them. After the chain, `K8sVersionSkew`
+  fires until the stack's `kubernetes_version` is bumped and each Flatcar
+  worker rebuilt (`docs/runbooks/flatcar-workers.md`).
+  `test_upgrade_step_flatcar.py` checks both selections.
 
 ### Auto-upgrade compat gate
 

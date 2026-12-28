@@ -153,14 +153,19 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
         container {
           name  = "pause"
           image = "registry.k8s.io/pause:3.10.2"
+          # 16Mi, not the pause process's few hundred KiB: the limit must also
+          # hold runc's init process, which runs in the container's cgroup
+          # before it execs pause. On the Flatcar workers that takes about
+          # 6 MB, so a 4Mi limit had the OOM killer end every start
+          # (k8s-node6, 2026-12-28).
           resources {
             requests = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
             limits = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
           }
         }

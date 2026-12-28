@@ -495,8 +495,19 @@ drain_node() {
 # Self-preemption invariant preserved: a phase Job never runs on the node it
 # drains. The master-drain Job runs on a worker (the "runner"); every
 # worker-drain Job runs on the (already-upgraded) master.
+#
+# Flatcar workers (stacks/k8s-flatcar-workers) are left out of the worker
+# sequence and the postflight version check too: they have no apt, take their
+# kubelet from a pinned sysext, and move to a new version when that stack's
+# kubernetes_version is bumped and they are rebuilt
+# (docs/runbooks/flatcar-workers.md). They are matched by the osImage the
+# kubelet reports, so there is no label to forget. They still count in the
+# readiness gates, and K8sVersionSkew fires while they lag.
+# test_upgrade_step_flatcar.py checks both functions.
 worker_nodes() { $KUBECTL get nodes -l '!node-role.kubernetes.io/control-plane,!node-role.viktorbarzin.me/opportunistic' \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
+  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar") | not) | .metadata.name' | sort; }
+apt_kubelet_versions() { $KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' \
+  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar") | not) | "\(.metadata.name):\(.status.nodeInfo.kubeletVersion)"'; }
 all_nodes() { { echo k8s-master; worker_nodes; } | sed '/^$/d'; }
 # SSH target = the node's IPv4 InternalIP (avoids any DNS dependency).
 # Since the dual-stack rollout (docs/plans/2026-11-02-cluster-dual-stack.md)
@@ -1033,9 +1044,10 @@ phase_postflight() {
   $KUBECTL -n tigera-operator scale deploy tigera-operator --replicas=1 >/dev/null 2>&1 || true
 
   # All nodes at target. Opportunistic workers are left out: the physical-node
-  # playbook moves them to the new version after this chain.
+  # playbook moves them to the new version after this chain. Flatcar workers
+  # too: their stack's version bump moves them (see apt_kubelet_versions).
   local versions wrong
-  versions=$($KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' -o jsonpath='{range .items[*]}{.metadata.name}:{.status.nodeInfo.kubeletVersion}{"\n"}{end}')
+  versions=$(apt_kubelet_versions)
   # `grep -v` returns 1 when all nodes are on target (the happy path —
   # exactly when postflight SHOULD succeed); under `set -o pipefail` that
   # would abort the script right at the moment of victory.

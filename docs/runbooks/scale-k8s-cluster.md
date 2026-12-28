@@ -12,7 +12,7 @@ Use when block-PVC pressure, memory pressure, or planned workload growth require
 | k8s-node3 | 203 | 32 GiB | 256G | |
 | k8s-node4 | 204 | 32 GiB | 256G | |
 | k8s-node5 | 205 | 32 GiB | 256G | Added 2026-05-26 (LUN-cap incident) |
-| ~~k8s-node6~~ | ~~206~~ | — | — | Added 2026-05-26; **removed + VM destroyed 2026-07-18** (zombie-rejoined after the power-outage reboot — see post-mortem) |
+| k8s-node6 | 206 | 16 GiB | 30G SSD + 256G | Flatcar worker pilot since 2026-12-28 (`stacks/k8s-flatcar-workers`). Built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md`. The earlier Ubuntu k8s-node6 on VMID 206 was destroyed 2026-07-18 (post-mortem `2026-07-18-sofia-power-outage-unclean-shutdown.md`) |
 
 Capacity envelope (5 workers): **~145 block-PVC slots**, ~160 GiB memory, ~80 vCPU, GPU on node1 only. Pod cap is kubelet-default 110/node.
 

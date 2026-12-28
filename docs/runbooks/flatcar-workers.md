@@ -1,0 +1,79 @@
+# Flatcar workers
+
+A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
+
+Stack: `stacks/k8s-flatcar-workers`. Pilot: `k8s-node6` (VMID 206, 10.0.20.106), since 2026-12-28. The other workers are Ubuntu nodes (`docs/agents/nodes.md`).
+
+| Disk | Storage | Holds |
+|---|---|---|
+| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | Flatcar (A/B `/usr`), `/etc`, kubelet state, containerd metadata and content store |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted at the containerd snapshotter root, `/var/lib/kubelet/pods` and `/var/log/pods` |
+
+The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
+
+## What configures a worker
+
+- **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
+- **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
+- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+
+## Build a worker
+
+1. Pick a free VMID, IP and MAC, and add an entry to `local.workers` in `stacks/k8s-flatcar-workers/main.tf`.
+2. Add the node to the lists that name every worker:
+   - `stacks/proxmox-csi/modules/proxmox-csi/main.tf` (`k8s_nodes`) and `stacks/proxmox-csi/ghost-reconcile.tf` (`NODES`);
+   - `playbooks/reboot-boot-order.yml` (order 20; the last worker by VMID carries `up: 60`);
+   - `stacks/phpipam/files/devices.yaml`;
+   - `playbooks/devvm.yml`, the Traefik node addresses in the nftables filter;
+   - `playbooks/files/opnsense/haproxy.yml`, the four `mailserver_nodes_*` pools, then `playbooks/opnsense.yml --tags haproxy -e opnsense_allow_production=true`;
+   - `.claude/reference/proxmox-inventory.md`.
+3. `homelab tf apply k8s-flatcar-workers`. The first boot runs Ignition, downloads the sysext, reboots once (to remove `flatcar.autologin`) and joins: about 90 s from VM creation to Ready.
+4. Check: the node is Ready, `kubectl get csinode <node>` reports `csi.proxmox.sinextra.dev` count 20, and `kubectl get pods -A --field-selector spec.nodeName=<node>` shows every DaemonSet pod Running.
+
+## Rebuild a worker
+
+For a Butane change, a Kubernetes version, a new Flatcar image or a broken node.
+
+1. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
+2. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
+3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again. About 2.5 min from apply to Ready.
+4. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+
+The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
+
+## Upgrade Kubernetes
+
+The k8s-version-upgrade chain leaves Flatcar workers out (they have no apt), so after the chain finishes, `K8sVersionSkew` fires for the Flatcar workers. Then:
+
+1. Set `kubernetes_version` and `kubernetes_sysext_sha256` from https://extensions.flatcar.org/extensions/kubernetes/SHA256SUMS.
+2. Rebuild each Flatcar worker in turn (above).
+
+## OS updates
+
+`update-engine` (stable channel) installs each new Flatcar release into the passive `/usr` partition and creates `/run/reboot-required`. The kured sentinel gate and kured then reboot the node in the 02:00-06:00 London window, as for the Ubuntu nodes; `locksmithd` is masked. `flatcar_version` in the stack only sets the image a new build starts from. To move it, take the sha512 from the release's `flatcar_production_proxmoxve_image.img.DIGESTS.asc` after `gpg --verify` against the Flatcar image signing key (fingerprint in `scripts/flatcar-image-upload`).
+
+## Debug
+
+- **SSH** as `wizard` or `core` with Viktor's key. The journal is in RAM: `sudo journalctl -b`. First boot: `sudo journalctl -t ignition`.
+- **Serial console**: `qm terminal <vmid>` on the host shows kernel messages; there is no autologin.
+- **VGA console**: systemd's status lines and the emergency shell go to `tty0`, the last `console=`. Capture it on the host with `echo "screendump /root/<vmid>.ppm" | qm monitor <vmid>`.
+- **Boot time**: `systemd-analyze` and `systemd-analyze critical-chain kubelet.service`.
+
+## Constraints and why
+
+- **The data disk has no discard.** QEMU counts discards against the disk's 60 MB/s write cap: mkfs's default discard pass over 256 GB took over 40 minutes, stalled udev and timed out `/usr` at the first pilot boot. The filesystem is made with `-E nodiscard,assume_storage_prezeroed=1`, the disk has `discard = "ignore"`, and the thin volume keeps its high-water mark (at most 256 GB per worker).
+- **The token's grant is on a pool.** PVE deletes a VM's `/vms/<id>` ACLs when it destroys the VM, so the worker token (`terraform-workers@pve!tf`, `playbooks/pve-host.yml` tag `workers-tf`) has its role on pool `k8s-flatcar-workers`. The VMs carry no tags: `create_vm` checks tag rights on `/vms/<id>` without the pool and returns 403.
+- **The VM ignores disk changes after creation.** Proxmox CSI hotplugs PVC disks as `scsi2`-`scsi30`, and the provider deletes every disk its plan does not name when it changes the disk list.
+- **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
+- **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
+- **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
+
+## Measured on k8s-node6 (2026-12-28)
+
+| Event | Time |
+|---|---|
+| Cold power-on (`qm start`) to Ready | 31 s (4 s of it PVE writing the cloud-init ISO) |
+| Firmware, GRUB, kernel, initrd, userspace | 4.9 s, 4.6 s, 4.0 s, 5.6 s, 8.1 s |
+| `systemctl reboot` to Ready, drained node | 68 s, of which about 41 s is the kubelet's graceful shutdown |
+| Rebuild, apply to Ready | 139 s |
+| Ubuntu worker on the HDD, for comparison | the kernel starts 72 s after power-on (a clone of k8s-node5, 2026-12-28) |
