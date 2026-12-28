@@ -2263,6 +2263,7 @@
     # Adopted 2026-08-29: these were in /etc/systemd/system and /usr/local/bin
     # and in no repository, so nothing could rebuild them.
     - name: Install the adopted helper scripts
+      tags: [devvm-cleanup]
       ansible.builtin.copy:
         src: "files/devvm/{{ item.src }}"
         dest: "{{ item.dest }}"
@@ -3111,7 +3112,9 @@
         group: root
 
     # The hook runs the plugin through it, so no recorded LLM call carries the
-    # conversation before it (store.shared-server).
+    # conversation before it (store.shared-server), and each session's plugin
+    # state is a file of its own under ~/.claude/state/langfuse/, which
+    # devvm-cleanup ages out.
     - name: Install the Claude Code Session viewer hook runner
       tags: [session-viewer]
       ansible.builtin.copy:
