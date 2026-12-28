@@ -1106,10 +1106,7 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           # backend: webhook-handler answers 403 to any POST whose
           # X-Hub-Signature (HMAC-SHA1 of the body with the app secret) does not
           # match (chatbot/fbapi ValidSignature), and the GET handshake needs
-          # the verify token. wa.viktorbarzin.me/webhook is reserved for the
-          # wa-bot service, which does not exist yet; it must serve its Meta
-          # callback on exactly that path and check X-Hub-Signature-256 on
-          # every POST before it goes live.
+          # the verify token.
           # tatkovagradina.com and www are exempt on every path ("host/*"),
           # approved by Viktor on 2026-12-18: since the shop moved there from
           # Shopify that day, the Meta list refused Meta's link-preview bot
@@ -1123,7 +1120,6 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           exemptScenarios = ["static-blocklist/meta-asn"]
           exemptRoutes = [
             "webhook.viktorbarzin.me/fb/webhook",
-            "wa.viktorbarzin.me/webhook",
             "tatkovagradina.com/*",
             "www.tatkovagradina.com/*",
           ]

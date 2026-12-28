@@ -1018,8 +1018,8 @@ module "ingress" {
 # WEBHOOK CARVE-OUT (Viktor, 2026-10-21). Meta's webhook deliveries also come
 # from this space, so the list refused every Messenger and WhatsApp Cloud API
 # callback. The Traefik bouncer now lets decisions with this list's scenario
-# (static-blocklist/meta-asn) through on exactly two routes:
-# webhook.viktorbarzin.me/fb/webhook and wa.viktorbarzin.me/webhook. It is
+# (static-blocklist/meta-asn) through on exactly one webhook route:
+# webhook.viktorbarzin.me/fb/webhook. It is
 # configured as exemptScenarios/exemptRoutes on the crowdsec Middleware in
 # stacks/traefik/modules/traefik/middleware.tf, because the bouncer, not LAPI,
 # is where a decision meets a host and path. Every other host and path stays

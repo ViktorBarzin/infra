@@ -64,7 +64,6 @@ module.exports = {
     { repository: 'viktor/tripit', baseBranchPatterns: ['master'] },
     { repository: 'viktor/tuya_bridge', baseBranchPatterns: ['master'] },
     { repository: 'viktor/vpn-portal', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/wa-bot', baseBranchPatterns: ['master'] },
     { repository: 'viktor/webhook-handler', baseBranchPatterns: ['master'] },
     { repository: 'viktor/Website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/wifi', baseBranchPatterns: ['master'] },
