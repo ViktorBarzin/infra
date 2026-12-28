@@ -2,7 +2,8 @@
 # Checks scripts/tg-after-apply, which scripts/tg runs after an apply: it reads
 # the apply's output and starts a run of a sync CronJob only when the apply
 # changed something that job copies (a Cloudflare record for
-# internal-view-sync, or the job's own resources). A fake kubectl records
+# internal-view-sync, an Ingress for external-monitor-sync, a Service for
+# internal-monitor-sync, or the job's own resources). A fake kubectl records
 # each call.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +30,7 @@ check "a record that was only planned or still creating starts nothing" '[ -z "$
   ci "module.ingress.kubernetes_deployment.app: Modifications complete after 3s [id=a/app]"
   ci "kubernetes_cron_job_v1.backup: Modifications complete after 0s [id=a/backup]"
 } > "$T/unrelated.log"
-check "an apply that changed no DNS record starts nothing" '[ -z "$(list "$T/unrelated.log")" ]'
+check "an apply that changed no DNS, Ingress or Service starts nothing" '[ -z "$(list "$T/unrelated.log")" ]'
 
 ci "module.ingress.cloudflare_dns_record.proxied[0]: Creation complete after 1s [id=abc]" > "$T/dns.log"
 check "a created Cloudflare record starts internal-view-sync" '[ "$(list "$T/dns.log")" = "technitium/internal-view-sync" ]'
@@ -39,6 +40,23 @@ check "a destroyed Worker route starts internal-view-sync (plain, uncoloured out
 
 ci "module.technitium.kubernetes_cron_job_v1.internal_view_sync: Modifications complete after 0s [id=technitium/internal-view-sync]" > "$T/ivs.log"
 check "a change to internal-view-sync itself starts it" '[ "$(list "$T/ivs.log")" = "technitium/internal-view-sync" ]'
+
+ci 'module.app["a.b c"].module.ingress.kubernetes_ingress_v1.proxied-ingress: Modifications complete after 0s [id=a/b]' > "$T/ing.log"
+check "a changed Ingress (key with dots and spaces) starts external-monitor-sync" '[ "$(list "$T/ing.log")" = "uptime-kuma/external-monitor-sync" ]'
+
+{
+  ci "module.ingress.kubernetes_service.proxied-service[0]: Destruction complete after 0s"
+  ci "module.ingress.kubernetes_service.proxied-service[0]: Creation complete after 0s [id=a/b]"
+  ci "module.uptime-kuma.kubernetes_config_map_v1.internal_monitor_targets: Modifications complete after 0s [id=uptime-kuma/internal-monitor-targets]"
+} > "$T/svc.log"
+check "a replaced Service starts internal-monitor-sync once" '[ "$(list "$T/svc.log")" = "uptime-kuma/internal-monitor-sync" ]'
+
+{
+  ci "module.ingress.cloudflare_dns_record.proxied[0]: Creation complete after 1s [id=abc]"
+  ci "module.ingress.kubernetes_ingress_v1.proxied-ingress: Creation complete after 0s [id=a/b]"
+  ci "module.ingress.kubernetes_service_v1.svc: Creation complete after 0s [id=a/b]"
+} > "$T/new-app.log"
+check "a new public app starts all three, in a fixed order" '[ "$(list "$T/new-app.log" | tr "\n" " ")" = "technitium/internal-view-sync uptime-kuma/external-monitor-sync uptime-kuma/internal-monitor-sync " ]'
 
 : > "$T/empty.log"
 check "a missing or empty log starts nothing" '[ -z "$(list "$T/empty.log")" ] && [ -z "$(list "$T/nope.log")" ]'

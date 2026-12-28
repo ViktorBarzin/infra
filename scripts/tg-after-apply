@@ -9,8 +9,11 @@ A sync job runs only when the apply changed something the job copies:
   technitium/internal-view-sync      a Cloudflare record or Worker route
                                      (the Public view of viktorbarzin.me), or
                                      the job's own resources (internal_view*)
+  uptime-kuma/external-monitor-sync  an Ingress, or the job's own resources
+  uptime-kuma/internal-monitor-sync  a Service, or the job's own resources
 
-Each CronJob keeps its schedule as the safety net for what no apply changes.
+Each CronJob keeps a slow schedule as the safety net for what no apply
+changes (Helm-made Ingresses, a restored database).
 
 Debounce: a run starts with an init container that sleeps
 TG_AFTER_APPLY_DEBOUNCE seconds (default 120) before the job reads anything.
@@ -43,6 +46,8 @@ from datetime import datetime, timezone
 RULES = [
     ("technitium", "internal-view-sync",
      {"cloudflare_dns_record", "cloudflare_record", "cloudflare_workers_route"}, "internal_view"),
+    ("uptime-kuma", "external-monitor-sync", {"kubernetes_ingress_v1", "kubernetes_ingress"}, "external_monitor"),
+    ("uptime-kuma", "internal-monitor-sync", {"kubernetes_service_v1", "kubernetes_service"}, "internal_monitor"),
 ]
 
 LABEL = "tg.viktorbarzin.me/after-apply"
