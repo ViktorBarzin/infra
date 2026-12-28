@@ -2118,7 +2118,7 @@ resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
       metadata {}
       spec {
         backoff_limit           = 0
-        active_deadline_seconds = 300
+        active_deadline_seconds = 900
         template {
           metadata {}
           spec {
