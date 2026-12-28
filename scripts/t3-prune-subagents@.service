@@ -9,6 +9,8 @@ User=%i
 # The user's own t3 CLI (`t3 install`), the release their server runs.
 Environment=PATH=/home/%i/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Runs only while the user's T3 (t3code.service in their own systemd) is up.
-# `+` runs the check as root, which can reach the user's manager.
-ExecCondition=+/bin/sh -c 'systemctl --user -M %i@ is-active -q t3code.service'
+# `+` runs the check as root, which can reach the user's manager. systemd
+# still sets USER=%i for it, and with USER set `systemctl --user -M %i@`
+# fails ("No medium found"), so the check dropped every run; env -u clears it.
+ExecCondition=+/usr/bin/env -u USER systemctl --user -M %i@ is-active -q t3code.service
 ExecStart=/usr/local/bin/t3-prune-subagents

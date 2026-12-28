@@ -26,6 +26,7 @@ import time
 import uuid
 
 import websockets
+import websockets.exceptions  # not loaded by `import websockets` on 10.x
 
 LOCK = os.environ.get("T3_UPDATE_LOCK", "/run/t3-autoupdate.lock")
 DISPATCH = os.environ.get("T3_DISPATCH_JSON", "/etc/t3-serve/dispatch.json")
