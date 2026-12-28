@@ -748,7 +748,7 @@ All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in 
 
 **2. Auto SQLite Backup** (`/mnt/backup/sqlite-backup/`):
 - Detects SQLite databases in PVC snapshots via magic number check (`SQLite format 3`)
-- Opens each database with `?mode=ro` and runs `VACUUM INTO`. If that fails, copies the `.db` with its `-wal` and `-journal`, replays them in the copy and folds them in with `journal_mode=DELETE` (method `raw+wal`)
+- Opens each database with `?mode=ro`, plus `&immutable=1` when no `-wal` or `-journal` is beside it (a closed WAL-mode database otherwise needs a `-shm` the read-only snapshot cannot hold), and runs `VACUUM INTO`. If that fails, copies the `.db` with its `-wal` and `-journal`, replays them in the copy and folds them in with `journal_mode=DELETE` (method `raw+wal`)
 - Each copy is built in `<dest>.partial` and replaces the last copy only after `PRAGMA quick_check` passes. A database with no checked copy keeps its last one, the error text is logged, and the run fails
 - Covers all SQLite files across all PVC snapshots automatically
 

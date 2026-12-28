@@ -79,10 +79,17 @@ check_manifest_size() {
 # it replaces <dest>. Any -wal, -shm or -journal beside <dest> goes first: a
 # stale -wal would be replayed into the new file.
 sqlite_copy() {
-    local src=$1 dest=$2 stage="$2.partial" t=${SQLITE_TIMEOUT:-300} out rc=0 sfx
+    local src=$1 dest=$2 stage="$2.partial" t=${SQLITE_TIMEOUT:-300} out rc=0 sfx uri
     SQLITE_METHOD="" SQLITE_ERROR=""
     rm -f "${stage}" "${stage}-wal" "${stage}-shm" "${stage}-journal"
-    out=$(timeout "$t" sqlite3 "file://${src}?mode=ro" \
+    # With no -wal beside it, every committed row is in the .db, and the
+    # snapshot does not change: open it immutable. Otherwise SQLite needs to
+    # create the -shm of a WAL-mode database, which the read-only snapshot
+    # refuses ("unable to open database file", 7 databases on 2026-12-28).
+    # A non-empty -wal must be read, so those keep the plain read-only open.
+    uri="file://${src}?mode=ro"
+    [ -s "${src}-wal" ] || [ -e "${src}-journal" ] || uri+="&immutable=1"
+    out=$(timeout "$t" sqlite3 "${uri}" \
         "VACUUM INTO '${stage//\'/\'\'}'" 2>&1 >/dev/null) || rc=$?
     if [ "$rc" = 0 ]; then
         SQLITE_METHOD=vacuum

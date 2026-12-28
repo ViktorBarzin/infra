@@ -64,6 +64,18 @@ sqlite_copy "$WORK/s1/app.db" "$WORK/out3.db"; rc=$?
 [ "$(rows "$WORK/out3.db")" = 2000 ] && ok "existing dest: 2000 rows" || bad "existing dest: rows=$(rows "$WORK/out3.db")"
 [ ! -e "$WORK/out3.db-journal" ] && [ ! -e "$WORK/out3.db-wal" ] && ok "existing dest: no stale journal or WAL" || bad "existing dest: stale journal or WAL left"
 
+# 3b. A WAL-mode database the app had closed: no -wal or -shm beside it. On
+# the read-only snapshot SQLite cannot create the -shm a WAL read needs, so
+# VACUUM INTO failed with "unable to open database file (14)" for 7 databases
+# on 2026-12-28 and they took the slower raw-copy path.
+mkdir -p "$WORK/s6"
+sqlite3 "$WORK/s6/app.db" 'pragma journal_mode=wal; create table t(x); insert into t values (1),(2),(3);' >/dev/null
+chmod a-w "$WORK/s6" "$WORK/s6"/*
+sqlite_copy "$WORK/s6/app.db" "$WORK/out6.db"; rc=$?
+[ "$rc" = 0 ] && ok "closed WAL db: copy succeeds" || bad "closed WAL db: rc=$rc err=${SQLITE_ERROR:-}"
+[ "${SQLITE_METHOD:-}" = vacuum ] && ok "closed WAL db: VACUUM INTO works" || bad "closed WAL db: method=${SQLITE_METHOD:-} err=${SQLITE_ERROR:-}"
+[ "$(sqlite3 "$WORK/out6.db" 'select count(*) from t')" = 3 ] && ok "closed WAL db: 3 rows" || bad "closed WAL db: rows wrong"
+
 # 4. VACUUM INTO fails (stderr kept): the copy falls back to the raw .db
 # with its -wal, replays the committed WAL rows, checks the result and
 # publishes it. The raw .db alone would lose the 300 rows in the -wal.
