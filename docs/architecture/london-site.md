@@ -38,7 +38,7 @@ Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10
 | LuCI | GL UI → SYSTEM → Advanced Settings → Go To LuCI, which opens `https://192.168.8.1:8443/cgi-bin/luci` (uhttpd). On the GL server, port 443, LuCI pages load but stay at "Loading view…": GL redirects `/ubus` |
 | admin password | Vaultwarden item `london.viktorbarzin.me` (user `root`) |
 | APIs | GL JSON-RPC `POST /rpc` (challenge, login, call); OpenWrt ubus at `http://10.3.2.6:8080/ubus` (session.login as root) |
-| SSH | `ssh root@10.3.2.6`, read-only diagnostics only. With the tunnel down: `ssh -o HostKeyAlias=10.3.2.6 root@2a01:4b00:ab23:1200::1` from the devvm (IPv6), same host key. Keys only: the list is in LuCI → System → Administration → SSH-Keys, and a machine missing from it cannot log in. `provision.sh` (run as `homelab router apply london`) and the hourly pfSense check need the `devvm` and `pfsense` keys. CI holds no key to this router |
+| SSH | `ssh root@10.3.2.6`, read-only diagnostics only. With the tunnel down: `ssh -o HostKeyAlias=10.3.2.6 root@2a01:4b00:ab23:1200::1` from the devvm (IPv6), same host key. Keys only: the list is in LuCI → System → Administration → SSH-Keys, and a machine missing from it cannot log in. `provision.sh` (run as `homelab router apply london`) and the hourly pfSense check need the `devvm` and `pfsense` keys. CI holds no key to this router; its old `router-provision@ci` key and its Vault path were deleted on 2026-12-28 |
 
 Settings are made in the GL UI or LuCI, and the "UI" column of [Intended
 settings](#intended-settings) names the page for each. `scripts/london-flint/provision.sh`

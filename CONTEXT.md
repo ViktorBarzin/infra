@@ -7,7 +7,7 @@ Terragrunt-managed homelab declaring a 6-node Kubernetes cluster (1 control plan
 ### Code organization
 
 **Service**:
-The deployed app as a domain concept — one logical thing that runs in the cluster (e.g. immich, technitium, freshrss). Defined by exactly one **Stack**.
+The deployed app as a domain concept — one logical thing that runs in the cluster (e.g. immich, technitium, forgejo). Defined by exactly one **Stack**.
 _Avoid_: bare "app" without the Service definition; "deployment" (collides with K8s `Deployment`).
 
 **Stack**:

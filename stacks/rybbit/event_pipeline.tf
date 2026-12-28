@@ -8,14 +8,11 @@ locals {
   # Rybbit records for server and Android events, which carry no page URL.
   # Each needs a key in Vault secret/rybbit `write_keys` (JSON, app -> key).
   analytics_apps = {
-    "alexa-assistant" = "alexa-assistant.viktorbarzin.me"
     "blog"            = "viktorbarzin.me"
     "cloud"           = "cloud.viktorbarzin.me"
     "health"          = "health.viktorbarzin.me"
-    "interview-prep"  = "interview-prep.viktorbarzin.me"
     "jobs"            = "jobs.viktorbarzin.me"
     "kms"             = "kms.viktorbarzin.me"
-    "learning"        = "learn.viktorbarzin.me"
     "nextcloud-todos" = "nextcloud-todos.viktorbarzin.me"
     "offline-reader"  = "offline-reader.viktorbarzin.me"
     "pages"           = "pages.viktorbarzin.me"

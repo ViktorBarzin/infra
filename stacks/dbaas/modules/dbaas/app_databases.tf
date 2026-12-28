@@ -34,9 +34,6 @@ locals {
     # Date Night (TanStack Start, Forgejo viktor/datenight): ideas, dates and
     # the weekly shortlist. Migrations run from the `migrate` init container.
     datenight = {}
-    # alexa-assistant (TanStack Start, Forgejo viktor/alexa-assistant): the
-    # London Echo skill's state and its pg-boss queue (schema pgboss).
-    alexa_assistant = {}
     # Cloud's console (TanStack Start, Forgejo viktor/cloud): Users, Projects,
     # Budgets and the change history. Project databases are not in this map;
     # Cloud's reconciler creates them as cloud_provisioner (cloud_postgres.tf).
@@ -55,9 +52,6 @@ locals {
     # Homebox, the home inventory (stacks/homebox). Homebox migrates its own
     # schema at start.
     homebox = {}
-    # learning (Python, ~/code/learning). Tables come from SQLAlchemy
-    # create_all at app start. Moved off SQLite on a block volume 2026-11-09.
-    learning = {}
     # ntfy (stacks/ntfy): users, access rules, tokens, and the message cache if
     # one is ever enabled. ntfy creates its own schema on start (database-url,
     # v2.18+). Moved off SQLite on a block volume 2026-11-09 with ntfy's pgimport.
@@ -127,7 +121,6 @@ locals {
     roundcubemail = { connection_limit = 5 }
     speedtest     = { connection_limit = 5 }
     shlink        = { connection_limit = 12 }
-    freshrss      = { connection_limit = 5 }
     grafana       = { connection_limit = 8 }
     forgejo       = { connection_limit = 30 }
     nextcloud     = { connection_limit = 32 }

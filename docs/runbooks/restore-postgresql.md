@@ -277,7 +277,7 @@ PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.passwo
 PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -c "\l"
 
 # Check table counts for critical databases
-for db in health linkwarden affine woodpecker claude_memory; do
+for db in health linkwarden woodpecker claude_memory; do
   echo "=== $db ==="
   PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -d $db -c \
     "SELECT schemaname, tablename, n_live_tup FROM pg_stat_user_tables ORDER BY n_live_tup DESC LIMIT 5;"

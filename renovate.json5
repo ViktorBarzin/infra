@@ -224,8 +224,7 @@
     // the repo. Left out: ci/Dockerfile (the infra-ci image; a broken one
     // would break the rails that revert it, the same reason .woodpecker/** is
     // ignored) and the Dockerfiles nothing builds (ha-addons/airplay_spotify,
-    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles,
-    // stacks/ytdlp/yt-highlights).
+    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles).
     {
       description: "The dockerfile manager finds every Dockerfile; off unless the next rule lists it",
       matchManagers: ["dockerfile"],
@@ -312,11 +311,6 @@
       description: "Gotenberg stays on 8.x until paperless-ngx's gotenberg-client speaks Gotenberg 9. Gotenberg 9 renamed the LibreOffice form field 'pdfa' to 'nativePdfa' and returns 400 for the old name, which paperless (3.5.1, gotenberg-client 1.0.0) still sends for PDF/A output. The 8.40.0 -> 9.3.0 bump applied cleanly and silently broke every .doc/.docx/.xlsx consume from 2026-11-10 (infra#220). Remove this rule once a paperless release sends the new field",
       matchPackageNames: ["gotenberg/gotenberg", "docker.io/gotenberg/gotenberg"],
       allowedVersions: "<9",
-    },
-    {
-      description: "listenarr publishes only canary-X.Y.Z tags (plus a floating canary). Docker versioning cannot read a non-numeric prefix, so canary-0.2.47 would never be offered a newer one (Keel cutover B07, 2026-10-10). Upstream moved from ghcr.io/therobbiedavis to ghcr.io/listenarrs after canary-0.2.47; the old repo no longer gets tags (2026-12-11)",
-      matchPackageNames: ["ghcr.io/listenarrs/listenarr"],
-      versioning: "regex:^canary-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
     },
     {
       description: "TorrServer publishes MatriX.N and MatriX.N.M tags. Docker versioning cannot read the non-numeric prefix, so MatriX.141 would never be offered a newer one (Keel cutover B11, 2026-10-10)",

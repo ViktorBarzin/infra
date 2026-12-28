@@ -121,7 +121,6 @@ exclude:
   # Sofia helpers.
   - {namespace: echo, reason: a Sofia helper}
   - {namespace: turnstile-gate, reason: a Sofia helper}
-  - {namespace: turnstile-lab, reason: a Sofia helper}
   - {namespace: homepage, reason: a Sofia helper}
 
   # Apps the survey of 2026-12-22 kept in Sofia.
@@ -170,8 +169,6 @@ absent:
     - git.viktorbarzin.me
     - ns:claude-agent
   namespaces:
-    owntracks:
-      - dawarich.viktorbarzin.me
     datenight:
       - nextcloud.viktorbarzin.me
       - budget-http-api-viktor.actualbudget
@@ -181,9 +178,6 @@ absent:
       - nextcloud.viktorbarzin.me
     trading-bot:
       - agent-pool.agent-pool
-    alexa-assistant:
-      - terminal-api.viktorbarzin.me
-      - ha-london.viktorbarzin.me
     ha-fleet:
       - fleet-boot.viktorbarzin.me
       - vault-active.vault

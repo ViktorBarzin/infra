@@ -209,8 +209,8 @@ reconciled — the workflows were added to the GitHub lineage via PR):
 | excalidraw-library | `build-excalidraw.yml` | private `ghcr.io/viktorbarzin/excalidraw-library`, deployed by `.woodpecker/first-party-deploy.yml` (DockerHub `:v4` frozen as rollback) |
 | pages-publish | `build-pages-publish.yml` | private `ghcr.io/viktorbarzin/pages-publish`, deployed by `.woodpecker/first-party-deploy.yml` |
 
-The infra-built apps above, plus interview-prep-app, learning and trading-bot
-(whose repos have no Woodpecker registration of their own), deploy through one
+The infra-built apps above, plus trading-bot
+(whose repo has no Woodpecker registration of its own), deploy through one
 shared manual pipeline on Woodpecker repo 1: the build POSTs
 `{"PIPELINE":"first-party-deploy","APP":"<app>","IMAGE_TAG":"<tag>"}` and
 `scripts/first-party-deploy.sh` runs `kubectl set image` on the Deployments
@@ -269,6 +269,28 @@ Issue #32 wiped all `viktor/*` container packages (~19G reclaimed, `/data`
 `forgejo-cleanup` CronJob stays in `DRY_RUN` (nothing to clean). Pull-through
 caches on the registry VM (`10.0.20.10`) are unchanged. See
 `docs/runbooks/forgejo-registry-breakglass.md`.
+
+### Forgejo Debian registry retention
+
+terminal-lobby's release workflow publishes one .deb of about 60 MB per
+release to `viktor`'s Debian registry, and the devvm installs the newest one
+(`tl-reconcile`, no pin). A Forgejo package cleanup rule on the `viktor`
+account keeps the 10 newest terminal-lobby versions: type `debian`, keep the
+most recent 10, "Apply pattern to full package name" on, remove pattern
+`terminal-lobby/.+`. It does not touch `ttyd-devvm` or `viu`. Forgejo's
+`cleanup_packages` cron (`@midnight`) runs the rule, rebuilds the Debian index
+and deletes the freed blobs. The first run, on 2026-12-28, took
+terminal-lobby from 429 versions to 10 and `/data/gitea/packages` from
+21.7 GB to 1.3 GB.
+
+The rule is a row in Forgejo's database (`package_cleanup_rule`, owner_id 1).
+Forgejo has no API or Terraform resource for cleanup rules, so it is not in
+this repo. To recreate it, open Settings > Packages > Cleanup rules as
+`viktor`. Signing in through Authentik lands on a separate Forgejo account,
+`vbarzin` (id 66), whose rules match nothing, because `viktor` is a local
+account with no Authentik link. Do not delete versions through
+`DELETE /api/v1/packages/...`: for Debian it leaves the deleted versions in
+the `Packages` index, so apt lists files that 404.
 
 ### Image registry / pull path
 
@@ -596,7 +618,9 @@ The site routers' configuration is not applied from CI. Until 2026-12-28 the
 `scripts/london-flint/provision.sh` every hour; in its last week it repaired
 something once. An admin now runs them from the devvm with
 `homelab router apply <sofia|london|all>` (Router apply, GLOSSARY.md), and
-CI holds no router SSH key.
+CI holds no router SSH key: its old key, `router-provision@ci`, is off both
+routers, and its Vault path `secret/woodpecker/router_provision_ssh_key` was
+deleted on 2026-12-28.
 
 Slack names a failed stack once, in the run where it first failed
 (`ci-run notify`); later runs that apply it again stay quiet. drift-detection
@@ -816,7 +840,7 @@ type-checks, builds and pushes the image and triggers the deploy, with
 change lands, as each repo's AGENTS.md says. Public repos such as
 viktor/app-template keep their test jobs, because their minutes are free.
 app-stack's `template/.github/workflows/build.yml` holds this shape, and
-`scripts/workflows.test.ts` checks it. cloud, tv, wealth, alexa-assistant,
+`scripts/workflows.test.ts` checks it. cloud, tv, wealth,
 trip-reel and infra-map follow it. tripit keeps its lint and CLI-test job
 (decision of 2026-09-24).
 

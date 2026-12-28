@@ -94,13 +94,6 @@ module "flaresolverr" {
 # tier            = local.tiers.aux
 # }
 
-module "listenarr" {
-  source          = "./listenarr"
-  tls_secret_name = var.tls_secret_name
-  tier            = local.tiers.aux
-  nfs_server      = var.nfs_server
-}
-
 module "aiostreams" {
   source          = "./aiostreams"
   tls_secret_name = var.tls_secret_name
