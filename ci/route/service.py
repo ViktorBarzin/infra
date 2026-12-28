@@ -617,7 +617,12 @@ class Service:
                 return False
         if self._seen(repo, tip["sha"], rule.workflow):
             return False
-        runs = (gh.get(f"/repos/{github}/actions/workflows/{rule.workflow}/runs?branch={urllib.parse.quote(branch)}&per_page=10") or {}).get("workflow_runs")
+        try:
+            runs = (gh.get(f"/repos/{github}/actions/workflows/{rule.workflow}/runs?branch={urllib.parse.quote(branch)}&per_page=10") or {}).get("workflow_runs")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            runs = None
         if runs is None:
             log("backstop-no-workflow", repo=repo, github=github, workflow=rule.workflow)
             return False

@@ -869,7 +869,7 @@ Forgejo webhook calls, with no pod per push (the relays cost about 200 pods
 and 200k node-disk writes a day). Stack `stacks/ci-route`, code `ci/route/`,
 runbook `docs/runbooks/ci-route.md`.
 
-- **Trigger.** One Forgejo system webhook (`restapi_object.forgejo_system_hook`,
+- **Trigger.** One Forgejo system webhook (`restapi_object.forgejo_push_hook`,
   push events, HMAC-SHA256 in `X-Forgejo-Signature`) posts every push to
   `http://ci-route.ci-route.svc.cluster.local:8080/hooks/forgejo`. The service
   answers at once (Forgejo gives up after 30 s) and routes in the background.
