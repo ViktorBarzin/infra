@@ -245,7 +245,7 @@
     # t3-update. A user already on one stays on it; this is the default for a
     # new user, and it picks the timers. t3-cutover-user-service moves people
     # and switches the timers live; set this to match after a cutover.
-    devvm_t3_service: system
+    devvm_t3_service: user
     # The T3 user service's memory cap, below each user's slice cap, so a
     # runaway agent dies inside T3's own cgroup (Viktor, 2026-12-27).
     devvm_t3_memory_max: 20G
