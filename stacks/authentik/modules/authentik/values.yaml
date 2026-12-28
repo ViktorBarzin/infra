@@ -33,6 +33,18 @@ server:
     # rendering the AUTHENTIK_* secret — so the values block doesn't reach env.
     - name: AUTHENTIK_SESSIONS__UNAUTHENTICATED_AGE
       value: "hours=2"
+    # Database: PgBouncer (pgbouncer.ini) pools the ORM's transactions. The
+    # sessions a transaction pool cannot carry take the direct path to the
+    # primary: the channel layer and its LISTEN, the worker's LISTEN and
+    # advisory locks, and the startup migration lock (Authentik's "Session-
+    # scoped operations and transaction-mode poolers"). Server-side cursors
+    # are off, as a transaction pool requires. Set on server AND worker.
+    - name: AUTHENTIK_POSTGRESQL__DIRECT__HOST
+      value: "${postgresql_host}"
+    - name: AUTHENTIK_POSTGRESQL__DIRECT__PORT
+      value: "5432"
+    - name: AUTHENTIK_POSTGRESQL__DISABLE_SERVER_SIDE_CURSORS
+      value: "true"
     # Gunicorn: 3 workers × 4 threads per server pod (defaults 2×4).
     # Pairs with the server memory limit of 2Gi (each worker preloads
     # Django ~500Mi).
@@ -198,6 +210,18 @@ worker:
     # Dramatiq worker threads per pod (default 2).
     - name: AUTHENTIK_WORKER__THREADS
       value: "4"
+    # Database: PgBouncer (pgbouncer.ini) pools the ORM's transactions. The
+    # sessions a transaction pool cannot carry take the direct path to the
+    # primary: the channel layer and its LISTEN, the worker's LISTEN and
+    # advisory locks, and the startup migration lock (Authentik's "Session-
+    # scoped operations and transaction-mode poolers"). Server-side cursors
+    # are off, as a transaction pool requires. Set on server AND worker.
+    - name: AUTHENTIK_POSTGRESQL__DIRECT__HOST
+      value: "${postgresql_host}"
+    - name: AUTHENTIK_POSTGRESQL__DIRECT__PORT
+      value: "5432"
+    - name: AUTHENTIK_POSTGRESQL__DISABLE_SERVER_SIDE_CURSORS
+      value: "true"
     # Keep cache settings in lockstep with server.env. (No CONN_MAX_AGE —
     # see the server.env note: session-mode PgBouncer pins persistent conns.)
     - name: AUTHENTIK_CACHE__TIMEOUT_FLOWS

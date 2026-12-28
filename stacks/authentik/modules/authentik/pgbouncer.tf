@@ -8,7 +8,10 @@ resource "kubernetes_config_map" "pgbouncer_config" {
     # replace(file()), not templatefile(): templatefile() with a changed
     # sensitive input fails at apply with "function returned an inconsistent
     # result" (seen rotating the password on 2026-12-06).
-    "pgbouncer.ini" = replace(file("${path.module}/pgbouncer.ini"), "$${password}", var.postgres_password)
+    "pgbouncer.ini" = replace(
+      replace(file("${path.module}/pgbouncer.ini"), "$${password}", var.postgres_password),
+      "$${postgresql_host}", var.postgresql_host
+    )
   }
 }
 
@@ -105,7 +108,7 @@ resource "kubernetes_deployment" "pgbouncer" {
         }
         container {
           name  = "pgbouncer"
-          image = "edoburu/pgbouncer:v1.26.1-p0"
+          image = "edoburu/pgbouncer:v1.26.2-p0"
           # Exact tag, so IfNotPresent (the live value) is enough.
           image_pull_policy = "IfNotPresent"
 
