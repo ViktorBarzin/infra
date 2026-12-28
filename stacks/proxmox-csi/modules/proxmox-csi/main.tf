@@ -262,10 +262,12 @@ locals {
     "k8s-node3"  = { vmid = 203, proxmox_node = "pve" }
     "k8s-node4"  = { vmid = 204, proxmox_node = "pve" }
     "k8s-node5"  = { vmid = 205, proxmox_node = "pve" }
-    # k8s-node6 (VMID 206) removed 2026-07-18 — decommissioned + VM destroyed
-    # (it had zombie-rejoined after the power-outage reboot; see post-mortem
-    # 2026-07-18-sofia-power-outage-unclean-shutdown.md). Was also in the
-    # ghost-reconcile NODES map, which 500'd on the missing 206.conf until removed.
+    # The Flatcar pilot (stacks/k8s-flatcar-workers), a new VM on VMID 206.
+    # The earlier k8s-node6 on 206 was destroyed 2026-07-18 (post-mortem
+    # 2026-07-18-sofia-power-outage-unclean-shutdown.md). A node listed here
+    # must exist: the labels below and the ghost-reconcile NODES map, which
+    # 500'd on a missing 206.conf back then, both read it.
+    "k8s-node6" = { vmid = 206, proxmox_node = "pve" }
   }
 }
 
