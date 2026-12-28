@@ -366,6 +366,10 @@ the shared servers `agent-mcp-google-workspace@wizard` (127.0.0.1:8720) and
 URL (`docs/architecture/multi-tenancy.md`, "Shared MCP servers"). Their
 settings, the phpIPAM app code included, are the credential files
 `.config/agents/mcp/google_workspace.env` and `.config/agents/mcp/phpipam.env`.
+The phpIPAM server's URL is not taken from that file: the playbook pins
+`PHPIPAM_URL=https://phpipam-api.viktorbarzin.me` (the API-only host without
+Authentik, LAN and VPN only) in `/etc/agent-mcp/phpipam-wizard.env`, which
+wins. Its app `claude` must be in `ssl_code` mode; `phpipam-import` keeps it so.
 A settings file is also what makes step 4a3 install that server's program
 (the uv tool `~/.local/bin/workspace-mcp`, or the phpipam venv), after which
 the step starts each shared server the playbook enabled. A Google

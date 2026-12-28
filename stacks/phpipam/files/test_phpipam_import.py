@@ -1239,6 +1239,46 @@ class ApiAppTests(unittest.TestCase):
         self.assertEqual(cur.writes(), [])
 
 
+class AgentAppTests(unittest.TestCase):
+    """The agents' MCP app: ssl_code and permission 3 are put back, the code is never touched (infra#366)."""
+
+    WANT = (3, "ssl_code", 0, pi.AGENT_APP[4])
+
+    def cursor(self, row=None):
+        return FakeCursor(lambda sql, p: [row] if row and "FROM api WHERE app_id" in sql else [])
+
+    def run_quiet(self, cur, dry_run=False):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pi.ensure_agent_app(cur, dry_run)
+        return out.getvalue()
+
+    def test_ssl_token_is_switched_to_ssl_code_without_touching_the_code(self):
+        cur = self.cursor((1, 3, "ssl_token", 0, None))
+        out = self.run_quiet(cur)
+        (sql, params), = cur.writes()
+        self.assertTrue(sql.startswith("UPDATE api"))
+        self.assertNotIn("app_code", sql)
+        self.assertEqual(params, (*self.WANT, 1))
+        self.assertIn("security", out)
+
+    def test_matching_app_is_a_no_op(self):
+        cur = self.cursor((1, *self.WANT))
+        self.run_quiet(cur)
+        self.assertEqual(cur.writes(), [])
+
+    def test_absent_app_is_not_created(self):
+        cur = self.cursor()
+        out = self.run_quiet(cur)
+        self.assertEqual(cur.writes(), [])
+        self.assertIn("not created", out)
+
+    def test_dry_run_writes_nothing(self):
+        cur = self.cursor((1, 3, "ssl_token", 0, None))
+        self.run_quiet(cur, dry_run=True)
+        self.assertEqual(cur.writes(), [])
+
+
 class LayoutRegistryKindTests(unittest.TestCase):
     """ensure_layout writes each subnet's kind on insert and puts a changed kind back."""
 

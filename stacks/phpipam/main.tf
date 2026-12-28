@@ -417,6 +417,31 @@ module "ingress" {
   }
 }
 
+# The REST API for machine clients on the LAN and VPN: the agents' phpIPAM MCP
+# on the devvm (playbooks/devvm.yml pins PHPIPAM_URL to this host). On the
+# main host /api sits behind Authentik, which answers a 302 to its login page
+# and broke every MCP call (infra#366). Path /api only, internal DNS, the
+# local-only allowlist; Traefik sets X-Forwarded-Proto https, which phpIPAM
+# trusts (IPAM_TRUST_X_FORWARDED) for its ssl_code apps. Same pattern as
+# stacks/langfuse ingress_ingest.
+module "ingress_api" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": phpIPAM's API gates every request itself: an app in ssl_code mode answers 401 without its code in the token header (apps claude and wifi); allow_local_access_only keeps the host on the LAN and VPN.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.phpipam.metadata[0].name
+  name                    = "phpipam-api"
+  service_name            = kubernetes_service.phpipam.metadata[0].name
+  ingress_path            = ["/api"]
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
+  dns_type                = "internal"
+  external_monitor        = false
+  # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
+  anti_ai_scraping        = false
+  skip_default_rate_limit = true
+  homepage_enabled        = false
+}
+
 # The address inventory (ADR-0032, docs/plans/2026-10-13-phpipam-inventory.md).
 # One CronJob reads every Source (site routers and pfSense over the pfSense SSH
 # hop, the Sofia Flint directly, the Kubernetes API, Headscale, Technitium),

@@ -1552,9 +1552,41 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
                             (section, loc or 0, vlan or 0, max(master, 0), n.registry_kind, sid))
     ensure_access(cur, sections, dry_run)
     ensure_api_apps(cur, os.environ.get("WIFI_API_CODE"), dry_run)
+    ensure_agent_app(cur, dry_run)
     if not dry_run:
         db.commit()
     return ids
+
+
+# The agents' app: the devvm phpIPAM MCP (phpipam-mcp-server) sends its code
+# in the token header, which phpIPAM accepts only with ssl_code; ssl_token
+# wants a user login first and failed every MCP call (infra#366). It reads and
+# writes, so permission 3. Its code lives in the owner's MCP settings
+# (~/.config/agents/mcp/phpipam.env, Vault secret/workstation/wizard/files),
+# not here, so this only puts the mode back and never creates the row or
+# touches the code.
+AGENT_APP = ("claude", 3, "ssl_code", 0, "Agents' phpIPAM MCP on the devvm, read-write (phpipam-import keeps the mode)")
+
+
+def ensure_agent_app(cur, dry_run: bool) -> None:
+    """The agents' API app back in ssl_code mode with its permission; the code is left as it is."""
+    app_id, perms, security, nest, comment = AGENT_APP
+    cur.execute("SELECT id, app_permissions, app_security, app_nest_custom_fields, app_comment"
+                " FROM api WHERE app_id=%s", (app_id,))
+    hit = cur.fetchone()
+    if not hit:
+        print(f"  API app {app_id}: absent, not created (its code is the MCP's)")
+        return
+    have = {"permissions": int(hit[1] or 0), "security": hit[2] or "",
+            "nest_custom_fields": int(hit[3] or 0), "comment": hit[4] or ""}
+    want = {"permissions": perms, "security": security, "nest_custom_fields": nest, "comment": comment}
+    changed = [k for k in want if have[k] != want[k]]
+    if not changed:
+        return
+    print(f"  API app {app_id}: {', '.join(changed)} changed")
+    if not dry_run:
+        cur.execute("UPDATE api SET app_permissions=%s, app_security=%s, app_nest_custom_fields=%s, app_comment=%s"
+                    " WHERE id=%s", (perms, security, nest, comment, int(hit[0])))
 
 
 def ensure_custom_fields(cur, dry_run: bool) -> bool:
