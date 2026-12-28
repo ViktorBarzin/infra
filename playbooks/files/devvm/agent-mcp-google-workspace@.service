@@ -1,0 +1,48 @@
+# One Google Workspace MCP server (workspace-mcp) per devvm user, shared by
+# all of that user's Claude, Codex and Pi sessions over streamable HTTP on
+# 127.0.0.1. Until 2026-12-28 each session started its own stdio copy
+# (~145 MB each, 13 at once for wizard). Instance = OS user. Managed by
+# playbooks/devvm.yml (section "Shared MCP servers"), which also enables it.
+#
+# Two environment files, read in this order, so the second wins:
+#   /home/%i/.config/agents/mcp/google_workspace.env  the user's own settings
+#     (GOOGLE_CLIENT_SECRET_PATH, WORKSPACE_MCP_CREDENTIALS_DIR,
+#     WORKSPACE_MCP_PERMISSIONS, ...), mode 600,
+#     restored from Vault secret/workstation/<user>/files
+#   /etc/agent-mcp/google_workspace-%i.env  the transport, host and port the
+#     playbook pins; nftables admits only %i to that port
+# workspace-mcp's streamable-http mode has no MCP-level auth, so the port
+# filter is the access check (docs/architecture/multi-tenancy.md).
+[Unit]
+Description=Shared Google Workspace MCP server of %i
+After=network-online.target
+Wants=network-online.target
+# Absent on a box whose credentials are not restored yet; t3-provision-users
+# starts the unit once they are.
+ConditionPathExists=/home/%i/.config/agents/mcp/google_workspace.env
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+# %h is /root in a system unit, whatever User= says.
+Environment=HOME=/home/%i
+WorkingDirectory=/home/%i
+EnvironmentFile=/home/%i/.config/agents/mcp/google_workspace.env
+EnvironmentFile=/etc/agent-mcp/google_workspace-%i.env
+# --single-user: one Google account per OS user, the cached token in
+# WORKSPACE_MCP_CREDENTIALS_DIR.
+ExecStart=/home/%i/.local/bin/workspace-mcp --single-user
+Restart=on-failure
+RestartSec=10
+Nice=10
+IOWeight=50
+CPUWeight=50
+MemoryHigh=384M
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

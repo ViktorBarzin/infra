@@ -318,6 +318,15 @@
     # is a no-op. Same approach, same reason, as the 2026-06-12 merge, which was
     # also done post-boot at 0B used.
     devvm_swap_target: { path: /swapfile, size_gb: 14 }
+    # Per-user shared MCP servers: user -> server -> 127.0.0.1 port. Each runs
+    # once as agent-mcp-<server>@<user> instead of one stdio copy per agent
+    # session, and nftables admits only its owner to the port. Section
+    # "Shared MCP servers" below; docs/architecture/multi-tenancy.md.
+    devvm_shared_mcp_ports:
+      wizard: {google_workspace: 8720, phpipam: 8721}
+    # The same as a flat list of {user, server, port}, for loops.
+    devvm_shared_mcp: >-
+      {% set out = [] %}{% for user, servers in devvm_shared_mcp_ports.items() %}{% for server, port in servers.items() %}{% set _ = out.append({'user': user, 'server': server, 'port': port}) %}{% endfor %}{% endfor %}{{ out }}
     # The one account this playbook owns. Everyone else comes from the roster.
     devvm_admin_user: wizard
     devvm_admin_ssh_key: ""
@@ -1871,6 +1880,85 @@
         - agent-mcp-sync@.timer
       notify: reload systemd
       tags: [agent-hooks]
+
+    # ---- Shared MCP servers (2026-12-28) -------------------------------------
+    # A stdio MCP server in a user's list runs once per agent session: on
+    # 2026-12-28 wizard had 13 copies each of workspace-mcp (~145 MB) and the
+    # phpipam server (~58 MB), about 2.6 GB that the page cache of the shared
+    # disk lacked (docs/research/2026-12-27-devvm-disk/reads.md, cut 1b), and
+    # each new session waited on a cold Python start under disk load. These
+    # run each server once per user over streamable HTTP on 127.0.0.1, and the
+    # user's ~/.agents/mcp.json names it by URL. The servers have no auth of
+    # their own, so the output chain of /etc/nftables.conf (section 14) admits
+    # only the owner's uid to each port. Ports: devvm_shared_mcp_ports. The
+    # user's own settings and secrets are ~/.config/agents/mcp/<server>.env,
+    # restored from Vault with the other credential files; a unit whose file
+    # is absent does not start, and t3-provision-users starts it after the
+    # restore.
+    - name: Install the shared MCP server units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - agent-mcp-google-workspace@.service
+        - agent-mcp-phpipam@.service
+      register: devvm_shared_mcp_units
+      notify: reload systemd
+      tags: [shared-mcp]
+
+    - name: Create the shared MCP server settings folder
+      ansible.builtin.file:
+        path: /etc/agent-mcp
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [shared-mcp]
+
+    # Read after the user's file, so the user cannot move a server off
+    # 127.0.0.1 or off the filtered port. workspace-mcp serves its OAuth
+    # callback on the same port, so a re-consent tunnels that port
+    # (docs/runbooks/devvm-credentials.md).
+    - name: Pin each shared MCP server's transport and port
+      ansible.builtin.copy:
+        dest: "/etc/agent-mcp/{{ item.server }}-{{ item.user }}.env"
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by playbooks/devvm.yml (devvm_shared_mcp_ports).
+          {% if item.server == 'google_workspace' %}
+          WORKSPACE_MCP_TRANSPORT=streamable-http
+          WORKSPACE_MCP_HOST=127.0.0.1
+          WORKSPACE_MCP_BASE_URI=http://localhost
+          PORT={{ item.port }}
+          WORKSPACE_MCP_PORT={{ item.port }}
+          {% elif item.server == 'phpipam' %}
+          PHPIPAM_MCP_PORT={{ item.port }}
+          {% endif %}
+      loop: "{{ devvm_shared_mcp }}"
+      loop_control:
+        label: "{{ item.server }}-{{ item.user }}"
+      register: devvm_shared_mcp_env
+      tags: [shared-mcp]
+
+    # enable --now never restarts a running server, so a changed unit or
+    # pinned file restarts it here; the agents reconnect on their next call.
+    - name: Run each user's shared MCP servers
+      ansible.builtin.systemd_service:
+        name: "agent-mcp-{{ item.server | replace('_', '-') }}@{{ item.user }}.service"
+        enabled: true
+        state: "{{ 'restarted' if (devvm_shared_mcp_units.changed or devvm_shared_mcp_env.changed) else 'started' }}"
+        daemon_reload: "{{ devvm_shared_mcp_units.changed }}"
+      loop: "{{ devvm_shared_mcp }}"
+      loop_control:
+        label: "{{ item.server }}-{{ item.user }}"
+      # A check run before the unit files are installed cannot find them.
+      when: not (ansible_check_mode and devvm_shared_mcp_units.changed)
+      tags: [shared-mcp]
 
     # Top of the settings precedence chain, and carries no secrets. The org
     # policy (scripts/workstation/org-policy.md) and the rendered hooks land
@@ -5806,6 +5894,12 @@
           {% for name, u in (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users.items() if u.t3_port is defined %}
               tcp dport {{ u.t3_port }} meta skuid != { {{ ([name, 'wizard', 'breakglass', 't3-dispatch', 'root'] | unique | map('to_json') | join(', ')) }} } reject with tcp reset
           {% endfor %}
+              # Each user's shared MCP servers (devvm_shared_mcp_ports). They
+              # have no auth of their own and act as that user (wizard's
+              # reads his Gmail), so only the owner reaches the port.
+          {% for m in devvm_shared_mcp %}
+              oifname "lo" tcp dport {{ m.port }} meta skuid != {{ m.user | to_json }} reject with tcp reset
+          {% endfor %}
 
               # Per-user egress, LOG-ONLY since 2026-11-15 (enforced-identity
               # plan, step 10). Every account but the admins reaches the LAN
@@ -5866,6 +5960,8 @@
             }
           }
       notify: reload nftables
+      # shared-mcp: the output chain carries the shared MCP port filters.
+      tags: [shared-mcp]
 
     # Anti-lockout, same reason the break-glass runbook validates sshd before a
     # reload: a ruleset that does not parse would take the nftables unit down
@@ -5874,12 +5970,14 @@
     - name: Check the filter parses
       ansible.builtin.command: nft -c -f /etc/nftables.conf
       changed_when: false
+      tags: [shared-mcp]
 
     - name: Load the filter at boot
       ansible.builtin.systemd_service:
         name: nftables
         enabled: true
         state: started
+      tags: [shared-mcp]
 
     # The admin home is 0751 so services can reach named paths under it, which
     # let every account list ~/.claude (0775 on 2026-11-15) and read session
