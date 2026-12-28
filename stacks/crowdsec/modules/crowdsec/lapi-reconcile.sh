@@ -1,6 +1,6 @@
 # Runs inside a LAPI pod (sh -s, from the crowdsec-reconciler Deployment).
 # The reconciler prepends OPNSENSE_AGENT_PASSWORD=..., JOURNALS_AGENT_PASSWORD=...,
-# PODS_AGENT_PASSWORD=...
+# PODS_AGENT_PASSWORD=..., WEB_BOUNCER_KEY=..., WEB_MACHINE_ID=..., WEB_MACHINE_PASSWORD=...
 # and HOME_IP=... on stdin, so the passwords never appear in a command line the
 # Kubernetes API records, and the home address never appears in git.
 # 0. Blocklist decisions that hold the home address are deleted (see below).
@@ -12,6 +12,10 @@
 # 2. The OPNsense edge firewall's agent is a registered machine.
 # 3. The server journals agent (crowdsec-journals Deployment) is a registered machine.
 # 4. The cluster log agent (crowdsec-agent-logs Deployment, agent.tf) is a registered machine "pods".
+# 5. crowdsec-web's bouncer key and machine exist. The LAPI flush deletes a
+#    bouncer 2 days after its last pull and a machine 2 days after its last
+#    login, and crowdsec-web pulls only while someone has it open, so both
+#    were gone by 2026-12-28 and the page answered 500 (LAPI 403).
 set -eu
 LIST=trusted-infra
 WANT=/tmp/allowlist.txt
@@ -75,3 +79,9 @@ cscli machines add journals --password "$JOURNALS_AGENT_PASSWORD" --force -f /de
 echo "machine journals registered"
 cscli machines add pods --password "$PODS_AGENT_PASSWORD" --force -f /dev/null >/dev/null
 echo "machine pods registered"
+if ! cscli bouncers list -o raw | cut -d, -f1 | grep -qx crowdsec-web; then
+  cscli bouncers add crowdsec-web --key "$WEB_BOUNCER_KEY" >/dev/null
+  echo "bouncer crowdsec-web registered"
+fi
+cscli machines add "$WEB_MACHINE_ID" --password "$WEB_MACHINE_PASSWORD" --force -f /dev/null >/dev/null
+echo "machine $WEB_MACHINE_ID registered"
