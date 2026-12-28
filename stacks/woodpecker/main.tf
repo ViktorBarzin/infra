@@ -417,7 +417,6 @@ locals {
     { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
     { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
     { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
-    { repo = "1", name = "renovate-rails-redispatch", schedule = "47 * * * *", enabled = true },
     { repo = "1", name = "router-provision", schedule = "17 * * * *", enabled = true },
     { repo = "1", name = "t3-membership-sync", schedule = "*/15 * * * *", enabled = false },
   ]
