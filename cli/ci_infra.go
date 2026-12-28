@@ -21,7 +21,7 @@ import (
 // infraRunRepo is the Woodpecker repo that runs the Scheduled runs and takes a
 // Run now: the GitHub registration of infra, where the admin token in
 // secret/ci/global can start pipelines (it cannot on repo 82).
-const infraRunRepo = infraWoodpeckerRepo
+const infraRunRepo = 1
 
 // infraRunNowVars marks a manual pipeline as a Run now of default.yml; every
 // other manual workflow in infra wants its own PIPELINE value.

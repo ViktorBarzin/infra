@@ -13,9 +13,9 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 
 | Setting | Where | Now |
 |---|---|---|
-| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | on: the relay pipelines still build |
+| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | off: the service dispatches; relays not yet removed are stopped from building twice by the already-building check |
 | Repos that build | `stacks/ci-route/repos.txt` | the 52 repos that had a relay with a GitHub mirror |
-| GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | empty; the dry run reads with `secret/ci/global` `github_ci_token` |
+| GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | `github_token_viktorbarzin` set (fine-grained, no expiry); every listed repo mirrors to ViktorBarzin, so `github_token_immovika` stays empty |
 | Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | set; starts repo 621 and gets 404 on repos 1 and 82 |
 
 ## What happened to a commit
@@ -84,4 +84,4 @@ Each step ends in a check; the relays keep building until step 4.
 4. Move repos over in small groups: delete each repo's `.woodpecker/build.yml` in a commit whose subject carries `[ci-route]`, then follow its next push with `homelab ci watch`. The double route while both run is stopped by the "run already building the tip" check.
 5. When every relay is gone: drop `woodpecker_api_token` from `ci_repo_secrets` (`stacks/woodpecker/main.tf`) and delete the copies, drop tripit's second registration (Woodpecker repo 165), and make app-template, app-kit's template, `ci/route/migrate.py` and `scripts/offinfra-onboard` add a repo to `repos.txt` instead of writing a relay.
 6. realestate-crawler (GitHub only, no Forgejo repo): give `build-web.yml` and `build-openrent.yml` `on: push` with `paths: [web/**, '!web/floorplan-ocr/**']` and `build-floorplan-ocr.yml` `paths: [web/floorplan-ocr/**]`, delete its `.woodpecker/build.yml`, `web-catchup.yml` and `web_catchup.py`, then delete Woodpecker cron 71 (`web-catchup`, `40 * * * *`, repo 7).
-7. Point `homelab deploy tv` at `POST /route`, then delete `.woodpecker/ci-route.yml`, `ci/route/dry_run_report.py` and infra's `.woodpecker/gha-runner.yml`, and drop repo 1 from `gha_runner_repo_ids` (`stacks/woodpecker/gha_runner_scratch.tf`).
+7. `homelab deploy tv` calls `POST /route` since homelab v0.89. Delete `.woodpecker/ci-route.yml`, `ci/route/dry_run_report.py` and infra's `.woodpecker/gha-runner.yml`, and drop repo 1 from `gha_runner_repo_ids` (`stacks/woodpecker/gha_runner_scratch.tf`).

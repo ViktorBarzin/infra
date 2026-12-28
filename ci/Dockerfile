@@ -64,20 +64,25 @@ RUN mkdir -p /tmp/terraform-plugin-cache
 # Providers baked into the cache, so an apply links them from the image
 # instead of downloading ~500 MB into the pod (a write to the node's disk on
 # every pipeline, and a failed apply whenever GitHub releases are down). The
-# pins are the required_providers block that terragrunt.hcl generates into
-# every stack, read here so a Renovate bump there is the only edit; the
-# build-infra-ci workflow runs on a terragrunt.hcl change. random, null and
-# external are unpinned in the stacks that use them, so their newest release
-# is baked; a stack that resolves another version downloads it as before.
+# pins are local.provider_pins in terragrunt.hcl, read here so a Renovate
+# bump there is the only edit; the build-infra-ci workflow runs on a
+# terragrunt.hcl change. Every pinned provider is baked, though a stack
+# declares only the ones its code uses. random, null and external are
+# unpinned in the stacks that use them, so their newest release is baked; a
+# stack that resolves another version downloads it as before.
 FROM base AS providers
 COPY terragrunt.hcl /src/terragrunt.hcl
 RUN mkdir /src/pins \
-    && awk '/^generate "k8s_providers"/ {g=1} g && /^terraform \{/ {p=1} p {print} \
-            p && /^  required_providers \{/ { \
-              print "    random   = { source = \"hashicorp/random\" }"; \
-              print "    null     = { source = \"hashicorp/null\" }"; \
-              print "    external = { source = \"hashicorp/external\" }" } \
-            p && /^\}/ {exit}' \
+    && awk 'BEGIN { print "terraform {"; print "  required_providers {"; \
+                    print "    random   = { source = \"hashicorp/random\" }"; \
+                    print "    null     = { source = \"hashicorp/null\" }"; \
+                    print "    external = { source = \"hashicorp/external\" }" } \
+            /^  provider_pins = \{/ {p=1; next} \
+            p && /^  \}/ {p=0} \
+            p && match($0, /^    ([a-z0-9]+) = \{/) {split($0, a, " "); name=a[1]} \
+            p && /^      source *=/ {src=$3} \
+            p && /^      version *=/ {printf "    %s = { source = %s, version = %s }\n", name, src, $3} \
+            END { print "  }"; print "}" }' \
        /src/terragrunt.hcl > /src/pins/versions.tf \
     && grep -q 'hashicorp/kubernetes' /src/pins/versions.tf \
     && cd /src/pins \

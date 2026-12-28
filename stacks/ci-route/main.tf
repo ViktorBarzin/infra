@@ -24,13 +24,12 @@ variable "forgejo_api_host" {
 locals {
   namespace = "ci-route"
   labels    = { app = "ci-route" }
-  # Dry run: the service decides and logs every route but dispatches nothing,
-  # while the relay pipelines still build. Off at cut-over, once the GitHub
-  # tokens in secret/ci-route exist (docs/runbooks/ci-route.md).
-  dry_run = true
-  # Woodpecker repo id of the gha-runner pipeline, which the service starts
-  # when a build goes to the homelab runner. Empty while dry_run is on.
-  runner_woodpecker_repo = ""
+  # Dry run: the service decides and logs every route but dispatches nothing.
+  # Off since the cut-over (docs/runbooks/ci-route.md).
+  dry_run = false
+  # Woodpecker repo id of the gha-runner pipeline (viktor/gha-runner), which
+  # the service starts when a build goes to the homelab runner.
+  runner_woodpecker_repo = "621"
 }
 
 resource "kubernetes_namespace" "ci_route" {
@@ -49,8 +48,6 @@ resource "kubernetes_namespace" "ci_route" {
 # read:repository token of viktor, minted with the Forgejo CLI, for push
 # mirrors, compare and the rules file), woodpecker_token (the gha-runner
 # repo's bot) and github_token_<owner> (fine-grained, one per GitHub owner).
-# GITHUB_TOKEN_FALLBACK is today's all-scope github_ci_token; the service
-# uses it only while DRY_RUN is set, to read what it needs for a dry run.
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true
@@ -73,7 +70,6 @@ resource "kubernetes_manifest" "external_secret" {
         { secretKey = "WOODPECKER_TOKEN", remoteRef = { key = "ci-route", property = "woodpecker_token" } },
         { secretKey = "GITHUB_TOKEN_VIKTORBARZIN", remoteRef = { key = "ci-route", property = "github_token_viktorbarzin" } },
         { secretKey = "GITHUB_TOKEN_IMMOVIKA", remoteRef = { key = "ci-route", property = "github_token_immovika" } },
-        { secretKey = "GITHUB_TOKEN_FALLBACK", remoteRef = { key = "ci/global", property = "github_ci_token" } },
         { secretKey = "SLACK_WEBHOOK", remoteRef = { key = "ci/global", property = "slack_webhook" } },
       ]
     }

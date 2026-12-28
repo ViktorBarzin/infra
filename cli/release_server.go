@@ -425,35 +425,16 @@ func (r *releaseRun) planServer() error {
 // The build may queue for the homelab runner past the minutes gate.
 const serverImageWait = 45 * time.Minute
 
-// serverRouteVars asks ci-route to start server-image.yml at master's tip, on
-// GitHub's runners under the minutes gate and on the homelab's past it.
-func serverRouteVars(s releaseSpec) map[string]string {
-	return map[string]string{
-		"PIPELINE":       "ci-route",
-		"ROUTE_REPO":     s.GitHubRepo,
-		"ROUTE_WORKFLOW": "server-image.yml",
-		"ROUTE_REF":      "master",
-		"ROUTE_FORCE":    "",
-	}
-}
-
-// requestServerImage starts the image build through ci-route and returns
-// once the route dispatched it. A route that finds a run already building
-// master's tip dispatches nothing and succeeds too.
+// requestServerImage asks ci-route to start server-image.yml at master's tip,
+// on GitHub's runners under the minutes gate and on the homelab's past it,
+// and returns once the route dispatched it. A route that finds a run already
+// building master's tip dispatches nothing and succeeds too.
 func (r *releaseRun) requestServerImage() error {
-	n, err := r.wp.startManualPipeline(infraWoodpeckerRepo, serverRouteVars(r.spec))
+	rt, err := ciRouteRequest(ciRouteAsk{Repo: "ViktorBarzin/" + r.spec.GitHubRepo, Workflow: "server-image.yml", Ref: "master"})
 	if err != nil {
-		return fmt.Errorf("could not start ci-route for server-image.yml: %w", err)
+		return err
 	}
-	r.say("asked ci-route to build %s at master's tip: infra pipeline %d", r.spec.ServerImage, n)
-	p, err := r.wp.waitPipeline(infraWoodpeckerRepo, n, 8*time.Minute, r.out)
-	if err != nil {
-		return fmt.Errorf("ci-route pipeline %d did not finish: %w", n, err)
-	}
-	if p.Status != "success" {
-		return fmt.Errorf("ci-route did not start server-image.yml: infra pipeline %d ended %s (https://ci.viktorbarzin.me/repos/%d/pipeline/%d)",
-			n, p.Status, infraWoodpeckerRepo, n)
-	}
+	r.say("asked ci-route to build %s at master's tip: server-image.yml %s", r.spec.ServerImage, rt.outcome())
 	return nil
 }
 

@@ -226,7 +226,7 @@ resource "helm_release" "nextcloud" {
     ) } }),
   ]
   timeout    = 6000
-  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret]
+  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret, kubernetes_config_map.office_hosts_app]
 }
 
 resource "kubernetes_config_map" "apache_tuning" {
@@ -417,8 +417,8 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
 # sync apps, calendars and contacts use it.
 locals {
   office_hosts = {
-    docs   = { new_name = "Untitled document.docx", list = "documents" }
-    sheets = { new_name = "Untitled spreadsheet.xlsx", list = "spreadsheets" }
+    docs   = { kind = "docx", list = "documents" }
+    sheets = { kind = "xlsx", list = "spreadsheets" }
   }
   # The Authentik application slug and OAuth2 client id, both "nextcloud".
   # authentik.tf and the start hook (through the env) read them from here.
@@ -490,9 +490,11 @@ module "office_ingress_shares" {
   external_monitor        = false
 }
 
-# The bare office host creates a blank file: eurooffice's /new endpoint picks a
-# free name (" (2)", ...) in /Documents and redirects to the editor. Signed
-# out, Nextcloud sends the visitor to its login page first. 302, not 301, so
+# The bare office host opens a blank file: the office_hosts app
+# (office_hosts_app/, kubernetes_config_map.office_hosts_app) reopens the
+# newest untouched blank of that kind in /Documents, or has Euro-Office create
+# one, and opens it in the editor. Signed out, Nextcloud sends the visitor to
+# its login page first. 302, not 301, so
 # a browser never caches a target that may change.
 resource "kubernetes_manifest" "office_new" {
   for_each = local.office_hosts
@@ -506,7 +508,7 @@ resource "kubernetes_manifest" "office_new" {
     spec = {
       redirectRegex = {
         regex       = "^https?://${each.key}\\.viktorbarzin\\.me/$"
-        replacement = "https://${each.key}.viktorbarzin.me/apps/eurooffice/new?name=${replace(urlencode(each.value.new_name), "+", "%20")}&dir=/Documents"
+        replacement = "https://${each.key}.viktorbarzin.me/apps/office_hosts/new?kind=${each.value.kind}"
         permanent   = false
       }
     }
@@ -569,6 +571,22 @@ resource "kubernetes_manifest" "office_home" {
         permanent   = false
       }
     }
+  }
+}
+
+# The office_hosts Nextcloud app (office_hosts_app/), the bare office hosts'
+# new-file entry point. Mounted read-only at custom_apps/office_hosts
+# (chart_values.yaml); office-hooks.sh enables it. Reloader restarts the pod
+# when the code changes, so PHP never runs a half-updated copy.
+resource "kubernetes_config_map" "office_hosts_app" {
+  metadata {
+    name      = "nextcloud-office-hosts-app"
+    namespace = kubernetes_namespace.nextcloud.metadata[0].name
+  }
+  data = {
+    "info.xml"          = file("${path.module}/office_hosts_app/appinfo/info.xml")
+    "routes.php"        = file("${path.module}/office_hosts_app/appinfo/routes.php")
+    "NewController.php" = file("${path.module}/office_hosts_app/lib/Controller/NewController.php")
   }
 }
 

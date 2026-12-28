@@ -89,24 +89,26 @@ Each half is released only when a path it is built from changed since what
 is live (the workflows' own path filters). Whatever is already live, or
 already built on ghcr, is skipped.
 
-The server: GitHub builds ghcr.io/viktorbarzin/tv-server:<sha8> on a push
-that changes server/, contract/ or web/, and the Deployments run the tag
-ts_image_tag names in infra stacks/tv/typescript.tf. The command waits for
-the image of the target's server files, lands a commit on infra master
+The server: the Deployments run ghcr.io/viktorbarzin/tv-server at the tag
+ts_image_tag names in infra stacks/tv/typescript.tf. When the target's
+server files (server/, contract/, web/) have no image yet, the command asks
+the ci-route service (POST /route) to start server-image.yml at master's
+tip and waits for the image. It then lands a commit on infra master
 that moves ts_image_tag to it, and waits until infra CI has applied it and
 every TypeScript Deployment is ready on the new tag. It never moves the
 tag back to an older commit; undo a release by reverting on tv master.
 
-The TV app builds on GitHub's runners first: the command asks the infra
-router ci-route to start the app's workflow there, and waits for it to
-publish. When GitHub does not take the job (the month's private minutes are
-at the router's gate, or GitHub refuses it), or with --sha or --local, it
-builds here. A TV versionCode that is
-not above the one televisions are offered is refused. One release runs at a
+The TV app builds on GitHub's runners first: the command asks the ci-route
+service (POST /route, hosted-only) to start the app's workflow there, and
+waits for it to publish. When GitHub does not take the job (the month's
+private minutes are at the router's gate, GitHub refuses it, or ci-route
+cannot be reached), or with --sha or --local, it builds here. A TV
+versionCode that is not above the one televisions are offered is refused. One release runs at a
 time on the devvm (` + defaultReleaseLock + `).
 
-Credentials come from Vault secret/ci/tv-release; tokens go to docker
-and Woodpecker on stdin or in headers, never on a command line. Its
+Credentials come from Vault secret/ci/tv-release, and ci-route's API token
+from secret/ci-route api_token; tokens go to docker, Woodpecker and ci-route
+on stdin or in headers, never on a command line. secret/ci/tv-release's
 android_sentry_dsn (GlitchTip project tv-android) and
 android_telemetry_write_key go to a TV build made here by environment; the
 app starts crash reports only with both. Without them the build goes ahead

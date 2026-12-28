@@ -13,7 +13,8 @@
 #
 # It converges three things and prints one line per change, or one line
 # saying nothing changed:
-#   1. the user_oidc app, installed from the app store only when missing;
+#   1. the apps: user_oidc, installed from the app store only when missing,
+#      and office_hosts (office_hosts_app/), the bare hosts' new-file page;
 #   2. the user_oidc provider "Authentik" (authentik.tf holds the other side);
 #   3. a Documents folder for each linked account, where the bare office hosts
 #      create new files. A uid with no files folder yet (an account that never
@@ -48,13 +49,18 @@ changed() {
   changes=$((changes + 1))
 }
 
-# 1. user_oidc
+# 1. Apps: user_oidc from the app store, installed only when missing, and
+# office_hosts, which the pod mounts from a ConfigMap (main.tf), so it only
+# needs enabling.
 apps=$(occ app:list --output=json)
-# shellcheck disable=SC2016 # PHP code, $ is PHP's
-app_state=$(printf '%s' "$apps" | php -r '
-  $a = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
-  echo isset($a["enabled"]["user_oidc"]) ? "enabled" : (isset($a["disabled"]["user_oidc"]) ? "disabled" : "missing");')
-case $app_state in
+app_state() {
+  # shellcheck disable=SC2016 # PHP code, $ is PHP's
+  printf '%s' "$apps" | php -r '
+    $a = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
+    $id = $argv[1];
+    echo isset($a["enabled"][$id]) ? "enabled" : (isset($a["disabled"][$id]) ? "disabled" : "missing");' "$1"
+}
+case $(app_state user_oidc) in
   missing)
     occ_write app:install user_oidc
     changed "installed and enabled user_oidc"
@@ -64,6 +70,10 @@ case $app_state in
     changed "enabled user_oidc"
     ;;
 esac
+if [ "$(app_state office_hosts)" != enabled ]; then
+  occ_write app:enable office_hosts
+  changed "enabled office_hosts"
+fi
 
 # 2. The provider. user_oidc:provider <identifier> with options creates the
 # provider or updates the existing one with that identifier. The secret cannot
