@@ -50,6 +50,19 @@ nextcloud:
         secretKeyRef:
           name: nextcloud-redis
           key: password
+    # For office-hooks.sh, the office hosts' start hook (main.tf). Not NC_*:
+    # Nextcloud reads every NC_<key> env as config key <key>.
+    - name: OFFICE_OIDC_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: nextcloud-oidc
+          key: client_secret
+    - name: OFFICE_LINKED_UIDS
+      value: "${linked_uids}"
+    - name: OFFICE_OIDC_CLIENT_ID
+      value: "${oidc_client_id}"
+    - name: OFFICE_OIDC_DISCOVERY_URL
+      value: "${oidc_discovery_url}"
     # - name: mail_smtpdebug
     #   value: "true"
     # - name: loglevel
@@ -81,6 +94,20 @@ nextcloud:
         // At 10MB the log rotates to nextcloud.log.1 (1 kept) → ~20MB max.
         'log_rotate_size' => 10485760,
         'mail_smtpdebug' => false,
+      );
+    # The office hosts (docs., sheets.; specs/012-office-hosts) serve this
+    # same Nextcloud. trusted_domains here wins over config.php's copy.
+    # overwritehost stays unset, so pages and share links use the request's
+    # host, while overwrite.cli.url keeps background jobs on nextcloud.
+    # auto_provision off: "Log in with Authentik" (user_oidc) signs in only an
+    # existing account named by the nextcloud_uid claim and creates none.
+    office-hosts.config.php: |
+      <?php
+      $CONFIG = array(
+        'trusted_domains' => array(${join(", ", [for d in trusted_domains : "'${d}'"])}),
+        'user_oidc' => array(
+          'auto_provision' => false,
+        ),
       );
   phpConfigs:
     zzz-custom.ini: |
@@ -170,7 +197,7 @@ readinessProbe:
 
 podAnnotations:
   dependency.kyverno.io/wait-for: "pg-cluster-rw.dbaas:5432,redis-master.redis:6379"
-  secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis"
+  secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis,nextcloud-oidc"
 
 # OnRootMismatch: kubelet only recursively chowns the volume to fsGroup if the
 # root dir's GID doesn't already match. Without this, every pod restart triggers

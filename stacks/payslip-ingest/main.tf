@@ -484,7 +484,11 @@ resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
-    starting_deadline_seconds     = 300
+    # Weekly, so a missed slot costs a week. With 300 s the first slot
+    # (2026-12-24) was skipped silently when the controller came late
+    # (infra#364). The sync is idempotent, so a late run anywhere in
+    # the 12 h after the slot is safe.
+    starting_deadline_seconds = 43200
 
     job_template {
       metadata {

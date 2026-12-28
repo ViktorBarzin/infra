@@ -75,6 +75,10 @@ LIST_TRIES = 3
 class GitHub:
     def __init__(self, token):
         self.token = token
+        # When the token stops working, from GitHub's
+        # github-authentication-token-expiration header ("2027-03-01 10:00:00
+        # UTC"); None until a response carried it (a token with no expiry).
+        self.expires_at = None
 
     def _call(self, method, path, body=None):
         req = urllib.request.Request(
@@ -88,8 +92,18 @@ class GitHub:
             },
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
+            self._note_expiry(resp.headers.get("github-authentication-token-expiration"))
             raw = resp.read()
         return json.loads(raw) if raw else None
+
+    def _note_expiry(self, value):
+        if not value:
+            return
+        try:
+            self.expires_at = datetime.datetime.strptime(value.replace(" UTC", ""), "%Y-%m-%d %H:%M:%S").replace(
+                tzinfo=datetime.timezone.utc).timestamp()
+        except ValueError:
+            pass
 
     def get(self, path):
         return self._call("GET", path)
@@ -148,10 +162,28 @@ def refused(jobs, annotations_for):
     """
     for job in jobs:
         if job.get("conclusion") == "failure" and not job.get("steps") and not job.get("runner_name"):
-            text = " ".join(a.get("message", "") for a in annotations_for(job["id"]))
+            notes = annotations_for(job["id"])
+            if notes is None:
+                # A fine-grained token cannot read check-run annotations (no
+                # Checks permission exists for it), so a job that GitHub ended
+                # at once with no runner and no steps is taken as refused.
+                return True
+            text = " ".join(a.get("message", "") for a in notes)
             if any(w in text for w in REFUSAL_WORDS):
                 return True
     return False
+
+
+def annotations_reader(gh, repo):
+    """annotations_for(job_id) for refused(): None when the token may not read them."""
+    def read(job_id):
+        try:
+            return gh.get(f"{repo_path(repo)}/check-runs/{job_id}/annotations") or []
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404):
+                return None
+            raise
+    return read
 
 
 def dispatch(gh, repo, workflow, ref, runner):
@@ -184,7 +216,7 @@ def watch_for_refusal(gh, repo, workflow, since):
                 url = run.get("html_url") or f"https://github.com/{full_name(repo)}/actions/runs/{run['id']}"
                 print(f"ci-route: GitHub lists the dispatched run {run['id']}: {url}")
             jobs = (gh.get(f"{repo_path(repo)}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
-            if refused(jobs, lambda job_id: gh.get(f"{repo_path(repo)}/check-runs/{job_id}/annotations") or []):
+            if refused(jobs, annotations_reader(gh, repo)):
                 return True
             if any(j.get("runner_name") or j.get("steps") for j in jobs):
                 print(f"ci-route: a GitHub runner took run {run['id']}; the build has started")
