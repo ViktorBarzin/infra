@@ -1,6 +1,6 @@
 # Restore Dolt (beads-server)
 
-Last updated: 2026-10-19 (history backup CronJob added)
+Last updated: 2026-12-28 (row backup weekly)
 
 Applies to the single-replica `dolt` Deployment in the `beads-server`
 namespace. It holds the `code` database (beads issues, read and written by
@@ -11,8 +11,8 @@ CLI's lock table).
 
 | Location | Written by | Retention |
 |---|---|---|
-| `/srv/nfs/dolt-backup/<yyyymmdd-hhmm>/` on the PVE host, PVC `beads-dolt-backup-host` in the cluster | CronJob `beads-server/dolt-backup`, daily 01:25 UTC | 14 days |
-| `/srv/nfs/dolt-backup/history/<yyyymmdd-hhmm>/` on the same share | CronJob `beads-server/dolt-history-backup`, daily 01:45 UTC | newest 14 runs |
+| `/srv/nfs/dolt-backup/<yyyymmdd-hhmm>/` on the PVE host, PVC `beads-dolt-backup-host` in the cluster | CronJob `beads-server/dolt-backup`, weekly: the nightly chain runs it on Sunday nights (`nightly-chain=sunday`) | 28 days (4 dumps) |
+| `/srv/nfs/dolt-backup/history/<yyyymmdd-hhmm>/` on the same share | CronJob `beads-server/dolt-history-backup`, nightly chain, every night | newest 14 runs |
 | `/mnt/backup/dolt-backup/` on the PVE host | `nfs-mirror`, nightly chain (after the dump) | mirror |
 | Synology `Backup/Viki/pve-backup/dolt-backup/` | `offsite-sync-backup` (a legacy name for the On-site copy job) | mirror |
 | `/srv/nfs/dolt-backup/bd-export/<yyyymmdd>-pre-<version>/` on the same share | by hand before a bd upgrade (`bd export --all` with the old binary) | kept; the CronJobs only rotate `20*` directories |
@@ -46,7 +46,7 @@ The job's dump container is `mysql:8.4.8` (`dolt dump` has no remote mode in
 restores the dump into a scratch Dolt directory, checks every table and view
 comes back, and only then writes the run directory and pushes
 `backup_last_success_timestamp{job="dolt-backup"}`. Alerts: `DoltBackupStale`
-(36h), `DoltBackupNeverRun`, and the generic `BackupCronJobFailed`.
+(8 days, as the job is weekly), `DoltBackupNeverRun`, and the generic `BackupCronJobFailed`.
 
 ## What the history backup contains
 
