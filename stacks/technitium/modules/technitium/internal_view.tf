@@ -89,9 +89,10 @@ locals {
   })
 }
 
-# The TSIG key the job signs its AXFR and updates with. technitium-dynamic-
-# updates (dynamic_updates.tf) installs it and lets it write any record type
-# in viktorbarzin.me. 44 alphanumeric characters are valid base64 (33 bytes).
+# The TSIG key the job signs its AXFR and updates with. The technitium-config
+# Job (config.tf, policies in dynamic_updates.tf) installs it and lets it write
+# any record type in viktorbarzin.me. 44 alphanumeric characters are valid
+# base64 (33 bytes).
 module "internal_view_tsig" {
   source     = "../../../../modules/vault/generated_secret"
   path       = "generated/technitium/internal-view-tsig"

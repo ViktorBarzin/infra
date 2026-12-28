@@ -71,7 +71,7 @@ minutes: `attempt N failed` lines before it are the retries. Causes:
 |---|---|---|
 | `401` or `403` from `api.cloudflare.com` | The read-only token is gone or lost a permission | Taint `cloudflare_api_token.internal_view` in `stacks/technitium`, bump `data_json_wo_version`, apply |
 | `429` | Cloudflare rate limit | Wait for the next run; the job retries every 30s for 15 min, then gives up |
-| `NOTAUTH` or `REFUSED` from the primary | The `internal-view` TSIG key or the zone policy is missing on the primary | Run `technitium-dynamic-updates` by hand (`kubectl -n technitium create job --from=cronjob/technitium-dynamic-updates du-now`) |
-| `The DNS zone has no NS RRset at its origin` | The apex NS records on the primary are disabled or gone; AXFR then carries none | `technitium-dynamic-updates` re-enables them; run it by hand as above |
+| `NOTAUTH` or `REFUSED` from the primary | The `internal-view` TSIG key or the zone policy is missing on the primary | Run the `technitium-config` Job again (`docs/runbooks/technitium-apply.md`, "The technitium-config Job") |
+| `The DNS zone has no NS RRset at its origin` | The apex NS records on the primary are disabled or gone; AXFR then carries none | The `technitium-config` Job re-enables them; run it again as above |
 | `no public A answer for off-cluster name` | A Worker route or another-tunnel name does not resolve publicly | Fix or remove the route or record in Cloudflare |
 | `the apex is not a proxied CNAME to a tunnel` | The public apex changed shape | The Address rule finds the cluster tunnel through the apex; update `internal_view.py` |
