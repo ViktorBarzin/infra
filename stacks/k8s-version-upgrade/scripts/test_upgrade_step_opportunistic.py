@@ -46,7 +46,9 @@ def test_version_detection_in_main_tf_excludes_opportunistic():
 def test_worker_nodes_sends_both_exclusions(tmp_path: pathlib.Path):
     calls = tmp_path / "calls"
     stub = tmp_path / "kubectl"
-    stub.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\nprintf "k8s-node2\\nk8s-node1\\n"\n')
+    nodes = '{"items":[{"metadata":{"name":"k8s-node2"},"status":{"nodeInfo":{"osImage":"Ubuntu 24.04.3 LTS"}}},' \
+            '{"metadata":{"name":"k8s-node1"},"status":{"nodeInfo":{"osImage":"Ubuntu 26.04 LTS"}}}]}'
+    stub.write_text(f"#!/bin/bash\necho \"$*\" >> \"$CALLS\"\necho '{nodes}'\n")
     stub.chmod(0o755)
     func = re.search(r"^worker_nodes\(\) \{.*?\}$", SCRIPT, re.S | re.M)
     assert func, "worker_nodes() missing from upgrade-step.sh"
