@@ -159,6 +159,16 @@ locals {
   # below. k8s-node2..5 keep the VMID, addresses and MAC of the Ubuntu VMs they
   # replaced, so every list keyed on them still holds.
   workers = {
+    "k8s-node2" = {
+      vmid       = 202
+      ipv4       = "10.0.20.102"
+      ipv6       = "2001:470:5a7f:20::102"
+      mac        = "00:50:56:B0:A1:36"
+      cores      = 8
+      memory_mb  = 32768
+      roles      = ["gateway", "ci", "image"]
+      generation = 1
+    }
     "k8s-node3" = {
       vmid       = 203
       ipv4       = "10.0.20.103"
