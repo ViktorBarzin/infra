@@ -9,7 +9,7 @@
 # history: viktor/learn docs/adr/0002 (supersedes 0001, the devvm design).
 # Since 2026-07-10 the same pod also serves the published HTML pages
 # (infra#72), and since 2026-07-27 that is ALL it serves: learn.viktorbarzin.me
-# moved to the separate 'learning' app stack, so the learn/ tree has no route
+# moved to the separate 'learning' app (retired 2026-12-28), so the learn/ tree has no route
 # here. The pod name is historical.
 #
 # Content source (2026-11-03): the PRIVATE Forgejo repo viktor/pages, whose
@@ -331,7 +331,7 @@ resource "kubernetes_config_map" "caddyfile" {
       	# to their author's page; the other spaces are the fallback, which is what
       	# makes a handed-over link work instead of 404ing. /assets/* is the shared
       	# stylesheet+mermaid. plans.viktorbarzin.me 301-redirects here (renamed
-      	# from plans/ 2026-07-26). learn.viktorbarzin.me is served by the separate 'learning' app stack
+      	# from plans/ 2026-07-26). learn.viktorbarzin.me went to the separate 'learning' app
       	# (PWA; repointed 2026-07-27).
       	# In-cluster callers can still spoof the header (same trust class as
       	# ttyd, per ADR) — accepted for this 3-user homelab (Viktor, 2026-07-26).
@@ -731,8 +731,9 @@ resource "kubernetes_deployment" "learn" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 
@@ -970,8 +971,9 @@ resource "kubernetes_deployment" "prep_sync" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 }

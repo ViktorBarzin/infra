@@ -13,7 +13,7 @@
 # (docs/architecture/backup-dr.md, "T3 snapshots").
 #
 # --if-missing  restore only when the user has no state DB at all. This is the
-#               form t3-provision-users calls before it starts t3-serve@<user>,
+#               form t3-provision-users calls before it starts the user's T3,
 #               so a live database is never replaced by an automatic run.
 #               Exit 3 means "hold": the hold file (T3_RESTORE_HOLD) is there,
 #               left by a first-boot build that could not copy the snapshots,
@@ -21,7 +21,7 @@
 #               provisioning must not start an empty T3 for them yet.
 # Without it, the live database (and its -wal/-shm) is moved aside to
 # statev2.sqlite.before-restore-<ts>, never deleted, and a running
-# T3 server (t3code.service, or t3-serve@<user>) is stopped for the swap and
+# T3 server (t3code.service in the user's systemd) is stopped for the swap and
 # started again.
 #
 # A snapshot must pass `PRAGMA quick_check` before anything is stopped or
@@ -113,12 +113,8 @@ restore_user() {
   fi
   rm -rf "$wd"
 
-  # The user's T3: t3code.service in their own systemd once they are on the
-  # user service, else the system unit t3-serve@<user>.
-  local unit="t3-serve@$u.service" ctl=($SYSTEMCTL)
-  if [ -f "$home/.config/systemd/user/t3code.service" ]; then
-    unit=t3code.service; ctl=($SYSTEMCTL --user -M "$u@")
-  fi
+  # The user's T3: t3code.service in their own systemd.
+  local unit=t3code.service ctl=($SYSTEMCTL --user -M "$u@")
   if "${ctl[@]}" is-active --quiet "$unit"; then
     was_active=1
     "${ctl[@]}" stop "$unit" || { as_user "$u" rm -f "$live.restore-tmp"; die "$u: could not stop $unit"; return; }

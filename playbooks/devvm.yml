@@ -57,12 +57,17 @@
 
   vars:
     workstation_dir: "{{ playbook_dir }}/../scripts/workstation"
+    # The build gate is off until it holds a command without SIGSTOP: agent
+    # shells run with job control on (Claude Code's bash snapshot sets
+    # `set -o monitor`), so bash saw every held python, node, go or bun step
+    # as a stopped job and moved on without it (infra#359, 2026-12-28).
+    devvm_build_gate_enabled: false
     node_major: 22
     # kubectl's apt repo is per minor (pkgs.k8s.io/core:/stable:/v<minor>).
     # The key checksum is of that path's Release.key.
     devvm_kubectl_minor: "1.34"
     devvm_kubectl_release_gpg_sha256: 7627818cf7bae52f9008c93e8b1f961f53dea11d40891778de216fb1b43be54d
-    # Bun for TypeScript apps (ADR-0001, app-kit docs/adr/0001-default-app-stack.md).
+    # Bun for TypeScript apps (ADR-0001, app-stack docs/adr/0001-default-app-stack.md).
     # Pinned to the version every app names in "packageManager": a Bun older
     # than the one that wrote bun.lock cannot read it (1.3.11 fails on a 1.4.3
     # lockfile). Bump it together with the apps: change both lines, then run
@@ -218,10 +223,8 @@
     # about 35 GB a day, which stay off the root LV.
     # Each listed user's ~/.t3/userdata is a bind mount of /srv/t3-data/<user>.
     devvm_t3_data_device: /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-t3data
-    # emo joined on 2026-12-27: the T3 user service asserts the mount for
-    # everyone. Until t3-cutover-user-service moves emo's data, the bind is
-    # skipped ("unmoved" below) and the volume directory waits empty. The same
-    # users get ~/.t3/runtime bound onto /srv/t3-data/<user>/runtime, where
+    # A user whose data is still on the root disk is skipped ("unmoved"
+    # below) and their volume directory waits empty. The same users get ~/.t3/runtime bound onto /srv/t3-data/<user>/runtime, where
     # T3's launcher keeps its staged releases and the database copy it takes
     # before each update (a full copy: ext4 has no reflink).
     devvm_t3_data_users: [wizard, ivanpetrov, emo]
@@ -229,18 +232,10 @@
     # cache. Its reads are small random SQLite pages: on 2026-12-16 wizard's
     # T3 server made 45% of the root disk's reads in 6 h while only 1 GiB of
     # its 3.4 GiB statev2.sqlite stayed cached. The data volume is on the HDD,
-    # so RAM is what makes these reads fast. system.slice and the
-    # T3 slice get the sum on top of their own floors, because a child's
-    # MemoryLow is capped by its parent's. Protected total on the 31.3 GiB box:
-    # 2 x 8 GiB users + 2 GiB system + 5 GiB T3, which leaves about 8 GiB.
+    # so RAM is what makes these reads fast. Each user's manager and app.slice
+    # carry the floor too, because a child's MemoryLow is capped by its
+    # parent's ("The T3 user service" below).
     devvm_t3_memory_low: {wizard: 4, ivanpetrov: 1}
-    # How each user's T3 runs (docs/architecture/t3-user-service.md):
-    # "system" is the t3-serve@<user> unit with t3-autoupdate and
-    # t3-migrate-idle; "user" is upstream's per-user t3code.service with
-    # t3-update. A user already on one stays on it; this is the default for a
-    # new user, and it picks the timers. t3-cutover-user-service moves people
-    # and switches the timers live; set this to match after a cutover.
-    devvm_t3_service: system
     # The T3 user service's memory cap, below each user's slice cap, so a
     # runaway agent dies inside T3's own cgroup (Viktor, 2026-12-27).
     devvm_t3_memory_max: 20G
@@ -318,6 +313,15 @@
     # is a no-op. Same approach, same reason, as the 2026-06-12 merge, which was
     # also done post-boot at 0B used.
     devvm_swap_target: { path: /swapfile, size_gb: 14 }
+    # Per-user shared MCP servers: user -> server -> 127.0.0.1 port. Each runs
+    # once as agent-mcp-<server>@<user> instead of one stdio copy per agent
+    # session, and nftables admits only its owner to the port. Section
+    # "Shared MCP servers" below; docs/architecture/multi-tenancy.md.
+    devvm_shared_mcp_ports:
+      wizard: {google_workspace: 8720, phpipam: 8721}
+    # The same as a flat list of {user, server, port}, for loops.
+    devvm_shared_mcp: >-
+      {% set out = [] %}{% for user, servers in devvm_shared_mcp_ports.items() %}{% for server, port in servers.items() %}{% set _ = out.append({'user': user, 'server': server, 'port': port}) %}{% endfor %}{% endfor %}{{ out }}
     # The one account this playbook owns. Everyone else comes from the roster.
     devvm_admin_user: wizard
     devvm_admin_ssh_key: ""
@@ -913,8 +917,8 @@
         label: "{{ item.path }}"
 
     # depcheck, a global npm install nothing calls. The other global packages
-    # (codex, pi, the Bitwarden CLI) are declared further down, and t3 is put
-    # in by t3-autoupdate (section 7a4).
+    # (codex, pi, the Bitwarden CLI) are declared further down; each user's t3
+    # is their own (t3-provision-users, docs/architecture/t3-user-service.md).
     # Guarded on the folder because on a new box npm does not exist yet here.
     - name: Look for the global depcheck
       ansible.builtin.stat:
@@ -1166,8 +1170,25 @@
         mode: "0755"
       check_mode: false
 
+    # The download runs only while the unpacked binary is missing, which is a
+    # fresh box or a new version (a new folder). With the archive already on
+    # disk, get_url would hash the whole file on every run to compare it with
+    # the checksum, and the devvm's small page cache made that a read from the
+    # shared disk each time (docs/research/2026-12-27-devvm-disk/reads.md).
+    # A real download is still checked against the pinned checksum. The stat
+    # skips its own checksum for the same reason. The other pinned tools
+    # below follow this pattern.
+    - name: Look for the unpacked bun
+      tags: [bun]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/bun/{{ devvm_bun_version }}/bun-linux-x64/bun"
+        get_checksum: false
+        get_mime: false
+      register: devvm_bun_unpacked
+
     - name: Download bun
       tags: [bun]
+      when: not devvm_bun_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ devvm_bun_version }}/bun-linux-x64.zip"
         dest: "/usr/local/lib/bun/{{ devvm_bun_version }}/bun-linux-x64.zip"
@@ -1221,8 +1242,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked bd
+      tags: [bd]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/bd/{{ devvm_bd_version }}/bd"
+        get_checksum: false
+        get_mime: false
+      register: devvm_bd_unpacked
+
     - name: Download bd
       tags: [bd]
+      when: not devvm_bd_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/gastownhall/beads/releases/download/v{{ devvm_bd_version }}/beads_{{ devvm_bd_version }}_linux_amd64.tar.gz"
         dest: "/usr/local/lib/bd/{{ devvm_bd_version }}/beads_linux_amd64.tar.gz"
@@ -1299,8 +1329,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked helm
+      tags: [helm]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/helm/{{ devvm_helm_version }}/linux-amd64/helm"
+        get_checksum: false
+        get_mime: false
+      register: devvm_helm_unpacked
+
     - name: Download helm
       tags: [helm]
+      when: not devvm_helm_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://get.helm.sh/helm-v{{ devvm_helm_version }}-linux-amd64.tar.gz"
         dest: "/usr/local/lib/helm/{{ devvm_helm_version }}/helm-linux-amd64.tar.gz"
@@ -1344,6 +1383,9 @@
     - name: Look for the tooling already installed
       ansible.builtin.stat:
         path: "/usr/local/bin/{{ item }}"
+        # stat hashes the whole file by default: 120 MB for these two.
+        get_checksum: false
+        get_mime: false
       loop: [kubelogin, terragrunt]
       register: tooling_stat
       check_mode: false
@@ -1407,8 +1449,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked age
+      tags: [age]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/age/{{ devvm_age_version }}/age/age-keygen"
+        get_checksum: false
+        get_mime: false
+      register: devvm_age_unpacked
+
     - name: Download age
       tags: [age]
+      when: not devvm_age_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/FiloSottile/age/releases/download/v{{ devvm_age_version }}/age-v{{ devvm_age_version }}-linux-amd64.tar.gz"
         dest: "/usr/local/lib/age/{{ devvm_age_version }}/age-linux-amd64.tar.gz"
@@ -1445,8 +1496,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked fj
+      tags: [fj]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+        get_checksum: false
+        get_mime: false
+      register: devvm_fj_unpacked
+
     - name: Download fj
       tags: [fj]
+      when: not devvm_fj_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
         dest: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
@@ -1485,8 +1545,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked OpenTofu
+      tags: [tofu]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu"
+        get_checksum: false
+        get_mime: false
+      register: devvm_tofu_unpacked
+
     - name: Download OpenTofu
       tags: [tofu]
+      when: not devvm_tofu_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/opentofu/opentofu/releases/download/v{{ devvm_tofu_version }}/tofu_{{ devvm_tofu_version }}_linux_amd64.zip"
         dest: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu_linux_amd64.zip"
@@ -1633,6 +1702,18 @@
       # In check mode the directories above are only pretended into existence.
       when: not ansible_check_mode
 
+    # The two downloads below are only inputs to tasks guarded by `creates`, so
+    # they run only while that task would (see "Look for the unpacked bun").
+    - name: Look for rcodesign and the Rust toolchain
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+        get_mime: false
+      loop:
+        - /opt/ios-rig/bin/rcodesign
+        - /opt/ios-rig/rust/cargo/bin/cargo
+      register: ios_rig_built
+
     - name: Download rcodesign
       ansible.builtin.get_url:
         url: "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F{{ ios_rig_rcodesign_version }}/apple-codesign-{{ ios_rig_rcodesign_version }}-x86_64-unknown-linux-musl.tar.gz"
@@ -1640,7 +1721,9 @@
         checksum: "sha256:{{ ios_rig_rcodesign_sha256 }}"
         mode: "0644"
       # In check mode the directories above are only pretended into existence.
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - not ios_rig_built.results[0].stat.exists
 
     - name: Install rcodesign
       ansible.builtin.unarchive:
@@ -1658,7 +1741,9 @@
         checksum: "sha256:{{ ios_rig_rustup_sha256 }}"
         mode: "0755"
       # In check mode the directories above are only pretended into existence.
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - not ios_rig_built.results[1].stat.exists
 
     - name: Install the Rust toolchain for wdasign
       ansible.builtin.command:
@@ -1749,7 +1834,6 @@
         # per-user floors have an effective value of zero.
         - /etc/systemd/system/user.slice.d
         - /etc/systemd/system/system.slice.d
-        - /etc/systemd/system/systemd-tmpfiles-clean.timer.d
         - /etc/systemd/user/scope.d
         - /usr/local/sbin
         # The playwright-mcp slice has no unit file of its own -- it exists
@@ -1801,6 +1885,21 @@
     # pytest -q scripts/workstation/agent-hooks; node --test
     # scripts/workstation/agent-hooks/test_pi_extension.mjs. The set is listed
     # with find on the controller: a fileglob lookup can come back empty.
+    # agent-scope puts every Bash command of one agent conversation in one
+    # systemd scope (claude-<session>.scope, pi-<session>.scope), so the page
+    # cache those commands read stays in a live cgroup and a re-read counts as
+    # working set (docs/research/2026-12-27-devvm-disk/reads.md, section 3).
+    # claude-command-scope and agent-shell call it, so it goes in first.
+    # Tests: bash playbooks/files/devvm/agent-scope-test.sh
+    - name: Install agent-scope
+      ansible.builtin.copy:
+        src: files/devvm/agent-scope
+        dest: /usr/local/bin/agent-scope
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [agent-hooks, claude-command-scope]
+
     - name: List the agent hook files the repo carries
       ansible.builtin.find:
         paths: "{{ workstation_dir }}/agent-hooks"
@@ -1871,6 +1970,85 @@
         - agent-mcp-sync@.timer
       notify: reload systemd
       tags: [agent-hooks]
+
+    # ---- Shared MCP servers (2026-12-28) -------------------------------------
+    # A stdio MCP server in a user's list runs once per agent session: on
+    # 2026-12-28 wizard had 13 copies each of workspace-mcp (~145 MB) and the
+    # phpipam server (~58 MB), about 2.6 GB that the page cache of the shared
+    # disk lacked (docs/research/2026-12-27-devvm-disk/reads.md, cut 1b), and
+    # each new session waited on a cold Python start under disk load. These
+    # run each server once per user over streamable HTTP on 127.0.0.1, and the
+    # user's ~/.agents/mcp.json names it by URL. The servers have no auth of
+    # their own, so the output chain of /etc/nftables.conf (section 14) admits
+    # only the owner's uid to each port. Ports: devvm_shared_mcp_ports. The
+    # user's own settings and secrets are ~/.config/agents/mcp/<server>.env,
+    # restored from Vault with the other credential files; a unit whose file
+    # is absent does not start, and t3-provision-users starts it after the
+    # restore.
+    - name: Install the shared MCP server units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - agent-mcp-google-workspace@.service
+        - agent-mcp-phpipam@.service
+      register: devvm_shared_mcp_units
+      notify: reload systemd
+      tags: [shared-mcp]
+
+    - name: Create the shared MCP server settings folder
+      ansible.builtin.file:
+        path: /etc/agent-mcp
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [shared-mcp]
+
+    # Read after the user's file, so the user cannot move a server off
+    # 127.0.0.1 or off the filtered port. workspace-mcp serves its OAuth
+    # callback on the same port, so a re-consent tunnels that port
+    # (docs/runbooks/devvm-credentials.md).
+    - name: Pin each shared MCP server's transport and port
+      ansible.builtin.copy:
+        dest: "/etc/agent-mcp/{{ item.server }}-{{ item.user }}.env"
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by playbooks/devvm.yml (devvm_shared_mcp_ports).
+          {% if item.server == 'google_workspace' %}
+          WORKSPACE_MCP_TRANSPORT=streamable-http
+          WORKSPACE_MCP_HOST=127.0.0.1
+          WORKSPACE_MCP_BASE_URI=http://localhost
+          PORT={{ item.port }}
+          WORKSPACE_MCP_PORT={{ item.port }}
+          {% elif item.server == 'phpipam' %}
+          PHPIPAM_MCP_PORT={{ item.port }}
+          {% endif %}
+      loop: "{{ devvm_shared_mcp }}"
+      loop_control:
+        label: "{{ item.server }}-{{ item.user }}"
+      register: devvm_shared_mcp_env
+      tags: [shared-mcp]
+
+    # enable --now never restarts a running server, so a changed unit or
+    # pinned file restarts it here; the agents reconnect on their next call.
+    - name: Run each user's shared MCP servers
+      ansible.builtin.systemd_service:
+        name: "agent-mcp-{{ item.server | replace('_', '-') }}@{{ item.user }}.service"
+        enabled: true
+        state: "{{ 'restarted' if (devvm_shared_mcp_units.changed or devvm_shared_mcp_env.changed) else 'started' }}"
+        daemon_reload: "{{ devvm_shared_mcp_units.changed }}"
+      loop: "{{ devvm_shared_mcp }}"
+      loop_control:
+        label: "{{ item.server }}-{{ item.user }}"
+      # A check run before the unit files are installed cannot find them.
+      when: not (ansible_check_mode and devvm_shared_mcp_units.changed)
+      tags: [shared-mcp]
 
     # Top of the settings precedence chain, and carries no secrets. The org
     # policy (scripts/workstation/org-policy.md) and the rendered hooks land
@@ -2263,6 +2441,7 @@
     # Adopted 2026-08-29: these were in /etc/systemd/system and /usr/local/bin
     # and in no repository, so nothing could rebuild them.
     - name: Install the adopted helper scripts
+      tags: [devvm-cleanup]
       ansible.builtin.copy:
         src: "files/devvm/{{ item.src }}"
         dest: "{{ item.dest }}"
@@ -2322,10 +2501,12 @@
       notify: reload systemd
 
     # The CLAUDE_CODE_SHELL_PREFIX that managed-settings.json sets for every
-    # user: each Bash command Claude runs gets its own systemd scope and 6G cap,
-    # so a test run that fills memory loses its own processes, not the
-    # conversation. It must be on the box before the setting that names it, or
-    # every Bash command would fail to start.
+    # user: the Bash commands Claude runs go into their conversation's systemd
+    # scope (agent-scope) and its 6G cap, so a test run that fills memory loses
+    # its own processes, not the conversation. It must be on the box before the
+    # setting that names it, or every Bash command would fail to start.
+    # Tests: bash playbooks/files/devvm/claude-command-scope-test.sh;
+    # bash tests/claude-command-scope/test.sh
     - name: Install claude-command-scope
       ansible.builtin.copy:
         src: files/devvm/claude-command-scope
@@ -2333,6 +2514,7 @@
         mode: "0755"
         owner: root
         group: root
+      tags: [claude-command-scope]
 
     # devpg starts a throwaway test Postgres with its data in RAM and fsync
     # off. A plain `docker run postgres` writes to an anonymous volume on the
@@ -2351,8 +2533,10 @@
     # agents stop walking / with find, which scan-guard blocks: 265 of its 526
     # blocks in the 30 days to 2026-12-27 were one file hunted by a known name.
     # updatedb.conf skips container storage, /var/tmp, T3's data and network
-    # filesystems; devvm-updatedb adds each home's transcripts at run time.
-    # The drop-ins run it once a night at 01:30 UTC, idle IO class, at most
+    # filesystems, and package and build caches by name (node_modules, .cache,
+    # .npm, .bun, .venv); devvm-updatedb adds each home's transcripts and Go
+    # module cache at run time.
+    # The drop-ins run it once a night at 05:00 UTC, idle IO class, at most
     # 100 reads/s. Test: sudo systemctl start plocate-updatedb.service.
     - name: Create the plocate unit drop-in directories
       ansible.builtin.file:
@@ -2413,6 +2597,8 @@
         group: root
 
     - name: Install the adopted units
+      # io-weight: devvm-cleanup.service carries IOWeight=10.
+      tags: [io-weight]
       ansible.builtin.copy:
         src: "files/devvm/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"
@@ -2661,21 +2847,45 @@
         daemon_reload: true
       when: not ansible_check_mode
 
-    - name: Sweep tmpfiles hourly rather than daily
-      ansible.builtin.copy:
-        src: files/devvm/tmpfiles-clean-hourly.conf
-        dest: /etc/systemd/system/systemd-tmpfiles-clean.timer.d/override.conf
-        mode: "0644"
-        owner: root
-        group: root
-      notify: reload systemd
+    # /tmp is swept hourly and everything else daily (2026-12-28). /tmp is
+    # RAM, so its sweep costs no disk reads; the drop-in that made the stock
+    # timer hourly before also walked /var/tmp/claude-* on disk 24 times a
+    # day, up to 19k reads a run. The reasons are in the service file.
+    - name: Sweep /tmp hourly and the rest daily
+      tags: [tmpfiles-hourly]
+      block:
+        - name: Remove the drop-in that made every tmpfiles sweep hourly
+          ansible.builtin.file:
+            path: /etc/systemd/system/systemd-tmpfiles-clean.timer.d
+            state: absent
+          notify: reload systemd
+
+        - name: Install the hourly /tmp sweep units
+          ansible.builtin.copy:
+            src: "files/devvm/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            mode: "0644"
+            owner: root
+            group: root
+          loop: [tmpfiles-clean-tmp.service, tmpfiles-clean-tmp.timer]
+          register: devvm_tmpfiles_tmp_units
+          notify: reload systemd
+
+        # A dry run before the first apply has no unit to start.
+        - name: Enable the hourly /tmp sweep
+          ansible.builtin.systemd_service:
+            name: tmpfiles-clean-tmp.timer
+            enabled: true
+            state: started
+            daemon_reload: true
+          when: not (ansible_check_mode and devvm_tmpfiles_tmp_units.changed)
 
     # /tmp in RAM and the journal in RAM. Both were made by hand (2026-08-17 and
     # 2026-06-30) and declared 2026-11-11: an Ubuntu cloud image keeps /tmp on
     # disk and the journal persistent, so a rebuilt box would put both on the
     # throttled disk whose IO budget etcd shares, with no 8G cap. The reasons
     # are in each file. tmp.conf replaces systemd's own /usr/lib/tmpfiles.d
-    # copy (10 days rather than 30, and the tmux sockets kept).
+    # copy (25 hours rather than 30 days, and the tmux sockets kept).
     #
     # Started as well as enabled. On the live box /tmp is already this mount,
     # so that is a no-op; on a new box nothing has used /tmp yet when this
@@ -2699,7 +2909,11 @@
             state: started
             daemon_reload: "{{ devvm_tmp_mount_unit is changed }}"
 
-        - name: Age out /tmp after 10 days, sparing live sockets
+        # 25h since 2026-12-28 (10 days before): stale agent scratch held
+        # 5.5 of the 8 GB and filled wizard's swap allowance. Why 25h and
+        # what is kept are in the file.
+        - name: Age out /tmp after 25 hours, sparing live sockets
+          tags: [tmp-age]
           ansible.builtin.copy:
             src: files/devvm/tmpfiles-tmp.conf
             dest: /etc/tmpfiles.d/tmp.conf
@@ -2774,6 +2988,44 @@
             owner: root
             group: root
           notify: restart journald
+
+    # The RAM journal's pages are charged to journald's own cgroup, so
+    # MemorySwapMax=0 there keeps them off the HDD swap file (2026-12-28).
+    # The reasons are in the drop-in. No restart: the limit is written to the
+    # running cgroup, here or by the daemon-reload.
+    - name: Keep the RAM journal out of swap
+      tags: [journald-noswap]
+      block:
+        - name: Create the journald unit drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/systemd-journald.service.d
+            state: directory
+            mode: "0755"
+            owner: root
+            group: root
+
+        - name: Install the journald no-swap drop-in
+          ansible.builtin.copy:
+            src: files/devvm/journald-noswap.conf
+            dest: /etc/systemd/system/systemd-journald.service.d/50-devvm-noswap.conf
+            mode: "0644"
+            owner: root
+            group: root
+          register: devvm_journald_noswap
+
+        - name: Reload systemd for the journald drop-in
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: devvm_journald_noswap is changed
+
+        - name: Read journald's live swap limit
+          ansible.builtin.slurp:
+            src: /sys/fs/cgroup/system.slice/systemd-journald.service/memory.swap.max
+          register: devvm_journald_swap_max
+
+        - name: Apply the no-swap limit to the running journald
+          ansible.builtin.command: systemctl set-property --runtime systemd-journald.service MemorySwapMax=0
+          when: (devvm_journald_swap_max.content | b64decode | trim) != '0'
 
     # ---- 7a1b) the Bitwarden CLI behind `homelab vault` ---------------------
     # System-wide (/usr/bin/bw under the NodeSource npm prefix) so every user's
@@ -3013,8 +3265,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked uv
+      tags: [session-viewer]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv"
+        get_checksum: false
+        get_mime: false
+      register: devvm_uv_unpacked
+
     - name: Download uv
       tags: [session-viewer]
+      when: not devvm_uv_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/astral-sh/uv/releases/download/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
         dest: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
@@ -3111,7 +3372,9 @@
         group: root
 
     # The hook runs the plugin through it, so no recorded LLM call carries the
-    # conversation before it (store.shared-server).
+    # conversation before it (store.shared-server), and each session's plugin
+    # state is a file of its own under ~/.claude/state/langfuse/, which
+    # devvm-cleanup ages out.
     - name: Install the Claude Code Session viewer hook runner
       tags: [session-viewer]
       ansible.builtin.copy:
@@ -3131,8 +3394,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked Langfuse Codex plugin
+      tags: [session-viewer]
+      ansible.builtin.stat:
+        path: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}/dist/index.mjs"
+        get_checksum: false
+        get_mime: false
+      register: devvm_langfuse_codex_plugin_unpacked
+
     - name: Download the Langfuse Codex plugin
       tags: [session-viewer]
+      when: not devvm_langfuse_codex_plugin_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://registry.npmjs.org/@langfuse/codex-observability-plugin/-/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
         dest: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
@@ -3349,10 +3621,11 @@
     # terminal-lobby and ttyd-devvm, are already covered by apt and by the
     # release deploy.
     #
-    # The scripts stay separate. Each is individually runnable by hand, which is
-    # what the t3 runbook instructs, and t3-autoupdate.service is kept for the
-    # same reason. What goes away is the three schedules.
+    # The scripts stay separate, each runnable by hand. What goes away is the
+    # three schedules. T3 left this job on 2026-12-28: t3-update.timer updates
+    # each user's T3 when they are idle.
     - name: Install the agent updater units
+      tags: [t3-service]
       ansible.builtin.copy:
         src: "files/devvm/{{ item }}"
         dest: "/etc/systemd/system/{{ item }}"
@@ -3374,18 +3647,11 @@
         state: started
         daemon_reload: true
 
-    # The t3 updater and the two scripts that also restart t3-serve@ units,
-    # plus the library all three source. Adopted 2026-10-19 with the shared
-    # update lock (/run/t3-autoupdate.lock): on 2026-09-28 t3-watchdog restarted
-    # a serve onto a half-installed build while t3-autoupdate was mid-install,
-    # and both rolled back at once. The four files only work as a set, so they
-    # are declared together. t3-backup-state joined them on 2026-10-20, when it
-    # had to follow 0.1.0's statev2.sqlite. Their units and timers are in
-    # section 7a5 below (until 2026-11-11 only setup-devvm.sh installed them).
-    # t3-user-service.sh, t3-update and t3-cutover-user-service (2026-12-27)
-    # are the T3 user service's: its library, its updater and the move from
-    # t3-serve@ and back.
-    - name: Install the t3 updater, idle migrator and watchdog scripts
+    # The T3 user service's library (sourced by the others), its updater, the
+    # wedge watchdog, the weekly state backup and the subagent-thread prune.
+    # Their units and timers are in section 7a5 below.
+    - name: Install the t3 updater, watchdog and backup scripts
+      tags: [t3-service]
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../scripts/{{ item.src }}"
         dest: "{{ item.dest }}"
@@ -3393,29 +3659,64 @@
         owner: root
         group: root
       loop:
-        - { src: t3-safe-restart.sh, dest: /usr/local/lib/t3-safe-restart.sh, mode: "0644" }
         - { src: t3-user-service.sh, dest: /usr/local/lib/t3-user-service.sh, mode: "0644" }
         - { src: t3-update.sh, dest: /usr/local/bin/t3-update, mode: "0755" }
-        - { src: t3-cutover-user-service.sh, dest: /usr/local/bin/t3-cutover-user-service, mode: "0755" }
-        - { src: t3-autoupdate.sh, dest: /usr/local/bin/t3-autoupdate, mode: "0755" }
-        - { src: t3-migrate-idle.sh, dest: /usr/local/bin/t3-migrate-idle, mode: "0755" }
         - { src: t3-watchdog.sh, dest: /usr/local/bin/t3-watchdog, mode: "0755" }
         - { src: t3-backup-state.sh, dest: /usr/local/bin/t3-backup-state, mode: "0755" }
         - { src: t3-prune-subagents.py, dest: /usr/local/bin/t3-prune-subagents, mode: "0755" }
 
-    # The first t3 build on a new box (2026-11-11). setup-devvm.sh used to put
-    # it in, and a box built from stacks/devvm never runs that, so on the third
-    # drill every t3-serve@ died with 203/EXEC: /usr/bin/t3 did not exist. The
-    # updater's first-install branch puts the release it tracks (T3_TRACK, or
-    # T3_PIN) in /usr/local/lib/t3/<ver> with the /usr/bin/t3 link, the same
-    # layout its gated bumps use, and records last-good; after that the nightly
-    # agent-update owns the version. `creates` keeps this off any box that
-    # already has t3, and the script refuses on its own when /usr/bin/t3
-    # exists but does not run (a broken build on a box with users).
-    - name: Install the first t3 build on a box that has none
-      ansible.builtin.command: /usr/local/bin/t3-autoupdate
-      args:
-        creates: /usr/bin/t3
+    # ---- the retired T3 system units (removed 2026-12-28) -------------------
+    # Until 2026-12-28 each user's T3 ran as the system unit t3-serve@<user>
+    # from the shared /usr/bin/t3 (versions under /usr/local/lib/t3, the npm -g
+    # install before that), updated by t3-autoupdate and t3-migrate-idle.
+    # Every user moved to the T3 user service on 2026-12-28, and Viktor retired
+    # the old way the same day instead of keeping it 7 days for a rollback.
+    # Stopped and disabled before the unit files go, so systemd keeps no
+    # enabled link to nothing. The memory floors that system.slice and the
+    # old T3 slice carried for these units go with them.
+    # The two services are static oneshots: nothing to disable.
+    - name: Stop the retired T3 drain timer
+      tags: [t3-service]
+      ansible.builtin.systemd_service:
+        name: t3-migrate-idle.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Find the retired t3-serve@ drop-in directories
+      tags: [t3-service]
+      ansible.builtin.find:
+        paths: /etc/systemd/system
+        patterns: 't3-serve@*.service.d'
+        file_type: directory
+      register: devvm_t3_serve_dropins
+
+    - name: Remove the retired T3 system units, binaries and state
+      tags: [t3-service]
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: "{{ devvm_t3_retired_paths + (devvm_t3_serve_dropins.files | map(attribute='path') | list) }}"
+      vars:
+        devvm_t3_retired_paths:
+          - /usr/bin/t3
+          - /usr/local/lib/t3
+          - /usr/lib/node_modules/t3
+          - /usr/local/lib/t3-safe-restart.sh
+          - /usr/local/bin/t3-autoupdate
+          - /usr/local/bin/t3-migrate-idle
+          - /usr/local/bin/t3-cutover-user-service
+          - /etc/systemd/system/t3-serve@.service
+          - '/etc/systemd/system/system-t3\x2dserve.slice.d'
+          - /etc/systemd/system/system.slice.d/60-devvm-t3-floor.conf
+          - /etc/systemd/system/t3-autoupdate.service
+          - /etc/systemd/system/t3-migrate-idle.service
+          - /etc/systemd/system/t3-migrate-idle.timer
+          - /etc/t3-serve/service-mode
+          - /etc/t3-autoupdate.freeze
+          - /var/lib/t3-autoupdate
+          - /var/lib/t3-cutover
+      notify: reload systemd
 
     # ---- T3 snapshots off the VM (disposable devvm, 2026-11-11) -------------
     # t3-backup-state's nightly copies in /var/backups/t3-state are on this
@@ -3529,7 +3830,7 @@
 
     # t3-dispatch, the web front door for each user's T3 host (t3 for wizard,
     # t3-<user> for the rest, from roster.yaml t3_host): it serves a host only
-    # to the Authentik user who owns it and that row's t3_guests, proxies to their t3-serve@ instance
+    # to the Authentik user who owns it and that row's t3_guests, proxies to their T3 server
     # and pairs them on first visit. Adopted 2026-10-20, when t3 0.1.0 renamed the session cookie to
     # t3_session_<hash> and the dispatch had to accept both names. Built on the
     # controller from the repo source with flags that make the build
@@ -3609,6 +3910,7 @@
     # the chrome hub configs), which needs an admin token that root on this box
     # does not hold; t3-provision-users does it on a run that has one.
     - name: Install the t3 helper scripts
+      tags: [t3-service]
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../scripts/{{ item.src }}"
         dest: "/usr/local/bin/{{ item.dest }}"
@@ -3626,10 +3928,11 @@
     # deleted binary after any apt install. Each user's T3 server holds the
     # Claude sessions it runs and what they start, including the lobby's
     # tl-browser, so every terminal-lobby release replaced that binary and
-    # needrestart restarted t3-serve@<user>, killing every running T3 turn
+    # needrestart restarted the user's T3, killing every running T3 turn
     # (five times on 2026-12-21). A stale tl-browser keeps running until its
     # session ends; T3 restarts only when a person or the T3 updater asks.
     - name: Keep needrestart from restarting the per-user T3 servers
+      tags: [t3-service]
       ansible.builtin.copy:
         dest: /etc/needrestart/conf.d/50-t3-serve.conf
         mode: "0644"
@@ -3638,7 +3941,6 @@
         content: |
           # Managed by infra playbooks/devvm.yml. Never restart a user's T3
           # server after an apt install: it would end every running T3 turn.
-          $nrconf{override_rc}{qr(^t3-serve@.+\.service$)} = 0;
           $nrconf{override_rc}{qr(^t3code\.service$)} = 0;
 
     # Each user's Fallback proxy carries that user's streaming answers. An
@@ -3787,6 +4089,7 @@
 
     # t3-dispatch.service is installed with its proxy secret in section 14.
     - name: Install the t3 service layer units
+      tags: [t3-service]
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../scripts/{{ item }}"
         dest: "/etc/systemd/system/{{ item | basename }}"
@@ -3794,12 +4097,8 @@
         owner: root
         group: root
       loop:
-        - t3-serve@.service
         - claude-auth-sync@.service
         - claude-auth-sync@.timer
-        - t3-autoupdate.service
-        - t3-migrate-idle.service
-        - t3-migrate-idle.timer
         - t3-watchdog.service
         - t3-watchdog.timer
         - t3-update.service
@@ -3811,7 +4110,6 @@
         - agent-pool-fallback@.service
         - agent-pool-fallback-canary@.service
         - agent-pool-fallback-canary@.timer
-        - t3-provision-users.service
         - t3-provision-users.timer
         - tmux-persist-save.service
         - tmux-persist-save.timer
@@ -3822,52 +4120,23 @@
       register: devvm_t3_units
       notify: reload systemd
 
-    # A drop-in rather than an edit to scripts/t3-serve@.service, so the trace
-    # setting is one file with its own reason. Only a daemon-reload: the
-    # running instances pick it up at their next natural start.
-    - name: Keep T3's trace file to warnings
-      tags: [t3-trace]
-      block:
-        - name: Create the t3-serve@ drop-in directory
-          ansible.builtin.file:
-            path: /etc/systemd/system/t3-serve@.service.d
-            state: directory
-            owner: root
-            group: root
-            mode: "0755"
+    # Its own task so its IOWeight (in the unit) has a tag of its own.
+    - name: Install the t3-provision-users unit
+      tags: [io-weight]
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/t3-provision-users.service"
+        dest: /etc/systemd/system/t3-provision-users.service
+        mode: "0644"
+        owner: root
+        group: root
+      notify: reload systemd
 
-        - name: Install the t3-serve@ trace level drop-in
-          ansible.builtin.copy:
-            src: files/devvm/t3-serve-trace-level.conf
-            dest: /etc/systemd/system/t3-serve@.service.d/50-trace-level.conf
-            mode: "0644"
-            owner: root
-            group: root
-          notify: reload systemd
-
-        - name: Split the T3 server from its agents
-          ansible.builtin.copy:
-            src: files/devvm/t3-serve-delegate.conf
-            dest: /etc/systemd/system/t3-serve@.service.d/50-delegate.conf
-            mode: "0644"
-            owner: root
-            group: root
-          notify: reload systemd
-
-        - name: Name the OS user in T3's Claude telemetry
-          ansible.builtin.copy:
-            src: files/devvm/t3-serve-otel.conf
-            dest: /etc/systemd/system/t3-serve@.service.d/50-otel.conf
-            mode: "0644"
-            owner: root
-            group: root
-          notify: reload systemd
-
-    # The templates (t3-serve@, claude-auth-sync@, playwright-*@,
+    # The templates (claude-auth-sync@, playwright-*@,
     # agent-pool-fallback@ and its canary) are enabled per user by the
     # provisioner, not here. tmux-persist-restore runs once at
     # boot, so it is enabled and never started from here.
     - name: Enable the t3 service layer timers and services
+      tags: [t3-service]
       ansible.builtin.systemd_service:
         name: "{{ item.name }}"
         enabled: true
@@ -3877,6 +4146,7 @@
         - { name: t3-provision-users.timer }
         - { name: t3-backup-state.timer }
         - { name: t3-watchdog.timer }
+        - { name: t3-update.timer }
         # Per user, and opt-in: it deletes thread history, so each user's
         # instance is listed here by name (wizard since 2026-12-06).
         - { name: t3-prune-subagents@wizard.timer }
@@ -3885,39 +4155,14 @@
       loop_control:
         label: "{{ item.name }}"
 
-    # The updater that goes with devvm_t3_service: t3-migrate-idle drains the
-    # system units' deferrals, t3-update keeps the user services current.
-    # t3-cutover-user-service switches them live; this keeps them switched.
-    - name: Run the T3 updater for the way T3 runs
-      ansible.builtin.systemd_service:
-        name: "{{ item.name }}"
-        enabled: "{{ item.run }}"
-        state: "{{ 'started' if item.run else 'stopped' }}"
-        daemon_reload: true
-      loop:
-        - { name: t3-migrate-idle.timer, run: "{{ devvm_t3_service == 'system' }}" }
-        - { name: t3-update.timer, run: "{{ devvm_t3_service == 'user' }}" }
-      loop_control:
-        label: "{{ item.name }}"
-      # A check run before the unit files are installed cannot find them.
-      when: not (ansible_check_mode and devvm_t3_units.changed)
-
     # ---- the T3 user service (2026-12-27) ------------------------------------
     # Each user's T3 as upstream's per-user t3code.service, whose launcher
     # updates, snapshots the database, trial-starts and rolls back by itself
     # (docs/architecture/t3-user-service.md). `t3 service install` writes only
     # the unit; everything this box adds is a drop-in it never touches.
     - name: The T3 user service
-      tags: [t3-user-service]
+      tags: [t3-user-service, t3-service]
       block:
-        - name: Write the default way T3 runs for a new user
-          ansible.builtin.copy:
-            dest: /etc/t3-serve/service-mode
-            content: "{{ devvm_t3_service }}\n"
-            mode: "0644"
-            owner: root
-            group: root
-
         - name: Create the system-wide T3 user unit drop-in directories
           ansible.builtin.file:
             path: "{{ item }}"
@@ -3951,15 +4196,6 @@
             owner: root
             group: root
 
-        - name: Keep t3-serve@ off a user on the user service
-          ansible.builtin.copy:
-            src: files/devvm/t3-serve-user-service-guard.conf
-            dest: /etc/systemd/system/t3-serve@.service.d/50-user-service.conf
-            mode: "0644"
-            owner: root
-            group: root
-          notify: reload systemd
-
         - name: Read the T3 users' accounts
           ansible.builtin.getent:
             database: passwd
@@ -3973,13 +4209,23 @@
             group: root
           loop: "{{ devvm_t3_data_users | select('in', ansible_facts['getent_passwd']) | list }}"
 
+        # The first name, 50-devvm-t3.conf, sorted before Ubuntu's
+        # user@.service.d/timeout.conf (TimeoutStopSec=5), which then won:
+        # drop-ins apply in file name order across every directory.
+        - name: Remove the T3 manager drop-in under its first name
+          ansible.builtin.file:
+            path: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/50-devvm-t3.conf"
+            state: absent
+          loop: "{{ devvm_t3_data_users | select('in', ansible_facts['getent_passwd']) | list }}"
+          notify: reload systemd
+
         # Only a daemon-reload: OOMScoreAdjust and Delegate take effect when the
         # manager next starts, MemoryLow and the mount order at once. Never
         # restart user@: it ends every tmux session of that user.
         - name: Order each T3 user's manager after their T3 data and give it T3's floor
           ansible.builtin.template:
             src: files/devvm/user-t3-manager.conf.j2
-            dest: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/50-devvm-t3.conf"
+            dest: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/zz-devvm-t3.conf"
             mode: "0644"
             owner: root
             group: root
@@ -3987,7 +4233,7 @@
           notify: reload systemd
 
     # t3-cgroup-snap, retired 2026-12-11. A diagnostic from 2026-07-09 to name
-    # the process behind t3-serve's out-of-memory kills; it did (Claude's
+    # the process behind the T3 server's out-of-memory kills; it did (Claude's
     # spawned search tools, see files/devvm/earlyoom.default), and that fix
     # landed in August. It kept forking about eight processes per T3 process
     # every 5 s, about half a core all day, after the question was answered.
@@ -4182,9 +4428,13 @@
       changed_when: false
       check_mode: false
 
+    # get_checksum: false here and below: stat hashes the whole file by
+    # default, which for a swap file means reading all of it.
     - name: Check the target swap file
       ansible.builtin.stat:
         path: "{{ devvm_swap_target.path }}"
+        get_checksum: false
+        get_mime: false
       register: devvm_swap_target_stat
 
     # One task, not four: a swap file is usable only once allocated AND
@@ -4246,6 +4496,8 @@
     - name: Re-check the target swap file
       ansible.builtin.stat:
         path: "{{ devvm_swap_target.path }}"
+        get_checksum: false
+        get_mime: false
       register: devvm_swap_target_now
 
     # Retire superseded areas, only when they hold nothing AND the target has
@@ -4280,6 +4532,31 @@
         path: none
         fstype: swap
         state: absent_from_fstab
+
+    # zswap: a compressed RAM cache in front of the swap file, so swap-ins and
+    # swap-outs mostly stop touching the HDD (2026-12-28). The reasons and the
+    # rollback are in the unit. Restarted only when the unit changes; a
+    # restart just writes the same parameters again.
+    - name: Turn on zswap
+      tags: [zswap]
+      block:
+        - name: Install the zswap unit
+          ansible.builtin.copy:
+            src: files/devvm/devvm-zswap.service
+            dest: /etc/systemd/system/devvm-zswap.service
+            mode: "0644"
+            owner: root
+            group: root
+          register: devvm_zswap_unit
+
+        # A dry run before the first apply has no unit to start.
+        - name: Enable zswap now and at boot
+          ansible.builtin.systemd_service:
+            name: devvm-zswap.service
+            enabled: true
+            state: "{{ 'restarted' if devvm_zswap_unit is changed else 'started' }}"
+            daemon_reload: "{{ devvm_zswap_unit is changed }}"
+          when: not (ansible_check_mode and devvm_zswap_unit.changed)
 
     # ---- 8) resource containment (setup-devvm.sh section 10) ---------------
     # Added after 2026-06-22, when one user's runaway swap-thrashed the throttled
@@ -4461,6 +4738,7 @@
     # userspace: count who is actually working and divide the device between
     # them, lifting the caps entirely when someone is alone.
     - name: Install the IO fairshare reconciler
+      tags: [t3-service]
       ansible.builtin.copy:
         src: files/devvm/devvm-io-fairshare.sh
         dest: /usr/local/bin/devvm-io-fairshare.sh
@@ -4485,8 +4763,8 @@
 
     # iocost makes cgroup io.weight real under any scheduler: when the disk is
     # saturated, each cgroup gets a share in proportion to its weight. Weights:
-    # system.slice 200, a person's tmux pane 100, an agent's command scope 50
-    # (claude-command-scope and agent-shell pass -p IOWeight=50), docker.slice
+    # system.slice 200, a person's tmux pane 100, an agent's conversation scope
+    # 50 (agent-scope passes -p IOWeight=50), docker.slice
     # 50. Added after the 2026-12-27 agent IO stall; an A/B on this disk cut a
     # light reader's p95 from 597 ms to 219 ms with ten heavy jobs running.
     # Rollback: systemctl stop devvm-iocost (writes enable=0).
@@ -4591,12 +4869,12 @@
 
     # In --check the unit file is not written, so systemd cannot find a unit
     # that this run would install.
-    - name: Enable the build gate
+    - name: Enable or disable the build gate (devvm_build_gate_enabled)
       tags: [build-gate]
       ansible.builtin.systemd_service:
         name: build-gate.service
-        enabled: true
-        state: started
+        enabled: "{{ devvm_build_gate_enabled }}"
+        state: "{{ 'started' if devvm_build_gate_enabled else 'stopped' }}"
         daemon_reload: true
       when: not (ansible_check_mode and devvm_build_gate_unit.changed)
 
@@ -4617,7 +4895,7 @@
       notify: reload sysctl
 
     - name: Install the IO guard
-      tags: [io-guard]
+      tags: [io-guard, t3-service]
       ansible.builtin.copy:
         src: files/devvm/devvm-io-guard
         dest: /usr/local/bin/devvm-io-guard
@@ -4677,7 +4955,7 @@
         group: root
 
     - name: Install the session stopper unit
-      tags: [io-guard]
+      tags: [io-guard, t3-service]
       ansible.builtin.copy:
         src: files/devvm/devvm-session-stop@.service
         dest: /etc/systemd/system/devvm-session-stop@.service
@@ -4821,8 +5099,7 @@
 
             # ~/.t3/runtime holds what T3's launcher stages: each release
             # (0.5 GB) and the database copy it takes before an update, which
-            # must sit on the volume beside the database. Same states as above;
-            # t3-cutover-user-service moves a user's runtime when it moves them.
+            # must sit on the volume beside the database. Same states as above.
             - name: Check whose T3 runtime is on the volume
               ansible.builtin.shell: |
                 set -eu
@@ -4860,52 +5137,6 @@
                 label: "{{ item.item }}"
               when: item.stdout != "unmoved"
 
-        - name: Create the T3 memory floor drop-in directories
-          ansible.builtin.file:
-            path: "{{ item }}"
-            state: directory
-            mode: "0755"
-          # with_items, not loop: it flattens the per-user list into this one.
-          with_items:
-            - /etc/systemd/system/system.slice.d
-            - '/etc/systemd/system/system-t3\x2dserve.slice.d'
-            # one per T3 user below
-            - "{{ devvm_t3_memory_low.keys() | map('regex_replace', '^', '/etc/systemd/system/t3-serve@') | map('regex_replace', '$', '.service.d') | list }}"
-
-        # 60- sorts after 50-devvm-priority.conf, so this MemoryLow replaces its 2G.
-        - name: Raise the system.slice memory floor by the T3 floors
-          ansible.builtin.copy:
-            dest: /etc/systemd/system/system.slice.d/60-devvm-t3-floor.conf
-            content: |
-              # 2 GiB for sshd, tmux and the rest (50-devvm-priority.conf), plus
-              # the T3 floors below it (devvm_t3_memory_low in playbooks/devvm.yml).
-              [Slice]
-              MemoryLow={{ 2 + (devvm_t3_memory_low.values() | sum) }}G
-            mode: "0644"
-          notify: reload systemd
-
-        - name: Give the T3 slice the sum of the T3 floors
-          ansible.builtin.copy:
-            dest: '/etc/systemd/system/system-t3\x2dserve.slice.d/60-devvm-t3-floor.conf'
-            content: |
-              # devvm_t3_memory_low in playbooks/devvm.yml
-              [Slice]
-              MemoryLow={{ devvm_t3_memory_low.values() | sum }}G
-            mode: "0644"
-          notify: reload systemd
-
-        - name: Give each T3 server a memory floor for its database
-          ansible.builtin.copy:
-            dest: "/etc/systemd/system/t3-serve@{{ item.key }}.service.d/60-devvm-t3-floor.conf"
-            content: |
-              # Keeps statev2.sqlite in the page cache (devvm_t3_memory_low in
-              # playbooks/devvm.yml).
-              [Service]
-              MemoryLow={{ item.value }}G
-            mode: "0644"
-          loop: "{{ devvm_t3_memory_low | dict2items }}"
-          notify: reload systemd
-
         # Ubuntu installed grub to /dev/sda. With the T3 disk added,
         # sda after a reboot may be another disk, so name the boot disk by id.
         - name: Point grub at the boot disk by id
@@ -4914,15 +5145,6 @@
             question: grub-pc/install_devices
             value: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0
             vtype: multiselect
-
-        - name: Keep T3 off the root disk when its data volume is missing
-          ansible.builtin.copy:
-            src: files/devvm/t3-serve-data-mount.conf
-            dest: /etc/systemd/system/t3-serve@.service.d/50-data-mount.conf
-            mode: "0644"
-            owner: root
-            group: root
-          notify: reload systemd
 
         # The SSD read cache was removed on 2026-12-21
         # (docs/runbooks/devvm-t3-data.md), and its counters with it.
@@ -5102,8 +5324,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked promtail
+      tags: [promtail]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
+        get_checksum: false
+        get_mime: false
+      register: devvm_promtail_unpacked
+
     - name: Download promtail
       tags: [promtail]
+      when: not devvm_promtail_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/grafana/loki/releases/download/v{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
         dest: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
@@ -5736,14 +5967,14 @@
               # PreferNoSchedule taint, so Traefik lands there when the other
               # nodes are full. Leaving it out made a third of T3 and lobby
               # requests time out at 60s on 2026-11-07.
-              tcp dport 7681 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
+              tcp dport 7681 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105, 10.0.20.106 } accept
               tcp dport 7681 drop
 
               # agent-api's LAN listener, for terminal-api.viktorbarzin.me. Same
               # sources as ttyd. Pods on those nodes are SNATed to the node
               # address too; the AdminNetworkPolicy devvm-lobby-ports in
               # stacks/terminal keeps every namespace but traefik off it.
-              tcp dport 8710 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
+              tcp dport 8710 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105, 10.0.20.106 } accept
               tcp dport 8710 drop
 
               # acd-demux (stacks/ac), the browser WebSocket front of acd.
@@ -5751,10 +5982,10 @@
               # used 7690; it is retired (terminal-lobby ADR-0046). Same
               # sources as ttyd, and the same ClusterNetworkPolicy keeps pods
               # other than traefik's off it.
-              tcp dport 7690 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
+              tcp dport 7690 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105, 10.0.20.106 } accept
               tcp dport 7690 drop
 
-              # T3: each user's t3-serve@ (3773-3779, roster.yaml t3_port) and
+              # T3: each user's T3 server (3773-3779, roster.yaml t3_port) and
               # t3-dispatch (3780). Traefik routes each user's T3 host to them
               # (stacks/t3code): the web through t3-dispatch, which also checks
               # the proxy secret, and T3's native apps straight to the serve,
@@ -5764,7 +5995,7 @@
               # the t3-probe pod reaches 3773 from a Traefik node, and the
               # ClusterNetworkPolicy in stacks/terminal keeps every other
               # namespace off these ports.
-              tcp dport 3773-3780 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105 } accept
+              tcp dport 3773-3780 ip saddr { 10.0.10.10, 10.0.20.101, 10.0.20.102, 10.0.20.103, 10.0.20.104, 10.0.20.105, 10.0.20.106 } accept
               tcp dport 3773-3780 drop
 
               # Traefik reaches the lobby over IPv4 only. The services listen on
@@ -5792,8 +6023,8 @@
             # box; since 2026-11-15 only the admins are in it (everyone else
             # gets rootless Docker, whose sockets carry the user's own uid),
             # and root can delete this table anyway. The T3 ports admit root
-            # for the same reason: t3-watchdog and t3-safe-restart run as root
-            # and probe each serve on loopback. With root reset, every probe
+            # for the same reason: t3-watchdog runs as root and probes each
+            # T3 server on loopback. With root reset, every probe
             # read as a dead port, and from 2026-11-15 19:34 the watchdog
             # restarted both serves every ~20 min and restored each one's DB
             # to its pre-restart snapshot. The rig keeps root out: nothing
@@ -5805,6 +6036,12 @@
               tcp dport 8102 meta skuid != { "wizard", "breakglass" } reject with tcp reset
           {% for name, u in (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users.items() if u.t3_port is defined %}
               tcp dport {{ u.t3_port }} meta skuid != { {{ ([name, 'wizard', 'breakglass', 't3-dispatch', 'root'] | unique | map('to_json') | join(', ')) }} } reject with tcp reset
+          {% endfor %}
+              # Each user's shared MCP servers (devvm_shared_mcp_ports). They
+              # have no auth of their own and act as that user (wizard's
+              # reads his Gmail), so only the owner reaches the port.
+          {% for m in devvm_shared_mcp %}
+              oifname "lo" tcp dport {{ m.port }} meta skuid != {{ m.user | to_json }} reject with tcp reset
           {% endfor %}
 
               # Per-user egress, LOG-ONLY since 2026-11-15 (enforced-identity
@@ -5866,6 +6103,8 @@
             }
           }
       notify: reload nftables
+      # shared-mcp: the output chain carries the shared MCP port filters.
+      tags: [shared-mcp]
 
     # Anti-lockout, same reason the break-glass runbook validates sshd before a
     # reload: a ruleset that does not parse would take the nftables unit down
@@ -5874,12 +6113,14 @@
     - name: Check the filter parses
       ansible.builtin.command: nft -c -f /etc/nftables.conf
       changed_when: false
+      tags: [shared-mcp]
 
     - name: Load the filter at boot
       ansible.builtin.systemd_service:
         name: nftables
         enabled: true
         state: started
+      tags: [shared-mcp]
 
     # The admin home is 0751 so services can reach named paths under it, which
     # let every account list ~/.claude (0775 on 2026-11-15) and read session
@@ -5950,7 +6191,7 @@
         mode: "0755"
         owner: root
         group: root
-      tags: [alert-fixer]
+      tags: [alert-fixer, t3-service]
 
     - name: Read the alert fixer's escalation key
       ansible.builtin.command: vault kv get -field=wizard-alert-fixer-escalate secret/devvm-authorized-keys
@@ -6516,7 +6757,15 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked agentmd
+      ansible.builtin.stat:
+        path: "/usr/local/lib/agentmd/{{ devvm_agentmd_version }}/agentmd"
+        get_checksum: false
+        get_mime: false
+      register: devvm_agentmd_unpacked
+
     - name: Download agentmd
+      when: not devvm_agentmd_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/ViktorBarzin/agentmd/releases/download/{{ devvm_agentmd_version }}/agentmd_{{ devvm_agentmd_version | regex_replace('^v', '') }}_linux_amd64.tar.gz"
         dest: "/usr/local/lib/agentmd/{{ devvm_agentmd_version }}/agentmd.tar.gz"
@@ -6681,7 +6930,7 @@
         state: restarted
 
     # A restart drops open t3 WebSockets for a second; clients reconnect on
-    # their own. Sessions live in each t3-serve@ instance, not here.
+    # their own. Sessions live in each user's T3 server, not here.
     # daemon_reload here, not via the reload systemd handler: that handler is
     # defined further down, so it would run after this restart and the unit
     # change would not take effect until the next one.
@@ -6698,7 +6947,7 @@
         name: build-gate
         state: restarted
         daemon_reload: true
-      when: not (ansible_check_mode and devvm_build_gate_unit.changed)
+      when: devvm_build_gate_enabled and not (ansible_check_mode and devvm_build_gate_unit.changed)
 
     # DefaultIOAccounting is a manager-level setting, so a reload is not
     # enough: systemd has to re-execute to pick it up. It is a re-exec of PID 1

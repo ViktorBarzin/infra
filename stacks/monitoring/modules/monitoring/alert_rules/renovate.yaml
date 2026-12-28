@@ -32,10 +32,10 @@ groups:
       # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
       # bump's verify to a manual-event pipeline through a ConfigMap
       # woodpecker/renovate-rails-<n>, which the verify deletes after its
-      # verdict. The hourly cron renovate-rails-redispatch (Woodpecker
-      # repo 1) restarts verifies that ended early and pushes these
+      # verdict. The hand-off step of every apply run (the hourly
+      # Scheduled run) restarts verifies that ended early and pushes these
       # metrics (job="renovate-rails-redispatch", scripts/renovate-rails
-      # handoff_metrics). A verify takes 10-60 minutes, so a hand-off
+      # stage_redispatch_report). A verify takes 10-60 minutes, so a hand-off
       # older than 4h has failed several redispatches: the bump is live
       # and nobody has judged it. Runbook: docs/runbooks/renovate.md "Rails".
       - alert: RenovateRailsHandoffStuck
@@ -55,8 +55,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The hourly Renovate rails redispatch has not reported for 3h"
-          description: "The Woodpecker cron renovate-rails-redispatch (repo 1, 47 * * * *; GET /api/repos/1/cron) may be paused or deleted, or every run fails before its Pushgateway push. Without it a verify that ended early is never retried. Recreate it as .woodpecker/renovate-redispatch.yml says."
+          summary: "The Renovate rails redispatch has not reported for 3h"
+          description: "The hand-off step of the infra apply runs (the hourly Scheduled run, scripts/renovate-rails stage_redispatch_report) has not pushed for 3 h: no run reached its hand-off (see InfraCIRed and InfraCIScheduledRunMissing), or its Pushgateway push failed (WARN line in the apply step log). Without it a verify that ended early is not retried. Run it by hand from a pod with the CI Vault role: bash scripts/renovate-rails redispatch. Runbook: docs/runbooks/renovate.md, Rails."
       # One-way apps (infra#189, renovate/one-way.json): when a bump of an
       # app whose data migrates one way fails its apply or its checks, the
       # rails keep it instead of reverting (a revert took Nextcloud and

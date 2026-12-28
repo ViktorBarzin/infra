@@ -1,6 +1,6 @@
 // Renovate self-hosted (global) config for the stacks/renovate "renovate-apps"
 // CronJob: dependency updates for first-party app repos on the default app
-// stack (docs/adr/0001-default-app-stack.md in app-kit, "Delivery" row).
+// stack (docs/adr/0001-default-app-stack.md in app-stack, "Delivery" row).
 // Written 2026-10-16 against Renovate 44.115.9 source. The infra job's config
 // is config.js next to this file; the two jobs share the renovate-bot account
 // and the wrapper, and nothing else.
@@ -39,7 +39,6 @@ module.exports = {
     { repository: 'viktor/insta2spotify', baseBranchPatterns: ['master'] },
     // The app-stack repos this job served before 2026-12-08 (bun.lock too).
     { repository: 'viktor/tasks', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/alexa-assistant', baseBranchPatterns: ['master'] },
     { repository: 'viktor/datenight', baseBranchPatterns: ['master'] },
     { repository: 'viktor/trip-reel', baseBranchPatterns: ['master'] },
     { repository: 'viktor/cloud', baseBranchPatterns: ['master'] },
@@ -56,9 +55,7 @@ module.exports = {
     { repository: 'viktor/immich-memories', baseBranchPatterns: ['master'] },
     { repository: 'viktor/immich-rate', baseBranchPatterns: ['master'] },
     { repository: 'viktor/infra-map', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/interview-prep-app', baseBranchPatterns: ['master'] },
     { repository: 'viktor/kms-website', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/learning', baseBranchPatterns: ['master'] },
     { repository: 'viktor/nextcloud-todos', baseBranchPatterns: ['master'] },
     { repository: 'viktor/offline-reader', baseBranchPatterns: ['master'] },
     { repository: 'viktor/payslip-ingest', baseBranchPatterns: ['master'] },
@@ -66,7 +63,6 @@ module.exports = {
     { repository: 'viktor/tripit', baseBranchPatterns: ['master'] },
     { repository: 'viktor/tuya_bridge', baseBranchPatterns: ['master'] },
     { repository: 'viktor/vpn-portal', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/wa-bot', baseBranchPatterns: ['master'] },
     { repository: 'viktor/webhook-handler', baseBranchPatterns: ['master'] },
     { repository: 'viktor/Website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/wifi', baseBranchPatterns: ['master'] },
@@ -142,7 +138,7 @@ module.exports = {
   packageRules: [
     {
       description:
-        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-kit ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
+        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-stack ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
       registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],

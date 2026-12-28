@@ -213,7 +213,8 @@ resource "kubernetes_deployment" "vector" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -603,7 +604,7 @@ resource "kubernetes_config_map" "agh_pull" {
   }
   data = {
     "agh_pull.py" = file("${path.module}/files/agh_pull.py")
-    # The Sofia Flint's host key, the line CI's router provision pins.
+    # The Sofia Flint's host key, from the repo's pinned router host keys.
     "known_hosts" = join("\n", [for l in split("\n", file("${path.module}/../../scripts/ci/router-known-hosts")) : l if startswith(l, "192.168.1.1 ")])
   }
 }
@@ -764,7 +765,8 @@ resource "kubernetes_deployment" "agh_pull" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

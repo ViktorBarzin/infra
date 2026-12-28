@@ -28,11 +28,13 @@ Last updated: 2026-12-05
 | `immich/immich-postgresql-data-encrypted` | `restore-immich-postgresql.md` (`/srv/nfs/immich/postgresql/dump_*.sql.gz`) |
 | `rybbit/rybbit-clickhouse-data-proxmox` | `restore-clickhouse.md` (`/srv/nfs/clickhouse-backup/`) |
 | `claude-sessions/claude-sessions-data-encrypted` | `restore-claude-sessions.md` (`/srv/nfs/claude-sessions-backup/`: `claude`, `langfuse` and `netsec`) |
-| `garage/garage-data-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`); `garage-meta-encrypted` is still here |
+| `garage/garage-data-encrypted`, `garage/garage-meta-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`) |
 | `agent-pool/agent-pool-data-encrypted` | Vault `secret/agent-pool-auths` (hourly); an empty volume refills itself on start, `docs/architecture/agent-pool.md` |
 | `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`, `log/`). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
 
 The 3-day LVM snapshots still cover all six.
+
+**Partly here**: `nextcloud/nextcloud-data-encrypted` has no `html/` and no `data/appdata_*/preview/` since 2026-12-28. After restoring it, start the pod: the image's entrypoint reinstalls `html/` from the image, and Nextcloud regenerates previews (`occ preview:generate-all` to do it at once).
 
 ## Procedure
 

@@ -39,7 +39,7 @@ loki:
     # still held. tests/loki-wal-durable.test.sh guards this block.
     wal:
       dir: /var/loki/wal
-      # 50% of the 6Gi limit. The 4GB default plus Loki's baseline could
+      # Set at 50% of the 6Gi limit (limit 8Gi since 2026-12-28). The 4GB default plus Loki's baseline could
       # OOM the pod during replay; past the ceiling Loki flushes and goes on.
       replay_memory_ceiling: 3GB
       # 30m, not the 5m default. Each checkpoint rewrites every in-memory
@@ -207,7 +207,18 @@ singleBinary:
       # 6Gi is 1.5x the failing cap and sits under the monitoring namespace's
       # 8Gi LimitRange ceiling. The REQUEST stays 1Gi deliberately: limits do
       # not reserve, and node2 is at 89.6% of memory requests.
-      memory: 6Gi
+      # 6Gi -> 8Gi, 2026-12-28 (alert ContainerMemoryThrashing). Not an OOM:
+      # page-cache thrash at the limit. memory.stat on k8s-node1 read anon
+      # 1.35 GiB + file 4.45 GiB (inactive_file 4.4 GiB) against 6 GiB,
+      # memory.events max=26,182 in 16h, workingset_refault_file 6.2M pages
+      # (~24 GiB re-read) and ~1,400 refaults/s while ad-hoc queries
+      # (cluster-wide regex counts, `| json` over the traefik stream) ran;
+      # io.pressure full avg300 26%. The chunks and TSDB index Loki reads
+      # are page cache charged to this cgroup, so the limit is also its
+      # read cache. 8Gi is the monitoring LimitRange max; the node had
+      # 21 GiB available. If it thrashes again at 8Gi, the next lever is
+      # an embedded chunks cache or a custom LimitRange, not a bigger guess.
+      memory: 8Gi
 
 # Zero out replica counts of other deployment modes
 backend:

@@ -25,7 +25,7 @@ orphan, non-renewable tokens with a 4 h hard limit; CI's policy may create
 tokens through that role and nothing else. Policy `devvm-host-identity` reads
 the live devvm's SSH host keys, `secret/workstation/devvm/ssh-host-keys`; the
 role allows it, but the handoff asks for it only for the replacement, so a
-drill's token cannot read them. `ci`, `eso-reader`, `openclaw-k8s` and
+drill's token cannot read them. `ci`, `eso-reader` and
 `terraform-state` deny `secret/data/workstation/devvm/*`. When the playbook starts reading a
 new Vault path, add it to the policy, or a fresh build fails at that task.
 
@@ -73,11 +73,12 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
 ## What to check
 
 - `ssh wizard@<address>` works with your usual key, and `sudo -n true` works.
-- Each roster user's T3 serves: `systemctl is-active t3-serve@wizard
-  t3-serve@emo` prints `active` twice, and `ls -l /usr/bin/t3` points into
-  `/usr/local/lib/t3/<ver>`. The playbook puts the first build in through
-  `t3-autoupdate`; before 2026-11-11 it did not, and every serve died with
-  `203/EXEC`.
+- Each roster user's T3 serves: `sudo systemctl --user -M wizard@ is-active
+  t3code` and the same for emo print `active`, and `curl -s -o /dev/null -w
+  '%{http_code}' http://127.0.0.1:3773/` (3774 for emo) prints `200`.
+  `t3-provision-users` installs each user's T3 user service, staging the
+  newest stable release with `npx t3@latest`
+  (`docs/runbooks/t3-user-service.md`).
 - Run provisioning once with an admin token, as in `devvm-credentials.md`,
   "Rebuild: put a user's credentials back", started from `/` (`cd /`
   first). chezmoi runs as each user in the caller's directory and stops
@@ -87,7 +88,7 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
   the bootstrap token, which cannot read `secret/workstation/*`, so it skips
   every credential and every clone that needs one. Then check, as root:
   `ls /home/wizard/.vault-token /home/emo/.vault-token`; `ls /home/emo/code`
-  lists `tv`, `agents`, `app-kit` and `vermont-device-configs`; and
+  lists `tv`, `agents`, `app-stack` and `vermont-device-configs`; and
   `readlink /home/emo/bin/hikreboot.py` points into
   `~/code/vermont-device-configs/bin/` (his repo's `devvm-setup.sh` ran; since
   2026-11-12 it installs no timer, the B4 watchdog runs on ha-sofia). On a drill this means handing the drill an admin
@@ -429,8 +430,9 @@ Found in review of drill 3, fixed afterwards:
 - No T3 served on it. `t3-serve@wizard` and `@emo` exited `203/EXEC` 30
   times: `/usr/bin/t3` did not exist, because only `setup-devvm.sh` ever
   installed t3 and the bootstrap does not run it. The databases were
-  restored but nothing served them. `t3-autoupdate` now does a first install
-  on a box with no t3, and `playbooks/devvm.yml` runs it once.
+  restored but nothing served them. `t3-autoupdate` then got a first install
+  for a box with no t3, run once by `playbooks/devvm.yml` (until 2026-12-28;
+  today `t3-provision-users` stages each user's own release).
 - Rehearsing that first install on the live box set off a false page. The
   run used a scratch `T3_LINK` but read the live `/usr/bin/t3` as its own
   version, so at 17:11 it logged `rolling back` and `ROLLBACK FAILED` into
@@ -439,8 +441,9 @@ Found in review of drill 3, fixed afterwards:
   next morning. The live state was untouched (`last-good` 0.1.8,
   `/usr/bin/t3` on 0.1.8, no freeze file, no 0.1.9 pre-bump backups). A
   scratch link now reads its own version and never runs `npm -g` or restarts
-  a serve, and the three rules count only lines from the t3 systemd units
-  (`docs/runbooks/t3-version-bump.md`).
+  a serve, and the three rules count only lines from the t3 systemd units.
+  (That updater and its rules were retired on 2026-12-28 with the move to
+  the T3 user service.)
 - Its journal still drove live alerts: the host label was its own, but every
   rule selects on `job`. `WorkstationClaudeAuthInvalid` fired for wizard and
   emo from drill FAIL lines (drill 2 at 14:22, 15:02 and 15:43 as
@@ -513,7 +516,7 @@ re-run (a 3 h child token, with the safety steps in "What to check"):
   identical to the live homes; content identical except the comment lines
   of `~/.config/sops/age/keys.txt`, which is a Vault ref; `kubectl get
   nodes` lists 6, `gh auth status`, Forgejo SSH, both GPG secret keys,
-  emo's minted Vault token); repos (emo's `tv`, `agents`, `app-kit`,
+  emo's minted Vault token); repos (emo's `tv`, `agents`, `app-stack`,
   `vermont-device-configs`; wizard's locked `~/code/infra`; a private
   clone over SSH and HTTPS); dotfiles (chezmoi applied, its status shows
   the same drift pattern as on the live box); `~/.claude` (`settings.json`

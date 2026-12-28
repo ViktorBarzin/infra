@@ -140,6 +140,67 @@ stage_audit "$BASE" HEAD >/dev/null
 eq "audit: names each non-admin commit" "yes" "$(grep -q 'Emil Barzin: [0-9a-f]* stremio: add a user' <<<"$SLACKED" && grep -q 'infra-agent: [0-9a-f]* fix the probe' <<<"$SLACKED" && echo yes)"
 eq "audit: and no other" "no" "$(grep -q 'admin change\|tv: bump' <<<"$SLACKED" && echo yes || echo no)"
 
+# --- status: a Scheduled run reports its outcome ------------------------------
+# A fake Pushgateway: curl records the method and body, and answers a GET
+# with the metrics in $PGW_METRICS.
+PGW_SENT="$T/pgw_sent"
+curl() {
+  local method=GET a
+  for a in "$@"; do case "$a" in PUT | POST) method=$a ;; esac; done
+  if [ "$method" = GET ]; then printf '%s\n' "${PGW_METRICS:-}"; return 0; fi
+  { echo "$method ${*: -1}"; cat; } >"$PGW_SENT"
+}
+sent() { grep -E "^($1)( |\$)" "$PGW_SENT" | awk '{print $2}'; }
+CI_PIPELINE_EVENT=cron
+stage_status green >/dev/null
+eq "status: green replaces the whole group" "PUT $PGW/metrics/job/infra-ci-status" "$(head -1 "$PGW_SENT")"
+eq "status: green ends the streak and stamps success and finish" "0 0 yes" "$(sent infra_ci_red_streak) $(sent infra_ci_newest_red_pipeline) $([ "$(sent infra_ci_last_success_timestamp_seconds)" = "$(sent infra_ci_last_finished_timestamp_seconds)" ] && [ "$(sent infra_ci_last_success_timestamp_seconds)" -gt 1798000000 ] && echo yes)"
+PGW_METRICS='infra_ci_last_success_timestamp_seconds{instance="",job="infra-ci-status"} 1.7984232e+09
+infra_ci_red_streak{instance="",job="infra-ci-status"} 1
+infra_ci_red_streak{instance="",job="other"} 7'
+CI_PIPELINE_NUMBER=9004 stage_status red >/dev/null
+eq "status: red adds to the streak and keeps the last success (POST)" "POST 2 9004 none" "$(head -1 "$PGW_SENT" | cut -d' ' -f1) $(sent infra_ci_red_streak) $(sent infra_ci_newest_red_pipeline) $(sent infra_ci_last_success_timestamp_seconds | grep -q . && echo kept || echo none)"
+PGW_METRICS=""
+CI_PIPELINE_NUMBER=9005 stage_status red >/dev/null
+eq "status: red with no earlier report starts at 1" "1" "$(sent infra_ci_red_streak)"
+rm -f "$PGW_SENT"
+CI_PIPELINE_EVENT=manual stage_status red >/dev/null
+eq "status: a Run now reports nothing" "no" "$([ -e "$PGW_SENT" ] && echo yes || echo no)"
+CI_PIPELINE_EVENT=cron
+curl() { return 7; }
+eq "status: an unreachable Pushgateway never fails the run" "0" "$(stage_status green >/dev/null 2>&1; echo $?)"
+unset -f curl
+
+# --- reap: orphaned workspace claims -----------------------------------------
+# Claims: wp-old (2 h, no pod), wp-used (2 h, a pod has it), wp-young (10 min,
+# no pod), keep (not wp-*). The queue's oldest workflow was queued at $QUEUED.
+NOW=$(date +%s)
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+DELETED="$T/deleted"
+kc() {
+  case "$3 $4" in
+    "get pods") echo '{"items":[{"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"wp-used"}},{"emptyDir":{}}]}}]}' ;;
+    "get pvc") jq -n --arg o "$(iso $((NOW - 7200)))" --arg y "$(iso $((NOW - 600)))" \
+      '{items: [{metadata: {name: "wp-old", creationTimestamp: $o}}, {metadata: {name: "wp-used", creationTimestamp: $o}},
+                {metadata: {name: "wp-young", creationTimestamp: $y}}, {metadata: {name: "keep", creationTimestamp: $o}}]}' ;;
+    "delete pvc") echo "$5" >>"$DELETED" ;;
+    *) echo "fake kc: unexpected $*" >&2; return 1 ;;
+  esac
+}
+queue() { echo "{\"stats\":{},\"running\":$1,\"pending\":null,\"waiting_on_deps\":[]}"; }
+wp_api() { queue '[]'; }
+: >"$DELETED"; stage_reap >/dev/null
+eq "reap: only an unreferenced wp- claim past 30 min, nothing queued" "wp-old" "$(paste -sd' ' "$DELETED")"
+wp_api() { queue "[{\"id\":\"1\",\"created\":$((NOW - 7300))}]"; }
+: >"$DELETED"; stage_reap >/dev/null
+eq "reap: a claim made after a still-running workflow was queued is kept" "" "$(paste -sd' ' "$DELETED")"
+wp_api() { queue "[{\"id\":\"1\",\"created\":$((NOW - 3600))}]"; }
+: >"$DELETED"; stage_reap >/dev/null
+eq "reap: a claim made before every running workflow was queued goes" "wp-old" "$(paste -sd' ' "$DELETED")"
+wp_api() { return 22; }
+: >"$DELETED"; stage_reap >/dev/null
+eq "reap: queue unreadable -> nothing deleted, run not failed" "0 " "$(stage_reap >/dev/null 2>&1; echo $?) $(paste -sd' ' "$DELETED")"
+
 echo
 echo "$passes passed, $fails failed"
 [ "$fails" -eq 0 ]

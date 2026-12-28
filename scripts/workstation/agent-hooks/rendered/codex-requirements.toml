@@ -29,7 +29,7 @@ You run as your own OS user on a SHARED devvm. These rules apply to every user a
 
 ## New apps
 
-A new web app or API uses the default stack: TanStack Start on Bun, Drizzle on the shared Postgres, Authentik sign-in. Read the guide before you plan or write any code: `~/code/app-kit/docs/stack.md`, or https://forgejo.viktorbarzin.me/viktor/app-kit/src/branch/master/docs/stack.md when there is no clone. Start from the `viktor/app-template` repo. Someone who is not an infra admin ships it on Cloud with `cloud new <app>` (the guide's "Running on Cloud"), with no infra steps. Numeric or ML work stays in Python, and an existing app keeps its own stack.
+A new web app or API uses the default stack: TanStack Start on Bun, Drizzle on the shared Postgres, Authentik sign-in. Read the guide before you plan or write any code: `~/code/app-stack/docs/stack.md`, or https://forgejo.viktorbarzin.me/viktor/app-stack/src/branch/master/docs/stack.md when there is no clone. Start from the `viktor/app-template` repo. Someone who is not an infra admin ships it on Cloud with `cloud new <app>` (the guide's "Running on Cloud"), with no infra steps. Numeric or ML work stays in Python, and an existing app keeps its own stack.
 
 ## Code layout
 

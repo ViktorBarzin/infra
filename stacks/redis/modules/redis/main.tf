@@ -450,6 +450,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # The VCT is immutable on a live StatefulSet (see the annotations note
       # above); ignoring it lets the record above change without a failed apply.
@@ -592,12 +593,12 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # CONFIGURED but idle (3): authentik (5 running pods carry the env; it opens
 #   connections lazily), redis itself (the redis-backup CronJob below runs
 #   weekly and connects to redis-master.redis), uptime-kuma (Redis monitor).
-# PARKED at 0/0 replicas but configured (3): affine, grampsweb, ytdlp
-#   (its yt-highlights deployment). Each live Deployment spec still names
-#   redis-master, so scaling one back up must not hit a closed port. Drop a
-#   name here if its stack is ever retired.
+# PARKED at 0/0 replicas but configured (1): grampsweb. Its Deployment spec
+#   still names redis-master, so scaling it back up must not hit a closed
+#   port. Drop the name here if its stack is ever retired.
 # Retired since the snapshot, and dropped from the list: realestate-crawler
-#   (the old Wrongmove app) and netbox, on 2026-12-26.
+#   (the old Wrongmove app) and netbox, on 2026-12-26; ytdlp (yt-highlights)
+#   and affine on 2026-12-28.
 #
 # Two extra rules cover the exporter sidecar on 9121: Prometheus scrapes the
 # pod IP directly from the monitoring namespace, and the sidecar's httpGet
@@ -609,7 +610,6 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # Ingress-only: egress is deliberately left unpoliced, and no pod restarts.
 locals {
   redis_client_namespaces = [
-    "affine",
     "authentik",
     # browser-bridge, added 2026-09-20. Every record it keeps lives in Redis
     # under the bb: prefix, so without this entry the pod starts, answers
@@ -657,7 +657,6 @@ locals {
     # docs/runbooks/verify-jobs.md) writes, reads and deletes one key in db 15.
     "verify",
     "website",
-    "ytdlp",
   ]
 }
 

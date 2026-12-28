@@ -6,6 +6,8 @@
 
 **Status**: Approved (plan approved by Viktor on 2026-12-23: "Let's do it. Test as much as you can overnight.")
 
+**Amended**: 2026-12-27, requirement group.legacy-values removed: every namespace carries a three-group value, so an old value now counts as unknown (check.labels).
+
 **Input**: User description: "can we stagger the boot so we fix the storm?" Settled in the grilling session of 2026-12-23 and in `docs/plans/2026-12-23-restart-boot-waves.md`: start pods in waves, not VMs; four groups ("critical infra apps, that are needed for infra, authentik, traefik to work ... then must have apps like mailserver, vaultwarden and similar. then user-facing like tatkovagradina and others that have real user traffic, then nice-to-have like forgejo and other apps"); release in batches that wait for Ready; the state lives in an open-source operator, GoKubeDownscaler; the group is a label on each namespace, set in each stack's Terraform; the tool is `homelab restart`. Decision record: ADR-0058.
 
 On 2026-12-23 about 460 pods started together on one spinning-disk mirror after a host restart, and the cluster took 96 min to recover. This feature holds the apps of groups 2 and 3 at zero through a restart and brings them back one group at a time, so the core gets the disk first.
@@ -23,7 +25,7 @@ Viktor runs `homelab restart check`. It lists each group's namespaces and says w
 **Acceptance Scenarios**:
 
 1. **Given** the live cluster, **When** Viktor runs `check`, **Then** it prints each group with its namespaces and workload count, and changes nothing.
-2. **Given** a namespace with no `restart-group` label, or a value that is not one of the three groups or an old value (**group.legacy-values**), **When** `check` runs, **Then** it names that namespace and exits non-zero.
+2. **Given** a namespace with no `restart-group` label, or a value that is not one of the three groups, **When** `check` runs, **Then** it names that namespace and exits non-zero.
 3. **Given** `kube-system`, `kube-public`, `kube-node-lease`, `default` or a `p-*` namespace has no label, **When** `check` runs, **Then** it counts that namespace in group 1 and does not fail.
 4. **Given** the operator Deployment is missing or not Ready, **When** `check` runs, **Then** it says so and exits non-zero.
 5. **Given** a Deployment labelled `island-twin=true`, as each Twin is during a maintenance window, **When** `check` runs, **Then** it says a maintenance window is open, names the first Twin and exits non-zero.
@@ -125,7 +127,6 @@ Viktor or an agent runs `homelab restart hold --auto-release` before a planned r
 ### Functional Requirements
 
 - **group.label**: Every namespace MUST carry the label `restart-group` with one of `1-critical`, `2-user-facing` or `3-nice-to-have`, set by the Terraform that creates the namespace. Until 2026-12-27 there were four groups, with `2-must-have` between group 1 and the user-facing apps; Viktor removed it and its namespaces moved to the other three.
-- **group.legacy-values**: Until every namespace carries a three-group value, `homelab restart` MUST read `2-must-have` and `3-user-facing` as `2-user-facing`, and `4-nice-to-have` as `3-nice-to-have`. Once `check` finds no old value on the live cluster, this rule and the old values go.
 - **group.priority**: A namespace's group MUST also set the priority class of its pods: `critical`, `user-facing` or `nice-to-have`, each with a `-gpu` twin for a pod that requests a GPU (docs/plans/2026-12-27-priority-follows-restart-group.md, ADR-0066). The `woodpecker` namespace gets `ci`, and `p-*` namespaces get `guest`.
 - **group.implicit**: `kube-system`, `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace MUST count as group 1 when they have no label.
 - **group.agent-gateway**: The `agent-pool` namespace MUST be in `1-critical`. Every Claude Code session on the devvm and in the cluster reaches its model through it, the one that runs `release` included, so holding it stops that session. The rehearsal of 2026-12-24 held it and its session lost its model from 03:11 to 06:06 UTC, until the hold expired.

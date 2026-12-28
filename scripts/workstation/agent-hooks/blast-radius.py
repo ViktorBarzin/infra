@@ -62,9 +62,7 @@ _KUBECTL_MUTATING = frozenset({"delete", "scale", "drain", "cordon"})
 # `homelab restart hold|release` acts on restart groups 2 and 3 unless it names
 # namespaces (restart_model.go holdable); `homelab maintenance start|end` on
 # each Deployment that maintenance-apps.yaml does not exclude.
-# The last three are the four-group values from before 2026-12-27, which the
-# CLI still reads until every namespace is relabelled (group.legacy-values).
-_HELD_GROUPS = ("2-user-facing", "3-nice-to-have", "2-must-have", "3-user-facing", "4-nice-to-have")
+_HELD_GROUPS = ("2-user-facing", "3-nice-to-have")
 _WIDE_VERBS = {("restart", "hold"): "stops", ("restart", "release"): "starts again",
                ("maintenance", "start"): "may move", ("maintenance", "end"): "moves back"}
 _MAINTENANCE_LIST = "maintenance-apps.yaml"

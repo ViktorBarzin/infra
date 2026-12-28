@@ -86,7 +86,7 @@ module "app" {
   # Invite-only: a new account files an access request, which Viktor
   # approves at /admin/requests. Agents call /api/v1 and /api/mcp with an
   # Authentik JWT of a service account in Basket Agents (basket
-  # specs/004-explore; app-kit docs/stack.md, "Sign-in and access").
+  # specs/004-explore; app-stack docs/stack.md, "Sign-in and access").
   signup_mode      = "request"
   agents_group     = "Basket Agents"
   initial_user_pks = [data.authentik_user.viktor.id]

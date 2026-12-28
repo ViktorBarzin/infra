@@ -293,9 +293,15 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__git_0X2E_timeout__GC"
             value = "1800"
           }
+          # 100 since 2026-12-28 (was 1000): 119 repos held 14.8k loose
+          # objects, about 125 each, below the old threshold, so they were
+          # never packed. They were a third of the 41k files the nightly
+          # daily-backup walks on this volume. A post-push gc --auto at 100
+          # packs them into one small new pack (git repack -d -l) and leaves
+          # the big pack alone until gc.autoPackLimit (50 packs) is reached.
           env {
             name  = "FORGEJO__git_0X2E_config__gc_0X2E_auto"
-            value = "1000"
+            value = "100"
           }
           # --- MySQL connection-pool cap (2026-09-01 incident, infra#83).
           # Forgejo shared `mysql.dbaas` (max_connections=80) with 7 other apps
@@ -309,7 +315,7 @@ resource "kubernetes_deployment" "forgejo" {
           # that also broke the other seven apps. The same storm OOMKilled the
           # pod at 07:02Z, and while it was down Woodpecker lost a real
           # terraform apply (could not read the pipeline definition).
-          # Capping forgejo at 25 open / 10 idle means forgejo can never
+          # Capping forgejo at 25 open connections means forgejo can never
           # monopolise the pool: under a future storm its requests QUEUE for a
           # free connection (Go database/sql blocks up to the request context
           # deadline) instead of erroring 1040, and >=55 connections stay
@@ -350,9 +356,16 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__database__MAX_OPEN_CONNS"
             value = "25"
           }
+          # Idle connections: keep 2 and close any idle for 60 s, so a quiet
+          # Forgejo gives the shared Postgres its connections back (each costs
+          # the primary a few MiB). A burst still opens up to MAX_OPEN_CONNS.
           env {
             name  = "FORGEJO__database__MAX_IDLE_CONNS"
-            value = "10"
+            value = "2"
+          }
+          env {
+            name  = "FORGEJO__database__CONN_MAX_IDLETIME"
+            value = "60s"
           }
           env {
             name  = "FORGEJO__database__CONN_MAX_LIFETIME"
@@ -507,7 +520,8 @@ resource "kubernetes_deployment" "forgejo" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

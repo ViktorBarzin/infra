@@ -20,7 +20,7 @@ create the export root on the PVE host:
 
 ```sh
 # Replace <app> with the backup stack name, e.g. mailserver-backup,
-# roundcube-backup, immich-backup, etc.
+# immich-backup, etc.
 ssh root@192.168.1.127 'mkdir -p /srv/nfs/<app> && chmod 755 /srv/nfs/<app>'
 
 # Confirm exports are live (no change to /etc/exports needed — `/srv/nfs`
@@ -46,7 +46,6 @@ ssh root@192.168.1.127 'mkdir -p /srv/nfs/<app> && chown 10001:10001 /srv/nfs/<a
 | Consumer                       | NFS path                        | Owning stack            |
 |--------------------------------|---------------------------------|--------------------------|
 | `mailserver-backup`            | `/srv/nfs/mailserver-backup`    | `stacks/mailserver/`    |
-| `roundcube-backup`             | `/srv/nfs/roundcube-backup`     | `stacks/mailserver/`    |
 | `mysql-backup`                 | `/srv/nfs/mysql-backup`         | `stacks/dbaas/`         |
 | `postgresql-backup`            | `/srv/nfs/postgresql-backup`    | `stacks/dbaas/`         |
 | `vaultwarden-backup`           | `/srv/nfs/vaultwarden-backup`   | `stacks/vaultwarden/`   |

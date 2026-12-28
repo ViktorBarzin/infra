@@ -13,8 +13,8 @@ import (
 // host-level work (config files, docker, add-ons). Entity state/control stays
 // with the MCP — see docs/adr/0012.
 //
-// The token lives in the dedicated k8s Secret openclaw/ha-tokens (one key per
-// instance), split out of openclaw-secrets so non-admin operators (emo / "Home
+// The token lives in the dedicated k8s Secret reverse-proxy/ha-tokens (one key
+// per instance), a least-privilege copy so non-admin operators (emo / "Home
 // Server Admins") can read JUST the HA token, not the full skill_secrets blob.
 // `ha token` resolves it on demand via the ambient kubeconfig, so it never
 // depends on a pre-set env var (the gap that made agents re-derive the
@@ -24,13 +24,13 @@ type haInstance struct {
 	name      string // sofia | london
 	sshUser   string // SSH login on the HA host
 	sshHost   string // host reachable from the devvm (Sofia LAN)
-	secretKey string // key inside the openclaw/ha-tokens Secret holding this token
+	secretKey string // key inside the reverse-proxy/ha-tokens Secret holding this token
 }
 
 const (
 	haDefaultInstance = "sofia"
-	haSecretNamespace = "openclaw"
-	haSecretName      = "ha-tokens" // dedicated, least-privilege; see stacks/openclaw/ha_tokens.tf
+	haSecretNamespace = "reverse-proxy"
+	haSecretName      = "ha-tokens" // dedicated, least-privilege; see stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf
 )
 
 // haInstances maps instance name → connection/secret facts. sofia is the default
@@ -94,7 +94,7 @@ func haToken(args []string) error {
 	return nil
 }
 
-// haTokenFor reads an instance's long-lived token from openclaw/ha-tokens.
+// haTokenFor reads an instance's long-lived token from reverse-proxy/ha-tokens.
 func haTokenFor(inst haInstance) (string, error) {
 	b64, err := kubectlCapture(haSecretNamespace, "get", "secret", haSecretName,
 		"-o", "jsonpath={.data."+inst.secretKey+"}")

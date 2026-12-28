@@ -94,8 +94,8 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
 | `stacks/tuya-bridge` | HTTP bridge to the Tuya cloud; HA sends switch commands through it, and its poller pushes planter sensors in |
 | `stacks/frigate` | NVR for the cameras, with a go2rtc endpoint HA uses for live view |
 | `stacks/wealthfolio` | pushes net worth into HA for the watch face (ADR-0034) |
-| `stacks/openclaw`, the `ha-mcp` add-on | let the AI assistants read and act on HA |
-| `stacks/reverse-proxy` | the Traefik route to HA |
+| the `ha-mcp` add-on | lets the AI assistants read and act on HA |
+| `stacks/reverse-proxy` | the Traefik route to HA, and the `ha-tokens` Secret behind `homelab ha token` |
 
 ## Add-ons built from our repos
 

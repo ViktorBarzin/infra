@@ -1,0 +1,36 @@
+groups:
+  - name: Flatcar workers
+    rules:
+      # A Flatcar worker's OS disk is on the `ssd` VG, one unmirrored SSD that
+      # holds every Flatcar worker's OS (stacks/k8s-flatcar-workers). The node
+      # writes there only when containers start and stop: the runtime's
+      # container records, the kubelet's state and the journal commits their
+      # fsyncs force. That is ~1 KiB/s on a quiet node and 14-40 KiB/s, over
+      # 30 min, on one taking many pods; pulls or containerd's database back
+      # on the SSD would add more than the 64 KiB/s threshold.
+      # Everything else is bind-mounted to the HDD data disk (data_binds in
+      # the stack). This fires when something writes to the SSD anyway: a new
+      # host path, a pod writing under /var, a bind that failed to mount.
+      #
+      # The SSD is the disk holding "/", found through node_filesystem; its
+      # kernel name (sda or sdb) can change between boots. A 1 h rate held
+      # for 3 h keeps one boot's mixed counters from firing it.
+      # Threshold: docs/runbooks/flatcar-workers.md, "SSD writes".
+      - alert: FlatcarWorkerSSDWrites
+        expr: |
+          sum by (node) (
+            rate(node_disk_written_bytes_total{job="kubernetes-service-endpoints"}[1h])
+            * on (node, device) group_left ()
+            label_replace(
+              0 * node_filesystem_size_bytes{job="kubernetes-service-endpoints", mountpoint="/", fstype="ext4"} + 1,
+              "device", "$1", "device", "/dev/(sd[a-z]+)[0-9]+")
+          )
+          * on (node) group_left ()
+          (0 * kube_node_info{os_image=~"Flatcar.*"} + 1)
+          > 64 * 1024
+        for: 3h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.node }} writes {{ $value | humanize1024 }}B/s to its SSD OS disk (normal: 1-40 KiB/s, depending on how many containers start)"
+          description: "Find the writer with the cgroup io.stat check in docs/runbooks/flatcar-workers.md, \"SSD writes\", then move its path to data_binds in stacks/k8s-flatcar-workers and rebuild the worker."

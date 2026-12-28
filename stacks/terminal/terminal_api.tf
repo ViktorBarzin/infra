@@ -214,8 +214,8 @@ resource "kubernetes_manifest" "terminal_api_ingressroute" {
         },
         {
           # agent-api's MCP endpoint (POST /mcp): a pass-through to the
-          # caller's own T3 MCP server (terminal-lobby ADR-0046), so Muse and
-          # the WhatsApp bot drive T3 threads with their lobby bearer token.
+          # caller's own T3 MCP server (terminal-lobby ADR-0046), so Muse drives
+          # T3 threads with its lobby bearer token.
           # t3_thread_wait can hold the request for up to 300 s, hence the
           # long-poll transport. Exact Path, so agent-api's /metrics and
           # /health stay unrouted.

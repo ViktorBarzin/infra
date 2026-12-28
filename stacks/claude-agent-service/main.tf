@@ -52,7 +52,7 @@ resource "kubernetes_namespace" "claude_agent" {
       "resource-governance/custom-quota"      = "true"
       # 2-user-facing (Viktor, 2026-12-27): the fixer runs here, and at
       # nice-to-have the CI class could preempt it mid-run, as on 2026-12-20.
-      "restart-group"                         = "2-user-facing"
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -875,7 +875,7 @@ resource "kubernetes_deployment" "claude_agent" {
           }
           env {
             name  = "AFK_ALLOWLIST"
-            value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud,alexa-assistant"
+            value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud"
           }
           env {
             name  = "AFK_READY_LABEL"
@@ -1516,7 +1516,7 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
               }
               env {
                 name  = "AFK_ALLOWLIST"
-                value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud,alexa-assistant"
+                value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud"
               }
               env {
                 name  = "AFK_READY_LABEL"

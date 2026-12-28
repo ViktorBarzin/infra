@@ -13,7 +13,8 @@
 # half was the Kyverno rule `keel-never-when-another-owner` (deleted with the
 # Keel annotation policy in 2026-10). The job keys on observed BEHAVIOUR: a
 # Deployment that produced >= 3 ReplicaSets in 24h AND put back an image set
-# it had already replaced.
+# it had already replaced, at least twice (one return is a rollback, such as a
+# Renovate bump the rails revert).
 #
 # Why it needs to exist at all: the fight is silent by construction. Each
 # owner logs an ordinary update or reconcile, and neither knows the other
@@ -130,7 +131,7 @@ resource "kubernetes_cron_job_v1" "image_flipflop_detect" {
                   # ReplicaSet cluster-wide is 1,980 objects / ~18 MiB of
                   # JSON, and json.load peaks at ~75 MiB RSS. 192Mi is ~2.5x
                   # that. Under-sizing this is not cosmetic — the helm-unstick
-                  # CronJob was memcg-OOM-killed on every run at 96Mi and its
+                  # CronJob (retired 2026-12-28) was memcg-OOM-killed on every run at 96Mi and its
                   # `|| true` turned that into a silent empty result, so the
                   # job reported success while inspecting nothing. Re-measure
                   # rather than assume if the cluster's ReplicaSet count grows

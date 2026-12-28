@@ -394,7 +394,8 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The pvc-autoresizer owns PVC sizing and the VCT is immutable.
       spec[0].volume_claim_template,
     ]
@@ -618,6 +619,7 @@ resource "kubernetes_deployment" "mysqld_exporter" {
   depends_on = [null_resource.mysql_exporter_user]
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -952,13 +954,18 @@ resource "kubernetes_deployment" "phpmyadmin" {
       # namespace alone can't attribute Goldmane flows. Value = the fronting
       # Service name (kubernetes_service.phpmyadmin is named "pma").
       "service-identity" = "pma"
+      # Scale-to-zero enrollment (ADR-0022): browser-only admin tool, parked
+      # when idle and woken by visiting its ingress (2026-12-28 usage audit).
+      "sablier.enable"      = "true"
+      "sablier.group"       = "phpmyadmin"
+      "sablier.ready-after" = "5s"
     }
     annotations = {
       "reloader.stakater.com/search" = "true"
     }
   }
   spec {
-    replicas = "1"
+    replicas = 0
     selector {
       match_labels = {
         "app" = "phpmyadmin"
@@ -1040,7 +1047,9 @@ resource "kubernetes_deployment" "phpmyadmin" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].replicas,                                                                        # SABLIER_MANAGED_REPLICAS — sablier scales replicas (ADR-0022)
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
   }
@@ -1062,7 +1071,11 @@ resource "kubernetes_service" "phpmyadmin" {
   }
 }
 module "ingress" {
-  source          = "../../../../modules/kubernetes/ingress_factory"
+  source = "../../../../modules/kubernetes/ingress_factory"
+  # Scale-to-zero (ADR-0022): loading-page wake, 3h idle park.
+  sablier = {
+    group = "phpmyadmin"
+  }
   dns_type        = "proxied"
   namespace       = kubernetes_namespace.dbaas.metadata[0].name
   name            = "pma"
@@ -2367,6 +2380,7 @@ resource "kubernetes_deployment" "pgadmin" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
       spec[0].replicas,                                                                        # SABLIER_MANAGED_REPLICAS — sablier scales replicas (ADR-0022)
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -2546,6 +2560,9 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     *) dir="/backup/per-db/$db" ;;
                   esac
                   mkdir -p "$dir"
+                  # Every dump is zstd level 1 (since 2026-12-28), not -Fc's
+                  # default gzip: dawarich took 81 s instead of 119 s and came
+                  # out 312 MB instead of 413 MB. pg_restore 16+ reads it.
                   # terraform_state goes through age (see the locals above the
                   # CronJob): restore with age -d -i <offline identity>.
                   out="$dir/dump_$now.dump"
@@ -2554,12 +2571,18 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     # age can emit a header even for zero input. Verify the
                     # archive signature in the pipe without staging plaintext.
                     dump() {
-                      pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | {
+                      pg_dump -Fc --compress=zstd:1 -h postgresql.dbaas -U postgres "$db" | {
                         IFS= read -r -N5 magic && [ "$magic" = PGDMP ] && printf '%s' "$magic" && cat
                       } | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"
                     }
+                  elif [ "$db" = technitium ]; then
+                    # dns_logs keeps its definition but not its rows. It is
+                    # Technitium's query log of the last day, an UNLOGGED
+                    # table, and ClickHouse netsec.technitium holds every row
+                    # (ADR-0062). Reading it was most of technitium's dump.
+                    dump() { pg_dump -Fc --compress=zstd:1 --exclude-table-data=public.dns_logs -h postgresql.dbaas -U postgres "$db"; }
                   else
-                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
+                    dump() { pg_dump -Fc --compress=zstd:1 -h postgresql.dbaas -U postgres "$db"; }
                   fi
                   # An empty file with exit 0 counts as a failure.
                   if dump > "$out.part" && [ -s "$out.part" ] && mv "$out.part" "$out"; then

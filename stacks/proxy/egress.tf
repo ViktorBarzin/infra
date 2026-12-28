@@ -455,8 +455,9 @@ resource "kubernetes_deployment" "proxy_gw_uk" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
 
       # NOTE: do NOT add `spec[0].template[0].spec[0].container[N].image` here.
       # `ignore_changes` is POSITIONAL, and the live container order is

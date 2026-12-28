@@ -71,8 +71,11 @@ minutes, because the lanes competed for the same disks (dawarich alone took
 - `default_transaction_read_only=on` blocked every tenant except authentik,
   which kept writing to the frozen PG16 cluster (sessions, tasks, permissions).
   The row-count comparison caught it. Stop authentik's database access during
-  the freeze by scaling `authentik/pgbouncer` to 0 and terminating its
-  backends, copy authentik last, and scale pgbouncer back after the flip.
+  the freeze: since 2026-12-28 its server and worker also connect straight to
+  the primary (the direct path for LISTEN, locks and the channel layer), so
+  scale `authentik/pgbouncer`, `goauthentik-server` and `goauthentik-worker`
+  to 0 and terminate its backends, copy authentik last, and scale them back
+  after the flip.
 - Apps that refresh OAuth tokens during the window cannot save the new token.
   On 2026-10-15 Woodpecker refreshed viktor's Forgejo token at 19:10, could not
   store it, and then failed with `token was already used` until a fresh login

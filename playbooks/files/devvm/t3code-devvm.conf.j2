@@ -15,7 +15,7 @@ AssertPathIsMountPoint=%h/.t3/userdata
 [Service]
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=NODE_ENV=production
-# All interfaces, as t3-serve@ did: t3-dispatch and the lobby reach it on
+# All interfaces: t3-dispatch and the lobby reach it on
 # 127.0.0.1 and the firewall admits only the owner and the dispatch. An
 # explicit host also keeps the session cookie name t3-dispatch expects, and
 # wins over the T3CODE_LAN=false that `t3 service install` writes to
@@ -28,7 +28,7 @@ EnvironmentFile=-%h/.config/claude-auth-sync/claude-oauth.env
 Environment=OTEL_RESOURCE_ATTRIBUTES=host.name=devvm,deployment.environment=homelab,os.user=%u
 # T3's trace file keeps warnings and worse (0.85 GB a day at Info, 2026-12-10).
 Environment=T3CODE_TRACE_MIN_LEVEL=Warn
-# Memory containment, as t3-serve@ had it (post-mortem 2026-06-22 and its
+# Memory containment (post-mortem 2026-06-22 and its
 # 2026-07-02 addendum): straight to OOM at the cap, no swap, no MemoryHigh
 # band, and a killed agent does not stop the server. The cap sits below the
 # user slice's, so a runaway agent dies inside T3's cgroup first.
@@ -40,7 +40,7 @@ OOMPolicy=continue
 # user@<uid>.service and app.slice, which the playbook sets per user from
 # devvm_t3_memory_low, so the largest floor here is safe for everyone.
 MemoryLow={{ devvm_t3_memory_low.values() | max }}G
-# The score t3-serve@ ran at; the user manager runs at 0 (its drop-in).
+# The score T3 has always run at; the user manager runs at 0 (its drop-in).
 OOMScoreAdjust=0
 # The server runs in <unit>/server; devvm-io-guard moves every agent process
 # into <unit>/agents, and only that group is capped, so agent builds cannot

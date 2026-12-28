@@ -123,6 +123,15 @@ them in Loki with `{namespace="k8s-upgrade"} |= "[k8s-upgrade-"`.
   `K8sVersionSkew` and the healthcheck's node check leave it out too.
   `test_upgrade_step_opportunistic.py` fails if a new `get nodes` misses the
   exclusion.
+- **Flatcar workers are upgraded in place** (`stacks/k8s-flatcar-workers`).
+  They have no apt: the worker phase runs `scripts/update_k8s_flatcar.sh` on a
+  node whose kubelet reports a Flatcar `osImage`. It swaps the kubelet's
+  system extension, runs the new `kubeadm upgrade node` and reboots the node;
+  the phase uncordons it once the new boot is Ready. The apt-only steps (the
+  containerd skew probe, the minor-upgrade apt repo rewrite) skip Flatcar
+  workers, and preflight holds while the target's extension is missing from
+  the Flatcar sysext bakery's `SHA256SUMS` (`docs/runbooks/flatcar-workers.md`,
+  "Upgrade Kubernetes"). `test_upgrade_step_flatcar.py` checks the selections.
 
 ### Auto-upgrade compat gate
 

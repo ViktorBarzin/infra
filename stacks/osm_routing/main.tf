@@ -163,7 +163,8 @@ resource "kubernetes_deployment" "osrm-foot" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The image is not ignored: this stack owns it. While it was ignored
       # (Keel era, before 2026-10), Keel rewrote the serving image to
       # v26.5.0-debug-amd64-debian, which cannot read a graph built by the pinned
@@ -288,7 +289,8 @@ resource "kubernetes_deployment" "osrm-bicycle" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The image is not ignored: this stack owns it. While it was ignored
       # (Keel era, before 2026-10), Keel rewrote the serving image to
       # v26.5.0-debug-amd64-debian, which cannot read a graph built by the pinned

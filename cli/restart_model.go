@@ -67,15 +67,6 @@ const (
 
 var rsGroupValues = []string{"no group", "1-critical", "2-user-facing", "3-nice-to-have"}
 
-// rsLegacyGroupValues are the four-group values from before 2026-12-27
-// (group.legacy-values). They read as the group each became until every
-// namespace carries a new value; then this map goes.
-var rsLegacyGroupValues = map[string]rsGroup{
-	"2-must-have":    rsUserFacing,
-	"3-user-facing":  rsUserFacing,
-	"4-nice-to-have": rsNiceToHave,
-}
-
 func (g rsGroup) String() string {
 	if g < rsNoGroup || int(g) >= len(rsGroupValues) {
 		return rsGroupValues[rsNoGroup]
@@ -88,9 +79,6 @@ func rsParseGroup(v string) (rsGroup, bool) {
 		if v == rsGroupValues[i] {
 			return i, true
 		}
-	}
-	if g, ok := rsLegacyGroupValues[v]; ok {
-		return g, true
 	}
 	return rsNoGroup, false
 }

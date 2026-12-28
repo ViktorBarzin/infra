@@ -42,11 +42,9 @@ locals {
     shutdownGracePeriodCriticalPods = "0s"
     shutdownGracePeriodByPodPriority = [
       { priority = 0, shutdownGracePeriodSeconds = 10 },
-      { priority = 200000, shutdownGracePeriodSeconds = 10 },
-      { priority = 400000, shutdownGracePeriodSeconds = 15 },
+      { priority = 300000, shutdownGracePeriodSeconds = 10 },
       { priority = 600000, shutdownGracePeriodSeconds = 15 },
       { priority = 800000, shutdownGracePeriodSeconds = 90 },
-      { priority = 1200000, shutdownGracePeriodSeconds = 15 },
       { priority = 2000000000, shutdownGracePeriodSeconds = 15 },
       { priority = 2000001000, shutdownGracePeriodSeconds = 15 },
     ]

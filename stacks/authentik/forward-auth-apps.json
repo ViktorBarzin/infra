@@ -13,7 +13,6 @@
   "immich-rate.viktorbarzin.me": ["Home Users"],
   "k8s.viktorbarzin.me": ["kubernetes-admins", "kubernetes-power-users", "kubernetes-namespace-owners"],
   "langfuse.viktorbarzin.me": ["T3 Users"],
-  "listenarr.viktorbarzin.me": ["Home Users"],
   "notify.viktorbarzin.me": ["Home Users"],
   "pages.viktorbarzin.me": ["Home Users"],
   "plotting-book.viktorbarzin.me": ["Home Users"],
@@ -25,7 +24,5 @@
   "t3-ivanpetrov.viktorbarzin.me": {"users": ["vanka7aflamee@gmail.com", "vbarzin@gmail.com"]},
   "t3.viktorbarzin.me": {"users": ["vbarzin@gmail.com"]},
   "torrserver.viktorbarzin.me": ["Home Users"],
-  "trek.viktorbarzin.me": ["Home Users"],
-  "yt-highlights.viktorbarzin.me": ["Home Users"],
-  "yt.viktorbarzin.me": ["Home Users"]
+  "trek.viktorbarzin.me": ["Home Users"]
 }

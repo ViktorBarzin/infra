@@ -20,16 +20,24 @@
 #                    secret/data/*, so the isolation rests on reviewing each
 #                    ExternalSecret.
 #   redis-acl-seed   ExternalSecret: the first aclfile (default, unchanged,
-#                    and acl-admin as a #<sha256> hash). The init container
-#                    in main.tf writes it when /data/acl/users.acl is
-#                    missing, because Redis does not start without its
-#                    aclfile.
-#   redis-acl-sync   CronJob, every 10 minutes (acl_sync.py): reads Vault,
-#                    renders every user with #<sha256> hashes, sends the
-#                    difference with ACL SETUSER/DELUSER in one MULTI as
-#                    acl-admin, and ends every run with ACL SAVE; fails
-#                    closed; counts CLIENT LIST by user (R3) and pushes
-#                    metrics.
+#                    and every user of acl_users.json as a #<sha256> hash).
+#                    The init container in main.tf writes it when
+#                    /data/acl/users.acl is missing, because Redis does not
+#                    start without its aclfile, so a new or restored volume
+#                    comes up with every user and needs no sync.
+#   redis-acl-sync   Job redis-acl-sync-<hash> (acl_sync.py sync), created by
+#                    the apply only when its input changes: the users and
+#                    rules, the Vault password version (a new user, a
+#                    rotation), the script. Reads Vault, renders every user
+#                    with #<sha256> hashes, sends the difference with ACL
+#                    SETUSER/DELUSER in one MULTI as acl-admin, ends with ACL
+#                    SAVE, checks every user's AUTH; fails closed, and a
+#                    failed run fails the apply. No timer runs it (Viktor,
+#                    2026-12-28: only when relevant; it was a CronJob every
+#                    10 minutes, and 10,000 runs a week changed nothing).
+#   redis-r3-counter CronJob, hourly (acl_sync.py count): counts CLIENT LIST
+#                    by user for the R3 gate and pushes metrics. Changes
+#                    nothing. R4 removes it.
 #
 # Why over the network and not by writing the file: the data PVC is
 # ReadWriteOnce. A second pod could mount it only on redis-v2-0's node, tied
@@ -41,7 +49,7 @@
 # Users:
 #   acl-admin  ACL management, CLIENT LIST for the R3 counter, MULTI/EXEC.
 #              It can create any user, so it is admin in effect; only the
-#              sync job holds its password.
+#              sync job and the counter hold its password.
 #   exporter   what redis_exporter v1.97.0 runs with our flags (measured
 #              with INFO commandstats on 8.10.3): INFO, CONFIG GET, SLOWLOG
 #              GET/LEN, LATENCY LATEST/HISTOGRAM, COMMAND INFO, CLIENT
@@ -50,12 +58,6 @@
 #              sends REPLCONF and SYNC.
 #   probe      PING only, for the liveness and readiness probes (probe.sh, ready.sh).
 #   the rest   the same rights as `default` today.
-
-variable "acl_sync_suspended" {
-  description = "Suspend the redis-acl-sync CronJob (break glass, docs/runbooks/redis-acl.md)."
-  type        = bool
-  default     = false
-}
 
 locals {
   redis_acl_users = jsondecode(file("${path.module}/acl_users.json"))
@@ -120,8 +122,12 @@ resource "vault_kv_secret_v2" "redis_users" {
   disable_read         = true
 }
 
-# The first aclfile (default, unchanged, and acl-admin as a #<sha256> hash),
-# rendered by ESO from acl-admin's Vault key.
+# The first aclfile: default, unchanged, and every user of acl_users.json as a
+# #<sha256> hash, rendered by ESO from the users' Vault keys. The init
+# container writes it only when the aclfile is missing (a new or restored
+# volume); then Redis starts with every user and no sync has to run first.
+# The template must render what acl_sync.py renders (acl_sync_test.py,
+# seed_text, checks a Redis started from it needs 0 changes).
 resource "kubernetes_manifest" "redis_acl_seed" {
   field_manager {
     force_conflicts = true
@@ -143,11 +149,14 @@ resource "kubernetes_manifest" "redis_acl_seed" {
           type          = "Opaque"
           engineVersion = "v2"
           data = {
-            "users.acl" = "user default on nopass ~* &* +@all\nuser acl-admin on #{{ .acl_admin | sha256sum }} ${local.redis_acl_users["acl-admin"]}\n"
+            "users.acl" = join("", concat(
+              ["user default on nopass ~* &* +@all\n"],
+              [for name in sort(keys(local.redis_acl_users)) : "user ${name} on #{{ index . \"${name}\" | sha256sum }} ${local.redis_acl_users[name]}\n"],
+            ))
           }
         }
       }
-      data = [{ secretKey = "acl_admin", remoteRef = { key = "redis/users", property = "acl-admin" } }]
+      data = [for name in sort(keys(local.redis_acl_users)) : { secretKey = name, remoteRef = { key = "redis/users", property = name } }]
     }
   }
 }
@@ -235,18 +244,103 @@ resource "kubernetes_role_binding" "redis_acl_sync_pods" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "redis_acl_sync" {
+locals {
+  # The sync runs when one of these changes, and only then: the Job's name
+  # carries their hash, so a change makes the apply replace the Job.
+  redis_acl_sync_image = "docker.io/library/python:3.15.3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
+  redis_acl_sync_input = substr(sha256(jsonencode({
+    users     = kubernetes_config_map.redis_acl_sync.data["users.json"]
+    script    = kubernetes_config_map.redis_acl_sync.data["acl_sync.py"]
+    passwords = local.redis_users_version
+    image     = local.redis_acl_sync_image
+  })), 0, 10)
+  redis_acl_sync_env = {
+    REDIS_HOST              = "${kubernetes_service.redis_master.metadata[0].name}.${kubernetes_namespace.redis.metadata[0].name}.svc.cluster.local"
+    VAULT_ROLE              = "redis-acl-sync"
+    VAULT_SECRET_PATH       = "secret/data/${vault_kv_secret_v2.redis_users.name}"
+    DEFAULT_USER_NAMESPACES = join(",", local.redis_default_user_namespaces)
+    PUSHGATEWAY_URL         = "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/redis-acl-sync"
+  }
+}
+
+# One sync per change of its input (above), after the Vault write. The apply
+# waits for it, so a sync that fails fails the apply. To run it again with
+# the same input: homelab tf apply redis -replace=module.redis.kubernetes_job_v1.redis_acl_sync
+resource "kubernetes_job_v1" "redis_acl_sync" {
   metadata {
-    name      = "redis-acl-sync"
+    name      = "redis-acl-sync-${local.redis_acl_sync_input}"
     namespace = kubernetes_namespace.redis.metadata[0].name
   }
   spec {
-    # Every 10 minutes since 2026-12-05: ACL users change only with a commit,
-    # and 10,000 one-minute runs changed nothing in a week.
-    schedule                      = "*/10 * * * *"
+    # Two retries ride out a Vault or Redis blip during the apply.
+    backoff_limit           = 2
+    active_deadline_seconds = 180
+    template {
+      metadata {}
+      spec {
+        service_account_name = kubernetes_service_account.redis_acl_sync.metadata[0].name
+        restart_policy       = "Never"
+        container {
+          name    = "sync"
+          image   = local.redis_acl_sync_image
+          command = ["python3", "/config/acl_sync.py", "sync"]
+          dynamic "env" {
+            for_each = local.redis_acl_sync_env
+            content {
+              name  = env.key
+              value = env.value
+            }
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/config"
+            read_only  = true
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+        }
+        volume {
+          name = "config"
+          config_map {
+            name = kubernetes_config_map.redis_acl_sync.metadata[0].name
+          }
+        }
+      }
+    }
+  }
+  # No TTL: Terraform owns the finished Job, and a deleted one would be
+  # recreated (and the sync run again) by the next apply.
+  wait_for_completion = true
+  timeouts {
+    create = "4m"
+  }
+  depends_on = [kubernetes_stateful_set_v1.redis_v2]
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# The B40 R3 counter (acl_sync.py count): who is connected as which user.
+# The R4 gate reads it (docs/runbooks/redis-acl.md); R4 removes this CronJob.
+# Hourly since 2026-12-28 (it was part of the 10-minute sync): the clients the
+# gate looks for hold pooled connections for hours.
+resource "kubernetes_cron_job_v1" "redis_r3_counter" {
+  metadata {
+    name      = "redis-r3-counter"
+    namespace = kubernetes_namespace.redis.metadata[0].name
+  }
+  spec {
+    schedule                      = "23 * * * *"
     concurrency_policy            = "Forbid"
-    suspend                       = var.acl_sync_suspended
-    starting_deadline_seconds     = 30
+    starting_deadline_seconds     = 300
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
     job_template {
@@ -265,28 +359,15 @@ resource "kubernetes_cron_job_v1" "redis_acl_sync" {
             service_account_name = kubernetes_service_account.redis_acl_sync.metadata[0].name
             restart_policy       = "Never"
             container {
-              name    = "sync"
-              image   = "docker.io/library/python:3.15.3-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b"
-              command = ["python3", "/config/acl_sync.py"]
-              env {
-                name  = "REDIS_HOST"
-                value = "${kubernetes_service.redis_master.metadata[0].name}.${kubernetes_namespace.redis.metadata[0].name}.svc.cluster.local"
-              }
-              env {
-                name  = "VAULT_ROLE"
-                value = "redis-acl-sync"
-              }
-              env {
-                name  = "VAULT_SECRET_PATH"
-                value = "secret/data/${vault_kv_secret_v2.redis_users.name}"
-              }
-              env {
-                name  = "DEFAULT_USER_NAMESPACES"
-                value = join(",", local.redis_default_user_namespaces)
-              }
-              env {
-                name  = "PUSHGATEWAY_URL"
-                value = "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/redis-acl-sync"
+              name    = "count"
+              image   = local.redis_acl_sync_image
+              command = ["python3", "/config/acl_sync.py", "count"]
+              dynamic "env" {
+                for_each = local.redis_acl_sync_env
+                content {
+                  name  = env.key
+                  value = env.value
+                }
               }
               volume_mount {
                 name       = "config"

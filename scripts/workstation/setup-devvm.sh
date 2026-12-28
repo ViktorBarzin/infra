@@ -41,7 +41,7 @@ fi
 # 2a) ~/.local/bin on PATH for all LOGIN shells (machine-wide). The native claude install
 #     lives at ~/.local/bin; this guarantees login shells (SSH, etc.) find it regardless of
 #     whether the per-user native-installer rc edit ran. (The terminal launcher sets PATH
-#     itself, and t3-serve@.service hard-sets PATH in the unit.)
+#     itself, and the T3 drop-in t3code-devvm.conf.j2 sets PATH for T3.)
 install -d -m 0755 /etc/profile.d
 cat > /etc/profile.d/10-local-bin.sh <<'PROFILE_EOF'
 # Native per-user installs (e.g. claude-code) live in ~/.local/bin — put it on PATH.
@@ -56,7 +56,7 @@ chmod 0644 /etc/profile.d/10-local-bin.sh
 log "/etc/profile.d/10-local-bin.sh (~/.local/bin on PATH for login shells)"
 
 # 2a-ii) Load the per-user long-lived Claude setup-token into INTERACTIVE shells.
-#     start-claude.sh + t3-serve@.service already load ~/.config/claude-auth-sync/
+#     start-claude.sh + t3code.service already load ~/.config/claude-auth-sync/
 #     claude-oauth.env (CLAUDE_CODE_OAUTH_TOKEN, materialized by claude-auth-sync
 #     from the user's OWN Vault setup_token). A plain interactive `claude` did NOT
 #     get it, so a heavy-agent user (emo) saw "Not logged in · Please run /login" in
@@ -139,29 +139,8 @@ ZSHENV_EOF
 fi
 log "claude OTel resource attributes (/etc/profile.d/26 + /etc/zsh/zshenv hook)"
 
-# 2b) t3 (the per-user coding surface) — GATED RELEASE TRACKER (2026-09-06; was
-#     nightly from 2026-06-16, pinned before that).
-#     t3 is pre-1.0 and ships breaking auth-schema + bootstrap-API changes (2026-06-09
-#     outage: a blind nightly auto-update broke pairing for ALL users). The daily
-#     t3-autoupdate FOLLOWS a dist-tag and GATES each bump (populated-DB health-check
-#     + canary + auto-rollback + self-freeze) so a bad build self-heals. The tag is
-#     now `latest` rather than `nightly`: Viktor wants every agent binary here at the
-#     latest version, and for t3 that means the latest RELEASE — the nightly stream is
-#     prereleases, and it is the one that keeps costing us (2026-06-09, and again on
-#     2026-09-06 when 0.0.39-nightly failed the pairing health-check and rolled back).
-#     A fresh box has no user state to migrate or sessions to break, so install the
-#     current release directly; the gated tracker owns it thereafter. Keep T3_TRACK in
-#     sync with t3-autoupdate.sh. To freeze/revert: `touch /etc/t3-autoupdate.freeze`.
-#     SCHEDULE: t3-autoupdate has no timer of its own since 2026-09-06. One
-#     agent-update.timer (playbooks/devvm.yml) runs the Claude Code, codex and t3
-#     updaters in sequence at 03:30 — Viktor: "we don't need separate jobs for
-#     updates". t3-autoupdate.service stays installed and startable by hand,
-#     which is what the runbook's manual steps use.
-T3_TRACK="${T3_TRACK:-latest}"
-want_t3="$(npm view "t3@$T3_TRACK" version 2>/dev/null | tail -1)"
-if [[ -n "$want_t3" && "$(t3 --version 2>/dev/null | awk '{print $NF}' | sed 's/^v//')" != "$want_t3" ]]; then
-  log "npm: installing t3@$T3_TRACK ($want_t3)"; npm install -g "t3@$want_t3" >/dev/null
-fi
+# 2b) t3: nothing machine-wide. Each user's T3 is their own install, which
+#     t3-provision-users puts in (docs/architecture/t3-user-service.md).
 
 # 2c) Bitwarden CLI — backs `homelab vault` (per-user no-HITL Vaultwarden access).
 #     Install SYSTEM-WIDE (npm prefix /usr → /usr/bin/bw) so EVERY user's PATH
@@ -261,14 +240,13 @@ fi
 #    all of this too, from the same repo files; this copy stays for a hand run.
 # 9) service layer: install + enable the machine-wide systemd units (sources in
 #    infra/scripts/) so a rebuild reproduces them — previously hand-scp'd, they would
-#    NOT survive a fresh box. Per-user t3-serve@ INSTANCES are enabled by the
+#    NOT survive a fresh box. Each user's T3 is installed by the
 #    provisioner; the ttyd terminal-lobby chain ships from its own repo
 #    (forgejo viktor/terminal-lobby, scripts/deploy.sh) — not duplicated here.
 SCRIPTS="$HERE/.."
 # 9a) scripts the units exec (t3-provision-users already deployed in section 6)
-install -m 0755 "$SCRIPTS/t3-autoupdate.sh"   /usr/local/bin/t3-autoupdate
-install -m 0644 "$SCRIPTS/t3-safe-restart.sh" /usr/local/lib/t3-safe-restart.sh   # sourced lib (t3-autoupdate + t3-migrate-idle + t3-watchdog)
-install -m 0755 "$SCRIPTS/t3-migrate-idle.sh" /usr/local/bin/t3-migrate-idle
+install -m 0644 "$SCRIPTS/t3-user-service.sh" /usr/local/lib/t3-user-service.sh   # sourced lib (t3-update, t3-watchdog, the provisioner)
+install -m 0755 "$SCRIPTS/t3-update.sh"       /usr/local/bin/t3-update
 install -m 0755 "$SCRIPTS/t3-watchdog.sh"     /usr/local/bin/t3-watchdog
 install -m 0755 "$SCRIPTS/t3-backup-state.sh" /usr/local/bin/t3-backup-state
 install -m 0755 "$SCRIPTS/t3-mint"            /usr/local/bin/t3-mint
@@ -303,14 +281,11 @@ else
   log "WARN: sudoers-t3-autopair failed visudo validation -> NOT installed"
 fi
 # 9d) unit files + enablement. Timers self-heal; t3-dispatch is long-running.
-#     t3-serve@ is a TEMPLATE (enabled per-user by the provisioner, not here).
-#     Since 2026-12-27 playbooks/devvm.yml is the source for these units, and
-#     the provisioner installs each user's T3 as the user service t3code.service
-#     instead (docs/architecture/t3-user-service.md); this list is history.
-for u in t3-serve@.service \
-         claude-auth-sync@.service claude-auth-sync@.timer \
-         t3-autoupdate.service \
-         t3-migrate-idle.service t3-migrate-idle.timer \
+#     playbooks/devvm.yml is the source for these units; the provisioner
+#     installs each user's T3 as the user service t3code.service
+#     (docs/architecture/t3-user-service.md).
+for u in claude-auth-sync@.service claude-auth-sync@.timer \
+         t3-update.service t3-update.timer \
          t3-watchdog.service t3-watchdog.timer \
          t3-backup-state.service t3-backup-state.timer \
          t3-provision-users.service t3-provision-users.timer \
@@ -331,16 +306,16 @@ done
 log "playwright: template units + snapshot-refresh script installed (per-user enable in provisioner)"
 systemctl daemon-reload
 systemctl enable --now t3-dispatch.service \
-  t3-backup-state.timer t3-provision-users.timer t3-migrate-idle.timer t3-watchdog.timer >/dev/null 2>&1 || \
+  t3-backup-state.timer t3-provision-users.timer t3-update.timer t3-watchdog.timer >/dev/null 2>&1 || \
   log "WARN: some units failed to enable (check: systemctl status t3-dispatch t3-*.timer)"
-log "service units installed + enabled (t3-dispatch + timers; t3-serve@ per-user)"
+log "service units installed + enabled (t3-dispatch + timers; T3 per user by the provisioner)"
 
 # 10) RESOURCE CONTAINMENT (2026-06-22): bound per-user memory + an OOM backstop so
 #     ONE user's runaway can never IO/memory-overload the shared box. History: the
 #     2026-06-10 "swap-only, ssh/tmux memory-uncontained" decision let a single
 #     user's runaway (a 10G `ugrep`; agent storms) swap-thrash the 60/60-throttled
 #     virtual disk into an IO storm + multi-minute freeze (hard-killed 2026-06-22).
-#     t3-serve@ was already capped (its [Service] block); the HOLE was the uncapped
+#     T3's own unit was already capped; the HOLE was the uncapped
 #     user-<uid>.slice (all ssh/tmux work). Design — per user, on BOTH trees:
 #     MemoryMax=24G hard (16G until 2026-08-16; raised with the host's 24→32 GiB
 #     RAM bump, Viktor — wizard was working right up against the old ceiling at
@@ -351,7 +326,7 @@ log "service units installed + enabled (t3-dispatch + timers; t3-serve@ per-user
 #     with swap=0, a hog that PLATEAUS between high and max is unreclaimable but
 #     never OOMs — the kernel parks every task of the cgroup in
 #     mem_cgroup_handle_over_high and the whole tree stalls indefinitely. A 12.3G
-#     agent ugrep livelocked t3-serve@wizard (t3 down ~50min) exactly this way.
+#     agent ugrep livelocked wizard's T3 server (t3 down ~50min) exactly this way.
 #     Cap-and-kill, never throttle-and-pray — see the post-mortem addendum.
 #     BACKSTOP = earlyoom, NOT systemd-oomd. We first shipped systemd-oomd but it is
 #     INERT with swap=0: its pressure-kill only acts on cgroups doing active reclaim
@@ -380,7 +355,7 @@ install -d -m 0755 /etc/systemd/system/user-.slice.d
 cat > /etc/systemd/system/user-.slice.d/50-devvm-resource.conf <<'SLICE_EOF'
 # Per-user containment for the shared devvm (setup-devvm.sh §10, 2026-06-22;
 # MemoryHigh dropped 2026-07-02). Applies to EACH user-<uid>.slice = all of one
-# user's ssh/tmux work. Mirrors the t3-serve@.service caps so a user is bounded
+# user's ssh/tmux work. Mirrors the T3 caps so a user is bounded
 # in whichever surface they work in. MemoryHigh stays infinity: with swap=0 a
 # hog plateauing in a high..max band livelocks the entire slice (every ssh/tmux
 # session of that user) instead of dying — straight-to-OOM at MemoryMax is the
@@ -412,7 +387,7 @@ cat > /etc/systemd/user/scope.d/50-devvm-pane-cap.conf <<'PANE_EOF'
 # THAT PANE (`memory.oom.group=0`, so one task — not the pane), which is the
 # spawned build/browser/test run, not the ~0.5 GiB claude above it. That is the
 # ordering we want, and it needs no process-name matching: comm is unreliable
-# here (the claude binary reports its version string `2.1.233`, t3-serve reports
+# here (the claude binary reports its version string `2.1.233`, the T3 server reports
 # `MainThread`), so any regex-based scheme mis-ranks exactly the processes that
 # matter. The kernel ranks by RSS and cannot be fooled that way.
 #
@@ -443,7 +418,7 @@ MemoryMax=6G
 # "Failed with result 'oom-kill'" and tore the pane down anyway. With
 # OOMPolicy=continue the same test leaves the pane at "A process of this unit
 # has been killed by the OOM killer" and the session keeps running.
-# Same lesson t3-serve@.service learned on 2026-06-10.
+# Same lesson the T3 server unit learned on 2026-06-10.
 OOMPolicy=continue
 PANE_EOF
 
@@ -471,7 +446,7 @@ cat > /etc/default/earlyoom <<'EARLYOOM_EOF'
 # It is deliberately NOT moved to --avoid: a leaked claude has to stay killable,
 # or the box has no way out. The per-pane cap in 10a-bis is what should normally
 # fire; this stays the aggregate net for consumers with no pane scope
-# (t3-serve-hosted claudes in system-t3-serve.slice, docker, stray scripts).
+# (T3-hosted claudes, docker, stray scripts).
 #
 # `[0-9]+\.[0-9]+\.[0-9]+` was ADDED the same day, and it is the pattern that
 # matches the actual balloon. Claude Code spawns its search tools through its own
@@ -541,9 +516,9 @@ case $rc in
   *) log "WARN: could not patch /etc/docker/daemon.json — docker.slice NOT wired" ;;
 esac
 
-# 10e) t3-serve@ instances need no extra drop-in: their per-instance MemoryMax /
-#      MemorySwapMax caps live in t3-serve@.service [Service]; earlyoom (10b) is the
-#      box-wide net. (The earlier oomd slice-policing drop-in was removed — inert.)
+# 10e) T3 needs no extra drop-in here: its MemoryMax / MemorySwapMax caps live in
+#      the playbook's t3code-devvm.conf.j2; earlyoom (10b) is the box-wide net.
+#      (The earlier oomd slice-policing drop-in was removed — inert.)
 
 # 10f) give system.slice a priority edge so sshd/services stay snappy under
 #      contention (weights are work-conserving — users still get idle CPU/IO).

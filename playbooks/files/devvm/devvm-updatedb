@@ -1,13 +1,13 @@
 #!/bin/sh
 # devvm-updatedb: the devvm's nightly plocate index run (plocate-updatedb.service
 # drop-in, playbooks/devvm.yml). /etc/updatedb.conf holds the fixed skips;
-# PRUNEPATHS takes no globs, so each home's transcripts and T3 data are added
-# here, at run time, which also covers a user the roster added since the last
-# playbook apply.
+# PRUNEPATHS takes no globs, so each home's transcripts, T3 data, containers
+# and Go module cache are added here, at run time, which also covers a user the
+# roster added since the last playbook apply.
 set -eu
 set --
 for home in /home/*/; do
-  for sub in .claude/projects .t3/userdata .local/share/containers; do
+  for sub in .claude/projects .t3/userdata .local/share/containers go/pkg/mod; do
     [ -d "$home$sub" ] && set -- "$@" --add-single-prunepath "$home$sub"
   done
 done

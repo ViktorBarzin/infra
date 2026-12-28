@@ -47,8 +47,8 @@ never runs. wizard's also carries his name, email and signing key.
 
 Only an admin token. `secret/data/workstation/+/files/*` and
 `secret/data/workstation/+/loose/*` and `secret/data/workstation/+/mcp`, with their metadata paths, are denied in
-the four policies that otherwise read all of `secret/data/*`:
-`terraform-state` (the shared claude-agent pod), `openclaw-k8s`, `eso-reader`
+the three policies that otherwise read all of `secret/data/*`:
+`terraform-state` (the shared claude-agent pod), `eso-reader`
 (the `vault-kv` ClusterSecretStore, which serves any namespace) and `ci`
 (`stacks/vault/main.tf`, 2026-11-11). Those readers can still reach
 `secret/viktor`, `secret/infra` and the other shared paths, as before.
@@ -359,6 +359,18 @@ whose uv cache already has `workspace-mcp`), and the phpipam MCP server
 holds the refresh token. When Google is re-authorised (`start_google_auth`),
 capture it again with `workstation-creds capture wizard
 '.google_workspace_mcp/credentials/vbarzin@gmail.com.json'`.
+
+Since 2026-12-28 wizard's `google_workspace` and `phpipam` run once each as
+the shared servers `agent-mcp-google-workspace@wizard` (127.0.0.1:8720) and
+`agent-mcp-phpipam@wizard` (127.0.0.1:8721), and his MCP list names them by
+URL (`docs/architecture/multi-tenancy.md`, "Shared MCP servers"). Their
+settings, the phpIPAM app code included, are the credential files
+`.config/agents/mcp/google_workspace.env` and `.config/agents/mcp/phpipam.env`.
+A settings file is also what makes step 4a3 install that server's program
+(the uv tool `~/.local/bin/workspace-mcp`, or the phpipam venv), after which
+the step starts each shared server the playbook enabled. A Google
+re-consent opens the OAuth page with the redirect on the server's own port:
+tunnel it with `ssh -L 8720:localhost:8720 wizard@10.0.10.10`.
 
 Capture again after adding an MCP server with a secret or rotating one. It
 merges, and refuses a file that still holds `<redacted>`. It also writes a

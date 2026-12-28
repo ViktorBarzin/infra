@@ -1,5 +1,7 @@
 # Pod priority follows the restart group
 
+**Status**: done 2026-12-28. Every step landed and is live (ADR-0066). Pods that were not restarted keep their old priority number until their next restart: the group 1 databases at 800k, which the kubelet ladder still drains for 90 s.
+
 On 2026-12-27 tv.viktorbarzin.me answered 503 for about 80 minutes. k8s-node4 was cordoned and every other worker was at 99% memory requests. tv ran at tier-4-aux, which never preempts, so a CI step pod, a technitium job and trading-bot (a nice-to-have app at tier-3-edge) each evicted a tv Role. The evicted Roles could not come back. The cluster ranks services three ways (namespace tier, restart group and Island tier), and those rankings disagree in about 25 namespaces.
 
 ## Design

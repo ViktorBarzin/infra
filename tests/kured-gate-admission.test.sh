@@ -16,14 +16,18 @@
 #     drain label another value, or touch any Node without a node name;
 #   - admin is not affected.
 #
-# Needs docker, kind, kubectl, tofu and python3 with PyYAML. Takes about two minutes.
+# Needs docker, kind, kubectl, tofu and python3 with PyYAML. Takes about two
+# minutes. The kind cluster is reused between runs and reset to a bare
+# cluster before each (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a
+# throwaway one.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib/kind-reuse.sh
+. "$HERE/tests/lib/kind-reuse.sh"
 KIND_IMAGE="${KURED_GATE_KIND_IMAGE:-kindest/node:v1.35.0}"
-CLUSTER="kured-gate-$$"
 TMP="$(mktemp -d)"
 export KUBECONFIG="$TMP/kubeconfig"
-cleanup() { kind delete cluster --name "$CLUSTER" >/dev/null 2>&1; rm -rf "$TMP"; }
+cleanup() { kind_reuse_down; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 FAILS=0
@@ -47,8 +51,7 @@ p = json.loads(json.loads((d / "policy.raw").read_text()))
 (d / "policy.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [p["policy"], p["binding"]]}))
 PY
 
-kind create cluster --name "$CLUSTER" --image "$KIND_IMAGE" --wait 120s >"$TMP/kind.log" 2>&1 \
-  || { echo "FAIL: kind create cluster"; cat "$TMP/kind.log"; exit 1; }
+kind_reuse_up kured-gate "$KIND_IMAGE" "" bare true || exit 1
 NODE="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
 
 ka() { kubectl "$@"; }

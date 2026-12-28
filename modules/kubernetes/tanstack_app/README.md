@@ -1,7 +1,7 @@
 # tanstack_app
 
 One first-party app on the default stack from ADR-0001
-(app-kit `docs/adr/0001-default-app-stack.md`): TanStack Start on Bun, Drizzle
+(app-stack `docs/adr/0001-default-app-stack.md`): TanStack Start on Bun, Drizzle
 on the shared CNPG Postgres, sign-in through an Authentik OAuth2 application.
 `stacks/tasks` is the first caller. The checklist for a new app is in
 `docs/agents/new-app.md`.
@@ -167,11 +167,11 @@ module refuses `SENTRY_DSN` and `SENTRY_BROWSER_DSN` in `extra_env`,
 `secret_env` and `app_secret_env`; `error_reports = false` is for an app
 that wires its own (`stacks/real-estate-crawler`, wrongmove).
 
-Product telemetry (infra ADR-0041, app-kit ADR-0002) uses `secret_env`: the
+Product telemetry (infra ADR-0041, app-stack ADR-0002) uses `secret_env`: the
 stack's `telemetry.tf` writes a `<name>-telemetry` Secret from
 `secret/rybbit` `write_keys` and passes `TELEMETRY_WRITE_KEY` through it, with
 `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env`. `stacks/tasks`
-and `stacks/alexa-assistant` show the shape.
+shows the shape.
 
 The `migrate` init container gets `DATABASE_URL` and `DATABASE_PASSWORD_FILE`
 and runs `entrypoints/migrate.js`. `DEV_USER` is never set.

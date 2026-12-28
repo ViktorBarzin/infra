@@ -79,10 +79,17 @@ check_manifest_size() {
 # it replaces <dest>. Any -wal, -shm or -journal beside <dest> goes first: a
 # stale -wal would be replayed into the new file.
 sqlite_copy() {
-    local src=$1 dest=$2 stage="$2.partial" t=${SQLITE_TIMEOUT:-300} out rc=0 sfx
+    local src=$1 dest=$2 stage="$2.partial" t=${SQLITE_TIMEOUT:-300} out rc=0 sfx uri
     SQLITE_METHOD="" SQLITE_ERROR=""
     rm -f "${stage}" "${stage}-wal" "${stage}-shm" "${stage}-journal"
-    out=$(timeout "$t" sqlite3 "file://${src}?mode=ro" \
+    # With no -wal beside it, every committed row is in the .db, and the
+    # snapshot does not change: open it immutable. Otherwise SQLite needs to
+    # create the -shm of a WAL-mode database, which the read-only snapshot
+    # refuses ("unable to open database file", 7 databases on 2026-12-28).
+    # A non-empty -wal must be read, so those keep the plain read-only open.
+    uri="file://${src}?mode=ro"
+    [ -s "${src}-wal" ] || [ -e "${src}-journal" ] || uri+="&immutable=1"
+    out=$(timeout "$t" sqlite3 "${uri}" \
         "VACUUM INTO '${stage//\'/\'\'}'" 2>&1 >/dev/null) || rc=$?
     if [ "$rc" = 0 ]; then
         SQLITE_METHOD=vacuum
@@ -123,6 +130,21 @@ sqlite_copy() {
 
 # rsync_literal_bytes <rsync output>: the bytes rsync wrote, from --stats.
 # Prints nothing when the output has no stats (rsync was killed).
+# pvc_rsync_filters <ns/pvc>: rsync options, one per line, that leave out
+# what a volume's app rebuilds by itself.
+#   nextcloud-data-encrypted: html/ is the app code, which the image's
+#   entrypoint reinstalls, and data/appdata_*/preview/ the thumbnails,
+#   which Nextcloud regenerates. The nextcloud-backup CronJob leaves both
+#   out as well. They were 136k of the volume's 155k files: on 2026-12-28
+#   walking them took 406 s for 0 changed bytes. --delete-excluded removes
+#   them from this week's copy too; earlier weeks keep theirs.
+pvc_rsync_filters() {
+    case "$1" in
+        nextcloud/nextcloud-data-encrypted)
+            printf '%s\n' --exclude=/html/ '--exclude=/data/appdata_*/preview/' --delete-excluded ;;
+    esac
+}
+
 rsync_literal_bytes() {
     sed -n -E 's/^Literal data: ([0-9,]+) bytes.*/\1/p' "$1" | tr -d , | tail -1
 }
@@ -453,6 +475,16 @@ else
                 # stacks/claude-sessions, ADR-0063).
                 log "  skip ${ns_pvc} (covered by claude-sessions/clickhouse-backup)"
                 continue ;;
+            garage/garage-meta-encrypted)
+                # Garage's metadata indexes the data blocks of
+                # garage-data-encrypted, which no copy outside the host holds
+                # (skipped above), so a copy of it restores nothing. A Garage
+                # restore re-uploads the objects from garage-backup's bucket
+                # copies (docs/runbooks/garage.md). Its LMDB file is rewritten
+                # all day: 4.3 GB and 357 s a night on 2026-12-28. The LVM
+                # snapshots keep it together with the data for 3 days.
+                log "  skip ${ns_pvc} (its data blocks are not copied; covered by garage/garage-backup)"
+                continue ;;
             mailserver/mailserver-data-encrypted)
                 # mailserver/mailserver-backup: rsync --link-dest of the mail
                 # and its state to /srv/nfs/mailserver-backup/<week>/. Only
@@ -481,9 +513,16 @@ else
             fi
             LUKS_KEY="${DAILY_BACKUP_LUKS_KEY:-/root/.luks-backup-key}"
             LUKS_NAME="pvc-snap-$(echo "${snap}" | md5sum | cut -c1-12)"
-            if [ -f "${LUKS_KEY}" ] && cryptsetup open --type luks --key-file "${LUKS_KEY}" --readonly "/dev/${vg}/${snap}" "${LUKS_NAME}" 2>&1; then
+            # Read-write, so that the read-only mount below replays the ext4
+            # journal into the snapshot, as it does for the unencrypted
+            # volumes (a thin snapshot is a writable LV). Until 2026-12-28
+            # the mapping was --readonly and the mount noload: the journal was
+            # skipped, and a file written just before the snapshot could not
+            # be read ("Structure needs cleaning", Redis's acl/users.acl
+            # partial on 12-13, 12-16, 12-18, 12-24 and 12-28). The replay
+            # writes the state a restore of this snapshot would mount anyway.
+            if [ -f "${LUKS_KEY}" ] && cryptsetup open --type luks --key-file "${LUKS_KEY}" "/dev/${vg}/${snap}" "${LUKS_NAME}" 2>&1; then
                 MOUNT_DEV="/dev/mapper/${LUKS_NAME}"
-                MOUNT_OPTS="ro,noload"  # noload skips ext4 journal replay on read-only LUKS
                 log "  LUKS: decrypted ${snap} → ${LUKS_NAME}"
             else
                 warn "Failed to decrypt LUKS snapshot ${snap}"
@@ -548,9 +587,10 @@ else
             # --stats adds rsync's totals after the item lines; "Literal data"
             # is the bytes it wrote, counted per volume. A killed rsync prints
             # no totals, and the volume's bytes are then marked incomplete.
+            mapfile -t pvc_filters < <(pvc_rsync_filters "${ns_pvc}")
             for rsync_attempt in 1 2; do
                 rsync_rc=0
-                timeout 1800 rsync -aH --delete --stats \
+                timeout 1800 rsync -aH --delete --stats "${pvc_filters[@]}" \
                     ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
                     --out-format='%i %n' \
                     "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
@@ -572,16 +612,16 @@ else
                 PVC_COUNT=$((PVC_COUNT + 1))
                 pvc_result=ok
             elif [ "$rsync_rc" -eq 23 ] && [ -n "${LUKS_NAME}" ]; then
-                # rsync 23 = partial transfer, seen on LUKS noload mounts
-                # (in-flight writes have corrupt metadata from skipped journal
-                # replay). The files rsync could not read keep their earlier
+                # rsync 23 = partial transfer: rsync could not read some
+                # files (until 2026-12-28 mostly on noload mounts, which
+                # skipped the journal). The files rsync could not read keep their earlier
                 # copy (rsync deletes nothing after an I/O error), so the copy
                 # is incomplete. Until 2026-12-27 it counted as OK (redis on
                 # 12-13, 12-16, 12-18 and 12-24). rsync's own error lines,
                 # on stderr, name the files.
                 PVC_PARTIAL=$((PVC_PARTIAL + 1))
                 pvc_result=partial
-                warn "partial rsync (rc=23, LUKS noload) for ${ns_pvc}: some files keep an earlier copy"
+                warn "partial rsync (rc=23) for ${ns_pvc}: some files keep an earlier copy"
             elif [ "$rsync_rc" -eq 124 ]; then
                 # `timeout` exit 124 = wall-clock killed the rsync. Track
                 # separately so the next run still produces a metric and

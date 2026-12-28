@@ -1,0 +1,35 @@
+groups:
+  # Role requests and the access map of the device registry (stacks/wifi,
+  # wifi specs/001-device-registry US9, US10). The app mails the admins per
+  # role request and the requester per decision, from noreply@ through the
+  # mailserver, and reads every house's networks from phpIPAM's API every
+  # 30 minutes. Both fail quietly in the app: a mail failure is logged and
+  # counted, a read failure keeps the last networks.
+  # Tests: tests/device-registry-tailnet-alerts.test.sh.
+  - name: Device registry requests
+    rules:
+      - alert: RoleRequestMailFailing
+        # The app starts every wifi_mail_total series at 0, so the first
+        # failure is an increase. request_made "skipped" means no mail
+        # server or no ADMIN_EMAILS: a broken setup in production.
+        # request_decided "skipped" is a requester with no email, which is
+        # normal, so it is left out.
+        expr: sum(increase(wifi_mail_total{outcome="failed"}[1h]) or increase(wifi_mail_total{kind="request_made",outcome="skipped"}[1h])) > 0
+        labels:
+          severity: warning
+          subsystem: mail
+        annotations:
+          summary: "The device registry could not send a role request email in the last hour"
+          description: "Admins may not hear of new role requests, or a requester of the decision. Open requests still show on devices.viktorbarzin.me/admin/requests. The app log says why: homelab logs query '{namespace=\"wifi\"} |~ \"(?i)mail\"'. An auth error means the noreply@viktorbarzin.me entry of Vault secret/platform mailserver_accounts changed or is gone (ExternalSecret wifi-smtp); \"no mail server\" or \"mail settings are broken\" means SMTP_HOST, SMTP_PASSWORD or ADMIN_EMAILS in stacks/wifi is wrong."
+      - alert: DeviceRegistryNetworkReadStale
+        # The read runs every 30 minutes, so two hours is four missed reads.
+        # The gauge is 0 until the first good read, so a registry that never
+        # read fires too. The app exports it only while NETWORK_READ is on.
+        expr: time() - wifi_network_read_last_success_timestamp_seconds > 7200
+        for: 10m
+        labels:
+          severity: warning
+          subsystem: device-registry
+        annotations:
+          summary: "The device registry has not read the networks from phpIPAM for over two hours"
+          description: "The roles and networks page at devices.viktorbarzin.me/access shows the last networks read, which may be out of date, with the read error. The app log says why: homelab logs query '{namespace=\"wifi\"} |= \"network read\"'. \"not configured\" means PHPIPAM_API_CODE is missing: the Secret wifi-phpipam (Vault secret/generated/phpipam/api-wifi, written by stacks/phpipam) did not exist when the pod started, and Reloader does not restart a pod when a Secret is first created, so restart it once: homelab k8s restart wifi -n wifi. HTTP 401 or 403 means the code differs from phpIPAM's API app wifi, which phpipam-import sets on each run (PhpipamImportStale)."

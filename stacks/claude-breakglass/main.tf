@@ -314,9 +314,10 @@ resource "kubernetes_deployment" "breakglass" {
 
   lifecycle {
     ignore_changes = [spec[0].template[0].spec[0].dns_config,
-      metadata[0].labels["tier"],                     # stamped by Kyverno sync-tier-label-from-namespace
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
-    ]                                                 # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+    ]                                                                                   # KYVERNO_LIFECYCLE_V1
   }
 
   depends_on = [

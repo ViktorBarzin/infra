@@ -10,16 +10,16 @@ The shared Redis (`redis-v2-0` in namespace `redis`, service `redis-master.redis
 | Passwords | Vault `secret/redis/users`, one key per user, plus `default` | Written by `vault_kv_secret_v2.redis_users` in `acl.tf` with the write-only `data_json_wo`, so no state holds them (ADR-0046). A write keeps each password Vault already has and makes a new one, 40 letters and digits, only for a new user or a user in `local.redis_rotation`. The write happens only when the user list or `redis_rotation` changes. The sync job reads them; from R2 each consumer's ExternalSecret names its own key. Vault does not isolate keys: the `eso-reader` and `ci` policies read all of `secret/data/*`, so any infra namespace's ExternalSecret could name any key. The isolation rests on reviewing each ExternalSecret. |
 | aclfile | `/data/acl/users.acl` on the Redis PVC (`aclfile` in `redis.conf`) | Holds `#<sha256>` hashes only. Redis writes it on `ACL SAVE`. |
 | Redis's own users | Secret `redis-infra-users` (`acl.tf`), keys `probe`, `exporter`, `backup` | Written by an ExternalSecret from the same Vault keys. The liveness probe runs `probe.sh` (`redis-cli --user probe PING`, password from `REDIS_PROBE_PASSWORD`) and the readiness probe runs `ready.sh`, the same PING that also fails while Redis answers `LOADING` after a restart, so the pod is not Ready until the dataset is loaded (infra#315), the exporter sidecar sets `REDIS_USER=exporter` and `REDIS_PASSWORD`, and `redis-backup` runs `redis-cli --user backup` with `REDISCLI_AUTH`. The probe and exporter refs are optional, so a missing Secret cannot keep Redis from starting. After a refused `AUTH`, `redis-cli` carries on as `default` and exits 0, so a wrong probe password does not fail the probe (it shows as `user=default` in `CLIENT LIST` and in `redis_acl_access_denied_auth_total`); the backup job checks its login with a `PING` that must print only `PONG`. |
-| Seed | Secret `redis-acl-seed` (an ExternalSecret that hashes `acl-admin`'s Vault key), init container `acl-seed` (`acl_init.sh`) | Redis does not start when its aclfile is missing. The init container writes the seed (`default` unchanged, `acl-admin`) if the file is missing, and otherwise replaces only the `acl-admin` line. |
-| Sync | CronJob `redis-acl-sync`, every 10 minutes (`acl_sync.py`) | Reads Vault, renders every user, and sends the difference as `acl-admin` in one `MULTI` (`ACL SETUSER`, `ACL DELUSER` for users nobody wants). `EXEC` does not roll back: if Redis refuses one command, the others stay applied, the run fails as a partial change, and the next run retries. Every run ends with `ACL SAVE`, so a lost save is on disk within 10 minutes. Then it checks `ACL LIST` against the render and checks that every user can `AUTH` and `PING`. |
-| Counter (R3) | the same job, every 10 minutes | `CLIENT LIST` counted by `user=`, pushed as `redis_clients_by_user{user}`, with a 0 for `default` and every user that has no client. It also pushes `redis_default_clients_unexpected`: the `default` clients whose address is not a pod of `local.redis_default_user_namespaces` (`rybbit`, see "Rybbit stays on default"). The pod IPs come from the Kubernetes API through the Role `redis-acl-sync-pods` (list pods) in each of those namespaces. When that lookup fails, every `default` client counts as unexpected, so the gate stays red. For each unexpected client the job prints one stderr line, `unexpected default client: addr=... name=... age=... idle=... cmd=... lib-name=... lib-ver=...`, so the latest `redis-acl-sync` Job's log names it; find the pod that held the address at that time in the Kubernetes audit log. `cmd` is the command name only; CLIENT LIST never prints arguments. |
+| Seed | Secret `redis-acl-seed` (an ExternalSecret that hashes every user's Vault key), init container `acl-seed` (`acl_init.sh`) | Redis does not start when its aclfile is missing. The init container writes the seed (`default` unchanged, then every user of `acl_users.json` as a `#<sha256>` hash) if the file is missing, so a new or restored volume comes up with every user and needs no sync. Otherwise it replaces only the `acl-admin` line. ESO refreshes the seed hourly, so a volume made within an hour of a new user or a rotation can start without it: run the sync again ("Run the sync again" below). |
+| Sync | Job `redis-acl-sync-<hash>` (`acl_sync.py sync`), made by the `redis` apply | Runs once per change of its input: the users and rules of `acl_users.json`, the Vault password version (`local.redis_users_version`: a new user or a rotation), the script and its image. Their hash is in the Job's name, so a change replaces the Job; no timer runs it. The apply waits for it, so a failed sync fails the apply. It reads Vault, renders every user, and sends the difference as `acl-admin` in one `MULTI` (`ACL SETUSER`, `ACL DELUSER` for users nobody wants). `EXEC` does not roll back: if Redis refuses one command, the others stay applied and the run fails as a partial change. Every run ends with `ACL SAVE`. Then it checks `ACL LIST` against the render and checks that every user can `AUTH` and `PING`. Every 10 minutes until 2026-12-28. |
+| Counter (R3) | CronJob `redis-r3-counter`, hourly at :23 (`acl_sync.py count`); R4 removes it | Changes nothing. `CLIENT LIST` counted by `user=`, pushed as `redis_clients_by_user{user}`, with a 0 for `default` and every user that has no client. It also pushes `redis_default_clients_unexpected`: the `default` clients whose address is not a pod of `local.redis_default_user_namespaces` (`rybbit`, see "Rybbit stays on default"). The pod IPs come from the Kubernetes API through the Role `redis-acl-sync-pods` (list pods) in each of those namespaces. When that lookup fails, every `default` client counts as unexpected, so the gate stays red. For each unexpected client the job prints one stderr line, `unexpected default client: addr=... name=... age=... idle=... cmd=... lib-name=... lib-ver=...`, so the latest `redis-r3-counter` Job's log names it; find the pod that held the address at that time in the Kubernetes audit log. `cmd` is the command name only; CLIENT LIST never prints arguments. |
 | Vault access | `stacks/vault/main.tf`: role and policy `redis-acl-sync` (read `secret/data/redis/users`); policy `ci` writes that path | |
-| Alerts | `stacks/monitoring` group "Critical Services": `RedisAclSyncStale` (no success for 10 min), `RedisAclSyncNeverSucceeded` (15 min) | warning |
+| Alerts | `stacks/monitoring` group "Critical Services": `RedisAclSyncFailed` (the last run failed), `RedisAclSyncNeverSucceeded` (15 min) | warning |
 | Tests | `tests/redis-acl.test.sh` | pytest against a real `redis:8.10.3-alpine`, and promtool for the alerts |
 
 **Why the sync works over the network.** The data PVC is ReadWriteOnce. A second pod could mount it only on redis-v2-0's node, tied to it by pod affinity, with write access to the AOF and RDB files. `ACL SAVE` makes Redis write the aclfile itself, through a temporary file and a rename. `ACL SETUSER` and `ACL LOAD` do not disconnect the clients of a user that still exists; `ACL DELUSER` does (measured on 8.10.3).
 
-**Fail closed.** The sync changes nothing and exits non-zero when Vault is unreachable, when a Vault key is missing or extra, when a password or name is malformed, or when the render lacks the `default` line or an infra user. When Redis refuses part of a change, the run fails and reports a partial change (see Sync above). The pushgateway then keeps the last `redis_acl_sync_last_success_timestamp_seconds`, and `RedisAclSyncStale` fires after 30 minutes without a success. No client loses access because of a failed run.
+**Fail closed.** The sync changes nothing and exits non-zero when Vault is unreachable, when a Vault key is missing or extra, when a password or name is malformed, or when the render lacks the `default` line or an infra user. When Redis refuses part of a change, the run fails and reports a partial change (see Sync above). The run pushes `redis_acl_sync_last_run_ok` 0, `RedisAclSyncFailed` fires, and the apply that ran it fails. No client loses access because of a failed run.
 
 ## Metrics
 
@@ -27,11 +27,11 @@ Pushgateway job `redis-acl-sync`:
 
 | Metric | Meaning |
 |---|---|
-| `redis_acl_sync_last_success_timestamp_seconds` | last run that applied and checked every user |
+| `redis_acl_sync_last_success_timestamp_seconds` | last run that applied and checked every user (runs only when its input changes, so it can be weeks old) |
 | `redis_acl_sync_last_run_timestamp_seconds`, `redis_acl_sync_last_run_ok` | last run, and whether it succeeded |
 | `redis_acl_sync_changes`, `redis_acl_sync_users` | commands the last successful run sent, users it manages including `default` |
 | `redis_acl_user_auth_ok{user}` | 1 when that user's `AUTH` and `PING` worked in the last run |
-| `redis_clients_by_user{user}` | connected clients per user, 0 for `default` and every user without a client. `default` stays above 0 while rybbit is connected |
+| `redis_clients_by_user{user}` | from `redis-r3-counter`: connected clients per user, 0 for `default` and every user without a client. `default` stays above 0 while rybbit is connected |
 | `redis_default_clients_unexpected` | `default` clients outside the namespaces allowed on `default` (rybbit); the R3 gate is this at 0 for 7 days. Start the 7 days only after the `redis` stack's own move has landed ("redis: probes, exporter and backup log in as their own ACL users"): until then the kubelet probes and the exporter connect as `default` from Redis's own pod |
 
 Redis's own `redis_acl_access_denied_auth_total` (and its key, channel and command siblings) comes from redis_exporter.
@@ -42,9 +42,10 @@ Redis's own `redis_acl_access_denied_auth_total` (and its key, channel and comma
 cd ~/code/infra
 scripts/verify/run redis      # runs stacks/redis/verify.sh as a Job in namespace verify
 kubectl --context kubernetes-admin@kubernetes -n redis exec redis-v2-0 -c redis -- redis-cli ACL LIST
-kubectl --context kubernetes-admin@kubernetes -n redis get cronjob redis-acl-sync
 kubectl --context kubernetes-admin@kubernetes -n redis get jobs --sort-by=.metadata.creationTimestamp -o name \
   | grep redis-acl-sync | tail -1 | xargs kubectl --context kubernetes-admin@kubernetes -n redis logs
+kubectl --context kubernetes-admin@kubernetes -n redis get jobs --sort-by=.metadata.creationTimestamp -o name \
+  | grep redis-r3-counter | tail -1 | xargs kubectl --context kubernetes-admin@kubernetes -n redis logs
 homelab metrics query 'redis_clients_by_user'
 ```
 
@@ -61,21 +62,29 @@ awk 'NR==FNR{ns[$1]=$2; next} {n=ns[$2]; if(n=="") n="other:"$2; c[n]+=$1} END{f
   /tmp/pod-ips.txt /tmp/redis-ips.txt | sort -rn
 ```
 
-## The sync is stale
+## The sync failed
 
-Read the last failed Job's log; it names the reason on one line (`FAILED, nothing more changed: ...`).
+Read the last failed Job's log; it names the reason on one line (`FAILED, nothing more changed: ...`). Fix the cause, then run the sync again.
+
+## Run the sync again
+
+The Job runs once per input. To run it again with the same input, for example after a fix outside the repo or a restore:
+
+```sh
+homelab tf apply redis -replace=module.redis.kubernetes_job_v1.redis_acl_sync
+```
 
 | Reason | Fix |
 |---|---|
 | `Vault unreachable or refused` | Vault sealed or down, or the role `redis-acl-sync` missing: `stacks/vault` must be applied before `stacks/redis`. |
-| `has no key for` / `does not name` | `acl_users.json` and Vault disagree. A Terraform apply writes both; one failed run in the middle of an apply is normal. Otherwise apply `stacks/redis`. |
+| `has no key for` / `does not name` | `acl_users.json` and Vault disagree. The apply writes Vault before it starts the sync, so apply `stacks/redis`. |
 | `WRONGPASS` on acl-admin | acl-admin's password changed and Redis still has the old hash. See "Rotate a password". |
 | `NOPERM` | `acl-admin` lost a command it needs (`+acl +client|list +multi +exec +ping`). Fix `acl_users.json`; `tests/redis-acl.test.sh` catches this. |
 | `ACL LIST differs from the render` | Redis normalised a rule differently from `acl_users.json`. Write the rule the way `ACL LIST` prints it (for example `resetchannels` when a user has no channels). |
 
 ## Add a user
 
-A new consumer namespace: add `"<namespace>": "~* &* +@all"` to `acl_users.json` and add the namespace to `local.redis_client_namespaces` in `main.tf`. The push applies `stacks/redis`; Vault gets the password and the sync creates the user within a minute. The consumer's ExternalSecret reads `secret/redis/users`, property `<namespace>`.
+A new consumer namespace: add `"<namespace>": "~* &* +@all"` to `acl_users.json` and add the namespace to `local.redis_client_namespaces` in `main.tf`. The apply of `stacks/redis` writes Vault, then its sync Job creates the user and waits until it has. The consumer's ExternalSecret reads `secret/redis/users`, property `<namespace>`.
 
 ## Move a consumer to its user
 
@@ -93,11 +102,11 @@ From R2 each consumer namespace logs in as its own user. The pattern:
 
 In `acl.tf`, name the user in `local.redis_rotation` and raise `round` by one, for example `{ round = 1, users = ["tv"] }`, then apply `stacks/redis` (`homelab tf apply redis`). The apply gives the listed users new passwords and keeps every other one. Leave the entry as it is afterwards: the write happens only when the entry changes.
 
-The sync applies the new hash within a minute, and the old password stops working for new connections at once. From R2, force-sync that consumer's ExternalSecret right after and let Reloader restart it.
+The same apply's sync Job applies the new hash, and the old password stops working for new connections at once. From R2, force-sync that consumer's ExternalSecret right after and let Reloader restart it.
 
 **probe and exporter** live in the Redis pod's env, which keeps the old password until the pod restarts. After a rotation the probes still pass (see Pieces), but every probe adds to `redis_acl_access_denied_auth_total` and the exporter reports `redis_up` 0 until the next Redis restart. Rotate them only in a Redis restart window. `backup` is read when each backup Job starts.
 
-**acl-admin** is different: the sync logs in with the new password, which Redis does not know yet. The next Redis restart fixes it (the init container writes the new `acl-admin` line). Without a restart, and while `default` is still open (R1 to R3), set the new hash as `default`; the password stays out of argv and logs:
+**acl-admin** is different: the sync logs in with the new password, which Redis does not know yet, so that apply's sync fails. The next Redis restart fixes it (the init container writes the new `acl-admin` line), then run the sync again. Without a restart, and while `default` is still open (R1 to R3), set the new hash as `default`; the password stays out of argv and logs:
 
 ```sh
 vault kv get -field=acl-admin secret/redis/users | sha256sum | cut -d' ' -f1 \
@@ -113,13 +122,7 @@ Before any consumer uses its user (R2): revert the commit "redis: named ACL user
 
 When the ACL locks a client out (R4 and later):
 
-1. Suspend the sync, or it puts back its own `default` rule within a minute. In `stacks/redis/main.tf` set `acl_sync_suspended = true` and commit it. Push it (CI applies `stacks/redis`), or, faster, apply that commit from the main checkout and push it in the same session:
-
-```sh
-cd ~/code/infra/stacks/redis && ../../scripts/tg apply -target=module.redis.kubernetes_cron_job_v1.redis_acl_sync
-```
-
-2. Open `default` as `acl-admin`, with the password kept out of argv:
+1. Open `default` as `acl-admin`, with the password kept out of argv. No timer runs the sync, so nothing puts the old rule back until an apply changes the sync's input:
 
 ```sh
 vault kv get -field=acl-admin secret/redis/users \
@@ -127,7 +130,7 @@ vault kv get -field=acl-admin secret/redis/users \
     'export REDISCLI_AUTH="$(cat)"; redis-cli --no-auth-warning --user acl-admin ACL SETUSER default on nopass "~*" "&*" +@all; redis-cli --no-auth-warning --user acl-admin ACL SAVE'
 ```
 
-3. Revert the commit that caused the lockout, set `acl_sync_suspended = false` again, and push.
+2. Revert the commit that caused the lockout and push. The revert changes the sync's input, so the apply runs the sync with the old rules.
 
 ## Rybbit stays on default
 
@@ -141,6 +144,6 @@ Upstream change that would let `default` go off: a `REDIS_USERNAME` env read int
 
 These change together, in one commit: the `default` line in the seed (the `redis_acl_seed` ExternalSecret template in `acl.tf`), `DEFAULT_USER_ARGS` and `DEFAULT_USER_LINE` in `acl_sync.py`, and `_acl_default_open` and the `ACL LIST` login in `stacks/redis/verify.sh` (as the `verify` user from then on). Keep an explicit `default` line: a file without one leaves `default` on, nopass, `+@all`. The lock does not show that no client uses `default`; the R3 count does. Lock only after `redis_default_clients_unexpected` has been 0 for 7 days, and land `RedisAuthDenied` (branch `wizard/b40-r4-auth-denied`) with it.
 
-Before R4, every consumer has moved. yt-highlights (`stacks/ytdlp`, parked at 0 replicas) moves last: its image `viktorbarzin/yt-highlights` is built by hand with no CI, and its current tag logs the whole `REDIS_URL` at start. Branch `wizard/b40-r2-ytdlp-log` stops that; an image built from it has to run before `wizard/b40-r2-ytdlp` puts the password in the URL. A Sablier wake-up of the old image after R4 would fail to log in, so this is an R4 prerequisite. The unmounted `redis.conf` key in the `mailserver.config` ConfigMap is removed in R5.
+Before R4, every consumer has moved. The unmounted `redis.conf` key in the `mailserver.config` ConfigMap is removed in R5.
 
 While rybbit is in `local.redis_default_user_namespaces`, R4 does not turn `default` off. It sets `default`'s Vault password as its hash: `user default on #<sha256 of the default key> ~* &* +@all`, rendered by the sync like any other user. The rule can narrow to rybbit's keys (`~bot:* ~session:* ~rl:* ~sticky:* ~feature-flags:* ~fastify-rate-limit-*`), but a Rybbit upgrade that adds a key prefix would then fail its writes with `NOPERM`, so `~*` is the safer choice until upstream reads a username.

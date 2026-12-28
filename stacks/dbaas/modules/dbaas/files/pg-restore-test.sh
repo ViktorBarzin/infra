@@ -26,7 +26,7 @@ NS="${NS:-pg-restore-test}"
 PUSHGATEWAY="${PUSHGATEWAY:-http://prometheus-prometheus-pushgateway.monitoring:9091}"
 RCLONE_IMAGE="${RCLONE_IMAGE:-}"
 COPY_PVC="${COPY_PVC:-pg-restore-test-copy}"
-STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas}"
+STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch}"
 STORAGE_SIZE="${STORAGE_SIZE:-80Gi}"
 READY_TIMEOUT="${READY_TIMEOUT:-10800}"
 

@@ -23,9 +23,20 @@
 # plan cannot take. Not gated: interactive applies, -target, -replace,
 # -destroy, -refresh-only, a saved plan file, and TG_PLAN_GATE=0.
 #
-# Sets TG_APPLIED=true when an apply ran.
+# Sets TG_APPLIED=true when an apply ran. When TG_APPLY_LOG names a file, a
+# copy of the apply's output goes there too: scripts/tg-after-apply reads from
+# it what the apply changed. The gate's plan output is not copied.
 
 TG_APPLIED=false
+
+# tg_apply_run <tg args...>: terragrunt, its output copied to TG_APPLY_LOG.
+tg_apply_run() {
+  if [ -n "${TG_APPLY_LOG:-}" ]; then
+    terragrunt "$@" | tee -a "$TG_APPLY_LOG"
+    return "${PIPESTATUS[0]}"
+  fi
+  terragrunt "$@"
+}
 
 # tg_gated <tg args...>: true when this call is an apply the gate covers.
 tg_gated() {
@@ -64,8 +75,14 @@ tg_run() {
   if $locks; then run_args+=("-lock-timeout=$LOCK_TIMEOUT"); fi
 
   if ! tg_gated "$@"; then
-    for a in "$@"; do [ "$a" = apply ] && TG_APPLIED=true; done
-    terragrunt "${run_args[@]}"
+    local mutates=false
+    for a in "$@"; do
+      case "$a" in
+        apply) TG_APPLIED=true; mutates=true ;;
+        destroy) mutates=true ;;
+      esac
+    done
+    if $mutates; then tg_apply_run "${run_args[@]}"; else terragrunt "${run_args[@]}"; fi
     return
   fi
 
@@ -83,7 +100,7 @@ tg_run() {
       ;;
     2)
       TG_APPLIED=true
-      terragrunt "${run_args[@]}"
+      tg_apply_run "${run_args[@]}"
       ;;
     *) return "$rc" ;;
   esac

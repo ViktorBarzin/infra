@@ -47,16 +47,18 @@ groups:
           summary: "{{ $labels.namespace }}/{{ $labels.pod }}/{{ $labels.container }}: last terminated OOMKilled"
           description: "The container's most recent exit was an OOM kill. Check `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` for the restart count, and the container's memory limit against its working set. A Ruby/Python service plateauing just under its limit is usually glibc arena fragmentation — see stacks/dawarich/main.tf for the MALLOC_ARENA_MAX precedent."
       # A long-running pod with no priority class runs at priority 0, below
-      # every tiered pod, so the scheduler preempts it first under memory
+      # every classed pod, so the scheduler preempts it first under memory
       # pressure. Classes normally come from Kyverno's
-      # inject-priority-class-from-tier (failurePolicy Ignore): a pod created
+      # inject-priority-class-from-restart-group (failurePolicy Ignore): a pod created
       # while Kyverno is down gets none for life, and the excluded
       # namespaces (kube-system, kyverno, metallb-system, calico-system)
       # need it set explicitly in their charts. On 2026-10-20 nineteen pods
       # ran this way and kyverno-admission-controller was preempted.
-      # post-boot-reconcile recycles tiered pods that miss a class every
-      # 10 minutes, so 30m means that did not happen or cannot (excluded
-      # namespace). Job pods are left out: they are short-lived.
+      # post-boot-reconcile recycles covered pods that miss a class as soon
+      # as Kyverno is back (it runs on each Kyverno or node Ready edge), so
+      # 30m means that did not happen or cannot (excluded namespace, or a
+      # miss with no Kyverno restart behind it). Job pods are left out: they
+      # are short-lived.
       - alert: PodWithoutPriorityClass
         expr: |
           count by (namespace, pod) (
@@ -73,8 +75,8 @@ groups:
         # Until 2026-12-14 this read kube_pod_status_conditions, which
         # kube-state-metrics does not export, so it could never fire. It
         # now reads kube_pod_status_unschedulable. Pods of the low classes
-        # (nice-to-have, nice-to-have-gpu, ci, guest; tier-4-aux until the
-        # old classes are deleted, ADR-0066) or with no priority class are
+        # (nice-to-have, nice-to-have-gpu, ci, guest; ADR-0066) or with no
+        # priority class are
         # left out: Viktor accepted on
         # 2026-12-10 that they stop until capacity returns when a worker is
         # lost (ClusterCannotTolerateNonGpuNodeLoss), and on the 2026-12-14
@@ -83,7 +85,7 @@ groups:
         # scheduler cannot place (mysql-v26-0 waited 15 min that night).
         expr: |
           kube_pod_status_unschedulable == 1
-            unless on(namespace, pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux"}
+            unless on(namespace, pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest"}
         for: 5m
         labels:
           severity: critical
@@ -414,8 +416,8 @@ groups:
       # has no series on this Prometheus.
       #
       # PREEMPTION IS THE LOAD-SHEDDING STEP (2026-12-10). The low classes
-      # (nice-to-have, nice-to-have-gpu, ci, guest; tier-4-aux until it is
-      # deleted) and pods with no class rank below restart groups 1 and 2
+      # (nice-to-have, nice-to-have-gpu, ci, guest) and pods with no class
+      # rank below restart groups 1 and 2
       # (ADR-0066), so when a worker dies the scheduler preempts them to
       # place the lost node's critical and user-facing pods. So the rule
       # asks the question that matters: would the PROTECTED pods (groups 1
@@ -439,7 +441,7 @@ groups:
                       kube_pod_status_phase{phase=~"Running|Pending"} == 1
                     )
                   unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
-                  unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux"}
+                  unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest"}
                 )
                 * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
               )
@@ -455,7 +457,7 @@ groups:
                       * on(namespace,pod) group_left() max by (namespace,pod) (
                           kube_pod_status_phase{phase=~"Running|Pending"} == 1
                         )
-                      unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux",created_by_kind!="DaemonSet"}
+                      unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest",created_by_kind!="DaemonSet"}
                     ),
                   0
                 )
@@ -475,7 +477,7 @@ groups:
                     * on(namespace,pod) group_left() max by (namespace,pod) (
                         kube_pod_status_phase{phase=~"Running|Pending"} == 1
                       )
-                    unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest|tier-4-aux",created_by_kind!="DaemonSet"}
+                    unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest",created_by_kind!="DaemonSet"}
                   ),
                 0
               )

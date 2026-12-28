@@ -12,7 +12,7 @@ Use when block-PVC pressure, memory pressure, or planned workload growth require
 | k8s-node3 | 203 | 32 GiB | 256G | |
 | k8s-node4 | 204 | 32 GiB | 256G | |
 | k8s-node5 | 205 | 32 GiB | 256G | Added 2026-05-26 (LUN-cap incident) |
-| ~~k8s-node6~~ | ~~206~~ | — | — | Added 2026-05-26; **removed + VM destroyed 2026-07-18** (zombie-rejoined after the power-outage reboot — see post-mortem) |
+| k8s-node6 | 206 | 16 GiB | 30G SSD + 256G | Flatcar worker pilot since 2026-12-28 (`stacks/k8s-flatcar-workers`). Built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md`. The earlier Ubuntu k8s-node6 on VMID 206 was destroyed 2026-07-18 (post-mortem `2026-07-18-sofia-power-outage-unclean-shutdown.md`) |
 
 Capacity envelope (5 workers): **~145 block-PVC slots**, ~160 GiB memory, ~80 vCPU, GPU on node1 only. Pod cap is kubelet-default 110/node.
 
@@ -39,7 +39,7 @@ Add a worker when **any** of these is true for ≥7 days:
 | Trigger | Threshold | How to observe |
 |---------|-----------|----------------|
 | PVC slots, cluster | attached block volumes > 80% of `20 × (workers − 1)`, alert `BlockVolumeHeadroomLow` (since 2026-11-09; the per-node cap is 20 and the scheduler enforces it, so a full node is not itself a trigger) | `kubectl get volumeattachment -o json \| jq -r '.items[].spec.nodeName' \| sort \| uniq -c` |
-| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's protected requests, meaning not DaemonSet and not tier-4-aux or unclassed, do not fit on the other nodes even after every tier-4-aux pod there is preempted) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
+| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's protected requests, meaning not DaemonSet and not nice-to-have, nice-to-have-gpu, ci, guest or unclassed, do not fit on the other nodes even after every such low pod there is preempted) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
 | Planned PVC additions | ≥3 net-new block PVCs in next sprint AND current max VA ≥ 22 | Project-tracker / beads |
 | LUN-cap incident | Even one `no free lun found` event, or alert `NodeBlockVolumesOverCap` | `kubectl get events -A --field-selector reason=FailedAttachVolume` |
 | Sustained pod-eviction churn | Eviction count > 20/day for ≥3 days | `kubectl get events -A --field-selector reason=Evicted` |
@@ -111,9 +111,9 @@ NODE=k8s-node5
 kubectl get pods -A -o wide --field-selector spec.nodeName=$NODE \
   | awk 'NR>1 {print $1}' | sort | uniq -c   # pods per namespace
 
-# 2. List drain blockers (local-path PVCs in use, GPU pods, single-replica services)
+# 2. List drain blockers (node-local PVCs in use, GPU pods, single-replica services)
 kubectl get pvc -A -o json | jq -r --arg n "$NODE" '.items[]
-  | select(.spec.storageClassName == "local-path")
+  | select(.spec.storageClassName == "local-path" or .spec.storageClassName == "ci-scratch")
   | select(.status.phase == "Bound")
   | "\(.metadata.namespace)/\(.metadata.name)"'
 
@@ -179,7 +179,7 @@ These services are single-replica and incur ~30s-2min outages while their PVC re
 - **Mail**: `mailserver`, `roundcubemail` (Dovecot maildir locking — defer if mid-incident)
 - **Browser-trust services**: `nextcloud` (sessions reset), `vaultwarden` (active sessions blip)
 - **Observability**: `prometheus-server` (scrape data gap), `claude-memory`
-- **Self-hosted apps with SQLite**: hackmd, paperless-ngx, freshrss, navidrome, audiobookshelf
+- **Self-hosted apps with SQLite**: hackmd, paperless-ngx, navidrome, audiobookshelf
 
 Coordinate the drain timing with users if any of these is on the node being drained. Single-pod Postgres/MySQL DBs are the most painful — schedule during low-traffic windows.
 

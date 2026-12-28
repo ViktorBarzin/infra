@@ -234,7 +234,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # On 2026-10-14 the rails reverted v2.36.0 after it had applied migrations
           # 43-46, and v2.35.9 then crash-looped for 20 hours; v2.36.0 was rolled
           # forward by hand.
-          image = "viren070/aiostreams:v2.39.2"
+          image = "viren070/aiostreams:v2.39.3"
           name  = "aiostreams"
           port {
             container_port = 3000
@@ -630,7 +630,8 @@ resource "kubernetes_deployment" "aiostreams" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]

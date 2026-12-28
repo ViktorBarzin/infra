@@ -53,7 +53,7 @@ variable "auth" {
         Django sessions, OAuth, bearer-token API, etc.) and Authentik would
         only get in the way. No Authentik middleware is attached; the app's
         own login is the gate. Examples: immich, linkwarden, tandoor,
-        freshrss, affine, actualbudget, audiobookshelf, novelapp.
+        actualbudget, audiobookshelf, novelapp.
         **Functionally identical to "none"** — the distinct name exists to
         record intent at the call site so future readers don't have to guess.
 

@@ -27,11 +27,11 @@ flowchart LR
 | Component | Image | Notes |
 |---|---|---|
 | `trivy-operator` Deployment | `mirror.gcr.io/aquasec/trivy-operator:0.35.0` | Watches workloads, runs config audit in-process, serves `trivy_*` metrics. 256Mi request, 1Gi limit. |
-| `trivy-server` StatefulSet | `mirror.gcr.io/aquasec/trivy:0.75.0` | Holds the vulnerability DB and the per-layer analysis cache on an emptyDir. 512Mi request, 2Gi limit. Priority `tier-3-edge`, so the scheduler does not preempt it for ordinary workloads (it did at the namespace's `tier-4-aux` on 2026-10-10 and the cache was lost). |
+| `trivy-server` StatefulSet | `mirror.gcr.io/aquasec/trivy:0.75.0` | Holds the vulnerability DB and the per-layer analysis cache on an emptyDir. 512Mi request, 2Gi limit. Priority `nice-to-have`, the namespace's restart-group class (ADR-0066), so a ci or higher pod can preempt it and the cache is then lost, as on 2026-10-10. |
 | scan Jobs | `mirror.gcr.io/aquasec/trivy:0.75.0` | One per workload, one at a time. 128M request, 1Gi limit, 10 minute timeout, failed scans retried after 15 minutes. |
 | node-collector Jobs | `ghcr.io/aquasecurity/node-collector:0.3.1` | One per node, one at a time. Tolerates the control-plane and GPU taints so every node is assessed. |
 
-Chart `aquasecurity/trivy-operator` 0.37.0, pinned in `stacks/trivy-operator/main.tf`. The namespace is in the aux tier, so scan pods get the `tier-4-aux` priority and are the first evicted under memory pressure.
+Chart `aquasecurity/trivy-operator` 0.37.0, pinned in `stacks/trivy-operator/main.tf`. The namespace is in restart group 3-nice-to-have, so scan pods get the `nice-to-have` priority and are among the first evicted under memory pressure.
 
 ## Scan types
 

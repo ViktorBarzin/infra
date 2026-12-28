@@ -7,7 +7,7 @@ Terragrunt-managed homelab declaring a 6-node Kubernetes cluster (1 control plan
 ### Code organization
 
 **Service**:
-The deployed app as a domain concept — one logical thing that runs in the cluster (e.g. immich, technitium, freshrss). Defined by exactly one **Stack**.
+The deployed app as a domain concept — one logical thing that runs in the cluster (e.g. immich, technitium, forgejo). Defined by exactly one **Stack**.
 _Avoid_: bare "app" without the Service definition; "deployment" (collides with K8s `Deployment`).
 
 **Stack**:
@@ -111,7 +111,7 @@ _Avoid_: gpu-workload priority; assuming it protects VRAM.
 ### Workstation (multi-user devvm)
 
 **devvm**:
-The dev VM (`10.0.10.10`), a non-cluster VM on the **PVE host** that hosts each person's Claude Code coding environment (the `t3-serve@<user>` and terminal-lobby sessions). Not a **Node** (it isn't in the cluster).
+The dev VM (`10.0.10.10`), a non-cluster VM on the **PVE host** that hosts each person's Claude Code coding environment (each user's T3 server, `t3code.service`, and terminal-lobby sessions). Not a **Node** (it isn't in the cluster).
 _Avoid_: calling it a "Node"; "host" (reserved for the PVE host).
 
 **Workstation**:

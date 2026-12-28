@@ -89,10 +89,11 @@ that sharing fair are enforced, not trusted:
   15,000 MiB of seats; see what is free with
   `kubectl describe node k8s-node1 | grep gpumem` (allocated vs 15k). A seat
   larger than what is free leaves the pod Pending; it does not evict the
-  other `gpu-workload` tenants.
-- **Priority is fixed.** Kyverno gives every GPU pod `gpu-workload`. The
-  `priority-classes` ResourceQuota in `emo` refuses any pod at another class
-  (such as `gpu-workload-first`), so a job here cannot evict other GPU tenants.
+  other GPU tenants.
+- **Priority is fixed.** Kyverno gives every GPU pod here `nice-to-have-gpu`
+  and every other pod `nice-to-have`. The `priority-classes` ResourceQuota in
+  `emo` refuses any pod at another class, so a job here cannot evict the GPU
+  tenants of a higher restart group.
 - **The seat is a reservation, not a cap.** A job may burst above its seat into
   free VRAM. If the card runs short (free below 1,536 MiB, a tenant Pending on
   gpumem, or a CUDA out-of-memory error), `gpu-vram-watchdog` deletes the pod

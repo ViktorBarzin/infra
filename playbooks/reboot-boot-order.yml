@@ -50,7 +50,7 @@
       # one. Every VM boots from the same HDD mirror with a cold page cache, so
       # the boot is spread out to give the cluster the disk first (infra#329,
       # decided with Viktor 2026-12-26): k8s-master gets 180 s alone before any
-      # worker, the workers start together, k8s-node5 (the last of order 20)
+      # worker, the workers start together, k8s-node6 (the last of order 20)
       # holds docker-registry back 60 s, and docker-registry holds Home
       # Assistant and Windows10 back 120 s. docker-registry can start late:
       # every node's image mirror falls back to the upstream registry. The
@@ -61,7 +61,9 @@
       - { vmid: 202,  name: k8s-node2,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 203,  name: k8s-node3,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 204,  name: k8s-node4,       state: active,   order: 20, up: 0,  down: 180 }
-      - { vmid: 205,  name: k8s-node5,       state: active,   order: 20, up: 60, down: 180 }
+      - { vmid: 205,  name: k8s-node5,       state: active,   order: 20, up: 0,  down: 180 }
+      # Flatcar worker on the ssd VG (stacks/k8s-flatcar-workers).
+      - { vmid: 206,  name: k8s-node6,       state: active,   order: 20, up: 60, down: 180 }
       - { vmid: 220,  name: docker-registry, state: active,   order: 25, up: 120, down: 60 }
       # Independent of each other: one shared order, so they stop in parallel.
       - { vmid: 103,  name: home-assistant,  state: active,   order: 30, up: 0,  down: 60 }

@@ -95,13 +95,6 @@ SERVICES = [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:aux"),
     ]),
-    ("ytdlp", "youtube_dl", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("tier", "LOCAL_TIER:aux"),
-        ("openrouter_api_key", "var.openrouter_api_key"),
-        ("slack_bot_token", "var.slack_bot_token"),
-        ("slack_channel", "var.slack_channel"),
-    ]),
     ("immich", "immich", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("postgresql_password", "var.immich_postgresql_password"),
@@ -188,11 +181,6 @@ SERVICES = [
         ("tier", "LOCAL_TIER:edge"),
         ("credentials", "var.actualbudget_credentials"),
     ]),
-    ("owntracks", "owntracks", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("owntracks_credentials", "var.owntracks_credentials"),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
     ("dawarich", "dawarich", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("database_password", "var.dawarich_database_password"),
@@ -237,10 +225,6 @@ SERVICES = [
     ("forgejo", "forgejo", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:edge"),
-    ]),
-    ("freshrss", "freshrss", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("tier", "LOCAL_TIER:aux"),
     ]),
     ("navidrome", "navidrome", [
         ("tls_secret_name", "var.tls_secret_name"),
@@ -290,12 +274,6 @@ SERVICES = [
         ("tier", "LOCAL_TIER:aux"),
         ("additional_credentials", "var.freedify_credentials"),
     ]),
-    ("affine", "affine", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("postgresql_password", "var.affine_postgresql_password"),
-        ("smtp_password", 'var.mailserver_accounts["info@viktorbarzin.me"]'),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
     ("plotting-book", "plotting-book", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:aux"),
@@ -315,16 +293,6 @@ SERVICES = [
         ("smtp_password", 'var.mailserver_accounts["info@viktorbarzin.me"]'),
         ("tier", "LOCAL_TIER:aux"),
     ]),
-    ("openclaw", "openclaw", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("ssh_key", "var.openclaw_ssh_key"),
-        ("skill_secrets", "var.openclaw_skill_secrets"),
-        ("gemini_api_key", "var.gemini_api_key"),
-        ("llama_api_key", "var.llama_api_key"),
-        ("brave_api_key", "var.brave_api_key"),
-        ("modal_api_key", "var.modal_api_key"),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
 ]
 
 # Variable type overrides (var_name -> type declaration)
@@ -342,7 +310,6 @@ VAR_TYPES = {
     "clickhouse_postgres_password": "string",
     "wealthfolio_password_hash": "string",
     "speedtest_db_password": "string",
-    "affine_postgresql_password": "string",
     "health_postgresql_password": "string",
     "health_secret_key": "string",
     "gemini_api_key": "string",
@@ -384,14 +351,11 @@ VAR_TYPES = {
     "webhook_handler_git_user": "string",
     "webhook_handler_git_token": "string",
     "webhook_handler_ssh_key": "string",
-    "openclaw_ssh_key": "string",
-    "openclaw_skill_secrets": "map(string)",
     "actualbudget_credentials": "map(any)",
     "freedify_credentials": "map(any)",
     "realestate_crawler_notification_settings": "map(string)",
     "homepage_credentials": "map(any)",
     "mailserver_accounts": "map(any)",
-    "owntracks_credentials": "string",
 }
 
 TERRAGRUNT_HCL = """\

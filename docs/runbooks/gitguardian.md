@@ -5,7 +5,7 @@ GitGuardian scans Viktor's GitHub repos for committed secrets. The alert fixer c
 ## How it works
 
 ```
-GitGuardian API --every 15 min--> gitguardian CronJob (monitoring) --PUT--> Pushgateway
+GitGuardian API --hourly, :23--> gitguardian CronJob (monitoring) --PUT--> Pushgateway
 Prometheus: gitguardian_incident_open{incident_id} > 0 --> GitGuardianIncidentOpen, one instance per incident
 alert fixer --> alert-fixer agent run --> ignore or resolve through the API, or stuck --> T3 thread
 ```
@@ -20,7 +20,7 @@ alert fixer --> alert-fixer agent run --> ignore or resolve through the API, or 
 
 The token is a personal access token on the free plan, with scopes `incidents:read` and `incidents:write`. The free plan has no service accounts. The limit is 50 requests a minute. A poll makes one request per status and one more per 100 open incidents. The token cannot read `/v1/sources` (403), because it has no `sources:read` scope.
 
-The poller makes one attempt per run. A 401, 403 or 429 fails the job, and the next run starts 15 minutes later. It reads at most 20 pages of 100 incidents per status. A larger backlog fails the run, and `GitGuardianPollStale` fires.
+The poller makes one attempt per run. A 401, 403 or 429 fails the job, and the next run starts an hour later. It ran every 15 minutes until 2026-12-28; GitGuardian's own e-mail tells Viktor about a new incident, so the hourly poll only feeds the alert fixer. `GitGuardianPollStale` fires after 3 hours without a successful run. It reads at most 20 pages of 100 incidents per status. A larger backlog fails the run, and `GitGuardianPollStale` fires.
 
 ## What the agent does with an incident
 

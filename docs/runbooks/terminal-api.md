@@ -29,8 +29,7 @@ and strips `X-Authentik-Username`, `X-Forwarded-User` and `X-TL-Proxy-Secret` fr
 the Lobby header login path cannot succeed here. Never add the `tl-proxy-secret` middleware to
 these routes: with it, a forged identity header would be accepted as that user.
 
-Callers today: `muse`, `homelab` (the CLI, over loopback) and `whatsapp`
-([wa-bot](wa-bot.md), from the cluster through Traefik). Caller tokens also pass
+Callers today: `muse` and `homelab` (the CLI, over loopback). Caller tokens also pass
 session-events' auth, so `/prompt/`, `/cancel/`, `/keys/` and `/answer-text/` accept them
 (checked 2026-10-21).
 
@@ -146,7 +145,7 @@ duration. To lift a ban on a legitimate caller:
 ## Defence in depth around the devvm ports
 
 - devvm nftables: `7681`, `7690` (acd-demux, `stacks/ac`; until 2026-11-01 also the lobby's
-  retired T3 view sidecar `tl-t3-view`), `8710` and `3773-3780` (each user's `t3-serve@` and `t3-dispatch`, behind
+  retired T3 view sidecar `tl-t3-view`), `8710` and `3773-3780` (each user's T3 server and `t3-dispatch`, behind
   `t3.viktorbarzin.me` and `t3-<user>.viktorbarzin.me`, see `stacks/t3code`) accept only the
   Traefik node addresses (every worker, 10.0.20.101-105: node1 runs Traefik when the other
   nodes are full) and loopback; the Lobby ports are dropped on IPv6. `t3-dispatch` also

@@ -223,8 +223,8 @@ resource "kubernetes_persistent_volume_claim" "primary_config_encrypted" {
 # SCHEDULER ENTIRELY, so the pod ignored the nvidia.com/gpu=true:NoSchedule taint
 # that reserves k8s-node1 for GPU work — a NoSchedule taint is a scheduler
 # predicate, and the kubelet does not enforce it. The primary therefore sat on
-# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (1.2M priority
-# vs this pod's tier-0-core 1.0M). Re-adding a pin here would reintroduce both.
+# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (then 1.2M
+# priority vs this pod's 1.0M). Re-adding a pin here would reintroduce both.
 resource "kubernetes_deployment" "technitium" {
   # resource "kubernetes_daemonset" "technitium" {
   metadata {
@@ -338,6 +338,7 @@ resource "kubernetes_deployment" "technitium" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
     ]
   }
@@ -1149,7 +1150,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
 
                 # 2. Stub zone for emrsn.org corporate domains
                 # Returns NXDOMAIN immediately instead of forwarding to Cloudflare upstream
-                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary" || true
+                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary&catalog=${local.catalog_zone}" || true
                 curl -sf "http://technitium-web:5380/api/zones/options/set?token=$$TOKEN&zone=emrsn.org&zoneTransfer=Allow" || true
                 echo "emrsn.org stub zone configured"
 
@@ -1162,132 +1163,5 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
         }
       }
     }
-  }
-}
-
-
-# ServiceAccount + RBAC for technitium-lan-anchor-sync: it reads the Traefik
-# LoadBalancer Service to pin ingress.viktorbarzin.lan to the live LB IP.
-resource "kubernetes_service_account" "lan_anchor_sync" {
-  metadata {
-    name      = "lan-anchor-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-}
-
-resource "kubernetes_cluster_role" "lan_anchor_sync" {
-  metadata {
-    name = "lan-anchor-sync"
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["services"]
-    verbs      = ["get"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding" "lan_anchor_sync" {
-  metadata {
-    name = "lan-anchor-sync"
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = kubernetes_cluster_role.lan_anchor_sync.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.lan_anchor_sync.metadata[0].name
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-}
-
-# CronJob pinning the .lan ingress anchor to the live Traefik LB IP.
-# *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan (external-
-# dns, external_dns.tf). viktorbarzin.me is internal-view-sync's
-# (internal_view.tf, ADR-0047).
-resource "kubernetes_cron_job_v1" "technitium_lan_anchor_sync" {
-  metadata {
-    name      = "technitium-lan-anchor-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "0 * * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            service_account_name = kubernetes_service_account.lan_anchor_sync.metadata[0].name
-            container {
-              name  = "sync"
-              image = "bitnami/kubectl:latest"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "64Mi"
-                }
-                limits = {
-                  memory = "192Mi"
-                }
-              }
-              env {
-                name = "TECH_USER"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_USER"
-                  }
-                }
-              }
-              env {
-                name = "TECH_PASS"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_PASS"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
-                set -e
-                TECH_API="http://technitium-web:5380"
-
-                TOKEN=$$(curl -sf "$$TECH_API/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
-
-                # Pin the .lan ingress anchor A record to the LIVE Traefik LB IP.
-                # *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan,
-                # so a Traefik LB IP move that misses the .lan zone silently breaks
-                # every internal exporter + HA-sourced sensor (regression 2026-05-30:
-                # .200 -> .203 migration updated .me but not .lan). This keeps the
-                # anchor self-correcting on future IP moves.
-                TRAEFIK_IP=$$(kubectl get svc traefik -n traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
-                if [ -n "$$TRAEFIK_IP" ]; then
-                  LAN_CUR=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&listZone=false" | grep -o '"ipAddress":"[^"]*"' | head -1 | cut -d'"' -f4)
-                  if [ -z "$$LAN_CUR" ]; then
-                    curl -sf "$$TECH_API/api/zones/records/add?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&type=A&ipAddress=$$TRAEFIK_IP&ttl=300" >/dev/null && echo "Added ingress.viktorbarzin.lan A -> $$TRAEFIK_IP"
-                  elif [ "$$LAN_CUR" != "$$TRAEFIK_IP" ]; then
-                    curl -sf "$$TECH_API/api/zones/records/update?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&type=A&ipAddress=$$LAN_CUR&newIpAddress=$$TRAEFIK_IP&ttl=300" >/dev/null && echo "Updated ingress.viktorbarzin.lan A: $$LAN_CUR -> $$TRAEFIK_IP"
-                  else
-                    echo "ingress.viktorbarzin.lan A already $$TRAEFIK_IP"
-                  fi
-                else
-                  echo "WARN: could not resolve Traefik LB IP; skipping .lan anchor sync"
-                fi
-              EOT
-              ]
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
   }
 }

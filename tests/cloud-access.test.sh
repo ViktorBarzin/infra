@@ -246,6 +246,8 @@
 # modules/project is used (the modules reach the cloud repo's master with
 # M2). The kind cluster and Calico come from tests/cloud-calico/kind.sh, which
 # refuses to start when too many other kind clusters hold inotify instances.
+# The cluster is reused between runs, reset to Calico alone before each
+# (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a throwaway one.
 # Takes about ten minutes.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -275,12 +277,11 @@ TOFU="${TOFU_BIN:-$CLOUD_REPO/.tools/tofu}"
 TOFU_PLUGINS="${TOFU_PLUGIN_DIR:-$CLOUD_REPO/.tools/providers}"
 [ -x "$TOFU" ] && [ -d "$TOFU_PLUGINS" ] || { echo "FAIL: no pinned OpenTofu at $TOFU or provider mirror at $TOFU_PLUGINS (cloud repo README, \"Reconciler\")"; exit 1; }
 cloud_calico_preflight || exit 1
-CLUSTER="${CLOUD_ACCESS_CLUSTER:-cloud-access-$$}"
 TMP="$(mktemp -d)"
 VAULT_PID=""
 cleanup() {
   [ -n "$VAULT_PID" ] && kill "$VAULT_PID" 2>/dev/null
-  kind delete cluster --name "$CLUSTER" >/dev/null 2>&1
+  kind_reuse_down
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -783,7 +784,7 @@ for ver in eso["spec"]["versions"]:
 PY
 
 export KUBECONFIG="$TMP/kubeconfig"
-cloud_calico_kind_up "$CLUSTER" "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
+cloud_calico_kind_up "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
 
 ka() { kubectl "$@"; }
 kr() { kubectl --as="system:serviceaccount:cloud:cloud-reconciler" "$@"; }
@@ -809,7 +810,7 @@ helm install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version
   >"$TMP/kyverno-install.log" 2>&1 &
 KYVERNO_PID=$!
 # The priority classes the tests name (stacks/kyverno resource-governance.tf).
-for pc in tier-0-core:1000000:PreemptLowerPriority tier-4-aux:200000:Never guest:50000:Never nice-to-have-gpu:150000:PreemptLowerPriority; do
+for pc in critical:1000000:PreemptLowerPriority nice-to-have:100000:Never guest:50000:Never nice-to-have-gpu:150000:PreemptLowerPriority; do
   IFS=: read -r name value policy <<<"$pc"
   printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: %s\nvalue: %s\npreemptionPolicy: %s\n---\n' "$name" "$value" "$policy"
 done | ka apply -f - >/dev/null || { echo "FAIL: priority classes"; exit 1; }
@@ -1350,7 +1351,7 @@ expect_fail "calico-apiserver refuses the reconciler a Calico policy in p-adopt,
 pod_prio() { # ns priorityClassName
   ka run "prio-$2" -n "$1" --image=busybox --dry-run=server --overrides="{\"spec\":{\"priorityClassName\":\"$2\",\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}"
 }
-expect_ok   "a tier-0-core pod outside managed namespaces is untouched" pod_prio default tier-0-core
+expect_ok   "a critical pod outside managed namespaces is untouched" pod_prio default critical
 
 # --- Cloud's real modules, applied as the reconciler ----------------------------
 # render.ts wrote the root module and variables into $TMP/tofu. tofu test

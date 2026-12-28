@@ -400,6 +400,9 @@ main() {
   push
 
   if api_ready; then
+    # Push 1 too: the Pushgateway keeps the last value, so a night that
+    # pushed only the 0 would keep reporting the API down.
+    metric "nightly_chain_api_up 1"
     if [ -z "$ONLY" ]; then
       if kured_lock_acquire "$HOLDER" "$LOCK_TTL" "$LOCK_WAIT"; then
         locked=1

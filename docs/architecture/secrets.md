@@ -126,13 +126,11 @@ Vault DB engine provides automatic 7 days credential rotation for:
 **PostgreSQL databases** (12):
 - health
 - linkwarden
-- affine
 - woodpecker
 - claude_memory
 - speedtest (`pg-speedtest`)
 - roundcubemail (`pg-roundcubemail`)
 - shlink (`pg-shlink`)
-- freshrss (`pg-freshrss`)
 - grafana (`pg-grafana`, Tuesday 10:02)
 - nextcloud (`pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 - forgejo (`pg-forgejo`, Tuesday 10:09; Reloader restarts Forgejo, about 80 s of git and CI outage each week)
@@ -155,7 +153,6 @@ Vault K8s secrets engine provides dynamic service account tokens:
 **Roles**:
 - `dashboard-admin`: Full cluster access for K8s dashboard
 - `ci-deployer`: CI/CD deployment permissions
-- `openclaw`: Claude Code container permissions
 - `local-admin`: Local development cluster access
 
 Usage:
@@ -175,11 +172,11 @@ Returns a time-limited service account token and kubeconfig.
 
 The infra apply pipeline logs in to the `ci` role (bound to the `ci-infra` SA in `woodpecker`). Its token carries the `ci` and `ci-vault-admin` policies, both in `stacks/vault/main.tf`. `ci-vault-admin` covers the paths the vault stack manages, so CI applies `stacks/vault` like any other stack (since 2026-10-10, ADR-0030 decision 11). Write access to `sys/policies/acl` makes that admin in effect; the software-currency design lists this as an accepted risk. The `ci` role does not carry `terraform-state`, whose deny on `secret/data/vault` would block the vault stack's own read.
 
-The four policies that read all of `secret/data/*` (`ci`, `terraform-state`, `openclaw-k8s`, `eso-reader`) deny `secret/{data,metadata}/workstation/+/files/*` and `.../loose/*` since 2026-11-11. Those paths hold each devvm user's SSH and GPG private keys, Git PATs and the admin kubeconfig, which only an admin restoring a rebuilt devvm reads ([devvm-credentials](../runbooks/devvm-credentials.md)). They also deny `secret/{data,metadata}/cloud/state-key`, Cloud's OpenTofu state encryption passphrase, which only the `cloud-reconciler` policy reads ([cloud runbook](../runbooks/cloud.md), "State encryption key"); `tests/cloud-state-key.test.sh` checks the four and fails when a fifth `secret/data/*` reader appears without the deny.
+The three policies that read all of `secret/data/*` (`ci`, `terraform-state`, `eso-reader`) deny `secret/{data,metadata}/workstation/+/files/*` and `.../loose/*` since 2026-11-11. Those paths hold each devvm user's SSH and GPG private keys, Git PATs and the admin kubeconfig, which only an admin restoring a rebuilt devvm reads ([devvm-credentials](../runbooks/devvm-credentials.md)). They also deny `secret/{data,metadata}/cloud/state-key`, Cloud's OpenTofu state encryption passphrase, which only the `cloud-reconciler` policy reads ([cloud runbook](../runbooks/cloud.md), "State encryption key"); `tests/cloud-state-key.test.sh` checks the four and fails when a fifth `secret/data/*` reader appears without the deny.
 
 Since 2026-12-06 (ADR-0046) the same four deny `secret/{data,metadata}/recovery/*`, the recovery keys (the infra git-crypt key, the Tier-0 passphrase copy), so only an admin token reads them. The Tier-1 state login, `database/static-creds/pg-terraform-state`, reads and rewrites every stack's state: `ci` and `terraform-state` (the CI and claude-agent apply roles) keep it, and `eso-reader` denies it while it still serves every other static credential to the `vault-database` store. `tests/state-access.test.sh` checks both rules against a dev Vault.
 
-The OpenTofu state keys (ADR-0046) are in `stacks/vault/main.tf`. Every stack has used them since 2026-12-07. Tier-1 states use the transit key `tofu-state` (aes256-gcm96, not exportable, `deletion_allowed = false`, `prevent_destroy`) through `scripts/tofu-transit-key`, an OpenTofu external key provider. It asks `transit/datakey/plaintext/tofu-state` for a new data key on each write, and the state keeps only the wrapped copy. Tier-0 states use a pbkdf2 passphrase, so they open while Vault is down. The vault stack generates it once with an ephemeral `random_password` and writes it with `data_json_wo` and `disable_read`, so no state holds it. Copies: `secret/tofu-state#tier0_passphrase`, `secret/recovery/tofu-tier0-passphrase#tier0_passphrase`, Vaultwarden "homelab tofu Tier-0 state passphrase" and the emergency kit. Only `vault-admin`, `ci` and `terraform-state` can use the transit key or read `secret/tofu-state`; `eso-reader` and `openclaw-k8s` deny that path. `ci-vault-admin` can create and update the transit key but not delete it, and can write the recovery copy but not read it. `tests/state-access.test.sh` checks these grants.
+The OpenTofu state keys (ADR-0046) are in `stacks/vault/main.tf`. Every stack has used them since 2026-12-07. Tier-1 states use the transit key `tofu-state` (aes256-gcm96, not exportable, `deletion_allowed = false`, `prevent_destroy`) through `scripts/tofu-transit-key`, an OpenTofu external key provider. It asks `transit/datakey/plaintext/tofu-state` for a new data key on each write, and the state keeps only the wrapped copy. Tier-0 states use a pbkdf2 passphrase, so they open while Vault is down. The vault stack generates it once with an ephemeral `random_password` and writes it with `data_json_wo` and `disable_read`, so no state holds it. Copies: `secret/tofu-state#tier0_passphrase`, `secret/recovery/tofu-tier0-passphrase#tier0_passphrase`, Vaultwarden "homelab tofu Tier-0 state passphrase" and the emergency kit. Only `vault-admin`, `ci` and `terraform-state` can use the transit key or read `secret/tofu-state`; `eso-reader` denies that path. `ci-vault-admin` can create and update the transit key but not delete it, and can write the recovery copy but not read it. `tests/state-access.test.sh` checks these grants.
 
 **Secret sync CronJob**:
 - Runs every 6h

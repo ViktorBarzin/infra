@@ -1,4 +1,4 @@
-# Runbook: T3 user service (move, roll back, operate)
+# Runbook: T3 user service (operate, update, shrink)
 
 How each user's T3 runs and why: `docs/architecture/t3-user-service.md`.
 
@@ -14,37 +14,9 @@ homelab logs query '{job="devvm-journal", identifier="t3-update"}' --since 6h   
 
 `journalctl` has nothing for the server: the unit writes to `~/.t3/userdata/logs/boot-service.log`.
 
-## Move users from t3-serve@ (cutover)
-
-Run at a quiet hour; each user's restart stops their running turns, and T3 continues the threads afterwards.
-
-1. Apply the playbook first, so the drop-ins exist. The script refuses without them.
-2. Dry run, then the move:
-
-   ```sh
-   presence claim devvm:t3 --purpose "T3 cutover to the user service"
-   sudo t3-cutover-user-service --dry-run wizard emo ivanpetrov
-   sudo t3-cutover-user-service wizard emo ivanpetrov
-   ```
-
-   Per user: preflight, a fresh `t3-backup-state <user>`, stop and disable `t3-serve@<user>`, move `~/.t3/userdata` (if it is not on `/srv/t3-data` yet) and `~/.t3/runtime` onto the T3 data volume with their fstab lines, write the port drop-in, `t3 install`, `t3 service install`, wait for the port and pair through t3-dispatch. The release installed is the one `/usr/bin/t3` runs, so the move changes no database schema; `t3-update` brings newer releases afterwards. A run cut short is finished by running it again. It records each database's newest migration in `/var/lib/t3-cutover/<user>.schema` for the rollback check.
-3. When the last user is moved, the script stops `t3-migrate-idle.timer`, starts `t3-update.timer` and writes `user` to `/etc/t3-serve/service-mode`. Make that declarative the same day: set `devvm_t3_service: user` in `playbooks/devvm.yml`, land it, apply.
-4. Check: `--check --diff` of the playbook is a no-op; each user's T3 opens in the browser; `homelab logs query '{job="devvm-t3"}' --since 15m` has lines.
-
-`/usr/bin/t3`, `/usr/local/lib/t3` and the disabled `t3-serve@` units stay for 7 days as the rollback. `t3-autoupdate` stands down while `service-mode` is `user`.
-
-## Roll back a user
-
-```sh
-sudo t3-cutover-user-service --rollback --dry-run <user>
-sudo t3-cutover-user-service --rollback <user>
-```
-
-It refuses while the launcher is mid-update, and once the user's database has a migration newer than at cutover: the old server cannot read it. Then either stay on the user service, or restore the cutover backup with `t3-restore-state --snapshot <file> <user>` (threads since the cutover are lost) and roll back. Otherwise it runs `t3 service uninstall` as the user, removes the port drop-in, enables `t3-serve@<user>` and checks the port and pairing. The data stays on the T3 data volume. With any user back on `t3-serve@`, the script starts `t3-migrate-idle.timer` again and writes `system` to `service-mode`; set `devvm_t3_service: system` to match.
-
 ## Updates
 
-`t3-update.timer` runs `t3-update` every 15 minutes. Read its last decision per user in the journal (`journalctl -t t3-update -n 20`). To update one user now: `sudo t3-update` (it skips busy users), or as the user `~/.local/bin/t3 update --yes`. To hold every user on their release, stop the timer: `sudo systemctl stop t3-update.timer`; the playbook starts it again on its next apply while `devvm_t3_service` is `user`.
+`t3-update.timer` runs `t3-update` every 15 minutes. Read its last decision per user in the journal (`journalctl -t t3-update -n 20`). To update one user now: `sudo t3-update` (it skips busy users), or as the user `~/.local/bin/t3 update --yes`. To hold every user on their release, stop the timer: `sudo systemctl stop t3-update.timer`; the playbook starts it again on its next apply.
 
 A failed trial: the launcher restores its pre-update database copy, goes back to the old release and logs `[service-launcher] Update failed (<reason>)` (alert `T3LauncherRolledBack`). The copy stays in `~/.t3/runtime/db-backup/<id>.retained` until the next update. `t3-update` tries the same release again next run; to stop that, stop the timer and report the release upstream.
 
@@ -56,4 +28,43 @@ A failed trial: the launcher restores its pre-update database copy, goes back to
 
 ## Provisioning
 
-`t3-provision-users` installs the user service for a new roster user when `devvm_t3_service` is `user`: it stages the newest stable release with `t3 update`, then runs `t3 install` and `t3 service install`. For a user already on it, it rewrites the port drop-in and starts a stopped service, never restarts a running one. A user who leaves the roster gets `t3 service uninstall`; `~/.t3` is kept.
+`t3-provision-users` installs the user service for a new roster user: it stages the newest stable release with `npx --yes t3@latest update --yes --channel stable` (npm's `latest` dist-tag is the stable channel, and the npm launcher stages it in `~/.t3/runtime/versions`), then runs `t3 install` and `t3 service install`. For a user already on it, it rewrites the port drop-in and starts a stopped service, never restarts a running one. A user who leaves the roster gets `t3 service uninstall`; `~/.t3` is kept.
+
+## Shrink a user's state database
+
+Deleting threads frees no disk space by itself. From 0.1.13, the server purges a
+deleted thread's rows in the background: its first compaction pass starts one
+minute after startup and runs at about 10% duty, so 1,655 deleted threads took
+about 9 hours on the devvm. The pass writes `~/.t3/userdata/compacted-at-v2`
+when it finishes. `t3 doctor --fix` then rewrites the file with VACUUM and turns
+on automatic shrinking; it estimates more than an hour for a 6 GB database on
+this disk, and the server must stay stopped for the whole time.
+
+1. Wait for `compacted-at-v2` to exist. `sudo -u <u> ~<u>/.local/bin/t3 doctor --dry-run --base-dir ~<u>/.t3` shows how much it can reclaim.
+2. Take a backup: `sudo t3-backup-state <u>`.
+3. Hold `/run/t3-autoupdate.lock` (`exec 9>>/run/t3-autoupdate.lock && flock 9`), so the watchdog does not restart the stopped server, and stop `t3-update.timer`.
+4. Record the top-level threads with a live run (`ACTIVE_THREADS_SQL` in `/usr/local/lib/t3-user-service.sh`), stop the server with `systemctl --user -M <u>@ stop t3code`, and run `runuser -u <u> -- ~<u>/.local/bin/t3 doctor --base-dir ~<u>/.t3 --fix`.
+5. Start the server, start `t3-update.timer`, release the lock, and send each recorded thread a resume message with `t3 thread send`.
+
+Run it from a transient root unit (`systemd-run --on-calendar=...`), not from a
+T3 agent: anything a T3 agent starts lives in the `t3code.service` cgroup and
+dies when the server stops. A CLI newer than the running server refuses to touch
+the database (`ServerOwnsDatabaseError`), so `t3 thread send` works only after
+the server runs the same version.
+
+## Nightly prune of subagent threads
+
+`t3-prune-subagents@<u>.timer` (`scripts/t3-prune-subagents.py`) runs at 00:30
+UTC as the user. It deletes that user's subagent threads that have not changed
+for 7 days, the same `thread.delete` the web app sends, and T3 purges their rows
+afterwards. Subagent threads were about half of the database on 2026-12-06 and
+added about 250 MB a day. The parent thread keeps each subagent's result and
+resumes normally; the subagent's full transcript stays in `~/.claude/projects`
+and in ClickHouse (`homelab claude-sessions`). Top-level threads are never
+deleted.
+
+The job waits up to 15 minutes for `/run/t3-autoupdate.lock` and skips the
+night if it stays held. It stops after 5 failed deletes in a row or after 3
+hours. It is opt-in per user: the instances are listed in `playbooks/devvm.yml`
+(wizard only). Check it with `journalctl -u t3-prune-subagents@<u>`; preview
+with `runuser -u <u> -- t3-prune-subagents --dry-run`.

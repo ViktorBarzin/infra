@@ -79,27 +79,10 @@ groups:
           severity: warning
         annotations:
           summary: "dns-digest ran but checked no names for a site (London, Sofia, or Sofia household: AdGuard Home's rows in netsec), or its threat feed was nearly empty. A query log or its copy into netsec may have stopped"
-      - alert: TechnitiumZoneSyncFailed
-        expr: technitium_zone_sync_status != 0
-        for: 30m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Technitium zone-sync CronJob has reported failure for 30m — replicas may be missing zones"
-      - alert: TechnitiumZoneSyncStale
-        expr: (time() - technitium_zone_sync_last_run) > 3600
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Technitium zone-sync has not run successfully in >1h (last: {{ $value | humanizeDuration }} ago)"
-      - alert: TechnitiumZoneCountMismatch
-        expr: (max(technitium_zone_count{instance!="primary"}) - min(technitium_zone_count{instance!="primary"})) > 0
-        for: 15m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Technitium zone counts differ across instances (max-min delta: {{ $value | printf \"%.0f\" }}) — replica has drifted from primary"
+      # TechnitiumZoneSyncFailed/Stale and TechnitiumZoneCountMismatch left
+      # with the technitium-zone-sync CronJob on 2026-12-28: the replicas
+      # follow the primary through the catalog zone, and the SOA probe alerts
+      # in "Internal DNS freshness" watch each instance's copy.
       - alert: TechnitiumBlockingSyncFailed
         expr: technitium_blocking_sync_status != 0
         for: 30m
@@ -124,20 +107,10 @@ groups:
           severity: warning
         annotations:
           summary: "technitium-blocking-sync has not run in over 13h (two missed 6-hourly runs)"
-      - alert: TechnitiumDynamicUpdatesFailed
-        expr: technitium_dynamic_updates_status != 0
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "technitium-dynamic-updates could not set the TSIG keys or update policy on every instance. external-dns and Kea updates may be refused"
-      - alert: TechnitiumDynamicUpdatesStale
-        expr: (time() - technitium_dynamic_updates_last_run) > 7200
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "technitium-dynamic-updates has not run in over 2h (last: {{ $value | humanizeDuration }} ago)"
+      # TechnitiumDynamicUpdatesFailed/Stale left with the hourly
+      # technitium-dynamic-updates CronJob on 2026-12-28. The
+      # technitium-config Job sets the keys and policies during a technitium
+      # apply, and a failed run fails that apply.
       - alert: ExternalDNSLanSyncStale
         expr: (time() - external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns"}) > 900 or absent(external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns"})
         for: 10m

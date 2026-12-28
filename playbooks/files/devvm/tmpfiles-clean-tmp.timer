@@ -1,0 +1,10 @@
+# Managed by playbooks/devvm.yml. See tmpfiles-clean-tmp.service.
+[Unit]
+Description=Hourly cleanup of /tmp (RAM)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
