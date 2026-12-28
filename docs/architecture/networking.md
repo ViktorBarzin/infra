@@ -231,7 +231,7 @@ flowchart LR
     end
 
     subgraph K8s["Kubernetes"]
-        Import[CronJob<br/>phpipam-import<br/>every 30 min]
+        Import[phpipam-import<br/>on Device registry change + daily]
         IPAM[phpIPAM<br/>Web UI + API]
         MySQL[(MySQL<br/>InnoDB)]
     end
@@ -260,8 +260,8 @@ flowchart LR
 |------|---------|--------|-------------|------|---------|
 | 1. DHCP lease | Device connects | Kea DHCP4 | Device | IP + gateway + DNS | Immediate |
 | 2. DNS registration | Lease granted | Kea DDNS (off since 2026-07-18; not configured on OPNsense) | Technitium | A + PTR records | Immediate |
-| 3. Device import | `phpipam-import` (30 min) | Kea leases + ARP, Sofia Flint 4, site routers | phpIPAM MySQL | IP + MAC + hostname + port or SSID | ≤30 min |
-| 4. Names to DNS | `phpipam-import` (30 min) | phpIPAM hand rows, remote-site leases; Sofia home LAN rows (PTR only) | Technitium | A + PTR | ≤30 min |
+| 3. Device import | `phpipam-import` (Device registry change; daily 04:41) | Kea leases + ARP, Sofia Flint 4, site routers | phpIPAM MySQL | IP + MAC + hostname + port or SSID | minutes for London and Sofia devices; ≤24 h for other sources |
+| 4. Names to DNS | `phpipam-import` (same runs) | phpIPAM hand rows, remote-site leases; Sofia home LAN rows (PTR only) | Technitium | A + PTR | minutes for registry names and London and Sofia leases; ≤24 h for phpIPAM hand rows and remote-site leases |
 
 ### DHCP Coverage
 
@@ -913,7 +913,7 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 - Web UI: `phpipam.viktorbarzin.me` (Authentik-protected). Admin is a local phpIPAM login. emo signs in as his Authentik user with no second password: Apache copies `X-authentik-username` into `REMOTE_USER` (ConfigMap `phpipam-authentik-user`) and phpIPAM's Apache authentication trusts it; his group "Sofia household" reads the root section "Home Lab" and the Sofia section, and edits every Sofia subnet. People and grants are declared in `EDITORS` in `phpipam_import.py`.
 - Database: MySQL standalone (`mysql.dbaas.svc.cluster.local`)
 - Role: an auto-filled address inventory (ADR-0032, `docs/plans/2026-10-13-phpipam-inventory.md`). Kea, Terraform and the site routers stay authoritative; nothing assigns addresses from phpIPAM.
-- Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP, the Sofia Flint 4 directly (leases, reservations, ARP after a ping sweep of 192.168.1.0/24, `bridge fdb` and `iwinfo assoclist`, through a key the router pins to the one command in `stacks/phpipam/files/sofia_flint_dump.sh`; the port or SSID goes into the address field `port`, e.g. `LAN6`, `LAN7 > SW2 P3`, `LAN7 > MR200 Wi-Fi`, `Barzini (5 GHz)`, `Barzini2.4 > RE605X`), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
+- Import: `phpipam-import`, started by the Device registry within a minute of a change to a name, MAC, sighting or reservation, and daily at 04:41 by its CronJob — Kea leases and reservations, OPNsense ARP, the Sofia Flint 4 directly (leases, reservations, ARP after a ping sweep of 192.168.1.0/24, `bridge fdb` and `iwinfo assoclist`, through a key the router pins to the one command in `stacks/phpipam/files/sofia_flint_dump.sh`; the port or SSID goes into the address field `port`, e.g. `LAN6`, `LAN7 > SW2 P3`, `LAN7 > MR200 Wi-Fi`, `Barzini (5 GHz)`, `Barzini2.4 > RE605X`), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
 - DNS: publishes the Device registry's names (read in-cluster from `stacks/wifi` `GET /api/registry/names`), the OpenWrt sites' lease names and hand-row names to Technitium (dns.md, "Device registry names", "London devices" and "DHCP → DNS Auto-Registration"); everything else is read from DNS.
 - Enrichment: each row also gets MAC, Vendor, Model and OS (custom fields), a state tag (DHCP / Reserved / Used / Offline) and, for infrastructure, a link to a phpIPAM Device declared in `stacks/phpipam/files/devices.yaml`. Sources: IEEE OUI registry, the Home Assistant device registries (Sofia, London), Proxmox, Kubernetes node info. Hand rows only get empty fields filled.
 - Sections: one per Site (ADR-0050), each a subsection of "Home Lab", which keeps the tailnet. `phpipam-import` creates them and moves each subnet into its Site's section.
