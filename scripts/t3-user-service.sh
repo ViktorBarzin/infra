@@ -43,12 +43,15 @@ t3u_default_mode() {
 }
 
 # t3u_as <user> <cmd...>: run as the user with their systemd user bus, so
-# `systemctl --user` and `t3 service` reach their own manager.
+# `systemctl --user` and `t3 service` reach their own manager. From the
+# user's home: `t3 service install` creates its working directory, and the
+# caller's (another user's checkout) is not theirs to write.
 t3u_as() {
-  local u="$1" uid; shift
+  local u="$1" uid home; shift
   uid="$(id -u "$u")" || return 1
-  runuser -u "$u" -- env HOME="$(t3u_home "$u")" XDG_RUNTIME_DIR="/run/user/$uid" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+  home="$(t3u_home "$u")"
+  (cd "$home" && runuser -u "$u" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
 }
 # t3u_ctl <user> <systemctl args...>: the user's manager, from root.
 t3u_ctl() { local u="$1"; shift; systemctl --user -M "$u@" "$@"; }
@@ -107,6 +110,20 @@ Environment=T3_PORT=$port
   runuser -u "$u" -- install -d -m 0755 "$(dirname "$f")" || return 1
   printf '%s' "$content" | runuser -u "$u" -- sh -c 'umask 022; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' _ "$f" || return 1
   echo changed
+}
+
+# t3u_manager_oom <user>: give the user's running manager the OOM score its
+# drop-in sets (zz-devvm-t3.conf, 0). systemd applies OOMScoreAdjust only when
+# the manager starts, managers start at login and stay up, and a manager at
+# 100 cannot start T3 below 100. Writing the configured value into /proc is
+# what `t3 service protect` does for the same reason.
+t3u_manager_oom() {
+  local unit pid want
+  unit="user@$(id -u "$1").service"
+  pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null)"
+  want="$(systemctl show -p OOMScoreAdjust --value "$unit" 2>/dev/null)"
+  case "$pid:$want" in 0:*|:*|*:) return 0;; esac
+  [ "$(cat "/proc/$pid/oom_score_adj" 2>/dev/null)" = "$want" ] || echo "$want" >"/proc/$pid/oom_score_adj"
 }
 
 # t3u_install_cli <user> <t3 executable>: `t3 install` puts the user's own

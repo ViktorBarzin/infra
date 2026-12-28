@@ -2969,6 +2969,7 @@ install_t3_user_service() {
     bin="$(t3u_staged "$u" "")"
   fi
   [[ -n "$bin" ]] || { log "WARN: no staged t3 release for $u; T3 not installed"; return 0; }
+  t3u_manager_oom "$u" || true
   t3u_install_cli "$u" "$bin" || log "WARN: 't3 install' failed for $u"
   t3u_as "$u" "$(t3u_cli "$u")" service install --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 \
     && log "installed the T3 user service for $u" || log "WARN: 't3 service install' failed for $u"

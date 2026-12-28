@@ -2558,6 +2558,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                         IFS= read -r -N5 magic && [ "$magic" = PGDMP ] && printf '%s' "$magic" && cat
                       } | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"
                     }
+                  elif [ "$db" = technitium ]; then
+                    # dns_logs keeps its definition but not its rows. It is
+                    # Technitium's query log of the last day, an UNLOGGED
+                    # table, and ClickHouse netsec.technitium holds every row
+                    # (ADR-0062). Reading it was most of technitium's dump.
+                    dump() { pg_dump -Fc --exclude-table-data=public.dns_logs -h postgresql.dbaas -U postgres "$db"; }
                   else
                     dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
                   fi

@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 # Checks the infra CI red alert offline:
 #
-#   1. The infra-ci-status poller (stacks/ci-pipeline-health/files/
-#      infra_ci_status.py): red streak, last success and last finish of the
-#      Scheduled runs on repo 1, the metrics it pushes.
+#   1. (The reports each Scheduled run pushes are tested in
+#      scripts/ci-run.test.sh, "status".)
 #   2. The Infra CI alert group in stacks/monitoring (alert_rules/infra-ci.yaml)
 #      passes `promtool check rules` and tests/infra-ci-status/alerts.test.yml:
 #      InfraCIRed fires on 2 red runs or a stack pending over 2 h, not on one
 #      red run; InfraCIScheduledRunMissing fires when no run finished for 2 h;
-#      InfraCIStatusStale fires when the poller stops.
+#      and when the series is missing.
 #   3. shellcheck finds no warning or error in the daily sweep
 #      (stacks/ci-pipeline-health/files/sweep.sh).
 #
-# Needs python3, docker with the prom/prometheus image, and shellcheck.
+# Needs docker with the prom/prometheus image, and shellcheck.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${INFRA_CI_PROM_IMAGE:-prom/prometheus:v3.5.0}"
@@ -20,9 +19,6 @@ FILES="$HERE/stacks/ci-pipeline-health/files"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
-
-# 1. The poller.
-(cd "$FILES" && python3 infra_ci_status_test.py) || { echo "FAIL: infra_ci_status_test.py"; FAILS=$((FAILS + 1)); }
 
 # 2. The rule group is one file of the monitoring stack's alert_rules/.
 . "$HERE/tests/lib/alert-rules.sh"
