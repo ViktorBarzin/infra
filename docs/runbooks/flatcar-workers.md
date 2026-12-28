@@ -6,8 +6,8 @@ Stack: `stacks/k8s-flatcar-workers`. Pilot: `k8s-node6` (VMID 206, 10.0.20.106),
 
 | Disk | Storage | Holds |
 |---|---|---|
-| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | Flatcar (A/B `/usr`), `/etc`, kubelet state, containerd metadata and content store |
-| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted at the containerd snapshotter root, `/var/lib/kubelet/pods` and `/var/log/pods` |
+| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, containerd's database and container records |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes and does not read at boot (`local.data_binds`): image layers, pulled layers before unpack, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths |
 
 The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
 
@@ -16,6 +16,15 @@ The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB).
 - **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
 - **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
 - **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+
+## SSD writes
+
+The SSD holds every Flatcar worker's OS, so a worker writes there only what it must read back at boot. That is containerd's database, the runtime's container records and the kubelet's state, and they change only when a container starts or stops. Everything else goes to the HDD through `local.data_binds`.
+
+- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h.
+- **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
+- **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./]`, so the mount unit name needs no escaping.
+- **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
 
 ## Build a worker
 

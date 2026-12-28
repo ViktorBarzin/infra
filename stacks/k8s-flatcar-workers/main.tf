@@ -127,7 +127,7 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 5
+      generation = 6
     }
   }
 
@@ -141,6 +141,12 @@ locals {
     # Image layers and container writes. The snapshotter ROOT, not only its
     # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
     "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
+    # containerd's database. It takes about 38 KB of writes per transaction
+    # (bbolt rewrites each changed page's path to the root), several per
+    # container start, stop and layer pulled: most of what was left on the
+    # SSD. containerd reads it at start; containerd-prefetch reads it first in
+    # large requests.
+    "containerd-metadata" = { target = "/var/lib/containerd/io.containerd.metadata.v1.bolt", mode = 457 }
     # Pulled layers, written whole before unpack and deleted after it.
     # Not containerd's tmpmounts: containerd unmounts everything under it at
     # start, the bind included, and systemd then removes the mount point, so
@@ -386,6 +392,11 @@ locals {
             contents = { inline = "[Journal]\nStorage=volatile\nRuntimeMaxUse=200M\nCompress=yes\n" }
           },
           {
+            path     = "/opt/bin/containerd-prefetch"
+            mode     = 493
+            contents = { inline = file("${path.module}/files/containerd-prefetch") }
+          },
+          {
             # A whole file: Flatcar's containerd takes no conf.d drop-ins. The
             # values match playbooks/k8s-node-tuning.yml.
             path = "/etc/containerd/config.toml"
@@ -520,8 +531,13 @@ locals {
                 contents = "[Service]\nExecStart=\nExecStart=/usr/bin/containerd --config /etc/containerd/config.toml\n"
               },
               {
+                # "-": a failed read only costs time, never the start.
+                name     = "30-prefetch.conf"
+                contents = "[Service]\nExecStartPre=-/opt/bin/containerd-prefetch\n"
+              },
+              {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
               },
             ]
           },
