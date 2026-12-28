@@ -166,6 +166,20 @@ steps:
         if [ "$RC" = 10 ]; then echo "Skipped: nothing applied this time (see above)"; exit 0; fi
         [ "$RC" = 0 ] || exit "$RC"
 
+      # ── Helm releases wedged in pending-upgrade ──
+      # A helm upgrade killed mid-flight leaves its release record in
+      # pending-upgrade, and every later apply of that stack fails with
+      # "another operation in progress". scripts/helm-unstick deletes such a
+      # record when it is over 30 minutes old and the release has a deployed
+      # revision to fall back to, in monitoring, crowdsec and nextcloud. It
+      # runs here, holding the apply lock and before the applies, so the
+      # stack behind the wedge applies in this run. A namespace it could not
+      # read turns the run red at the end.
+      - |
+        if ! KUBECONFIG="$PWD/config" bash scripts/helm-unstick; then
+          echo "helm-unstick could not read every namespace" > .unstick_red
+        fi
+
       # ── Detect changed stacks ──
       - |
         PLATFORM_STACKS="dbaas authentik crowdsec monitoring nvidia mailserver cloudflared kyverno metallb redis traefik technitium headscale rbac k8s-portal vaultwarden reverse-proxy metrics-server vpa nfs-csi cnpg sealed-secrets uptime-kuma xray infra-maintenance platform vault reloader descheduler external-secrets"
@@ -753,6 +767,10 @@ steps:
         bash scripts/renovate-rails exit
         if [ -s .jobs_red ]; then
           echo "=== a job could not be planned or started; see the ci-jobs lines above ==="
+          exit 1
+        fi
+        if [ -s .unstick_red ]; then
+          echo "=== $(cat .unstick_red); see the helm-unstick lines above ==="
           exit 1
         fi
 
