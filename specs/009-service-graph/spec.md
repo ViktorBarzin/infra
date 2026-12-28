@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-27
 
-**Status**: Approved (design settled with Viktor in the grilling session of 2026-12-27; "yes, go build it", with the refresh tied to CI instead of a 5-minute timer)
+**Status**: Approved (design settled with Viktor in the grilling session of 2026-12-27; "yes, go build it", with the refresh tied to CI instead of a 5-minute timer). Built and live 2026-12-28; the eval scored 4 with the graph and 6 without, so under **hook.gated** the hook is off (`docs/benchmarks/service-graph-eval/verdict.md`)
 
 **Input**: User description: "Let's design it first. Ideally agents get this for free without having to know about it explicitly." Decision record: ADR-0065. Terms: `GLOSSARY.md`, section "Service dependency graph".
 

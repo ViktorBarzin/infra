@@ -557,11 +557,12 @@ and `_edges` has no plan at all.
   direct Dependents with their kinds, the count of the rest and of second-hop
   Dependents, and the graph's age. It never blocks. It fetches with
   `If-None-Match` from `$SERVICE_GRAPH_URL` (2 s limit) and keeps the last
-  good copy in `$XDG_CACHE_HOME/agent-hooks/service-graph.json`. **It ships
-  switched off**: its `hooks.json` entry lands only in the commit that records
-  a passing blind eval (`docs/benchmarks/service-graph-eval/`, at least 4 of
-  20 more correct answers with the graph; `eval.threshold`). Until then only
-  the CLI and the prompt section reach agents.
+  good copy in `$XDG_CACHE_HOME/agent-hooks/service-graph.json`. **It is switched
+  off**: its `hooks.json` entry lands only in the commit that records a
+  passing blind eval (`docs/benchmarks/service-graph-eval/`, at least 4 of 20
+  more correct answers with the graph; `eval.threshold`). The 2026-12-28 run
+  scored 4 with the graph and 6 without (`verdict.md`), so only the CLI and the
+  prompt section reach agents.
 
 ## Monitoring & health (infra #61)
 
