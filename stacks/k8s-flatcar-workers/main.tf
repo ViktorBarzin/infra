@@ -27,10 +27,10 @@
 # /run/reboot-required appears, through the kured-sentinel-gate checks.
 #
 # The token (Vault secret/k8s-flatcar-workers pve_api_token, user
-# terraform-workers@pve) has the TFWorkers role on the VMIDs listed in
-# playbooks/pve-host.yml pve_workers_tf_vmids and on the storages and SDN
-# zone this stack uses, nothing else (tag workers-tf). A new worker's VMID is
-# added there first.
+# terraform-workers@pve) has the TFWorkers role on the pool
+# k8s-flatcar-workers, which every worker joins at creation, and on the
+# storages, node and SDN zone this stack uses, nothing else
+# (playbooks/pve-host.yml, tag workers-tf).
 
 # required_providers (vault, proxmoxbpg, kubernetes, ct, random) are generated
 # by this stack's terragrunt.hcl.
@@ -569,7 +569,12 @@ resource "proxmox_virtual_environment_vm" "worker" {
   node_name   = "pve"
   vm_id       = each.value.vmid
   description = "Flatcar Kubernetes worker, generation ${each.value.generation}. Managed by stacks/k8s-flatcar-workers."
-  tags        = ["k8s", "flatcar", "terraform"]
+  # The token's grants are on this pool, not on /vms/<id>: PVE deletes a VM's
+  # /vms/<id> ACLs when it destroys the VM, so a rebuild would lose them.
+  # No `tags`: create_vm checks tag rights on /vms/<id> without looking at the
+  # pool (PVE::GuestHelpers::assert_tag_permissions), so a tagged create gets
+  # 403 (/vms/206, VM.Config.Options) from a pool-scoped token.
+  pool_id = "k8s-flatcar-workers"
 
   on_boot = true
   started = true

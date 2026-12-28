@@ -40,8 +40,6 @@
     # VMIDs stacks/devvm may create (devvm-tf tasks below). 102 joins this list
     # only for the real replacement, after VM 102 is destroyed.
     pve_devvm_tf_vmids: "{{ range(9100, 9110) | list }}"
-    # Flatcar worker VMs stacks/k8s-flatcar-workers may manage (tag workers-tf).
-    pve_workers_tf_vmids: [206]
     # Outgoing mail relay (tasks under "outgoing mail"). Lazy: Vault is read
     # only when a task uses the password.
     pve_mail_relay_password: "{{ (lookup('pipe', 'vault kv get -field=mailserver_accounts secret/platform') | from_json)['info@viktorbarzin.me'] }}"
@@ -1573,18 +1571,22 @@
     # on the ssd VG and image layers on local-lvm (docs/agents/nodes.md,
     # "Flatcar workers"). Its privilege-separated token terraform-workers@pve!tf
     # (Vault secret/k8s-flatcar-workers pve_api_token) has the role TFWorkers on
-    # the worker VMIDs in pve_workers_tf_vmids, the storages the workers use,
-    # the node and the bridge zone, plus TFWorkersStorageConfig on
+    # the pool k8s-flatcar-workers, the storages the workers use, the node and
+    # the bridge zone, plus TFWorkersStorageConfig on
     # /storage/local: bpg reads that storage's config (GET /storage/local) to
     # check it takes snippets, and PVE gates the read behind Datastore.Allocate.
     # That adds no reach: the stack's SSH key (same Vault path) is root on this
     # host, because it uploads the Ignition snippet, which the API cannot.
-    # Rotate the token:
+    # A pool, not /vms/<id>: every VM destroy deletes the ACLs on its
+    # /vms/<id> (PVE::API2::Qemu remove_vm_access), so a per-VMID grant is gone
+    # after the first worker rebuild and the create that follows gets 403.
+    # The stack creates each worker in the pool, and pool members inherit the
+    # pool's ACLs. Rotate the token:
     # `pveum user token remove terraform-workers@pve tf`, then rerun with
     # --tags workers-tf.
-    - name: Read the PVE roles, users and ACLs for the worker token
+    - name: Read the PVE roles, users, ACLs and pools for the worker token
       ansible.builtin.command: "pvesh get {{ item }} --output-format json"
-      loop: [/access/roles, /access/users, /access/acl]
+      loop: [/access/roles, /access/users, /access/acl, /pools]
       register: pve_workers_access
       changed_when: false
       check_mode: false
@@ -1608,6 +1610,7 @@
           - Datastore.AllocateSpace
           - Datastore.AllocateTemplate
           - Datastore.Audit
+          - Pool.Audit
           - SDN.Use
           - Sys.AccessNetwork
           - Sys.Audit
@@ -1624,6 +1627,11 @@
           - VM.Console
           - VM.GuestAgent.Audit
           - VM.PowerMgmt
+      tags: workers-tf
+
+    - name: Create the k8s-flatcar-workers pool
+      ansible.builtin.command: pveum pool add k8s-flatcar-workers --comment "Flatcar k8s workers stacks/k8s-flatcar-workers owns."
+      when: "'k8s-flatcar-workers' not in (pve_workers_access.results[3].stdout | from_json | map(attribute='poolid'))"
       tags: workers-tf
 
     - name: Create the terraform-workers user
@@ -1670,8 +1678,7 @@
         pveum acl modify {{ item.0.path }} --roles {{ item.0.role }}
         {{ '--tokens' if '!' in item.1 else '--users' }} '{{ item.1 }}' --propagate 1
       loop: >-
-        {{ ((pve_workers_tf_vmids | map('regex_replace', '^', '/vms/') | list
-             + ['/storage/local', '/storage/local-lvm', '/storage/ssd', '/nodes/pve', '/sdn/zones/localnetwork'])
+        {{ ((['/pool/k8s-flatcar-workers', '/storage/local', '/storage/local-lvm', '/storage/ssd', '/nodes/pve', '/sdn/zones/localnetwork'])
             | map('community.general.dict_kv', 'path') | map('combine', {'role': 'TFWorkers'}) | list
             + [{'path': '/storage/local', 'role': 'TFWorkersStorageConfig'}])
            | product(['terraform-workers@pve', 'terraform-workers@pve!tf']) | list }}
