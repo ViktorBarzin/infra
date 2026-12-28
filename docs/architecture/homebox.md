@@ -34,6 +34,15 @@ To share one inventory with another person: bind their Authentik group in `authe
 
 The API key in `secret/homebox-agent` belongs to Viktor's own account (created 2026-11-27), so what an agent adds lands in his collection. The key has the same rights as Viktor in Homebox. `HBOX_AUTH_API_KEY_PEPPER` is mixed into every stored key hash: changing the pepper makes every existing key invalid, and a new key must then be created from Viktor's session (Homebox UI, Profile, API keys) and written back to Vault.
 
+The agent key never expires: its `api_keys.expires_at` is NULL. Homebox gives a key created without `expiresAt` a 30-day lifetime, and the first agent key ran out that way. Homebox rejects a key only when `expires_at` is set and in the past. Expired keys are not deleted, so clearing the date brings a key back without a new secret. When you create a replacement key, clear its expiry the same way:
+
+```sh
+kubectl -n dbaas exec pg-cluster-v18-1 -c postgres -- psql -d homebox \
+  -c "update api_keys set expires_at = NULL where name = 'agent (Vault secret/homebox-agent)'"
+```
+
+The pod name is the CNPG primary (`kubectl -n dbaas get cluster`).
+
 Locations and items are both entities. Entity types: `Location` (`isLocation: true`) and `Item`; read their ids from `GET /api/v1/entity-types`. Locations nest through `parentId` (room > shelf > box), and an item sits in a location the same way.
 
 ```sh
