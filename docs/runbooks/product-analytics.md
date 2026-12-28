@@ -50,6 +50,8 @@ Vault `secret/glitchtip` holds `secret_key` and one `dsn_<app>` per project. A D
 
 Vector reads its secrets from files (`/etc/vector/secrets`, the mounted `rybbit-secrets`) through its `directory` secret backend. Vector 0.61 does not expand environment variables in its config unless it is started with `--dangerously-allow-env-var-interpolation`, and it sends an unexpanded reference as literal text. On 2026-11-09 that made ClickHouse answer 401, and made Rybbit treat the pipeline as keyless and drop its events as bots while still answering 200.
 
+Vector's `segment_in` source has end-to-end acknowledgements on: it answers a `/_t/e/` request only after every sink has delivered the request's events, so the SDK retries what was lost. A request therefore takes at least the `raw_events` (ClickHouse) batch timeout, which is 0.5 s; at 5 s, every request took 5-7 s and fired `IngressTTFBCritical` on `rybbit-ingest-path-7aa04bba…`. While ClickHouse or Rybbit is down, requests hang until Traefik answers 504 (seen 2026-12-28 19:00-20:10, when ClickHouse was preempted for memory and Rybbit crashlooped without it); that clears by itself once both are back.
+
 ## Add an Instrumented app
 
 1. Add a Write key: `vault kv patch secret/rybbit write_keys='{"tv":"...","<app>":"<openssl rand -hex 16>"}'`. Keep the existing keys in the JSON.
