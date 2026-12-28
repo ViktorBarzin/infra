@@ -56,7 +56,6 @@ module.exports = {
     { repository: 'viktor/immich-memories', baseBranchPatterns: ['master'] },
     { repository: 'viktor/immich-rate', baseBranchPatterns: ['master'] },
     { repository: 'viktor/infra-map', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/interview-prep-app', baseBranchPatterns: ['master'] },
     { repository: 'viktor/kms-website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/learning', baseBranchPatterns: ['master'] },
     { repository: 'viktor/nextcloud-todos', baseBranchPatterns: ['master'] },

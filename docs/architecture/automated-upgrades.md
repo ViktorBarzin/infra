@@ -89,18 +89,17 @@ Viktor's decision of 2026-12-08 lifted the rule of 2026-11-10 that automation le
 - **Packages a Dockerfile installs.** Most bases do not carry the vulnerable package themselves: `python:3.12-slim` has no `libbrotli1`, and the image gets it from its own `apt-get install`. A rebuild on a new base digest re-runs that layer and takes the archive's current version. A rebuild on an unchanged base can reuse the cached layer from `cache-from: type=gha`; to force fresh layers once, delete the repo's GitHub Actions caches (`gh cache delete --all -R ViktorBarzin/<repo>`) before the build.
 - **Rolling.** A rebuild deploys the way the image always does: the app's deploy pipeline, or the next CronJob pull of `:latest`. `chrome-service-browser` is pinned by commit SHA in `stacks/chrome-service/pool.tf` and `files/broker/worker_pod.json` (which `stacks/chrome-emo` reads), so a rebuild rolls only with a second commit that moves both.
 
-Three repos were GitHub-canonical and so out of reach of the Forgejo Renovate job: insta2spotify, interview-prep-app and learning. On 2026-12-08 they moved to Forgejo canonical with a push mirror to GitHub (ADR-0003). Forgejo's push mirror deletes refs outside `refs/heads` and `refs/tags` on GitHub, such as insta2spotify's `refs/dolt/data`; Forgejo keeps them.
+Two repos were GitHub-canonical and so out of reach of the Forgejo Renovate job: insta2spotify and learning. On 2026-12-08 they moved to Forgejo canonical with a push mirror to GitHub (ADR-0003). Forgejo's push mirror deletes refs outside `refs/heads` and `refs/tags` on GitHub, such as insta2spotify's `refs/dolt/data`; Forgejo keeps them.
 
 ## First-party images Keel used to deploy
 
 Keel was the only rollout for seven first-party apps until it was parked. Each build workflow now ends by triggering one shared Woodpecker pipeline, `.woodpecker/first-party-deploy.yml` (manual event, `PIPELINE=first-party-deploy`, on Woodpecker repo 1, the infra GitHub mirror), which runs `scripts/first-party-deploy.sh`. The trigger names the app and the tag; the script maps the app to its namespace, Deployments and containers and runs `kubectl set image`, then `rollout status`. Each Deployment keeps its image under `ignore_changes` as `# CI_SETS_IMAGE`, and the Terraform value is the build that was running on 2026-10-12, used only on a recreate.
 
-The pipeline lives in infra, rather than as a `.woodpecker/deploy.yml` in each app repo (the `offinfra-onboard` layout), because four of the apps build from this repo and the other three had no Woodpecker registration of their own (interview-prep-app and learning were GitHub-canonical until 2026-12-08).
+The pipeline lives in infra, rather than as a `.woodpecker/deploy.yml` in each app repo (the `offinfra-onboard` layout), because four of the apps build from this repo and the other two had no Woodpecker registration of their own (learning was GitHub-canonical until 2026-12-08).
 
 | App | Image | Build workflow | Tag it deploys |
 |---|---|---|---|
 | excalidraw | `ghcr.io/viktorbarzin/excalidraw-library` | infra `.github/workflows/build-excalidraw.yml` | commit SHA |
-| interview-prep-app | `ghcr.io/viktorbarzin/interview-prep-app` | Forgejo `viktor/interview-prep-app` (mirrored to `ViktorBarzin/interview-prep-app` since 2026-12-08) `.github/workflows/build.yml` | commit SHA |
 | k8s-portal | `ghcr.io/viktorbarzin/k8s-portal` | infra `.github/workflows/build-k8s-portal.yml` | commit SHA |
 | learning | `ghcr.io/viktorbarzin/learning` | Forgejo `viktor/learning` (mirrored to `ViktorBarzin/learning` since 2026-12-08) `.github/workflows/build.yml` | commit SHA (the `v<version>` tag is still pushed) |
 | pages-publish | `ghcr.io/viktorbarzin/pages-publish` | infra `.github/workflows/build-pages-publish.yml` | commit SHA |

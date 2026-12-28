@@ -91,9 +91,6 @@ locals {
     # reference the cloned ghcr-credentials secret). The gluetun + noVNC images
     # are public. Design: docs/plans/2026-07-24-geo-browser-nordvpn-design.md
     "proxy",
-    # interview-prep-app: PRIVATE ghcr.io/viktorbarzin/interview-prep-app
-    # (static SvelteKit interview-prep PWA). Deployment references the cloned secret.
-    "interview-prep-app",
     # learning: PRIVATE ghcr.io/viktorbarzin/learning (Learn PWA — the /teach
     # skill's app; the image bakes personal content, so it stays private).
     "learning",
@@ -184,5 +181,3 @@ resource "kubectl_manifest" "sync_ghcr_credentials" {
   ]
 }
 
-# re-fire 2026-07-25: ensure the interview-prep-app allowlist entry is applied
-# (prior pipeline superseded before apply).

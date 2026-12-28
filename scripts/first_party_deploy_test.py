@@ -63,7 +63,6 @@ def run(env_vars):
 class SingleContainerApps(unittest.TestCase):
     CASES = {
         "excalidraw": ("excalidraw", "excalidraw", "excalidraw", "excalidraw-library"),
-        "interview-prep-app": ("interview-prep-app", "interview-prep-app", "interview-prep-app", "interview-prep-app"),
         "k8s-portal": ("k8s-portal", "k8s-portal", "portal", "k8s-portal"),
         "learning": ("learning", "learning", "learning", "learning"),
         "pages-publish": ("pages-publish", "pages-publish", "pages-publish", "pages-publish"),

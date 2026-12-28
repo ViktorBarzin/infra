@@ -45,8 +45,6 @@ g=ghcr.io/viktorbarzin
 case "$app" in
   excalidraw)
     targets="excalidraw excalidraw excalidraw=$g/excalidraw-library:$ref" ;;
-  interview-prep-app)
-    targets="interview-prep-app interview-prep-app interview-prep-app=$g/interview-prep-app:$ref" ;;
   k8s-portal)
     targets="k8s-portal k8s-portal portal=$g/k8s-portal:$ref" ;;
   learning)

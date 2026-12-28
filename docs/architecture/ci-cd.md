@@ -209,7 +209,7 @@ reconciled — the workflows were added to the GitHub lineage via PR):
 | excalidraw-library | `build-excalidraw.yml` | private `ghcr.io/viktorbarzin/excalidraw-library`, deployed by `.woodpecker/first-party-deploy.yml` (DockerHub `:v4` frozen as rollback) |
 | pages-publish | `build-pages-publish.yml` | private `ghcr.io/viktorbarzin/pages-publish`, deployed by `.woodpecker/first-party-deploy.yml` |
 
-The infra-built apps above, plus interview-prep-app, learning and trading-bot
+The infra-built apps above, plus learning and trading-bot
 (whose repos have no Woodpecker registration of their own), deploy through one
 shared manual pipeline on Woodpecker repo 1: the build POSTs
 `{"PIPELINE":"first-party-deploy","APP":"<app>","IMAGE_TAG":"<tag>"}` and

@@ -964,7 +964,7 @@ locals {
     "viktorbarzin.me", "www.viktorbarzin.me", "tv.viktorbarzin.me", "f1.viktorbarzin.me",
     "tripit.viktorbarzin.me", "tripit-api.viktorbarzin.me", "health.viktorbarzin.me", "health-api.viktorbarzin.me",
     "offline-reader.viktorbarzin.me", "learn.viktorbarzin.me",
-    "interview-prep.viktorbarzin.me", "priority-pass.viktorbarzin.me", "vpn.viktorbarzin.me",
+    "priority-pass.viktorbarzin.me", "vpn.viktorbarzin.me",
     "plotting-book.viktorbarzin.me", "wrongmove.viktorbarzin.me", "kms.viktorbarzin.me",
     "tasks.viktorbarzin.me", "alexa-assistant.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
     "pages.viktorbarzin.me", "pages-publish.viktorbarzin.me",
