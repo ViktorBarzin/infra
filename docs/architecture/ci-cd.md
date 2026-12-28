@@ -979,10 +979,14 @@ to the private ones before comparing against 2,000.
 when:
   event: manual
 
+# The deploy step only runs kubectl, so the pipeline clones nothing.
+skip_clone: true
+
 steps:
   deploy:
     image: bitnami/kubectl:latest   # runs as ci-deploy-<ns> (stacks/woodpecker/repo-accounts.tf)
     commands:
+      - '[ -n "$IMAGE_TAG" ] || (echo ''IMAGE_TAG not set: refusing to deploy''; exit 1)'
       - "kubectl set image deployment/app app=${IMAGE_NAME}:${IMAGE_TAG} -n <ns>"
       - "kubectl rollout status deployment/app -n <ns> --timeout=300s"
   notify:
@@ -991,6 +995,14 @@ steps:
       # Failure-only (2026-07-02 policy): CI notifies about failed runs only.
       status: [failure]
 ```
+
+The deploy reads nothing from the repo, so it clones nothing, and the
+`IMAGE_TAG` check is the deploy step's first command, not a step of its own. A
+deploy runs three pods: the deploy step and the two local-path helpers of the
+workspace volume. With a clone and a separate check it ran five, each costing
+about 1,000 disk writes on a CI node. The templates (`app-kit`'s
+`template/.woodpecker/deploy.yml`, exported to `app-template`, and
+`scripts/offinfra-templates/deploy.yml.tmpl`) generate this shape.
 
 ### CI/CD secrets sync
 
