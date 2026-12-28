@@ -110,6 +110,19 @@ printf 'Number of files: 3\nLiteral data: 1,234,567 bytes\nMatched data: 0 bytes
 printf '>f+++++++++ a\n' >"$WORK/stats"
 [ -z "$(rsync_literal_bytes "$WORK/stats")" ] && ok "rsync stats: none after a kill" || bad "rsync stats: invented $(rsync_literal_bytes "$WORK/stats")"
 
+# Nextcloud's copy leaves out what Nextcloud rebuilds: the app code in html/
+# (the image reinstalls it) and the preview thumbnails, 136k of its 155k
+# files, which took 406 s to walk on 2026-12-28 for 0 changed bytes. Run
+# through real rsync so the patterns are checked, with an old copy of the
+# excluded files already in the destination.
+N=$WORK/nc; mkdir -p "$N/src/html/apps" "$N/src/data/appdata_oc1/preview/1" "$N/src/data/admin/files" "$N/src/config" "$N/dst/html"
+touch "$N/src/html/apps/a.php" "$N/src/data/appdata_oc1/preview/1/p.jpg" "$N/src/data/admin/files/doc.txt" "$N/src/config/config.php" "$N/dst/html/old.php"
+mapfile -t filt < <(pvc_rsync_filters nextcloud/nextcloud-data-encrypted)
+rsync -a --delete "${filt[@]}" "$N/src/" "$N/dst/"
+[ -f "$N/dst/data/admin/files/doc.txt" ] && [ -f "$N/dst/config/config.php" ] && ok "nextcloud: files and config copied" || bad "nextcloud: user files missing: $(cd "$N/dst" && find . -type f)"
+[ ! -e "$N/dst/html" ] && [ ! -e "$N/dst/data/appdata_oc1/preview" ] && ok "nextcloud: html and previews left out, old copies removed" || bad "nextcloud: excluded paths copied: $(cd "$N/dst" && find . -type f)"
+[ -z "$(pvc_rsync_filters forgejo/forgejo-data-encrypted)" ] && ok "other volumes: no filters" || bad "forgejo filters: $(pvc_rsync_filters forgejo/forgejo-data-encrypted)"
+
 # --- The whole script, against stubs -----------------------------------
 # A host with three PVC origins: A has a snapshot from this run, B's
 # snapshot failed in this run, and C (an excluded cache) only has a
@@ -149,8 +162,10 @@ dev=\${@: -2:1}; mnt=\${@: -1}
 case "\$dev" in /dev/mapper/*) dev=luks ;; esac
 [ -d "$E/fix/\$(basename "\$dev")" ] || exit 32
 cp -a "$E/fix/\$(basename "\$dev")/." "\$mnt/"
-# A torn file on a noload mount: there, but unreadable.
-[ ! -e "\$mnt/torn" ] || chmod 000 "\$mnt/torn"
+# A file written just before the snapshot: unreadable when the ext4 journal
+# is not replayed (noload), fine once it is. "bad" is unreadable either way.
+case " \$* " in *noload*) [ ! -e "\$mnt/torn" ] || chmod 000 "\$mnt/torn" ;; esac
+[ ! -e "\$mnt/bad" ] || chmod 000 "\$mnt/bad"
 STUB
 cat >"$E/bin/umount" <<STUB
 #!/bin/bash
@@ -172,7 +187,8 @@ exec /usr/bin/rsync "$@"
 STUB
 printf '#!/bin/bash\n[ -n "${LUKS:-}" ] && echo crypto_LUKS\n' >"$E/bin/blkid"
 printf '#!/bin/bash\nexit 1\n' >"$E/bin/scp"
-for c in cryptsetup systemctl lvm-pvc-snapshot; do printf '#!/bin/bash\nexit 0\n' >"$E/bin/$c"; done
+for c in systemctl lvm-pvc-snapshot; do printf '#!/bin/bash\nexit 0\n' >"$E/bin/$c"; done
+printf '#!/bin/bash\necho "cryptsetup $*" >>"%s/calls"\n' "$E" >"$E/bin/cryptsetup"
 printf '#!/bin/bash\necho /srv/nfs\n' >"$E/bin/exportfs"
 chmod +x "$E/bin"/*
 
@@ -223,11 +239,22 @@ printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\nend\t0\n' "$TS" "$(date +%
 backup; rc=$?
 [ "$rc" = 1 ] && grep -q 'no volumes' "$E/log" && ok "e2e: an empty inventory fails the run" || bad "e2e: empty inventory rc=$rc $(grep -i -E 'inventory|volume' "$E/log")"
 
-# A LUKS volume whose noload mount has a file rsync cannot read (rc 23):
-# the copy is partial, not OK. Until 2026-12-27 it counted as OK.
+# A LUKS volume with a file written just before the snapshot. Opened
+# read-only and mounted noload, the journal was not replayed and rsync could
+# not read the file: Redis's acl/users.acl, "Structure needs cleaning",
+# partial on 12-13, 12-16, 12-18, 12-24 and 12-28. Opened read-write, the
+# mount replays the journal, as it does for the unencrypted volumes.
 mkdir -p "$E/fix/luks"; echo ok >"$E/fix/luks/fine"; echo x >"$E/fix/luks/torn"
 : >"$E/key"
 inventory "$(date +%s)" >"$E/inventory"
+LUKS=1 backup
+grep -q -E "pvc demo/a: result=ok " "$E/log" && ok "e2e: a LUKS file written before the snapshot is copied" || bad "e2e: torn LUKS file: $(grep 'demo/a' "$E/log")"
+grep '^cryptsetup open' "$E/calls" | grep -q -- --readonly && bad "e2e: LUKS snapshot opened read-only" || ok "e2e: LUKS snapshot opened read-write"
+grep '^mount ' "$E/calls" | grep -q noload && bad "e2e: mounted noload: $(grep '^mount ' "$E/calls")" || ok "e2e: the mount replays the journal"
+
+# A LUKS volume with a file rsync cannot read at all (rc 23): the copy is
+# partial, not OK. Until 2026-12-27 it counted as OK.
+rm "$E/fix/luks/torn"; echo x >"$E/fix/luks/bad"
 LUKS=1 backup; rc=$?
 [ "$(metric daily_backup_pvc_partial)" = 1 ] && [ "$(metric daily_backup_pvc_ok)" = 0 ] \
   && ok "e2e: a partial LUKS copy counts as partial, not OK" || bad "e2e: partial=$(metric daily_backup_pvc_partial) ok=$(metric daily_backup_pvc_ok) $(grep 'pvc demo/a' "$E/log")"
