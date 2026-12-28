@@ -157,6 +157,7 @@ cutover() {
       LOG "[dry-run] would write $(t3u_dropin_file "$u") (port $port), run 't3 install' and 't3 service install' as $u"
     else
       t3u_write_dropin "$u" "$port" >/dev/null || { fail "$u" "could not write the drop-in"; return 1; }
+      t3u_manager_oom "$u"
       t3u_install_cli "$u" "$bin" || { fail "$u" "'t3 install' failed"; return 1; }
       LOG "installing the user service for $u"
       t3u_as "$u" "$(t3u_cli "$u")" service install --base-dir "$(t3u_home "$u")/.t3" || { fail "$u" "'t3 service install' failed"; return 1; }
