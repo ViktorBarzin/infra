@@ -542,8 +542,10 @@ Each run:
 1. Takes the base from the marker, which must be an ancestor of the master it
    checked out (`ci-apply-marker base none`): with no usable marker the run
    fails instead of guessing. The clone is shallow, so it fetches more of
-   master to find `sha`. If the Kubernetes API does not answer or a fetch
-   fails, the step fails too.
+   master until `sha` is an ancestor, not only until git has `sha`: the
+   mirror clone can already hold `sha` while the depth-2 fetch of Forgejo
+   master makes a commit between them a boundary. If the Kubernetes API does
+   not answer or a fetch fails, the step fails too.
 2. Lists the changed files as the tree diff plus every file a commit in the
    range touched (`git log --no-merges --name-only`), so a stack that a killed
    pipeline applied and a later commit put back is applied again. It first

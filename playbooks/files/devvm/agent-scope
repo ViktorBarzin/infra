@@ -28,7 +28,8 @@
 #
 # The scope keeps what the per-command scope had: IOWeight=50 (iocost serves a
 # person's pane, weight 100, first), and from
-# /etc/systemd/user/scope.d/50-devvm-pane-cap.conf MemoryMax=6G and
+# /etc/systemd/user/scope.d/50-devvm-pane-cap.conf and
+# /etc/systemd/user/claude-.scope.d/60-agent-conversation-cap.conf MemoryMax=12G and
 # OOMPolicy=continue. The agent process itself stays outside, so a command
 # that fills the cap loses its largest process, never the conversation. The cap
 # is now shared by the conversation's commands, background ones included.

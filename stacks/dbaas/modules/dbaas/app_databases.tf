@@ -113,6 +113,13 @@ locals {
     # (pool 4 + LISTEN), the migrate init container 1 and the worker 3
     # (JOB_POOL_MAX).
     jobs = { connection_limit = 10 }
+    # chess-coach (TanStack Start web app, pg-boss jobs pod and a Python
+    # Stockfish worker, Forgejo viktor/chess-coach, stacks/chess-coach).
+    # connection_limit 20 covers the peak of 15: the web pod 5 (pool 4 +
+    # LISTEN), the migrate init container 1, the jobs pod 4 (JOB_POOL_MAX) and
+    # the engine 5 (4 Stockfish workers + 1 heartbeat and sweep), with headroom
+    # for a Recreate rollout whose old pod is still closing its connections.
+    chess_coach = { connection_limit = 20 }
     # The seven apps that move here from the shared MySQL
     # (docs/plans/2026-12-26-mysql-to-postgres-plan.md). Each limit covers the
     # app's peak during a rollout: Nextcloud's 30 Apache workers plus cron,

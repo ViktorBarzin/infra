@@ -44,6 +44,8 @@ variable "pg_app_roles" {
     basket    = { username = "basket", rotation_schedule = "5 10 * * TUE", rotation_window = 3600 }
     # The app and its worker (stacks/jobs): one slot, one restart.
     jobs = { username = "jobs", rotation_schedule = "36 10 * * TUE", rotation_window = 3600 }
+    # Chess Coach web, jobs and engine (stacks/chess-coach): one slot.
+    chess-coach = { username = "chess_coach", rotation_schedule = "11 10 * * TUE", rotation_window = 3600 }
     # Apps moving from MySQL (plan 2026-12-26). Each takes its old mysql-<app>
     # slot, so the app restarts once; Forgejo and Roundcube had no MySQL role
     # and take free slots.

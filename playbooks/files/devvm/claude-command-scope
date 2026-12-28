@@ -10,7 +10,7 @@
 # So the commands Claude runs go into a systemd scope of their own, one per
 # conversation: agent-scope names it claude-<CLAUDE_CODE_SESSION_ID>.scope, the
 # first command creates it and later ones join it. The user scope drop-in
-# (/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives it a 6G cap, memory
+# (/etc/systemd/user/claude-.scope.d/60-agent-conversation-cap.conf) gives it a 12G cap, memory
 # the commands allocate or write to tmpfs is charged there, and a command that
 # fills the scope loses its own processes, not the conversation. One scope per
 # command, as until 2026-12-28, left the page cache those commands read charged

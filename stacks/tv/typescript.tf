@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "5009a822"
+  default = "a5d286f5"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -221,16 +221,22 @@ locals {
   # Two Relays, as there were two Edges: one keeps serving while the other
   # rolls, drains or is OOM-killed, and they share reads through the peer
   # ring (tv-relay-peers).
+  # Two Gateways on two nodes, for the same reason: on 2026-12-28 a drain of
+  # k8s-node5 moved the one Gateway to a freshly rebuilt node that pulled the
+  # image for minutes, and the website and the TV app were down during the
+  # evening news. Gateway jobs run on every pod (placement "gateway") and
+  # notices reach every Gateway through Redis (server/roles/gateway/src/
+  # notices/fanout.ts), so a second pod needs no change in the code.
   ts_roles = {
-    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
-    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2 }
-    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 2, spread = true }
+    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2, spread = false }
+    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1, spread = false }
     # RollingUpdate, new pod first: the old pod's preStop hands each ladder
     # to the new one (tv server/roles/transcoder/src/handover.ts), so a
     # viewer sees one splice. The surge pod holds a second gpumem seat for
     # the length of the roll.
-    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
-    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1, spread = false }
+    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1, spread = false }
   }
 
   # The selector of each Deployment. The two renamed on 2026-12-08 add their
@@ -287,6 +293,19 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         termination_grace_period_seconds = local.ts_stop[each.key].grace
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
+        # A role with spread keeps its pods on different nodes, so one node
+        # going away leaves one serving.
+        dynamic "topology_spread_constraint" {
+          for_each = each.value.spread ? [1] : []
+          content {
+            max_skew           = 1
+            topology_key       = "kubernetes.io/hostname"
+            when_unsatisfiable = "DoNotSchedule"
+            label_selector {
+              match_labels = local.ts_selectors[each.key]
+            }
+          }
+        }
         # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
         # the Transcoder its restart group's -gpu class, which outranks the
         # emulator's nice-to-have, so a surge pod that finds node1 short of
@@ -502,6 +521,21 @@ resource "kubernetes_pod_disruption_budget_v1" "tv_relay" {
     min_available = "1"
     selector {
       match_labels = local.ts_labels.relay
+    }
+  }
+}
+
+# Keeps one Gateway serving through a node drain: the website, the API
+# contract and sign-in all go through it.
+resource "kubernetes_pod_disruption_budget_v1" "tv_gateway" {
+  metadata {
+    name      = "tv-gateway"
+    namespace = local.tv_namespace
+  }
+  spec {
+    min_available = "1"
+    selector {
+      match_labels = local.ts_labels.gateway
     }
   }
 }

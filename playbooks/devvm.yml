@@ -57,11 +57,6 @@
 
   vars:
     workstation_dir: "{{ playbook_dir }}/../scripts/workstation"
-    # The build gate is off until it holds a command without SIGSTOP: agent
-    # shells run with job control on (Claude Code's bash snapshot sets
-    # `set -o monitor`), so bash saw every held python, node, go or bun step
-    # as a stopped job and moved on without it (infra#359, 2026-12-28).
-    devvm_build_gate_enabled: false
     node_major: 22
     # kubectl's apt repo is per minor (pkgs.k8s.io/core:/stable:/v<minor>).
     # The key checksum is of that path's Release.key.
@@ -4619,7 +4614,27 @@
         src: files/devvm/50-devvm-pane-cap.conf.j2
         dest: /etc/systemd/user/scope.d/50-devvm-pane-cap.conf
         mode: "0644"
-      notify: reload systemd
+      notify: reload user managers
+
+    # A prefix drop-in (claude-.scope.d) applies to every unit whose name
+    # starts with claude-, so this reaches agent conversation scopes and not
+    # people's panes. Check: systemctl --user show claude-<id>.scope -p MemoryMax
+    - name: Make the agent conversation scope drop-in directories
+      tags: [conversation-cap]
+      ansible.builtin.file:
+        path: "/etc/systemd/user/{{ item }}-.scope.d"
+        state: directory
+        mode: "0755"
+      loop: [claude, pi]
+
+    - name: Give agent conversation scopes a larger cap than a pane
+      tags: [conversation-cap]
+      ansible.builtin.copy:
+        src: files/devvm/60-agent-conversation-cap.conf
+        dest: "/etc/systemd/user/{{ item }}-.scope.d/60-agent-conversation-cap.conf"
+        mode: "0644"
+      loop: [claude, pi]
+      notify: reload user managers
 
     - name: Give system.slice a priority edge
       ansible.builtin.copy:
@@ -4872,12 +4887,12 @@
 
     # In --check the unit file is not written, so systemd cannot find a unit
     # that this run would install.
-    - name: Enable or disable the build gate (devvm_build_gate_enabled)
+    - name: Enable the build gate
       tags: [build-gate]
       ansible.builtin.systemd_service:
         name: build-gate.service
-        enabled: "{{ devvm_build_gate_enabled }}"
-        state: "{{ 'started' if devvm_build_gate_enabled else 'stopped' }}"
+        enabled: true
+        state: started
         daemon_reload: true
       when: not (ansible_check_mode and devvm_build_gate_unit.changed)
 
@@ -6950,7 +6965,7 @@
         name: build-gate
         state: restarted
         daemon_reload: true
-      when: devvm_build_gate_enabled and not (ansible_check_mode and devvm_build_gate_unit.changed)
+      when: not (ansible_check_mode and devvm_build_gate_unit.changed)
 
     # DefaultIOAccounting is a manager-level setting, so a reload is not
     # enough: systemd has to re-execute to pick it up. It is a re-exec of PID 1
@@ -7000,6 +7015,21 @@
     - name: reload systemd
       ansible.builtin.systemd_service:
         daemon_reload: true
+
+    # A drop-in under /etc/systemd/user reaches a running user manager only
+    # after that manager's own daemon-reload; the system reload above does not
+    # do it. Until 2026-12-28 nothing did, so a changed scope cap applied only
+    # once a user's manager restarted. The reload re-applies the cap to scopes
+    # that are already running.
+    - name: reload user managers
+      ansible.builtin.shell: |
+        set -eu
+        for unit in $(systemctl list-units --type=service --state=running --no-legend --plain 'user@*.service' | awk '{print $1}'); do
+          uid=${unit#user@}; uid=${uid%.service}
+          name=$(getent passwd "$uid" | cut -d: -f1)
+          [ -n "$name" ] && systemctl --user -M "$name@" daemon-reload
+        done
+      changed_when: true
 
     # Defined after "reload systemd", so a changed unit file is loaded first.
     # Only when the proxy script itself changed, not another helper in the same

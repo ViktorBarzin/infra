@@ -2,8 +2,8 @@
 
 Full sources: `docs/plans/2026-12-27-devvm-build-gate-research.md` (harness options, fanotify) and `docs/plans/2026-12-27-build-gate-bpf-research.md` (BPF, kernel citations). This file records the decisions.
 
-## Way in: BPF exec tracepoint with a SIGSTOP hold
-- **Decision**: `tp_btf/sched_process_exec` plus `bpf_send_signal(SIGSTOP)`.
+## Way in: BPF exec tracepoint, hold with the cgroup freezer
+- **Decision** (revised 2026-12-28): `tp_btf/sched_process_exec` reports the candidate; the daemon freezes a waiter in a child cgroup of its own. The first build used `bpf_send_signal(SIGSTOP)`; a job-control parent shell reports a stopped child and moves on (exit 147), which broke agents' commands (infra#359). A frozen child is not reported; checked on the devvm, kernel 6.8 (`freezer_test.go`).
 - **Rationale**: a tracing program cannot block exec; the stop lands before the new image's first instruction; fatal signals still kill a held process; no reboot (BTF present, lockdown none).
 - **Alternatives**: fanotify `FAN_OPEN_EXEC_PERM` (a dead or dumping listener can deny every exec on the box); BPF LSM (needs `lsm=bpf` and a reboot, and can only deny); PATH shims (Claude's shell snapshot re-exports `PATH` after the wrapper, verified 2026-12-27); cgroup freezer holds (migration cost, loses the pane memory cap).
 
@@ -17,7 +17,7 @@ Full sources: `docs/plans/2026-12-27-devvm-build-gate-research.md` (harness opti
 - **Rationale**: survives `setsid`, double fork, reparenting and Gradle daemons; programs cannot set or copy it, so it is no bypass. Setting it only at admission means a light command that matched a candidate comm never lets its children through. The pgid rule prevents a pipeline of two heavy commands from deadlocking on its own pipe.
 
 ## Worker caps by CPU affinity
-- **Decision**: on admission, `sched_setaffinity` of the still-stopped, single-threaded process to its slot's 4 CPUs; children inherit it.
+- **Decision**: on admission, `sched_setaffinity` of every thread in the admitted command's tree to its slot's 4 CPUs; children inherit it.
 - **Rationale**: measured 2026-12-27 under `taskset -c 0-3`: Go `runtime.NumCPU` 4, JVM `availableProcessors` 4, Node `os.availableParallelism()` 4. Current jest-config and vitest size their pools with `availableParallelism()` (read from the npm tarballs). Go's default `-p` is GOMAXPROCS; Gradle's default workers is the processor count.
 - **Alternatives**: env vars or flags per tool (needs every harness to set them; Codex has no wrapper; jest has no env var).
 

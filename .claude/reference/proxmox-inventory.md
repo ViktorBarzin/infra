@@ -87,7 +87,7 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 ## Network Bridges
 - **vmbr0**: Physical bridge on `eno1`, IP `192.168.1.127/24` — physical/home network
 - **vmbr1**: Internal-only bridge, VLAN-aware — VLAN 10 (management) and VLAN 20 (kubernetes)
-- **vmbr1.20**: the host's own VLAN 20 leg, `10.0.20.3/24`, IPv6 off, no gateway (since 2026-12-15, `playbooks/pve-host.yml` tag `vlan20`). Every VLAN 20 host routes `192.168.1.127/32` via it (Kea option 121 for DHCP hosts, `playbooks/vlan20-nfs-route.yml` for node4, node5 and the registry), so NFS does not cross OPNsense. Since 2026-12-16 (ADR-0049) the host routes 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs via `10.0.20.1` on this leg (tags `routes`, `vlan20`), and OPNsense routes `192.168.1.127/32` back via `10.0.20.3`
+- **vmbr1.20**: the host's own VLAN 20 leg, `10.0.20.3/24`, IPv6 off, no gateway (since 2026-12-15, `playbooks/pve-host.yml` tag `vlan20`). Every VLAN 20 host routes `192.168.1.127/32` via it (Kea option 121 for DHCP hosts, `playbooks/vlan20-nfs-route.yml` for node4 and the registry, the Flatcar workers' own networkd unit for node3, node5 and node6), so NFS does not cross OPNsense. Since 2026-12-16 (ADR-0049) the host routes 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs via `10.0.20.1` on this leg (tags `routes`, `vlan20`), and OPNsense routes `192.168.1.127/32` back via `10.0.20.3`
 
 ## VM Inventory
 
@@ -102,7 +102,7 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 | 202 | k8s-node2 | running | 8 | 32GB | vmbr1:vlan20 | 256G | Worker |
 | 203 | k8s-node3 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.103) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 204 | k8s-node4 | running | 8 | 32GB | vmbr1:vlan20 | 256G | Worker |
-| 205 | k8s-node5 | running | 8 | 32GB | vmbr1:vlan20 | 256G | Worker (10.0.20.105, joined 2026-05-26) |
+| 205 | k8s-node5 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.105) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 206 | k8s-node6 | running | 8 | 16GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker pilot since 2026-12-28 (10.0.20.106), `stacks/k8s-flatcar-workers`, pool `k8s-flatcar-workers`: OS on the `ssd` VG, image layers and pod data on `local-lvm` with no discard. Rebuilt, not edited: `docs/runbooks/flatcar-workers.md`. The earlier Ubuntu k8s-node6 on this VMID was destroyed 2026-07-18 after it zombie-rejoined (`docs/post-mortems/2026-07-18-sofia-power-outage-unclean-shutdown.md`). |
 | 220 | docker-registry | running | 4 | 4GB | vmbr1:vlan20 | 64G | MAC DE:AD:BE:EF:22:22 (10.0.20.10) |
 | 300 | Windows10 | running | 16 | 12GB | vmbr0 | 160G | Shared Win10 Pro VM (192.168.1.230): Emo's apps, the Viber relay, and the Windows T3 linked environments (ADR-0054, `docs/architecture/t3-windows.md`). Not Terraform-managed. Disk grown 100G->160G online and C: extended, RAM 8->12 GB, both 2026-12-22 (memory hotplug is off, so a RAM change needs a Proxmox stop/start). Restart steps: `scripts/windows-t3-deploy.py before-restart` / `after-restart`. Since 2026-12-23 an Ansible host (ADR-0056): `playbooks/vm300.yml` over OpenSSH from the devvm, nightly restic backup to `vm300-rest-server` on this host (`docs/runbooks/vm300-restore.md`), windows_exporter on :9182, alerts group "VM 300". |

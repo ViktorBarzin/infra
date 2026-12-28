@@ -169,6 +169,16 @@ locals {
       roles      = ["gateway"]
       generation = 1
     }
+    "k8s-node5" = {
+      vmid       = 205
+      ipv4       = "10.0.20.105"
+      ipv6       = "2001:470:5a7f:20::105"
+      mac        = "BC:24:11:51:15:46"
+      cores      = 8
+      memory_mb  = 32768
+      roles      = ["gateway", "ci"]
+      generation = 1
+    }
     "k8s-node6" = {
       vmid       = 206
       ipv4       = "10.0.20.106"

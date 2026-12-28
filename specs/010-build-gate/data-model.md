@@ -34,18 +34,18 @@
 ## State transitions
 
 ```text
-exec candidate ─► held (SIGSTOP in kernel)
-held ─► classify light ─► resumed, no record
-held ─► same pgid as a holder or holder ancestor ─► nested: job mark, holder's CPUs, resumed
+exec candidate ─► held (reported by the kernel, still running)
+held ─► classify light ─► no record
+held ─► same pgid as a holder or holder ancestor ─► nested: job mark, holder's CPUs
 held ─► heavy, no holders ─► Holder
-held ─► heavy, slot usable, PSI < 40 ─► Holder (job mark, affinity, SIGCONT)
-held ─► heavy, otherwise ─► Waiter (notice)
+held ─► heavy, slot usable, PSI < 40 ─► Holder (job mark, affinity; thaw if it waited)
+held ─► heavy, otherwise ─► Waiter (frozen in build-gate-hold-<pid>, notice)
 Waiter ─► Holder              each event and 1 s tick: no holders, or first in FIFO under the user cap and PSI < 40
-Waiter ─► Holder (resumed-by-other)   state no longer T
+Waiter ─► Holder (resumed-by-other)   no longer in a frozen hold
 Waiter ─► timed-out           2 h: message, SIGTERM
 Waiter ─► gone                pidfd readable
 Holder ─► released            pidfd readable
-daemon death ─► release-all   every held entry with matching start time gets SIGCONT
+daemon death ─► release-all   every build-gate-hold-* cgroup is thawed
 daemon start ─► running held entries become Holders (resumed-by-other)
 ```
 

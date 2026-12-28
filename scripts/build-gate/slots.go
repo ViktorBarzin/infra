@@ -21,7 +21,6 @@ type Config struct {
 	MaxWait     time.Duration // wait.agent-timeout
 	KillAfter   time.Duration // SIGKILL after the timeout's SIGTERM if still alive
 	Reserve     time.Duration // would-wait's soft reservation
-	ContGrace   time.Duration // a waiter never seen stopped is judged after this
 	CPUs        int           // online CPUs
 	CPUsPerSlot int           // slots.worker-caps
 }
@@ -35,7 +34,6 @@ func DefaultConfig(ncpu int) Config {
 		MaxWait:     2 * time.Hour,
 		KillAfter:   10 * time.Second,
 		Reserve:     10 * time.Second,
-		ContGrace:   2 * time.Second,
 		CPUs:        ncpu,
 		CPUsPerSlot: 4,
 	}
@@ -68,7 +66,8 @@ const (
 	HowResumedByOther How = "resumed-by-other"
 )
 
-// Exec is one ring buffer event: a candidate the kernel stopped at exec.
+// Exec is one ring buffer event: a candidate exec in an agent's tree. It runs
+// until the daemon holds it.
 type Exec struct {
 	PID   int
 	Start uint64 // task start_boottime in ns
@@ -117,13 +116,18 @@ type Kernel interface {
 	// Exited is true when the watched pidfd of pid is readable.
 	Exited(pid int) bool
 	Forget(pid int)
+	// Hold freezes a waiting command and the processes it started (cgroup
+	// freezer, freezer.go); Held is true while it stays frozen; Resume
+	// thaws it, and does nothing to a process that was never held.
+	Hold(pid int) error
+	Held(pid int) bool
 	Resume(pid int) error
 	Kill(pid int, sig syscall.Signal) error
 	SetJob(pid int, job uint32) error
 	SetCPUs(pid int, cpus []int) error
 	Stat(pid int) (ProcStat, error)
 	// PendingFatal is true when a signal whose default action ends the
-	// process is pending on it and not ignored. A stopped task takes no
+	// process is pending on it and not ignored. A frozen task takes no
 	// signal but SIGKILL (kernel/signal.c wants_signal), so SIGTERM and
 	// SIGINT wait there until the task is continued.
 	PendingFatal(pid int) bool
@@ -151,7 +155,6 @@ type job struct {
 	slot     int
 	how      How
 	mark     uint32
-	stopped  bool      // seen in state T while waiting
 	ending   time.Time // set when the gate lets a waiter end: timeout or signal
 	resumed  bool      // an ending waiter was continued so its signal lands
 }
@@ -221,7 +224,8 @@ func remove(list []*job, j *job) []*job {
 	return list
 }
 
-// Exec handles a candidate the kernel stopped.
+// Exec handles a candidate: light and nested ones go on, a heavy one takes a
+// free slot or is frozen until one frees.
 func (g *Gate) Exec(now time.Time, e Exec) {
 	if old, _ := g.find(e.PID); old != nil {
 		if old.start == e.Start {
@@ -251,6 +255,12 @@ func (g *Gate) Exec(now time.Time, e Exec) {
 	g.waiters = append(g.waiters, j)
 	g.pump(now)
 	if _, holder := g.find(j.pid); !holder {
+		if err := g.k.Hold(j.pid); err != nil {
+			// It cannot be held, so it runs; count it like a thaw by someone else.
+			g.logEvent("hold-failed", j, now)
+			g.resumedByOther(now, j)
+			return
+		}
 		g.logEvent("wait", j, now)
 		g.k.Notify(j.pid, g.notice(now, j.uid), 0)
 	}
@@ -371,7 +381,7 @@ func (g *Gate) freeSlot() int {
 }
 
 // admit moves w from the queue to a slot: job mark, CPUs, pinned record,
-// then SIGCONT.
+// then a thaw if it was frozen.
 func (g *Gate) admit(now time.Time, w *job) {
 	g.waiters = remove(g.waiters, w)
 	w.slot = g.freeSlot()
@@ -444,7 +454,7 @@ func (g *Gate) Exit(now time.Time, pid int) {
 	g.drop(now, j)
 }
 
-// Tick runs every second: PSI, reservations, kill -CONT, timeouts, then
+// Tick runs every second: PSI, reservations, thaws by others, timeouts, then
 // admission.
 func (g *Gate) Tick(now time.Time) {
 	if psi, err := g.k.PSI(); err == nil {
@@ -467,7 +477,7 @@ func (g *Gate) Tick(now time.Time) {
 }
 
 // checkWaiter looks at one waiter each tick: a pending signal, the 2 h
-// timeout, then a kill -CONT.
+// timeout, then a thaw by someone else.
 func (g *Gate) checkWaiter(now time.Time, w *job) {
 	if g.k.PendingFatal(w.pid) {
 		if w.ending.IsZero() {
@@ -494,16 +504,13 @@ func (g *Gate) checkWaiter(now time.Time, w *job) {
 	if err != nil || st.State == 'Z' || st.State == 'X' {
 		return // its exit is on the way
 	}
-	if st.State == 'T' || st.State == 't' {
-		w.stopped = true
-		return
-	}
-	if w.stopped || now.Sub(w.arrived) > g.cfg.ContGrace {
-		g.resumedByOther(now, w)
+	if !g.k.Held(w.pid) {
+		g.resumedByOther(now, w) // someone thawed it
 	}
 }
 
-// resumedByOther counts a waiter that something else resumed (kill -CONT)
+// resumedByOther counts a waiter that something else thawed, or one the gate
+// could not freeze,
 // as a holder without CPUs of its own (slots.cont-counted).
 func (g *Gate) resumedByOther(now time.Time, w *job) {
 	g.waiters = remove(g.waiters, w)

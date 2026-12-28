@@ -9,6 +9,7 @@ locals {
   # Each needs a key in Vault secret/rybbit `write_keys` (JSON, app -> key).
   analytics_apps = {
     "blog"            = "viktorbarzin.me"
+    "chess-coach"     = "chess.viktorbarzin.me"
     "cloud"           = "cloud.viktorbarzin.me"
     "health"          = "health.viktorbarzin.me"
     "jobs"            = "jobs.viktorbarzin.me"

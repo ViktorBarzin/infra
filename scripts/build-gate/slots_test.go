@@ -22,6 +22,7 @@ type fakeProc struct {
 	job     uint32
 	cpus    []int
 	resumed int
+	frozen  bool
 	signals []syscall.Signal
 	notices []string
 	pending bool // a terminating signal is pending and not ignored
@@ -35,6 +36,7 @@ type fakeKernel struct {
 	watched map[int]bool
 	psi     float64
 	psiErr  error
+	holdErr error
 }
 
 func newFakeKernel() *fakeKernel {
@@ -68,13 +70,32 @@ func (k *fakeKernel) Exited(pid int) bool {
 
 func (k *fakeKernel) Forget(pid int) { delete(k.watched, pid) }
 
+func (k *fakeKernel) Hold(pid int) error {
+	p, err := k.proc(pid)
+	if err != nil {
+		return err
+	}
+	if k.holdErr != nil {
+		return k.holdErr
+	}
+	p.frozen = true
+	return nil
+}
+
+func (k *fakeKernel) Held(pid int) bool {
+	p, err := k.proc(pid)
+	return err == nil && p.frozen
+}
+
 func (k *fakeKernel) Resume(pid int) error {
 	p, err := k.proc(pid)
 	if err != nil {
 		return err
 	}
-	p.resumed++
-	p.state = 'S'
+	if p.frozen {
+		p.resumed++
+		p.frozen = false
+	}
 	return nil
 }
 
@@ -170,12 +191,12 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-// spawn makes a process that the BPF program has just stopped at exec and
-// delivers its ring buffer event.
+// spawn makes a process that the BPF program has just reported at exec, still
+// running, and delivers its ring buffer event.
 func (h *harness) spawn(pid, ppid, pgid int, uid uint32, cmd string) *fakeProc {
 	h.t.Helper()
 	argv := strings.Fields(cmd)
-	p := &fakeProc{start: uint64(pid) * 1000, alive: true, state: 'T', ppid: ppid, pgid: pgid, uid: uid, argv: argv}
+	p := &fakeProc{start: uint64(pid) * 1000, alive: true, state: 'R', ppid: ppid, pgid: pgid, uid: uid, argv: argv}
 	h.k.procs[pid] = p
 	h.k.held[pid] = p.start
 	h.g.Exec(h.now, Exec{PID: pid, Start: p.start, UID: uid, PGID: pgid, Comm: commOf(argv[0]), Argv: argv})
@@ -209,7 +230,7 @@ func (h *harness) logged(substr string) bool {
 	return false
 }
 
-func running(p *fakeProc) bool { return p.resumed > 0 }
+func running(p *fakeProc) bool { return p.alive && !p.frozen }
 
 // slots.box-limit, acceptance scenario US1-1: at most 3 run; the 4th starts
 // when one of the 3 ends.
@@ -332,8 +353,8 @@ func TestPressureNeverTouchesRunningJobs(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		h.tick(time.Second)
 	}
-	if len(a.signals) != 0 || a.resumed != 1 {
-		t.Fatalf("a running holder got signals %v", a.signals)
+	if len(a.signals) != 0 || a.frozen || a.resumed != 0 {
+		t.Fatalf("a running holder got signals %v or a freeze", a.signals)
 	}
 }
 
@@ -516,7 +537,7 @@ func TestClassifiesFullCmdline(t *testing.T) {
 	}
 }
 
-// slots.cont-counted: a waiter resumed with kill -CONT is logged with user
+// slots.cont-counted: a waiter that someone else thaws is logged with user
 // and command and counted as a holder until it exits.
 func TestKillContCountedAsResumedByOther(t *testing.T) {
 	h := newHarness(t)
@@ -525,7 +546,7 @@ func TestKillContCountedAsResumedByOther(t *testing.T) {
 	h.spawn(103, 1, 103, 1002, "go test ./...")
 	w := h.spawn(201, 1, 201, 1003, "npm ci")
 	h.tick(time.Second)
-	w.state = 'S' // someone ran kill -CONT
+	w.frozen = false // someone wrote 0 to its hold's cgroup.freeze
 	h.tick(time.Second)
 	st := h.g.Status(h.now)
 	if len(st.Holders) != 4 || st.Holders[3].How != HowResumedByOther || st.Holders[3].PID != 201 {
@@ -548,22 +569,40 @@ func TestKillContCountedAsResumedByOther(t *testing.T) {
 	}
 }
 
-// A kill -CONT that lands before the daemon first saw the stop is caught
-// after the grace period.
-func TestKillContBeforeFirstLook(t *testing.T) {
+// A waiter the gate cannot freeze runs, and is counted as a holder so the
+// box limit still sees it.
+func TestHoldFailureRunsAndCounts(t *testing.T) {
+	h := newHarness(t)
+	h.spawn(101, 1, 101, 1000, "go test ./...")
+	h.spawn(102, 1, 102, 1001, "go test ./...")
+	h.spawn(103, 1, 103, 1002, "go test ./...")
+	h.k.holdErr = errors.New("no cgroup")
+	w := h.spawn(201, 1, 201, 1003, "npm ci")
+	if !running(w) || h.holders() != 4 || h.waiters() != 0 {
+		t.Fatalf("hold failure: running=%v holders=%d waiters=%d", running(w), h.holders(), h.waiters())
+	}
+	if !h.logged("event=hold-failed user=dave pid=201") {
+		t.Fatalf("hold failure must be logged: %q", h.logs)
+	}
+}
+
+// A waiter is frozen, not stopped: its parent shell never sees it stop.
+func TestWaiterIsFrozen(t *testing.T) {
 	h := newHarness(t)
 	h.spawn(101, 1, 101, 1000, "go test ./...")
 	h.spawn(102, 1, 102, 1001, "go test ./...")
 	h.spawn(103, 1, 103, 1002, "go test ./...")
 	w := h.spawn(201, 1, 201, 1003, "npm ci")
-	w.state = 'S'
-	h.tick(time.Second)
-	if h.holders() != 3 {
-		t.Fatal("a waiter not yet seen stopped is not judged in its first 2 s")
+	if !w.frozen || len(w.signals) != 0 {
+		t.Fatalf("a waiter is frozen and gets no signal: frozen=%v signals=%v", w.frozen, w.signals)
 	}
-	h.tick(2 * time.Second)
-	if h.holders() != 4 {
-		t.Fatal("after 2 s a running waiter is resumed-by-other")
+	h.tick(5 * time.Second)
+	if h.holders() != 3 || h.waiters() != 1 {
+		t.Fatalf("a frozen waiter keeps waiting: holders=%d waiters=%d", h.holders(), h.waiters())
+	}
+	h.exit(101)
+	if w.frozen {
+		t.Fatal("admission thaws it")
 	}
 }
 
@@ -599,7 +638,7 @@ func TestTimeoutAfterTwoHours(t *testing.T) {
 	if running(w) {
 		t.Fatal("a timed-out waiter is never admitted")
 	}
-	w.pending = true // the SIGTERM sits pending on the stopped task
+	w.pending = true // the SIGTERM sits pending on the frozen task
 	h.tick(time.Second)
 	if w.resumed == 0 {
 		t.Fatal("the timed-out waiter is resumed so its SIGTERM takes effect")
@@ -610,8 +649,8 @@ func TestTimeoutAfterTwoHours(t *testing.T) {
 	}
 }
 
-// safety.signals-work, US5-4: a stopped task takes no signal but SIGKILL
-// (kernel/signal.c wants_signal), so a SIGTERM or SIGINT sent to a waiter
+// safety.signals-work, US5-4: a frozen task takes no signal but SIGKILL
+// (kernel/signal.c get_signal traps it in do_freezer_trap first), so a SIGTERM or SIGINT sent to a waiter
 // stays pending; the next tick resumes it and the signal ends it before its
 // first instruction. It is not counted as resumed-by-other.
 func TestPendingSignalEndsWaiter(t *testing.T) {
@@ -713,11 +752,11 @@ func TestDuplicateAndReusedPid(t *testing.T) {
 	h := newHarness(t)
 	p := h.spawn(101, 1, 101, 1000, "go test ./...")
 	h.g.Exec(h.now, Exec{PID: 101, Start: p.start, UID: 1000, PGID: 101, Comm: "go", Argv: p.argv})
-	if h.holders() != 1 || p.resumed != 1 {
+	if h.holders() != 1 || p.frozen {
 		t.Fatal("a replayed event must be ignored")
 	}
 	p.alive = false
-	np := &fakeProc{start: 999999, alive: true, state: 'T', ppid: 1, pgid: 101, uid: 1001, argv: []string{"npm", "ci"}}
+	np := &fakeProc{start: 999999, alive: true, state: 'R', ppid: 1, pgid: 101, uid: 1001, argv: []string{"npm", "ci"}}
 	h.k.procs[101] = np
 	h.k.held[101] = np.start
 	h.g.Exec(h.now, Exec{PID: 101, Start: np.start, UID: 1001, PGID: 101, Comm: "npm", Argv: np.argv})
