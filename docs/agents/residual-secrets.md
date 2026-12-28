@@ -52,7 +52,6 @@ reference form exists.
 | technitium | `cloudflare_api_token.internal_view` | same; the read-only token of internal-view-sync | same |
 | ha-fleet | `random_bytes.tunnel_secret`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.site`, `cloudflare_zero_trust_tunnel_cloudflared.site`, `tls_private_key.deploy` | each tunnel's secret and token, and the box's deploy key, which the site secret carries | none while the box gets them from the site secret |
 | turnstile-gate | `cloudflare_turnstile_widget.forgejo_gate`, `kubernetes_secret.gate` | Cloudflare returns the widget secret; the Secret holds only that key | none while the widget is in Terraform |
-| turnstile-lab | `cloudflare_turnstile_widget.lab`, `kubernetes_secret.lab` | same | same |
 | forgejo | `cloudflare_turnstile_widget.forgejo_signup`, `kubernetes_secret.forgejo_turnstile` | same | same |
 | forgejo-acl | `forgejo_repository_webhook.fixer[*]` (12), `data.vault_kv_secret_v2.claude_agent_service` | svalabs/forgejo 1.7.0 `config` is a plain map; the read saves all 12 keys of the path | move `fixer_webhook_secret` to its own path (needs a ci policy grant or an admin write) and point the claude-agent-service ExternalSecret at it |
 | backup-mx | `oci_core_instance.mx2` user_data, `module.vault_field[*]` (10) | OCI returns the 12.9 KB cloud-init with WireGuard, headscale, xray, reality and dnstt secrets on every read | none while cloud-init carries them; `kv_field` keeps the reads to these fields |
@@ -155,7 +154,6 @@ stacks/tatkovagradina:data.vault_kv_secret_v2.payout_email
 stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_tsig
 stacks/terminal:data.vault_kv_secret_v2.terminal_lobby
 stacks/turnstile-gate:kubernetes_secret.gate
-stacks/turnstile-lab:kubernetes_secret.lab
 stacks/tv:kubernetes_secret.ingress_proof
 stacks/tv:random_password.ingress_proof
 stacks/woodpecker:kubernetes_secret.git_crypt_key

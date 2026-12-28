@@ -121,7 +121,6 @@ exclude:
   # Sofia helpers.
   - {namespace: echo, reason: a Sofia helper}
   - {namespace: turnstile-gate, reason: a Sofia helper}
-  - {namespace: turnstile-lab, reason: a Sofia helper}
   - {namespace: homepage, reason: a Sofia helper}
 
   # Apps the survey of 2026-12-22 kept in Sofia.
