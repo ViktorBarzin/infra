@@ -3,8 +3,8 @@ groups:
     rules:
       # A Flatcar worker's OS disk is on the `ssd` VG, one unmirrored SSD that
       # holds every Flatcar worker's OS (stacks/k8s-flatcar-workers). The node
-      # writes there only when containers start and stop: containerd's
-      # database, the runtime's container records and the kubelet's state.
+      # writes there only when containers start and stop: the runtime's
+      # container records and the kubelet's state, ~14 KiB/s on a busy node.
       # Everything else is bind-mounted to the HDD data disk (data_binds in
       # the stack). This fires when something writes to the SSD anyway: a new
       # host path, a pod writing under /var, a bind that failed to mount.
@@ -24,7 +24,7 @@ groups:
           )
           * on (node) group_left ()
           (0 * kube_node_info{os_image=~"Flatcar.*"} + 1)
-          > 64 * 1024
+          > 32 * 1024
         for: 3h
         labels:
           severity: warning

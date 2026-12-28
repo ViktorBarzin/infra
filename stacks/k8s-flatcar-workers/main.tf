@@ -7,19 +7,20 @@
 # a worker here boots a read-only Flatcar OS from the ssd VG and keeps the
 # bulk data on a second disk on local-lvm:
 #
-#   ssd VG (scsi0)        what a boot reads: OS, /etc, the kubernetes sysext,
-#                         kubelet state, containerd's database and container
-#                         records
+#   ssd VG (scsi0)        what a boot reads in many small pieces: OS, /etc,
+#                         the kubernetes sysext, kubelet state, the runtime's
+#                         per-container records
 #   local-lvm (scsi1)     ext4 "kube-data" at /var/mnt/data, bind-mounted
-#                         wherever the node writes and does not read at boot
-#                         (local.data_binds): image layers, container writes,
-#                         pulled layers before unpack, emptyDirs, /var/log,
-#                         CNI binaries and state, Calico's and Alloy's paths
+#                         wherever the node writes (local.data_binds): image
+#                         layers, container writes, pulled layers before
+#                         unpack, containerd's database (read ahead whole at
+#                         start), emptyDirs, /var/log, CNI binaries and state,
+#                         Calico's and Alloy's paths
 #
-# So the SSD takes writes only when containers start and stop: containerd's
-# database, the runtime's container records and the kubelet's state, which
-# the node reads at every boot (docs/runbooks/flatcar-workers.md, "SSD
-# writes"). FlatcarWorkerSSDWrites alerts when a new writer lands there.
+# So the SSD takes writes only when containers start and stop: the runtime's
+# container records, the kubelet's state and the journal commits their
+# fsyncs force, ~14 KiB/s on a busy node (docs/runbooks/flatcar-workers.md,
+# "SSD writes"). FlatcarWorkerSSDWrites alerts when a new writer lands there.
 #
 # The snapshotter ROOT is on the HDD, not only its snapshots/ directory: the
 # kubelet sizes imagefs from the filesystem that holds the snapshotter root,
@@ -133,8 +134,8 @@ locals {
 
   data_mount = "/var/mnt/data"
   # HDD directory => where it is bind-mounted, and its mode. Everything the
-  # node writes and does not read at boot goes here; a new host path that
-  # writes belongs here too. Targets hold only [a-z0-9./] so the mount unit
+  # node writes goes here unless a boot reads it in many small pieces; a new
+  # host path that writes belongs here too. Targets hold only [a-z0-9./] so the mount unit
   # name is the path with "/" turned into "-" (systemd-escape --path); the
   # ct_config precondition enforces it.
   data_binds = {
