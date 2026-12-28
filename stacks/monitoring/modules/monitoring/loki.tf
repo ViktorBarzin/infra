@@ -973,6 +973,26 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
+          # Nextcloud's office start hook (stacks/nextcloud/office-hooks.sh)
+          # never stops the container, so Nextcloud keeps serving sync and
+          # calendars when it fails. It prints this line instead, and this rule
+          # is what notices it: until the next good start, Authentik sign-in or
+          # the Documents folders on the office hosts may be missing.
+          name = "Nextcloud office hosts"
+          rules = [
+            {
+              alert  = "NextcloudOfficeHooksFailed"
+              expr   = "sum(count_over_time({namespace=\"nextcloud\"} |= \"office-hooks: FAILED\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "Nextcloud office start hook failed"
+                description = "The Nextcloud container started without its office settings (user_oidc provider, Documents folders). The error is on the lines before 'office-hooks: FAILED' in the nextcloud pod log. The hook runs again on the next start. See docs/agents/service-notes.md, Nextcloud."
+              }
+            },
+          ]
+        },
+        {
           # Crawls that REACH the Forgejo backend (2026-11-09). Forgejo is where
           # crawlers land, and the ones worth knowing about are the ones the
           # Turnstile gate and Anubis let through. Both rules count only

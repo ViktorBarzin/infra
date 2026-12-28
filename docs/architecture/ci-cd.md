@@ -270,6 +270,28 @@ Issue #32 wiped all `viktor/*` container packages (~19G reclaimed, `/data`
 caches on the registry VM (`10.0.20.10`) are unchanged. See
 `docs/runbooks/forgejo-registry-breakglass.md`.
 
+### Forgejo Debian registry retention
+
+terminal-lobby's release workflow publishes one .deb of about 60 MB per
+release to `viktor`'s Debian registry, and the devvm installs the newest one
+(`tl-reconcile`, no pin). A Forgejo package cleanup rule on the `viktor`
+account keeps the 10 newest terminal-lobby versions: type `debian`, keep the
+most recent 10, "Apply pattern to full package name" on, remove pattern
+`terminal-lobby/.+`. It does not touch `ttyd-devvm` or `viu`. Forgejo's
+`cleanup_packages` cron (`@midnight`) runs the rule, rebuilds the Debian index
+and deletes the freed blobs. The first run, on 2026-12-28, took
+terminal-lobby from 429 versions to 10 and `/data/gitea/packages` from
+21.7 GB to 1.3 GB.
+
+The rule is a row in Forgejo's database (`package_cleanup_rule`, owner_id 1).
+Forgejo has no API or Terraform resource for cleanup rules, so it is not in
+this repo. To recreate it, open Settings > Packages > Cleanup rules as
+`viktor`. Signing in through Authentik lands on a separate Forgejo account,
+`vbarzin` (id 66), whose rules match nothing, because `viktor` is a local
+account with no Authentik link. Do not delete versions through
+`DELETE /api/v1/packages/...`: for Debian it leaves the deleted versions in
+the `Packages` index, so apt lists files that 404.
+
 ### Image registry / pull path
 
 1. **Containerd `hosts.toml`** redirects pulls from docker.io and ghcr.io to the
