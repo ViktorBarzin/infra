@@ -121,6 +121,9 @@ class RunnerLog(unittest.TestCase):
         [
             "echo '[RUNNER 2026-12-27 23:33:24Z INFO Listener] Listening'",
             "echo '2026-12-27 23:33:26Z: Running job: build'",
+            # The job runs a while, as a real one does; a runner that exits
+            # before the assignment is read counts as no job.
+            "sleep 2",
             "echo '[WORKER 2026-12-27 23:33:33Z INFO ActionManifestManagerLegacy]   \"type\": 2,'",
             "echo '[WORKER 2026-12-27 23:33:33Z ERR  GitHubActionsService] GET request failed'",
             "echo '[RUNNER 2026-12-27 23:36:25Z WARN GitHubActionsService] slow broker'",
