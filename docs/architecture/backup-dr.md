@@ -93,11 +93,16 @@ Last updated: 2026-12-26
 > `scripts/ci/pve-scripts-sync.sh`). daily-backup, offsite-sync-backup and
 > lvm-pvc-snapshot moved to the idle IO class like nfs-mirror and
 > devvm-home-backup. The chain checks the cluster API's `/readyz` every 30 s
-> for up to 20 minutes (`NIGHTLY_CHAIN_API_TRIES`, 41 checks) before it gives
+> (`NIGHTLY_CHAIN_API_POLL`) for up to 20 minutes (`NIGHTLY_CHAIN_API_TRIES`,
+> 41 checks) before it gives
 > up on the dumps. etcd shares the HDD with bulk IO, and on 2026-12-27 its
 > timeouts from 00:00:01 to 00:00:08 failed the single check then in place,
 > so that night had no dumps. If the API is still not ready after the wait,
-> the dumps are skipped and the host steps still run. A dump whose Job cannot be created is tried again
+> the dumps are skipped and the host steps still run. Once the dumps run, the
+> chain reads each running Job every 5 s (`NIGHTLY_CHAIN_DUMP_POLL`, since
+> 2026-12-28), so a finished dump frees its slot within 5 s; at the old 30 s
+> the etcd dump that ended at 00:07:38 was seen at 00:08:25. The API check
+> keeps its 30 s, so a down API is not asked every 5 s. A dump whose Job cannot be created is tried again
 > every 180 s, 5 tries in all (`NIGHTLY_CHAIN_START_TRIES`,
 > `NIGHTLY_CHAIN_RETRY_DELAY`), while the other dumps go on. Before
 > 2026-11-12 a failed start was final: that night the host lost its route to
@@ -263,7 +268,7 @@ sdc /srv/nfs/immich/postgresql-{wal,base}/  ──whole folders, nightly──�
 sdc PVCs (LVM thin)   ──daily-backup~snapshot~rsync──→  sda /mnt/backup/{pvc-data,sqlite-backup,opnsense,pve-config}/  ──Step 1──→  Synology /Backup/Viki/pve-backup/
 ```
 
-The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13), `/srv/nfs/poison-fountain/cache/` (filler the poison-fountain CronJob refills; since 2026-12-26). Everything else rides leg 1 via `nfs-mirror`.
+The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13), `/srv/nfs/poison-fountain/cache/` (filler the poison-fountain CronJob refills; since 2026-12-26), `/srv/nfs/servarr/lidarr/music/` and `/srv/nfs/servarr/lidarr/soulseek/` (Lidarr's re-downloadable library and downloads; since 2026-12-28). Everything else rides leg 1 via `nfs-mirror`.
 
 `/srv/nfs/ha-london-backup/` (since 2026-11-11) holds ha-london's own encrypted Home Assistant backups (since 2026-11-28 without history: ha-london's recorder is the `ha_london` database on the shared CNPG cluster, in the nightly `postgresql-backup` dumps; the SQLite file of the cutover is kept there as `pre-postgres-2026-11-28.db.gz`), which the Pi in London writes through Supervisor network storage over the WireGuard tunnel (`docs/architecture/london-site.md`, "Backups"). It has no exclude in `scripts/nfs-mirror.sh`, so it rides leg 1 like any service directory; `HomeAssistantLondonBackupStale` pages when its newest archive is over 8 days old.
 
@@ -561,6 +566,8 @@ Native LVM thin snapshots provide crash-consistent point-in-time recovery for 62
 - Including them causes ~36% write amplification; excluding them reduces overhead to ~0%
 
 Single PVCs that rebuild themselves are excluded too, by `LVM_SNAP_EXCLUDE_PVC_RE`: woodpecker `buildkitd-cache` and the `wp-*` pipeline workspaces (since 2026-12-26), Renovate's three caches and `immich-memories-cache-encrypted` (since 2026-12-27). With no snapshot, `daily-backup` skips them as well.
+
+**Order in a run** (since 2026-12-28): prune the snapshots older than 3 days in every VG, then check each pool's free space, then snapshot. A pool under 10% free (`MIN_FREE_PCT`) after the prune is skipped and its volumes are listed `nospace`. Before, the check ran first and the prune last: on 2026-12-28 the sas pool had 9.93% free, its 6 volumes got no snapshot and daily-backup failed, and the prune then freed about 9 points.
 
 **Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free), `StorageForecastFull` (the pool's 7-day or 28-day trend fills it within 30 days). `lvm_snapshot_thinpool_free_pct` is free percent, read after the prune.
 
@@ -880,6 +887,7 @@ The skip-list (in `nfs-mirror.sh` `EXCLUDES`) is intentionally minimal:
 - **temp** (scratch) — intentionally NOT backed up
 - **anca-elements** (legacy) — now in Immich; `/mnt/backup/anca-elements` deleted 2026-05-26
 - **poison-fountain/cache** (2026-12-26) — filler the poison-fountain CronJob refills; the 580M copies on sda and the Synology were deleted by hand, since an exclude does not remove what is already there
+- **servarr/lidarr/music** and **servarr/lidarr/soulseek** (2026-12-28) — Lidarr's library and soulseek downloads, re-downloadable (Viktor's call). Lidarr's database, config and `Backups/` are still mirrored. The copies already on sda (5,375 MiB and 1,653 MiB) and the Synology stay until deleted by hand
 - **/srv/nfs-ssd** entirely — its three dirs (immich-ML, ollama, llamacpp) all ship direct to Synology nfs-ssd/
 
 Everything else under `/srv/nfs/` — nextcloud, health, audiobookshelf, servarr, technitium, ollama (HDD), audiblez, ebook2audiobook, every `*-backup` CronJob output, … — lands at `/mnt/backup/<svc>/`. Mirror size ≈ 400 GB post-2026-05-26 (was ~900 GB with anca-elements).

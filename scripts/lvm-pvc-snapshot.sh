@@ -188,6 +188,13 @@ cmd_snapshot() {
     printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\n' "${snap_ts}" "$(date +%s)" >"${inv}"
     exclude_lvs=$(build_exclude_lv_list)
 
+    # Prune first, so the space check below counts what the prune frees.
+    # On 2026-12-28 the check ran first: the sas pool had 9.93% free, its 6
+    # volumes got no snapshot, and the prune after them freed about 9 points.
+    log "Pruning expired snapshots..."
+    local pruned
+    pruned=$(cmd_prune_count)
+
     for vg in $(active_vgs); do
         VG="${vg}"
 
@@ -254,16 +261,11 @@ cmd_snapshot() {
 
     if (( total == 0 && skipped_vgs == 0 )); then
         warn "No PVC LVs found matching pattern in any of: ${VGS}"
-        push_metrics 2 0 0 0
+        push_metrics 2 0 0 "${pruned}"
         exit 1
     fi
 
-    log "Snapshot run complete: ${count} created, ${failed} failed out of ${total}, ${skipped_vgs} VG(s) skipped for space"
-
-    # Auto-prune
-    log "Running auto-prune..."
-    local pruned
-    pruned=$(cmd_prune_count)
+    log "Snapshot run complete: ${count} created, ${failed} failed out of ${total}, ${skipped_vgs} VG(s) skipped for space, ${pruned} pruned"
 
     # Determine status
     local status=0
