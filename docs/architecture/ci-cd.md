@@ -635,6 +635,32 @@ once more after the server has already removed the finished workflow from its
 queue. The pipelines are unaffected, and the keepalive change does not remove
 these lines.
 
+### Workspace volumes
+
+Each step and service of a workflow is its own pod, so the workspace has to
+outlive every pod: Woodpecker's Kubernetes backend makes one PVC per workflow,
+`wp-<ulid>-0-default`, mounts it in every step pod and deletes it when the
+workflow ends. A PVC is the only kind it can make; the agent settings choose
+only its size, class and access mode (`VOLUME_SIZE`, `STORAGE_CLASS`,
+`STORAGE_RWX`), in v3.19 to v3.21 and on main.
+
+The builder agent uses the class `ci-scratch` (`stacks/openebs-hostpath`):
+OpenEBS LocalPV Hostpath in node-deployment mode, one provisioner pod per CI
+node. The pod on the node where the first step was scheduled makes
+`/opt/ci-scratch/pvc-<uid>` with `mkdir` in its own container and removes it
+with `rm -rf` when the claim goes; no helper pod starts, and a claim binds in
+under a second. The PV is a `local` volume pinned to that node, so every later
+step follows the first one there (hence the clone step's memory request,
+below). The class is schedulable on CI nodes only. The chart agents still use
+`local-path`, which starts one helper pod in `local-path-storage` to make each
+folder and another to delete it.
+
+A claim that leaks (the agent dies, or a pod delete fails first) is deleted by
+`scripts/ci-run reap` in the next infra run, whatever its class, and the
+provisioner pod on its node then removes the folder. A PV on a node with no
+provisioner pod (down, or taken out of `local.ci_nodes`) waits for one, so let
+a node's workspaces finish before removing it from the list.
+
 ### Woodpecker YAML gotchas
 
 - Commands with `${VAR}:${VAR}` must be **quoted** — an unquoted `:` triggers
@@ -855,8 +881,8 @@ the homelab's at run time:
   `node_modules` across the two file systems instead of hardlinking. Jobs
   inherit the runner's environment. Woodpecker's Kubernetes backend can
   mount only PVCs, hence the policy.
-- the builder agent's pipeline volumes are `local-path` (10G claim, no
-  quota), like the chart agents', on the two CI nodes. A gha-runner pipeline
+- the builder agent's pipeline volumes are `ci-scratch` (10G claim, no
+  quota; "Workspace volumes" below) on the CI nodes. A gha-runner pipeline
   writes about 2 MB to its volume. From 2026-12-26 to 2026-12-27 they were on
   the SAS pool (`proxmox-lvm-sas`, 40G); that cost about 0.9 GB of writes on
   sdd per pipeline to format each new volume (about 14,000 writes in its
