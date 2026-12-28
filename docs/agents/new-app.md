@@ -110,6 +110,21 @@ same name with underscores.
    rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
    ends. The stack reads the git-crypt key from the common git dir, so a
    `homelab work` worktree applies it as well as the main checkout.
+   The apply only lists the token for the repo; the `vault-woodpecker-sync`
+   CronJob copies it into Woodpecker every 6 hours, and until then a push
+   fails with `secret "woodpecker_api_token" not found`. Run it once after
+   the apply: `kubectl -n woodpecker create job
+   --from=cronjob/vault-woodpecker-sync vws-<slug>`, then delete the Job.
+8. First build: check that GitHub registered the workflow,
+   `gh api repos/ViktorBarzin/<slug>/actions/workflows --jq .total_count`.
+   On a new mirror it can stay 0, and then ci-route's dispatch answers 404
+   and no run starts. A Forgejo commit that changes
+   `.github/workflows/build.yml` makes the mirror push register it.
+9. Resources: the `aux` tier's ResourceQuota allows 2 CPU of requests per
+   namespace. A Deployment that requests more applies cleanly but its pods
+   are refused (`FailedCreate`, `exceeded quota`). There are no CPU limits,
+   so a bursty worker requests what it uses at rest and bursts into spare
+   cores.
 
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in
