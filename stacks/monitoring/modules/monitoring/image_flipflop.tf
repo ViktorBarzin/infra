@@ -13,7 +13,8 @@
 # half was the Kyverno rule `keel-never-when-another-owner` (deleted with the
 # Keel annotation policy in 2026-10). The job keys on observed BEHAVIOUR: a
 # Deployment that produced >= 3 ReplicaSets in 24h AND put back an image set
-# it had already replaced.
+# it had already replaced, at least twice (one return is a rollback, such as a
+# Renovate bump the rails revert).
 #
 # Why it needs to exist at all: the fight is silent by construction. Each
 # owner logs an ordinary update or reconcile, and neither knows the other
