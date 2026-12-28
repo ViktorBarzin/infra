@@ -4,7 +4,9 @@
 # out empty keeps its last good dump however old it is, a run that found no
 # databases prunes no per-database dump, and a failed or empty globals dump
 # prunes nothing. Healthy runs still expire dumps past retention_days (7 for
-# wrongmove), dropped databases' dumps, and Cloud's manual dumps.
+# wrongmove), dropped databases' dumps, and Cloud's manual dumps. Also that
+# technitium's dump leaves out the rows of dns_logs, and no other dump leaves
+# out any table's rows.
 #
 # Runs the CronJob's own script, cut out of main.tf, against a temporary
 # /backup with stub pg_dumpall, pg_dump, psql, age, install and perl.
@@ -48,7 +50,7 @@ cat >"$TMP/bin/pg_dump" <<'EOF'
 db="${!#}"
 case " ${FAIL_DBS-} " in *" $db "*) echo partial; exit 1 ;; esac
 case " ${EMPTY_DBS-} " in *" $db "*) exit 0 ;; esac
-echo "PGDMP $db"
+echo "PGDMP $db $*"
 EOF
 printf '#!/bin/bash\necho AGE-HEADER\ncat\n' >"$TMP/bin/age"
 # install -o 999 needs root; the directory is all the script relies on.
@@ -131,6 +133,14 @@ present per-db/app/dump_2026_12_01_00_00.dump
 present per-db/dropped/dump_2026_12_01_00_00.dump
 present per-db/wrongmove/dump_2026_12_17_00_00.dump
 present cloud-per-db/p_proj/dump_2026_12_01_00_00.dump
+
+CASE="technitium dns_logs rows"; seed
+status "$(run DB_LIST="$ALL technitium")" 0
+f=$(ls "$TMP/run/backup/per-db/technitium/"dump_*.dump 2>/dev/null | head -1)
+grep -q -- "--exclude-table-data=public.dns_logs" "${f:-/dev/null}" ||
+  { echo "FAIL [$CASE]: technitium's dump keeps dns_logs rows"; FAILS=$((FAILS + 1)); }
+! grep -rq -- "--exclude-table-data" "$TMP/run/backup/per-db/app" "$TMP/run/backup/per-db/wrongmove" ||
+  { echo "FAIL [$CASE]: another database's dump leaves out table data"; FAILS=$((FAILS + 1)); }
 
 for mode in fail empty; do
   CASE="globals $mode"; seed
