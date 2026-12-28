@@ -210,7 +210,7 @@ resource "helm_release" "vault" {
       #   1. auto-unseal — polls every 10s, unseals if sealed
       #   2. audit-tail — tails /vault/audit/vault-audit.log to stdout so Alloy
       #      (the DaemonSet log shipper) picks it up via kubelet log path and
-      #      forwards to Loki with job=vault-audit. Without this sidecar the
+      #      forwards to Loki as {job="vault/audit-tail"}. Without this sidecar the
       #      audit log sits on the audit PVC and never reaches Loki — meaning
       #      V1-V7 alert rules can't fire. See docs/architecture/security.md
       #      "Audit Logging & Anomaly Detection".

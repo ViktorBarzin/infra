@@ -146,6 +146,11 @@ module "app" {
   tls_secret_name  = var.tls_secret_name
   kube_config_path = var.kube_config_path
 
+  # Starts phpipam-import when what the registry serves it changed
+  # (PHPIPAM_IMPORT_TRIGGER below): the token reaches only the Role
+  # stacks/phpipam binds to this account.
+  service_account = { name = "wifi", automount_token = true }
+
   # Each consumer endpoint accepts only its own token.
   app_secret_env = {
     ROUTER_TOKEN              = "router_token"
@@ -170,6 +175,10 @@ module "app" {
     { name = "PHPIPAM_APP_ID", value = "wifi" },
     { name = "NETWORK_READ", value = "on" },
     { name = "ROLE_EXPIRY", value = "on" },
+    # A Job from the CronJob phpipam/phpipam-import within a minute of a
+    # change to a name, a MAC, a sighting or a reservation
+    # (inventory.import-on-change); the CronJob itself runs daily.
+    { name = "PHPIPAM_IMPORT_TRIGGER", value = "on" },
   ]
   # Single keys from the stack-owned ExternalSecrets below. A change restarts
   # the pod (the module's Reloader annotation names these Secrets). The

@@ -145,6 +145,7 @@
                        | map('join', ':') | join(','),
                'defaultBackend': opn_hap_backends.uuids[f.default_backend],
                'linkedActions': acts | join(','),
+               'tuning_timeoutClient': (f.client_timeout_ms ~ 'ms') if f.client_timeout_ms is defined and f.client_timeout_ms else '',
                'customOptions': f.advanced or '',
                'description': f.description}) -%}
       {%- endfor -%}

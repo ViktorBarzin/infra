@@ -2028,6 +2028,9 @@
           WORKSPACE_MCP_PORT={{ item.port }}
           {% elif item.server == 'phpipam' %}
           PHPIPAM_MCP_PORT={{ item.port }}
+          # The API-only host (stacks/phpipam ingress_api, LAN and VPN only):
+          # on phpipam.viktorbarzin.me /api is behind Authentik (infra#366).
+          PHPIPAM_URL=https://phpipam-api.viktorbarzin.me
           {% endif %}
       loop: "{{ devvm_shared_mcp }}"
       loop_control:

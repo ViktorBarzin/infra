@@ -32,7 +32,6 @@ declare -A NODE_VMID=(
     [k8s-master]=200
     [k8s-node1]=201
     [k8s-node2]=202
-    [k8s-node3]=203
     [k8s-node4]=204
 )
 

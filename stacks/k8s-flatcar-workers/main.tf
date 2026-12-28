@@ -155,8 +155,20 @@ locals {
   traefik_lb_ip = "10.0.20.203"
 
   # One entry per worker. `generation` is bumped to rebuild a worker (new VM,
-  # new bootstrap token); see the runbook first.
+  # new bootstrap token); see the runbook first. `roles` are the role labels
+  # below. k8s-node2..5 keep the VMID, addresses and MAC of the Ubuntu VMs they
+  # replaced, so every list keyed on them still holds.
   workers = {
+    "k8s-node3" = {
+      vmid       = 203
+      ipv4       = "10.0.20.103"
+      ipv6       = "2001:470:5a7f:20::103"
+      mac        = "00:50:56:B0:A1:37"
+      cores      = 8
+      memory_mb  = 32768
+      roles      = ["gateway"]
+      generation = 1
+    }
     "k8s-node6" = {
       vmid       = 206
       ipv4       = "10.0.20.106"
@@ -164,16 +176,30 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
+      roles      = []
       generation = 7
     }
+  }
+
+  # Role labels, set by the stacks that own each role and repeated here so a
+  # rebuilt worker registers with them: `kubectl delete node` drops them, and
+  # those stacks re-add them only at their next apply. Keep each role's
+  # workers equal to the owning stack's list.
+  role_labels = {
+    # stacks/proxy gateway_nodes: the egress VPN gateways.
+    gateway = "proxy.viktorbarzin.me/gateway=true"
+    # stacks/woodpecker local.ci_nodes: CI steps and their ci-scratch volumes.
+    ci = "woodpecker.viktorbarzin.me/ci-node=true"
+    # stacks/claude-agent-service local.image_nodes.
+    image = "claude-agent.viktorbarzin.me/image-node=true"
   }
 
   data_mount = "/var/mnt/data"
   # HDD directory => where it is bind-mounted, and its mode. Everything the
   # node writes goes here unless a boot reads it in many small pieces; a new
-  # host path that writes belongs here too. Targets hold only [a-z0-9./] so the mount unit
-  # name is the path with "/" turned into "-" (systemd-escape --path); the
-  # ct_config precondition enforces it.
+  # host path that writes belongs here too. Targets hold only [a-z0-9./-]: the
+  # mount unit name is then the path with "-" turned into "\x2d" and "/" into
+  # "-" (systemd-escape --path); the ct_config precondition enforces it.
   data_binds = {
     # Image layers and container writes. The snapshotter ROOT, not only its
     # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
@@ -198,8 +224,13 @@ locals {
     "cni-state" = { target = "/var/lib/cni", mode = 448 }
     "calico"    = { target = "/var/lib/calico", mode = 493 }
     "alloy"     = { target = "/var/lib/alloy", mode = 493 }
+    # The default StorageClass's volumes (stacks/local-path nodePathMap) and
+    # Woodpecker's CI workspaces on CI nodes (stacks/openebs-hostpath
+    # base_path): a CI step clones and builds there.
+    "local-path" = { target = "/opt/local-path-provisioner", mode = 493 }
+    "ci-scratch" = { target = "/opt/ci-scratch", mode = 493 }
   }
-  bind_unit = { for dir, b in local.data_binds : dir => "${replace(trimprefix(b.target, "/"), "/", "-")}.mount" }
+  bind_unit = { for dir, b in local.data_binds : dir => "${replace(replace(trimprefix(b.target, "/"), "-", "\\x2d"), "/", "-")}.mount" }
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
   # wizard also takes the upgrade chain's key.
@@ -209,13 +240,13 @@ locals {
   # comes back with them before Proxmox CSI's node plugin starts. The same
   # labels as stacks/proxmox-csi (node_labels), whose apply sets them only
   # once per node; keep max-volume-attachments equal to its
-  # local.max_volume_attachments.
-  node_labels = { for name, w in local.workers : name => join(",", [
+  # local.max_volume_attachments. Then the worker's role labels.
+  node_labels = { for name, w in local.workers : name => join(",", concat([
     "topology.kubernetes.io/region=pve",
     "topology.kubernetes.io/zone=pve",
     "node.csi.proxmox.sinextra.dev/name=${name}",
     "csi.proxmox.sinextra.dev/max-volume-attachments=20",
-  ]) }
+  ], [for r in w.roles : local.role_labels[r]])) }
 }
 
 # The Flatcar image as import content on `local` (scripts/flatcar-image-upload).
@@ -684,8 +715,8 @@ data "ct_config" "worker" {
       error_message = "${local.kubernetes_sysext} is not in the Flatcar sysext bakery's SHA256SUMS yet: a worker cannot be built at the cluster's version. Wait for the bakery (it builds daily)."
     }
     precondition {
-      condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./]+$", b.target))])
-      error_message = "data_binds targets may hold only [a-z0-9./], so the mount unit name needs no systemd escaping."
+      condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./-]+$", b.target))])
+      error_message = "data_binds targets may hold only [a-z0-9./-]: bind_unit escapes no other character."
     }
   }
 }

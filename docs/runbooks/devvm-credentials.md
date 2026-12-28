@@ -121,7 +121,7 @@ Copies of the deleted files were in the devvm-home backup generations
 (`/mnt/backup/vzdump/`) on the Proxmox host until 2026-11-22, when both were
 deleted from sda. The Synology copy of `/mnt/backup` keeps them until the next
 monthly full pass of `offsite-sync-backup` (a legacy name for the On-site
-copy job; days 1-7 of the month).
+copy job; once a month).
 The server's own data has more copies on the host: MeshCentral's nightly
 autobackup zips in `/srv/nfs/meshcentral/meshcentral-backups` (the pod's
 backups volume), a stale 2026-04 copy of the data volume in
@@ -366,6 +366,10 @@ the shared servers `agent-mcp-google-workspace@wizard` (127.0.0.1:8720) and
 URL (`docs/architecture/multi-tenancy.md`, "Shared MCP servers"). Their
 settings, the phpIPAM app code included, are the credential files
 `.config/agents/mcp/google_workspace.env` and `.config/agents/mcp/phpipam.env`.
+The phpIPAM server's URL is not taken from that file: the playbook pins
+`PHPIPAM_URL=https://phpipam-api.viktorbarzin.me` (the API-only host without
+Authentik, LAN and VPN only) in `/etc/agent-mcp/phpipam-wizard.env`, which
+wins. Its app `claude` must be in `ssl_code` mode; `phpipam-import` keeps it so.
 A settings file is also what makes step 4a3 install that server's program
 (the uv tool `~/.local/bin/workspace-mcp`, or the phpipam venv), after which
 the step starts each shared server the playbook enabled. A Google

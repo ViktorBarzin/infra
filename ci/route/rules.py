@@ -168,10 +168,39 @@ def _glob_regex(pattern):
 _glob_cache = {}
 
 
+def _expand_braces(pattern):
+    """{a/b,c}d -> [a/bd, cd]: doublestar lets an alternative hold a slash."""
+    start = pattern.find("{")
+    if start == -1:
+        return [pattern]
+    depth = 0
+    for end in range(start, len(pattern)):
+        if pattern[end] == "{":
+            depth += 1
+        elif pattern[end] == "}":
+            depth -= 1
+            if depth == 0:
+                break
+    else:
+        return [pattern]
+    parts, depth, cur = [], 0, ""
+    for c in pattern[start + 1:end]:
+        if c == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        depth += c == "{"
+        depth -= c == "}"
+        cur += c
+    parts.append(cur)
+    head, tail = pattern[:start], pattern[end + 1:]
+    return [x for part in parts for x in _expand_braces(head + part + tail)]
+
+
 def glob_match(pattern, path):
     rx = _glob_cache.get(pattern)
     if rx is None:
-        rx = _glob_cache[pattern] = re.compile(_glob_regex(pattern))
+        rx = _glob_cache[pattern] = re.compile("|".join(f"(?:{_glob_regex(p)})" for p in _expand_braces(pattern)))
     return bool(rx.match(path))
 
 

@@ -160,6 +160,23 @@ echo "{\"sha\": \"$OLD\", \"pending\": \"\"}" >"$CM"
 eq "shallow: a failed fetch for the marker fails" "1" "$(stage_base "$M" >/dev/null 2>&1; echo $?)"
 eq "shallow: a failed fetch while deepening fails" "1" "$(changed_files "$OLD" "$M" >/dev/null 2>&1; echo $?)"
 
+# Woodpecker clones the GitHub mirror, which can lag, and ci-run then fetches
+# Forgejo master at depth 2. The mirror's commit J already holds the marker MK,
+# but the depth-2 fetch makes J a boundary, so MK is here yet not reachable
+# from HEAD until a deeper fetch (pipeline #9141, 2026-12-28).
+rm -rf "$T/o" "$T/s"; mkdir -p "$T/o" && cd "$T/o" || exit 1
+git init -q -b master . && git config user.name H && git config user.email h@x
+mkdir -p stacks/a && touch stacks/a/x && git add -A && git commit -qm base
+git checkout -qb side && echo 1 >stacks/a/s && git add -A && git commit -qm "side work"
+git checkout -q master && echo 1 >stacks/a/x && git commit -qam "applied" && MK=$(git rev-parse HEAD)
+git checkout -q side && git merge -q --no-edit master && git branch -q mirror
+git checkout -q master && git checkout -qb land && echo 2 >stacks/a/l && git add -A && git commit -qm "land"
+git merge -q --no-edit mirror && H=$(git rev-parse HEAD) && git checkout -q master && git reset -q --hard "$H"
+git clone -q --depth 2 --branch mirror "file://$T/o" "$T/s" 2>/dev/null; cd "$T/s" || exit 1
+git fetch -q --depth=2 origin master && git checkout -q --detach FETCH_HEAD
+echo "{\"sha\": \"$MK\", \"pending\": \"\"}" >"$CM"
+eq "shallow: a marker hidden behind a depth-2 boundary is found" "$MK" "$(stage_base "$H" 2>/dev/null)"
+
 # --- followers: cloudflared and cloud follow a pending stack's host change ----
 # Run N changes a host in stack web and applies cloudflared and cloud after
 # it, but web fails and stays pending. Run N+1 diffs from N's commit, so the

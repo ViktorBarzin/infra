@@ -168,7 +168,7 @@ needs re-issuing if wanted. Nothing needs reinstalling or re-granting.
 The name follows whatever address the Mac currently leases: the Mac's Wi-Fi
 MAC carries the name `mbp-london` on the wifi app's manager page
 (`devices.viktorbarzin.me/admin`), the role agent writes it to the Flint, and
-phpipam-import publishes it in `viktorbarzin.lan` within 30 minutes
+phpipam-import publishes it in `viktorbarzin.lan` within minutes
 (`docs/architecture/london-site.md`, "Device names"). The Mac also has the
 fixed address 192.168.8.199 there: phpipam-import names a London device only
 when it sees a lease or a reservation, and the Flint's lease file can lack a

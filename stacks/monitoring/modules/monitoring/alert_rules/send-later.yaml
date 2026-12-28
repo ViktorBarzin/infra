@@ -30,14 +30,16 @@ groups:
         # minutes old. /healthz fails once it is 5 minutes old; the readiness
         # probe then takes the pod out of the Service, so a stuck loop shows
         # here as an absent heartbeat as well, and the liveness probe restarts
-        # it. Either branch fires after 10 minutes: absent, or older than 5
-        # minutes.
+        # it. Prometheus marks a vanished pod's series stale after up to 5
+        # minutes (2m scrape interval plus lookback), so 'for: 5m' fires about
+        # 8 to 10 minutes after the service stops (health.alerts-when-down,
+        # 10 minutes); measured live on 2026-12-28.
         expr: |
           (time() - max(send_later_heartbeat_timestamp_seconds)) > 300
             or absent(send_later_heartbeat_timestamp_seconds)
-        for: 10m
+        for: 5m
         labels:
           severity: warning
         annotations:
-          summary: "Send later has had no heartbeat for 10 minutes; scheduled mail from me@ may not go out"
-          description: "For 10 minutes the send-later service in namespace mailserver has reported no heartbeat, or one older than 5 minutes, so mail in me@viktorbarzin.me's Send Later folder may not be sent on time. Real fault or misfire: kubectl -n mailserver get pods -l app=send-later (missing, Pending, CrashLoopBackOff or not Ready is real); kubectl -n mailserver logs deploy/send-later (IMAP login, certificate or connection errors); and check the mail server's IMAP: kubectl -n mailserver get pods -l app=mailserver, and openssl s_client -connect mail.viktorbarzin.me:993 from a pod. If the pod is Running and Ready and curl http://send-later.mailserver:9100/metrics shows a fresh send_later_heartbeat_timestamp_seconds, the scrape is at fault, not the service: check the kubernetes-service-endpoints target and the send_later_.+ keep allowlist in prometheus_chart_values.tpl. Never send queued mail by hand: a message carrying $SendLaterSending may already have gone out."
+          summary: "Send later has stopped reporting; scheduled mail from me@ may not go out"
+          description: "For 5 minutes the send-later service in namespace mailserver has reported no heartbeat, or one older than 5 minutes (about 8 to 10 minutes after it stopped), so mail in me@viktorbarzin.me's Send Later folder may not be sent on time. Real fault or misfire: kubectl -n mailserver get pods -l app=send-later (missing, Pending, CrashLoopBackOff or not Ready is real); kubectl -n mailserver logs deploy/send-later (IMAP login, certificate or connection errors); and check the mail server's IMAP: kubectl -n mailserver get pods -l app=mailserver, and openssl s_client -connect mail.viktorbarzin.me:993 from a pod. If the pod is Running and Ready and curl http://send-later.mailserver:9100/metrics shows a fresh send_later_heartbeat_timestamp_seconds, the scrape is at fault, not the service: check the kubernetes-service-endpoints target and the send_later_.+ keep allowlist in prometheus_chart_values.tpl. Never send queued mail by hand: a message carrying $SendLaterSending may already have gone out."

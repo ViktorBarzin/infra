@@ -542,8 +542,10 @@ Each run:
 1. Takes the base from the marker, which must be an ancestor of the master it
    checked out (`ci-apply-marker base none`): with no usable marker the run
    fails instead of guessing. The clone is shallow, so it fetches more of
-   master to find `sha`. If the Kubernetes API does not answer or a fetch
-   fails, the step fails too.
+   master until `sha` is an ancestor, not only until git has `sha`: the
+   mirror clone can already hold `sha` while the depth-2 fetch of Forgejo
+   master makes a commit between them a boundary. If the Kubernetes API does
+   not answer or a fetch fails, the step fails too.
 2. Lists the changed files as the tree diff plus every file a commit in the
    range touched (`git log --no-merges --name-only`), so a stack that a killed
    pipeline applied and a later commit put back is applied again. It first
@@ -862,7 +864,73 @@ repos for free minutes. Other repos do not route builds through it: GitHub's
 terms limit hosted-runner jobs to the software project of the repo they run
 in, and the penalties include disabled repos and account suspension.
 
+### ci-route (plan 2026-12-27, unit 4)
+
+ci-route replaces the relay pipelines below: one always-on service that a
+Forgejo webhook calls, with no pod per push (the relays cost about 200 pods
+and 200k node-disk writes a day). Stack `stacks/ci-route`, code `ci/route/`,
+runbook `docs/runbooks/ci-route.md`.
+
+- **Trigger.** One Forgejo system webhook (`restapi_object.forgejo_push_hook`,
+  push events, HMAC-SHA256 in `X-Forgejo-Signature`) posts every push to
+  `http://ci-route.ci-route.svc.cluster.local:8080/hooks/forgejo`. The service
+  answers at once (Forgejo gives up after 30 s) and routes in the background.
+- **Opt-in.** Only repos in `stacks/ci-route/repos.txt` build. A listed repo
+  builds `build.yml` on each push to its default branch; a repo that needs
+  more keeps `.ci-route.yml` at its root, read at the pushed commit
+  (branches, tags, paths, paths-ignore, hosted-only; format in
+  `ci/route/rules.py`, globs as Woodpecker's). Tag pushes build only where a
+  tag rule matches, so the tags app-stack's release job pushes build nothing.
+  Deleted refs and commits marked `[skip ci]` are dropped.
+- **Changed files** come from Forgejo's compare of before...after. A new
+  branch or a push of more than 15 commits counts as unknown and builds.
+- **GitHub repo** comes from the Forgejo repo's push mirror, never from the
+  bare name, so `emo/jobs` cannot build `ViktorBarzin/jobs`.
+- **Mirror wait.** `workflow_dispatch` builds GitHub's tip, so a route waits
+  until GitHub's ref contains the pushed commit (ancestry: compare status
+  `identical` or `ahead`). After 10 minutes it posts the mirror's
+  `last_error` to Slack, counts `ci_route_mirror_timeouts_total` and
+  dispatches nothing.
+- **Routing** is `ci_route.route`, as before: GitHub's runners under 1,950
+  private minutes, else `runner=homelab` plus the gha-runner pipeline; a run
+  already building the tip stops a second dispatch. Routes of one repo,
+  workflow, ref and force run one at a time, and a push that arrives while one
+  waits joins it.
+- **Backstop.** At start and every 20 minutes the service compares each listed
+  repo's branch tips with the `head_sha` of GitHub's runs. A tip with no run
+  whose changes since the last run match the rules is routed and counted in
+  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Files of
+  commits marked `[skip ci]` do not count; a workflow with no run yet builds
+  unless it has path rules; a tip whose last route failed is looked at
+  again. A failure while reading a push counts as a failed route and posts
+  to Slack. Pending
+  routes live in memory; this pass is what makes a restart lose nothing. Tag
+  builds are not covered.
+- **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes
+  synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
+  and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
+  only) and the Service. `homelab ci watch`, and so `homelab work land`,
+  follows that record for a listed repo once the dry run ends.
+- **Homelab runner.** The gha-runner pipeline has its own repo, Forgejo
+  `viktor/gha-runner` (private, Woodpecker repo 621, trusted, no pull
+  request pipelines). ci-route starts it with the token of `ci-route-bot`, a
+  restricted Forgejo account that is a Write collaborator of that repo only
+  (`stacks/forgejo-acl`), so the token cannot start an infra pipeline.
+  Woodpecker 3.19 has no start-only permission; Write on one private repo is
+  the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
+  (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
+  matches its pods. Infra's own copy (`.woodpecker/gha-runner.yml`, repo 1)
+  serves the relays until the cut-over.
+- **Dry run.** While `local.dry_run` is on the service decides and logs every
+  route (`would-hosted`, `would-homelab`, `would-already-building`) and the
+  relays still build. It reads GitHub with `github_ci_token` until the
+  per-owner fine-grained tokens exist.
+
 ### Routing builds through Woodpecker (plan 2026-11-26)
+
+ci-route (above) replaces the relay half of this. Until its cut-over the
+relays below still start every build.
+
 
 The approved plan `docs/plans/2026-11-26-gha-quota-fallback.md` makes
 Woodpecker start every repo's GitHub workflows, and pick GitHub's runners or

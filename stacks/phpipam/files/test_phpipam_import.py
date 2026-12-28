@@ -1074,6 +1074,20 @@ class RegistryWiringTests(unittest.TestCase):
     def test_a_failed_fetch_fails_the_run(self):
         self.assertIn('failed.add("registry")', self.MAIN)
 
+    def test_the_run_lock_comes_before_any_read_or_write(self):
+        """The registry starts runs besides the CronJob, whose Forbid covers only its own Jobs."""
+        self.assertLess(self.MAIN.index("take_run_lock(cur)"), self.MAIN.index("tech = Technitium("))
+
+
+class RunLockTests(unittest.TestCase):
+    def test_a_run_waits_for_the_one_before_it(self):
+        cur = FakeCursor(lambda sql, params: [(1,)])
+        self.assertTrue(pi.take_run_lock(cur))
+        self.assertEqual(cur.calls, [("SELECT GET_LOCK(%s, %s)", ("phpipam-import", pi.RUN_LOCK_WAIT))])
+
+    def test_a_run_that_waited_too_long_does_not_start(self):
+        self.assertFalse(pi.take_run_lock(FakeCursor(lambda sql, params: [(0,)])))
+
 
 # --- the device registry's access map (wifi specs/001-device-registry, research R16) ---
 
@@ -1222,6 +1236,46 @@ class ApiAppTests(unittest.TestCase):
     def test_dry_run_writes_nothing(self):
         cur = self.cursor(api_on=b"0")
         self.run_quiet(cur, self.CODE, dry_run=True)
+        self.assertEqual(cur.writes(), [])
+
+
+class AgentAppTests(unittest.TestCase):
+    """The agents' MCP app: ssl_code and permission 3 are put back, the code is never touched (infra#366)."""
+
+    WANT = (3, "ssl_code", 0, pi.AGENT_APP[4])
+
+    def cursor(self, row=None):
+        return FakeCursor(lambda sql, p: [row] if row and "FROM api WHERE app_id" in sql else [])
+
+    def run_quiet(self, cur, dry_run=False):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pi.ensure_agent_app(cur, dry_run)
+        return out.getvalue()
+
+    def test_ssl_token_is_switched_to_ssl_code_without_touching_the_code(self):
+        cur = self.cursor((1, 3, "ssl_token", 0, None))
+        out = self.run_quiet(cur)
+        (sql, params), = cur.writes()
+        self.assertTrue(sql.startswith("UPDATE api"))
+        self.assertNotIn("app_code", sql)
+        self.assertEqual(params, (*self.WANT, 1))
+        self.assertIn("security", out)
+
+    def test_matching_app_is_a_no_op(self):
+        cur = self.cursor((1, *self.WANT))
+        self.run_quiet(cur)
+        self.assertEqual(cur.writes(), [])
+
+    def test_absent_app_is_not_created(self):
+        cur = self.cursor()
+        out = self.run_quiet(cur)
+        self.assertEqual(cur.writes(), [])
+        self.assertIn("not created", out)
+
+    def test_dry_run_writes_nothing(self):
+        cur = self.cursor((1, 3, "ssl_token", 0, None))
+        self.run_quiet(cur, dry_run=True)
         self.assertEqual(cur.writes(), [])
 
 

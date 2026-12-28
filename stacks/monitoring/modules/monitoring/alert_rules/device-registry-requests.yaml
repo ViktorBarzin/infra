@@ -33,3 +33,18 @@ groups:
         annotations:
           summary: "The device registry has not read the networks from phpIPAM for over two hours"
           description: "The roles and networks page at devices.viktorbarzin.me/access shows the last networks read, which may be out of date, with the read error. The app log says why: homelab logs query '{namespace=\"wifi\"} |= \"network read\"'. \"not configured\" means PHPIPAM_API_CODE is missing: the Secret wifi-phpipam (Vault secret/generated/phpipam/api-wifi, written by stacks/phpipam) did not exist when the pod started, and Reloader does not restart a pod when a Secret is first created, so restart it once: homelab k8s restart wifi -n wifi. HTTP 401 or 403 means the code differs from phpIPAM's API app wifi, which phpipam-import sets on each run (PhpipamImportStale)."
+      - alert: DeviceRegistryPhpipamTriggerFailing
+        # The registry starts phpipam-import within a minute of a change to a
+        # name, a MAC, a sighting or a reservation (wifi contracts/
+        # consumers.md "phpIPAM import trigger"). A failed pass is retried
+        # every 5 minutes, so 30 minutes is six failures in a row. While it
+        # fails, new names wait for the daily CronJob run. The gauge exists
+        # only while PHPIPAM_IMPORT_TRIGGER is on.
+        expr: wifi_phpipam_import_trigger_ok == 0
+        for: 30m
+        labels:
+          severity: warning
+          subsystem: device-registry
+        annotations:
+          summary: "The device registry cannot start phpipam-import"
+          description: "New device names and addresses reach phpIPAM and DNS only at the daily phpipam-import run (04:41) until this clears. The reason is phpipam_import_sync.last_error in the wifi database: homelab k8s db wifi -- \"select last_error, last_error_at from phpipam_import_sync\". \"not configured\" means the pod has no service account token (stacks/wifi service_account); \"kubernetes 403\" means the Role phpipam-import-trigger in stacks/phpipam is missing or changed; \"unreachable\" means the API server did not answer."

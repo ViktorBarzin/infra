@@ -8,8 +8,11 @@
 #   /home/%i/.config/agents/mcp/phpipam.env  PHPIPAM_URL, PHPIPAM_APP_ID,
 #     PHPIPAM_APP_CODE, mode 600, restored from Vault
 #     secret/workstation/<user>/files
-#   /etc/agent-mcp/phpipam-%i.env  PHPIPAM_MCP_PORT, pinned by the playbook;
-#     nftables admits only %i to that port
+#   /etc/agent-mcp/phpipam-%i.env  PHPIPAM_MCP_PORT and PHPIPAM_URL
+#     (https://phpipam-api.viktorbarzin.me, the API host without Authentik),
+#     pinned by the playbook; nftables admits only %i to that port.
+# phpIPAM app PHPIPAM_APP_ID (claude) is in ssl_code mode, kept so by
+# phpipam-import (stacks/phpipam, ensure_agent_app; infra#366).
 # The package's own entry point runs stdio only; its FastMCP (mcp 1.14) runs
 # streamable HTTP on 127.0.0.1 by default and rejects a foreign Host header.
 # The constructor's port argument beats FASTMCP_PORT, so the port is set on
