@@ -548,7 +548,11 @@ _Avoid_: static IP, central DHCP lease
 
 **Device role**:
 What a **Known device** may reach in the homelab beyond its own LAN. A device has at most one, and it holds at every **Site** the device visits; on the tailnet it adds to what the device's user already reaches. A device with none is treated as a guest at every site. It does not cover traffic between neighbours on one LAN.
-_Avoid_: London role, permission, group, VLAN
+_Avoid_: London role, permission, group, VLAN, zone
+
+**Role request**:
+A signed-in person's ask for one **Device role** on one **Known device**, with an optional reason and an optional end date. It may be for the device the person is using or for one they own. Any role may be asked for, and an admin approves it, approves it with another role or end date, or refuses it. Approving a newcomer's first request also lets them use the **Device registry**. A role given until an end date falls back to the device's earlier role when the date passes.
+_Avoid_: access request, permission request, ticket
 
 **Device merge**:
 Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
