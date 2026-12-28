@@ -270,6 +270,28 @@ Issue #32 wiped all `viktor/*` container packages (~19G reclaimed, `/data`
 caches on the registry VM (`10.0.20.10`) are unchanged. See
 `docs/runbooks/forgejo-registry-breakglass.md`.
 
+### Forgejo Debian registry retention
+
+terminal-lobby's release workflow publishes one .deb of about 60 MB per
+release to `viktor`'s Debian registry, and the devvm installs the newest one
+(`tl-reconcile`, no pin). A Forgejo package cleanup rule on the `viktor`
+account keeps the 10 newest terminal-lobby versions: type `debian`, keep the
+most recent 10, "Apply pattern to full package name" on, remove pattern
+`terminal-lobby/.+`. It does not touch `ttyd-devvm` or `viu`. Forgejo's
+`cleanup_packages` cron (`@midnight`) runs the rule, rebuilds the Debian index
+and deletes the freed blobs. The first run, on 2026-12-28, took
+terminal-lobby from 429 versions to 10 and `/data/gitea/packages` from
+21.7 GB to 1.3 GB.
+
+The rule is a row in Forgejo's database (`package_cleanup_rule`, owner_id 1).
+Forgejo has no API or Terraform resource for cleanup rules, so it is not in
+this repo. To recreate it, open Settings > Packages > Cleanup rules as
+`viktor`. Signing in through Authentik lands on a separate Forgejo account,
+`vbarzin` (id 66), whose rules match nothing, because `viktor` is a local
+account with no Authentik link. Do not delete versions through
+`DELETE /api/v1/packages/...`: for Debian it leaves the deleted versions in
+the `Packages` index, so apt lists files that 404.
+
 ### Image registry / pull path
 
 1. **Containerd `hosts.toml`** redirects pulls from docker.io and ghcr.io to the
@@ -840,7 +862,58 @@ repos for free minutes. Other repos do not route builds through it: GitHub's
 terms limit hosted-runner jobs to the software project of the repo they run
 in, and the penalties include disabled repos and account suspension.
 
+### ci-route (plan 2026-12-27, unit 4)
+
+ci-route replaces the relay pipelines below: one always-on service that a
+Forgejo webhook calls, with no pod per push (the relays cost about 200 pods
+and 200k node-disk writes a day). Stack `stacks/ci-route`, code `ci/route/`,
+runbook `docs/runbooks/ci-route.md`.
+
+- **Trigger.** One Forgejo system webhook (`restapi_object.forgejo_system_hook`,
+  push events, HMAC-SHA256 in `X-Forgejo-Signature`) posts every push to
+  `http://ci-route.ci-route.svc.cluster.local:8080/hooks/forgejo`. The service
+  answers at once (Forgejo gives up after 30 s) and routes in the background.
+- **Opt-in.** Only repos in `stacks/ci-route/repos.txt` build. A listed repo
+  builds `build.yml` on each push to its default branch; a repo that needs
+  more keeps `.ci-route.yml` at its root, read at the pushed commit
+  (branches, tags, paths, paths-ignore, hosted-only; format in
+  `ci/route/rules.py`, globs as Woodpecker's). Tag pushes build only where a
+  tag rule matches, so the tags app-stack's release job pushes build nothing.
+  Deleted refs and commits marked `[skip ci]` are dropped.
+- **Changed files** come from Forgejo's compare of before...after. A new
+  branch or a push of more than 15 commits counts as unknown and builds.
+- **GitHub repo** comes from the Forgejo repo's push mirror, never from the
+  bare name, so `emo/jobs` cannot build `ViktorBarzin/jobs`.
+- **Mirror wait.** `workflow_dispatch` builds GitHub's tip, so a route waits
+  until GitHub's ref contains the pushed commit (ancestry: compare status
+  `identical` or `ahead`). After 10 minutes it posts the mirror's
+  `last_error` to Slack, counts `ci_route_mirror_timeouts_total` and
+  dispatches nothing.
+- **Routing** is `ci_route.route`, as before: GitHub's runners under 1,950
+  private minutes, else `runner=homelab` plus the gha-runner pipeline; a run
+  already building the tip stops a second dispatch. Routes of one repo,
+  workflow, ref and force run one at a time, and a push that arrives while one
+  waits joins it.
+- **Backstop.** At start and every 20 minutes the service compares each listed
+  repo's branch tips with the `head_sha` of GitHub's runs. A tip with no run
+  whose changes since the last run match the rules is routed and counted in
+  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Pending
+  routes live in memory; this pass is what makes a restart lose nothing. Tag
+  builds are not covered.
+- **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes
+  synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
+  and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
+  only) and the Service.
+- **Dry run.** While `local.dry_run` is on the service decides and logs every
+  route (`would-hosted`, `would-homelab`, `would-already-building`) and the
+  relays still build. It reads GitHub with `github_ci_token` until the
+  per-owner fine-grained tokens exist.
+
 ### Routing builds through Woodpecker (plan 2026-11-26)
+
+ci-route (above) replaces the relay half of this. Until its cut-over the
+relays below still start every build.
+
 
 The approved plan `docs/plans/2026-11-26-gha-quota-fallback.md` makes
 Woodpecker start every repo's GitHub workflows, and pick GitHub's runners or

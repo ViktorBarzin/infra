@@ -421,9 +421,8 @@ Device mailboxes: `alarm-valchedrym@` is for the Paradox IP150 module at Valched
 | `roundcubemail-html-encrypted` | 1Gi | `proxmox-lvm-encrypted` | Roundcube PHP code + user session data |
 | `roundcubemail-enigma-encrypted` | 1Gi | `proxmox-lvm-encrypted` | Roundcube Enigma (PGP) user keys |
 | `mailserver-backup-host` (RWX) | 10Gi | `nfs-truenas` (historical SC name, Proxmox host NFS) — still to move to `nfs-pve`; held back because the share is ~51G | `mailserver-backup` CronJob destination (`/srv/nfs/mailserver-backup/<YYYY-WW>/`) |
-| `roundcube-backup-host` (RWX) | 10Gi | `nfs-pve` (Proxmox host NFS; moved from `nfs-truenas` on 2026-09-01) | `roundcube-backup` CronJob destination |
 
-**Backup**: daily `mailserver-backup` + `roundcube-backup` CronJobs rsync data PVCs to NFS. NFS directory is picked up by the PVE host's inotify-driven `/usr/local/bin/offsite-sync-backup` (a legacy name for the On-site copy job) which pushes to Synology (weekly). See [Storage & Backup Architecture](storage.md) for the 3-2-1 flow.
+**Backup**: the nightly `mailserver-backup` CronJob rsyncs the mail data PVC to NFS. The two Roundcube PVCs have no CronJob of their own since 2026-12-28: the host's `daily-backup` copies them every night from an LVM snapshot (4 weekly versions on sda, then the Synology), which is what the removed `roundcube-backup` job duplicated. NFS directory is picked up by the PVE host's inotify-driven `/usr/local/bin/offsite-sync-backup` (a legacy name for the On-site copy job) which pushes to Synology (weekly). See [Storage & Backup Architecture](storage.md) for the 3-2-1 flow.
 
 ## Decisions & Rationale
 

@@ -24,7 +24,11 @@ which starts infra's `.woodpecker/ci-route.yml` → it dispatches GHA
 `.github/workflows/build.yml` (committed on Forgejo, mirrors over; no `on.push`,
 only `workflow_dispatch` with input `runner`) on GitHub's runners, or on
 one-shot homelab runners when the private minutes are used up
-(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). On a
+(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). The
+ci-route service (`stacks/ci-route`, `docs/runbooks/ci-route.md`) is replacing
+the relay: one Forgejo webhook, opt-in `stacks/ci-route/repos.txt`, per-repo
+`.ci-route.yml`. It runs as a dry run beside the relays until its cut-over,
+so keep the relay step for now and also add a new repo to `repos.txt`. On a
 homelab runner the work folder and Docker-in-Docker's data sit in memory
 emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
 4Gi each), so a step name change in `.woodpecker/gha-runner.yml` (`run-jobs`,

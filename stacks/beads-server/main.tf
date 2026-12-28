@@ -290,7 +290,7 @@ resource "kubernetes_service" "dolt" {
 
 # ── Dolt backup ──
 #
-# Daily logical backup of every Dolt database to the PVE NFS share
+# Weekly logical backup of every Dolt database to the PVE NFS share
 # (192.168.1.127:/srv/nfs/dolt-backup). Software-currency groundwork
 # (docs/plans/2026-10-09-software-currency-design.md): the pre-upgrade
 # snapshot step needs a backup to run before a Dolt bump.
@@ -310,7 +310,10 @@ resource "kubernetes_service" "dolt" {
 # rows of every table, including uncommitted working-set changes (the beads
 # database's presence_claims is never committed), as one new commit. Users
 # and grants come from the dolt-init ConfigMap, not from the dump.
-# 14-day retention. Restore: docs/runbooks/restore-dolt.md.
+# Weekly since 2026-12-28 (Viktor): the history backup below runs nightly and
+# restores current rows too, so a nightly row dump (60-371 s) was a second
+# copy of the same night. 28-day retention keeps 4 dumps.
+# Restore: docs/runbooks/restore-dolt.md.
 module "nfs_dolt_backup" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "beads-dolt-backup-host"
@@ -325,14 +328,14 @@ resource "kubernetes_cron_job_v1" "dolt_backup" {
     name      = "dolt-backup"
     namespace = kubernetes_namespace.beads.metadata[0].name
     # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
+    # this schedule: "sunday" means Sunday nights only.
     annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
+      "backup.viktorbarzin.me/nightly-chain" = "sunday"
     }
   }
   spec {
     concurrency_policy = "Forbid"
-    schedule           = "25 1 * * *"
+    schedule           = "25 1 * * 0"
     # Suspended since 2026-11-10: nightly-chain starts this with
     # `kubectl create job --from=cronjob/...` after the night's drains and
     # before nfs-mirror copies /srv/nfs, which still updates
@@ -445,7 +448,7 @@ resource "kubernetes_cron_job_v1" "dolt_backup" {
                 cp /work/counts.tsv /work/views.tsv /work/VERSION /work/databases "$out.partial/"
                 (cd "$out.partial" && sha256sum * > SHA256SUMS)
                 mv "$out.partial" "$out"
-                find /backup -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +14 -exec rm -rf {} +
+                find /backup -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +28 -exec rm -rf {} +
                 find /backup -mindepth 1 -maxdepth 1 -type d -name '*.partial' -mtime +1 -exec rm -rf {} +
 
                 t0=$(cat /work/start)
