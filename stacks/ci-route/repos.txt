@@ -3,9 +3,10 @@
 # build.yml on each push to its default branch, or what its .ci-route.yml
 # says. A repo that is not here builds nothing, whoever pushes to it.
 #
-# Generated on 2026-12-28 from the 53 repos that had a relay pipeline
+# Started on 2026-12-28 from the repos that had a relay pipeline
 # (.woodpecker/build.yml calling ci-route), less viktor/app-template-fixture,
-# which has no GitHub mirror to build on.
+# which has no GitHub mirror to build on. A new repo joins with its line here
+# (docs/runbooks/ci-route.md, "Add a repo").
 viktor/Website
 viktor/agentmd
 viktor/alexa-assistant
@@ -16,6 +17,7 @@ viktor/beadboard
 viktor/bite-to-watch
 viktor/broker-sync
 viktor/browser-bridge
+viktor/chess-coach
 viktor/chesscom-streak
 viktor/claude-agent-service
 viktor/claude-memory-mcp
