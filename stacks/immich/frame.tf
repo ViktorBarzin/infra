@@ -152,7 +152,8 @@ resource "kubernetes_deployment" "immich-frame" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -193,11 +194,10 @@ module "ingress" {
   # auth = "none": kiosk WebView, no user auth by design; gated by the home-lans-only ipAllowList instead.
   auth     = "none"
   dns_type = "internal"
-  # error-pages-403 MUST precede the allowlist: it can only intercept responses
-  # from what sits downstream of it, and home-lans-only short-circuits without
-  # calling next. Turns the bare "Forbidden" a wrong-network visitor gets into
-  # the themed error page.
-  extra_middlewares = ["traefik-error-pages-403@kubernetescrd", "traefik-home-lans-only@kubernetescrd"]
+  # A wrong-network visitor's page load gets the shared network-block Error
+  # page from the error-page plugin on the websecure entrypoint, which swaps
+  # the 403 this allowlist answers (spec 009).
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
   # Not externally reachable — explicit opt-out so external-monitor-sync
   # drops the old [External] monitor instead of default-opting it back in.
   external_monitor = false

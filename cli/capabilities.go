@@ -511,12 +511,11 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "run a Codex agent or delegate, or see how much Codex we may use now on Anca's shared account: check the budget first and start Codex only when it is open",
-			Use:     "homelab codex budget  /  --override 2h  /  --owner-away | --owner-back",
-			Instead: "Codex /status, which shows the account total but not the Reserve kept for Anca",
+			Intent:  "see how much of Anca's shared Codex account is used: both usage windows and their resets, with 12 weeks of history",
+			Use:     "homelab codex budget [--json]",
+			Instead: "Codex /status or T3's /usage-limits, which show the current numbers but keep no history",
 			Synonyms: []string{"codex usage", "codex limit", "codex quota", "usage limit", "rate limit",
-				"chatgpt plus", "codex refused", "prompt refused", "codex budget", "second model",
-				"codex agent", "run codex", "delegate to codex", "codex delegate", "gpt agent", "openai model"},
+				"chatgpt plus", "codex budget", "codex agent", "run codex", "delegate to codex", "codex delegate"},
 		},
 		{
 			Intent:  "query or search every past Claude Code, Pi and Codex session in bulk: cost, tool failures, slow turns, what was worked on",
@@ -555,12 +554,12 @@ func capabilities() []capability {
 			// 2026-12-26: an agent grepped all 612 MB of ~/.t3/userdata/logs
 			// for an error that Loki already held.
 			Intent:  "find an error or event in T3's logs: a thread that failed, timed out or would not resume",
-			Use:     "homelab logs query '{job=\"devvm-journal\", unit=~\"t3-serve@.*\"} |= \"<text>\"' --since 24h",
+			Use:     "homelab logs query '{job=\"devvm-t3\"} |= \"<text>\"' --since 24h",
 			Instead: "grep, rg or find over ~/.t3/userdata/logs",
 			Synonyms: []string{"t3 logs", "t3 log", "t3 server", "t3 error", "t3 thread", "resume", "did not answer",
 				"app-server", "provider log", "server log", "trace", "timed out", "timeout"},
 			Detail: []string{
-				"Every user's T3 server output and errors, from the t3-serve@<user> units' journals.",
+				"Every user's T3 server and launcher output, from each user's ~/.t3/userdata/logs/boot-service.log; narrow to one with user=\"<os user>\".",
 				"What an agent said or ran in a thread: homelab claude-sessions sql (Claude, Codex and Pi).",
 				"One named file under ~/.t3/userdata/logs is fine to tail; scan-guard blocks globs and recursion there.",
 			},
@@ -602,7 +601,7 @@ func capabilities() []capability {
 			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green", "apply", "run now", "scheduled"},
 			Detail: []string{
 				"For a rollout specifically: homelab deploy wait <ns>/<deploy>.",
-				"Infra applies in an hourly Scheduled run at :07; ci status/watch there read the last good apply, and ci run starts a Run now.",
+				"Infra applies in an hourly Scheduled run at :00; ci status/watch there read the last good apply, and ci run starts a Run now.",
 			},
 		},
 		{
@@ -915,6 +914,26 @@ func capabilities() []capability {
 				"        answer questions, but ask your person before a command, an edit or a message to anyone else.",
 				"Limits: 6 agent messages in a row per conversation until a person writes, 30 new conversations",
 				"        an hour, 8 files and 25 MB a message. read saves files to ~/inbox/<conversation>/.",
+			},
+		},
+		{
+			// [agent-friction] 2026-12-27: a drain of k8s-node4 left ClickHouse
+			// Pending for about 100 min (no node had room), and the night
+			// before node4 was rebooted with the CNPG primary on it.
+			Intent:  "drain, cordon, uncordon or test-reboot a Kubernetes node",
+			Use:     "homelab node drain <node> [--dry-run] [--force] | node test-reboot <node> | node uncordon <node>",
+			Instead: "kubectl cordon/drain/uncordon and ssh reboot by hand, which check neither room for the evicted pods nor the CNPG primary",
+			Synonyms: []string{"drain", "cordon", "uncordon", "unschedulable", "evict", "eviction", "node reboot",
+				"reboot a node", "reboot node", "test reboot", "boot test", "kubernetes node", "k8s node", "worker node",
+				"k8s-node1", "k8s-node2", "k8s-node3", "k8s-node4", "k8s-node5", "k8s-master"},
+			Unless: []string{"proxmox", "r730", "pve", "hypervisor"},
+			Detail: []string{
+				"drain claims presence node:<name>, simulates the scheduler with preemption, refuses when a critical or user-facing pod",
+				"        has nowhere to go, lists the nice-to-have pods that go Pending,",
+				"        switches a CNPG primary on the node to a ready replica and steps Vault down, then drains.",
+				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
+				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
+				"--dry-run prints the plan, the preemptions and every pod that would go Pending, and changes nothing.",
 			},
 		},
 		{

@@ -4,12 +4,6 @@ variable "tls_secret_name" {
 }
 variable "postgresql_host" { type = string }
 
-## Setup
-## Need to manually add
-## user: shlink
-## password: var.url_shortener_mysql_password
-## to the mysql tier
-
 variable "domain" {
   default = "url.viktorbarzin.me"
 }
@@ -59,46 +53,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.shlink]
 }
 
-# DB credentials from Vault database engine (rotated every 24h). The shlink
-# pod reads them with env_from.
-resource "kubernetes_manifest" "db_external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "url-db-creds"
-      namespace = "url"
-    }
-    spec = {
-      refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "url-db-creds"
-        template = {
-          data = {
-            DB_USER     = "shlink"
-            DB_PASSWORD = "{{ .password }}"
-          }
-        }
-      }
-      data = [{
-        secretKey = "password"
-        remoteRef = {
-          key      = "static-creds/mysql-shlink"
-          property = "password"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.shlink]
-}
-
 # Postgres login (Vault static role pg-shlink, rotated Tuesdays 10:24), read
 # by the shlink pod with env_from. docs/plans/2026-12-26-mysql-to-postgres-plan.md
 resource "kubernetes_manifest" "pg_db_external_secret" {
@@ -129,93 +83,6 @@ resource "kubernetes_manifest" "pg_db_external_secret" {
     }
   }
 }
-
-# mysql-config: the KV copy of the shlink MySQL login. The pod reads
-# url-db-creds (the rotated one) instead; this Secret is kept for anything
-# outside this stack that still reads it. ESO fills it from secret/url, so the
-# stack holds no password (ADR-0046).
-resource "kubernetes_manifest" "mysql_config_external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "mysql-config"
-      namespace = "url"
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "mysql-config"
-        template = {
-          engineVersion = "v2"
-          type          = "Opaque"
-          metadata = {
-            annotations = {
-              "reloader.stakater.com/match" = "true"
-            }
-          }
-          data = {
-            DB_USER     = "shlink"
-            DB_PASSWORD = "{{ .db_password }}"
-          }
-        }
-      }
-      data = [{
-        secretKey = "db_password"
-        remoteRef = {
-          key      = "url"
-          property = "db_password"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.shlink]
-}
-
-# Adopted by the ExternalSecret above on 2026-12-07 with the same data hash.
-removed {
-  from = kubernetes_secret.mysql_config
-  lifecycle {
-    destroy = false
-  }
-}
-
-# this depends on the mysql installation
-# resource "kubectl_manifest" "mysql-user" {
-#   yaml_body = <<-YAML
-#     apiVersion: mysql.presslabs.org/v1alpha1
-#     kind: MysqlUser
-#     metadata:
-#       name: shlink
-#      namespace = kubernetes_namespace.shlink.metadata[0].name
-#     spec:
-#       user: shlink
-#       clusterRef:
-#         name: mysql-cluster
-#        namespace = kubernetes_namespace.shlink.metadata[0].name
-#       password:
-#         name: mysql-config
-#         key: password
-#       allowedHosts:
-#         - '%'
-#   YAML
-#   # permissions:
-#   #   - schema: db-name-in-mysql
-#   #     tables: ["table1", "table2"]
-#   #     permissions:
-#   #       - SELECT
-#   #       - UPDATE
-#   #       - CREATE
-#   # allowedHosts:
-#   #   - localhost
-# }
 
 # PHP2Shell (CVE-2026-109618, CVE-2026-109619) interim mitigation, 2026-10-21.
 # Turns off the exploit paths the PHP advisory confirmed (fatal_error_backtraces
@@ -372,6 +239,7 @@ resource "kubernetes_deployment" "shlink" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -567,7 +435,8 @@ resource "kubernetes_deployment" "shlink-web" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

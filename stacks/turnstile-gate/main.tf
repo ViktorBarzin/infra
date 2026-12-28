@@ -239,8 +239,9 @@ resource "kubernetes_deployment" "gate" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 }
@@ -436,8 +437,9 @@ resource "kubernetes_deployment" "shim" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 }
@@ -661,12 +663,9 @@ module "challenge_ingress" {
   tls_secret_name   = var.tls_secret_name
   extra_middlewares = ["traefik-real-ip@kubernetescrd"]
   turnstile         = false
-  # A Traefik error page carries no CORS headers, so the page's fetch would
-  # fail without telling it why; the gate's own answers are always JSON.
-  skip_error_pages = true
-  anti_ai_scraping = false
-  homepage_enabled = false
-  external_monitor = false
+  anti_ai_scraping  = false
+  homepage_enabled  = false
+  external_monitor  = false
 }
 
 # /_gate/verify and /_gate/fallback on forgejo, for challenge pages the canary

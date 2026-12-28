@@ -213,7 +213,8 @@ resource "kubernetes_deployment" "vector" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -389,6 +390,10 @@ resource "kubernetes_network_policy" "vector" {
 # lane=security, so Slack #alerts. CrowdSec whitelists private sources, so an
 # infected home host never becomes a CrowdSec alert; this is the path that
 # reports it. Query and its test: files/alerts.sql, files/alerts_test.sh.
+# Since 2026-12-27 it is the `alerts` container of the netsec-agh Deployment
+# below, a loop, instead of a CronJob (Viktor, R730 disk-operations plan: 96
+# pods a day). Each successful run pushes netsec_alerts_last_success_timestamp
+# for NetsecAlertsStale.
 resource "kubernetes_config_map" "alerts" {
   metadata {
     name      = "netsec-alerts"
@@ -400,8 +405,9 @@ resource "kubernetes_config_map" "alerts" {
   }
 }
 
-# netsec-technitium: every 15 minutes, copies new rows of Technitium's Postgres
-# query log (technitium.dns_logs) into netsec.technitium, so the home LAN and
+# netsec-technitium: every 6 hours (every 15 minutes until 2026-12-27; Viktor,
+# R730 disk-operations plan), copies new rows of Technitium's Postgres query
+# log (technitium.dns_logs) into netsec.technitium, so the home LAN and
 # VLAN 20, whose lookups never cross OPNsense, are in ClickHouse too. The
 # query runs on the ClickHouse server through postgresql(); this pod only
 # sends it. Script and query: files/technitium_pull.{sh,sql}.
@@ -453,23 +459,24 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
     namespace = kubernetes_namespace.netsec.metadata[0].name
   }
   spec {
-    schedule                      = "*/15 * * * *"
+    schedule                      = "13 */6 * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
     job_template {
       metadata {}
       spec {
-        # Two retries and 600 s, were 0 and 240 until 2026-12-10. With no
+        # Two retries, were 0 until 2026-12-10. With no
         # retry, one transient miss failed the whole run and raised
         # CronJobFailingRepeatedly: cluster DNS not resolving the ClickHouse
         # Service (2026-12-08 13:00 and 14:00) and ClickHouse restarting on
         # another node during a kured drain (2026-12-10 04:00). A retry is
         # safe because the pull is idempotent (technitium_pull.sql keeps each
-        # dlid to one copy). 600 s leaves room for the pod backoff between
-        # tries and still ends before the next */15 run.
+        # dlid to one copy). 1800 s (600 until 2026-12-27) fits a run that
+        # copies a busy 6 hours in up to 16 rounds (files/technitium_pull.sh),
+        # the pod backoff between tries, and the 240 s ClickHouse wait.
         backoff_limit           = 2
-        active_deadline_seconds = 600
+        active_deadline_seconds = 1800
         template {
           metadata {
             labels = {
@@ -523,8 +530,7 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
                 # each run sat at 99.7% of the limit and re-read the binary from the
                 # node disk: 83% of the run stalled on IO, 3,700 refaults/s
                 # (measured 2026-12-27 while calibrating ContainerMemoryThrashing).
-                # The request stays at 64Mi: a run lasts about a minute every 15
-                # minutes.
+                # The request stays at 64Mi: a run lasts minutes every 6 hours.
                 limits = {
                   memory = "1Gi"
                 }
@@ -687,6 +693,54 @@ resource "kubernetes_deployment" "agh_pull" {
             }
           }
         }
+        # netsec-alerts (see the ConfigMap above), every 15 minutes start to
+        # start. alerts.sql looks back 20 minutes, so a run that spends its
+        # 230 s of ClickHouse retries still loses no hit. A failed run is
+        # logged and the loop goes on; NetsecAlertsStale fires when no run has
+        # succeeded for 45 minutes.
+        container {
+          name  = "alerts"
+          image = "curlimages/curl:8.24.0"
+          command = ["/bin/sh", "-c", <<-EOT
+            while true; do
+              start=$(date +%s)
+              if sh /etc/netsec-alerts/alerts.sh; then
+                printf 'netsec_alerts_last_success_timestamp %s\n' "$(date +%s)" |
+                  curl -fsS --max-time 15 --data-binary @- \
+                    http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/netsec-alerts ||
+                  echo "netsec-alerts: heartbeat push failed"
+              else
+                echo "netsec-alerts: run failed"
+              fi
+              left=$((900 - ($(date +%s) - start)))
+              [ "$left" -gt 0 ] && sleep "$left"
+            done
+          EOT
+          ]
+          env {
+            name = "NETSEC_ALERTS_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "netsec-secrets"
+                key  = "netsec_alerts_password"
+              }
+            }
+          }
+          volume_mount {
+            name       = "alerts"
+            mount_path = "/etc/netsec-alerts"
+            read_only  = true
+          }
+          resources {
+            requests = {
+              cpu    = "5m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
+        }
         volume {
           name = "app"
           config_map {
@@ -700,101 +754,23 @@ resource "kubernetes_deployment" "agh_pull" {
             default_mode = "0400"
           }
         }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].annotations["kubernetes.io/change-cause"],
-      metadata[0].annotations["deployment.kubernetes.io/revision"],
-      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
-    ]
-  }
-  depends_on = [kubernetes_manifest.agh_ssh, kubernetes_manifest.external_secret]
-}
-
-resource "kubernetes_cron_job_v1" "alerts" {
-  metadata {
-    name      = "netsec-alerts"
-    namespace = kubernetes_namespace.netsec.metadata[0].name
-  }
-  spec {
-    # Every 15 minutes since 2026-12-05: in 10,000 one-minute runs it never
-    # posted, and the query looks back 20 minutes, so a slower run loses no hit.
-    schedule                      = "*/15 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        # No retry: a retry after a partial run could post the same Slack
-        # alert twice.
-        backoff_limit = 0
-        # 300 s, was 50 until 2026-12-10. 50 dated from the every-minute
-        # schedule, and the deadline counts from Job start, so it includes
-        # scheduling and container start. On 2026-12-10 06:30 containerd on
-        # k8s-node2 was slow enough at the :30 burst of CronJob starts that
-        # the run passed 50 s without doing anything wrong (2026-12-09 03:30
-        # too), raising CronJobFailingRepeatedly. A normal run takes 9 s;
-        # 300 s still ends a hung one long before the next */15 run.
-        active_deadline_seconds = 300
-        template {
-          metadata {
-            labels = {
-              app = "netsec-alerts"
-            }
-          }
-          spec {
-            restart_policy = "Never"
-            container {
-              name    = "alerts"
-              image   = "curlimages/curl:8.24.0"
-              command = ["/bin/sh", "/etc/netsec-alerts/alerts.sh"]
-              env {
-                name = "NETSEC_ALERTS_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "netsec-secrets"
-                    key  = "netsec_alerts_password"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "alerts"
-                mount_path = "/etc/netsec-alerts"
-                read_only  = true
-              }
-              resources {
-                requests = {
-                  cpu    = "5m"
-                  memory = "16Mi"
-                }
-                limits = {
-                  memory = "32Mi"
-                }
-              }
-            }
-            volume {
-              name = "alerts"
-              config_map {
-                name = kubernetes_config_map.alerts.metadata[0].name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
+        volume {
+          name = "alerts"
+          config_map {
+            name = kubernetes_config_map.alerts.metadata[0].name
           }
         }
       }
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].annotations["kubernetes.io/change-cause"],
+      metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+    ]
   }
+  depends_on = [kubernetes_manifest.agh_ssh, kubernetes_manifest.external_secret]
 }

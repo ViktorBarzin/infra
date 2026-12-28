@@ -157,16 +157,27 @@ resource "helm_release" "kyverno" {
     # 2s (12s/10s/2s). One slow etcd write on the shared pve HDD (sdc) used
     # to cost the lease, and the controller exits when it loses it:
     # background+cleanup 89 and admission 53 restarts in the 3 days to
-    # 2026-10-19. 9s gives 54s/45s/9s, the same 45s renew deadline as the
-    # controller-manager, scheduler and CNPG operator.
+    # 2026-10-19, so it went to 9s (54s/45s/9s) on 2026-10-19.
+    # 30s since 2026-12-27 (Viktor, etcd write cut): lease 180s, renew
+    # deadline 150s, renew every 30s, so the three leases write 0.1/s
+    # instead of 0.33/s. client-go's rule holds: 180 > 150 > 30 x 1.2.
+    # COST: Kyverno does not release its lease when a pod stops (seen at the
+    # 2026-12-27 rollout: the old pods stayed holders until the lease ran
+    # out), so after a crash, a node loss OR a rollout the new pod waits up
+    # to 180s (was 54s) before it takes over. Until then the background
+    # controller (generate and mutate-existing policies) and the cleanup
+    # controller do nothing; the admission webhooks keep serving from both
+    # replicas, as they do not need the lease. A container restarted inside
+    # the same pod keeps its identity and takes the lease back at once.
+    # kyverno-health renews every 10s on its own clock; no flag reaches it.
     # Priority class, set explicitly (2026-10-20). The kyverno namespace is
-    # excluded from inject-priority-class-from-tier (Kyverno cannot be the
-    # webhook that admits its own pods), so these pods ran at priority 0 and
-    # the scheduler preempted kyverno-admission-controller on k8s-node4 on
-    # 2026-10-20. Same fix as Loki and Vault (memory 14516).
+    # excluded from inject-priority-class-from-restart-group (Kyverno cannot be
+    # the webhook that admits its own pods), so these pods ran at priority 0
+    # and the scheduler preempted kyverno-admission-controller on k8s-node4 on
+    # 2026-10-20.
     backgroundController = {
-      priorityClassName = "tier-1-cluster"
-      extraArgs         = { leaderElectionRetryPeriod = "9s" }
+      priorityClassName = "critical"
+      extraArgs         = { leaderElectionRetryPeriod = "30s" }
       resources = {
         # Bumped 2026-05-16 from 384Mi → 2Gi because the controller OOMKilled
         # while processing 176 UpdateRequests for the inject-keel-annotations
@@ -184,8 +195,8 @@ resource "helm_release" "kyverno" {
     }
 
     cleanupController = {
-      priorityClassName = "tier-1-cluster"
-      extraArgs         = { leaderElectionRetryPeriod = "9s" }
+      priorityClassName = "critical"
+      extraArgs         = { leaderElectionRetryPeriod = "30s" }
       resources = {
         limits = {
           memory = "192Mi"
@@ -199,7 +210,7 @@ resource "helm_release" "kyverno" {
 
     admissionController = {
       replicas          = 2
-      priorityClassName = "tier-1-cluster"
+      priorityClassName = "critical"
 
       updateStrategy = {
         type = "RollingUpdate"
@@ -210,7 +221,7 @@ resource "helm_release" "kyverno" {
       }
 
       container = {
-        extraArgs = { leaderElectionRetryPeriod = "9s" }
+        extraArgs = { leaderElectionRetryPeriod = "30s" }
         # 512Mi since 2026-12-12. At 256Mi the working set (168-190Mi) left
         # too little room for its own file pages: each pod re-read them from
         # disk until killed with exit 137, about 37 GB a day of node-disk

@@ -76,11 +76,11 @@ variable "cloud_apps_schedule" {
 variable "schedule" {
   type = string
   # Every hour at :47 (2026-12-27, ADR-0064). An infra push starts nothing:
-  # the Scheduled run at :07 applies the bump, and the rails hand it to its
-  # verify pipeline and move their marker by about :30. run-renovate.sh skips
-  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so at
-  # :17 it would skip whenever the :07 run took over ten minutes, and land a
-  # bump every two hours. At :47 the run has had 40 minutes.
+  # the Scheduled run at :00 applies the bump, and the rails hand it to its
+  # verify pipeline and move their marker by about :25. run-renovate.sh skips
+  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so a
+  # run soon after :00 would skip whenever that run took longer, and land a
+  # bump every two hours. At :47 the run has had 47 minutes.
   #
   # Every hour (2026-11-05). At every 2 hours the queue held 29 to 34 updates
   # from 2026-10-21 to 2026-11-05 while landing 11 to 12 a day, the ceiling,
@@ -110,7 +110,7 @@ locals {
   # Slim image: datasource lookups are plain HTTP inside Node, and infra has
   # no lock files, so the 2.6 GB -full image adds nothing. Renovate bumps this
   # pin itself, at most once a week (renovate.json5).
-  image = "docker.io/renovate/renovate:45.44.5@sha256:cd8c4b60e1fd612ad9d571919d31b55c8c628c1535fb3bd3801a8a105cf25d51"
+  image = "docker.io/renovate/renovate:45.56.3@sha256:84a8f1b50ce8b643aa1656d49ae5ef7183d7d887bc00f1d1e8fa7152c0a1a432"
   labels = {
     app = "renovate"
   }
@@ -120,7 +120,7 @@ resource "kubernetes_namespace" "renovate" {
   metadata {
     name = local.namespace
     labels = {
-      # Aux tier: tier-4-aux priority, aux quota (2 CPU / 3Gi requests).
+      # Aux tier: aux quota (2 CPU / 3Gi requests).
       tier            = local.tiers.aux
       "restart-group" = "3-nice-to-have"
     }
@@ -131,19 +131,11 @@ resource "kubernetes_namespace" "renovate" {
   }
 }
 
-# Same value as tier-3-edge, so the Woodpecker step pods a Renovate push starts
-# (tier-3-edge) cannot preempt this pod mid-run, which happened twice on
-# 2026-10-11 at tier-4-aux. preemption_policy Never: Renovate itself never
-# evicts another pod to get scheduled; it waits for room instead.
-resource "kubernetes_priority_class_v1" "renovate" {
-  metadata {
-    name = "renovate"
-  }
-  value             = 400000
-  preemption_policy = "Never"
-  global_default    = false
-  description       = "Renovate CronJob: tier-3-edge value, never preempts (stacks/renovate)."
-}
+# The CronJob sets no priority class. Its pod takes the namespace's class,
+# nice-to-have, which ci step pods can preempt; Viktor chose that on
+# 2026-12-27 (ADR-0066). files/run-renovate.sh says what to do if
+# preemptions mid-run return. From 2026-10-11 to 2026-12-27 it had its own
+# renovate class (400000, never preempts).
 
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
@@ -314,7 +306,6 @@ resource "kubernetes_cron_job_v1" "renovate" {
           }
           spec {
             restart_policy       = "Never"
-            priority_class_name  = kubernetes_priority_class_v1.renovate.metadata[0].name
             service_account_name = kubernetes_service_account.renovate.metadata[0].name
             security_context {
               # The image runs as uid 12021; fsGroup makes the cache PVC writable.
@@ -498,8 +489,7 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
             labels = { app = "renovate-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"
@@ -693,8 +683,7 @@ resource "kubernetes_cron_job_v1" "renovate_cloud_apps" {
             labels = { app = "renovate-cloud-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"

@@ -34,9 +34,8 @@ spec:
       expression: "namespaceObject.metadata.name"
     - name: group
       expression: "namespaceObject.metadata.?labels.orValue({})[?'restart-group'].orValue('')"
-    # The old label values map too, so the relabel can land one stack at a
-    # time. A namespace with no restart-group counts as group 1, as it does
-    # for restart waves (docs/agents/new-app.md).
+    # A namespace with no restart-group, or an unknown value, counts as
+    # group 1, as it does for restart waves (docs/agents/new-app.md).
     - name: base
       expression: >-
         variables.ns.startsWith('p-') ? 'guest' :

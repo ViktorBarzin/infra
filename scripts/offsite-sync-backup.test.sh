@@ -165,6 +165,26 @@ check "ssh down: exits 1" '[ "$(cat "$T/rc")" = 1 ]'
 check "ssh down: no success timestamp pushed" '[ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
 check "ssh down: status 1 pushed" '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ]'
 
+# 6. Immich Postgres archive folders go whole every night, even when the
+# change log does not list them, and a hole in the WAL is reported.
+T="$WORK/pgwal"; fixture "$T"
+w="$T/nfs/immich/postgresql-wal"; mkdir -p "$w" "$T/nfs/immich/postgresql-base/20261224T130000Z"
+for seg in 00000001000000100000001A 00000001000000100000001B 00000001000000100000001D 0000000100000010000000FF 000000010000001100000000; do
+  echo "$seg" > "$w/$seg.zst"
+done
+echo label > "$w/00000001000000100000001B.00000028.backup.zst"
+echo base > "$T/nfs/immich/postgresql-base/20261224T130000Z/base.tar.gz"
+run "$T" 15
+r="$T/remote/volume1/Backup/Viki/nfs/immich"
+check "pg archive: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
+check "pg archive: segments and base copied without a change-log entry" \
+  '[ -f "$r/postgresql-wal/00000001000000100000001D.zst" ] && [ -f "$r/postgresql-base/20261224T130000Z/base.tar.gz" ]'
+check "pg archive: leg reported" '[ "$(leg "$T" ran immich_pg_archive)" = 1 ]'
+check "pg archive: holes 1C and 1E..FE counted (226), across the 10/FF -> 11/00 boundary" \
+  '[ "$(metric "$T/push" offsite_immich_wal_missing_segments)" = 226 ]'
+check "pg archive: the first hole is named in the log" 'grep -q "missing WAL segment 00000001000000100000001C.zst" "$T/out"'
+check "ok night: no archive folder, nothing missing" '[ "$(metric "$WORK/ok/push" offsite_immich_wal_missing_segments)" = 0 ] && [ "$(leg "$WORK/ok" ran immich_pg_archive)" = 0 ]'
+
 # A mirror batch starts while volume files can still arrive. Only its
 # confirmed prefix may be acknowledged and the night remains unconfirmed.
 batch_fixture() {

@@ -28,7 +28,7 @@ homelab version
 | `tf fmt <stack>` | read | `tofu fmt -recursive` on the stack |
 | `tf state <stack> <list\|mv\|rm\|show> [args]` | write | `scripts/tg state ...` for a stack; `fleet rename` moves the ha-fleet state with it |
 | `tf force-unlock <stack> <lock-id>` | write | release a stuck state lock |
-| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
+| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Refuses when a Woodpecker apply pipeline for master's commit is running or queued (push on repo 82, `ci-scheduled` cron or Run now on repo 1, younger than the 2 h pipeline timeout) and the stack is one CI has yet to apply (changed since the last good apply, or pending); it names the pipeline and says `homelab ci watch <sha>`. `HOMELAB_TF_APPLY_IGNORE_CI=1` skips the check for an apply CI will not make; a check that cannot reach Woodpecker or the marker warns and goes ahead. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
 | `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
 | `work land [--verify-cmd "…"] [--no-verify]` | write | merge master in → verify → push `HEAD:master` (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push) |
 | `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout) |
@@ -99,7 +99,7 @@ A commit that never gets a pipeline is reported as a note and exits zero, not as
 a failed build — repos that build off-infra legitimately never get one.
 
 **In infra, a push starts no pipeline** (ADR-0064): the hourly Scheduled run at
-:07 applies master. So an infra land prints when that run starts and returns.
+:00 applies master. So an infra land prints when that run starts and returns.
 `work land --now` starts a Run now instead, waits for it, and then judges the
 landed changes against the last good apply: zero when the apply contains them
 and none of their stacks is pending, non-zero otherwise.
@@ -796,59 +796,36 @@ keys learnt (`accept-new`) into `~/.config/homelab/fleet_known_hosts`.
 
 A move (from `domain default` or `domain set`) appends `{gen: <highest>+1, rotation: 0, <new place>}` to the box's `tunnels` (or makes an older tunnel already at that place live again), applies, and for an online box waits for three routed answers in a row on the new hostname (not the zone wildcard's 404), hands it `tunnel_token_<gen>`, polls Cloudflare until the new tunnel has a connection (3 minutes at most) and waits for three 200s; an armed box gets a rebuilt bundle instead. It then keeps only the new element, deletes the old tunnels' connections and applies, which removes them. A box that fails keeps both tunnels and its old hostname, the verb fails with `N of M box(es) did not move`, and the same command again finishes it.
 
-### v0.63 verbs: codex budget (Borrowers on Anca's shared Codex account)
+### v0.63 verbs: codex budget (usage of Anca's shared Codex account)
 
-Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs keep a
-**Reserve** of each **Usage window** free for her (spec
-`specs/001-codex-budget`, terms in `GLOSSARY.md` under "Borrowing Anca's Codex
-account"). Anca's own OS user (`ancamilea`, found from the uid, never `$USER`)
-is never gated; every other user is a Borrower.
+Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs record and
+show its usage (spec `specs/001-codex-budget`, terms in `GLOSSARY.md` under
+"Anca's shared Codex account"). They gate nothing: the prompt gate, Reserve,
+Allowance, Yield, Override and away switch were removed on 2026-12-27, when
+Viktor chose to manage the account by hand.
 
 State is JSON lines in `/var/lib/codex-budget` (root:codex-shared, 2770;
-`CODEX_BUDGET_DIR` overrides it): `readings.jsonl`, `turns.jsonl`,
-`overrides.jsonl`, `stops.jsonl`, plus `last-failed-attempt.json`, the last
-usage request that failed without a refusal. Files are created 0660. Every
-append and rewrite holds `flock` on `.lock`, and rewrites go in place.
+`CODEX_BUDGET_DIR` overrides it): `readings.jsonl` and `stops.jsonl`, plus
+`last-failed-attempt.json`, the last usage request that failed without a
+refusal. Files are created 0660. Every append and rewrite holds `flock` on
+`.lock`, and rewrites go in place.
 
 A **Reading** is one `GET https://chatgpt.com/backend-api/wham/usage`, with the
 access token and account id from `/opt/codex-shared/auth.json`. The file is
 only read, and a token whose `exp` has passed skips the Reading. Codex renews
-the token itself within 5 min of `exp`, when a session on the shared sign-in
-next calls OpenAI. If Borrowers stay refused with "sign-in expired", an admin
-renews it with one Owner prompt, which the gate does not hold:
-`sudo -iu ancamilea codex exec 'reply ok'`. Windows are classified by length
-(a day or more is weekly), not by slot. `allowed: false`, `limit_reached` or a
+the token itself when a session on the shared sign-in next calls OpenAI, for
+example `codex exec 'reply ok'`. Windows are classified by length (a day or
+more is weekly), not by slot. `allowed: false`, `limit_reached` or a
 `rate_limit_reached_type` all mean OpenAI reports a limit reached. A 401, 403
 or 429 writes a **Stop**: no verb makes another request until an admin clears
 it. Any other failure (timeout, 5xx, a body that does not parse) is recorded,
-and no verb retries for 2 min, so an outage costs one request per 2 min.
-
-The gate decides in this order: a Stop, or no Reading under 30 min old; OpenAI
-reports a limit reached; a Reading with no usage windows; the **Ceiling**
-(weekly 90%, 5h 80%); a **Yield**; the **Allowance**, which an Override skips.
-A refusal names the latest opening time of every rule that fails, so a 5h
-window resetting soon does not hide a weekly window over its Allowance; a
-weekly Allowance time is an estimate, shown with `~`. A window is open while
-`used < 100 - Reserve`. The 5h Reserve is 30. The weekly Reserve falls in a
-straight line from the starting Reserve to 10 at the reset. The starting
-Reserve is 50 until there are 28 days of Readings. After that it is Anca's
-highest week plus 10, within 20 to 90. A Yield starts when a window rises 1
-point or more between two Readings with no Borrower turn in [earlier - 5 min,
-later]. A turn with no end counts for 2 h at most. The Yield lasts until the
-5h reset, or 5 h when no 5h window is reported.
+and the view does not retry for 2 min, so an outage costs one request per 2 min.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used %, Reserve, Allowance and reset (local time, with the zone named), the Reading's age, any refresh failure, the starting Reserve (or, while the Owner is away, an "Owner away since ..." line and `owner_away` in `--json`), any Yield or Override with its end, and the verdict line: `open`, `closed: weekly over Allowance until ~Thu 17 Dec 14:00 UTC`, `closed: Yield to Anca until 15:42 UTC`, `closed: no fresh reading (stop: 429 at 12:03 UTC, issue #312)`. `--json` gives the same as one object. |
-| `codex budget --override [D]` | write | records an Override `{at, user, until}`: Borrowers pass the Allowance for D (default 2h, Go durations such as `90m`). The Ceiling and a Yield still apply. Over 4h exits 2 and records nothing. |
+| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used % and reset (local time), the Reading's age and who took it, a limit reached, any refresh failure and any uncleared Stop. |
 | `codex budget --clear-stop` | write (admins) | sets `cleared_at` on every uncleared Stop. Admin means a member of group `sudo`. |
-| `codex budget --owner-away` / `--owner-back` | write (admins, the Owner) | records an Owner switch in `owner.jsonl`. While away, each window's Reserve is 100 minus its Ceiling; the Yield, a Stop and a stale Reading still refuse. The latest switch wins and survives the 12-week trim. |
-| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A gate request that failed in the last 2 min does not hold it back: the timer has a 3 s timeout to the gate's 1.5 s. For each Stop without an issue it files one on Forgejo `viktor/infra` with label `broken`, using the Forgejo line of the caller's `~/.git-credentials`, and records the number. Exits 1 while a Stop is in force. |
-| `codex budget gate` | write | the managed `UserPromptSubmit` hook. Reads the hook JSON on stdin (`session_id`, `turn_id`, `agent_id`). The Owner gets `{}` at once. A subagent prompt (`agent_id` set) while the same Borrower has a main turn running (no end, under 2 h) gets `{}` with no request and a `start` record carrying `agent_id`; with no running main turn it is checked like any prompt. A Borrower gets a refresh when the Reading is over 2 min old (1.5 s HTTP timeout, under the lock, so prompts at the same moment share one request; the decision runs after the lock is released), then `{}` with a `start` record in `turns.jsonl`, or `{"continue":false,"stopReason":"Codex budget: ..."}`. Any internal error refuses a Borrower in the same form, because the hook runs with `onFailure="continue"`. Always exits 0 and writes only that JSON to stdout. |
-| `codex budget turn-end` | write | the managed `Stop` and `SubagentStop` hooks: appends an `end` record for a Borrower turn, or for a subagent under its `agent_id`. Prints nothing, always exits 0. |
-
-`gate` and `turn-end` send no usage telemetry: Codex waits for the process to
-exit, and the Loki push could take 800 ms.
+| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A view request that failed in the last 2 min does not hold it back. For each Stop without an issue it files one on Forgejo `viktor/infra` labelled `broken` and records the number; it exits 1 while a Stop is in force. |
 
 ### v0.74 verbs: maintenance
 
@@ -857,7 +834,8 @@ A **Maintenance window** keeps each **Moved app** running read-write on the
 `specs/005-maintenance-window`, ADR-0053, ADR-0055, terms in `GLOSSARY.md`
 under "Sites and backups"). The moved set is computed, not listed: every
 Deployment outside the exclude list that passes the move rules, workers
-included, each with the PriorityClass of its **Island tier**. The verbs read
+included. Kyverno gives each **Twin** its namespace's restart-group class
+(ADR-0066). The verbs read
 `maintenance-apps.yaml` at the root of the infra checkout found from the
 working directory, then `~/code/infra` or `~/code`. The Cloudflare account
 email comes from `config.tfvars` (`cloudflare_email`), so the checkout must
@@ -868,9 +846,9 @@ claim `infra:maintenance-window` for its run. No verb takes a flag other than
 
 | Command | Tier | What it does |
 |---|---|---|
-| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. Prints each Moved app with its tier, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the namespace and PriorityClasses, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
-| `maintenance start` | write | on a new window, runs `check` and a database round-trip check first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, starts `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. Then, per app in tier order with Authentik first, copies Secrets, suspends CronJobs, turns Sablier off, scales Sofia to 0 (for Authentik the worker too), copies the database, PVCs and buckets and creates the Twin. Then waits up to 5 minutes for placement and prints the Twins left Pending, starts the island connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the moved set and list saved at its start and skips steps already done. |
-| `maintenance end` | write | closes a window: Sofia connectors back, then per app in reverse tier order the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>t<HHMMSS>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted, Sofia scaled back, the Authentik worker included. Then deletes the Island pods, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
+| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. Prints each Moved app with its restart group, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the `island` namespace, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
+| `maintenance start` | write | on a new window, runs `check` and a database round-trip check first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, starts `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. Then, per app with Authentik first, then by restart group, copies Secrets, suspends CronJobs, turns Sablier off, scales Sofia to 0 (for Authentik the worker too), copies the database, PVCs and buckets and creates the Twin. Then waits up to 5 minutes for placement and prints the Twins left Pending, starts the island connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the moved set and list saved at its start and skips steps already done. |
+| `maintenance end` | write | closes a window: Sofia connectors back, then per app in reverse start order the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>t<HHMMSS>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted, Sofia scaled back, the Authentik worker included. Then deletes the Island pods, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
 | `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse start order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
 | `maintenance purge` | write | drops every `<db>_prewindow_*` database in Sofia, found by name, then wipes `/var/lib/state/island` on the Precision over SSH. An unreachable Precision keeps its data until the next `start`. Refuses while a window is open. |
 
@@ -892,8 +870,7 @@ Cloudflare calls stop at the first 401, 403 or 429. Design:
 After a Proxmox host restart, apps come back in **waves**. Spec:
 `specs/007-restart-waves`; decision: ADR-0058. A namespace's group is its
 `restart-group` label, set in the stack's Terraform: `1-critical`,
-`2-user-facing` or `3-nice-to-have` (until every namespace is relabelled it
-also reads the old `2-must-have`, `3-user-facing` and `4-nice-to-have`). `kube-system`,
+`2-user-facing` or `3-nice-to-have`. `kube-system`,
 `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count
 as group 1 when they have no label. GoKubeDownscaler, from
 `stacks/kube-downscaler`, keeps the state. The namespace annotation
@@ -957,6 +934,16 @@ original flag-based path unchanged, so the webhook handler is unaffected.
 ## Design
 
 See `infra/docs/adr/0004`–`0013` for the architecture decisions.
+
+### Node verbs: drain, test-reboot, uncordon
+
+| Verb | Tier | What it does |
+|---|---|---|
+| `node drain <node> [--dry-run] [--force]` | write | Reads nodes, pods, PVs, PDBs, namespaces, PriorityClasses and the pod templates of ReplicaSets, StatefulSets and Jobs, and simulates the scheduler for the pods the drain evicts: highest priority first, then the largest memory request, each on the eligible node with the most free memory (taints, node selector, required node affinity, per-node anti-affinity, local volume pins, CPU, memory, pod count). A pod with no room preempts strictly lower-priority pods unless its preemptionPolicy is Never, with the scheduler's victim choice (remove every lower pod, put back the highest that still leave room, pick the node with the lowest top victim, then the fewest victims); victims join the queue and may preempt in turn. Each re-created pod gets the class its template names, or the one Kyverno's `inject-priority-class-from-restart-group` fills from the restart group (ADR-0066), so a pod still running at a pre-ADR-0066 class is judged at the class it comes back with. Refuses when a pod in a `1-critical` or `2-user-facing` namespace (or one with no group; kube-system and the other implicit group 1 namespaces count as critical) would have nowhere to go; `3-nice-to-have` and guest pods that would go Pending, evicted or preempted, are listed and the drain goes ahead. It also refuses when a PDB other than a CNPG primary's allows 0 disruptions for a pod on the node, and, without `--force`, when a pod has no controller. Claims presence `node:<name>` for 4 h first; a claim another session holds is a refusal and ours is released. Waits up to 10 min for every CNPG cluster to settle, then for each CNPG primary on the node patches the Cluster status to switch over to a ready replica on another node (the patch `kubectl cnpg promote` sends; the plugin is not installed) and waits up to 10 min for `Cluster in healthy state`. If the active Vault pod is on the node, runs `vault operator step-down` and waits for another pod to be active. Then `kubectl cordon` and `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=20m`. A failure before the cordon releases the claim; after it, the node stays cordoned and claimed. `--dry-run` runs the checks only and claims nothing. |
+| `node test-reboot <node>` | write | `node drain`, then `sudo -n systemctl reboot` over ssh to the node's InternalIP, waits up to 20 min for a new boot ID with Ready, then `node uncordon`. |
+| `node uncordon <node>` | write | Notes the unschedulable Pending pods, uncordons, waits up to 10 min for them to schedule (naming any still Pending), and releases `node:<name>`. |
+
+Why: on 2026-12-27 a drain of k8s-node4 left ClickHouse Pending for about 100 min, since no other node had memory room for its requests, and on 2026-12-26 node4 was rebooted with the CNPG primary on it. The CNPG part follows the k8s-version-upgrade chain's lessons (`stacks/k8s-version-upgrade/scripts/upgrade-step.sh`, `drain_node`): wait for ready instances first, and never delete the primary.
 
 ### vm300 verbs — Emo's session on VM 300
 

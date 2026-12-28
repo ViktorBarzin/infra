@@ -88,6 +88,25 @@ server:
     # and the agent drops its Next()/lease streams. 5s leaves margin for
     # network jitter.
     WOODPECKER_KEEPALIVE_MIN_TIME: "5s"
+    # Step logs live in files on the pod's scratch volume, not in Postgres
+    # (2026-12-27, docs/plans/2026-12-27-postgres-wal-reduction.md). In the
+    # database they were about 9% of the CNPG cluster's WAL and a 2.9 GB table
+    # copied by every backup, for logs that are only read for recent failures.
+    # The volume is an emptyDir: no backup, and a server pod that moves or is
+    # recreated starts with no logs. Pipelines and their status stay in
+    # Postgres; woodpecker-log-purge still deletes pipelines after 30 days,
+    # which deletes their log files.
+    WOODPECKER_LOG_STORE: "file"
+    WOODPECKER_LOG_STORE_FILE_PATH: "/woodpecker-logs"
+  # 30 days of logs were 684 MB of text in Postgres; a full limit evicts
+  # the pod, so 6Gi leaves room for a burst of CI runs.
+  extraVolumes:
+    - name: logs
+      emptyDir:
+        sizeLimit: 6Gi
+  extraVolumeMounts:
+    - name: logs
+      mountPath: /woodpecker-logs
   service:
     type: ClusterIP
     port: 80
@@ -119,13 +138,6 @@ agent:
     WOODPECKER_BACKEND_K8S_PULL_SECRET_NAMES: "registry-credentials"
     # Step pods go to the two CI nodes only (main.tf local.ci_nodes).
     WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR: '${ci_node_selector}'
-    # Step and service pods run at tier-4-aux (200000, preemptionPolicy Never),
-    # not the namespace's tier-3-edge, which Kyverno would otherwise inject.
-    # At tier-3-edge they preempted user-facing aux apps and went ahead of them
-    # in the scheduling queue: tv was down 16:07-16:27 UTC on 2026-12-27
-    # (infra#351). Kyverno skips pods that already name a class, so the server,
-    # agents and buildkitd keep tier-3-edge.
-    WOODPECKER_BACKEND_K8S_PRIORITY_CLASS: "tier-4-aux"
     WOODPECKER_MAX_WORKFLOWS: "2"
     WOODPECKER_AGENT_SECRET:
       valueFrom:

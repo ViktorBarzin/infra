@@ -55,6 +55,18 @@ Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the dev
 2. Apply the playbook. It installs restic and writes the repository files: `ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml`.
 3. Install the apps, then restore as above. Restore an app's data before its first start, so the app does not make a fresh profile.
 
+### Create the Windows VM in Terraform
+
+A new Windows VM on the Proxmox host (as VM 301, `stacks/windows-server-eval`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
+
+- **System disk:** a plain SATA disk, as on VM 300 and VM 301: `interface = "sata3"`, `datastore_id = "local-lvm"`, a `size`, and nothing else. Setup has the SATA driver built in. Do not set `discard`, `ssd` or a `speed {}` block (I/O caps). With them, Setup writes the partition table and then stays at "Searching for disks"; `diskpart` hangs too. This happens on virtio-scsi as well. Setting the I/O limit to 0 on the running VM does not release it.
+- **Install media:** the provider allows one `cdrom` block, the Windows ISO. Give extra media through `kvm_arguments`: VM 301 puts the answer file and the guest tools on a FAT image attached as `usb-storage` on its own `qemu-xhci` controller. Do not add more CDs on the SATA controller; Setup hangs the same way. `kvm_arguments` needs the provider to sign in as `root@pam` (password in `secret/ha-fleet-sim`, `pve_root_password`); an API token cannot set QEMU args.
+- **Boot:** `bios = "seabios"`. On an empty disk the CD then boots with no "press any key" prompt, which OVMF shows.
+- **Answer file:** `/IMAGE/NAME` in `autounattend.xml` is the WIM image name, such as `Windows Server 2025 SERVERSTANDARD` (Desktop Experience), not the name Setup shows.
+- **Guest agent off at create.** With `agent { enabled = true }` the provider waits for the agent on create and on every refresh, and the agent exists only after Windows installs the guest tools at first logon, 20 to 30 minutes later. The apply holds the state lock all that time. It ignores Ctrl-C until `agent.timeout`, and a second Ctrl-C drops the VM from the state. Create the VM with `agent { enabled = false }`. After the install, check the agent from the Proxmox host with `qm guest cmd <vmid> ping` (no output and exit code 0 means it answers). Then set `enabled = true` and apply again. Proxmox adds the agent channel only when the VM starts again, so plan a restart (see the last point). VM 301 was created with the agent on and a 45-minute timeout, before this was known.
+- **Watching the install:** read the screen with `screendump /tmp/<name>.ppm` in `qm monitor <vmid>` on the Proxmox host (wait about 6 seconds before you close the monitor), or use the guest agent once it answers. Do not type with `qm sendkey`: it drops characters.
+- **Changes that restart the VM:** the provider shuts the VM down to apply a change of cores or memory. If Windows has a staged update (`C:\Windows\WinSxS\pending.xml` exists), it installs the update during that shutdown, which can take 30 minutes or more. Let Windows finish its update restart before such an apply, and never kill a Proxmox shutdown task: Proxmox then stops QEMU hard, and an update cut off halfway left VM 301 unable to boot.
+
 ## iVMS-4200 and BabyWare on another Windows
 
 These steps moved both apps to VM 301 on 2026-12-26 with their data. Copy data into place with `robocopy /E /COPY:DAT /DCOPY:DAT`, so the files take their permissions from the target folder and no SIDs from the old machine come along.
@@ -87,7 +99,7 @@ runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 \
 
 ## SQL Server and TRZ Pro
 
-Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. VM 301 runs SQL Server 2022 Express, which `playbooks/vm300.yml` installs and sets up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled. On VM 301 the Administrators group is sysadmin. Since 2026-12-27 it is stopped and disabled on VM 301 (`vm300_sql_on: false` in `playbooks/group_vars/vm301.yml`); set it to `true` and run the playbook with `--tags sql` before any TRZ step there.
+Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. `playbooks/vm300.yml` can install SQL Server 2022 Express on a new machine and set it up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled, the Administrators group sysadmin. VM 301 skips SQL Server and TRZ (`vm300_installs_skip` in `playbooks/group_vars/vm301.yml`).
 
 What TRZ reads:
 
@@ -185,6 +197,8 @@ Run from the devvm. A pull from VM 301 cannot read other users' files: over the 
      'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.102\C$\Users\Emo -Mode Copy'
    ```
 
+   VM 300, VM 301 and the devvm share the host's `pve` disk. On 2026-12-27, 4 threads pushed the disk to 35 MB/s read and 47 MB/s write and raised an etcd slow-commit alert. Use `-Ipg 8` for a gentle copy: robocopy then runs one thread (it refuses `/IPG` with `/MT`) and waits 8 ms after each 64 KB block, which caps a big file at about 7 MB/s. `-Threads` (default 16) sets the threads when there is no `-Ipg`. Small files are bound by latency anyway: with 2 threads, Emo's 3.2 GB took 26 minutes.
+
    SMB credentials belong to one logon session, and each SSH login is a new session, so the script maps the share every time. `Get-SmbConnection` also lists other sessions' connections; testing it instead of mapping leads to "Access is denied".
 
 4. On VM 301, run the owner script below per user. The copy creates files owned by `BUILTIN\Administrators`; on VM 300 the user owned them. The script changes only those, because Windows gives a few profile files to `SYSTEM` on purpose.
@@ -214,7 +228,7 @@ The copy ran at 11 to 20 MB/s, limited by the disks: both VMs' disks are on the 
 The copy script, `profile-copy.ps1`. `-Mode Measure` counts the files and bytes the copy covers, on either machine:
 
 ```powershell
-param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List')
+param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List', [int]$Threads = 16, [int]$Ipg = 0)
 $ErrorActionPreference = 'Stop'
 if ($Dst -like '\\*') {
   $share = ($Dst -split '\\')[0..3] -join '\'
@@ -240,7 +254,7 @@ $xf = @('NTUSER.DAT*', 'ntuser.ini', 'ntuser.pol', 'UsrClass.dat*', "$Src\AppDat
   'File Explorer.lnk', 'Administrative Tools.lnk', 'Control Panel.lnk', 'Server Manager.lnk', 'LiveCaptions.lnk', 'VoiceAccess.lnk')
 $log = "C:\Windows\Temp\p300-$Mode-$(Split-Path $Src -Leaf).log"
 $common = @('/COPY:DAT', '/DCOPY:DAT', '/XJ', '/B', '/R:1', '/W:1', '/NP', "/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
-$extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', '/MT:16', '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]
+$extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', $(if ($Ipg -gt 0) { "/IPG:$Ipg" } else { "/MT:$Threads" }), '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]
 & robocopy.exe $Src $Dst @common @extra | Out-Null
 "robocopy exit=$LASTEXITCODE (0 to 7 is success) log=$log"
 Get-Content -Encoding Unicode $log | Select-String '^\s+(Dirs|Files|Bytes|Times) :\s+\d|ERROR \d+|\*EXTRA' | % Line

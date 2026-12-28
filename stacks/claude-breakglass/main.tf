@@ -139,14 +139,12 @@ resource "kubernetes_deployment" "breakglass" {
           name = "registry-credentials"
         }
 
-        # Survive the very pressure event the breakglass exists to fix: high
-        # priority (resist eviction), tolerate node pressure, and prefer NOT to
-        # land on the contended GPU node1. Pull policy is Always: nodes already
+        # Survive the very pressure event the breakglass exists to fix:
+        # tolerate node pressure, and prefer NOT to land on the contended GPU
+        # node1. Pull policy is Always: nodes already
         # cache the OLD claude-agent-service:latest (no breakglass entrypoint),
         # so IfNotPresent would run stale code. A registry-down-on-restart is
         # the cluster-down (cold) case, which this UI doesn't cover anyway.
-        priority_class_name = "tier-0-core"
-
         toleration {
           key      = "node.kubernetes.io/memory-pressure"
           operator = "Exists"
@@ -316,9 +314,10 @@ resource "kubernetes_deployment" "breakglass" {
 
   lifecycle {
     ignore_changes = [spec[0].template[0].spec[0].dns_config,
-      metadata[0].labels["tier"],                     # stamped by Kyverno sync-tier-label-from-namespace
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
-    ]                                                 # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+    ]                                                                                   # KYVERNO_LIFECYCLE_V1
   }
 
   depends_on = [

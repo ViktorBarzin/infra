@@ -108,8 +108,8 @@ same name with underscores.
    `"<id>" = "<slug>"` to `ci_deploy_repos` in
    `stacks/woodpecker/repo-accounts.tf`, or the deploy step runs with no
    rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
-   ends. Apply it from the main checkout, not a worktree: the stack reads
-   `.git/git-crypt/keys/default`, and a worktree's `.git` is a file.
+   ends. The stack reads the git-crypt key from the common git dir, so a
+   `homelab work` worktree applies it as well as the main checkout.
 
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in

@@ -134,16 +134,6 @@ func (l mtList) validate() error {
 		}
 		checkNames("absent.namespaces."+ns, l.Absent.Namespaces[ns])
 	}
-
-	userFacing := map[string]bool{}
-	for _, ns := range l.Tiers.UserFacing {
-		userFacing[ns] = true
-	}
-	for _, ns := range l.Tiers.Internal {
-		if userFacing[ns] {
-			errs = append(errs, fmt.Errorf("tiers: namespace %s is in both user_facing and internal", ns))
-		}
-	}
 	return errors.Join(errs...)
 }
 

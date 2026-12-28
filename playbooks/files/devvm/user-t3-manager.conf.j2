@@ -1,0 +1,24 @@
+# Managed by infra playbooks/devvm.yml ("The T3 user service"). Local edits are
+# overwritten. {{ item }}'s systemd user manager, which runs their T3
+# (t3code.service). docs/architecture/t3-user-service.md
+[Unit]
+# Boot and shutdown order: the user's T3 data binds are up before their
+# manager starts, and stay until it stops. AssertPathIsMountPoint in the
+# t3code drop-in still refuses a start on an empty directory.
+RequiresMountsFor=/home/{{ item }}/.t3/userdata /home/{{ item }}/.t3/runtime
+
+[Service]
+# Ubuntu's user@.service.d/timeout.conf gives a user manager 5 s to stop; T3
+# needs time to end its agents and close the database cleanly. This file is
+# named zz- so it sorts, and applies, after timeout.conf.
+TimeoutStopSec=120
+# The score t3-serve@ ran at, so T3 is no likelier an OOM victim than before.
+# The manager's own default for its services stays 200 (tmux panes).
+OOMScoreAdjust=0
+# io joins cpu, memory and pids, so T3's server/agents split can cap agents.
+Delegate=cpu io memory pids
+{% if devvm_t3_memory_low.get(item, 0) | int > 0 %}
+# The T3 floor (devvm_t3_memory_low): a child's MemoryLow is capped by its
+# parent's, so the manager carries it for t3code.service.
+MemoryLow={{ devvm_t3_memory_low[item] }}G
+{% endif %}

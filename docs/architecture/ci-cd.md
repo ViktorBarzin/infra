@@ -286,8 +286,8 @@ Woodpecker is **deploy + cluster-touching steps only**:
 | Pipeline | File | Purpose |
 |----------|------|---------|
 | per-app deploy | `.woodpecker/deploy.yml` (each repo) | `kubectl set image` + Slack notify (event: **manual**) |
-| terragrunt apply | `.woodpecker/default.yml` | Changed-stacks apply of Forgejo master in the hourly Scheduled run and in a Run now, never on a push (ADR-0064; runs in `infra-ci`). When the range changes a host or ingress line in any stack other than `cloud`, `stacks/cloud` is appended to the END of the app list, because its `cloud-managed-ingress` policy embeds the live host list read at plan time (`stacks/cloud/taken_hosts.tf`); without it cloud stayed drifted until DriftUnaddressed fired. A range that changes a file outside `stacks/` and `modules/` also applies every stack whose `.tf` reads that file through a `"/../<path>"` reference (for example `scripts/kured-lock.sh` and `scripts/update_k8s.sh` in `k8s-version-upgrade`, `scripts/cloud-drain-handoff.sh` in `kured`, `scripts/workstation/roster.yaml` in `vault` and `t3code`); before 2026-12-19 such a push applied none of them and the stack stayed drifted. When `rbac` is applied, `k8s-dashboard` is appended to the app list, because its token injector reads rbac's `k8s-user-roles` ConfigMap and the owners' dashboard token Secrets at plan time. Applies Tier-0 `vault` like any other platform stack since 2026-10-10 (ADR-0030 decision 11, software-currency design "Groundwork"), so Vault chart bumps land through CI. The `ci` Vault role carries two policies, defined in `stacks/vault/main.tf`: `ci` (KV reads, DB static creds for `scripts/tg`, the tofu-state Transit key, a deny on `secret/claude-breakglass/*`) and `ci-vault-admin` (the paths the vault stack manages: ACL policies, mounts, auth backends and their roles, audit devices, identity groups and entities, database and kubernetes engine config, the tofu-state and sops-state-<namespace> Transit keys, and `secret/vault`). Write access to `sys/policies/acl` makes that admin in effect, which the design lists as an accepted risk. The role no longer carries `terraform-state`, because that policy denies `secret/data/vault` and a deny overrides grants from other policies. Before 2026-10-10 vault was skipped, and from 2026-09-02 (infra#84) the skip was recorded: a Slack post and the `ci_stack_pending_human_apply` gauge, which `CIStackPendingHumanApply` alerts on after 2h. The reporting, the gauge and the alert were removed on 2026-10-19, since no stack is skipped any more. For git-stored (Tier-0) states, `scripts/tg` commits the new state itself during the apply, and the final step pushes whatever commits `origin/master` lacks, even when nothing else is staged. Before 2026-09-27 that step exited on "No changes to commit" and the state commit was lost with the workspace, so dbaas, cnpg, external-secrets and platform had no state commit on master after 09-16 and dbaas planned as drifted after being applied. Since 2026-10-10 the same step runs the Renovate rails (`scripts/renovate-rails`: gate, backup snapshot, baseline) for renovate-bot commits, and since 2026-12-26 hands the verify Job and the revert to a manual-event pipeline after the state push; see `docs/runbooks/renovate.md` "Rails". The stacks it applies come from the range since the last good apply (ConfigMap `woodpecker/infra-last-applied`, below), plus the stacks still pending there; with no usable marker the run fails rather than guess a base. The Renovate rails use their own marker (`woodpecker/renovate-rails`) and fall back to the same base. A stack whose state lock is still held after a 10-minute wait fails the step; the red verdict comes after the state push and the hand-off. Every CI push to master ends in a commit with the CI skip marker, with fetch, rebase and 3 retries (`renovate-rails push`). The run holds the ConfigMap lock `woodpecker/infra-apply-lock` from before its checkout to the state push, so it never applies beside a Renovate verify pipeline's revert, and skips a stack that master changed after its checkout (`ci-run newer`), which the next run applies. After the apply loop, a service-graph step runs `scripts/tg show -json` on each applied stack's state, extracts its Declared Edges and the cluster's Live Edges with `scripts/service-graph/extract.py`, and sends them to the Goldmane edge aggregator with those stacks in scope (ADR-0065, `refresh.apply`). A failure there prints one line and never fails the apply |
-| Renovate verify | `.woodpecker/renovate-verify.yml`, `.woodpecker/renovate-redispatch.yml` | Manual-event pipeline (`PIPELINE=renovate-verify`, `RAILS_HANDOFF=renovate-rails-<n>`) the apply run starts per Renovate hand-off: checks out the pinned commit, runs the verify, reverts on the newest master on failure, pushes, deletes the hand-off ConfigMap. Pushes do not cancel it. Runs on repo 1 (the GitHub registration; the CI token cannot start pipelines on repo 82), timeout 120 minutes. The hourly cron `renovate-rails-redispatch` (repo 1, `47 * * * *`, API-created) restarts a verify that ended before its verdict. Runbook: `docs/runbooks/renovate.md` "Rails" |
+| terragrunt apply | `.woodpecker/default.yml` | Changed-stacks apply of Forgejo master in the hourly Scheduled run and in a Run now, never on a push (ADR-0064; runs in `infra-ci`). When the range changes a host or ingress line in any stack other than `cloud`, `stacks/cloud` is appended to the END of the app list, because its `cloud-managed-ingress` policy embeds the live host list read at plan time (`stacks/cloud/taken_hosts.tf`); without it cloud stayed drifted until DriftUnaddressed fired. A range that changes a file outside `stacks/` and `modules/` also applies every stack whose `.tf` reads that file through a `"/../<path>"` reference (for example `scripts/kured-lock.sh` and `scripts/update_k8s.sh` in `k8s-version-upgrade`, `scripts/cloud-drain-handoff.sh` in `kured`, `scripts/workstation/roster.yaml` in `vault` and `t3code`); before 2026-12-19 such a push applied none of them and the stack stayed drifted. A range that changes a shared module under `modules/` applies every app stack that names it, and every stack that names a module calling it, at any depth: a change to `ingress_factory` also reaches the `tanstack_app` and `wine_app` stacks, and one to `authentik/api_token` reaches `tanstack_app` through `app_signup`. Before 2026-12-28 the search stopped at one level, and 13 `tanstack_app` stacks missed an `ingress_factory` change. When `rbac` is applied, `k8s-dashboard` is appended to the app list, because its token injector reads rbac's `k8s-user-roles` ConfigMap and the owners' dashboard token Secrets at plan time. Applies Tier-0 `vault` like any other platform stack since 2026-10-10 (ADR-0030 decision 11, software-currency design "Groundwork"), so Vault chart bumps land through CI. The `ci` Vault role carries two policies, defined in `stacks/vault/main.tf`: `ci` (KV reads, DB static creds for `scripts/tg`, the tofu-state Transit key, a deny on `secret/claude-breakglass/*`) and `ci-vault-admin` (the paths the vault stack manages: ACL policies, mounts, auth backends and their roles, audit devices, identity groups and entities, database and kubernetes engine config, the tofu-state and sops-state-<namespace> Transit keys, and `secret/vault`). Write access to `sys/policies/acl` makes that admin in effect, which the design lists as an accepted risk. The role no longer carries `terraform-state`, because that policy denies `secret/data/vault` and a deny overrides grants from other policies. Before 2026-10-10 vault was skipped, and from 2026-09-02 (infra#84) the skip was recorded: a Slack post and the `ci_stack_pending_human_apply` gauge, which `CIStackPendingHumanApply` alerts on after 2h. The reporting, the gauge and the alert were removed on 2026-10-19, since no stack is skipped any more. For git-stored (Tier-0) states, `scripts/tg` commits the new state itself during the apply, and the final step pushes whatever commits `origin/master` lacks, even when nothing else is staged. Before 2026-09-27 that step exited on "No changes to commit" and the state commit was lost with the workspace, so dbaas, cnpg, external-secrets and platform had no state commit on master after 09-16 and dbaas planned as drifted after being applied. Since 2026-10-10 the same step runs the Renovate rails (`scripts/renovate-rails`: gate, backup snapshot, baseline) for renovate-bot commits, and since 2026-12-26 hands the verify Job and the revert to a manual-event pipeline after the state push; see `docs/runbooks/renovate.md` "Rails". The stacks it applies come from the range since the last good apply (ConfigMap `woodpecker/infra-last-applied`, below), plus the stacks still pending there; with no usable marker the run fails rather than guess a base. The Renovate rails use their own marker (`woodpecker/renovate-rails`) and fall back to the same base. A stack whose state lock is still held after a 10-minute wait fails the step; the red verdict comes after the state push and the hand-off. Every CI push to master ends in a commit with the CI skip marker, with fetch, rebase and 3 retries (`renovate-rails push`). The run holds the ConfigMap lock `woodpecker/infra-apply-lock` from before its checkout to the state push, so it never applies beside a Renovate verify pipeline's revert, and skips a stack that master changed after its checkout (`ci-run newer`), which the next run applies. After the apply loop, a service-graph step runs `scripts/tg show -json` on each applied stack's state, extracts its Declared Edges and the cluster's Live Edges with `scripts/service-graph/extract.py`, and sends them to the Goldmane edge aggregator with those stacks in scope (ADR-0065, `refresh.apply`). A failure there prints one line and never fails the apply. After it takes the apply lock and before it applies, the run clears a Helm release wedged in `pending-upgrade` for over 30 minutes in monitoring, crowdsec or nextcloud (`scripts/helm-unstick`, the `helm-unstick` CronJob until 2026-12-28); a namespace it cannot read turns the run red at the end. Before the apply lock it deletes Woodpecker workspace claims that leaked (`scripts/ci-run reap`: no pod uses the claim, it is 30 minutes old, and it was created before every workflow still queued or running was queued, read from `/api/queue/info`; the `woodpecker-pvc-reaper` CronJob with a 6 h age gate until 2026-12-28). At its end a Scheduled run reports green or red for `InfraCIRed` (`scripts/ci-run status`) |
+| Renovate verify | `.woodpecker/renovate-verify.yml` | Manual-event pipeline (`PIPELINE=renovate-verify`, `RAILS_HANDOFF=renovate-rails-<n>`) the apply run starts per Renovate hand-off: checks out the pinned commit, runs the verify, reverts on the newest master on failure, pushes, deletes the hand-off ConfigMap. Pushes do not cancel it. Runs on repo 1 (the GitHub registration; the CI token cannot start pipelines on repo 82), timeout 120 minutes. The hand-off step of every later apply run (the hourly Scheduled run) restarts a verify that ended before its verdict. Runbook: `docs/runbooks/renovate.md` "Rails" |
 | certbot | `.woodpecker/renew-tls.yml` | TLS renewal cron. Schedule `@weekly` (Sunday 00:00). Each run issues the `*.viktorbarzin.me` wildcard with a new ECDSA P-384 key (`scripts/renew-tls.sh`, `--elliptic-curve secp384r1`; P-256 until 2026-12-06, changed because the NSA post-quantum advisory flags curves below P-384). The script does not print its auth hooks, the Cloudflare token or the key. The run writes the certificate and key to Vault `secret/tls` (the only KV path the `ci` policy may write for it), forces a sync of the ExternalSecret `kyverno/tls-secret`, waits until that clone source holds the new certificate, then writes `tls-secret` in every other namespace except `kube-*`. No stack state holds the key since 2026-12-07 (ADR-0046) |
 | drift-detection | `.woodpecker/drift-detection.yml` | Terraform drift, **`0 4 * * *`** (was `@daily`/00:00 until 2026-08-16, which collided with `renew-tls`). Runs in `infra-ci`. Plans every stack including Tier-0 `vault` (skipped until 2026-10-10, when the `ci` role had no Vault-admin rights). Holds kured's node lock as `drift-detection` while it plans (since 2026-12-15: the run sits in kured's 02:00-06:00 London reboot window, and a drain that evicted the Woodpecker agent left the run dead with nothing pushed). Re-plans drifted stacks against current master before reporting, and lists the changed **resources** per stack via `scripts/drift-report.py` — see "Reading a drift report" below. Each plan is saved with `-out` and shown as JSON for every stack whose plan exited 0 or 2; after the loop `scripts/service-graph/extract.py` turns them into Declared Edges, reads Live Edges from the cluster, compares the two into `edge-drift.json`, and sends both to the Goldmane edge aggregator with every planned stack in scope (ADR-0065, `refresh.nightly`). A stack whose plan failed keeps its previous Declared Edges. The graph step never fails the run or changes a stack's verdict |
 | provision-user | `.woodpecker/provision-user.yml` | Add namespace-owner user from Vault spec |
@@ -326,6 +326,17 @@ Each run pushes `woodpecker_log_purge_*` to the Pushgateway (job
 `woodpecker-log-purge`). `WoodpeckerLogPurgeStale` fires after 50 h without a
 clean run. Postgres reuses the freed pages instead of shrinking the table
 files, so the table's size on disk stays flat while the dump shrinks.
+
+Since 2026-12-27 step logs are files, not rows: `WOODPECKER_LOG_STORE=file`
+writes them under `/woodpecker-logs` on the server pod's `emptyDir` (6Gi,
+`stacks/woodpecker/values.yaml`). In Postgres they were about 9% of the CNPG
+cluster's WAL and a 2.9 GB table that every backup copied, and they are read
+only for recent failures (`docs/plans/2026-12-27-postgres-wal-reduction.md`).
+The logs have no backup, and a server pod that is recreated or moves to
+another node starts with none: read a failed run's log before then. Pipelines
+and their status stay in Postgres, and the purge above still removes old
+pipelines with their log files. The old `log_entries` rows were truncated
+after the switch, so the UI shows no log for pipelines before it.
 
 ### Reading a drift report (2026-08-16)
 
@@ -552,7 +563,7 @@ other infra cron lives:
 
 | Run | How it starts |
 |---|---|
-| Scheduled run | cron `ci-scheduled`, `7 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
+| Scheduled run | cron `ci-scheduled`, `0 * * * *`, kept by the `vault-woodpecker-sync` job (`local.woodpecker_crons` in `stacks/woodpecker/main.tf`) |
 | Run now (agents, fixer) | `POST /api/repos/1/pipelines` with `{"branch": "master", "variables": {"PIPELINE": "ci-run"}}` |
 | Run now (emo) | Woodpecker's "Run pipeline" button on repo 82 (no variables) |
 
@@ -681,20 +692,22 @@ different SHAs); expect github pushes to reject non-fast-forward and leave them
 `default.yml`'s `notify-failure` step posts only when a step fails. A pipeline
 that ends `error` at lint or config time has no steps, so it posts nothing:
 from 2026-11-26 12:08 every repo-82 pipeline did that for a day (infra#226).
-Two monitors cover infra CI, both in `stacks/ci-pipeline-health`:
+Two monitors cover infra CI:
 
-- **`infra-ci-status`** (CronJob, every 30 minutes): reads the newest
-  Scheduled runs (cron `ci-scheduled`, repo 1) and pushes
+- **Each Scheduled run reports itself** (`scripts/ci-run status`, since
+  2026-12-28): green at the end of its apply step or when it skips, red from
+  its `notify-failure` step, to the Pushgateway job `infra-ci-status`:
   `infra_ci_red_streak`, `infra_ci_last_success_timestamp_seconds`,
-  `infra_ci_last_finished_timestamp_seconds`, `infra_ci_newest_red_pipeline`
-  and a heartbeat to the Pushgateway; each run pushes `ci_pending_stacks` and
-  `ci_oldest_pending_seconds` itself. Alert **`InfraCIRed`** (critical) fires
-  on two red Scheduled runs in a row or a stack pending for over 2 h;
-  **`InfraCIScheduledRunMissing`** (critical) on no run finished for 2 h;
-  `InfraCIStatusStale` when the poller stops reporting. Woodpecker's own
-  `/metrics` is not enabled here (404) and its counters carry no timestamp, so
-  the poller reads the API. Runbook: `docs/runbooks/infra-ci-red.md`.
-- **`ci-pipeline-health`** (CronJob, daily 07:30 UTC, `files/sweep.sh`):
+  `infra_ci_last_finished_timestamp_seconds`, `infra_ci_newest_red_pipeline`.
+  It also pushes `ci_pending_stacks` and `ci_oldest_pending_seconds`. Alert
+  **`InfraCIRed`** (critical) fires on two red Scheduled runs in a row or a
+  stack pending for over 2 h; **`InfraCIScheduledRunMissing`** (critical) on
+  no report for 2 h, which also covers a run killed or failing at lint time,
+  since those report nothing. The `infra-ci-status` CronJob in
+  `stacks/ci-pipeline-health` read the same facts from the Woodpecker API
+  every 30 minutes until then (48 pods a day). Runbook:
+  `docs/runbooks/infra-ci-red.md`.
+- **`ci-pipeline-health`** (CronJob in `stacks/ci-pipeline-health`, daily 07:30 UTC, `files/sweep.sh`):
   lists every active Woodpecker repo and reports its failed pipelines of the
   last 24h to Slack and infra#10. Woodpecker returns at most 50 repos a page,
   so the sweep reads pages until one is empty; until 2026-11-27 it read one
@@ -811,6 +824,10 @@ the homelab's at run time:
   gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
   can register a runner for the same job; a runner that gets no job in 60
   seconds is stopped and deregistered.
+- the step log holds the runner's console lines and its WARN and ERR trace
+  lines. The base image prints the runner's whole trace to stdout, and its INFO
+  lines (99% of a job's log, about 10,000 lines) are dropped by
+  `gha_runner.py` since 2026-12-28. A job's step output is on GitHub.
 - the build scratch of a gha-runner pipeline is in memory, since
   2026-12-27. The Kyverno MutatingPolicy `woodpecker-gha-runner-memory-scratch`
   (`stacks/woodpecker/gha_runner_scratch.tf`) mounts a memory emptyDir at the
@@ -968,10 +985,14 @@ to the private ones before comparing against 2,000.
 when:
   event: manual
 
+# The deploy step only runs kubectl, so the pipeline clones nothing.
+skip_clone: true
+
 steps:
   deploy:
     image: bitnami/kubectl:latest   # runs as ci-deploy-<ns> (stacks/woodpecker/repo-accounts.tf)
     commands:
+      - '[ -n "$IMAGE_TAG" ] || (echo ''IMAGE_TAG not set: refusing to deploy''; exit 1)'
       - "kubectl set image deployment/app app=${IMAGE_NAME}:${IMAGE_TAG} -n <ns>"
       - "kubectl rollout status deployment/app -n <ns> --timeout=300s"
   notify:
@@ -980,6 +1001,14 @@ steps:
       # Failure-only (2026-07-02 policy): CI notifies about failed runs only.
       status: [failure]
 ```
+
+The deploy reads nothing from the repo, so it clones nothing, and the
+`IMAGE_TAG` check is the deploy step's first command, not a step of its own. A
+deploy runs three pods: the deploy step and the two local-path helpers of the
+workspace volume. With a clone and a separate check it ran five, each costing
+about 1,000 disk writes on a CI node. The templates (`app-kit`'s
+`template/.woodpecker/deploy.yml`, exported to `app-template`, and
+`scripts/offinfra-templates/deploy.yml.tmpl`) generate this shape.
 
 ### CI/CD secrets sync
 
@@ -1009,12 +1038,12 @@ that runs a step unpacks that step's image onto its root disk, and the
 workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
 unpacks on the shared HDD pool. Three nodes, because two (node2 and node4) both
 sat at 98-99% memory requests and left every step Pending. When all three are
-full on memory requests, a step pod waits Pending. Step and service pods
-run at priority class `tier-4-aux` (200000, preemptionPolicy Never), set on all
-three agents as `WOODPECKER_BACKEND_K8S_PRIORITY_CLASS`; the server, agents and
-buildkitd keep the namespace's `tier-3-edge` from Kyverno. A build waits for
-room and never preempts an app: at `tier-3-edge` step pods preempted tv's
-gateway and recorder on 2026-12-27 and kept tv down for 20 minutes. The workspace
+full on memory requests, a step pod waits Pending. Every pod in the
+`woodpecker` namespace, step and service pods included, runs at priority class
+`ci` (300000), which Kyverno sets (ADR-0066). A step pod can preempt only
+nice-to-have and guest pods, never a critical or user-facing one: at
+`tier-3-edge` step pods preempted tv's gateway and recorder on 2026-12-27 and
+kept tv down for 20 minutes. The workspace
 PVC binds on the node of a pipeline's first pod, the clone step, and every later
 step has to follow it there; so in `default.yml` and `drift-detection.yml` the
 clone step requests the same memory as the heavy step after it (3Gi and 2Gi),

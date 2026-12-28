@@ -21,6 +21,11 @@
           },
           {
             "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/build-gate-hook.py ] || [ -f /usr/local/libexec/agent-hooks/build-gate-hook.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "[ -x /usr/local/libexec/claude-presence/tag-agent ] || [ -f /usr/local/libexec/claude-presence/tag-agent ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/claude-presence/tag-agent 2>/dev/null || true",
             "timeout": 3
           }

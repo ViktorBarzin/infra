@@ -103,12 +103,6 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             name  = "WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR"
             value = local.ci_node_selector
           }
-          # As the chart agents (values.yaml): step pods at tier-4-aux, which
-          # never preempts, so a build cannot push out a user-facing app.
-          env {
-            name  = "WOODPECKER_BACKEND_K8S_PRIORITY_CLASS"
-            value = "tier-4-aux"
-          }
           env {
             name  = "WOODPECKER_MAX_WORKFLOWS"
             value = "2"
@@ -146,6 +140,9 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
   depends_on = [helm_release.woodpecker]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }

@@ -59,13 +59,6 @@ resource "kubernetes_deployment" "broker" {
       }
       spec {
         service_account_name = kubernetes_service_account.broker.metadata[0].name
-        # tier-3-edge, not the namespace's tier-4-aux: tv leases every Chrome
-        # worker through this one pod. At tier-4-aux (preemptionPolicy Never) the
-        # scheduler preempted it whenever memory got tight, and its replacement
-        # waited Pending for room, so tv got ECONNREFUSED for minutes
-        # (infra#317, 2026-12-27 10:20-10:36 during a node drain). It requests
-        # 256Mi. Same reasoning as trivy-server in stacks/trivy-operator.
-        priority_class_name = "tier-3-edge"
         security_context {
           run_as_user  = 1000
           run_as_group = 1000
@@ -177,7 +170,8 @@ resource "kubernetes_deployment" "broker" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The container image is deliberately NOT ignored, so Terraform
       # re-asserts the pinned local.python_image (same reasoning as main.tf).
       metadata[0].annotations["kubernetes.io/change-cause"],

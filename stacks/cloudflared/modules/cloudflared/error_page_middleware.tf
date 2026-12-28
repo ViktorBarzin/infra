@@ -16,15 +16,6 @@ module "error_page" {
   source = "../../../../modules/error_page"
 }
 
-locals {
-  # Staged rollout (plan stages 3-4, research R8): while non-empty, the plugin
-  # swaps only on these hosts. failover-canary and echo answer any status on
-  # request. This widens to [] (every host, swap.every-host) once both pass
-  # the quickstart checks from home and the 40-load regression set is
-  # unchanged.
-  error_page_include_hosts = ["failover-canary.viktorbarzin.me", "echo.viktorbarzin.me"]
-}
-
 # kubectl_manifest, not kubernetes_manifest: a plugin-shaped Middleware spec
 # (spec.plugin.<name>) breaks kubernetes_manifest's type inference and taints
 # on every apply (stacks/traefik/modules/traefik/middleware.tf, real-ip and
@@ -42,11 +33,10 @@ resource "kubectl_manifest" "middleware_error_page" {
     spec = {
       plugin = {
         error-page = {
-          mode         = "swap"
-          template     = module.error_page.template
-          causes       = module.error_page.causes_json
-          sites        = jsonencode(local.site_list)
-          includeHosts = local.error_page_include_hosts
+          mode     = "swap"
+          template = module.error_page.template
+          causes   = module.error_page.causes_json
+          sites    = jsonencode(local.site_list)
         }
       }
     }

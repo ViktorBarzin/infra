@@ -1,4 +1,4 @@
-# A small cluster for the moved-set walk (spec 005 move.*, tier.classes,
+# A small cluster for the moved-set walk (spec 005 move.*, start.db-order,
 # twin.scan). vaultwarden and tatkovagradina come from their captures beside
 # this file; this adds what the walk meets around them. Secret values are
 # fake and written as stringData; mtFixtureKube turns them into data, as the
@@ -19,10 +19,14 @@ items:
   kind: Namespace
   metadata:
     name: orders
+    labels:
+      restart-group: 2-user-facing
 - apiVersion: v1
   kind: Namespace
   metadata:
     name: ledger
+    labels:
+      restart-group: 1-critical
 - apiVersion: v1
   kind: Namespace
   metadata:

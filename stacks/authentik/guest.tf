@@ -200,7 +200,7 @@ resource "authentik_outpost" "public" {
     # as the module.ingress_public_outpost one below. Traefik takes both,
     # because it runs with no ingressClass filter, so which router serves a
     # request is arbitrary and the two are not equivalent: ours carries
-    # retry, error-pages, rate-limit and CSP middleware plus the tls-secret
+    # retry, rate-limit and CSP middleware plus the tls-secret
     # certificate, and the controller's carries none of them and
     # authentik-outpost-tls instead.
     #

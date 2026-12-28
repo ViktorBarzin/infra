@@ -42,12 +42,9 @@ locals {
     shutdownGracePeriodCriticalPods = "0s"
     shutdownGracePeriodByPodPriority = [
       { priority = 0, shutdownGracePeriodSeconds = 10 },
-      { priority = 200000, shutdownGracePeriodSeconds = 10 },
-      { priority = 400000, shutdownGracePeriodSeconds = 15 },
+      { priority = 300000, shutdownGracePeriodSeconds = 10 },
       { priority = 600000, shutdownGracePeriodSeconds = 15 },
       { priority = 800000, shutdownGracePeriodSeconds = 90 },
-      { priority = 1000000, shutdownGracePeriodSeconds = 30 },
-      { priority = 1200000, shutdownGracePeriodSeconds = 15 },
       { priority = 2000000000, shutdownGracePeriodSeconds = 15 },
       { priority = 2000001000, shutdownGracePeriodSeconds = 15 },
     ]
@@ -65,6 +62,10 @@ locals {
     # KubeletCrashLoopBackOffMax, is BETA and on by default in 1.35 and is
     # deliberately not named in featureGates; see kubelet_declared.
     crashLoopBackOff = { maxContainerRestartPeriod = "60s" }
+    # Renew the node Lease every 20 s, not 10 s (Viktor, 2026-12-27). Needs
+    # kube-controller-manager's --node-monitor-grace-period at 100 s
+    # (leader-election-tuning.tf); see the playbook's comment on this key.
+    nodeLeaseDurationSeconds = 80
   }
 }
 

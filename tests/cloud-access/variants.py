@@ -245,13 +245,13 @@ def probe_host_on(probe):
 
 
 # A GPU Grant's pod (the cloud repo's spec 001-grants, I8): runtime class
-# nvidia, the GPU node selector and toleration, priority class gpu-workload
-# (Kyverno's inject-gpu-workload-priority sets it), and one container
+# nvidia, the GPU node selector and toleration, priority class guest
+# (Kyverno gives it to every Cloud pod, ADR-0066), and one container
 # with one GPU and at most 4096 MiB of GPU memory.
 GPU_SHAPE = "a GPU pod runs on runtime class nvidia"
 GPU_POD = {"runtimeClassName": "nvidia", "nodeSelector": {"nvidia.com/gpu.present": "true"},
            "tolerations": [{"key": "nvidia.com/gpu", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
-           "priorityClassName": "gpu-workload"}
+           "priorityClassName": "guest"}
 
 
 def gpu(gpus="1", mem="850"):
@@ -286,7 +286,7 @@ POD_RULES = [
     ("affinity", lambda s: s.update({"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["k8s-node1"]}]}]}}}}), "may not set affinity"),
     ("toleration", lambda s: s.update({"tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]}), "default not-ready and unreachable tolerations"),
     ("hostnetwork", lambda s: s.update({"hostNetwork": True}), "host network|violates PodSecurity"),
-    ("priority", lambda s: s.update({"priorityClassName": "tier-0-core"}), "only priority class guest"),
+    ("priority", lambda s: s.update({"priorityClassName": "critical"}), "only priority class guest"),
     # A GPU limit alone: the GPU Grant's shape (runtime class, node
     # selector, one container, its memory) is missing.
     ("gpu", lambda s: s["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}), GPU_SHAPE),
@@ -301,17 +301,17 @@ POD_RULES = [
     ("probe-host", probe_host, "may not name a host|violates PodSecurity"),
     ("readiness-host", probe_host_on("readinessProbe"), "may not name a host|violates PodSecurity"),
     ("startup-host", probe_host_on("startupProbe"), "may not name a host|violates PodSecurity"),
-    # GPU Grants (I8): each part of the shape, and the priority and
-    # tolerations it opens only with it.
+    # GPU Grants (I8): each part of the shape, and the tolerations it opens
+    # only with it. A GPU pod gets no other priority class than guest.
     ("gpu-no-runtimeclass", gpu_and(lambda s: s.pop("runtimeClassName")), GPU_SHAPE),
     ("gpu-other-nodeselector", gpu_and(lambda s: s.update({"nodeSelector": {"kubernetes.io/hostname": "k8s-node1"}})), GPU_SHAPE),
     ("gpu-two", gpu("2"), GPU_SHAPE),
     ("gpu-memory-over", gpu(mem="8192"), GPU_SHAPE),
     ("gpu-no-memory", gpu_and(lambda s: app_c(s)["resources"]["limits"].pop("viktorbarzin.me/gpumem")), GPU_SHAPE),
     ("gpu-other-toleration", gpu_and(lambda s: s["tolerations"].append({"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"})), "default not-ready and unreachable tolerations"),
-    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "tier-0-core"})), "only priority class guest"),
+    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "critical"})), "only priority class guest"),
     ("gpu-toleration-alone", lambda s: s.update({"tolerations": copy.deepcopy(GPU_POD["tolerations"])}), "default not-ready and unreachable tolerations"),
-    ("gpu-priority-alone", lambda s: s.update({"priorityClassName": "gpu-workload"}), "only priority class guest"),
+    ("gpu-priority-gpu-class", gpu_and(lambda s: s.update({"priorityClassName": "nice-to-have-gpu"})), "only priority class guest"),
     # nfs Grants (I6): only a claim nfs-<name>.
     ("pvc-not-nfs", lambda s: s["volumes"].append({"name": "x", "persistentVolumeClaim": {"claimName": "nfsx"}}), "may use only emptyDir"),
     # BD4: a projected token for the API server or Vault only.
@@ -349,11 +349,11 @@ case("pod-edge", "ka", "ok", "a pod from the rendered edge template", as_pod(edg
 case("pod-proxy", "ka", "ok", "a pod from the rendered oauth2-proxy template", as_pod(proxy, "rendered-proxy-pod"))
 for name, change, expect in POD_RULES:
     case(f"pod-{name}", "ka", expect, f"pod with {name}", variant(pod, lambda o, ch=change: ch(spec_of(o))))
-# Kyverno's inject-gpu-workload-priority gives a GPU pod priority class
-# gpu-workload before validation; the refusal must still name the GPU.
-case("pod-gpu-kyverno", "ka", GPU_SHAPE, "GPU pod after Kyverno set priority class gpu-workload",
+# Kyverno gives a Cloud GPU pod priority class guest before validation;
+# the refusal must still name the GPU.
+case("pod-gpu-kyverno", "ka", GPU_SHAPE, "GPU pod after Kyverno set priority class guest",
      variant(pod, lambda o: (o["spec"]["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}),
-                             o["spec"].update({"priorityClassName": "gpu-workload"}))))
+                             o["spec"].update({"priorityClassName": "guest"}))))
 
 # --- Grants on App code pods (the cloud repo's spec 001-grants) --------------------
 SVC_NAME = meta_of(app)["labels"][SERVICE]
@@ -370,7 +370,7 @@ def nfs_claim(s):
 
 
 GRANT_OK = [
-    ("gpu", gpu(), "a GPU Grant: runtime class nvidia, the GPU node selector and toleration, gpu-workload, one GPU and 850 MiB of GPU memory"),
+    ("gpu", gpu(), "a GPU Grant: runtime class nvidia, the GPU node selector and toleration, guest, one GPU and 850 MiB of GPU memory"),
     ("gpu-max-memory", gpu(mem="4096"), "a GPU Grant with 4096 MiB of GPU memory, the most"),
     ("grant-sa", grant_sa, "service account grant-<its Service>, no automounted token and a projected token for Vault"),
     ("nfs-claim", nfs_claim, "an nfs Grant's claim nfs-photos mounted at /mnt/photos"),
@@ -962,10 +962,10 @@ SCOPABLE = {"pods", "cpu", "memory", "requests.cpu", "requests.memory", "limits.
 def scoped(o):
     for k in [k for k in o["spec"]["hard"] if k not in SCOPABLE]:
         o["spec"]["hard"].pop(k)
-    o["spec"]["scopeSelector"] = {"matchExpressions": [{"scopeName": "PriorityClass", "operator": "In", "values": ["tier-0-core"]}]}
+    o["spec"]["scopeSelector"] = {"matchExpressions": [{"scopeName": "PriorityClass", "operator": "In", "values": ["critical"]}]}
 
 
-case("quota-scoped", "kr", "must have no scopes", "quota that counts only tier-0-core pods", variant(quota, scoped))
+case("quota-scoped", "kr", "must have no scopes", "quota that counts only critical pods", variant(quota, scoped))
 for key in ["limits.cpu", "pods", "requests.ephemeral-storage", "limits.ephemeral-storage"]:
     case(f"quota-no-{key}", "kr", "must have no scopes", f"quota without {key}", variant(quota, lambda o, k=key: o["spec"]["hard"].pop(k)))
 # Grants (the cloud repo's spec 001-grants, I7): an nfs Grant's claims and a

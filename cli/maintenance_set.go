@@ -15,7 +15,7 @@ import (
 )
 
 // The moved-set walk (move.default, move.rules, move.siblings,
-// move.sibling-names, tier.classes). It works on one snapshot in memory;
+// move.sibling-names, start.db-order). It works on one snapshot in memory;
 // its only outside calls are Garage reads for bucket sizes and public DNS
 // for names no rule classes.
 
@@ -198,14 +198,14 @@ func mtWalkSet(ctx context.Context, env mtSetEnv) (mtWalkResult, error) {
 		return res, err
 	}
 
-	// 9 to 11. Tiers, memory and ports of what moves.
+	// 9 to 11. Group, memory and ports of what moves.
 	var moved []mtApp
 	for _, c := range cands {
 		if !c.moving() {
 			continue
 		}
 		app := mtApp{Namespace: c.dep.Namespace, Deployment: c.dep.Name, Routes: c.routes}
-		app.Tier = mtTierOf(c, list, cands)
+		app.Group = snap.Groups[c.dep.Namespace]
 		app.MemoryBytes = mtPodMemory(c.dep.Spec.Template.Spec)
 		app.Ports = mtPortsOf(c, routed)
 		app.Absent = sortedKeys(c.absent)
@@ -223,7 +223,10 @@ func mtWalkSet(ctx context.Context, env mtSetEnv) (mtWalkResult, error) {
 	mtAssignHostPorts(moved)
 	sort.SliceStable(moved, func(i, j int) bool {
 		a, b := moved[i], moved[j]
-		if ra, rb := mtTierRank(a.Tier), mtTierRank(b.Tier); ra != rb {
+		if aa, ab := mtIsAuthentikServerApp(a), mtIsAuthentikServerApp(b); aa != ab {
+			return aa
+		}
+		if ra, rb := mtGroupRank(a.Group), mtGroupRank(b.Group); ra != rb {
 			return ra < rb
 		}
 		return a.key() < b.key()
@@ -530,40 +533,19 @@ func mtServiceHTTP(svc corev1.Service, port int32, routed map[string]bool) bool 
 	return n > 0
 }
 
-// mtTierOf is tier.classes: the Authentik server is island; a Deployment
-// with an anonymous or basic-auth route is user-facing, one whose routes
-// are all forward auth internal; one with no route takes its namespace's
-// routes. The list's exceptions win.
-func mtTierOf(c *mtCand, list mtList, cands []*mtCand) mtTier {
-	if mtIsAuthentikServer(c.dep) {
-		return mtTierIsland
+// mtGroupRank sorts restart groups (start.db-order): group 1 first, a namespace
+// with no group last.
+func mtGroupRank(g rsGroup) int {
+	if g == rsNoGroup {
+		return int(rsNiceToHave) + 1
 	}
-	ns := c.dep.Namespace
-	if slices.Contains(list.Tiers.UserFacing, ns) {
-		return mtTierUserFacing
-	}
-	if slices.Contains(list.Tiers.Internal, ns) {
-		return mtTierInternal
-	}
-	if len(c.routes) > 0 {
-		for _, r := range c.routes {
-			if r.Auth == mtAuthAnonymous || r.Auth == mtAuthBasic {
-				return mtTierUserFacing
-			}
-		}
-		return mtTierInternal
-	}
-	for _, o := range cands {
-		if o.dep.Namespace != ns {
-			continue
-		}
-		for _, r := range o.routes {
-			if r.Auth != mtAuthForward && r.Auth != mtAuthForwardPublic {
-				return mtTierUserFacing
-			}
-		}
-	}
-	return mtTierInternal
+	return int(g)
+}
+
+// mtIsAuthentikServerApp says the app is the Authentik server, which
+// start moves before every app that signs in through it (start.db-order).
+func mtIsAuthentikServerApp(a mtApp) bool {
+	return a.Namespace == mtAuthentikNamespace && a.Deployment == mtAuthentikServer
 }
 
 // mtContainerMemory is the memory a container pins: its limit, or its

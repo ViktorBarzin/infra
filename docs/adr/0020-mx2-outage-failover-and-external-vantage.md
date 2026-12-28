@@ -277,14 +277,10 @@ All verified as-of 2026-07-08:
     and API answers keep their status, body and CORS headers. Its Middleware
     is owned by `stacks/cloudflared`, which builds one site list from the
     live ingresses for both the Worker and the plugin, so a site has the same
-    name on every page. For now the plugin swaps only on
-    `failover-canary.viktorbarzin.me` and `echo.viktorbarzin.me`
-    (`includeHosts`). Every other host still gets tarampampam/error-pages
-    through the `error-pages` and `error-pages-403` Middlewares, the
-    `skip_error_pages` opt-outs still apply, and the catch-all route still
-    serves tarampampam's 404. Plan stages 4 and 6 widen the plugin to every
-    host, move the catch-all to the plugin's unknown-host mode, and then
-    delete tarampampam, the two Middlewares and `skip_error_pages`.
+    name on every page. It covers every host, and the catch-all route for
+    unknown hosts runs it in unknown-host mode; tarampampam/error-pages is
+    deleted, and so are `skip_error_pages` and the old `error-pages` and
+    `error-pages-403` Middlewares.
 - **mx2 gains ~140 MB of tenants** (gatus under `MemoryMax=128M` + nginx)
   under the ADR-0019 mail-priority rule: the mail queue always wins.
 - **Port 443 opens to the world** on mx2 — OCI security list + OS iptables —

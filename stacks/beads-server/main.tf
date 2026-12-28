@@ -112,11 +112,6 @@ resource "kubernetes_deployment" "dolt" {
       }
       spec {
         # Dolt is the shared coordination store behind every session's bd and
-        # presence calls, so it runs above the namespace's tier-4-aux. At
-        # tier-4-aux (priority 200000, preemption Never) the scheduler
-        # preempted it on 2026-10-20 at 00:20 UTC, together with the
-        # workbench. The rest of beads-server stays tier-4-aux.
-        priority_class_name = "tier-3-edge"
         container {
           name = "dolt"
           # Exact pin, owned by Terraform (the image is no longer in
@@ -204,7 +199,8 @@ resource "kubernetes_deployment" "dolt" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The image is deliberately NOT ignored: Terraform owns the tag and
       # Renovate proposes bumps.
     ]
@@ -969,7 +965,8 @@ resource "kubernetes_deployment" "workbench" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
@@ -1081,8 +1078,6 @@ module "ingress_graphql" {
   # The page's ingress carries the host's monitor and dashboard tile.
   external_monitor = false
   homepage_enabled = false
-  # JSON API: keep GraphQL's own error bodies instead of the HTML error page.
-  skip_error_pages = true
   # The page's Sablier middleware (module.ingress), after the auth gate, so the
   # GraphQL calls the open page makes keep the 3h session alive. While the
   # workbench runs, the middleware passes every request straight through.
@@ -1279,7 +1274,8 @@ resource "kubernetes_deployment" "beadboard" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].spec[0].container[0].image,                                          # CI_SETS_IMAGE: first-party image, deployed by its own CI

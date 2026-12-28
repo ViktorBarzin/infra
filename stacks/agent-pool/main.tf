@@ -453,7 +453,8 @@ resource "kubernetes_deployment" "pool" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -513,7 +514,6 @@ module "ingress_ai" {
   dns_type                = "internal"
   external_monitor        = false
   skip_default_rate_limit = true
-  skip_error_pages        = true
   homepage_enabled        = false
 }
 
@@ -579,9 +579,7 @@ module "ingress_api" {
   external_monitor        = false
   # Every agent request goes through here; the default limit is sized for browsers.
   skip_default_rate_limit = true
-  # Clients need the upstream error body (a 429 with its reset time).
-  skip_error_pages = true
-  homepage_enabled = false
+  homepage_enabled        = false
 }
 
 # Old admin host, kept for bookmarks.

@@ -82,7 +82,7 @@ Your namespace has hard limits enforced by ResourceQuota:
 | Storage | 20Gi |
 | PVCs | 5 |
 
-- Pods run at **tier-4-aux** priority — they never preempt platform services.
+- Pods run at the **nice-to-have** priority class (restart group `3-nice-to-have`, ADR-0066). They never preempt other pods.
 - Kyverno injects default limits (256Mi) for containers without explicit resources.
 - Always set explicit `resources {}` to avoid surprises.
 

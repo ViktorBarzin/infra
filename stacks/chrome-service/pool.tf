@@ -35,9 +35,6 @@ resource "kubernetes_deployment" "worker_warm" {
         labels = { app = "chrome-worker", "chrome-pool/role" = "warm" }
       }
       spec {
-        # Explicit, as in worker_pod.json: Kyverno's tier injection fails open
-        # while its webhook is down.
-        priority_class_name = "tier-4-aux"
         image_pull_secrets {
           name = "registry-credentials"
         }
@@ -123,7 +120,8 @@ resource "kubernetes_deployment" "worker_warm" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The image is pinned (matches the master's browser) and not ignored.
       # The tier label is stamped by the resource-governance policy.
       metadata[0].labels["tier"],

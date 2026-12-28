@@ -13,7 +13,7 @@ import (
 // Tests for the moved-set walk over testdata/maintenance: the two
 // captured apps, cluster.yaml and the committed list. Names carry the spec
 // 005 IDs move.default, move.rules, move.siblings, move.sibling-names and
-// tier.classes.
+// start.db-order.
 
 func mtMovedKeys(set mtMovedSet) []string {
 	var out []string
@@ -65,14 +65,14 @@ func TestMaintenance_moveDefault_fixtureMovedSet(t *testing.T) {
 	set := mtFixtureSet(t)
 	want := []string{
 		"authentik/goauthentik-server",
-		"irapp/client", "irapp/irapp",
+		"ledger/ledger",
 		"orders/api", "orders/cache", "orders/mailer",
+		"irapp/client", "irapp/irapp",
 		"pages/web",
 		"plotting-book/plotting-book",
 		"tatkovagradina/tatkovagradina",
 		"vaultwarden/vaultwarden",
 		"wifi/wifi",
-		"ledger/ledger",
 	}
 	if got := strings.Join(mtMovedKeys(set), ","); got != strings.Join(want, ",") {
 		t.Fatalf("move.default: moved %s\nwant  %s\nstays %+v", got, strings.Join(want, ","), set.Stays)
@@ -312,36 +312,27 @@ func TestMaintenance_moveSiblingNames_portDecidesWithoutAScheme(t *testing.T) {
 	}
 }
 
-// tier.classes: the Authentik server is island; a public host is
-// user-facing; forward auth is internal; no host takes the namespace's
-// routes; the list's exceptions win. Moved is sorted by tier.
-func TestMaintenance_tierClasses_fixtureTiers(t *testing.T) {
+// start.db-order: Moved is sorted with the Authentik server first, then by
+// the namespace's restart group (no label last), then by key.
+func TestMaintenance_startDBOrder_byRestartGroup(t *testing.T) {
 	set := mtFixtureSet(t)
-	for key, want := range map[string]mtTier{
-		"authentik/goauthentik-server":  mtTierIsland,
-		"vaultwarden/vaultwarden":       mtTierUserFacing,
-		"tatkovagradina/tatkovagradina": mtTierUserFacing,
-		"irapp/irapp":                   mtTierUserFacing,
-		"orders/mailer":                 mtTierUserFacing,
-		"ledger/ledger":                 mtTierInternal,
-		"plotting-book/plotting-book":   mtTierUserFacing,
-	} {
-		if got := mtMovedApp(t, set, key).Tier; got != want {
-			t.Errorf("tier.classes: %s is %s, want %s", key, got, want)
+	keys := mtMovedKeys(set)
+	if keys[0] != "authentik/goauthentik-server" {
+		t.Fatalf("Moved %v does not start with the Authentik server", keys)
+	}
+	if got := mtMovedApp(t, set, "ledger/ledger").Group; got != rsCritical {
+		t.Errorf("ledger group %s", got)
+	}
+	if got := mtMovedApp(t, set, "orders/mailer").Group; got != rsUserFacing {
+		t.Errorf("orders/mailer group %s, want 2-user-facing", got)
+	}
+	for i := 2; i < len(set.Moved); i++ {
+		if mtGroupRank(set.Moved[i-1].Group) > mtGroupRank(set.Moved[i].Group) {
+			t.Fatalf("Moved is not sorted by restart group: %v", keys)
 		}
 	}
-	for i := 1; i < len(set.Moved); i++ {
-		if mtTierRank(set.Moved[i-1].Tier) > mtTierRank(set.Moved[i].Tier) {
-			t.Fatalf("tier.classes: Moved is not sorted by tier: %v", mtMovedKeys(set))
-		}
-	}
-	if mtTierClass(mtTierIsland) != "maintenance-island" || mtTierClass(mtTierUserFacing) != "maintenance-user-facing" || mtTierClass(mtTierInternal) != "maintenance-internal" {
-		t.Fatal("tier.classes: PriorityClass names")
-	}
-	// Without the exception plotting-book is internal: forward auth only.
-	w := mtWalkWith(t, func(e *mtSetEnv, _ *fakeMtKube) { e.list.Tiers.UserFacing = nil })
-	if got := mtMovedApp(t, w.Set, "plotting-book/plotting-book").Tier; got != mtTierInternal {
-		t.Fatalf("tier.classes: plotting-book without the exception is %s", got)
+	if keys[1] != "ledger/ledger" {
+		t.Fatalf("Moved %v: ledger, the only group 1 app, is not second", keys)
 	}
 }
 

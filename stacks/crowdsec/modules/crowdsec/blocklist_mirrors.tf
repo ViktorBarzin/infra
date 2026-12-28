@@ -116,7 +116,6 @@ resource "kubernetes_deployment" "blocklist_mirror" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           name  = "mirror"
           image = "crowdsecurity/blocklist-mirror:v0.0.6"
@@ -164,6 +163,7 @@ resource "kubernetes_deployment" "blocklist_mirror" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

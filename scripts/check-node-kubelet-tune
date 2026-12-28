@@ -37,6 +37,7 @@ Ready and checked like any other node while it is.
 """
 
 import json
+import re
 import subprocess
 import sys
 
@@ -45,12 +46,9 @@ import sys
 # playbook instead of a puzzle.
 SHUTDOWN_LADDER = [
     (0, 10),
-    (200000, 10),
-    (400000, 15),
+    (300000, 10),
     (600000, 15),
     (800000, 90),
-    (1000000, 30),
-    (1200000, 15),
     (2000000000, 15),
     (2000001000, 15),
 ]
@@ -92,6 +90,8 @@ EXPECTED = {
     "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 80,
     # Declared 2026-12-27: CrashLoopBackOff capped at 60 s.
     "crashLoopBackOff": lambda c: (c.get("crashLoopBackOff") or {}).get("maxContainerRestartPeriod") == "1m0s",
+    # Declared 2026-12-27: the node Lease renews every 20 s, not 10 s.
+    "nodeLeaseDurationSeconds": lambda c: c.get("nodeLeaseDurationSeconds") == 80,
 }
 
 # Per-node evictionHard, from kubelet_node_overrides in playbooks/host_vars/<node>.yml,
@@ -111,11 +111,49 @@ NODE_EVICTION_HARD = {
 }
 
 
-def missing_keys(node, cfg):
-    """Names of the declared settings this node's live config lacks."""
+# The controller-manager marks a node NotReady when its kubelet has not renewed
+# the node Lease for --node-monitor-grace-period. The kubelet renews every
+# nodeLeaseDurationSeconds / 4 (a fixed fraction in the kubelet). Below four
+# renewals of slack, one slow etcd write can flip a healthy node NotReady. The
+# flag lives in stacks/rbac/modules/rbac/leader-election-tuning.tf (manifest and
+# kubeadm-config); a kubeadm upgrade that loses it falls back to the default.
+GRACE_ROW = "node-monitor-grace-period<4x-lease-renew"
+KCM_GRACE_DEFAULT = 50.0
+KUBELET_LEASE_DEFAULT = 40
+LEASE_RENEW_FRACTION = 0.25
+
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_DURATION_UNIT = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
+
+
+def parse_duration(text):
+    """Seconds in a Go duration such as 100s, 1m40s or 500ms."""
+    parts = _DURATION_PART.findall(text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        raise ValueError("not a Go duration: %r" % text)
+    return sum(float(n) * _DURATION_UNIT[u] for n, u in parts)
+
+
+def kcm_grace_seconds(command):
+    """--node-monitor-grace-period from a controller-manager command line."""
+    for arg in command:
+        if arg.startswith("--node-monitor-grace-period="):
+            return parse_duration(arg.split("=", 1)[1])
+    return KCM_GRACE_DEFAULT
+
+
+def missing_keys(node, cfg, grace=None):
+    """Names of the declared settings this node's live config lacks.
+
+    grace is the controller-manager's live --node-monitor-grace-period in
+    seconds; None skips that row."""
     missing = [k for k, ok in EXPECTED.items() if not ok(cfg)]
     if (cfg.get("evictionHard") or {}) != NODE_EVICTION_HARD.get(node, EVICTION_HARD):
         missing.append("evictionHard")
+    if grace is not None:
+        renew = cfg.get("nodeLeaseDurationSeconds", KUBELET_LEASE_DEFAULT) * LEASE_RENEW_FRACTION
+        if grace < 4 * renew:
+            missing.append(GRACE_ROW)
     return sorted(missing)
 
 
@@ -163,6 +201,21 @@ def node_names():
     return nodes_to_check(json.loads(p.stdout)["items"])
 
 
+def live_kcm_grace():
+    """The running controller-manager's grace period in seconds, or None."""
+    p = run(["kubectl", "-n", "kube-system", "get", "pods",
+             "-l", "component=kube-controller-manager", "-o", "json"])
+    if p.returncode != 0:
+        return None
+    try:
+        pods = json.loads(p.stdout)["items"]
+        graces = [kcm_grace_seconds(pod["spec"]["containers"][0]["command"]) for pod in pods]
+    except (ValueError, KeyError, IndexError):
+        return None
+    # The strictest one, should there ever be more than one.
+    return min(graces) if graces else None
+
+
 def kubelet_config(node):
     """Live config from the kubelet's /configz. Returns None if unreachable."""
     p = run(["kubectl", "get", "--raw", "/api/v1/nodes/%s/proxy/configz" % node])
@@ -179,13 +232,17 @@ def main():
     report, drifted, unreachable = {}, [], []
 
     nodes, skipped = node_names()
+    grace = live_kcm_grace()
+    if grace is None:
+        unreachable.append("kube-controller-manager")
+        report["kube-controller-manager"] = {"reachable": False, "missing": []}
     for node in nodes:
         cfg = kubelet_config(node)
         if cfg is None:
             unreachable.append(node)
             report[node] = {"reachable": False, "missing": []}
             continue
-        missing = missing_keys(node, cfg)
+        missing = missing_keys(node, cfg, grace)
         report[node] = {"reachable": True, "missing": missing}
         if missing:
             drifted.append(node)
@@ -196,7 +253,8 @@ def main():
         for node in sorted(report):
             r = report[node]
             if not r["reachable"]:
-                print("%-12s UNREACHABLE (kubelet /configz did not answer)" % node)
+                print("%-12s UNREACHABLE (%s did not answer)"
+                      % (node, "its pod spec" if node == "kube-controller-manager" else "kubelet /configz"))
             elif r["missing"]:
                 print("%-12s DRIFTED  missing: %s" % (node, ", ".join(r["missing"])))
             else:

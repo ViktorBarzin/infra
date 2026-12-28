@@ -29,7 +29,7 @@ PVE_HOST="${PVE_HOST:-192.168.1.127}"
 # vm300-backup) installs it with the rest of VM 300's backup, but nothing ran
 # that playbook on a push, so a fix to the script would sit undeployed. Both
 # copy the same repo files.
-NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull vm300-restic-prune}"
+NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull vm300-restic-prune immich-synology-pull}"
 # Scripts with no units of their own, copied to /usr/local/bin/<name>.
 # kured-lock is sourced by nightly-chain (and by the k8s upgrade chain, which
 # gets it from its ConfigMap instead). nfs-changes-take (2026-12-26) hands

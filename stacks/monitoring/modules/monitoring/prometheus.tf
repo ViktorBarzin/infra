@@ -53,7 +53,7 @@ resource "helm_release" "prometheus" {
   repository = "https://prometheus-community.github.io/helm-charts"
   chart      = "prometheus"
   # version    = "15.0.2"
-  version = "31.3.1"
+  version = "31.3.3"
 
   # wait=false: do NOT block the apply on the slow Recreate + WAL-replay roll.
   # Blocking held an ~15-min in-flight `helm upgrade` that Woodpecker's
@@ -63,7 +63,8 @@ resource "helm_release" "prometheus" {
   # wait=false helm writes the manifests and returns in ~1-2s; the pod still
   # rolls async (expected ~1-2min prometheus blip, memory #8956) and a failed
   # roll is caught by PrometheusDown + cluster_healthcheck #18, not by a blocked
-  # apply. The helm-unstick CronJob (helm_unstick.tf) mops up any residual wedge.
+  # apply. scripts/helm-unstick, in every infra apply run before its applies,
+  # mops up any residual wedge.
   wait    = false
   timeout = 900 # ceiling for the (now non-blocking) rollout
   # force_update disabled 2026-04-23: caused Helm to try replacing the bound
@@ -79,8 +80,9 @@ resource "helm_release" "prometheus" {
   # rules moved to the prometheus-alert-rules ConfigMap (below) every rule edit
   # was a values change and so a new revision, and with no cap this release
   # had grown to 105 records by 2026-09-23, most of the namespace's 160. The
-  # helm-unstick CronJob lists every release record here and its kubectl peak
-  # grows about 1 MiB per record, which OOM-killed it twice (96Mi, then 256Mi).
+  # helm-unstick script (in the infra apply run since 2026-12-28, a CronJob
+  # before) lists every release record here and its kubectl peak grows about
+  # 1 MiB per record, which OOM-killed the CronJob twice (96Mi, then 256Mi).
   # Helm prunes on the next upgrade and never deletes the deployed revision,
   # which is the fallback helm-unstick needs. grafana, alloy and loki carry the
   # same cap for the same reason.

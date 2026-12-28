@@ -57,7 +57,7 @@ renovate_last_success_timestamp_seconds ${now}
 # woodpecker/renovate-rails, key last_handled) does not contain it. The rails
 # move the marker when they hand the bump to its verify pipeline, so a new
 # bump may overlap the previous one's 10-minute verify, as it could before.
-# A bump lands at :17 and the :07 run applies it, so this holds Renovate to
+# A bump lands at about :50 and the :00 run applies it, so this holds Renovate to
 # about one bump an hour, and the cluster has the rest of that hour to settle
 # after each upgrade (Viktor asked for fewer upgrades at a time on
 # 2026-10-11 after outages on the shared host). Fails closed: no answer
@@ -173,10 +173,10 @@ fi
 # that rewrites the Dependency Dashboard issue and the repository cache.
 # On 2026-10-11 Woodpecker step pods (tier-3-edge) preempted the then
 # tier-4-aux Renovate pod in that window twice, so this stop was turned on
-# by default; it also kept the dashboard from ever refreshing. The pod now
-# runs at the renovate PriorityClass (same value as tier-3-edge, never
-# preempts), so the default is to let the run finish. Set it to 1 to go back
-# to stopping. RENOVATE_STOP_GRACE (default 20 s) bounds the wait after
+# by default; it also kept the dashboard from ever refreshing. The default
+# is now to let the run finish. The pod takes its namespace's priority class
+# (nice-to-have), which ci step pods can preempt, so set it to 1 to go back
+# to stopping if preemptions return. RENOVATE_STOP_GRACE (default 20 s) bounds the wait after
 # SIGTERM before SIGKILL. Output is still passed through line by line.
 #
 # External host errors: when a host Renovate depends on (GitHub, a registry,

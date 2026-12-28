@@ -2,54 +2,24 @@
 # During a window the Moved apps run as Twins on dell-worker, next to
 # island-postgres, island-garage, island-proxy and the tunnel connectors.
 #
-# Terraform owns only the namespace and the priority classes below. The
-# `homelab maintenance start` command creates the objects inside the
-# namespace, and `end` deletes them. Do not add those objects here.
+# Terraform owns only the namespace. The `homelab maintenance start` command
+# creates the objects inside the namespace, and `end` deletes them. Do not
+# add those objects here. Island services and Twins set no priority class:
+# Kyverno gives each pod its namespace's restart-group class (ADR-0066).
 
 resource "kubernetes_namespace" "island" {
   metadata {
     name = "island"
     labels = {
       tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
+      # Group 1, so Kyverno gives every Island pod the critical class
+      # (ADR-0066, spec 005 island.services). A Twin gets the class of its
+      # own namespace, so a critical Twin cannot preempt an Island service.
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-# Island services use this class. Twins use their Island tier's class:
-# maintenance-user-facing or maintenance-internal below (spec 005
-# tier.classes). All three sit above gpu-workload-first (1300000), so a GPU
-# pod on dell-worker gives way, and far below the system-* classes (about 2e9).
-resource "kubernetes_priority_class" "maintenance_island" {
-  metadata {
-    name = "maintenance-island"
-  }
-  value             = 1500000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "Island services on dell-worker during a Maintenance window, above GPU workloads and below system classes"
-}
-
-resource "kubernetes_priority_class" "maintenance_user_facing" {
-  metadata {
-    name = "maintenance-user-facing"
-  }
-  value             = 1450000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "User-facing Twins on dell-worker during a Maintenance window, below Island services and above internal Twins"
-}
-
-resource "kubernetes_priority_class" "maintenance_internal" {
-  metadata {
-    name = "maintenance-internal"
-  }
-  value             = 1400000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "Internal Twins on dell-worker during a Maintenance window, below user-facing Twins and above GPU workloads"
 }

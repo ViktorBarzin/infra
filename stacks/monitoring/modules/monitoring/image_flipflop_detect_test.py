@@ -63,13 +63,14 @@ class FindFlipflops(unittest.TestCase):
         self.assertEqual(find_flipflops(items, now=NOW), [])
 
     def test_consecutive_duplicates_collapse_before_the_repeat_test(self):
-        # A -> A -> B -> A still alternates once the consecutive pair is
-        # collapsed; the repeat of A after B is the signal.
+        # A -> A -> B -> A -> B still alternates once the consecutive pair
+        # is collapsed; the repeats of A and B are the signal.
         items = [
             rs("ebooks", "book-search", "2026-08-16T14:00:00Z", "img:a"),
             rs("ebooks", "book-search", "2026-08-16T15:00:00Z", "img:a"),
             rs("ebooks", "book-search", "2026-08-16T16:00:00Z", "img:b"),
             rs("ebooks", "book-search", "2026-08-16T17:00:00Z", "img:a"),
+            rs("ebooks", "book-search", "2026-08-16T17:10:00Z", "img:b"),
         ]
         found = find_flipflops(items, now=NOW)
         self.assertEqual(len(found), 1)
@@ -80,6 +81,19 @@ class FindFlipflops(unittest.TestCase):
         items = [
             rs("app", "thing", "2026-08-16T10:00:00Z", "img:v1"),
             rs("app", "thing", "2026-08-16T11:00:00Z", "img:v2"),
+        ]
+        self.assertEqual(find_flipflops(items, now=NOW), [])
+
+    def test_bump_then_revert_is_not_flagged(self):
+        # A -> B -> A with THREE ReplicaSets: a Renovate bump that the rails
+        # revert, where the pod template changed in between so the revert
+        # made a new ReplicaSet (mailserver, 2026-12-27). One return is a
+        # rollback, not two owners fighting.
+        items = [
+            rs("mailserver", "mailserver", "2026-08-16T00:14:00Z", "docker-mailserver:18.1.0"),
+            rs("mailserver", "mailserver", "2026-08-16T04:23:00Z", "docker-mailserver:18.1.1"),
+            rs("mailserver", "mailserver", "2026-08-16T16:03:00Z", "docker-mailserver:18.1.1"),
+            rs("mailserver", "mailserver", "2026-08-16T17:41:00Z", "docker-mailserver:18.1.0"),
         ]
         self.assertEqual(find_flipflops(items, now=NOW), [])
 
@@ -101,6 +115,7 @@ class FindFlipflops(unittest.TestCase):
             rs("claude-agent", "claude-agent-service", "2026-08-16T15:00:00Z", "svc:latest", "curl:8.11.0"),
             rs("claude-agent", "claude-agent-service", "2026-08-16T16:00:00Z", "svc:latest", "curl:8.11.1"),
             rs("claude-agent", "claude-agent-service", "2026-08-16T17:00:00Z", "svc:latest", "curl:8.11.0"),
+            rs("claude-agent", "claude-agent-service", "2026-08-16T17:30:00Z", "svc:latest", "curl:8.11.1"),
         ]
         found = find_flipflops(items, now=NOW)
         self.assertEqual(len(found), 1)
@@ -145,6 +160,7 @@ class FindFlipflops(unittest.TestCase):
             rs("monitoring", "prometheus-server", "2026-08-16T15:00:00Z", "alpine:3.21"),
             rs("monitoring", "prometheus-server", "2026-08-16T16:00:00Z", "alpine:3.21.7"),
             rs("monitoring", "prometheus-server", "2026-08-16T17:00:00Z", "alpine:3.21"),
+            rs("monitoring", "prometheus-server", "2026-08-16T17:30:00Z", "alpine:3.21.7"),
         ]
         found = find_flipflops(items, now=NOW)
         self.assertCountEqual(found[0]["images"], ["alpine:3.21", "alpine:3.21.7"])
@@ -159,15 +175,17 @@ class FindFlipflops(unittest.TestCase):
             rs("monitoring", "prometheus-server", "2026-08-15T20:00:00Z", "alpine:3.21"),
             rs("monitoring", "prometheus-server", "2026-08-15T21:00:00Z", "alpine:3.21.7"),
             rs("monitoring", "prometheus-server", "2026-08-15T22:00:00Z", "alpine:3.21"),
+            rs("monitoring", "prometheus-server", "2026-08-15T22:30:00Z", "alpine:3.21.7"),
         ]
         self.assertEqual(find_flipflops(items, now=NOW), [])
 
     def test_a_fight_still_running_is_reported(self):
         # Same shape, but the last state change was an hour ago.
         items = [
-            rs("monitoring", "prometheus-server", "2026-08-16T15:00:00Z", "alpine:3.21"),
-            rs("monitoring", "prometheus-server", "2026-08-16T16:00:00Z", "alpine:3.21.7"),
-            rs("monitoring", "prometheus-server", "2026-08-16T17:00:00Z", "alpine:3.21"),
+            rs("monitoring", "prometheus-server", "2026-08-16T14:00:00Z", "alpine:3.21"),
+            rs("monitoring", "prometheus-server", "2026-08-16T15:00:00Z", "alpine:3.21.7"),
+            rs("monitoring", "prometheus-server", "2026-08-16T16:00:00Z", "alpine:3.21"),
+            rs("monitoring", "prometheus-server", "2026-08-16T17:00:00Z", "alpine:3.21.7"),
         ]
         self.assertEqual(len(find_flipflops(items, now=NOW)), 1)
 
@@ -179,6 +197,7 @@ class FindFlipflops(unittest.TestCase):
             rs("app", "thing", "2026-08-15T20:00:00Z", "img:a"),
             rs("app", "thing", "2026-08-15T21:00:00Z", "img:b"),
             rs("app", "thing", "2026-08-15T22:00:00Z", "img:a"),
+            rs("app", "thing", "2026-08-15T22:30:00Z", "img:b"),
             rs("app", "thing", "2026-08-16T17:00:00Z", "img:c"),
         ]
         self.assertEqual(find_flipflops(items, now=NOW), [])

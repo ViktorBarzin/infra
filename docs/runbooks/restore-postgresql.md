@@ -159,7 +159,10 @@ Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
 Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`).
 The log names the target and the marker it found. A leftover Cluster or
 Deployment in `pg-restore-test` is deleted by the next run. Run it with a
-chosen target by setting `TARGET_TIME` on a copy of the Job.
+chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
+Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
+`Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
+stays behind as a Released PV.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
@@ -207,6 +210,14 @@ age -d -i age/offline-identity.txt /backup/per-db/terraform_state/dump_<ts>.dump
 ```
 
 The identity is in the emergency kit (`age/offline-identity.txt`) and in Vaultwarden ("sops age offline recovery key"). The states inside stay OpenTofu-encrypted, so a Tier-1 stack still needs Vault's transit key `tofu-state` to plan.
+
+`technitium` is restored without the rows of `dns_logs`: since 2026-12-28 its
+dump holds the table's definition, indexes, primary key and id sequence, not
+its rows (`--exclude-table-data=public.dns_logs`). The table is Technitium's
+query log of the last day, and it is UNLOGGED, so the WAL archive and the base
+backups do not hold its rows either. ClickHouse `netsec.technitium` holds
+every lookup (ADR-0062; `restore-clickhouse.md`). After a restore the table
+starts empty and Technitium fills it again.
 
 The full-dump procedure below still applies to the older `dump_*.sql.gz` files,
 which age out of the 14-day retention by 2026-11-17.

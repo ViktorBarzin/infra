@@ -61,7 +61,8 @@ agent:
       # Request deliberately left at 128Mi per the convention here, so node
       # scheduling headroom is unaffected by a ceiling only one pod uses.
       memory: 1Gi
-  priorityClassName: "tier-1-cluster"
+  # Empty: Kyverno sets the class from the namespace's restart group.
+  priorityClassName: ""
   # To specify each pod you want to process it logs (pods present in the node)
   acquisition:
     # traefik is NOT here on purpose. The chart hardcodes
@@ -203,7 +204,8 @@ lapi:
       port: 8080
     failureThreshold: 30
     periodSeconds: 10
-  priorityClassName: "tier-1-cluster"
+  # Empty: Kyverno sets the class from the namespace's restart group.
+  priorityClassName: ""
   replicas: 3
   topologySpreadConstraints:
     - maxSkew: 1

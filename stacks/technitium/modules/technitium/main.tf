@@ -223,8 +223,8 @@ resource "kubernetes_persistent_volume_claim" "primary_config_encrypted" {
 # SCHEDULER ENTIRELY, so the pod ignored the nvidia.com/gpu=true:NoSchedule taint
 # that reserves k8s-node1 for GPU work — a NoSchedule taint is a scheduler
 # predicate, and the kubelet does not enforce it. The primary therefore sat on
-# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (1.2M priority
-# vs this pod's tier-0-core 1.0M). Re-adding a pin here would reintroduce both.
+# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (then 1.2M
+# priority vs this pod's 1.0M). Re-adding a pin here would reintroduce both.
 resource "kubernetes_deployment" "technitium" {
   # resource "kubernetes_daemonset" "technitium" {
   metadata {
@@ -338,6 +338,7 @@ resource "kubernetes_deployment" "technitium" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
     ]
   }
@@ -868,14 +869,16 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 # the ~600 MiB peak working set, and still holds ~2 h of normal
                 # traffic (100-400 queries a minute) through a Postgres outage.
                 # A flood beyond it drops log rows, not DNS answers.
-                # maxLogDays=14 (was 90 until ADR-0062): netsec-technitium copies
-                # every row into ClickHouse netsec.technitium within 15 minutes,
-                # which keeps them 365 days, so Postgres holds only the window in
-                # which a row the copy missed can still be filled
-                # (docs/runbooks/network-ids.md). The app deletes with one DELETE
-                # under Npgsql's 30 s default timeout, so lowering this with a
-                # large backlog needs the old rows trimmed by hand first.
-                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":14,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                # maxLogDays=1 (90 until ADR-0062, 14 until 2026-12-27):
+                # netsec-technitium copies every row into ClickHouse
+                # netsec.technitium within 15 minutes, which keeps them 365 days,
+                # and the Grafana dashboard reads the last 24 hours, so Postgres
+                # holds one day. At 14 days dns_logs was 18 GB, 40% of the CNPG
+                # cluster and of every base backup. The app deletes with one
+                # DELETE under Npgsql's 30 s default timeout, so lowering this
+                # with a large backlog needs the old rows trimmed by hand first.
+                # dns_logs is also UNLOGGED (container dns-logs-unlogged below).
+                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":1,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
                 curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$$PG_CONFIG"
                 echo "PG logging configured on primary"
 
@@ -949,6 +952,51 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                   echo "$$R_APPS" | grep -q 'Query Logs (Sqlite)' && curl -sf -X POST "$$INST/api/apps/uninstall?token=$$R_TOKEN&name=Query%20Logs%20(Sqlite)" && echo "SQLite uninstalled on $$INST"
                 done
                 echo "Password sync complete"
+              EOT
+              ]
+            }
+            # dns_logs is UNLOGGED (2026-12-27,
+            # docs/plans/2026-12-27-postgres-wal-reduction.md): it writes no
+            # WAL, so it is not in the WAL archive, the base backups or the
+            # replicas, and a crash or failover empties it. ClickHouse
+            # netsec.technitium is the query log of record; a failover loses at
+            # most the 15 minutes not yet copied. Its id sequence is detached and
+            # stays logged, so dlid keeps rising after a failover and the
+            # copy's dlid cursor never goes back. The app creates the table
+            # logged on a new or restored database; this sets it back within
+            # 6 hours. An unlogged table is left alone.
+            container {
+              name  = "dns-logs-unlogged"
+              image = "postgres:19.0-alpine"
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "64Mi"
+                }
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "technitium-db-creds"
+                    key  = "db_password"
+                  }
+                }
+              }
+              command = ["sh", "-c", <<-EOT
+                set -eu
+                q() { psql -h ${var.postgresql_host} -U technitium -d technitium -v ON_ERROR_STOP=1 -Atc "$$1"; }
+                p=$$(q "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.dns_logs')")
+                if [ "$$p" = "p" ]; then
+                  q "ALTER SEQUENCE IF EXISTS public.dns_logs_dlid_seq OWNED BY NONE"
+                  q "ALTER TABLE public.dns_logs SET UNLOGGED"
+                  echo "dns_logs set UNLOGGED"
+                else
+                  echo "dns_logs persistence: $${p:-missing}"
+                fi
               EOT
               ]
             }

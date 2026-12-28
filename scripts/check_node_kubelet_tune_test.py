@@ -71,6 +71,8 @@ def full_cfg(eviction):
         ],
         "imageGCHighThresholdPercent": 85,
         "imageGCLowThresholdPercent": 80,
+        "crashLoopBackOff": {"maxContainerRestartPeriod": "1m0s"},
+        "nodeLeaseDurationSeconds": 80,
         "evictionHard": eviction,
     }
 
@@ -101,6 +103,49 @@ class PerNodeEvictionHard(unittest.TestCase):
                 hv = yaml.safe_load(f)
             got = {**tune.EVICTION_HARD, **hv["kubelet_node_overrides"]["evictionHard"]}
             self.assertEqual(got, want, name)
+
+
+class NodeMonitorGracePeriod(unittest.TestCase):
+    """The controller-manager marks a node NotReady when its Lease has not been
+    renewed for --node-monitor-grace-period. kubelets renew every
+    nodeLeaseDurationSeconds / 4, so a grace under 4 renewals makes a healthy
+    node flap NotReady on one slow etcd write. The check fails below 4x."""
+
+    def test_durations(self):
+        for text, secs in [("100s", 100), ("50s", 50), ("1m40s", 100), ("2m", 120),
+                           ("1h0m0s", 3600), ("1.5s", 1.5), ("500ms", 0.5)]:
+            self.assertEqual(tune.parse_duration(text), secs, text)
+        with self.assertRaises(ValueError):
+            tune.parse_duration("100")
+
+    def test_grace_read_from_the_controller_manager_command(self):
+        cmd = ["kube-controller-manager", "--leader-elect=false", "--node-monitor-grace-period=100s"]
+        self.assertEqual(tune.kcm_grace_seconds(cmd), 100)
+
+    def test_absent_flag_means_the_50s_default(self):
+        self.assertEqual(tune.kcm_grace_seconds(["kube-controller-manager", "--leader-elect=false"]), 50)
+
+    def test_lease_80_with_grace_100_is_ok(self):
+        cfg = full_cfg(dict(tune.EVICTION_HARD))
+        cfg["nodeLeaseDurationSeconds"] = 80
+        self.assertNotIn(tune.GRACE_ROW, tune.missing_keys("k8s-node1", cfg, grace=100))
+
+    def test_lease_80_with_default_grace_is_drifted(self):
+        # A kubeadm upgrade that drops the flag while the kubelets keep 80 s.
+        cfg = full_cfg(dict(tune.EVICTION_HARD))
+        cfg["nodeLeaseDurationSeconds"] = 80
+        self.assertIn(tune.GRACE_ROW, tune.missing_keys("k8s-node1", cfg, grace=50))
+
+    def test_lease_40_with_default_grace_is_ok(self):
+        cfg = full_cfg(dict(tune.EVICTION_HARD))
+        cfg["nodeLeaseDurationSeconds"] = 40
+        self.assertNotIn(tune.GRACE_ROW, tune.missing_keys("k8s-node1", cfg, grace=50))
+
+    def test_exactly_four_renewals_is_ok(self):
+        cfg = full_cfg(dict(tune.EVICTION_HARD))
+        cfg["nodeLeaseDurationSeconds"] = 100
+        self.assertNotIn(tune.GRACE_ROW, tune.missing_keys("k8s-node1", cfg, grace=100))
+
 
 if __name__ == "__main__":
     unittest.main()

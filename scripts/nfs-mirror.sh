@@ -159,6 +159,7 @@ EXCLUDES=(
     --exclude='/immich/'   # 1.5T — ships sdc → Synology direct (Step 2)
     --exclude='/frigate/'  # ring buffer — no backup anywhere
     --exclude='/temp/'     # scratch — no backup anywhere
+    --exclude='/immich-synology-copy/' # monthly pull of the Synology's own copy, for the Immich restore test
 
     # ---- regenerable services: live-only on sdc, no Synology copy (2026-06-01) ----
     # See header carve-out. A one-off direct delete cleared the existing copies

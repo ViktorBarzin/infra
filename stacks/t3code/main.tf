@@ -25,7 +25,8 @@ resource "kubernetes_namespace" "t3code" {
 
 # === Each user's T3 host ======================================================
 # Every lobby user's Claude sessions are hosted by their own `t3 serve`
-# (t3-serve@<user> on the DevVM, 10.0.10.10), and each user has their own host
+# (t3code.service in that user's systemd on the DevVM, 10.0.10.10; the
+# Service name t3-serve-<user> below predates it), and each user has their own host
 # in front of it: t3.viktorbarzin.me for wizard, t3-<user>.viktorbarzin.me for
 # everyone else. The hosts, ports and owners come from roster.yaml (t3_host,
 # t3_port, authentik_user); a row gets a host only when it has both fields.
@@ -537,16 +538,15 @@ locals {
   # a native JSON/WebSocket client: no Authentik (the whole point), no
   # tl-proxy-secret (see the SECURITY note above), and no anti-AI PoW/UA
   # filtering (it would block a non-browser client, same reason
-  # module.ingress_probe sets anti_ai_scraping = false). error-pages only
-  # intercepts 500-504, so t3 serve's JSON 4xx bodies reach the app intact.
+  # module.ingress_probe sets anti_ai_scraping = false). Error pages come from
+  # the error-page plugin on the websecure entrypoint, which swaps only browser
+  # page loads, so t3 serve's JSON answers reach the app intact.
   t3_native_middlewares = [
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "rate-limit", namespace = "traefik" },
   ]
   t3_signed_url_middlewares = [
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
   ]
 }
 
@@ -684,8 +684,9 @@ resource "kubernetes_deployment_v1" "t3_probe" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 }

@@ -128,8 +128,8 @@ resource "kubernetes_cluster_role" "post_boot_reconcile" {
     resources  = ["pods"]
     verbs      = ["list", "delete"]
   }
-  # The priority-class check (added 2026-10-02) needs each namespace's tier
-  # label to know which pods SHOULD have been injected.
+  # The priority-class check (added 2026-10-02) lists namespaces to know which
+  # pods SHOULD have been injected.
   rule {
     api_groups = [""]
     resources  = ["namespaces"]

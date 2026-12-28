@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,15 +48,30 @@ func TestJudgeInfraCommit(t *testing.T) {
 func TestNextScheduledRun(t *testing.T) {
 	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 27, h, m, s, 0, time.UTC) }
 	for _, c := range []struct{ now, want time.Time }{
-		{at(14, 0, 0), at(14, 7, 0)},
-		{at(14, 6, 59), at(14, 7, 0)},
-		{at(14, 7, 0), at(15, 7, 0)},
-		{at(14, 51, 0), at(15, 7, 0)},
-		{at(23, 30, 0), time.Date(2026, 12, 28, 0, 7, 0, 0, time.UTC)},
+		{at(14, 0, 0), at(15, 0, 0)},
+		{at(13, 59, 59), at(14, 0, 0)},
+		{at(14, 7, 0), at(15, 0, 0)},
+		{at(23, 30, 0), time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)},
 	} {
 		if got := nextScheduledRun(c.now); !got.Equal(c.want) {
 			t.Errorf("nextScheduledRun(%s) = %s, want %s", c.now.Format("15:04:05"), got.Format("Jan 2 15:04"), c.want.Format("Jan 2 15:04"))
 		}
+	}
+}
+
+// The minute the CLI prints must be the minute the cron ci-scheduled fires,
+// which stacks/woodpecker/main.tf sets.
+func TestScheduleMinuteMatchesTheCron(t *testing.T) {
+	tf, err := os.ReadFile("../stacks/woodpecker/main.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`name = "ci-scheduled", schedule = "(\d+) \* \* \* \*"`).FindSubmatch(tf)
+	if m == nil {
+		t.Fatal(`stacks/woodpecker/main.tf has no hourly cron "ci-scheduled"`)
+	}
+	if got, _ := strconv.Atoi(string(m[1])); got != infraScheduleMinute {
+		t.Errorf("cron ci-scheduled fires at minute %d, infraScheduleMinute is %d", got, infraScheduleMinute)
 	}
 }
 
@@ -181,5 +198,25 @@ func TestLandBase(t *testing.T) {
 	tip := commitFile(t, dir, run, "stacks/c/main.tf", "no merge needed")
 	if got := landBase(dir, retry, tip); got != retry {
 		t.Fatalf("landBase without a merge = %s, want %s", short(got), short(retry))
+	}
+}
+
+// `ci run` is a write verb: an argument it does not know must never start a
+// pipeline. On 2026-12-27 `homelab ci run --help` started Run now #8864.
+func TestCIRunStartsNothingOnHelpOrUnknownArgs(t *testing.T) {
+	// A token Woodpecker refuses and an address nothing answers on, so a
+	// regression fails here instead of reaching the real Woodpecker.
+	t.Setenv("WOODPECKER_TOKEN", "not-a-token")
+	t.Setenv("HOMELAB_WP_IP", "127.0.0.1")
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"infra", "--help"}} {
+		if err := ciRun(args); err != nil {
+			t.Errorf("ciRun(%v) = %v, want usage and nil", args, err)
+		}
+	}
+	for _, args := range [][]string{{"--dry-run"}, {"--wiat"}, {"infra", "tv"}} {
+		err := ciRun(args)
+		if err == nil || !strings.Contains(err.Error(), "usage: homelab ci run") {
+			t.Errorf("ciRun(%v) = %v, want a usage error", args, err)
+		}
 	}
 }

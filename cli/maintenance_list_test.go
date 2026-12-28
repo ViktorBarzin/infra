@@ -45,9 +45,6 @@ absent:
   namespaces:
     shop:
       - nextcloud.example.org
-tiers:
-  user_facing: [plotting]
-  internal: []
 `
 
 func TestMaintenance_listExcludes_parsesGoodList(t *testing.T) {
@@ -61,7 +58,7 @@ func TestMaintenance_listExcludes_parsesGoodList(t *testing.T) {
 	if len(l.Absent.Shared) != 4 || l.Absent.Namespaces["shop"][0] != "nextcloud.example.org" {
 		t.Fatalf("list.excludes: absent = %+v", l.Absent)
 	}
-	if l.Tiers.UserFacing[0] != "plotting" || l.Tunnels["sof"].Domains[0] != "example.org" {
+	if l.Tunnels["sof"].Domains[0] != "example.org" {
 		t.Fatalf("list.excludes: parsed %+v", l)
 	}
 	if l.Tunnels["sof"].MetricsPort != 14401 || l.Precision.Resolvers[0] != "1.1.1.1" {
@@ -80,7 +77,6 @@ func TestMaintenance_listExcludes_refusesBadEntries(t *testing.T) {
 		{"absent name in capitals", "    - loki.monitoring\n", "    - Loki.Monitoring\n", "Loki.Monitoring"},
 		{"absent ns: without a name", "    - ns:mailserver\n", "    - \"ns:\"\n", "ns:"},
 		{"absent namespace key", "    shop:\n", "    Shop:\n", "Shop"},
-		{"namespace in both tiers", "internal: []", "internal: [plotting]", "plotting"},
 		{"no marker vault path", "vault_path: secret/maintenance", "vault_path: \"\"", "vault_path"},
 		{"no kv title", "kv_namespace_title: maintenance-marker", "kv_namespace_title: \"\"", "kv_namespace_title"},
 		{"no node", "  node: dell-worker\n", "  node: \"\"\n", "node"},

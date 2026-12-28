@@ -162,16 +162,46 @@ resource "helm_release" "proxmox_csi" {
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
       },
+      # Throwaway volumes on the SAS pool: dbaas pg-restore-test's CNPG
+      # Cluster (the Immich restore-test scratch volume is a candidate too).
+      # The other classes are Retain, so deleting the PVC kept the
+      # LV: the first restore runs on 2026-12-27 left 4 Released PVs (80Gi +
+      # 3x 10Gi) holding sas/data space, which took the pool past 85% used
+      # (SASThinPoolFilling) and under lvm-pvc-snapshot's 10% floor, so the
+      # SAS PVCs got no snapshot that night. Delete frees the LV with the
+      # PVC. Only for data that is safe to lose the moment its pod ends.
+      {
+        name                 = "proxmox-lvm-encrypted-sas-scratch"
+        storage              = "sas-lvm"
+        reclaimPolicy        = "Delete"
+        fstype               = "ext4"
+        ssd                  = false
+        cache                = "none"
+        volumeBindingMode    = "WaitForFirstConsumer"
+        allowVolumeExpansion = true
+        extraParameters = {
+          "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
+          "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
+        }
+      },
     ]
 
-    # Sidecar leader election: lease 60s, renew deadline 45s, retry 15s.
+    # Sidecar leader election: lease 120s, renew deadline 90s, retry 30s.
     # The sidecar defaults (15s/10s/5s) give up on the lease after one slow
     # etcd write, because etcd's WAL shares the pve HDD sdc with every VM
     # disk. Each sidecar then exits, so all three restarted ~38 times in the
     # 3 days to 2026-10-19, mostly in the same seconds as the other
-    # controllers. Same values as the controller-manager, scheduler and CNPG
-    # operator. The chart replaces its default args with these lists, so
-    # --default-fstype=ext4 is repeated for the attacher and provisioner.
+    # controllers; 60s/45s/15s from then. 120s/90s/30s since 2026-12-27
+    # (Viktor, etcd write cut): the three leases write 0.1/s instead of 0.2/s.
+    # client-go requires lease > renew deadline > 1.2 x retry: 120 > 90 > 36.
+    # COST: when the leader pod dies without releasing its lease, the other
+    # replica takes over after up to 120s (was 60s); until then no Proxmox
+    # volume is provisioned, attached or resized, so a pod that needs a new
+    # attach waits that long. The chart replaces its default args with these
+    # lists, so --default-fstype=ext4 is repeated for the attacher and
+    # provisioner.
     controller = {
       resources = {
         requests = { cpu = "10m", memory = "32Mi" }
@@ -218,9 +248,9 @@ resource "helm_release" "proxmox_csi" {
 # All our VMs run on the single Proxmox node "pve".
 locals {
   sidecar_leader_election_args = [
-    "--leader-election-lease-duration=60s",
-    "--leader-election-renew-deadline=45s",
-    "--leader-election-retry-period=15s",
+    "--leader-election-lease-duration=120s",
+    "--leader-election-renew-deadline=90s",
+    "--leader-election-retry-period=30s",
   ]
 
   max_volume_attachments = "20"

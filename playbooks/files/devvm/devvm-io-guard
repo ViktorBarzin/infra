@@ -84,16 +84,13 @@ on argv0 and never on comm. The claude process itself, tmux, sshd, builds,
 Python and git are never candidates; they get the throttle. Only processes in
 user.slice or in a T3 unit are considered.
 
-HOW MUCH IT KILLS. A Bash tool command runs in its own scope,
-user@<uid>.service/app.slice/run-u<N>.scope (claude-command-scope). When that
-scope holds nothing but shells, scanners and text tools (xargs, head, sort...),
-the scan IS the command, and the whole scope goes, which is what stops the next
-xargs batch. When it also holds something else (make, npm, python), only the
-scanner goes, plus its xargs parent if it has one. A scanner anywhere else, such
-as the built-in Grep tool's ugrep in the pane scope, is killed alone: the pane
-scope also holds claude and tmux. So is every scanner in a T3 unit, which
-also holds the T3 server and all of that user's agents. SIGTERM first; 2 s later SIGKILL, through
-cgroup.kill for a whole scope, after checking the pid was not reused.
+HOW MUCH IT KILLS. The scanner, plus its xargs parent if it has one, which is
+what stops the next xargs batch. Never a whole scope: an agent's Bash commands
+share one scope per conversation (agent-scope, claude-<session>.scope or
+pi-<session>.scope) with the conversation's other commands, a pane scope
+holds claude and tmux, and a T3 unit holds the T3 server and all of that
+user's agents. SIGTERM first; 2 s later SIGKILL, after checking the pid was not
+reused.
 
 WHAT IT RANKS BY. Bytes alone miss the du/find shape: `du -s` on a cold tree
 read 7 MB but made 6,100 IOs over 38 s. So the score is seconds of block-IO
@@ -117,6 +114,7 @@ pairs. Loki labels them with the unit, so the calibration query is:
 """
 
 import collections
+import glob
 import json
 import os
 import pwd
@@ -136,20 +134,16 @@ SCANNERS = frozenset((
     "ugrep", "grep", "egrep", "fgrep", "rg", "bfs", "find", "du", "tree",
     "locate", "plocate", "mlocate",
 ))
-# What else may share a Bash scope with a scanner for the scope to count as
-# "just a scan": the shell Claude runs the command in, and the text tools a
-# search pipes through.
-PIPE_TOOLS = frozenset((
-    "zsh", "bash", "sh", "dash", "xargs", "head", "tail", "sort", "uniq", "wc",
-    "cut", "tr", "cat", "tee", "awk", "sed", "timeout", "env", "nice", "ionice",
-    "time", "less",
-))
-BASH_SCOPE = re.compile(r"/app\.slice/run-u\d+\.scope$")
 SLICE_UID = re.compile(r"/user-(\d+)\.slice(?:/|$)")
 # A T3 server and everything it starts, as /proc/<pid>/cgroup prints it:
 # systemd's escape for the dash stays a literal backslash sequence.
 T3_UNIT = re.compile(
     r"^/system\.slice/system-t3\\x2dserve\.slice/t3-serve@([^/]+)\.service(?:/|$)")
+# The same, run as the T3 user service (2026-12-27): upstream's t3code.service
+# in the user's own systemd, inside their login slice. Group 1 is the uid.
+T3_USER_UNIT = re.compile(
+    r"^/user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice/t3code\.service(?:/|$)")
+T3_USER_UNIT_GLOB = "user-*.slice/user@*.service/app.slice/t3code.service"
 USER_SLICE_DIR = re.compile(r"^user-(\d+)\.slice$")
 T3_UNIT_DIR = re.compile(r"^t3-serve@([^/]+)\.service$")
 LS_RECURSIVE = re.compile(r"^-[A-Za-z]*R")
@@ -296,6 +290,17 @@ def is_scanner(argv):
     return False
 
 
+def t3_owner(cgroup, uid_name):
+    """The OS user whose T3 server or agent runs in cgroup, else None."""
+    m = T3_UNIT.match(cgroup)
+    if m:
+        return m.group(1)
+    m = T3_USER_UNIT.match(cgroup)
+    if m:
+        return uid_name(int(m.group(1)))
+    return None
+
+
 def in_scope(cgroup):
     """A cgroup holding one user's work: their login slice or their T3 unit."""
     return cgroup.startswith("/user.slice/") or bool(T3_UNIT.match(cgroup))
@@ -327,9 +332,9 @@ class Proc:
         return int(m.group(1)) if m else -1
 
     def owner(self, uid_name):
-        m = T3_UNIT.match(self.cgroup)
-        if m:
-            return "t3:" + m.group(1)
+        t3 = t3_owner(self.cgroup, uid_name)
+        if t3 is not None:
+            return "t3:" + t3
         return uid_name(self.uid) if self.uid >= 0 else "-"
 
     def cmd(self, limit=200):
@@ -399,7 +404,7 @@ class Guard:
         self.above_since = None
         self.quiet_since = None
         self.last_decision = None
-        self.pending = None          # (deadline, [(pid, start)], scope or None)
+        self.pending = None          # (deadline, [(pid, start)])
         self.per_slice = None
         self.applied = {}            # cgroup dir name -> riops written to io.max
         self.procs = {}              # pid -> Proc from the latest sweep
@@ -510,8 +515,9 @@ class Guard:
         self.procs = procs
         self.attribute_threads(now, procs.values(), seen)
 
-        # Disk reads per scope, only where a scanner lives: a Bash command has
-        # a scope of its own, so this counts what that command read.
+        # Disk reads per scope, only where a scanner lives. An agent's Bash
+        # commands share their conversation's scope (agent-scope), so this
+        # counts what that conversation read, the scanner included.
         scopes = {p.cgroup for p in procs.values() if eligible(p.argv, p.cgroup)}
         for cgroup in scopes:
             rios = self.cgroup_rios(cgroup)
@@ -535,8 +541,8 @@ class Guard:
 
     def read_thread(self, p):
         """(thread id, user, port) for a process an agent in T3 started."""
-        m = T3_UNIT.match(p.cgroup)
-        if not m:
+        user = t3_owner(p.cgroup, self.uid_name)
+        if user is None:
             return None
         try:
             raw = read_file(os.path.join(self.cfg.proc_root, str(p.pid), "environ"))
@@ -550,7 +556,7 @@ class Guard:
             port = int(env.get("T3_PORT") or 3773)
         except ValueError:
             port = 3773
-        return thread, m.group(1), port
+        return thread, user, port
 
     def attribute_threads(self, now, procs, seen):
         """Add what each process read since the last sweep to its thread."""
@@ -638,17 +644,28 @@ class Guard:
                 return False
         return False
 
+    def t3_units(self):
+        """(name, path) of every T3 unit: the t3-serve@ system units, and each
+        user's t3code.service. The user service sits inside the login slice,
+        so the clamp on that slice already covers it once; only the agent
+        split is done here."""
+        out = []
+        try:
+            for name in os.listdir(self.cfg.t3_root):
+                if T3_UNIT_DIR.match(name):
+                    out.append((name, os.path.join(self.cfg.t3_root, name)))
+        except OSError:
+            pass
+        for path in glob.glob(os.path.join(self.cfg.clamp_root, T3_USER_UNIT_GLOB)):
+            out.append((os.path.relpath(path, self.cfg.clamp_root), path))
+        return sorted(out)
+
     def place_t3_agents(self):
         if self.cfg.dry_run:
             return
-        try:
-            names = os.listdir(self.cfg.t3_root)
-        except OSError:
-            return
-        for name in names:
-            unit = os.path.join(self.cfg.t3_root, name)
+        for name, unit in self.t3_units():
             server = os.path.join(unit, "server")
-            if not T3_UNIT_DIR.match(name) or not os.path.isdir(server):
+            if not os.path.isdir(server):
                 continue
             agents = os.path.join(unit, "agents")
             try:
@@ -822,35 +839,15 @@ class Guard:
 
     # ---- stage 2: kill ---------------------------------------------------
 
-    def scope_procs(self, scope):
-        path = os.path.join(self.cfg.cgroup_root, scope.lstrip("/"),
-                            "cgroup.procs")
-        out = []
-        try:
-            pids = [int(x) for x in read_file(path).split()]
-        except (OSError, ValueError):
-            return out
-        for pid in dict.fromkeys(pids):
-            p = self.procs.get(pid) or self.read_proc(pid)
-            if p is not None:
-                out.append(p)
-        return out
-
     def plan_kill(self, victim):
-        """(targets, whole-scope path or None, process whose output gets the note)."""
-        if BASH_SCOPE.search(victim.cgroup):
-            members = self.scope_procs(victim.cgroup)
-            if members and all(argv_name(p.argv) in PIPE_TOOLS or is_scanner(p.argv)
-                               for p in members):
-                leader = min(members, key=lambda p: p.start)
-                return members, victim.cgroup, leader
+        """The processes to stop: the scanner, after its xargs parent."""
         targets = []
         parent = self.procs.get(victim.ppid)
         if (parent is not None and parent.cgroup == victim.cgroup
                 and argv_name(parent.argv) == "xargs"):
             targets.append(parent)   # first, so it cannot start the next batch
         targets.append(victim)
-        return targets, None, victim
+        return targets
 
     def notify(self, procs, text):
         for p in procs:
@@ -895,12 +892,11 @@ class Guard:
                      top_cmd=top.cmd() if top else "-")
             return
 
-        targets, scope, noted = self.plan_kill(victim)
+        targets = self.plan_kill(victim)
         action = "would-kill" if self.cfg.dry_run else "kill"
         self.counters[action] += 1
         self.log(action, user=victim.owner(self.uid_name), pid=victim.pid,
-                 target=("scope:" + os.path.basename(scope)) if scope
-                 else "pids:" + ",".join(str(p.pid) for p in targets),
+                 target="pids:" + ",".join(str(p.pid) for p in targets),
                  read_mb=victim.mb, rios=victim.rios, wait_s=victim.wait,
                  total_wait_s=victim.total_wait,
                  window_s=self.cfg.rank_window, cmd=victim.cmd())
@@ -916,29 +912,20 @@ class Guard:
             "is busy.\n"
             % (victim.cmd(120), self.cfg.rank_window, victim.mb, victim.wait,
                victim.total_wait, self.psi[0] * 100, ADVICE))
-        self.notify([noted, victim] if noted is not victim else [victim], note)
+        self.notify([victim], note)
         for p in targets:
             try:
                 self.kill_fn(p.pid, signal.SIGTERM)
             except OSError:
                 pass
         self.pending = (now + self.cfg.term_grace,
-                        [(p.pid, p.start) for p in targets], scope)
+                        [(p.pid, p.start) for p in targets])
 
     def finish_kill(self, now):
         if self.pending is None or now < self.pending[0]:
             return
-        _, targets, scope = self.pending
+        _, targets = self.pending
         self.pending = None
-        if scope:
-            path = os.path.join(self.cfg.cgroup_root, scope.lstrip("/"),
-                                "cgroup.kill")
-            try:
-                with open(path, "w") as fh:
-                    fh.write("1")
-                return
-            except OSError:
-                pass   # scope already gone, or no cgroup.kill: per pid below
         for pid, start in targets:
             p = self.read_proc(pid)
             if p is None or p.start != start:

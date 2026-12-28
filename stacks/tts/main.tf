@@ -429,16 +429,6 @@ resource "kubernetes_deployment" "chatterbox" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        # C-hardening (§3.RECOMMENDATION.3): Chatterbox is a polite, best-effort
-        # batch tenant — give it the regular tier-2-gpu priority (600000) so it
-        # is ALWAYS the pod evicted under GPU-node pressure, never immich-ml /
-        # frigate / llama-swap. This relies on the `tts` namespace being EXCLUDED
-        # from the Kyverno `inject-gpu-workload-priority` policy (which would
-        # otherwise stamp the immich-equal gpu-workload=1,200,000 priority on any
-        # nvidia.com/gpu pod). That exclusion is the two-line edit to the kyverno
-        # stack flagged in the PR. Without it, this priority_class_name is
-        # overwritten on pod CREATE and Chatterbox would compete as an equal.
-        priority_class_name = "tier-2-gpu"
 
         image_pull_secrets { name = "registry-credentials" }
         image_pull_secrets {
@@ -585,6 +575,7 @@ resource "kubernetes_deployment" "chatterbox" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Off-peak CronJobs own the replica count — don't let apply reset it.
       spec[0].replicas,
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1

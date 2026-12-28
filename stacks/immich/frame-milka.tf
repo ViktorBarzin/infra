@@ -315,9 +315,8 @@ module "ingress_milka" {
   # auth = "none": kiosk WebView, no user auth by design; gated by the home-lans-only ipAllowList instead.
   auth     = "none"
   dns_type = "internal"
-  # Ordering matters: error-pages-403 only intercepts what is downstream of
-  # it, so it must precede the allowlist. Same as frame.tf / frame-emo.tf.
-  extra_middlewares = ["traefik-error-pages-403@kubernetescrd", "traefik-home-lans-only@kubernetescrd"]
+  # The network-block Error page comes from the entrypoint plugin, as in frame.tf.
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
   # Not externally reachable — explicit opt-out so external-monitor-sync does
   # not opt it back in.
   external_monitor = false

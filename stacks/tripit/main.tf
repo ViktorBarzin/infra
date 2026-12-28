@@ -642,9 +642,10 @@ resource "kubernetes_deployment" "tripit" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,              # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image,      # CI_SETS_IMAGE: first-party image, deployed by its own CI
-      spec[0].template[0].spec[0].init_container[0].image, # CI_SETS_IMAGE: alembic-migrate, set with the app image
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].spec[0].init_container[0].image,                              # CI_SETS_IMAGE: alembic-migrate, set with the app image
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -771,8 +772,9 @@ resource "kubernetes_deployment" "mail_listener" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

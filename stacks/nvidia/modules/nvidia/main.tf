@@ -91,11 +91,14 @@ resource "null_resource" "gpu_node_config" {
   #   when the rest was full, and the descheduler's nodeFit skipped every pod
   #   because none tolerated the taint.
   #
-  # What protects the GPU tenants: every GPU pod runs at priorityClass
-  # gpu-workload (1,200,000, PreemptLowerPriority), and the tv Transcoder at
-  # gpu-workload-first (1,300,000). When non-GPU pods fill node1, a Pending GPU
-  # pod preempts the lowest-priority ones. GPU tenants are pinned by
-  # nodeSelector, so their placement does not depend on the taint.
+  # What protects the GPU tenants: Kyverno gives each GPU pod its restart
+  # group's -gpu class (critical-gpu, user-facing-gpu or nice-to-have-gpu).
+  # It outranks the non-GPU pods of the same group only, so a GPU pod never
+  # evicts a running pod of a higher group (Viktor, 2026-12-27). When non-GPU
+  # pods fill node1, a Pending GPU pod preempts the lowest-priority ones it
+  # outranks. node1 stays untainted, so it still takes pods during a drain.
+  # GPU tenants are pinned by nodeSelector, so their placement does not
+  # depend on the taint.
   triggers = {
     namespace    = kubernetes_namespace.nvidia.metadata[0].name
     command_hash = "dynamic-taint-v5-untainted"

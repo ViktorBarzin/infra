@@ -684,7 +684,8 @@ node's next reboot rather than when the playbook runs.
 
 | Policy | Purpose | Mode |
 |--------|---------|------|
-| `inject-priority-class-from-tier` | Set pod priorityClass based on namespace tier | Enforce (CREATE only) |
+| `inject-priority-class-from-restart-group` | Set pod priorityClass from the namespace restart-group label (ADR-0066) | Enforce (CREATE only) |
+| `require-priority-class-of-restart-group` | Refuse a pod or template that names another class than its restart group's, except `system-*` | Enforce (CREATE only) |
 | `inject-ndots` | Set DNS `ndots:2` for faster lookups | Enforce |
 | `sync-tier-label` | Propagate tier label to child resources | Enforce |
 | `goldilocks-vpa-auto-mode` | Disable VPA globally (VPA off) | Enforce |

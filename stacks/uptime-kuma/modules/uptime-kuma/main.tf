@@ -203,7 +203,8 @@ resource "kubernetes_deployment" "uptime-kuma" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -897,6 +898,46 @@ locals {
       retry_interval              = 60
       max_retries                 = 3
     },
+    {
+      # Prometheus's dead-man outside Prometheus (2026-12-27). Replaced the
+      # monitor-prometheus CronJob (default ns, every 30 min, a Messenger
+      # webhook) in Viktor's R730 disk-operations plan. notify = true links
+      # Kuma's default notification (today "Uptime Kuma Slack Notifier"),
+      # which posts straight to Slack, so a dead Prometheus or Alertmanager
+      # still reaches a person. Adopts the hand-made monitor of this name.
+      name                        = "Prometheus"
+      type                        = "http"
+      database_connection_string  = null
+      database_password_vault_key = null
+      hostname                    = null
+      port                        = null
+      url                         = "http://prometheus-server.monitoring.svc.cluster.local/-/healthy"
+      accepted_statuscodes        = ["200-299"]
+      ignore_tls                  = false
+      interval                    = 600
+      retry_interval              = 60
+      max_retries                 = 2
+      notify                      = true
+    },
+    {
+      # Push monitor fed by email-roundtrip-monitor (stacks/mailserver), which
+      # runs hourly since 2026-12-27, so it allows 2 h between pushes. The
+      # token is the one in that probe's URL; it can only mark this monitor
+      # up. Adopts the hand-made monitor of this name.
+      name                        = "Email Roundtrip E2E"
+      type                        = "push"
+      database_connection_string  = null
+      database_password_vault_key = null
+      hostname                    = null
+      port                        = null
+      url                         = null
+      accepted_statuscodes        = null
+      ignore_tls                  = null
+      push_token                  = "hLtyRKgeZO"
+      interval                    = 7200
+      retry_interval              = 60
+      max_retries                 = 1
+    },
   ]
 }
 
@@ -1105,6 +1146,8 @@ resource "kubernetes_config_map_v1" "internal_monitor_targets" {
         interval                   = m.interval
         retry_interval             = m.retry_interval
         max_retries                = m.max_retries
+        push_token                 = try(m.push_token, null)
+        notify                     = try(m.notify, false)
       }
     ])
   }
@@ -1268,6 +1311,18 @@ for _login_try in range(1, 6):
 
 existing = {m["name"]: m for m in api.get_monitors()}
 
+# Kuma links its default notifications (today the Slack notifier) only to
+# monitors made in its UI. A target with notify=true gets them from here.
+default_notification_ids = sorted(int(n["id"]) for n in api.get_notifications() if n.get("isDefault"))
+if any(t.get("notify") for t in targets) and not default_notification_ids:
+    print("WARN: a target has notify=true but Kuma has no default notification")
+
+
+def _drift_value(field, value):
+    # Kuma returns notificationIDList in no fixed order.
+    return sorted(value or []) if field == "notificationIDList" else value
+
+
 for t in targets:
     name = t["name"]
     mtype = MonitorType(t["type"])
@@ -1290,6 +1345,9 @@ for t in targets:
         desired["url"] = t["url"]
         desired["accepted_statuscodes"] = t["accepted_statuscodes"]
         desired["ignoreTls"] = bool(t["ignore_tls"])
+    elif mtype == MonitorType.PUSH:
+        # The pusher's URL carries this token, so it must never change.
+        desired["pushToken"] = t["push_token"]
     else:
         conn = t["database_connection_string"]
         if t.get("password_env") and "{password}" in conn:
@@ -1302,6 +1360,8 @@ for t in targets:
             desired["databaseConnectionString"] = conn
             if t.get("password_env"):
                 desired["radiusPassword"] = os.environ[t["password_env"]]
+    if t.get("notify"):
+        desired["notificationIDList"] = default_notification_ids
     if name not in existing:
         print(f"Creating monitor: {name}")
         api.add_monitor(**desired)
@@ -1312,11 +1372,15 @@ for t in targets:
         drift_fields += ["hostname", "port"]
     elif mtype == MonitorType.HTTP:
         drift_fields += ["url", "accepted_statuscodes", "ignoreTls"]
+    elif mtype == MonitorType.PUSH:
+        drift_fields += ["pushToken"]
     else:
         drift_fields += ["databaseConnectionString"]
         if "radiusPassword" in desired:
             drift_fields += ["radiusPassword"]
-    drifted = any(m.get(f) != desired.get(f) for f in drift_fields)
+    if "notificationIDList" in desired:
+        drift_fields += ["notificationIDList"]
+    drifted = any(_drift_value(f, m.get(f)) != _drift_value(f, desired.get(f)) for f in drift_fields)
     if drifted:
         print(f"Updating monitor {name} (id={m['id']})")
         edit_kwargs = {f: desired[f] for f in drift_fields if f in desired}

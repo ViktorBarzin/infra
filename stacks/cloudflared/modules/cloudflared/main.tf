@@ -131,6 +131,7 @@ resource "kubernetes_deployment" "cloudflared" {
     # The image tag is Terraform-owned and Renovate proposes bumps. A bump
     # rolls the tunnel that fronts every proxied service (3 replicas, PDB).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

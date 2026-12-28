@@ -11,12 +11,12 @@ Every infrastructure change is HCL, applied with OpenTofu through Terragrunt, ev
 - **kubectl** is for reads and temporary debugging (get, describe, logs, exec, port-forward). `kubectl scale/patch` is fine as a transient migration step; the final state still lands in Terraform.
 - **Helm values** live in Terraform (templatefile or inline).
 - **A resource not yet in Terraform**: weigh adding it before any manual change. If an emergency forces a manual change, document it at once and create the Terraform resource in the same session.
-- **Apply and commit together.** Apply yourself (`homelab tf apply <stack>`) or commit, push and let CI apply. Either way, every applied change is on `master` in the same session, and every committed change gets applied. Never apply an uncommitted edit.
+- **Apply and commit together.** Apply yourself (`homelab tf apply <stack>`) or commit, push and let CI apply. Once a stack change is on master, let CI apply it and wait with `homelab ci watch <sha>`; `homelab tf apply` refuses while a pipeline for master's commit is applying that stack. Either way, every applied change is on `master` in the same session, and every committed change gets applied. Never apply an uncommitted edit.
 - **Apply only from plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone and `homelab work start` worktrees made on or after 2026-11-27 qualify; older worktrees and locked clones hold ciphertext.
 
 ## Running Terraform
 - Run `vault login -method=oidc`, then `homelab tf plan|validate|apply <stack>`. Always use the full form: bare `homelab tf` prints `unknown command: "tf"`, which reads as "the verb does not exist".
-- It wraps `scripts/tg`, which runs OpenTofu with the state encryption key, `PG_CONN_STR`, `-lock-timeout` (default `5m`, `TG_LOCK_TIMEOUT`) so a held lock waits, and `-auto-approve` for `--non-interactive`. Never run bare `terragrunt`, `tofu` or `terraform`: Terraform cannot read the encrypted states, and bare `tofu` lacks the Tier-0 key and `PG_CONN_STR`.
+- It wraps `scripts/tg`, which runs OpenTofu with the state encryption key, `PG_CONN_STR`, `-lock-timeout` (default `5m`, `TG_LOCK_TIMEOUT`) so a held lock waits, and `-auto-approve` for `--non-interactive`. A `--non-interactive` apply plans first and skips the apply when the plan has no changes, so an unchanged stack writes no new state (`scripts/tg-plan-gate.sh`; `TG_PLAN_GATE=0` forces the apply). Never run bare `terragrunt`, `tofu` or `terraform`: Terraform cannot read the encrypted states, and bare `tofu` lacks the Tier-0 key and `PG_CONN_STR`.
 - On a Tier-1 stack, bare terragrunt fails in "Initializing the backend" with `pq: password authentication failed for user "<your-os-user>"`. **That error means you skipped `scripts/tg`, not that your permission tier is too low.** Misreading it led agents to abandon local verification 15 times in a month.
 - **Before changing a stack**, read its `docs/{architecture,runbooks,plans,post-mortems}/` files: they are the starting state. Report any mismatch between them and the live cluster as a finding.
 
@@ -53,7 +53,7 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 ## Architecture
 - Kubernetes (6 nodes, v1.35) on Proxmox VMs; 100+ stacks in `stacks/<service>/`, each with its own encrypted state. `stacks/platform/` is an empty shell.
 - Domains: public `viktorbarzin.me` (Cloudflare), internal `viktorbarzin.lan` (Technitium). kubectl onboarding: `https://k8s-portal.viktorbarzin.me`.
-- Woodpecker applies infra master hourly (the Scheduled run at :07) or at once on request (`homelab ci run`, `homelab work land --now`); a push starts nothing (ADR-0064). `homelab ci status` says whether a commit is applied.
+- Woodpecker applies infra master hourly (the Scheduled run at :00) or at once on request (`homelab ci run`, `homelab work land --now`); a push starts nothing (ADR-0064). `homelab ci status` says whether a commit is applied.
 - **CI compute is external (ADR-0002).** Builds, tests, lint and releases run on GitHub Actions through each repo's GitHub mirror. In-cluster pipelines only do steps that need the cluster (deploys, applies, certbot); add no build or test pipeline in the cluster. The one exception, `.woodpecker/gha-runner.yml`, runs GitHub workflows on self-hosted runners once private minutes run out (`docs/architecture/ci-cd.md`).
 - After a push that fires a build chain, watch it through (GHA run, Woodpecker deploy, rollout) and check the live state.
 
@@ -67,9 +67,11 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 ## Operations
 - **`homelab` CLI** (source `cli/`): `homelab manifest` lists every verb, tagged read or write. `homelab tf apply` claims presence for you. Docs: `cli/README.md`, `docs/agents/homelab-cli.md`.
 - **Maintenance window** (Sofia R730 off): `homelab maintenance check|start|end|abort|purge`. While it is open, `scripts/tg` and `first-party-deploy` refuse to run. `docs/runbooks/maintenance-window.md`.
+- **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when a critical or user-facing pod would go Pending and switches CNPG and Vault primaries off first.
 - **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
 - **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
 - **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.
+- **`build-gate: waiting, ...`** on a command's stderr (the gate is off since 2026-12-28, infra#359): the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
 - **`[devvm-io-guard] Stopped ...`** or **`BLOCKED by scan-guard`**: the guard protected etcd's disk. Narrow the path or use the tool the note names; never re-run as is. `docs/architecture/devvm-io-guard.md`.
 
 ## Owner and users

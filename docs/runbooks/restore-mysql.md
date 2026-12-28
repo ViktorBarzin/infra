@@ -1,6 +1,6 @@
 # Restore MySQL (Standalone)
 
-Last updated: 2026-12-26 (rollback copy `mysql-standalone` deleted, eight unused schemas dropped)
+Last updated: 2026-12-27 (the seven schemas moved to Postgres, and `resume` and `technitium`, dropped)
 
 Applies to the `mysql-v26` StatefulSet in the `dbaas` namespace (raw
 `kubernetes_stateful_set_v1`, MySQL 26.10.0, on 26.x since 2026-10-15). The
@@ -25,6 +25,7 @@ the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 | `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, started each night by the PVE host's nightly chain (`scripts/nightly-chain.sh`) | 14 days |
 | `/srv/nfs/mysql-backup/per-db/<dbname>/dump_*.sql.gz` | Per-DB dumps with routines and events, same job and run | 14 days |
 | `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` | Final dumps of the eight schemas dropped on 2026-12-26: wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice | kept; the rotation prunes only the top level and `per-db/` |
+| `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-27.sql.gz` | Final dumps of the nine schemas dropped on 2026-12-27: nextcloud, forgejo, freshrss, grafana, roundcubemail, shlink, speedtest (their apps run on Postgres since 2026-12-26), resume and technitium (empty) | kept, as above |
 | sda `/mnt/backup/mysql-backup/` | Copy of the share by nfs-mirror, nightly chain | follows the share |
 | Synology `192.168.1.13:/volume1/Backup/Viki/pve-backup/mysql-backup/` | On-site copy of sda by offsite-sync-backup Step 1 | follows sda; deletions land at the next full pass |
 
@@ -57,8 +58,8 @@ This is the path executed on 2026-05-18 when a Keel-driven bump to
 to start (`Server upgrade of version 80408 is still pending` —
 MY-013379). Wipes the PVC and rehydrates from the daily dump.
 
-**Estimated downtime: 25 minutes.** Plan accordingly — Forgejo +
-registry + every MySQL app go offline during this.
+**Estimated downtime: 25 minutes.** Plan accordingly: Uptime Kuma and
+phpIPAM go offline during this.
 
 ### B.1 Stop the failing MySQL pod
 
@@ -160,67 +161,23 @@ YAML
 Watch progress: `kubectl -n dbaas logs -f job/<name>`. Takes ~3 min
 for a 230MB compressed dump.
 
-### B.7 Reset static MySQL users with passwords from Vault
+### B.7 App users need no fixup
 
-**This step is mandatory.** `mysqldump` restores rows in `mysql.user`
-verbatim, including password hashes. But `null_resource.mysql_static_user`
-in Terraform writes the **current Vault password** to `forgejo` and
-`roundcubemail` — and that current password rarely matches the dump's
-hash. The apps will fail auth (forgejo logs `Error 1045 (28000): Access
-denied for user 'forgejo'@'...'`) until you reset them.
-
-```bash
-FORGEJO_PW=$(vault kv get -field=mysql_forgejo_password secret/viktor)
-RC_PW=$(vault kv get -field=mysql_roundcubemail_password secret/viktor)
-
-kubectl -n dbaas exec -i mysql-v26-0 -- bash -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<SQL
-DROP USER IF EXISTS 'forgejo'@'%';
-DROP USER IF EXISTS 'roundcubemail'@'%';
-CREATE USER 'forgejo'@'%' IDENTIFIED WITH caching_sha2_password BY '$FORGEJO_PW';
-CREATE USER 'roundcubemail'@'%' IDENTIFIED WITH caching_sha2_password BY '$RC_PW';
-GRANT ALL PRIVILEGES ON \`forgejo\`.* TO 'forgejo'@'%';
-GRANT ALL PRIVILEGES ON \`roundcubemail\`.* TO 'roundcubemail'@'%';
-FLUSH PRIVILEGES;
-SQL
-```
-
-`ALTER USER` sometimes hits `ERROR 1396 Operation ALTER USER failed`
-on freshly-restored DBs (stale grant-table cache); `DROP USER` +
-`CREATE USER` is the reliable form.
-
-Vault-rotated app users (nextcloud, grafana, phpipam, shlink,
-speedtest, uptimekuma, etc.) are managed by Vault DB engine and their dump password
-already matches the live K8s secret, so they need no manual fixup.
+`mysqldump` restores rows in `mysql.user` verbatim, including password
+hashes. The remaining app users (`uptimekuma`, `phpipam`, `phpipam_read`,
+`verify_probe`) are Vault static roles whose dump password already matches
+the live K8s Secret, so they need no manual fixup.
+The static `forgejo` and `roundcubemail` users that needed a reset here were
+dropped on 2026-12-27 with their schemas.
 
 ### B.8 Restart MySQL-dependent apps
 
 The dump restore brings MySQL up, but app pods still hold stale
-connections (and forgejo has been crash-looping). Roll the
-deployments to force fresh connections:
+connections. Roll the deployments to force fresh connections:
 
 ```bash
-for ns_app in \
-    "forgejo:deploy/forgejo" \
-    "nextcloud:deploy/nextcloud" \
-    "hackmd:deploy/hackmd" \
-    "monitoring:deploy/grafana" \
-    "paperless-ngx:deploy/paperless-ngx" \
-    "uptime-kuma:deploy/uptime-kuma" \
-    "url:deploy/shlink"; do
-  ns=${ns_app%%:*}; app=${ns_app##*:}
-  kubectl -n "$ns" rollout restart "$app" &
-done
-wait
-```
-
-If any deployments stay stuck in `ImagePullBackOff` (e.g.
-`chrome-service`, `freedify`), those rely on the
-Forgejo registry — once forgejo is back, just delete their pods to
-force a fresh pull:
-
-```bash
-kubectl -n chrome-service delete pod --all
-kubectl -n freedify delete pod --all
+kubectl -n uptime-kuma rollout restart deploy/uptime-kuma
+kubectl -n phpipam rollout restart deploy/phpipam-web
 ```
 
 ### B.9 Verify recovery
@@ -235,11 +192,6 @@ kubectl -n dbaas exec mysql-v26-0 -- mysql -uroot -p"$ROOT_PWD" \
     -e "SELECT table_schema, COUNT(*) FROM information_schema.tables \
         WHERE table_schema NOT IN ('information_schema','performance_schema','sys') \
         GROUP BY table_schema;"
-
-# Forgejo's registry catalog (catches the cascade alert)
-kubectl -n monitoring create job --from=cronjob/forgejo-integrity-probe manual-postrestore-$(date +%s)
-kubectl -n monitoring logs job/manual-postrestore-<timestamp> --tail=10
-# Expect "Probe complete: 0 failures across N repos / M tags / K indexes"
 
 # Cluster-health re-run
 bash /home/wizard/code/infra/scripts/cluster_healthcheck.sh --quiet

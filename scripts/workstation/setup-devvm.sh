@@ -304,6 +304,9 @@ else
 fi
 # 9d) unit files + enablement. Timers self-heal; t3-dispatch is long-running.
 #     t3-serve@ is a TEMPLATE (enabled per-user by the provisioner, not here).
+#     Since 2026-12-27 playbooks/devvm.yml is the source for these units, and
+#     the provisioner installs each user's T3 as the user service t3code.service
+#     instead (docs/architecture/t3-user-service.md); this list is history.
 for u in t3-serve@.service \
          claude-auth-sync@.service claude-auth-sync@.timer \
          t3-autoupdate.service \

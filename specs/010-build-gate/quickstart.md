@@ -1,0 +1,19 @@
+# Quickstart: validate the devvm build gate
+
+Run on the devvm after the playbook's `--check --diff` and apply. `build-gate status` shows holders and waiters. `sleep-heavy` below is `go test` on a package whose test sleeps 600 s, started from an agent session, so it is a real heavy candidate in an agent tree. These are the 13 go-live tests of the BPF research plus the spec's outcomes.
+
+1. **Limits** (`slots.box-limit`, `slots.user-limit`, `slots.pressure-admit-floor`): three agent sessions of 2 users start 6 `sleep-heavy`. Status shows 3 holders, at most 2 per user while the other waits. With PSI full over 40% and 1 holder, a waiter stays queued; with 0 holders, one is admitted at once.
+2. **No race** (BPF test 4): a held `go test ./...` has no children while held (`/proc/<pid>/task/*/children` empty).
+3. **Visibility** (BPF test 5): held commands under `bash -c`, Claude's `zsh -c` with its snapshot, a Codex shell command, Node `child_process` and Python `subprocess` finish with the right exit code.
+4. **Signals** (`safety.signals-work`, BPF test 6): SIGTERM and SIGKILL end a held process, and SIGINT does when not ignored by its parent.
+5. **Nesting** (`slots.nested-reuse`, `slots.one-call-one-job`, BPF test 7): `./gradlew test` whose build runs `npm install`; a `setsid` child; a second `./gradlew` reusing the first one's daemon; `go test ./... | vitest run` in one call; a daemon restart while a holder runs, then the holder starts vitest. None waits on itself; the second `./gradlew` takes its own slot.
+6. **Containers** (`gate.containers-skipped`, BPF test 8): an agent's `docker build` with `RUN npm install` and `RUN pytest` takes one slot.
+7. **Free on kill** (`slots.free-on-exit`, BPF test 9): `kill -9` a holder whose Gradle daemon lives on; the slot frees within 5 s.
+8. **Terminals** (`gate.terminals-ungated`): with slots full, `docker build .` typed in a tmux pane, in a T3 terminal, and in a pane of a tmux server an agent started, runs at once and is not in status. `npm --prefix x ci` and `go -C d test` from an agent are held.
+9. **kill -CONT** (`slots.cont-counted`): `kill -CONT` a waiter; it runs, status shows it `resumed-by-other`, journald has the line.
+10. **Fail open** (`safety.fail-open`, `safety.dead-man`, BPF tests 1-3, 11): with 5 held, `systemctl kill -s KILL build-gate`: all 5 run, new candidates are not held. `kill -STOP` the daemon: new candidates pass within 5 s, the watchdog restarts it within 30 s. `kill -ABRT` a test instance with cores on: execs everywhere keep working. `release-all` skips a pid whose start time changed.
+11. **Classification parity** (BPF test 10): `build-gate classify` and the hook's `would-wait` agree on every row of classification.md, light rows included.
+12. **Worker caps** (`slots.worker-caps`): an admitted `go test`, vitest, jest and gradle run each use 4 workers: `/proc/<pid>/status` `Cpus_allowed_list` is the slot's 4 CPUs, a Go test prints `runtime.GOMAXPROCS(0)` 4, and the vitest, jest and gradle worker process counts stay at or under 4.
+13. **Claude hook** (`claude.*`): with slots full, a Claude session in T3 runs `npm test` in the background with the queued note and the `t3_background_wait` line; with a free slot, in the foreground.
+14. **Overhead** (`outcome.light-commands-unaffected`, BPF test 12): `hyperfine -N --runs 1000 'git status'` from an agent shell, gate on and off: under 5 ms apart; `bpftool prog show` `run_time_ns/run_cnt` under 1 µs.
+15. **SEV replay** (`outcome.sev-replay-light-p95`, BPF test 13): in a quiet host window (light fio reader p95 under 150 ms for 2 minutes, recorded), 10 agents start mixed builds (2 docker builds, 2 `bun install`, 3 test suites, 2 `go build`, 1 gradle); the light reader's p95 stays at or under 250 ms and status never shows more than 3 holders.

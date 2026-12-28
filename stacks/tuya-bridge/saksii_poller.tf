@@ -45,6 +45,11 @@ resource "kubernetes_cron_job_v1" "saksii_poller" {
     }
   }
   spec {
+    # Suspended 2026-12-27 (Viktor, R730 disk-operations plan): the WD-01ADE
+    # watering controller has been offline since 2026-08-02, so every run since
+    # then posted the same 5-month-old data. Resume when it is back online:
+    # set suspend = false and apply this stack.
+    suspend                       = true
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1

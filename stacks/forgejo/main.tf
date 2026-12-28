@@ -83,7 +83,7 @@ resource "kubernetes_deployment" "forgejo" {
     }
     annotations = {
       # The image tag is Terraform-owned and Renovate bumps it. Forgejo DB
-      # migrations are one-way: take a forgejo dump and a mysqldump first.
+      # migrations are one-way: take a forgejo dump and a pg_dump first.
       # Roll the pod when the signup secrets (forgejo-email password from Vault,
       # forgejo-turnstile secret) change — env vars are read at boot, not
       # hot-reloaded. Stakater Reloader watches all referenced secrets/CMs.
@@ -93,7 +93,7 @@ resource "kubernetes_deployment" "forgejo" {
   # The forgejo-email Secret is materialised by the External Secrets operator
   # from the forgejo-email ExternalSecret (email-secret.tf); ensure the CR
   # exists before this deployment references it on a from-scratch apply.
-  depends_on = [kubernetes_manifest.forgejo_email_secret, kubernetes_manifest.forgejo_mysql_db, kubernetes_manifest.forgejo_pg_db]
+  depends_on = [kubernetes_manifest.forgejo_email_secret, kubernetes_manifest.forgejo_pg_db]
   spec {
     replicas = 1
     strategy {
@@ -316,14 +316,14 @@ resource "kubernetes_deployment" "forgejo" {
           # reserved for the other apps. Raise together if forgejo's steady-state
           # concurrency grows, but keep the sum of all mysql.dbaas apps' caps
           # comfortably under 80.
-          # --- Database connection (database.tf, local.forgejo_db_backend). ---
+          # --- Database connection (database.tf, local.forgejo_db). ---
           env {
             name  = "FORGEJO__database__DB_TYPE"
-            value = local.forgejo_db[local.forgejo_db_backend].type
+            value = local.forgejo_db.type
           }
           env {
             name  = "FORGEJO__database__HOST"
-            value = local.forgejo_db[local.forgejo_db_backend].host
+            value = local.forgejo_db.host
           }
           env {
             name  = "FORGEJO__database__NAME"
@@ -341,7 +341,7 @@ resource "kubernetes_deployment" "forgejo" {
             name = "FORGEJO__database__PASSWD"
             value_from {
               secret_key_ref {
-                name = local.forgejo_db[local.forgejo_db_backend].secret
+                name = local.forgejo_db.secret
                 key  = "PASSWD"
               }
             }
@@ -507,7 +507,8 @@ resource "kubernetes_deployment" "forgejo" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

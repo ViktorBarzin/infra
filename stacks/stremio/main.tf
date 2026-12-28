@@ -75,7 +75,6 @@ resource "kubernetes_deployment" "stremio" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         image_pull_secrets { name = "ghcr-credentials" } # Kyverno-synced (allowlist in stacks/kyverno)
 
         container {
@@ -189,8 +188,9 @@ resource "kubernetes_deployment" "stremio" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
@@ -402,7 +402,8 @@ resource "kubernetes_deployment" "cinemeta_proxy" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
 }
@@ -431,9 +432,6 @@ module "cinemeta_ingress" {
   # both are disabled. The proxy exposes only Cinemeta's read-only JSON.
   auth             = "none"
   anti_ai_scraping = false # stremio-core fetch can't solve PoW; it's an API host
-  # The proxy's own errors carry CORS; Traefik's HTML error page does not, and
-  # Safari then shows "Env: Failed to fetch: Load failed" instead of the status.
-  skip_error_pages = true
   # Proxied: rides the CF `*` wildcard publicly AND gets an internal Technitium
   # record from the ingress-DNS-sync, so cinemeta.viktorbarzin.me resolves on
   # both the public internet and the home LAN. (Carved out of the outage-failover

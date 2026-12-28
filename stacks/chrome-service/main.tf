@@ -808,7 +808,8 @@ resource "kubernetes_deployment" "chrome_service" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # Every container image here is Terraform-owned and pinned (neko by
       # digest, local.python_image for cdp-bridge + snapshot-server, busybox
       # for fix-perms); none is ignored, so a stray clobber gets reverted on

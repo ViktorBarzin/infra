@@ -32,6 +32,12 @@ server:
 
 positions:
   filename: /var/lib/promtail/positions.yaml
+  # 60 s, not the 10 s default (2026-12-28). Each save fsyncs positions.yaml,
+  # and that fsync forced an ext4 journal commit on the root disk every 10 s,
+  # so the mount's commit=60 never got to batch anything: 372,574 of 372,575
+  # jbd2 commits were forced (docs/research/2026-12-27-devvm-disk/writes.md,
+  # section 4). The cost: after a crash promtail re-ships up to 60 s of lines.
+  sync_period: 60s
 
 clients:
   - url: https://loki.viktorbarzin.lan/loki/api/v1/push
@@ -322,4 +328,28 @@ scrape_configs:
           source: projected
       # The projection keeps chosen text (a delegation's reason), so the
       # same masking runs on what is left.
+      - *mask_secrets
+
+  # Each user's T3 on the T3 user service (2026-12-27). Upstream's
+  # t3code.service sends the launcher's and the server's output to
+  # ~/.t3/userdata/logs/boot-service.log, not the journal, so this file job
+  # replaces what {job="devvm-journal", unit="t3-serve@<user>.service"} carried.
+  # The launcher's update lines ("[service-launcher] Update failed (...)")
+  # feed the T3LauncherRolledBack alert in stacks/monitoring (loki.tf).
+  # Promtail runs as root, so the 0700 userdata directories are readable.
+  # The launcher rotates the file by copy and truncate (boundServiceLog),
+  # which promtail follows.
+  - job_name: t3-user-service
+    static_configs:
+      - targets: ['localhost']
+        labels:
+          host: devvm
+          job: devvm-t3
+          __path__: /home/*/.t3/userdata/logs/boot-service.log
+    pipeline_stages:
+      - regex:
+          source: filename
+          expression: '^/home/(?P<user>[^/]+)/'
+      - labels:
+          user:
       - *mask_secrets

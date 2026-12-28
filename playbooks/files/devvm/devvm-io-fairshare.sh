@@ -40,6 +40,13 @@
 # cgroups that moved bytes, so working in both places at once still takes one
 # share; a user active only through an attached terminal has it on the login
 # slice, as before. Their other, quiet cgroup is left uncapped.
+#
+# A user on the T3 user service (2026-12-27) has one cgroup: their T3 is
+# upstream's t3code.service in their own systemd, inside their login slice
+# (user-<uid>.slice/user@<uid>.service/app.slice/t3code.service). Its bytes
+# are in the slice's io.stat, so the slice is counted and capped once, and
+# the T3 unit is not listed again below. devvm-io-guard still moves its agents
+# into t3code.service/agents, so the server and its agents stay apart.
 set -uo pipefail
 
 # CAPS APPLY ONLY WHILE THE DISK IS SLOW. A share is a fixed number, so on its

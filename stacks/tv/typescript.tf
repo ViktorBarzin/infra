@@ -221,27 +221,16 @@ locals {
   # Two Relays, as there were two Edges: one keeps serving while the other
   # rolls, drains or is OOM-killed, and they share reads through the peer
   # ring (tv-relay-peers).
-  # priority: the PriorityClass of the pods. tv is a P0 service that must
-  # always run (Viktor, 2026-12-27), so the four Roles a viewer depends on
-  # run at tier-0-core, above the namespace's tier-4-aux: at tier-4-aux
-  # (preemptionPolicy Never) any tier-0 to tier-3 pod preempted them and the
-  # replacement could not push anything out, so while k8s-node4 was cordoned
-  # on 2026-12-27 a CI step pod, a technitium job (tier-0) and trading-bot
-  # (tier-3) each preempted a Role and tv.viktorbarzin.me answered 503 for
-  # most of an hour. tier-3-edge would still lose to that technitium job; at
-  # tier-0-core only the system classes and the maintenance and GPU classes
-  # can preempt them. The Transcoder sets none and gets gpu-workload from
-  # Kyverno.
   ts_roles = {
-    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-0-core" }
-    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2, priority = "tier-0-core" }
-    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-0-core" }
+    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2 }
+    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1 }
     # RollingUpdate, new pod first: the old pod's preStop hands each ladder
     # to the new one (tv server/roles/transcoder/src/handover.ts), so a
     # viewer sees one splice. The surge pod holds a second gpumem seat for
     # the length of the roll.
-    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1, priority = null }
-    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1, priority = "tier-0-core" }
+    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
+    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
   }
 
   # The selector of each Deployment. The two renamed on 2026-12-08 add their
@@ -298,11 +287,10 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         termination_grace_period_seconds = local.ts_stop[each.key].grace
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
-        priority_class_name              = each.value.priority
         # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
-        # this pod the gpu-workload class (1,200,000). The emulator
-        # (800,000) is the only GPU tenant below it, so a surge pod that
-        # finds node1 short of gpumem preempts the emulator at once; the
+        # the Transcoder its restart group's -gpu class, which outranks the
+        # emulator's nice-to-have, so a surge pod that finds node1 short of
+        # gpumem preempts the emulator at once; the
         # gate's yield then keeps it asleep until the seat is free.
         # `homelab deploy tv --server` refuses a release when node1 has less
         # free gpumem than the seat, so only a roll from Reloader or a
@@ -459,6 +447,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
   lifecycle {
     create_before_destroy = true
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -616,9 +605,9 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
 # and the gate already lets every non-GET through, so only a Connect GET would
 # have met it. real-ip first, for X-Real-Ip (viewing intake) and
 # X-Client-Prefix (the video rate limiter keys on it), the ingress proof, and
-# x402 as on the main ingress. No error pages: a Connect error is a JSON body
-# on a 4xx or 5xx, and the error-pages middleware would replace the 5xx ones
-# with HTML. tv.internal.v1 is not routed: those calls stay in the cluster.
+# x402 as on the main ingress. A Connect error is a JSON body on a 4xx or 5xx;
+# the error-page plugin leaves it alone because a Connect call is not a page
+# load. tv.internal.v1 is not routed: those calls stay in the cluster.
 # Cloudflare caches none of it (cloudflare-cache.tf, rule 1c).
 module "ingress_tv_contract" {
   for_each = local.app_hosts
@@ -639,7 +628,6 @@ module "ingress_tv_contract" {
   anti_ai_scraping = false
   # auth = "app": the Gateway checks the session cookie or TV bearer on each call
   auth                    = "app"
-  skip_error_pages        = true
   skip_default_rate_limit = true
   extra_middlewares = [
     "traefik-real-ip@kubernetescrd",
@@ -658,9 +646,9 @@ module "ingress_tv_contract" {
 #
 # Middlewares as on the main ingress, minus the Turnstile gate and Anubis,
 # which already let every one of these paths through (stacks/turnstile-gate,
-# tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, error
-# pages, CSP, x402 and the video rate limiter keyed on X-Client-Prefix.
-# crowdsec, strip-client-identity and compress are entrypoint middlewares.
+# tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, CSP, x402
+# and the video rate limiter keyed on X-Client-Prefix. crowdsec,
+# strip-client-identity, compress and error-page are entrypoint middlewares.
 # Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
 #
 # The extracted sites' Feed paths (aceztrims, ppv, /feed/<sig>/f1/...) moved
@@ -673,7 +661,6 @@ locals {
   tv_video_middlewares = [
     { name = "real-ip", namespace = "traefik" },
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "csp-headers", namespace = "traefik" },
     { name = "x402", namespace = "traefik" },
     { name = "f1-rate-limit", namespace = "traefik" },
@@ -743,7 +730,6 @@ locals {
     { name = "real-ip", namespace = "traefik" },
     { name = "strip", namespace = "turnstile-gate" },
     { name = "retry", namespace = "traefik" },
-    { name = "error-pages", namespace = "traefik" },
     { name = "csp-headers", namespace = "traefik" },
     { name = "auth", namespace = "turnstile-gate" },
     { name = "anubis", namespace = "turnstile-gate" },

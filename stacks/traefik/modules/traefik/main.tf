@@ -53,7 +53,7 @@ locals {
 # entrypoint. Flip it only after stacks/cloudflared has created the Middleware;
 # the precondition on helm_release.traefik checks that whenever this is true.
 locals {
-  error_page_on_entrypoint = false
+  error_page_on_entrypoint = true
 }
 
 data "kubernetes_resources" "error_page_middleware" {
@@ -1004,6 +1004,7 @@ resource "kubernetes_deployment" "bot_block_proxy" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # The tier label is stamped on the live object by resource governance.
       metadata[0].labels["tier"],
@@ -1199,6 +1200,7 @@ resource "kubernetes_deployment" "x402_gateway" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # CI_SETS_IMAGE: first-party image. The GHA->ghcr build (ADR-0002
       # infra#28) set-images the running :sha8 tag; don't let terragrunt
@@ -1599,6 +1601,7 @@ resource "kubernetes_deployment" "auth_proxy" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # The tier label is stamped on the live object by resource governance.
       metadata[0].labels["tier"],

@@ -386,6 +386,7 @@ resource "kubernetes_deployment" "garage" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -922,6 +923,13 @@ resource "kubernetes_cron_job_v1" "backup" {
                 name  = "HOME"
                 value = "/tmp"
               }
+              env {
+                # Keeps rclone from writing faster than NFS takes the data;
+                # see the memory limit below. 40 MB/s copies a 10 GB base
+                # backup in about 4 minutes.
+                name  = "RCLONE_BWLIMIT"
+                value = "40M"
+              }
               resources {
                 requests = {
                   cpu    = "50m"
@@ -930,9 +938,17 @@ resource "kubernetes_cron_job_v1" "backup" {
                 # Page cache of the files rclone writes counts against this
                 # limit. The WAL bucket's base backup is one ~10 GB object, and
                 # at 512Mi its dirty NFS pages got the container OOM-killed
-                # (2026-12-26).
+                # (2026-12-26). At 2Gi it happened again on 2026-12-27 19:51
+                # (rails-garage-backup-18b774f-1000, a new base backup): the
+                # kernel's memcg dump showed 1.78 GB dirty and 0.28 GB under
+                # writeback against 60 MB of rclone itself. NFS has no
+                # per-cgroup writeback, so only the node-wide dirty limit
+                # (vm.dirty_ratio 20% of ~20 GB dirtyable, about 4 GB) slows
+                # the writer, and a limit below that fills first. 4Gi is the
+                # namespace LimitRange maximum; RCLONE_BWLIMIT above keeps the
+                # dirty backlog small in the first place.
                 limits = {
-                  memory = "2Gi"
+                  memory = "4Gi"
                 }
               }
               volume_mount {

@@ -53,7 +53,8 @@
 # `grafana` (CONNECTION LIMIT 8, stacks/dbaas), Vault static role pg-grafana
 # rotated on Tuesdays at 10:02. GF_DATABASE_PASSWORD reaches grafana.ini through
 # envFromSecrets; Reloader restarts Grafana when ESO writes a new password.
-# Grafana ran on the shared MySQL until 2026-12-26 (Vault role mysql-grafana);
+# Grafana ran on the shared MySQL until 2026-12-26 (schema, user and Vault
+# role mysql-grafana dropped 2026-12-27);
 # it moved as a fresh start, see "What Grafana keeps in code" in
 # docs/architecture/monitoring.md.
 resource "kubernetes_manifest" "grafana_pg_db_creds" {
@@ -185,7 +186,6 @@ locals {
     "cluster-logs.json" = "Logs"
 
     # Applications
-    "qbittorrent.json" = "Applications"
     # Wrongmove (immovika/realestate-crawler); a copy of its web/grafana/
     # dashboard.json, which says which process serves each family.
     "wrongmove.json" = "Applications"
