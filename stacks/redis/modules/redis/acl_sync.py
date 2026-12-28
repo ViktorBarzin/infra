@@ -1,15 +1,14 @@
 """redis-acl-sync: keep the shared Redis's ACL users equal to the desired set.
 
-Runs every 10 minutes as the CronJob redis-acl-sync in namespace redis
-(stacks/redis/modules/redis/acl.tf). One run:
+Two modes (stacks/redis/modules/redis/acl.tf):
 
-  1. connects to Redis as acl-admin and counts CLIENT LIST by user=
-     (the B40 R3 counter, redis_clients_by_user{user}), and counts the
-     default clients whose address is not a pod of DEFAULT_USER_NAMESPACES
-     (redis_default_clients_unexpected, the R3 gate; rybbit stays on
-     default because it can send only a password), and prints one stderr
-     line for each such client: its CLIENT LIST addr, name, age, idle,
-     cmd and library;
+`sync` (the default) runs as the Job redis-acl-sync-<hash>, which the redis
+stack's apply creates only when its input changes: the users and rules of
+acl_users.json, the Vault password version (a new user or a rotation), this
+script. No timer runs it. A Redis whose aclfile is new gets every user from
+the seed (acl_init.sh), not from this job. One sync run:
+
+  1. connects to Redis as acl-admin;
   2. reads the users' passwords from Vault secret/redis/users, and the fixed
      rule of each user from users.json (written by Terraform from
      acl_users.json); renders the desired users with #<sha256> password
@@ -27,6 +26,14 @@ Runs every 10 minutes as the CronJob redis-acl-sync in namespace redis
   5. checks that ACL LIST now equals the render, and that every infra user
      can AUTH with its password and PING;
   6. pushes its metrics to the pushgateway the backup job uses.
+
+`count` runs as the hourly CronJob redis-r3-counter until B40 R4: it counts
+CLIENT LIST by user= (redis_clients_by_user{user}) and the default clients
+whose address is not a pod of DEFAULT_USER_NAMESPACES
+(redis_default_clients_unexpected, the R3 gate; rybbit stays on default
+because it can send only a password), and prints one stderr line for each
+such client: its CLIENT LIST addr, name, age, idle, cmd and library. It
+changes nothing.
 
 Neither ACL SETUSER nor ACL LOAD disconnects clients of a user that still
 exists; only ACL DELUSER does (measured on redis:8.10.3, 2026-11-17).
@@ -426,39 +433,52 @@ def push_metrics(url: str, body: str, timeout: float = 10.0) -> None:
 class Result:
     ok: bool
     changes: int = 0
-    counts: dict[str, int] = field(default_factory=dict)
-    # Default clients outside the namespaces allowed on default (R3 gate).
-    default_unexpected: int | None = None
-    default_unexpected_clients: list[UnexpectedClient] = field(default_factory=list)
-    default_lookup_error: str = ""
     auth: dict[str, float] = field(default_factory=dict)
     error: str = ""
 
 
-def run(
-    users_rules: dict[str, str],
-    fetch_passwords: Callable[[], dict[str, str]],
-    connect: RedisFactory,
-    default_ips: Callable[[], set[str]] = set,
-) -> Result:
-    result = Result(ok=False)
-    try:
-        passwords = fetch_passwords()
-    except SyncError as exc:
-        # acl-admin's password comes from Vault, so without Vault the counter
-        # cannot log in either. Nothing is changed.
-        result.error = str(exc)
-        return result
+@dataclass
+class CountResult:
+    """The R3 counter's reading: clients per user and the unexpected default clients."""
 
+    ok: bool
+    counts: dict[str, int] = field(default_factory=dict)
+    default_unexpected: int | None = None
+    default_unexpected_clients: list[UnexpectedClient] = field(default_factory=list)
+    default_lookup_error: str = ""
+    error: str = ""
+
+
+def admin_session(fetch_passwords: Callable[[], dict[str, str]], connect: RedisFactory) -> tuple[dict[str, str], Redis]:
+    """Vault's passwords and a Redis connection logged in as acl-admin.
+    Raises SyncError when either is unreachable."""
+    passwords = fetch_passwords()
     try:
         admin = connect()
     except OSError as exc:
-        result.error = f"Redis unreachable: {exc}"
-        return result
+        raise SyncError(f"Redis unreachable: {exc}") from None
     try:
         admin.call("AUTH", ADMIN_USER, str(passwords.get(ADMIN_USER, "")))
-        # The R3 counter runs before the render, so a broken input still
-        # reports who is connected.
+    except (RedisError, OSError, ConnectionError) as exc:
+        admin.close()
+        raise SyncError(f"acl-admin cannot log in: {type(exc).__name__}: {exc}") from None
+    return passwords, admin
+
+
+def count(
+    fetch_passwords: Callable[[], dict[str, str]],
+    connect: RedisFactory,
+    default_ips: Callable[[], set[str]],
+    users_rules: dict[str, str],
+) -> CountResult:
+    """The B40 R3 counter. Reads CLIENT LIST; changes nothing."""
+    result = CountResult(ok=False)
+    try:
+        _, admin = admin_session(fetch_passwords, connect)
+    except SyncError as exc:
+        result.error = str(exc)
+        return result
+    try:
         client_list = admin.call("CLIENT", "LIST")
         clients = client_list if isinstance(client_list, str) else ""
         result.counts = count_clients(clients)
@@ -473,10 +493,29 @@ def run(
         result.default_unexpected = len(result.default_unexpected_clients)
         # Every known user gets a series, 0 when idle, so the R3 gate can
         # tell "no clients" from "no data".
-        known = ["default", *(users_rules if isinstance(users_rules, dict) else {})]
-        for name in known:
+        for name in ["default", *(users_rules if isinstance(users_rules, dict) else {})]:
             result.counts.setdefault(name, 0)
+        result.ok = True
+    except (RedisError, OSError, ConnectionError) as exc:
+        result.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        admin.close()
+    return result
 
+
+def run(
+    users_rules: dict[str, str],
+    fetch_passwords: Callable[[], dict[str, str]],
+    connect: RedisFactory,
+) -> Result:
+    """One sync: make Redis's ACL users equal to the render, or change nothing."""
+    result = Result(ok=False)
+    try:
+        passwords, admin = admin_session(fetch_passwords, connect)
+    except SyncError as exc:
+        result.error = str(exc)
+        return result
+    try:
         desired = render(users_rules, passwords)
 
         acl_list = admin.call("ACL", "LIST")
@@ -521,61 +560,75 @@ def run(
         admin.close()
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    mode = argv[0] if argv else "sync"
+    if mode not in ("sync", "count"):
+        print(f"usage: acl_sync.py [sync|count], not {mode!r}", file=sys.stderr)
+        return 2
     env = os.environ
     with open(env.get("USERS_FILE", "/config/users.json")) as fh:
         users_rules = json.load(fh)
     host = env.get("REDIS_HOST", "redis-master.redis.svc.cluster.local")
     port = int(env.get("REDIS_PORT", "6379"))
     kube_api = f"https://{env.get('KUBERNETES_SERVICE_HOST', 'kubernetes.default.svc')}:{env.get('KUBERNETES_SERVICE_PORT', '443')}"
-    result = run(
-        users_rules,
-        fetch_passwords=lambda: vault_passwords(
+    token_file = env.get("SA_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token")
+
+    def fetch_passwords() -> dict[str, str]:
+        return vault_passwords(
             env.get("VAULT_ADDR", "http://vault-active.vault.svc.cluster.local:8200"),
             env.get("VAULT_ROLE", "redis-acl-sync"),
             env.get("VAULT_SECRET_PATH", "secret/data/redis/users"),
-            env.get("SA_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
-        ),
-        connect=lambda: Redis(host, port),
-        default_ips=lambda: namespace_pod_ips(
-            [n for n in env.get("DEFAULT_USER_NAMESPACES", "").split(",") if n],
-            kube_api,
-            env.get("SA_TOKEN_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
-            env.get("SA_CA_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
-        ),
-    )
-    now = time.time()
-    gauges: dict[str, float] = {
-        "redis_acl_sync_last_run_timestamp_seconds": now,
-        "redis_acl_sync_last_run_ok": 1.0 if result.ok else 0.0,
-    }
-    labelled: dict[str, dict[str, float]] = {}
-    if result.counts:
-        labelled["redis_clients_by_user"] = {u: float(c) for u, c in result.counts.items()}
-    if result.auth:
-        labelled["redis_acl_user_auth_ok"] = result.auth
-    if result.default_unexpected is not None:
-        gauges["redis_default_clients_unexpected"] = float(result.default_unexpected)
-    if result.default_lookup_error:
-        print(f"warning: counting every default client as unexpected: {result.default_lookup_error}", file=sys.stderr)
-    for client in result.default_unexpected_clients:
-        print(describe_unexpected(client), file=sys.stderr)
-    if result.ok:
-        gauges["redis_acl_sync_last_success_timestamp_seconds"] = now
-        gauges["redis_acl_sync_changes"] = float(result.changes)
-        gauges["redis_acl_sync_users"] = float(len(result.auth) + 1)
+            token_file,
+        )
 
-    if result.ok:
-        print(f"ok: {result.changes} change(s), {len(result.auth)} users AUTH and PING, clients by user {result.counts}")
+    gauges: dict[str, float] = {}
+    labelled: dict[str, dict[str, float]] = {}
+    now = time.time()
+    if mode == "count":
+        counted = count(
+            fetch_passwords,
+            lambda: Redis(host, port),
+            lambda: namespace_pod_ips(
+                [n for n in env.get("DEFAULT_USER_NAMESPACES", "").split(",") if n],
+                kube_api,
+                token_file,
+                env.get("SA_CA_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"),
+            ),
+            users_rules,
+        )
+        ok, error = counted.ok, counted.error
+        if counted.counts:
+            labelled["redis_clients_by_user"] = {u: float(c) for u, c in counted.counts.items()}
+        if counted.default_unexpected is not None:
+            gauges["redis_default_clients_unexpected"] = float(counted.default_unexpected)
+        if counted.default_lookup_error:
+            print(f"warning: counting every default client as unexpected: {counted.default_lookup_error}", file=sys.stderr)
+        for client in counted.default_unexpected_clients:
+            print(describe_unexpected(client), file=sys.stderr)
+        if ok:
+            print(f"ok: clients by user {counted.counts}, unexpected default clients {counted.default_unexpected}")
     else:
-        print(f"FAILED, nothing more changed: {result.error}", file=sys.stderr)
+        result = run(users_rules, fetch_passwords, lambda: Redis(host, port))
+        ok, error = result.ok, result.error
+        gauges["redis_acl_sync_last_run_timestamp_seconds"] = now
+        gauges["redis_acl_sync_last_run_ok"] = 1.0 if ok else 0.0
+        if result.auth:
+            labelled["redis_acl_user_auth_ok"] = result.auth
+        if ok:
+            gauges["redis_acl_sync_last_success_timestamp_seconds"] = now
+            gauges["redis_acl_sync_changes"] = float(result.changes)
+            gauges["redis_acl_sync_users"] = float(len(result.auth) + 1)
+            print(f"ok: {result.changes} change(s), {len(result.auth)} users AUTH and PING")
+    if not ok:
+        print(f"FAILED, nothing more changed: {error}", file=sys.stderr)
     try:
-        push_metrics(env.get("PUSHGATEWAY_URL", "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/redis-acl-sync"), metrics_text(gauges, labelled))
+        if gauges or labelled:
+            push_metrics(env.get("PUSHGATEWAY_URL", "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/redis-acl-sync"), metrics_text(gauges, labelled))
     except (OSError, urllib.error.URLError) as exc:
         print(f"pushgateway push failed: {exc}", file=sys.stderr)
         return 1
-    return 0 if result.ok else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

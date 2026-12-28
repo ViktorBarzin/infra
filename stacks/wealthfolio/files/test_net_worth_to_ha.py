@@ -4,6 +4,7 @@ Run with: cd infra/stacks/wealthfolio/files && python3 -m unittest test_net_wort
 """
 import datetime as dt
 import importlib.util
+import json
 import sys
 import unittest
 from decimal import Decimal
@@ -98,6 +99,36 @@ class BuildStateTests(unittest.TestCase):
     def test_no_rows_raises(self):
         with self.assertRaises(ValueError):
             nw.build_state({}, today=D(2026, 10, 10))
+
+
+class NeedsPostTests(unittest.TestCase):
+    """HA keeps the last POSTed state until it restarts; post only when it differs."""
+
+    PAYLOAD = nw.build_state(WEEK, today=D(2026, 10, 11))
+
+    def ha_copy(self, payload):
+        """The state as HA's GET returns it: the POSTed JSON plus HA's own fields."""
+        current = json.loads(json.dumps(payload))
+        current.update(entity_id=nw.ENTITY_ID, last_changed="2026-10-11T08:04:00+00:00")
+        return current
+
+    def test_same_state_and_attributes_is_skipped(self):
+        self.assertFalse(nw.needs_post(self.ha_copy(self.PAYLOAD), self.PAYLOAD))
+
+    def test_missing_after_ha_restart_is_posted(self):
+        self.assertTrue(nw.needs_post(None, self.PAYLOAD))
+
+    def test_new_total_is_posted(self):
+        current = self.ha_copy(self.PAYLOAD)
+        current["state"] = "1504000"
+        self.assertTrue(nw.needs_post(current, self.PAYLOAD))
+
+    def test_attribute_only_change_is_posted(self):
+        # The total can hold while the watch's text must move, e.g. the
+        # value going stale turns the change grey.
+        stale = nw.build_state(WEEK, today=D(2026, 10, 15))
+        self.assertEqual(stale["state"], self.PAYLOAD["state"])
+        self.assertTrue(nw.needs_post(self.ha_copy(self.PAYLOAD), stale))
 
 
 class ParseTotalsTests(unittest.TestCase):

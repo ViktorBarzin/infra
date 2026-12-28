@@ -148,7 +148,8 @@ template).
    `breakglass` in tmux, patch the Vault field, rewrite the env file and
    `systemctl restart t3-serve`. Check: `breakglass-selftest --no-push` shows
    `claude: ok`.
-4. **Router:** done by `scripts/sofia-flint/provision.sh` (CI, hourly): it pins
+4. **Router:** done by `scripts/sofia-flint/provision.sh`
+   (`homelab router apply sofia`): it pins
    `router_root_ssh_public_key` in dropbear and runs the router's own
    tailscaled, service `sofia-tailscale` (node `sofia-router`, `100.104.225.3`;
    `docs/architecture/networking.md`, "Tailscale on the home router"). It logs
@@ -218,8 +219,8 @@ firing alert is a real login. If Viktor did not open Claude, revoke (below).
    `racadm set iDRAC.Users.3.Enable Disabled`. To keep the user, change its
    password instead and update Vault `idrac_password`.
 4. **Router key:** delete its line from `/etc/dropbear/authorized_keys`, and
-   the `breakglass_pub` pin in `scripts/sofia-flint/provision.sh`, or CI puts it
-   back within the hour. To take the router off the tailnet:
+   the `breakglass_pub` pin in `scripts/sofia-flint/provision.sh`, or the next
+   `homelab router apply sofia` puts it back. To take the router off the tailnet:
    `/etc/init.d/sofia-tailscale stop; /etc/init.d/sofia-tailscale disable`.
 5. **OCI:** Compute, Instances, `breakglass`, Stop.
 

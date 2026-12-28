@@ -10,7 +10,8 @@
 # edit there is reverted on the next run; change the Public view (Terraform)
 # or the Overrides instead.
 #
-# Runs hourly, and after each Terraform apply (scripts/tg starts a run). octoDNS
+# Runs hourly, and after an apply that changed a Cloudflare record or this
+# job (scripts/tg starts a run through scripts/tg-after-apply). octoDNS
 # refuses a plan that updates or deletes more than 30% of the zone; the run
 # then changes nothing and InternalViewSyncRefused fires. To apply a
 # reviewed large plan: docs/runbooks/internal-view-sync.md.

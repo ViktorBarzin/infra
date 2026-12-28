@@ -139,7 +139,7 @@ until the rails handled its last bump, so one bump lands per hour. Runbook: `doc
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
-maintenance crons (drift-detection, provision-user, router-provision), the
+maintenance crons (drift-detection, provision-user), the
 jobs a Scheduled run starts when their files changed (pve-scripts-sync,
 registry-config-sync, pve-nfs-exports-sync, postmortem-todos), the Renovate verify
 pipelines (`renovate-verify.yml`), and the

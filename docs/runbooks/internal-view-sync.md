@@ -12,7 +12,7 @@ Cloudflare zone). Design: [ADR-0047](../adr/0047-internal-view-is-derived-from-p
 
 | You want | Do this |
 |---|---|
-| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` starts a run. A proxied app needs no record on either side. |
+| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` starts a run when the apply created, changed or removed a record (`scripts/tg-after-apply`), and the run reads 120 s later. A proxied app needs no record on either side. |
 | A different LAN address for a name | Add an Override to `local.internal_view_overrides` and apply `technitium`. |
 | A name only the LAN can resolve | Use `viktorbarzin.lan`, not `viktorbarzin.me`. |
 

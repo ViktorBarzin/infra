@@ -2,8 +2,8 @@
 
 - Status: accepted
 - Date: 2026-10-15
-- Amended: 2026-10-28, intraday updates (decision 4)
-- Related: `stacks/wealthfolio/net_worth_to_ha.tf`, `stacks/wealthfolio/files/net_worth_to_ha.py` (with tests), `images/job-runtime/Dockerfile`, Grafana dashboard `wealth` ("Net worth (current)" tile)
+- Amended: 2026-10-28, intraday updates (decision 4); 2026-12-28, one chain in the pg-sync sidecar replaces two CronJobs (decisions 1, 4, 7, 8)
+- Related: `stacks/wealthfolio/chain.tf`, `stacks/wealthfolio/files/chain.sh`, `stacks/wealthfolio/files/refresh_prices.py` and `net_worth_to_ha.py` (with tests), the pg-sync sidecar in `stacks/wealthfolio/main.tf`, `images/job-runtime/Dockerfile`, alert `WealthfolioChainStale`, Grafana dashboard `wealth` ("Net worth (current)" tile)
 
 ## Context
 
@@ -39,17 +39,25 @@ Companion app is already installed and needs no new account.
 
 ```mermaid
 flowchart TD
-  WF["Wealthfolio recalc<br/>every 15 min, weekdays 07-21 UTC"] --> PG[("wealthfolio_sync<br/>dav_corrected, mirrored 2 min later")]
-  PG -->|"every 15 min at :04/:19/:34/:49"| CJ["CronJob net-worth-to-ha<br/>(job-runtime image)"]
-  CJ -->|"POST /api/states/sensor.net_worth"| HA["ha-sofia"]
+  subgraph POD["wealthfolio pod, pg-sync sidecar crond: files/chain.sh"]
+    P["1. prices (weekdays 07:00-21:45 UTC, every 15 min)<br/>POST market-data/sync, wait for portfolio:update-complete"]
+    C["2. copy SQLite to wealthfolio_sync<br/>(hourly at :07 outside those hours)"]
+    N["3. net_worth_to_ha.py<br/>GET the sensor, POST only when it differs"]
+    P --> C --> N
+  end
+  N -->|"POST /api/states/sensor.net_worth"| HA["ha-sofia"]
   HA --> APP["HA Companion app on iPhone"]
   APP --> W["Apple Watch circular complication<br/>total + daily change"]
 ```
 
-1. **Path.** A CronJob in the wealthfolio stack (`net-worth-to-ha`, every
-   15 min at :04/:19/:34/:49, after the mirror) reads `dav_corrected` and POSTs
-   `sensor.net_worth` to ha-sofia. ha-sofia was chosen for the existing push
-   pattern and its 30-day recorder.
+1. **Path.** Amended 2026-12-28. The last step of the wealthfolio chain
+   (decision 4), `net_worth_to_ha.py`, reads `dav_corrected` straight after
+   each copy to Postgres and POSTs `sensor.net_worth` to ha-sofia. It first
+   reads HA's copy of the sensor with one GET and POSTs only when the state or
+   an attribute differs, so an unchanged value writes nothing to HA's
+   recorder. ha-sofia was chosen for the existing push pattern and its 30-day
+   recorder. Until 2026-12-28 this was the CronJob `net-worth-to-ha`, which
+   POSTed every 15 min whether or not the value had moved.
 2. **Total.** The sum, over every account in `accounts`, of its last-known
    value on the latest valuation date. This is the Grafana "Net worth
    (current)" figure. Using each account's last-known value means an account
@@ -58,15 +66,26 @@ flowchart TD
    weekday before it, both from the data. Saturday, Sunday and Monday before
    the recalc show Friday's move. A market-holiday weekday shows roughly £0
    (FX only).
-4. **Snapshot timing.** Amended 2026-10-28. The original decision kept the
-   16:00 UTC recalc, so on a weekday morning the watch showed only the FX
-   move on the US holding (£112 on 2026-10-28, when the market move was
-   larger). `wealthfolio-daily-sync` now runs every 15 min, 07:00-21:45 UTC on
-   weekdays, the pg-sync sidecar mirrors 2 min after each run, and
-   `net-worth-to-ha` pushes 2 min after that. The watch is at most about
-   20 min behind Yahoo's price, plus the Companion app's own ~15 min
-   complication refresh. Nights and weekends rely on Wealthfolio's internal
-   6-hourly recalc.
+4. **Snapshot timing.** Amended 2026-10-28 and 2026-12-28. The original
+   decision kept the 16:00 UTC recalc, so on a weekday morning the watch
+   showed only the FX move on the US holding (£112 on 2026-10-28, when the
+   market move was larger). One chain now runs in the wealthfolio pod's
+   pg-sync sidecar, from its busybox crond (`files/chain.sh`):
+   - Weekdays, every 15 min from 07:00 to 21:45 UTC (LSE open to US close):
+     `refresh_prices.py` logs in, opens Wealthfolio's event stream, POSTs
+     `/api/v1/market-data/sync` and waits for the `portfolio:update-complete`
+     that follows its `market:sync-start` (about a second). Then the copy to
+     Postgres, then the HA step.
+   - Other hours, hourly at :07: the copy, then the HA step. Nights and
+     weekends rely on Wealthfolio's internal 6-hourly recalc.
+
+   The watch is at most about 15 min behind Yahoo's price, plus the
+   Companion app's own ~15 min complication refresh. Until 2026-12-28 the
+   three steps were three schedules 2 min apart (the CronJob
+   `wealthfolio-daily-sync` at :00, the sidecar copy at :02, the CronJob
+   `net-worth-to-ha` at :04), each CronJob run a new pod: about 140 pods a
+   day. A failed price refresh still copies and posts what Wealthfolio has; a
+   failed copy stops the chain.
 5. **Watch face.** A circular complication built in the Companion app's
    complication builder (Settings → Companion app → Complications, app
    2026.9.3), source Template, server ha-sofia. Two lines, no gauge and no
@@ -81,10 +100,18 @@ flowchart TD
 6. **Staleness.** When the latest valuation is more than 3 days old the change
    reads `—` and `change_color` turns grey, so an old number is not mistaken
    for today's. No separate alert.
-7. **Runtime.** The job runs on `ghcr.io/viktorbarzin/job-runtime`, which
-   gains `postgresql-client`, so the pod installs nothing on start. The ha-sofia
-   token comes from its canonical Vault entry (`secret/openclaw`,
-   `skill_secrets.home_assistant_sofia_token`) through an ExternalSecret.
+7. **Runtime.** The pg-sync sidecar runs on `ghcr.io/viktorbarzin/job-runtime`
+   (python3, psql, sqlite3, curl, busybox crond), so it installs nothing on
+   start. The scripts come from the `wealthfolio-chain` ConfigMap, mounted at
+   `/chain`. The ha-sofia token comes from its canonical Vault entry
+   (`secret/openclaw`, `skill_secrets.home_assistant_sofia_token`) through an
+   ExternalSecret, and the Wealthfolio password from `secret/wealthfolio`
+   `web_password` through `wealthfolio-secrets`.
+8. **Failure signal.** Added 2026-12-28. A run in which every step succeeded
+   pushes `wealthfolio_chain_last_success_timestamp_seconds` to the
+   Pushgateway, and `WealthfolioChainStale` fires when it is over 3 hours old.
+   This replaces `CronJobFailingRepeatedly`, which covered the two CronJobs
+   but cannot see crond inside a pod.
 
 ### Sensor contract
 
@@ -107,8 +134,10 @@ The example values are illustrative.
 - The total is visible on the watch face to anyone nearby, at the rounded
   precision chosen for that reason.
 - Net worth history now also lives in ha-sofia's recorder (30 days).
-- A state set through `/api/states` does not survive an HA restart. The
-  15-min run restores it within 15 minutes.
+- A state set through `/api/states` does not survive an HA restart. The next
+  chain run finds no sensor with its GET and POSTs it: within 15 minutes on
+  weekdays 07:00-22:00 UTC, within an hour otherwise (before 2026-12-28,
+  within 15 minutes at all hours).
 - On weekdays the watch and the Grafana tiles carry intraday prices, and
   today's change is measured against yesterday's close.
 
