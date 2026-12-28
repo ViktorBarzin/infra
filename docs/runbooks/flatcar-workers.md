@@ -63,10 +63,11 @@ A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its 
 
 For a row above that says rebuild.
 
-1. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
-2. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
-3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
-4. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+1. `homelab node drain <node> --dry-run` names the nodes that take the pods. A node that takes many pulls their images one at a time (the kubelet's `serializeImagePulls`), so pull them there first: `ssh core@<ip> sudo crictl pull <image>` for each image the drained node's pods use, a few at a time. Do not `kubectl cordon` the node by hand first: on the node holding a CNPG primary, a cordon makes CNPG switch over at once, before the drain's own switchover.
+2. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
+3. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
+4. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
+5. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
 
 The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
 
