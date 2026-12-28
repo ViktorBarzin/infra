@@ -39,7 +39,6 @@ module.exports = {
     { repository: 'viktor/insta2spotify', baseBranchPatterns: ['master'] },
     // The app-stack repos this job served before 2026-12-08 (bun.lock too).
     { repository: 'viktor/tasks', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/alexa-assistant', baseBranchPatterns: ['master'] },
     { repository: 'viktor/datenight', baseBranchPatterns: ['master'] },
     { repository: 'viktor/trip-reel', baseBranchPatterns: ['master'] },
     { repository: 'viktor/cloud', baseBranchPatterns: ['master'] },

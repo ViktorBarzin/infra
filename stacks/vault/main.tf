@@ -1703,7 +1703,6 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #         pg-wealth-grafana,      10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
 #         pg-goldmane-edges,      10:30 pg-claude-memory       10:40 pg-trading
-#                                                              10:41 pg-alexa-assistant (app_db_roles.tf)
 #                                                              10:42 pg-glitchtip (app_db_roles.tf)
 #                                                              10:44 pg-ntfy (app_db_roles.tf)
 #         pg-job-hunter,          10:32 pg-goodreads-sync      10:45 pg-terraform-state, away

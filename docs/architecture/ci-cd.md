@@ -809,7 +809,7 @@ type-checks, builds and pushes the image and triggers the deploy, with
 change lands, as each repo's AGENTS.md says. Public repos such as
 viktor/app-template keep their test jobs, because their minutes are free.
 app-stack's `template/.github/workflows/build.yml` holds this shape, and
-`scripts/workflows.test.ts` checks it. cloud, tv, wealth, alexa-assistant,
+`scripts/workflows.test.ts` checks it. cloud, tv, wealth,
 trip-reel and infra-map follow it. tripit keeps its lint and CLI-test job
 (decision of 2026-09-24).
 

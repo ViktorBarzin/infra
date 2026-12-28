@@ -34,9 +34,6 @@ locals {
     # Date Night (TanStack Start, Forgejo viktor/datenight): ideas, dates and
     # the weekly shortlist. Migrations run from the `migrate` init container.
     datenight = {}
-    # alexa-assistant (TanStack Start, Forgejo viktor/alexa-assistant): the
-    # London Echo skill's state and its pg-boss queue (schema pgboss).
-    alexa_assistant = {}
     # Cloud's console (TanStack Start, Forgejo viktor/cloud): Users, Projects,
     # Budgets and the change history. Project databases are not in this map;
     # Cloud's reconciler creates them as cloud_provisioner (cloud_postgres.tf).

@@ -178,9 +178,6 @@ absent:
       - nextcloud.viktorbarzin.me
     trading-bot:
       - agent-pool.agent-pool
-    alexa-assistant:
-      - terminal-api.viktorbarzin.me
-      - ha-london.viktorbarzin.me
     ha-fleet:
       - fleet-boot.viktorbarzin.me
       - vault-active.vault

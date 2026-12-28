@@ -171,7 +171,7 @@ Product telemetry (infra ADR-0041, app-stack ADR-0002) uses `secret_env`: the
 stack's `telemetry.tf` writes a `<name>-telemetry` Secret from
 `secret/rybbit` `write_keys` and passes `TELEMETRY_WRITE_KEY` through it, with
 `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env`. `stacks/tasks`
-and `stacks/alexa-assistant` show the shape.
+shows the shape.
 
 The `migrate` init container gets `DATABASE_URL` and `DATABASE_PASSWORD_FILE`
 and runs `entrypoints/migrate.js`. `DEV_USER` is never set.

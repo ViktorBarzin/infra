@@ -966,7 +966,7 @@ locals {
     "offline-reader.viktorbarzin.me",
     "priority-pass.viktorbarzin.me", "vpn.viktorbarzin.me",
     "plotting-book.viktorbarzin.me", "wrongmove.viktorbarzin.me", "kms.viktorbarzin.me",
-    "tasks.viktorbarzin.me", "alexa-assistant.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
+    "tasks.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
     "pages.viktorbarzin.me", "pages-publish.viktorbarzin.me",
     "tatkovagradina.viktorbarzin.me", "tatkovagradina.com", "www.tatkovagradina.com", "new.tatkovagradina.com",
   ]

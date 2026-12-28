@@ -175,7 +175,7 @@ A second CronJob, `renovate/renovate-apps`, updates first-party app repos: `bun.
 | What | Where |
 |---|---|
 | Global config, which holds the whole policy (app repos need no `renovate.json`) | `stacks/renovate/files/config-apps.js`, ConfigMap `renovate/renovate-apps` |
-| Repo list | `repositories` in that file, 40 repos, processed in order: the five that carried CVE-2026-111497 on 2026-12-08 (trading, broker-sync, job-hunter, stremio-nvenc, insta2spotify), the six app-stack repos (`viktor/tasks` since 2026-10-16; alexa-assistant, datenight, trip-reel and cloud since 2026-11-14; wealth since 2026-11-24), every other image repo (2026-12-08), and chesscom-streak and tv last |
+| Repo list | `repositories` in that file, 40 repos, processed in order: the five that carried CVE-2026-111497 on 2026-12-08 (trading, broker-sync, job-hunter, stremio-nvenc, insta2spotify), the five app-stack repos (`viktor/tasks` since 2026-10-16; datenight, trip-reel and cloud since 2026-11-14; wealth since 2026-11-24), every other image repo (2026-12-08), and chesscom-streak and tv last |
 | Schedule and kill switch | `variable "apps_schedule"` (`47 */6 * * *`, 30 minutes after the infra job) and `variable "apps_suspended"` in `stacks/renovate/main.tf` |
 | Cache (repo clones, lookups, the OSV database, the Bun binary) | PVC `renovate/renovate-apps-cache`, 5Gi with autoresize to 20Gi, no backup |
 | Metrics | Pushgateway `job="renovate"`, `instance="apps"`; no alert reads it yet |

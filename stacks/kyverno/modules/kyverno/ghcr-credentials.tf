@@ -24,9 +24,6 @@ locals {
     # PRIVATE until their visibility is flipped (UI) — safety net so pulls
     # work from the first deploy; prune once the package is public.
     "tuya-bridge",
-    # alexa-assistant: PRIVATE ghcr.io/viktorbarzin/alexa-assistant (the London
-    # Echo skill, 2026-11-01); its docs name the household.
-    "alexa-assistant",
     # bite-to-watch: PRIVATE ghcr.io/viktorbarzin/bite-to-watch (Meal mode, 2026-12-13).
     "bite-to-watch",
     # tatkovagradina: PRIVATE ghcr.io/viktorbarzin/tatkovagradina (shop demo, 2026-12-15).
