@@ -45,8 +45,8 @@ usage() { echo "usage: t3-cutover-user-service [--rollback] [--dry-run] <user>..
 # do_ <description> <cmd...>: run, or say what would run.
 do_() {
   local what="$1"; shift
-  if [ "$DRY_RUN" = 1 ]; then LOG "[dry-run] would $what"; return 0; fi
-  LOG "$what"; "$@"
+  if [ "$DRY_RUN" = 1 ]; then LOG "[dry-run] would $what" >&2; return 0; fi
+  LOG "$what" >&2; "$@"
 }
 
 fail() { LOG "FAILED for $1: $2"; return 1; }
@@ -123,7 +123,7 @@ cutover() {
   uid="$(id -u "$u" 2>/dev/null)" || { fail "$u" "no such user"; return 1; }
   [ "$(loginctl show-user "$u" -p Linger --value 2>/dev/null)" = yes ] || { fail "$u" "linger is off (loginctl enable-linger $u)"; return 1; }
   port="$(t3u_port "$u")"; [ -n "$port" ] || { fail "$u" "no T3_PORT in $T3_SERVE_ENV_DIR/$u.env"; return 1; }
-  [ -f "/etc/systemd/system/user@$uid.service.d/50-devvm-t3.conf" ] || { fail "$u" "the playbook's user@$uid drop-in is missing; apply playbooks/devvm.yml first"; return 1; }
+  [ -f "/etc/systemd/system/user@$uid.service.d/zz-devvm-t3.conf" ] || { fail "$u" "the playbook's user@$uid drop-in is missing; apply playbooks/devvm.yml first"; return 1; }
   [ -f /etc/systemd/user/t3code.service.d/40-devvm.conf ] || { fail "$u" "the playbook's t3code drop-in is missing; apply playbooks/devvm.yml first"; return 1; }
 
   if t3u_installed "$u" && t3u_ctl "$u" is-active --quiet "$T3U_UNIT"; then
@@ -133,7 +133,7 @@ cutover() {
     [ -n "$v" ] || { fail "$u" "cannot read the version of $T3_SYSTEM_BIN"; return 1; }
     bin="$(t3u_staged "$u" "$v")"
     if [ -z "$bin" ]; then
-      do_ "stage t3 $v for $u" t3u_as "$u" "$T3_SYSTEM_BIN" update --yes --base-dir "$(t3u_home "$u")/.t3" "$v" >/dev/null 2>&1
+      do_ "stage t3 $v for $u" t3u_as "$u" "$T3_SYSTEM_BIN" update --yes --base-dir "$(t3u_home "$u")/.t3" "$v" >/dev/null </dev/null || true
       bin="$(t3u_staged "$u" "$v")"
       [ -n "$bin" ] || [ "$DRY_RUN" = 1 ] || { fail "$u" "no staged t3 $v in ~/.t3/runtime/versions"; return 1; }
     fi
@@ -143,7 +143,7 @@ cutover() {
     LOG "$u: t3 $v, database migration ${schema:-none}, port $port"
 
     do_ "back up $u's T3 database" "$BACKUP_BIN" "$u" || { fail "$u" "the backup failed; nothing was changed"; return 1; }
-    do_ "stop and disable t3-serve@$u" systemctl disable --now "t3-serve@$u.service" >/dev/null 2>&1
+    do_ "stop and disable t3-serve@$u" systemctl disable --quiet --now "t3-serve@$u.service"
     [ "$DRY_RUN" = 1 ] || systemctl reset-failed "t3-serve@$u.service" >/dev/null 2>&1
 
     move_onto_volume "$u" userdata || return 1
@@ -207,8 +207,15 @@ main() {
   exec 7>>/run/t3-cutover.lock
   flock -n 7 || { echo "another t3-cutover-user-service is running" >&2; exit 1; }
   # Keep the old updater, idle migrator and watchdog away while units move.
+  # The idle migrator's overnight passes (01:00-05:40) can hold the lock for
+  # a whole database backup, so stop its timer first (set_timers starts it
+  # again while any user stays on t3-serve@) and wait for a running pass.
+  [ "$DRY_RUN" = 1 ] || systemctl stop t3-migrate-idle.timer >/dev/null 2>&1
   exec 9>>/run/t3-autoupdate.lock
-  flock -w 600 9 || { echo "t3-autoupdate or t3-migrate-idle holds /run/t3-autoupdate.lock" >&2; exit 1; }
+  if ! flock -n 9; then
+    LOG "waiting up to 1 h for t3-autoupdate, t3-migrate-idle or t3-watchdog to release /run/t3-autoupdate.lock"
+    flock -w 3600 9 || { echo "/run/t3-autoupdate.lock is still held" >&2; exit 1; }
+  fi
   local u rc=0
   for u in "${USERS[@]}"; do
     if [ "$ROLLBACK" = 1 ]; then rollback "$u" || { rc=1; break; }

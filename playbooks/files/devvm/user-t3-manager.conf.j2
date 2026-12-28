@@ -8,8 +8,9 @@
 RequiresMountsFor=/home/{{ item }}/.t3/userdata /home/{{ item }}/.t3/runtime
 
 [Service]
-# Ubuntu's timeout.conf gives a user manager 5 s to stop; T3 needs time to
-# end its agents and close the database cleanly.
+# Ubuntu's user@.service.d/timeout.conf gives a user manager 5 s to stop; T3
+# needs time to end its agents and close the database cleanly. This file is
+# named zz- so it sorts, and applies, after timeout.conf.
 TimeoutStopSec=120
 # The score t3-serve@ ran at, so T3 is no likelier an OOM victim than before.
 # The manager's own default for its services stays 200 (tmux panes).

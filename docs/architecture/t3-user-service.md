@@ -9,7 +9,7 @@ Before this, T3 ran as the system unit `t3-serve@<user>` from the shared `/usr/b
 ```
 systemd (system)
  ├─ user-<uid>.slice                      MemoryMax 24G (wizard 28G)
- │   └─ user@<uid>.service                user's manager; drop-in 50-devvm-t3.conf
+ │   └─ user@<uid>.service                user's manager; drop-in zz-devvm-t3.conf
  │       └─ app.slice
  │           └─ t3code.service            upstream unit + 40-devvm.conf + 50-devvm-port.conf
  │               ├─ server                T3 server (DelegateSubgroup=server)
@@ -26,7 +26,7 @@ systemd (system)
 | `/etc/systemd/user/t3code.service.d/40-devvm.conf` | settings every user shares: `T3CODE_HOST=0.0.0.0`, PATH with `~/.local/bin`, the claude OAuth env file, otel, trace level, `MemoryMax=20G`, `MemorySwapMax=0`, `OOMPolicy=continue`, `OOMScoreAdjust=0`, the server/agents split, `AssertPathIsMountPoint=%h/.t3/userdata` | `playbooks/files/devvm/t3code-devvm.conf.j2` |
 | `~/.config/systemd/user/t3code.service.d/50-devvm-port.conf` | `T3CODE_PORT` and `T3_PORT` from roster.yaml `t3_port` | `t3u_write_dropin` in `scripts/t3-user-service.sh` |
 | `/etc/systemd/user/app.slice.d/50-devvm-t3.conf` | passes T3's memory floor down | playbook |
-| `/etc/systemd/system/user@<uid>.service.d/50-devvm-t3.conf` | `RequiresMountsFor` the T3 data binds, `TimeoutStopSec=120`, `OOMScoreAdjust=0`, `Delegate=cpu io memory pids`, the user's floor (`devvm_t3_memory_low`) | `playbooks/files/devvm/user-t3-manager.conf.j2` |
+| `/etc/systemd/system/user@<uid>.service.d/zz-devvm-t3.conf` (zz-: drop-ins apply in name order across directories, and Ubuntu's `timeout.conf` sets 5 s) | `RequiresMountsFor` the T3 data binds, `TimeoutStopSec=120`, `OOMScoreAdjust=0`, `Delegate=cpu io memory pids`, the user's floor (`devvm_t3_memory_low`) | `playbooks/files/devvm/user-t3-manager.conf.j2` |
 | `~/.local/bin/t3` | the user's own CLI, written by `t3 install` and repointed by `t3 update`; agents, `t3-mint`, `t3-update` use it | T3 |
 | `~/.t3/runtime` | staged releases and the launcher's pre-update database copy, a bind of `/srv/t3-data/<user>/runtime` on the T3 data volume, beside the database | playbook (`t3-data` tag) |
 | `t3-update` | every 15 min, per user in turn: current, pending (launcher mid-update), deferred (a running turn, or a pending approval or question on a live run), or `t3 update --yes --channel stable`; a deferral is forced after 24 h. One decision line per user with `behind=<n>` | `scripts/t3-update.sh` |
