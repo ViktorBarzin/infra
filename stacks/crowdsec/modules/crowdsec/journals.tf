@@ -11,8 +11,8 @@
 # syslog-logs and sshd-logs parsers then work unchanged.
 #
 # Enforcing since 2026-11-11 (Viktor reviewed the simulated decisions early),
-# like the OPNsense agent. The machine "journals" is registered by the crowdsec-lapi-reconcile
-# CronJob with the password from Vault secret/platform
+# like the OPNsense agent. The machine "journals" is registered by the crowdsec-reconciler
+# Deployment with the password from Vault secret/platform
 # crowdsec_journals_agent_password.
 
 locals {

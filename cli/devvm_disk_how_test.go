@@ -33,7 +33,7 @@ func TestHowRoutesT3LogSearchesToLoki(t *testing.T) {
 		"t3 server log",
 		"codex app-server did not answer in t3",
 	} {
-		if got := topUse(task); !strings.Contains(got, `unit=~"t3-serve@.*"`) {
+		if got := topUse(task); !strings.Contains(got, `{job="devvm-t3"}`) {
 			t.Errorf("homelab how %q: top hit %q, want Loki's T3 journal", task, got)
 		}
 	}

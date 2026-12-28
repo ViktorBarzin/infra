@@ -106,7 +106,7 @@ Capture also writes `~/.claude/mcp-captured.json`, a SHA-256 of each secret-bear
 | `images_dict` | the dictionary `claude.images_dict` inside the view `claude.lines` | `SELECT` on `claude.images` only, readonly. No password, so accepted only from `::1` and `127.0.0.1`: a password would be written into `schema.sql` and every backup, because the dictionary's DDL holds it |
 | `netsec_writer` | `stacks/netsec` Vector | `INSERT` on `netsec.*`, hourly quota |
 | `netsec_reader` | `homelab netsec sql/schema` (Viktor only) | `SELECT` on `netsec.*`, same limits as `reader` |
-| `netsec_alerts` | `stacks/netsec` CronJob `netsec-alerts` | `SELECT` on `netsec.eve` |
+| `netsec_alerts` | `stacks/netsec`, `alerts` container of Deployment `netsec-agh` (a CronJob until 2026-12-27) | `SELECT` on `netsec.eve` |
 | `pool_writer` | agent-pool usage collector | `INSERT` on `claude.pool_requests`; `SELECT` on four of its columns and on `session_id`, `project` of `claude.files` |
 | `grafana_reader` | Grafana datasource `claude-sessions-ch` (Agent pool limits dashboard) | `SELECT` on `claude.pool_requests` and on `session_id`, `project` of `claude.files`, same limits as `reader` |
 | `langfuse` | the **Session viewer** (`stacks/langfuse`, HTTP and native) | Langfuse's user-permissions list on `langfuse.*` (create, alter and drop its own tables), `SELECT` on a few columns of `system.parts`, `system.mutations`, `system.tables` and on `system.processes`; nothing on `claude.*` or `netsec.*`. Profile `langfuse`: not readonly, `async_insert=1`, all its queries together capped at 1.8 GB (`max_memory_usage_for_user`). Password: Vault `secret/generated/langfuse/clickhouse` (module `langfuse_clickhouse`), env `LANGFUSE_PASSWORD` |

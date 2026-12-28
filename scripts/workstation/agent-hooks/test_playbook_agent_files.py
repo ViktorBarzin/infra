@@ -179,7 +179,7 @@ def test_there_is_one_mode():
 
 
 def test_codex_hooks_land_before_requirements_lose_theirs():
-    """Between the two tasks Codex would run with no budget gate."""
+    """Between the two tasks Codex would run with no managed hooks."""
     names = [t["name"] for t in agent_tasks()]
     assert names.index("Deploy the Codex hooks") < names.index("Deploy the Codex requirements")
 

@@ -285,9 +285,10 @@ resource "kubernetes_deployment" "proxy_gw_uk" {
           # UPDATER_PERIOD makes gluetun re-fetch the list every 24h and drop
           # stale/relocated servers. Runtime-only: it does NOT touch the pinned
           # binary, and a failed fetch keeps the existing list (no tunnel drop).
-          # The egress-country probe + ProxyEgressWrongCountry alert
-          # (stacks/proxy/egress-country-probe.tf) are the standing detector for
-          # the residual case where a fresh list is momentarily wrong.
+          # The egress-country-probe CronJob and its ProxyEgressWrongCountry
+          # alert watched for the residual case until 2026-12-27, when Viktor
+          # retired them (R730 disk-operations plan): this setting fixed the
+          # cause. verify.sh still checks the exit country on a verify run.
           env {
             name  = "UPDATER_PERIOD"
             value = "24h"

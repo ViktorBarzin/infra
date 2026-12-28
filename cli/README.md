@@ -796,59 +796,36 @@ keys learnt (`accept-new`) into `~/.config/homelab/fleet_known_hosts`.
 
 A move (from `domain default` or `domain set`) appends `{gen: <highest>+1, rotation: 0, <new place>}` to the box's `tunnels` (or makes an older tunnel already at that place live again), applies, and for an online box waits for three routed answers in a row on the new hostname (not the zone wildcard's 404), hands it `tunnel_token_<gen>`, polls Cloudflare until the new tunnel has a connection (3 minutes at most) and waits for three 200s; an armed box gets a rebuilt bundle instead. It then keeps only the new element, deletes the old tunnels' connections and applies, which removes them. A box that fails keeps both tunnels and its old hostname, the verb fails with `N of M box(es) did not move`, and the same command again finishes it.
 
-### v0.63 verbs: codex budget (Borrowers on Anca's shared Codex account)
+### v0.63 verbs: codex budget (usage of Anca's shared Codex account)
 
-Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs keep a
-**Reserve** of each **Usage window** free for her (spec
-`specs/001-codex-budget`, terms in `GLOSSARY.md` under "Borrowing Anca's Codex
-account"). Anca's own OS user (`ancamilea`, found from the uid, never `$USER`)
-is never gated; every other user is a Borrower.
+Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs record and
+show its usage (spec `specs/001-codex-budget`, terms in `GLOSSARY.md` under
+"Anca's shared Codex account"). They gate nothing: the prompt gate, Reserve,
+Allowance, Yield, Override and away switch were removed on 2026-12-27, when
+Viktor chose to manage the account by hand.
 
 State is JSON lines in `/var/lib/codex-budget` (root:codex-shared, 2770;
-`CODEX_BUDGET_DIR` overrides it): `readings.jsonl`, `turns.jsonl`,
-`overrides.jsonl`, `stops.jsonl`, plus `last-failed-attempt.json`, the last
-usage request that failed without a refusal. Files are created 0660. Every
-append and rewrite holds `flock` on `.lock`, and rewrites go in place.
+`CODEX_BUDGET_DIR` overrides it): `readings.jsonl` and `stops.jsonl`, plus
+`last-failed-attempt.json`, the last usage request that failed without a
+refusal. Files are created 0660. Every append and rewrite holds `flock` on
+`.lock`, and rewrites go in place.
 
 A **Reading** is one `GET https://chatgpt.com/backend-api/wham/usage`, with the
 access token and account id from `/opt/codex-shared/auth.json`. The file is
 only read, and a token whose `exp` has passed skips the Reading. Codex renews
-the token itself within 5 min of `exp`, when a session on the shared sign-in
-next calls OpenAI. If Borrowers stay refused with "sign-in expired", an admin
-renews it with one Owner prompt, which the gate does not hold:
-`sudo -iu ancamilea codex exec 'reply ok'`. Windows are classified by length
-(a day or more is weekly), not by slot. `allowed: false`, `limit_reached` or a
+the token itself when a session on the shared sign-in next calls OpenAI, for
+example `codex exec 'reply ok'`. Windows are classified by length (a day or
+more is weekly), not by slot. `allowed: false`, `limit_reached` or a
 `rate_limit_reached_type` all mean OpenAI reports a limit reached. A 401, 403
 or 429 writes a **Stop**: no verb makes another request until an admin clears
 it. Any other failure (timeout, 5xx, a body that does not parse) is recorded,
-and no verb retries for 2 min, so an outage costs one request per 2 min.
-
-The gate decides in this order: a Stop, or no Reading under 30 min old; OpenAI
-reports a limit reached; a Reading with no usage windows; the **Ceiling**
-(weekly 90%, 5h 80%); a **Yield**; the **Allowance**, which an Override skips.
-A refusal names the latest opening time of every rule that fails, so a 5h
-window resetting soon does not hide a weekly window over its Allowance; a
-weekly Allowance time is an estimate, shown with `~`. A window is open while
-`used < 100 - Reserve`. The 5h Reserve is 30. The weekly Reserve falls in a
-straight line from the starting Reserve to 10 at the reset. The starting
-Reserve is 50 until there are 28 days of Readings. After that it is Anca's
-highest week plus 10, within 20 to 90. A Yield starts when a window rises 1
-point or more between two Readings with no Borrower turn in [earlier - 5 min,
-later]. A turn with no end counts for 2 h at most. The Yield lasts until the
-5h reset, or 5 h when no 5h window is reported.
+and the view does not retry for 2 min, so an outage costs one request per 2 min.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used %, Reserve, Allowance and reset (local time, with the zone named), the Reading's age, any refresh failure, the starting Reserve (or, while the Owner is away, an "Owner away since ..." line and `owner_away` in `--json`), any Yield or Override with its end, and the verdict line: `open`, `closed: weekly over Allowance until ~Thu 17 Dec 14:00 UTC`, `closed: Yield to Anca until 15:42 UTC`, `closed: no fresh reading (stop: 429 at 12:03 UTC, issue #312)`. `--json` gives the same as one object. |
-| `codex budget --override [D]` | write | records an Override `{at, user, until}`: Borrowers pass the Allowance for D (default 2h, Go durations such as `90m`). The Ceiling and a Yield still apply. Over 4h exits 2 and records nothing. |
+| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used % and reset (local time), the Reading's age and who took it, a limit reached, any refresh failure and any uncleared Stop. |
 | `codex budget --clear-stop` | write (admins) | sets `cleared_at` on every uncleared Stop. Admin means a member of group `sudo`. |
-| `codex budget --owner-away` / `--owner-back` | write (admins, the Owner) | records an Owner switch in `owner.jsonl`. While away, each window's Reserve is 100 minus its Ceiling; the Yield, a Stop and a stale Reading still refuse. The latest switch wins and survives the 12-week trim. |
-| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A gate request that failed in the last 2 min does not hold it back: the timer has a 3 s timeout to the gate's 1.5 s. For each Stop without an issue it files one on Forgejo `viktor/infra` with label `broken`, using the Forgejo line of the caller's `~/.git-credentials`, and records the number. Exits 1 while a Stop is in force. |
-| `codex budget gate` | write | the managed `UserPromptSubmit` hook. Reads the hook JSON on stdin (`session_id`, `turn_id`, `agent_id`). The Owner gets `{}` at once. A subagent prompt (`agent_id` set) while the same Borrower has a main turn running (no end, under 2 h) gets `{}` with no request and a `start` record carrying `agent_id`; with no running main turn it is checked like any prompt. A Borrower gets a refresh when the Reading is over 2 min old (1.5 s HTTP timeout, under the lock, so prompts at the same moment share one request; the decision runs after the lock is released), then `{}` with a `start` record in `turns.jsonl`, or `{"continue":false,"stopReason":"Codex budget: ..."}`. Any internal error refuses a Borrower in the same form, because the hook runs with `onFailure="continue"`. Always exits 0 and writes only that JSON to stdout. |
-| `codex budget turn-end` | write | the managed `Stop` and `SubagentStop` hooks: appends an `end` record for a Borrower turn, or for a subagent under its `agent_id`. Prints nothing, always exits 0. |
-
-`gate` and `turn-end` send no usage telemetry: Codex waits for the process to
-exit, and the Loki push could take 800 ms.
+| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A view request that failed in the last 2 min does not hold it back. For each Stop without an issue it files one on Forgejo `viktor/infra` labelled `broken` and records the number; it exits 1 while a Stop is in force. |
 
 ### v0.74 verbs: maintenance
 

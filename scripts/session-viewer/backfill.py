@@ -27,7 +27,7 @@ per replay. A Claude Code replay gets the environment the managed hook
 code, with a longer export timeout and span queue, on the same pre-built
 Python environment. The
 plugins remember what they handed on
-(~/.claude/state/langfuse_state.json and <rollout>.jsonl.langfuse), so a
+(~/.claude/state/langfuse/<session id>/ and <rollout>.jsonl.langfuse), so a
 second run does not send a turn twice (backfill.no-duplicates). This script
 keeps no state of its own beyond the restored copies, and never touches theirs.
 
@@ -41,10 +41,8 @@ ingestion has caught up. The store count is an upper bound: a prompt with no
 reply, a "[Request interrupted by user]" marker and turns a fork copied from
 another session make no trace, so "short by 1" is a lead, "missing" is a
 failure. To resend one Claude session: delete its traces in the viewer,
-remove the plugin state key the check prints from the owner's
-~/.claude/state/langfuse_state.json, and run again with --user. Moving the
-whole file aside resends every session of that user, duplicating the
-observations of every trace still in the viewer.
+empty its state file as the owner (docs/runbooks/session-viewer.md), and run
+again with --user.
 
 Before sending it prints the counts, then makes one health call per Langfuse
 address and one authenticated call per key pair, and stops at the first
@@ -56,7 +54,6 @@ failed; 4 a session is missing from the viewer.
 import argparse
 import base64
 import dataclasses
-import hashlib
 import importlib.util
 import json
 import os
@@ -445,11 +442,6 @@ class HomelabRestorer:
         return tar.wait() == 0 and unpack.returncode == 0
 
 
-def claude_state_key(s: Session) -> str:
-    """The key of this session in ~/.claude/state/langfuse_state.json (plugin get_session_state_key)."""
-    return hashlib.sha256(f"{s.session_id}::{s.transcript}".encode()).hexdigest()
-
-
 def check(http: Http, jobs: list[Session], settings: dict[str, UserSettings],
           log: Callable[[str], None]) -> Optional[int]:
     """Number of sessions missing from the viewer, or None when Langfuse refused a request."""
@@ -468,14 +460,13 @@ def check(http: Http, jobs: list[Session], settings: dict[str, UserSettings],
             return None
         if n >= s.turns:
             continue
-        hint = f"; plugin state key {claude_state_key(s)}" if s.tool == CLAUDE else ""
         if n == 0:
             missing += 1
-            log(f"{label}: missing from the viewer (store {s.turns} turns){hint}")
+            log(f"{label}: missing from the viewer (store {s.turns} turns)")
         else:
             short += 1
             short_turns += s.turns - n
-            log(f"{label}: short by {s.turns - n} (viewer {n}, store {s.turns}){hint}")
+            log(f"{label}: short by {s.turns - n} (viewer {n}, store {s.turns})")
     log(f"check: {len(jobs)} sessions, {missing} missing, {short} short by {short_turns} turns in total; "
         "store turns are an upper bound, and ingestion lags, so run --check again before acting")
     return missing

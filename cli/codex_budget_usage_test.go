@@ -59,7 +59,7 @@ func TestCodexBudget_usage_parse(t *testing.T) {
 			t.Fatalf("reading %+v", r)
 		}
 	})
-	t.Run("override.ceiling/limit_reached is recorded", func(t *testing.T) {
+	t.Run("reading.parse/limit_reached is recorded", func(t *testing.T) {
 		r, err := parseCodexUsage(cbFixture(t, "usage_limit_reached.json"), at, "emo")
 		if err != nil {
 			t.Fatal(err)
@@ -68,7 +68,7 @@ func TestCodexBudget_usage_parse(t *testing.T) {
 			t.Fatal("limit_reached not recorded")
 		}
 	})
-	t.Run("override.ceiling/rate_limit_reached_type alone counts as reached", func(t *testing.T) {
+	t.Run("reading.parse/rate_limit_reached_type alone counts as reached", func(t *testing.T) {
 		r, err := parseCodexUsage([]byte(`{"plan_type":"plus","rate_limit":null,"rate_limit_reached_type":{"type":"rate_limit_reached"}}`), at, "emo")
 		if err != nil {
 			t.Fatal(err)
@@ -154,7 +154,7 @@ func TestCodexBudget_usage_fetch(t *testing.T) {
 
 func TestCodexBudget_usage_unusable(t *testing.T) {
 	at := time.Unix(1797069600, 0).UTC()
-	t.Run("override.ceiling/allowed false counts as a limit reached", func(t *testing.T) {
+	t.Run("reading.parse/allowed false counts as a limit reached", func(t *testing.T) {
 		r, err := parseCodexUsage([]byte(`{"plan_type":"plus","rate_limit":{"allowed":false,"limit_reached":false,"primary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":60,"reset_at":1797588000},"secondary_window":null},"rate_limit_reached_type":null}`), at, "emo")
 		if err != nil {
 			t.Fatal(err)
@@ -163,7 +163,7 @@ func TestCodexBudget_usage_unusable(t *testing.T) {
 			t.Fatal("allowed=false not treated as a limit reached")
 		}
 	})
-	t.Run("override.ceiling/a missing allowed field is not a limit", func(t *testing.T) {
+	t.Run("reading.parse/a missing allowed field is not a limit", func(t *testing.T) {
 		r, err := parseCodexUsage([]byte(`{"plan_type":"plus","rate_limit":{"limit_reached":false,"primary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":60,"reset_at":1797588000}}}`), at, "emo")
 		if err != nil {
 			t.Fatal(err)
@@ -172,14 +172,13 @@ func TestCodexBudget_usage_unusable(t *testing.T) {
 			t.Fatal("a body without allowed was treated as a limit reached")
 		}
 	})
-	t.Run("gate.allowance/rate_limit null stores a Reading the gate refuses on", func(t *testing.T) {
+	t.Run("reading.parse/rate_limit null stores a Reading with no windows", func(t *testing.T) {
 		r, err := parseCodexUsage(cbFixture(t, "usage_rate_limit_null.json"), at, "emo")
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := decideCodexBudget(codexHistory{Readings: []codexReading{r}}, at.Add(time.Minute), defaultCodexBudgetConfig())
-		if v.Open {
-			t.Fatal("a Reading with no usage windows opened the gate")
+		if len(r.Windows) != 0 {
+			t.Fatalf("windows %+v, want none", r.Windows)
 		}
 	})
 }

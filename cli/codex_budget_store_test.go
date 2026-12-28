@@ -49,12 +49,10 @@ func TestCodexBudget_store_roundTrip(t *testing.T) {
 	s := cbStoreIn(t)
 	issue := 7
 	cbAppend(t, s, codexReadingsFile, cbReadingAt(cbT0, cbFiveHour(12, cbT0.Add(time.Hour)), cbWeekly(40, cbT0.Add(48*time.Hour))))
-	cbAppend(t, s, codexTurnsFile, codexTurnEvent{At: cbT0, User: "emo", SessionID: "s", TurnID: "t", Event: "start"})
-	cbAppend(t, s, codexOverridesFile, codexOverride{At: cbT0, User: "wizard", Until: cbT0.Add(2 * time.Hour)})
 	cbAppend(t, s, codexStopsFile, codexStop{At: cbT0, By: "emo", Status: 429, Issue: &issue})
 
 	h, bad := cbLoad(t, s)
-	if bad != 0 || len(h.Readings) != 1 || len(h.Turns) != 1 || len(h.Overrides) != 1 || len(h.Stops) != 1 {
+	if bad != 0 || len(h.Readings) != 1 || len(h.Stops) != 1 {
 		t.Fatalf("loaded %+v (bad %d)", h, bad)
 	}
 	if h.Readings[0].Windows[1].UsedPercent != 40 || !h.Readings[0].Windows[0].ResetAt.Equal(cbT0.Add(time.Hour)) {
@@ -64,7 +62,7 @@ func TestCodexBudget_store_roundTrip(t *testing.T) {
 		t.Fatalf("stop %+v", h.Stops[0])
 	}
 	t.Run("store/files are created 0660 whatever the umask", func(t *testing.T) {
-		for _, f := range []string{codexReadingsFile, codexTurnsFile, codexOverridesFile, codexStopsFile, ".lock"} {
+		for _, f := range []string{codexReadingsFile, codexStopsFile, ".lock"} {
 			st, err := os.Stat(filepath.Join(s.Dir, f))
 			if err != nil {
 				t.Fatal(err)
@@ -100,17 +98,17 @@ func TestCodexBudget_store_roundTrip(t *testing.T) {
 
 func TestCodexBudget_store_malformedLines(t *testing.T) {
 	s := cbStoreIn(t)
-	cbAppend(t, s, codexTurnsFile, codexTurnEvent{At: cbT0, User: "emo", Event: "start"})
-	f, err := os.OpenFile(filepath.Join(s.Dir, codexTurnsFile), os.O_APPEND|os.O_WRONLY, 0)
+	cbAppend(t, s, codexReadingsFile, cbReadingAt(cbT0, cbWeekly(1, cbT0)))
+	f, err := os.OpenFile(filepath.Join(s.Dir, codexReadingsFile), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = f.WriteString("{not json\n\n")
 	f.Close()
-	cbAppend(t, s, codexTurnsFile, codexTurnEvent{At: cbT0, User: "emo", Event: "end"})
+	cbAppend(t, s, codexReadingsFile, cbReadingAt(cbT0, cbWeekly(2, cbT0)))
 	h, bad := cbLoad(t, s)
-	if bad != 1 || len(h.Turns) != 2 {
-		t.Fatalf("turns %d bad %d, want 2 and 1", len(h.Turns), bad)
+	if bad != 1 || len(h.Readings) != 2 {
+		t.Fatalf("readings %d bad %d, want 2 and 1", len(h.Readings), bad)
 	}
 }
 
@@ -127,15 +125,15 @@ func TestCodexBudget_store_concurrentAppends(t *testing.T) {
 				return
 			}
 			defer unlock()
-			if err := codexAppend(s, codexTurnsFile, codexTurnEvent{At: cbT0, User: "emo", TurnID: fmt.Sprint(i), Event: "start"}); err != nil {
+			if err := codexAppend(s, codexReadingsFile, codexReading{At: cbT0, By: fmt.Sprint(i)}); err != nil {
 				t.Error(err)
 			}
 		}(i)
 	}
 	wg.Wait()
 	h, bad := cbLoad(t, s)
-	if len(h.Turns) != 40 || bad != 0 {
-		t.Fatalf("turns %d bad %d, want 40 and 0", len(h.Turns), bad)
+	if len(h.Readings) != 40 || bad != 0 {
+		t.Fatalf("readings %d bad %d, want 40 and 0", len(h.Readings), bad)
 	}
 }
 
@@ -147,8 +145,6 @@ func TestCodexBudget_reading_history(t *testing.T) {
 	cleared := old.Add(time.Hour)
 	cbAppend(t, s, codexReadingsFile, cbReadingAt(old, cbWeekly(1, old.Add(time.Hour))))
 	cbAppend(t, s, codexReadingsFile, cbReadingAt(recent, cbWeekly(2, recent.Add(time.Hour))))
-	cbAppend(t, s, codexTurnsFile, codexTurnEvent{At: old, User: "emo", Event: "start"})
-	cbAppend(t, s, codexOverridesFile, codexOverride{At: old, User: "wizard", Until: old.Add(time.Hour)})
 	cbAppend(t, s, codexStopsFile, codexStop{At: old, By: "emo", Status: 401})
 	cbAppend(t, s, codexStopsFile, codexStop{At: old, By: "emo", Status: 429, ClearedAt: &cleared})
 	ino := cbInode(t, filepath.Join(s.Dir, codexReadingsFile))
@@ -166,9 +162,6 @@ func TestCodexBudget_reading_history(t *testing.T) {
 	t.Run("reading.history/keeps 12 weeks and drops older records", func(t *testing.T) {
 		if len(h.Readings) != 1 || !h.Readings[0].At.Equal(recent) {
 			t.Fatalf("readings %+v, want only the 11-week-old one", h.Readings)
-		}
-		if len(h.Turns) != 0 || len(h.Overrides) != 0 {
-			t.Fatalf("turns %d overrides %d, want 0", len(h.Turns), len(h.Overrides))
 		}
 	})
 	t.Run("reading.stop-on-refusal/an uncleared Stop survives the trim", func(t *testing.T) {

@@ -131,9 +131,8 @@ def test_codex_renders_only_codex_hook_entries():
              for e, groups in render.codex_hooks(data).items()}
     assert set(names) == {"PreToolUse", "PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit"}
     flat = " ".join(c for cs in names.values() for c in cs)
-    assert "homelab codex budget gate" in " ".join(names["UserPromptSubmit"])
     assert "auto-learn.py" in " ".join(names["UserPromptSubmit"])   # saves the prompt
-    assert len(names["Stop"]) == 4 and len(names["SubagentStop"]) == 2
+    assert len(names["Stop"]) == 3 and len(names["SubagentStop"]) == 1
     assert "codex-observability-plugin" in " ".join(names["Stop"])   # session viewer
     for script in ("scan-guard", "rm-guard"):
         assert script in " ".join(names["PreToolUse"])
@@ -197,15 +196,12 @@ def test_pi_shell_lists_the_guards():
     assert [h["name"] for h in json.loads(r.stdout)] == ["scan-guard", "rm-guard"]
 
 
-def test_pi_extension_lists_its_hooks_with_when():
+def test_pi_extension_lists_its_hooks():
     r = run("pi-extension")
     assert r.returncode == 0
     hooks = {h["name"]: h for h in json.loads(r.stdout)}
     assert set(hooks) == {"fixer-suggest", "presence-heartbeat", "presence-release",
-                          "auto-learn", "codex-budget-turn-end", "codex-budget-gate",
-                          "presence-release-subagent", "codex-budget-turn-end-subagent"}
-    assert hooks["codex-budget-gate"]["when"] == {"piProvider": "openai-codex"}
-    assert hooks["codex-budget-turn-end-subagent"]["when"] == {"piProvider": "openai-codex"}
+                          "auto-learn", "presence-release-subagent"}
     assert "async" not in hooks["auto-learn"]        # it detaches its own worker
 
 
@@ -240,8 +236,7 @@ def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
     (manifest(hook(command="")), "command"),
     (manifest(hook(timeout=0)), "timeout"),
     (manifest(hook(), hook()), "duplicate"),
-    (manifest(hook(when={"piProvider": "x"})), "piProvider"),
-    (manifest(hook(when={"other": "x"}, harnesses={"pi": "extension"}, event="Stop", matcher=None)), "when"),
+    (manifest(hook(when={"piProvider": "x"})), "when"),
     (manifest(hook(**{"async": "yes"})), "async"),
     (manifest(hook(extra=1)), "extra"),
 ])
@@ -421,7 +416,6 @@ def test_codex_hooks_file_has_only_codex_hook_entries():
 def test_claude_drop_in_has_no_codex_only_hook():
     data = json.loads((RENDERED / "claude-hooks.json").read_text())
     flat = " ".join(h["command"] for gs in data["hooks"].values() for g in gs for h in g["hooks"])
-    assert "codex budget" not in flat
     assert "AGENT_HOOKS_HARNESS=codex" not in flat
 
 

@@ -37,7 +37,8 @@ Networks: home LAN `192.168.1.0/24`; OPNsense `10.0.20.1`, with its WAN
 (master `.100`, Traefik `.203`, Technitium DNS `.201`); devvm `10.0.10.10`.
 
 The devvm's services: Terminal Lobby (`ttyd`, `agent-api`, `file-api`,
-`session-events`, `skills-api`, `tl-session-watch`) and T3 (`t3-serve@<user>`,
+`session-events`, `skills-api`, `tl-session-watch`) and T3 (each user's
+`t3code.service` in their own systemd, `t3-serve@<user>` before 2026-12-28,
 `t3-dispatch`). Check with `vmexec 102 'systemctl --failed'`.
 
 Everything else lives on the server and is absent here: Vault, the

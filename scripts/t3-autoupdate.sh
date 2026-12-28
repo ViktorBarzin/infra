@@ -63,6 +63,13 @@ newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail 
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 
+# Once every user runs T3 as the user service (devvm_t3_service: user), the
+# launcher and t3-update keep each user current, and /usr/bin/t3 stays as it is
+# for the rollback window (docs/runbooks/t3-user-service.md).
+if [ "$(t3u_default_mode)" = user ] && ! scratch_link; then
+  LOG "every user is on the T3 user service; t3-update keeps them current, nothing to do"; exit 0
+fi
+
 # ---- 0a. update lock: held for the whole run (install, canary, rollback) ---------
 # t3-watchdog and t3-migrate-idle skip while it is held. Taken before the freeze
 # gate so a recovery that froze while we waited is seen. Wait out a watchdog sweep

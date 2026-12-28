@@ -192,9 +192,7 @@ test("only pi=extension hooks are used, and a hook whose requires file is missin
 });
 
 test("release and turn-end run on agent_settled with the run's last exchange", async () => {
-	const turnEnd = hook("codex-turn-end", "Stop", fixture("record-hook.sh", "turn-end"), "extension", {
-		when: { piProvider: "openai-codex" },
-	});
+	const turnEnd = hook("turn-end", "Stop", fixture("record-hook.sh", "turn-end"));
 	const handlers = load([
 		hook("presence-release", "Stop", fixture("record-hook.sh", "release")),
 		hook("presence-release-subagent", "SubagentStop", fixture("record-hook.sh", "release-subagent")),
@@ -295,11 +293,10 @@ test("bash stays Pi's own when agent-shell is missing or Pi's factory cannot be 
 	assert.equal(tools.length, 0);
 });
 
-test("the gate and turn-end get the same turn id, and turn-end is skipped off openai-codex", async () => {
-	const when = { piProvider: "openai-codex" };
+test("the gate and turn-end get the same turn id", async () => {
 	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow"), "extension", { when }),
-		hook("codex-turn-end", "Stop", fixture("record-hook.sh", "turn-end"), "extension", { when }),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow")),
+		hook("turn-end", "Stop", fixture("record-hook.sh", "turn-end")),
 	]);
 	const codex = fakeCtx("openai-codex");
 	const result = await emit(handlers, "input", { text: "fix the build", source: "interactive" }, codex);
@@ -313,23 +310,16 @@ test("the gate and turn-end get the same turn id, and turn-end is skipped off op
 	assert.equal(gate.payload.session_id, "pi-session-1");
 	assert.equal(turnEnd.name, "turn-end");
 	assert.equal(turnEnd.payload.turn_id, gate.payload.turn_id);
-
-	const claude = fakeCtx("anthropic");
-	await emit(handlers, "input", { text: "hello", source: "interactive" }, claude);
-	await emit(handlers, "agent_settled", { aborted: false }, claude);
-	assert.equal(readLog().length, 2);
 });
 
 for (const [mode, reason] of [
-	["stop", "Codex budget: the Reserve is spent"],
-	["decision", "Codex budget: decision form"],
-	["exit2", "Codex budget: exit 2 form"],
+	["stop", "Blocked: the Reserve is spent"],
+	["decision", "Blocked: decision form"],
+	["exit2", "Blocked: exit 2 form"],
 ]) {
-	test(`the gate blocks an openai-codex prompt (${mode}) and tells the user why`, async () => {
+	test(`the gate blocks a prompt (${mode}) and tells the user why`, async () => {
 		const handlers = load([
-			hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", mode), "extension", {
-				when: { piProvider: "openai-codex" },
-			}),
+			hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", mode)),
 		]);
 		const ctx = fakeCtx("openai-codex");
 		const result = await emit(handlers, "input", { text: "go", source: "interactive" }, ctx);
@@ -343,13 +333,11 @@ for (const [mode, reason] of [
 // without starting a turn.
 test("a refused prompt also leaves the reason in the transcript, without a turn", async () => {
 	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop")),
 	]);
 	await emit(handlers, "input", { text: "go", source: "interactive" }, fakeCtx("openai-codex"));
 	assert.equal(sent.length, 1);
-	assert.equal(sent[0].message.content, "Codex budget: the Reserve is spent");
+	assert.equal(sent[0].message.content, "Blocked: the Reserve is spent");
 	assert.equal(sent[0].message.display, true);
 	assert.equal(sent[0].message.customType, "agent-hooks");
 	assert.equal(sent[0].options.triggerTurn, false);
@@ -357,9 +345,7 @@ test("a refused prompt also leaves the reason in the transcript, without a turn"
 
 test("an allowed prompt leaves nothing in the transcript", async () => {
 	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow")),
 	]);
 	await emit(handlers, "input", { text: "go", source: "interactive" }, fakeCtx("openai-codex"));
 	assert.deepEqual(sent, []);
@@ -368,9 +354,7 @@ test("an allowed prompt leaves nothing in the transcript", async () => {
 test("a sendMessage that throws still refuses the prompt", async () => {
 	const manifest = path.join(dir, "hooks.json");
 	fs.writeFileSync(manifest, JSON.stringify({ version: 1, hooks: [
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop")),
 	] }));
 	process.env.AGENT_HOOKS_MANIFEST = manifest;
 	const handlers = {};
@@ -391,8 +375,7 @@ test("a sendMessage that throws still refuses the prompt", async () => {
 // pi-subagent-extension.js is what t3-provision-users lists in pi-subagents'
 // subagents.defaultSubagentOnlyExtensions, so a foreground child, which loads
 // none of the parent's extensions, still gets the hooks. A child's end is a
-// SubagentStop, as in Claude Code: presence and the Codex budget close the
-// child's turn, and auto-learn, a Stop hook, never judges a task prompt the
+// SubagentStop, as in Claude Code: presence closes the child's turn, and auto-learn, a Stop hook, never judges a task prompt the
 // parent model wrote. A background child (PI_SUBAGENT_CHILD=1, set by
 // pi-subagents' runner) loads the ambient pi-extension.js too, which then acts
 // as the child's copy; the subagent entry stays out so the hooks run once.
@@ -400,12 +383,8 @@ const childManifest = () => [
 	hook("presence-release", "Stop", fixture("record-hook.sh", "release")),
 	hook("auto-learn", "Stop", fixture("record-hook.sh", "auto-learn")),
 	hook("presence-release-subagent", "SubagentStop", fixture("record-hook.sh", "release-subagent")),
-	hook("codex-turn-end-subagent", "SubagentStop", fixture("record-hook.sh", "turn-end-subagent"), "extension", {
-		when: { piProvider: "openai-codex" },
-	}),
-	hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow"), "extension", {
-		when: { piProvider: "openai-codex" },
-	}),
+	hook("turn-end-subagent", "SubagentStop", fixture("record-hook.sh", "turn-end-subagent")),
+	hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow")),
 ];
 
 test("in a foreground child the subagent entry runs the SubagentStop hooks, not the Stop ones", async () => {
@@ -435,7 +414,7 @@ test("in a background child the ambient extension acts as the child's and the su
 	assert.deepEqual(loadFrom(agentHooksForSubagents), {});
 	const handlers = loadFrom(agentHooks);
 	await emit(handlers, "agent_settled", { aborted: false }, fakeCtx("anthropic"));
-	assert.deepEqual(readLog().map((entry) => entry.name), ["release-subagent"]);
+	assert.deepEqual(readLog().map((entry) => entry.name).sort(), ["release-subagent", "turn-end-subagent"]);
 });
 
 test("the main session runs the Stop hooks, not the SubagentStop ones", async () => {
@@ -448,24 +427,9 @@ test("the main session runs the Stop hooks, not the SubagentStop ones", async ()
 	assert.deepEqual(readLog().map((entry) => entry.name).sort(), ["auto-learn", "release"]);
 });
 
-test("the gate never runs for a non-openai-codex model", async () => {
-	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
-	]);
-	const ctx = fakeCtx("anthropic");
-	const result = await emit(handlers, "input", { text: "go", source: "interactive" }, ctx);
-	assert.notEqual(result?.action, "handled");
-	assert.deepEqual(ctx.notes, []);
-	assert.deepEqual(readLog(), []);
-});
-
 test("a gate that exits 2 with nothing on stderr counts as a failure and lets the prompt run", async () => {
 	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "exit2-silent"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "exit2-silent")),
 	]);
 	const ctx = fakeCtx("openai-codex");
 	const result = await emit(handlers, "input", { text: "go", source: "interactive" }, ctx);
@@ -475,15 +439,13 @@ test("a gate that exits 2 with nothing on stderr counts as a failure and lets th
 
 test("without a UI the block reason goes to stderr", async () => {
 	const handlers = load([
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop"), "extension", {
-			when: { piProvider: "openai-codex" },
-		}),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "stop")),
 	]);
 	const ctx = { ...fakeCtx("openai-codex"), mode: "print", hasUI: false };
 	const result = await emit(handlers, "input", { text: "go", source: "interactive" }, ctx);
 	assert.deepEqual(result, { action: "handled" });
 	assert.deepEqual(ctx.notes, []);
-	assert.ok(errors.some((line) => line.includes("Codex budget: the Reserve is spent")));
+	assert.ok(errors.some((line) => line.includes("Blocked: the Reserve is spent")));
 });
 
 test("auto-learn is spawned detached with the exchange and does not hold up the handler", async () => {
@@ -566,7 +528,7 @@ test("a handler never throws into Pi, even with a broken context", async () => {
 	const handlers = load([
 		hook("presence-heartbeat", "PostToolUse", fixture("record-hook.sh", "heartbeat")),
 		hook("presence-release", "Stop", fixture("record-hook.sh", "release")),
-		hook("codex-budget-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow")),
+		hook("prompt-gate", "UserPromptSubmit", fixture("gate-hook.sh", "allow")),
 	]);
 	const broken = {
 		get sessionManager() {

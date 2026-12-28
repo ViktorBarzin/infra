@@ -1,7 +1,7 @@
 #!/bin/sh
 # Copies each local IPv6 ban to a ban on its /64, for the time the original
 # has left. Runs inside a CrowdSec agent pod (busybox sh + awk + cscli), fed on
-# stdin by the crowdsec-ipv6-ban-widen CronJob. ORIGIN selects whose bans are
+# stdin by the crowdsec-reconciler Deployment. ORIGIN selects whose bans are
 # widened (default crowdsec: the local scenarios, not CAPI or the lists).
 # DRY=1 prints what it would add.
 set -u

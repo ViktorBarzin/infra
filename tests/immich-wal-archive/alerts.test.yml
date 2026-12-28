@@ -34,16 +34,33 @@ tests:
         alertname: ImmichWalArchivingFailing
         exp_alerts:
           - exp_labels: {severity: critical, subsystem: postgres, job: immich-postgresql-archive}
-  # Nothing archived since t=0, no failure: fires once 90 min + 15 min pass.
+  # Idle database, hourly probe: each run sees the archive its previous
+  # marker caused, 58 min old, and the gauges hold still for an hour. The
+  # age is taken at the probe's run time, so this stays quiet (time() minus
+  # the archive passed 90 min half an hour before every next run).
   - interval: 1m
     input_series:
       - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
-        values: '0x120'
+        values: '-3480x59 120x59 3720x59 7320x59'
       - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
-        values: '0x120'
+        values: '0x239'
+      - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
+        values: '0x59 3600x59 7200x59 10800x59'
     alert_rule_test:
-      - {eval_time: 100m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
-      - eval_time: 110m
+      - {eval_time: 239m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
+  # Nothing archived since t=0, no failure, hourly probe: the run at 120 min
+  # sees a 120 min old archive, so it fires 15 min later.
+  - interval: 1m
+    input_series:
+      - series: 'immich_pg_archiver_last_archived_timestamp{job="immich-postgresql-archive"}'
+        values: '0x179'
+      - series: 'immich_pg_archiver_last_failed_timestamp{job="immich-postgresql-archive"}'
+        values: '0x179'
+      - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
+        values: '0x59 3600x59 7200x59'
+    alert_rule_test:
+      - {eval_time: 130m, alertname: ImmichWalArchivingFailing, exp_alerts: []}
+      - eval_time: 140m
         alertname: ImmichWalArchivingFailing
         exp_alerts:
           - exp_labels: {severity: critical, subsystem: postgres, job: immich-postgresql-archive}
@@ -57,14 +74,14 @@ tests:
         alertname: ImmichPgWalLarge
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-archive}
-  # Probe last ran at t=0: stale after 60 + 15 min. Never pushed: fires too.
+  # Probe last ran at t=0: stale after 120 + 15 min. Never pushed: fires too.
   - interval: 1m
     input_series:
       - series: 'immich_pg_archive_probe_last_success_timestamp{job="immich-postgresql-archive"}'
-        values: '0x90'
+        values: '0x150'
     alert_rule_test:
-      - {eval_time: 70m, alertname: ImmichWalArchiveProbeStale, exp_alerts: []}
-      - eval_time: 80m
+      - {eval_time: 130m, alertname: ImmichWalArchiveProbeStale, exp_alerts: []}
+      - eval_time: 140m
         alertname: ImmichWalArchiveProbeStale
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: postgres, job: immich-postgresql-archive}

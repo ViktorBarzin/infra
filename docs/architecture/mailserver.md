@@ -29,7 +29,7 @@ flowchart TB
 
     %% Internal ingress path
     RC[Roundcubemail pod] -->|SMTP :587 + IMAP :993<br/>no PROXY| SVC[Service mailserver<br/>ClusterIP 10.103.108.x<br/>25/465/587/993]
-    PROBE[email-roundtrip-monitor<br/>CronJob every 20m] -->|IMAP :993<br/>no PROXY| SVC
+    PROBE[email-roundtrip-monitor<br/>CronJob hourly] -->|IMAP :993<br/>no PROXY| SVC
     SVC -->|kube-proxy routes| PODINT
 
     %% The pod — two listener sets, one process tree
@@ -318,11 +318,11 @@ anvil_rate_time_unit = 60s
 ## Monitoring
 
 ### E2E Roundtrip Probe
-CronJob `email-roundtrip-monitor` (every 20 min, `*/20 * * * *`):
+CronJob `email-roundtrip-monitor` (hourly, `53 * * * *`, since 2026-12-27; every 20 min before):
 1. Sends test email via **Brevo HTTP API** to `smoke-test@viktorbarzin.me` (Brevo delivers it to our MX over the public internet, exercising the full external-ingress path).
-2. Email hits WAN → OPNsense HAProxy → k8s-node:30125 → pod :12525 postscreen (PROXY v2) → Postfix → catch-all delivers to `spam@` mailbox. spam@'s sieve (`extra/spam-at-viktorbarzin.me.dovecot.sieve`) files the probe, read, into the `E2E` folder. `E2E` is not shared with me@, so the 72 probes a day do not notify Viktor's devices the way the shared spam@ INBOX does. A probe that rspamd flags as spam is not matched and goes to Junk, which the probe reports as a failure.
+2. Email hits WAN → OPNsense HAProxy → k8s-node:30125 → pod :12525 postscreen (PROXY v2) → Postfix → catch-all delivers to `spam@` mailbox. spam@'s sieve (`extra/spam-at-viktorbarzin.me.dovecot.sieve`) files the probe, read, into the `E2E` folder. `E2E` is not shared with me@, so the 24 probes a day do not notify Viktor's devices the way the shared spam@ INBOX does. A probe that rspamd flags as spam is not matched and goes to Junk, which the probe reports as a failure.
 3. Verifies delivery via IMAP — connects to `mailserver.mailserver.svc.cluster.local:993` (intra-cluster path, no PROXY), searches the `E2E` folder by UUID marker.
-4. Deletes test email, pushes metrics to Pushgateway + Uptime Kuma.
+4. Deletes test email, pushes metrics to Pushgateway + Uptime Kuma (push monitor "Email Roundtrip E2E", expects a push every 2 h, managed in `stacks/uptime-kuma`).
 
 Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from ExternalSecret `mailserver-probe-secrets` (synced from Vault `secret/viktor` + `secret/platform.mailserver_accounts`) — see code-39v.
 
@@ -330,8 +330,8 @@ Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from External
 | Alert | Threshold | Severity |
 |-------|-----------|----------|
 | MailServerDown | No replicas for 5m | warning |
-| EmailRoundtripFailing | Probe failing for 30m | warning |
-| EmailRoundtripStale | No success in >80m (60m threshold + for:20m) | warning |
+| EmailRoundtripFailing | Probe failing for 65m (two hourly runs in a row) | warning |
+| EmailRoundtripStale | No success in >140m (2h threshold + for:20m) | warning |
 | EmailRoundtripNeverRun | Metric absent for 40m | warning |
 | BackupMxDown | mx2:25 blackbox TCP probe down 15m | warning |
 | BackupMxQueueStuck | mx2 deferred queue >0 for 2h WHILE primary up (drain broken; outage backlog deliberately doesn't fire) | warning |
@@ -439,7 +439,7 @@ Cause: **postsrsd** (SRS daemon, `sender_canonical_maps = tcp:localhost:10001`)
 came up spinning at 100% CPU without binding 10001/10002 — supervisor shows it
 `RUNNING` but `ss -ltn | grep 1000` is empty and its log is empty. Postfix then
 tempfails every message (inbound AND submission); senders retry so nothing is
-lost, and the roundtrip probe alerts within the hour.
+lost, and the hourly roundtrip probe alerts within about two hours.
 Fix (2026-07-03): `supervisorctl restart postsrsd`; if it spun again,
 `kubectl -n mailserver delete pod` for a full re-init healed it.
 **UPDATE 2026-07-08 — that remedy NO LONGER heals it, and SRS is now DISABLED.**

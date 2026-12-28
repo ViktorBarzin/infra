@@ -362,24 +362,22 @@ sync_tmux_persist() {
 # Codex runs a hook as `$SHELL -c '<command>'` with the session's environment,
 # or as `$SHELL -lc` when the turn has no shell of its own (codex-rs hooks
 # command_runner.rs, build_command). The shell's startup files run first and
-# write to the same stdout as the hook. If one of them prints, the gate's JSON
-# is no longer the whole stdout: Codex then reads the text as model context and
-# runs the prompt, so the gate fails open for that Borrower. Each Borrower's
-# shell is started the same two ways with `true`, and a shell that prints is
-# named in a WARN line. The Owner is exempt from the gate and is not probed.
-# Only the byte count is logged, because startup output can hold anything.
+# write to the same stdout as the hook. If one of them prints, a hook's JSON
+# answer is no longer the whole stdout: Codex then reads the text as model
+# context, so a guard's deny (rm-guard, scan-guard) fails open for that user.
+# Each Codex user's shell is started the same two ways with `true`, and a
+# shell that prints is named in a WARN line. Only the byte count is logged,
+# because startup output can hold anything.
 check_codex_hook_shells() {
-  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] || return 0
-  local owner="${CODEX_BUDGET_OWNER:-ancamilea}" u home sh flag out
+  local u home sh flag out
   for u in $(getent group codex-shared | cut -d: -f4 | tr , ' '); do
-    [[ "$u" == "$owner" ]] && continue
     IFS=: read -r _ _ _ _ _ home sh < <(getent passwd "$u") || continue
     for flag in -c -lc; do
       out="$(cd "$home" 2>/dev/null && timeout 10 runuser -u "$u" -- env -i HOME="$home" USER="$u" \
         LOGNAME="$u" SHELL="$sh" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         "$sh" "$flag" true </dev/null 2>/dev/null || true)"
       out="${out//[[:space:]]/}"   # Codex trims stdout, so whitespace is harmless
-      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; the Codex budget gate fails open for $u until it is silent"
+      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; Codex hook answers fail open for $u until it is silent"
     done
   done
   return 0
@@ -1930,8 +1928,7 @@ install_pi_packages() {
 #
 #   extensions/agent-hooks.js -> $AGENT_HOOKS_DIR/pi-extension.js. It runs the
 #     hooks.json hooks assigned to Pi's extension (the fixer reminder, presence
-#     heartbeat and release, auto-learn, and the Codex budget gate and turn-end
-#     for openai-codex models). Same rule as terminal-lobby's link: a
+#     heartbeat and release, auto-learn). Same rule as terminal-lobby's link: a
 #     link into $AGENT_HOOKS_DIR is ours and is repointed; any other link, or a
 #     file, is the user's and is left alone.
 #   "shellPath": "$AGENT_HOOKS_DIR/agent-shell" in ~/.pi/agent/settings.json.
@@ -2632,8 +2629,8 @@ python3 "$ENGINE" derive --roster "$ROSTER" --ports-json "$ports_file" --playwri
 jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced invalid JSON" >&2; exit 1; }
 
 # 3b) the org policy and the agent hooks for Claude Code, Codex and Pi are
-#     playbooks/devvm.yml's (2026-12-19). This only warns about a Borrower
-#     shell that would open the Codex budget gate.
+#     playbooks/devvm.yml's (2026-12-19). This only warns about a Codex
+#     user's shell that would corrupt the hooks' answers.
 check_codex_hook_shells
 # 3c) machine-wide tmux-persist binary (repo -> /usr/local/bin; units enabled in step 5b)
 sync_tmux_persist
@@ -2816,17 +2813,27 @@ install_mcp_tools() {  # install_mcp_tools USER
   [[ -n "$home" && -d "$home" ]] || return 0
   agent_state_restored "$user" || return 0
   for f in "$home/.claude.json" "$home/.codex/config.toml"; do [[ -f "$f" && ! -L "$f" ]] && cfgs+=("$f"); done
-  (( ${#cfgs[@]} )) || return 0
+  # The shared servers (agent-mcp-<server>@USER, playbooks/devvm.yml) run the
+  # same programs, and the harness configs name only their URL: the user's
+  # settings file for a server (a restored credential file) calls for it.
+  local shared="$home/.config/agents/mcp" ws_env=0 ipam_env=0
+  [[ -f "$shared/google_workspace.env" ]] && ws_env=1
+  [[ -f "$shared/phpipam.env" ]] && ipam_env=1
+  (( ${#cfgs[@]} || ws_env || ipam_env )) || return 0
+  (( ${#cfgs[@]} )) || cfgs=(/dev/null)
   uv="$home/.local/bin/uvx" ipam="$home/.local/share/phpipam-mcp/bin/phpipam-mcp-server"
   local sane=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" LANG=C.UTF-8)
-  local need_uv=0
+  local need_uv=0 need_ipam=0
   [[ ! -x "$uv" ]] && grep -qF '.local/bin/uv' "${cfgs[@]}" 2>/dev/null && need_uv=1
+  [[ ! -x "$ipam" ]] && { (( ipam_env )) || grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; } && need_ipam=1
   # The phpipam venv is made with uv.
-  [[ ! -x "$ipam" && ! -x "$home/.local/bin/uv" ]] && grep -qF '.local/share/phpipam-mcp/' "${cfgs[@]}" 2>/dev/null && need_uv=1
-  # google_workspace: a pinned uv tool, unless uvx already ran it here.
+  (( need_ipam )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
+  # google_workspace: a pinned uv tool, unless uvx already ran it here. The
+  # shared server runs the tool's ~/.local/bin/workspace-mcp, which uvx's
+  # cache does not provide.
   local need_ws=0
-  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
-    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null && need_ws=1
+  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && { (( ws_env )) || { grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
+    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null; }; } && need_ws=1
   (( need_ws )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
   if (( need_uv )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install uv $MCP_UV_VERSION -> $user ~/.local/bin"
@@ -2852,7 +2859,7 @@ install_mcp_tools() {  # install_mcp_tools USER
       log "WARN: could not install workspace-mcp for $user (google_workspace will resolve the newest release on its first start)"
     fi
   fi
-  if [[ ! -x "$ipam" ]] && grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; then
+  if (( need_ipam )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install phpipam-mcp-server $MCP_PHPIPAM_VERSION -> $user ~/.local/share/phpipam-mcp"
     elif runuser -u "$user" -- "${sane[@]}" sh -c 'set -e; v="$HOME/.local/share/phpipam-mcp"
         "$HOME/.local/bin/uv" venv --quiet --allow-existing --python /usr/bin/python3 "$v"
@@ -2860,8 +2867,21 @@ install_mcp_tools() {  # install_mcp_tools USER
         </dev/null >/dev/null 2>&1; then
       log "$user: installed phpipam-mcp-server $MCP_PHPIPAM_VERSION into ~/.local/share/phpipam-mcp for the restored MCP config"
     else
-      log "WARN: could not install phpipam-mcp-server for $user (the Codex phpipam MCP server will not start)"
+      log "WARN: could not install phpipam-mcp-server for $user (the phpipam MCP server will not start)"
     fi
+  fi
+  # The playbook enables the shared servers; on a box whose credentials were
+  # restored after boot their settings files were absent at boot, so start
+  # them now. `start` leaves a running server alone.
+  local units=() s u
+  for s in google_workspace phpipam; do
+    [[ -f "$shared/$s.env" ]] || continue
+    u="agent-mcp-${s//_/-}@$user.service"
+    systemctl is-enabled --quiet "$u" 2>/dev/null && units+=("$u")
+  done
+  if (( ${#units[@]} )); then
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] start ${units[*]}"
+    else systemctl start "${units[@]}" >/dev/null 2>&1 || log "WARN: could not start ${units[*]}"; fi
   fi
   return 0
 }
@@ -2904,6 +2924,70 @@ while IFS=$'\t' read -r os_user repos_csv; do
 done < <(jq -r '.accounts[] | select(.tier != "admin" and .code_layout == "workspace") | [.os_user, (if (.repos|length)==0 then "-" else (.repos|join(",")) end)] | @tsv' "$desired_file")
 # --- end emo-jobs ---
 
+# --- t3 user service (2026-12-27) ---
+# Each user's T3 runs as upstream's per-user service t3code.service, whose
+# launcher updates, snapshots and rolls back by itself; the system unit
+# t3-serve@<user> is the old way (docs/architecture/t3-user-service.md).
+# A user whose t3code.service is installed stays on it; a user with t3-serve@
+# enabled stays on that (t3-cutover-user-service moves people across, and
+# --rollback moves them back); anyone else gets the box's default,
+# /etc/t3-serve/service-mode (playbooks/devvm.yml devvm_t3_service).
+T3_USER_SERVICE_LIB="${T3_USER_SERVICE_LIB:-/usr/local/lib/t3-user-service.sh}"
+t3_user_service_available() { [[ -r "$T3_USER_SERVICE_LIB" ]]; }
+if t3_user_service_available; then
+  # shellcheck source=scripts/t3-user-service.sh
+  LOG_TAG=t3-provision . "$T3_USER_SERVICE_LIB"
+fi
+# t3_mode USER: "user" or "system".
+t3_mode() {
+  local u="$1"
+  t3_user_service_available || { echo system; return; }
+  if t3u_installed "$u"; then echo user; return; fi
+  if systemctl is-enabled --quiet "t3-serve@$u.service" 2>/dev/null; then echo system; return; fi
+  t3u_default_mode
+}
+# install_t3_user_service USER PORT: the port drop-in, the user's own
+# ~/.local/bin/t3 and `t3 service install`. For a user already on it, only
+# the drop-in is refreshed and the service started if it is stopped; a changed
+# drop-in waits for the service's next restart (an update), never forces one.
+install_t3_user_service() {
+  local u="$1" port="$2" bin changed
+  if [[ "$DRY_RUN" == 1 ]]; then log "[dry-run] would reconcile the T3 user service of $u (port $port)"; return 0; fi
+  changed="$(t3u_write_dropin "$u" "$port")" || { log "WARN: could not write the T3 drop-in of $u"; return 0; }
+  if t3u_installed "$u"; then
+    [[ "$changed" == changed ]] && t3u_ctl "$u" daemon-reload >/dev/null 2>&1
+    t3u_ctl "$u" is-active --quiet "$T3U_UNIT" || t3u_ctl "$u" start "$T3U_UNIT" >/dev/null 2>&1 \
+      || log "WARN: t3code.service of $u did not start (systemctl --user -M $u@ status t3code)"
+    t3u_install_cli "$u" "$(t3u_cli "$u")" || true
+    return 0
+  fi
+  # A new user: stage the newest stable release (no service yet, so this only
+  # downloads it), then install the launcher and the service.
+  bin="$(t3u_staged "$u" "")"
+  if [[ -z "$bin" ]]; then
+    t3u_as "$u" /usr/bin/t3 update --yes --channel stable --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 || true
+    bin="$(t3u_staged "$u" "")"
+  fi
+  [[ -n "$bin" ]] || { log "WARN: no staged t3 release for $u; T3 not installed"; return 0; }
+  t3u_install_cli "$u" "$bin" || log "WARN: 't3 install' failed for $u"
+  t3u_as "$u" "$(t3u_cli "$u")" service install --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 \
+    && log "installed the T3 user service for $u" || log "WARN: 't3 service install' failed for $u"
+}
+# stop_t3 USER: a parked user, or t3_serve: false. Stopped, not uninstalled,
+# so unparking brings back the same instance.
+stop_t3() {
+  local u="$1"
+  run systemctl disable --now "t3-serve@$u.service" >/dev/null 2>&1 || true
+  # `t3 serve` exits 130 (SIGINT) when stopped and the unit does not declare
+  # that as success, so a clean stop still lands the unit in `failed` and
+  # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
+  run systemctl reset-failed "t3-serve@$u.service" >/dev/null 2>&1 || true
+  if t3_user_service_available && t3u_installed "$u"; then
+    run systemctl --user -M "$u@" disable --now t3code.service >/dev/null 2>&1 || true
+  fi
+}
+# --- end t3 user service ---
+
 # --- t3-snapshot (disposable devvm, 2026-11-11) ---
 # t3_restore_before_serve USER: on a rebuilt devvm, put the user's newest T3
 # snapshot back before the serve first starts (scripts/t3-restore-state.sh).
@@ -2924,7 +3008,8 @@ t3_restore_before_serve() {
 }
 # --- end t3-snapshot ---
 
-# 5) per-user .env (sticky port) + enable t3-serve@
+# 5) per-user .env (sticky port) + start the user's T3: the user service, or
+#    t3-serve@ for a user still on it (t3_mode)
 while IFS=$'\t' read -r os_user port; do
   envf="$ENVDIR/$os_user.env"
   env_set "$envf" T3_PORT "$port"
@@ -2939,12 +3024,8 @@ while IFS=$'\t' read -r os_user port; do
     # on this shared box; stop it (not just skip) so an already-running instance
     # actually goes away. The .env, sticky port and state are left alone, so
     # unparking restores the same instance on the same port.
-    run systemctl disable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    # `t3 serve` exits 130 (SIGINT) when stopped and the unit does not declare
-    # that as success, so a clean stop still lands the unit in `failed` and
-    # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
-    run systemctl reset-failed "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    log "t3-serve DISABLED for $os_user (roster parked: true or t3_serve: false)"
+    stop_t3 "$os_user"
+    log "T3 server DISABLED for $os_user (roster parked: true or t3_serve: false)"
     continue
   fi
   # --- session-store (disposable devvm, 2026-11-11) ---
@@ -2957,7 +3038,12 @@ while IFS=$'\t' read -r os_user port; do
   if id "$os_user" >/dev/null 2>&1 && ! t3_restore_before_serve "$os_user"; then continue; fi
   # --- end t3-snapshot ---
   id "$os_user" >/dev/null 2>&1 && install_t3_defaults "$os_user"
-  id "$os_user" >/dev/null 2>&1 && run systemctl enable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
+  id "$os_user" >/dev/null 2>&1 || continue
+  if [[ "$(t3_mode "$os_user")" == user ]]; then
+    install_t3_user_service "$os_user" "$port"
+  else
+    run systemctl enable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
+  fi
 done < <(jq -r '.ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
 # 5c) per-user playwright-mcp (ALL tiers incl. admin): write the sticky
@@ -3123,6 +3209,12 @@ if [[ -s "$applied_snapshot" ]]; then
     for unit in "${cut_units[@]}"; do
       run systemctl disable --now "$unit" >/dev/null 2>&1 || true
     done
+    # The T3 user service: uninstalled (the unit file only; ~/.t3 is kept), so
+    # a person added back gets it reinstalled by step 5.
+    if t3_user_service_available && t3u_installed "$gone"; then
+      log "cut: $gone — t3 service uninstall"
+      [[ "$DRY_RUN" == 1 ]] || t3u_as "$gone" "$(t3u_cli "$gone")" service uninstall --base-dir "$(t3u_home "$gone")/.t3" >/dev/null 2>&1 || true
+    fi
     run passwd -l "$gone" >/dev/null 2>&1 || true
     log "cut: $gone done — account, home, clones, ports and Vault backups all kept"
   done

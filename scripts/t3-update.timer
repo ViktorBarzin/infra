@@ -1,0 +1,10 @@
+[Unit]
+Description=Check every 15 minutes for a newer stable T3 for each user
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

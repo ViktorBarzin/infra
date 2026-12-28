@@ -62,6 +62,10 @@ locals {
     # KubeletCrashLoopBackOffMax, is BETA and on by default in 1.35 and is
     # deliberately not named in featureGates; see kubelet_declared.
     crashLoopBackOff = { maxContainerRestartPeriod = "60s" }
+    # Renew the node Lease every 20 s, not 10 s (Viktor, 2026-12-27). Needs
+    # kube-controller-manager's --node-monitor-grace-period at 100 s
+    # (leader-election-tuning.tf); see the playbook's comment on this key.
+    nodeLeaseDurationSeconds = 80
   }
 }
 

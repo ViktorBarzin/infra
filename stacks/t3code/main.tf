@@ -25,7 +25,8 @@ resource "kubernetes_namespace" "t3code" {
 
 # === Each user's T3 host ======================================================
 # Every lobby user's Claude sessions are hosted by their own `t3 serve`
-# (t3-serve@<user> on the DevVM, 10.0.10.10), and each user has their own host
+# (t3code.service in that user's systemd on the DevVM, 10.0.10.10; the
+# Service name t3-serve-<user> below predates it), and each user has their own host
 # in front of it: t3.viktorbarzin.me for wizard, t3-<user>.viktorbarzin.me for
 # everyone else. The hosts, ports and owners come from roster.yaml (t3_host,
 # t3_port, authentik_user); a row gets a host only when it has both fields.
