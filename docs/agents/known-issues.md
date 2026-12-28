@@ -26,5 +26,5 @@ Merged here on 2026-11-09 from the old `.claude/reference/known-issues.md`. The 
 
 - ha-london Uptime Kuma monitor down: Home Assistant London runs on a Raspberry Pi outside the cluster.
 - PVFillingUp for navidrome-music: a Synology NAS volume with a 95% threshold; expected.
-- CrowdSec Helm release in `pending-upgrade`: covered above; the `helm-unstick` CronJob clears it.
+- CrowdSec Helm release in `pending-upgrade`: covered above; `scripts/helm-unstick` clears it in the next infra apply run.
 - Node resource usage above 80%: a warning only; overcommit is by design (2x LimitRange ratio).
