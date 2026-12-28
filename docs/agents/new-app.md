@@ -102,19 +102,17 @@ same name with underscores.
    `no forgejo remote`. Make a throwaway HTTPS clone with the remote named
    `forgejo` and Viktor's token from `~/.git-credentials` in its URL, pass
    it as `--clone`, and delete it afterwards.
-7. Routing and deploy rights: the script prints the app's Woodpecker repo
-   id. Add `"<id>"` to the `woodpecker_api_token` list in `ci_repo_secrets`
-   (`stacks/woodpecker/main.tf`), or a push starts no build, and
-   `"<id>" = "<slug>"` to `ci_deploy_repos` in
-   `stacks/woodpecker/repo-accounts.tf`, or the deploy step runs with no
-   rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
-   ends. The stack reads the git-crypt key from the common git dir, so a
-   `homelab work` worktree applies it as well as the main checkout.
-   The apply only lists the token for the repo; the `vault-woodpecker-sync`
-   CronJob copies it into Woodpecker every 6 hours, and until then a push
-   fails with `secret "woodpecker_api_token" not found`. Run it once after
-   the apply: `kubectl -n woodpecker create job
-   --from=cronjob/vault-woodpecker-sync vws-<slug>`, then delete the Job.
+7. Routing and deploy rights: add `viktor/<slug>` to
+   `stacks/ci-route/repos.txt`, or a push starts no build; the ci-route
+   service reads the list again once the ci-route stack applies. The
+   template's `build.yml` on `master` is ci-route's default, so the app needs
+   no `.ci-route.yml` (`docs/runbooks/ci-route.md`, "Add a repo"). The script
+   prints the app's Woodpecker repo id: add `"<id>" = "<slug>"` to
+   `ci_deploy_repos` in `stacks/woodpecker/repo-accounts.tf`, or the deploy
+   step runs with no rights (`docs/agents/ci-cd.md`). Apply ci-route and
+   woodpecker before the first build ends. The stacks read the git-crypt key
+   from the common git dir, so a `homelab work` worktree applies them as well
+   as the main checkout.
 8. First build: check that GitHub registered the workflow,
    `gh api repos/ViktorBarzin/<slug>/actions/workflows --jq .total_count`.
    On a new mirror it can stay 0, and then ci-route's dispatch answers 404

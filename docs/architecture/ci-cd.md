@@ -866,9 +866,11 @@ in, and the penalties include disabled repos and account suspension.
 
 ### ci-route (plan 2026-12-27, unit 4)
 
-ci-route replaces the relay pipelines below: one always-on service that a
-Forgejo webhook calls, with no pod per push (the relays cost about 200 pods
-and 200k node-disk writes a day). Stack `stacks/ci-route`, code `ci/route/`,
+ci-route replaced the relay pipelines below on 2026-12-28: one always-on
+service that a Forgejo webhook calls, with no pod per push (the relays cost
+about 200 pods and 200k node-disk writes a day). A repo joins with one line
+in `stacks/ci-route/repos.txt` and needs no Woodpecker pipeline or token to
+build. Stack `stacks/ci-route`, code `ci/route/`,
 runbook `docs/runbooks/ci-route.md`.
 
 - **Trigger.** One Forgejo system webhook (`restapi_object.forgejo_push_hook`,
@@ -922,25 +924,25 @@ runbook `docs/runbooks/ci-route.md`.
   the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
   (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
   matches its pods. Infra's own copy (`.woodpecker/gha-runner.yml`, repo 1)
-  serves the relays until the cut-over.
-- **Dry run.** While `local.dry_run` is on the service decides and logs every
-  route (`would-hosted`, `would-homelab`, `would-already-building`) and the
-  relays still build. It reads GitHub with `github_ci_token` until the
-  per-owner fine-grained tokens exist.
+  served the relays and goes with `.woodpecker/ci-route.yml` (runbook,
+  cut-over step 7).
+- **Dry run.** While `local.dry_run` is on, the service decides and logs every
+  route (`would-hosted`, `would-homelab`, `would-already-building`) and
+  dispatches nothing. It is off since 2026-12-28.
 
 ### Routing builds through Woodpecker (plan 2026-11-26)
 
-ci-route (above) replaces the relay half of this. Until its cut-over the
-relays below still start every build.
+ci-route (above) replaced the relay half of this on 2026-12-28. The minutes
+gate and the homelab runner below are what its routes still do.
 
+The approved plan `docs/plans/2026-11-26-gha-quota-fallback.md` starts every
+repo's GitHub workflows from the homelab, and picks GitHub's runners or the
+homelab's at run time:
 
-The approved plan `docs/plans/2026-11-26-gha-quota-fallback.md` makes
-Woodpecker start every repo's GitHub workflows, and pick GitHub's runners or
-the homelab's at run time:
-
-- each repo's `.woodpecker/build.yml` runs `ci-route --request <workflow>`
-  (infra-ci image, source `ci/route/ci_route.py`) once per workflow a push
-  would start, which starts the infra pipeline `.woodpecker/ci-route.yml`;
+- the ci-route service routes each workflow a push starts
+  (`ci_route.route`, source `ci/route/ci_route.py`); until 2026-12-28 each
+  repo's relay `.woodpecker/build.yml` ran `ci-route --request <workflow>`,
+  which started the infra pipeline `.woodpecker/ci-route.yml`;
 - a public repo, or a private repo under 1,950 private minutes this month,
   dispatches the workflow with `runner=ubuntu-latest`;
 - otherwise, or when GitHub refuses the job for billing, it dispatches with
@@ -1034,20 +1036,22 @@ the $0 budget blocks hosted ones.
 
 The infra pipelines use `github_ci_token` in Vault `secret/ci/global`, a copy
 of `secret/viktor` `github_pat`. Viktor chose to reuse it on 2026-11-26. It
-has every scope, so only infra's own pipelines read it. A migrated repo gets
-only `woodpecker_api_token`. Rotate both Vault copies together.
+has every scope, so only infra's own pipelines read it. Rotate both Vault
+copies together.
 
 `ci-route --repo` and gha-runner's `RUNNER_REPO` take a bare name, which means
-`ViktorBarzin/<name>`, or `owner/name` for a repo of another owner. Wrongmove
-(`immovika/realestate-crawler`, Woodpecker repo 7) passes `--repo
-immovika/realestate-crawler`. The minutes gate counts the private minutes of
-the repo's owner: ViktorBarzin's for a bare name, the organisation's for
-`owner/name` (`/orgs/<owner>/settings/billing/usage`), since each owner has
-its own 2,000 free minutes. Until 2026-12-27 the gate read only ViktorBarzin's
+`ViktorBarzin/<name>`, or `owner/name` for a repo of another owner. The
+minutes gate counts the private minutes of the repo's owner: ViktorBarzin's
+for a bare name, the organisation's for `owner/name`
+(`/orgs/<owner>/settings/billing/usage`), since each owner has its own 2,000
+free minutes. Wrongmove (`immovika/realestate-crawler`, Woodpecker repo 7)
+was the one routed repo of another owner. It has no Forgejo repo for the
+ci-route service to hear, so since 2026-12-28 its `web/` workflows start on
+their own GitHub push triggers, on GitHub's runners and immovika's minutes,
+with no homelab fallback. Until 2026-12-27 the gate read only ViktorBarzin's
 figure, so the crawler forced `--force-homelab` and wrote 140 GB to node disks
 in 14 days while immovika had used 43 of its minutes (ADR-0002, amendment of
-2026-12-27). `github_ci_token` has admin on that repo and can read immovika's
-billing (checked 2026-12-27), which dispatching, JIT runners and the gate need.
+2026-12-27).
 
 A workflow that can build only on GitHub's runners is routed
 `--hosted-only` (`ROUTE_FORCE=hosted-only`): ci-route dispatches it to GitHub
@@ -1061,7 +1065,7 @@ builds on the devvm when ci-route says no (tv ADR
 ci-route service's `POST /route` directly, and `not-routed` is the no.
 
 Not every route request comes from a push. tv's `server-image.yml` has no
-step in tv's `.woodpecker/build.yml` since 2026-12-27: `homelab deploy tv
+rule in tv's `.ci-route.yml` (no relay step before it, since 2026-12-27): `homelab deploy tv
 --server` asks the ci-route service's `POST /route` for it (no force, so
 the minutes gate applies; before homelab v0.89, through the infra
 `ci-route` pipeline) when a release needs an image, then waits for the
@@ -1097,10 +1101,10 @@ Woodpecker or GitHub does not answer this check, the route logs it and
 dispatches as before.
 
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
-with it: app-stack's template (and so viktor/app-template) has no push trigger and
-ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and
-prints the `woodpecker_api_token` mapping step. A repo's push starts no build
-until its Woodpecker id is in that mapping.
+with it: app-stack's template (and so viktor/app-template) has no push trigger,
+and `scripts/offinfra-onboard` runs the codemod, which writes the push filters
+to `.ci-route.yml`, and prints the `repos.txt` line to add. A repo's push
+starts no build until it is listed in `stacks/ci-route/repos.txt`.
 
 To see where the minutes go:
 
