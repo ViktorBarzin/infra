@@ -1691,21 +1691,8 @@
          | selectattr('roleid', 'equalto', item.0.role) | list | length) == 0
       tags: workers-tf
 
-    # cicustom user data must sit on a storage with the snippets content type;
-    # the Flatcar workers' Ignition config is such a snippet.
-    - name: Read the local storage's content types
-      ansible.builtin.command: pvesh get /storage/local --output-format json
-      register: pve_local_storage
-      changed_when: false
-      check_mode: false
-      tags: workers-tf
-
-    - name: The local storage holds snippets
-      ansible.builtin.command: >-
-        pvesm set local --content
-        {{ ((pve_local_storage.stdout | from_json).content.split(',') + ['snippets']) | unique | join(',') }}
-      when: "'snippets' not in (pve_local_storage.stdout | from_json).content.split(',')"
-      tags: workers-tf
+    # The stack uploads the Flatcar workers' Ignition configs as snippets on
+    # `local`; "storage content types" below lists `snippets` for it.
 
     # ---- Infra (stacks/infra-map) read-only token --------------------------
     # Infra draws the Proxmox guests with their NICs and Bridges. Its token
@@ -1781,11 +1768,16 @@
       tags: infra-map
 
     # ---- storage content types --------------------------------------------
+    # This task is the one owner of `local`'s content list; a second task that
+    # edits it fights this one on every run.
     # `local` also holds `import` content (raw/qcow2 disk images) since
     # 2026-11-03, so stacks/opnsense can upload the OPNsense nano image over
     # the API and attach it with import_from. The alternative, a compressed
     # image through file_id, needs the bpg provider to SSH in as a
     # root-equivalent user, which the stack's scoped token avoids (ADR-0038).
+    # `snippets` since 2026-12-28: stacks/k8s-flatcar-workers uploads each
+    # worker's Ignition config as a snippet, and the provider refuses the
+    # upload to a storage without that content type.
     - name: Read the content types of the local storage
       ansible.builtin.shell: >-
         awk '/^dir: local$/{f=1;next} f&&/^[[:space:]]+content /{print $2;exit} /^[^[:space:]]/{f=0}' /etc/pve/storage.cfg
@@ -1794,9 +1786,9 @@
       check_mode: false
       tags: storage-content
 
-    - name: local storage accepts vztmpl, backup, iso and import content
-      ansible.builtin.command: pvesm set local --content vztmpl,backup,iso,import
-      when: (local_content.stdout.split(',') | sort) != (['vztmpl', 'backup', 'iso', 'import'] | sort)
+    - name: local storage accepts vztmpl, backup, iso, import and snippets content
+      ansible.builtin.command: pvesm set local --content vztmpl,backup,iso,import,snippets
+      when: (local_content.stdout.split(',') | sort) != (['vztmpl', 'backup', 'iso', 'import', 'snippets'] | sort)
       tags: storage-content
 
     # ---- outgoing mail --------------------------------------------------------
