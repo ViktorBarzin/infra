@@ -13,9 +13,9 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 
 | Setting | Where | Now |
 |---|---|---|
-| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | on: the relay pipelines still build |
+| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | off: the service dispatches; relays not yet removed are stopped from building twice by the already-building check |
 | Repos that build | `stacks/ci-route/repos.txt` | the 52 repos that had a relay with a GitHub mirror |
-| GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | empty; the dry run reads with `secret/ci/global` `github_ci_token` |
+| GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | `github_token_viktorbarzin` set (fine-grained, no expiry); every listed repo mirrors to ViktorBarzin, so `github_token_immovika` stays empty |
 | Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | set; starts repo 621 and gets 404 on repos 1 and 82 |
 
 ## What happened to a commit
