@@ -111,7 +111,7 @@ _Avoid_: gpu-workload priority; assuming it protects VRAM.
 ### Workstation (multi-user devvm)
 
 **devvm**:
-The dev VM (`10.0.10.10`), a non-cluster VM on the **PVE host** that hosts each person's Claude Code coding environment (the `t3-serve@<user>` and terminal-lobby sessions). Not a **Node** (it isn't in the cluster).
+The dev VM (`10.0.10.10`), a non-cluster VM on the **PVE host** that hosts each person's Claude Code coding environment (each user's T3 server, `t3code.service`, and terminal-lobby sessions). Not a **Node** (it isn't in the cluster).
 _Avoid_: calling it a "Node"; "host" (reserved for the PVE host).
 
 **Workstation**:

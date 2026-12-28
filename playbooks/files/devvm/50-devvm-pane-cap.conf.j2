@@ -5,7 +5,7 @@
 # THAT PANE (`memory.oom.group=0`, so one task — not the pane), which is the
 # spawned build/browser/test run, not the ~0.5 GiB claude above it. That is the
 # ordering we want, and it needs no process-name matching: comm is unreliable
-# here (the claude binary reports its version string `2.1.233`, t3-serve reports
+# here (the claude binary reports its version string `2.1.233`, the T3 server reports
 # `MainThread`), so any regex-based scheme mis-ranks exactly the processes that
 # matter. The kernel ranks by RSS and cannot be fooled that way.
 #
@@ -33,7 +33,7 @@
 # "Failed with result 'oom-kill'" and tore the pane down anyway. With
 # OOMPolicy=continue the same test leaves the pane at "A process of this unit
 # has been killed by the OOM killer" and the session keeps running.
-# Same lesson t3-serve@.service learned on 2026-06-10.
+# Same lesson the T3 server unit learned on 2026-06-10.
 #
 # The [Scope] header below is load-bearing in its own right. It was lost on
 # 2026-09-02 in c61292f7, which rewrote this comment block and took the header

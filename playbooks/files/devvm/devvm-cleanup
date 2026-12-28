@@ -258,25 +258,18 @@ done
 # ------------------------------------------------- t3 state backups --------
 # t3-backup-state writes each daily snapshot gzipped in the same run since
 # 2026-12-05, so nothing here compresses them any more (this job used to read
-# each 5-6 GB copy back from disk to gzip it). Pre-bump copies from
-# t3-safe-restart.sh stay uncompressed; that script keeps the newest 2.
+# each 5-6 GB copy back from disk to gzip it).
 # SQLite rollback journals left behind by an interrupted copy are litter.
 step "t3 state backups"
 # -size -2k: find rounds sizes up to whole KiB, so -1k matched only empty
 # files and left the 1024-byte journals in place.
 find /var/backups/t3-state -name '*-journal' -size -2k -delete 2>/dev/null
-# Pre-bump copies (t3-safe-restart.sh) stay uncompressed: a failed restart
-# restores the newest one at once. A restart takes a fresh copy first, so a
-# copy older than a day is only a manual fallback; gzip it (wizard's was a
-# 3.2 GB .sqlite on 2026-12-27). t3-backup-state's retention counts the .gz.
-find /var/backups/t3-state -name 'state-prebump-*.sqlite' -mtime +0 2>/dev/null \
-  | while read -r f; do ionice -c3 nice gzip -f -- "$f"; done
 
 # ------------------------------------------------------- t3 runtimes -------
 # The t3 launcher unpacks each release into <home>/.t3/runtime/versions/<v>
-# and never removes old ones; root's (smoke tests and t3-mint) held 7 at about
-# 0.5 GB each on 2026-12-27. Keep the T3_RUNTIME_KEEP newest and any a process
-# runs from. /usr/local/lib/t3 is pruned by t3-safe-restart.sh, not here.
+# and never removes old ones; root's (from the retired updater's smoke tests)
+# held 7 at about 0.5 GB each on 2026-12-27. Keep the T3_RUNTIME_KEEP newest
+# and any a process runs from.
 T3_RUNTIME_KEEP="${T3_RUNTIME_KEEP:-2}"
 step "t3 runtimes"
 for vdir in /root/.t3/runtime/versions /home/*/.t3/runtime/versions; do

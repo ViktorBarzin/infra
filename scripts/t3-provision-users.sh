@@ -1833,7 +1833,7 @@ PYEOF
 # IF-ABSENT, per key: a value the user set in T3's Settings is theirs and stays,
 # so a later change here reaches only users who never set that key. The model
 # selection and the Pi provider are each one choice, written whole or not at all.
-# Runs before t3-serve@ starts, so a new server starts with the baseline.
+# Runs before the user's T3 first starts, so a new server starts with the baseline.
 # Best-effort: must return 0 or set -euo pipefail aborts the whole reconcile.
 install_t3_defaults() {
   local user="$1" home dir added
@@ -2926,32 +2926,21 @@ done < <(jq -r '.accounts[] | select(.tier != "admin" and .code_layout == "works
 
 # --- t3 user service (2026-12-27) ---
 # Each user's T3 runs as upstream's per-user service t3code.service, whose
-# launcher updates, snapshots and rolls back by itself; the system unit
-# t3-serve@<user> is the old way (docs/architecture/t3-user-service.md).
-# A user whose t3code.service is installed stays on it; a user with t3-serve@
-# enabled stays on that (t3-cutover-user-service moves people across, and
-# --rollback moves them back); anyone else gets the box's default,
-# /etc/t3-serve/service-mode (playbooks/devvm.yml devvm_t3_service).
+# launcher updates, snapshots and rolls back by itself
+# (docs/architecture/t3-user-service.md).
 T3_USER_SERVICE_LIB="${T3_USER_SERVICE_LIB:-/usr/local/lib/t3-user-service.sh}"
 t3_user_service_available() { [[ -r "$T3_USER_SERVICE_LIB" ]]; }
 if t3_user_service_available; then
   # shellcheck source=scripts/t3-user-service.sh
   LOG_TAG=t3-provision . "$T3_USER_SERVICE_LIB"
 fi
-# t3_mode USER: "user" or "system".
-t3_mode() {
-  local u="$1"
-  t3_user_service_available || { echo system; return; }
-  if t3u_installed "$u"; then echo user; return; fi
-  if systemctl is-enabled --quiet "t3-serve@$u.service" 2>/dev/null; then echo system; return; fi
-  t3u_default_mode
-}
 # install_t3_user_service USER PORT: the port drop-in, the user's own
 # ~/.local/bin/t3 and `t3 service install`. For a user already on it, only
 # the drop-in is refreshed and the service started if it is stopped; a changed
 # drop-in waits for the service's next restart (an update), never forces one.
 install_t3_user_service() {
   local u="$1" port="$2" bin changed
+  t3_user_service_available || { log "WARN: $T3_USER_SERVICE_LIB missing (playbooks/devvm.yml installs it); T3 of $u not reconciled"; return 0; }
   if [[ "$DRY_RUN" == 1 ]]; then log "[dry-run] would reconcile the T3 user service of $u (port $port)"; return 0; fi
   changed="$(t3u_write_dropin "$u" "$port")" || { log "WARN: could not write the T3 drop-in of $u"; return 0; }
   if t3u_installed "$u"; then
@@ -2962,10 +2951,12 @@ install_t3_user_service() {
     return 0
   fi
   # A new user: stage the newest stable release (no service yet, so this only
-  # downloads it), then install the launcher and the service.
+  # downloads it), then install the launcher and the service. npm's `latest`
+  # dist-tag is the stable channel; the npm launcher stages that release in
+  # ~/.t3/runtime/versions before it runs, so `update` then finds it current.
   bin="$(t3u_staged "$u" "")"
   if [[ -z "$bin" ]]; then
-    t3u_as "$u" /usr/bin/t3 update --yes --channel stable --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 || true
+    t3u_as "$u" npx --yes t3@latest update --yes --channel stable --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 || true
     bin="$(t3u_staged "$u" "")"
   fi
   [[ -n "$bin" ]] || { log "WARN: no staged t3 release for $u; T3 not installed"; return 0; }
@@ -2978,11 +2969,6 @@ install_t3_user_service() {
 # so unparking brings back the same instance.
 stop_t3() {
   local u="$1"
-  run systemctl disable --now "t3-serve@$u.service" >/dev/null 2>&1 || true
-  # `t3 serve` exits 130 (SIGINT) when stopped and the unit does not declare
-  # that as success, so a clean stop still lands the unit in `failed` and
-  # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
-  run systemctl reset-failed "t3-serve@$u.service" >/dev/null 2>&1 || true
   if t3_user_service_available && t3u_installed "$u"; then
     run systemctl --user -M "$u@" disable --now t3code.service >/dev/null 2>&1 || true
   fi
@@ -3009,8 +2995,7 @@ t3_restore_before_serve() {
 }
 # --- end t3-snapshot ---
 
-# 5) per-user .env (sticky port) + start the user's T3: the user service, or
-#    t3-serve@ for a user still on it (t3_mode)
+# 5) per-user .env (sticky port) + start the user's T3 user service
 while IFS=$'\t' read -r os_user port; do
   envf="$ENVDIR/$os_user.env"
   env_set "$envf" T3_PORT "$port"
@@ -3040,11 +3025,7 @@ while IFS=$'\t' read -r os_user port; do
   # --- end t3-snapshot ---
   id "$os_user" >/dev/null 2>&1 && install_t3_defaults "$os_user"
   id "$os_user" >/dev/null 2>&1 || continue
-  if [[ "$(t3_mode "$os_user")" == user ]]; then
-    install_t3_user_service "$os_user" "$port"
-  else
-    run systemctl enable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-  fi
+  install_t3_user_service "$os_user" "$port"
 done < <(jq -r '.ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
 # 5c) per-user playwright-mcp (ALL tiers incl. admin): write the sticky
@@ -3123,13 +3104,7 @@ while IFS=$'\t' read -r os_user session_viewer; do
   install_session_viewer "$os_user" "$session_viewer"
 done < <(jq -r '.accounts[] | [.os_user, (.session_viewer|tostring)] | @tsv' "$desired_file")
 
-# 5b) machine-wide (once, not per-user): keep the t3 gated nightly TRACKER timer enabled (it
-#     follows t3@nightly daily, gated; see t3-autoupdate.sh / docs/runbooks/t3-version-bump.md).
-#     NEVER --now: the tracker installs a NEW build + migrates DBs + restarts serves, so firing
-#     a missed run mid-day with users active is exactly the 2026-06-09 shape. `enable` (no --now)
-#     just arms the 04:00 schedule (the timer also dropped Persistent=true so a boot can't fire a
-#     missed bump). A new box gets its first t3 from playbooks/devvm.yml (t3-autoupdate first install), not here.
-run systemctl enable t3-autoupdate.timer >/dev/null 2>&1 || true
+# 5b) machine-wide (once, not per-user):
 #     tmux session persistence: periodic snapshot + boot-time restore (reboot
 #     survival for users' named claude sessions). Safe to --now: save is a
 #     read-only snapshot; restore is per-session idempotent.
@@ -3203,7 +3178,7 @@ if [[ -s "$applied_snapshot" ]]; then
     # its output to /dev/null (systemctl is noisy about units that were never
     # enabled), which would take the dry-run echo with it — and a dry run that
     # cannot show what it would do is not worth having.
-    cut_units=("t3-serve@$gone.service" "playwright-mcp@$gone.service"
+    cut_units=("playwright-mcp@$gone.service"
                "playwright-snapshot-refresh@$gone.timer" "claude-auth-sync@$gone.timer"
                "tl-t3-sync@$gone.service")
     log "cut: $gone left the roster — disable ${cut_units[*]}; passwd -l $gone (data untouched)"

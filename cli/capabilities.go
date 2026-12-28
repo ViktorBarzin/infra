@@ -542,7 +542,7 @@ func capabilities() []capability {
 				"who is reading", "who is writing", "writing to the disk", "devvm disk", "space"},
 			Detail: []string{
 				"When: node_filesystem_avail_bytes for the free-space curve; a slope change dates the writer.",
-				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, t3-serve@<user>, docker, system units);",
+				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, which hold each user's T3, docker, system units);",
 				"        cgroup_io_read_ios_total for who reads. devvm_io_guard_* and the guard's journal,",
 				"        {job=\"devvm-journal\", unit=\"devvm-io-guard.service\"}, show clamps and what it stopped.",
 				"Then size only the one directory that writer owns: du -sh <dir>. A du over a home takes",

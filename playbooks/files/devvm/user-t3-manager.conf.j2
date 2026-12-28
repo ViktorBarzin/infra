@@ -12,7 +12,8 @@ RequiresMountsFor=/home/{{ item }}/.t3/userdata /home/{{ item }}/.t3/runtime
 # needs time to end its agents and close the database cleanly. This file is
 # named zz- so it sorts, and applies, after timeout.conf.
 TimeoutStopSec=120
-# The score t3-serve@ ran at, so T3 is no likelier an OOM victim than before.
+# The score T3 has always run at, so T3 is no likelier an OOM victim than
+# other system services.
 # The manager's own default for its services stays 200 (tmux panes).
 OOMScoreAdjust=0
 # io joins cpu, memory and pids, so T3's server/agents split can cap agents.

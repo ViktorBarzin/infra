@@ -125,7 +125,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.service }} cannot reach {{ $labels.user }}'s T3: every call in the last 15m failed"
-          description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server on the devvm: sudo systemctl --user -M {{ $labels.user }}@ status t3code (t3-serve@{{ $labels.user }} for a user not on the T3 user service). If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
+          description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server on the devvm: sudo systemctl --user -M {{ $labels.user }}@ status t3code. If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
       # The lobby's T3 mode (terminal-lobby spec 002-t3-mode) shows a
       # user's T3 inside the lobby pane, in an iframe. When the pane does
       # not load, the browser reports it and tmux-api counts it as

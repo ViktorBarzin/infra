@@ -39,7 +39,7 @@ groups:
           severity: critical
         annotations:
           summary: "devvm is not being scraped — the shared workstation may be down"
-          description: "Every Claude session, t3-serve and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
+          description: "Every Claude session, T3 server and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
       - alert: DevvmRootDiskFillingFast
         # The devvm's root filesystem fills in bursts: on 2026-12-26 it
         # went from 48 to 22 GB free in 6 hours of agent builds, and on

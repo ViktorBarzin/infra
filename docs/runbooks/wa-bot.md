@@ -24,7 +24,7 @@ flowchart LR
   T --> B["wa-bot pod"]
   B -->|"Bearer, Caller 'whatsapp'"| A["terminal-api: agent-api /v1,<br/>session-events /prompt/ /cancel/ /keys/"]
   B -->|"Bearer, Caller 'whatsapp'"| C["terminal-api: agent-api POST /mcp"]
-  C --> D["wizard's T3 (t3-serve@wizard)"]
+  C --> D["wizard's T3 (t3code.service)"]
   B -->|"replies"| M
 ```
 

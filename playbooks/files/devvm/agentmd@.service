@@ -15,7 +15,7 @@ Group=%i
 Environment=HOME=/home/%i
 Environment=PATH=/usr/local/bin:/usr/bin:/bin:/home/%i/.local/bin
 EnvironmentFile=/etc/agentmd/%i.env
-# Same optional long-lived Claude token t3-serve@ uses, for analysis runs.
+# Same optional long-lived Claude token T3 uses, for analysis runs.
 EnvironmentFile=-/home/%i/.config/claude-auth-sync/claude-oauth.env
 WorkingDirectory=/home/%i
 # Readable only by this service, never written into the user's home.
@@ -24,7 +24,7 @@ ExecStart=/usr/local/bin/agentmd serve --proxy-secret-file ${CREDENTIALS_DIRECTO
 Restart=on-failure
 RestartSec=5
 # Probes and analysis start claude and codex children. Cap them like
-# t3-serve@: straight to OOM at the cap, no swap, and a killed child does not
+# T3's server: straight to OOM at the cap, no swap, and a killed child does not
 # take the server down with it.
 MemoryHigh=infinity
 MemoryMax=4G

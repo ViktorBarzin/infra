@@ -193,7 +193,7 @@ ok "attributes are copied into the tmux session" grep -qx "set-environment OTEL_
 : > "$TMUX_LOG"
 PATH="$tmp/bin:$PATH" TMUX_LOG="$TMUX_LOG" sh -c 'unset TMUX; . "$0"' "$ATTRS"
 no "outside tmux nothing is copied" test -s "$TMUX_LOG"
-ok "T3 sessions carry the OS user" grep -q 'OTEL_RESOURCE_ATTRIBUTES=.*os.user=%i' "$DIR/../playbooks/files/devvm/t3-serve-otel.conf"
+ok "T3 sessions carry the OS user" grep -q 'OTEL_RESOURCE_ATTRIBUTES=.*os.user=%u' "$DIR/../playbooks/files/devvm/t3code-devvm.conf.j2"
 
 echo "agent-pool provisioning: $pass passed, $fail failed"
 (( fail == 0 ))

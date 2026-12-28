@@ -14,7 +14,7 @@ wizard (`:3773`), `t3-<user>.viktorbarzin.me` for everyone else. From October
 T3 threads over each user's T3 MCP endpoint instead. The probe's `t3serve` leg
 times wizard's `t3 serve`, so it describes the server wizard's browser is
 connected to; for another user's server, read that user's `t3-dispatch` lines
-and `t3-serve@<user>` in the devvm journal.
+in the devvm journal and their server log, `{job="devvm-t3", user="<user>"}`.
 
 ## 1. Check the probe (first stop)
 
@@ -75,7 +75,7 @@ row that matches wins:
 | cause | set when | check |
 |---|---|---|
 | `error` | the owner's row has no `t3.url` (tmux-api and the frontend from different installs), or the frame fired `error`, which browsers rarely do for a cross-origin frame | `dpkg -s terminal-lobby`, the browser console in the lobby |
-| `timeout` | the frame did not fire `load` within 10 s: the request hung | `t3-serve@<user>`, `t3-dispatch`, `T3ProbeLegDown`, then the user's network |
+| `timeout` | the frame did not fire `load` within 10 s: the request hung | the user's `t3code.service`, `t3-dispatch`, `T3ProbeLegDown`, then the user's network |
 
 A row whose tmux-api MCP poll failed (`t3.stale`) counts nothing here: the pane
 shows a note with Retry above a frame that still works, and
@@ -90,9 +90,10 @@ and `T3PaneContractChanged` show those.
 When `T3PaneContractChanged` fires after a T3 release:
 
 1. Open T3 in the lobby pane and check what fails.
-2. Stop further T3 releases: `sudo touch /etc/t3-autoupdate.freeze`
-   (`t3-version-bump.md`).
-3. Roll back or adapt the ingress (`stacks/t3code`, the `t3-frame-headers`
+2. Stop further T3 releases: `sudo systemctl stop t3-update.timer`
+   (`t3-user-service.md`).
+3. Move users back to the previous release (as the user,
+   `~/.local/bin/t3 update --allow-downgrade <version>`) or adapt the ingress (`stacks/t3code`, the `t3-frame-headers`
    middleware) or the lobby's deep link to the new release.
 
 ## 1b. Connection logs in Loki (passive, always-on — catch a real drop)
@@ -111,9 +112,9 @@ for hours); the client's 20s heartbeat watchdog reconnects on any break.
 `cause` on the dispatch `ws close` line:
 - **`downstream_closed`** — client / Cloudflare / Traefik tore the socket down
   (`context canceled`). Short `dur_ms` = client watchdog firing → a **last-mile /
-  network-quality** drop (or CF/tunnel blip); t3-serve was fine.
+  network-quality** drop (or CF/tunnel blip); the T3 server was fine.
 - **`upstream_closed`** — the user's `t3 serve` closed/reset (reset by peer / EOF
-  / refused) → t3-serve stall/restart/OOM.
+  / refused) → T3 server stall/restart/OOM.
 - **`graceful`** — clean close from either side (e.g. the client watchdog's
   `disconnect()` after a >20s heartbeat gap). Cross-check `dur_ms`: a ~20s+
   graceful close with no devvm pressure spike (§3) is a heartbeat-timeout whose
@@ -128,7 +129,8 @@ Triage query (Grafana Explore → Loki) — every short t3 socket in a window:
 
 Line the timestamp up against `{job="traefik"}` (duration + edge IP) and
 `{job="cloudflared"}` (CF-side close) for the same second to localise the layer.
-devvm journald (incl. `t3-serve@<user>`) ships via `scripts/devvm-promtail.*`.
+devvm journald ships via `scripts/devvm-promtail.*`, and each user's T3
+server log (`~/.t3/userdata/logs/boot-service.log`) as `{job="devvm-t3"}`.
 
 ## 2. Server-side log recipe (per-event forensics)
 
@@ -146,8 +148,9 @@ journalctl -u t3-dispatch --since "6 hours ago" \
   | grep -oE '^.* [0-9:]+ http: proxy error: context canceled' \
   | awk '{print $6}' | sort | uniq -c | awk '$1>=5'
 
-# serve-side starvation markers (git taking >5s = devvm frozen):
-journalctl -u t3-serve@<user> --since "6 hours ago" | grep "timed out"
+# serve-side starvation markers (git taking >5s = devvm frozen); the T3
+# server logs to a file, not the journal:
+grep "timed out" ~<user>/.t3/userdata/logs/boot-service.log
 
 # tunnel-side: cloudflared pod restarts + per-connection events
 kubectl -n cloudflared get pods
@@ -158,7 +161,7 @@ kubectl -n cloudflared logs <pod> --since=6h | grep -E "ERR|reconnect"
 
 devvm node_exporter is scraped as job `devvm` (since 2026-06-10). The known
 high-frequency drop mechanism is **memory+IO pressure on devvm**: agent
-processes live inside `t3-serve@<user>`'s cgroup; a runaway agent swap-thrashes
+processes live inside the user's `t3code.service` cgroup; a runaway agent swap-thrashes
 the spinning root disk and freezes the box in multi-10s windows — every
 connected client's watchdog fires at once (2026-06-10: a 10.8G agent → global
 OOM → 8.5min hard outage).
@@ -169,15 +172,16 @@ rate(node_pressure_memory_stalled_seconds_total{instance="devvm"}[5m])
 node_memory_SwapFree_bytes{instance="devvm"}
 ```
 
-Guardrails in place (2026-06-10, hardened 2026-07-02; `scripts/t3-serve@.service`):
-per-unit `MemoryMax=16G`, `MemorySwapMax=0`, `OOMPolicy=continue`, and
+Guardrails in place (2026-06-10, hardened 2026-07-02; today in
+`playbooks/files/devvm/t3code-devvm.conf.j2`): per-unit `MemoryMax` (16G then,
+20G since 2026-12-27), `MemorySwapMax=0`, `OOMPolicy=continue`, and
 `MemoryHigh=infinity` — deliberately NO soft throttle band. With swap=0, a hog
 plateauing between high and max never OOMs and the kernel high-throttle stalls
-the whole unit: a 12.3G agent `ugrep` livelocked t3-serve@wizard for ~50min on
+the whole unit: a 12.3G agent `ugrep` livelocked wizard's T3 server for ~50min on
 2026-07-02 (signature: probe `t3serve` leg `Connection reset by peer`, dispatch
 `proxy error: context canceled`, server D-state in `mem_cgroup_handle_over_high`,
 `ss` backlog on the serve port; fix: SIGKILL the hog — the D-state is killable).
-A runaway agent now OOMs alone at 16G inside the cgroup instead of throttling
+A runaway agent now OOMs alone at the cap inside the cgroup instead of throttling
 the WS server with it. Post-mortem addendum:
 `docs/post-mortems/2026-06-22-devvm-mem-io-overload-containment.md`.
 

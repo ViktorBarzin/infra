@@ -280,7 +280,7 @@ fired for exactly 15m on all 24 of its occurrences (its window was `[15m]`).
 Fix: make the window longer than the interval between the events it detects, so a
 recurring condition is one continuous alert. `KernelOOMKiller` went `[5m]` →
 `[2h]` (spanned an hourly OOM loop), `WorkstationClaudeAuthInvalid` `[15m]` →
-`[7h]` (spans the ~6h per-user sync timer), `T3AutoUpdateRolledBack` → `[12h]`.
+`[7h]` (spans the ~6h per-user sync timer).
 
 **Threshold rules (Prometheus).** A value sitting near its threshold crosses it
 repeatedly. Fix: `keep_firing_for`, which holds the alert firing after the

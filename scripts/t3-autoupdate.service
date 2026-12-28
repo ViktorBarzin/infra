@@ -1,8 +1,0 @@
-[Unit]
-Description=Enforce pinned t3 version (health-checked, idle-only restart)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/t3-autoupdate

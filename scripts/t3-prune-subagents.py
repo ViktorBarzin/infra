@@ -51,11 +51,11 @@ def log(msg):
 
 
 def update_lock_busy(wait_s):
-    """True if the update lock stays held for wait_s seconds. t3-autoupdate,
-    t3-migrate-idle and maintenance jobs hold it while the serve may stop or
-    migrate. t3-watchdog holds it for a few seconds every minute, so wait
-    rather than skip. Only checked at the start: the lock is not held during
-    the deletes, so the watchdog and updater are never blocked by this job."""
+    """True if the maintenance lock stays held for wait_s seconds. A person
+    holds it while a user's T3 is stopped or moved (docs/runbooks/
+    devvm-t3-data.md). t3-watchdog holds it for a few seconds every minute,
+    so wait rather than skip. Only checked at the start: the lock is not held
+    during the deletes, so the watchdog is never blocked by this job."""
     try:
         fd = os.open(LOCK, os.O_RDONLY)
     except FileNotFoundError:

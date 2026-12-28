@@ -49,7 +49,7 @@ Success writes no secrets to the journal. The user's private log records `OK` in
 A roster member who has a devvm account but does not use Claude here should carry
 `claude_auth: false` in `scripts/workstation/roster.yaml`. If they are not using
 the devvm **at all**, prefer `parked: true` instead — it covers this timer plus
-`t3-serve@`, `playwright-mcp@` and `playwright-snapshot-refresh@`, which otherwise
+their T3 (`t3code.service`), `playwright-mcp@` and `playwright-snapshot-refresh@`, which otherwise
 keep running for an unused account (`parked` implies `claude_auth: false`). Without it the per-user
 timer validates a credential that was never created, fails every ~6h, and raises
 `WorkstationClaudeAuthInvalid` continuously with nothing anyone can act on —
@@ -57,7 +57,7 @@ timer validates a credential that was never created, fails every ~6h, and raises
 
 The provisioner **disables** the timer while the flag is false rather than merely
 skipping it, because the daily reconcile also runs against users who already have
-it enabled. Nothing else is removed: the account, clone, `t3-serve@` instance,
+it enabled. Nothing else is removed: the account, clone, T3 server,
 scoped Vault token and Vault policy all stay, so setting the flag back to `true`
 re-enables the timer on the next reconcile. A user who then completes the login in
 step 3 above needs no other change.
@@ -154,7 +154,7 @@ forbidden shared token, and it never crosses OS users.
    `claude-auth-sync` writes `~/.config/claude-auth-sync/claude-oauth.env`
    (`CLAUDE_CODE_OAUTH_TOKEN=…`, mode 0600) and, while a token is present, **skips**
    the rotating-credential validate/backup/restore (so no false
-   `WorkstationClaudeAuthInvalid`). `start-claude.sh` and `t3-serve@.service` load
+   `WorkstationClaudeAuthInvalid`). `start-claude.sh` and each user's `t3code.service` load
    that env file.
 
    **Already-running sessions cut over WITHOUT a restart.** Processes launched

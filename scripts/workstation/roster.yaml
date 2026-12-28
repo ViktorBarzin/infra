@@ -76,7 +76,7 @@
 # Optional per-user parking (all tiers):
 #   parked: false (default) - normal: all per-user daemons run
 #   parked: true            - the account and everything on disk STAY, but none
-#                             of the per-user daemons run: t3-serve@,
+#                             of the per-user daemons run: t3code.service,
 #                             playwright-mcp@, playwright-snapshot-refresh@ and
 #                             claude-auth-sync@ (parked implies claude_auth:
 #                             false). For someone who has an account here but is
@@ -86,8 +86,8 @@
 #                             to false and the next reconcile restores all of it.
 #
 # Optional T3 server (all tiers, 2026-12-16):
-#   t3_serve: true (default) - t3-serve@<user> runs.
-#   t3_serve: false          - t3-serve@<user> is disabled and stopped; every
+#   t3_serve: true (default) - the user's T3 (t3code.service) runs.
+#   t3_serve: false          - the user's T3 is disabled and stopped; every
 #                              other per-user daemon keeps running. For someone
 #                              who works only in terminal sessions. The .env,
 #                              port, T3 host and state stay, so true restores it.
@@ -139,7 +139,7 @@
 #                                 re-enables it when set back to true.
 #
 # Optional per-user T3 host (all tiers, 2026-11-01):
-#   t3_port: 3773-3779 - pins the port of the user's t3-serve@ instance. Without
+#   t3_port: 3773-3779 - pins the port of the user's T3 server. Without
 #                        it the provisioner picks the next free port and keeps it.
 #   t3_host: <label>   - the user's T3 host, <label>.viktorbarzin.me: t3 for
 #                        wizard, t3-<os_user> for everyone else. Needs t3_port.

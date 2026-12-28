@@ -158,7 +158,7 @@ def user_label(rel):
 
 def unescape_systemd(value):
     """systemd writes `-` in a slice name as `\\x2d`, so the cgroup path reads
-    `system-t3\\x2dserve.slice`. Decode it, or every label needs mental
+    `system-systemd\\x2dfsckd.slice`. Decode it, or every label needs mental
     translation and a PromQL matcher has to carry a double backslash."""
     out = []
     i = 0

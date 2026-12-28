@@ -25,7 +25,7 @@ printf '# comment\nsomeone=%s\n' "$ME" >"$WORK/map"
 cat >"$WORK/bin/systemctl" <<'STUB'
 #!/bin/bash
 echo "systemctl $*" >>"$CALLS"
-[ "$1" = is-active ] && { [ "${SERVE_ACTIVE:-0}" = 1 ]; exit; }
+for a; do [ "$a" = is-active ] && { [ "${SERVE_ACTIVE:-0}" = 1 ]; exit; }; done
 exit 0
 STUB
 chmod +x "$WORK/bin/systemctl"
@@ -90,8 +90,8 @@ aside=$(find "$HOMES/$ME/.t3/userdata" -name 'statev2.sqlite.before-restore-*' !
 [ -n "$aside" ] && [ -e "$aside-wal" ] && [ "$(marker "$aside")" = "live work" ] \
   && ok "the replaced database and its WAL are kept beside it" || bad "aside: $(ls -a "$HOMES/$ME/.t3/userdata")"
 [ -e "$LIVE-wal" ] && bad "left the old WAL next to the restored database" || ok "no stale WAL is left on the restored database"
-grep -n 'systemctl' "$CALLS" | grep -q "stop t3-serve@$ME" && grep -q "start t3-serve@$ME" "$CALLS" \
-  && [ "$(grep -n "stop t3-serve" "$CALLS" | cut -d: -f1)" -lt "$(grep -n "start t3-serve" "$CALLS" | cut -d: -f1)" ] \
+grep -q -- "--user -M $ME@ stop t3code.service" "$CALLS" && grep -q -- "--user -M $ME@ start t3code.service" "$CALLS" \
+  && [ "$(grep -n "stop t3code" "$CALLS" | cut -d: -f1)" -lt "$(grep -n "start t3code" "$CALLS" | cut -d: -f1)" ] \
   && ok "a running serve is stopped for the swap and started again" || bad "serve: $(cat "$CALLS")"
 
 # --- --snapshot picks a given file; .gz works ----------------------------------------

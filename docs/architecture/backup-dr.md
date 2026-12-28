@@ -597,14 +597,13 @@ own disk. Three pieces carry it:
 
 | Piece | Where | What it does |
 |---|---|---|
-| `t3-backup-state` | devvm, own timer, Sundays ~03:30 UTC + up to 20 min jitter (daily until 2026-12-05; a week-old copy is enough) | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read once more for the gzip instead of a second night-time pass (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Pre-bump copies from `t3-safe-restart.sh` stay uncompressed `.sqlite` for a day, so a failed restart can restore one at once; after that the nightly `devvm-cleanup` gzips them, and the retention above counts the `.gz`. Each new pre-bump copy prunes that user's pre-bump copies to the newest 2 (`T3_PREBUMP_KEEP`), because the weekly retention let one a night pile up to 40 GB and fill `/` (2026-12-10). Each copy, and each pre-bump copy from `t3-safe-restart.sh`, is written as a hidden `.state-<ts>.partial` and renamed when complete. Since 2026-11-14: on 2026-11-12 a pre-bump copy ran beside the daily one, `devvm-cleanup` gzipped the unfinished daily, and the run failed and left a truncated `state-20261112-034332.sqlite.gz` (header page count 0) |
+| `t3-backup-state` | devvm, own timer, Sundays ~03:30 UTC + up to 20 min jitter (daily until 2026-12-05; a week-old copy is enough) | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read once more for the gzip instead of a second night-time pass (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Each copy is written as a hidden `.state-<ts>.partial` and renamed when complete, so no other tool sees a half-written snapshot (since 2026-11-14, after `devvm-cleanup` gzipped an unfinished copy on 2026-11-12 and left a truncated `state-20261112-034332.sqlite.gz`). Updates need no copy from here: T3's launcher takes its own database copy in `~/.t3/runtime` before each update (`docs/architecture/t3-user-service.md`) |
 | `t3-state-pull` | PVE host, nightly chain step 7 | pulls the newest 3 weekly snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
 | `t3-restore-state` | devvm, `/usr/local/bin` | puts the newest snapshot back as the user's live database |
 | `devvm-bootstrap` step 4c | a Terraform-built devvm's first boot | copies `/mnt/backup/t3-state` from the host back into `/var/backups/t3-state` before provisioning |
 
-**What the pull takes.** Only daily `state-<ts>.sqlite[.gz]` files. Pre-bump copies
-(`state-prebump-*`) are taken minutes after the daily one and serve version rollback on
-the box itself; journals and `-wal`/`-shm` files are skipped. The devvm writes its daily
+**What the pull takes.** Only `state-<ts>.sqlite[.gz]` files; any other name, journals
+and `-wal`/`-shm` files are skipped. The devvm writes its daily
 snapshots as `.gz` since 2026-12-05; an uncompressed `.sqlite` (an older box, or a hand
 copy) is gzipped by the host before it is kept. A snapshot already on sda is not fetched again.
 A file modified in the last 30 minutes is left for the next night, because the chain can
@@ -661,8 +660,8 @@ snapshot. On a rebuild T3 generates new keys and the user re-links T3 Cloud if t
    `/var/backups/t3-state` is left root 0755. The per-user directories stay root 0700
    until that user's first nightly `t3-backup-state` takes them over.
 3. On success it removes the hold. Provisioning (step 5) calls
-   `t3-restore-state --if-missing <user>` before `systemctl enable --now t3-serve@<user>`,
-   so each user's newest snapshot is their database from the first start.
+   `t3-restore-state --if-missing <user>` before it installs or starts the user's T3
+   (`t3code.service`), so each user's newest snapshot is their database from the first start.
 4. If the copy fails, the build carries on and the status reads
    `ok (T3 held: snapshots not copied from the Proxmox host)`. While the hold is up,
    `--if-missing` exits 3 for a user with no snapshot and no database, and provisioning
@@ -672,7 +671,7 @@ snapshot. On a rebuild T3 generates new keys and the user re-links T3 Cloud if t
 Copy by hand, after a failed step 4c or onto a box not built by `stacks/devvm`, from a
 machine that holds the admin's SSH key. Archive the user directories, not `.`: the host's
 `/mnt/backup/t3-state` is root 0700, and extracting `.` as root gives the target that mode,
-which stops every nightly and pre-bump snapshot on the new box.
+which stops every weekly snapshot on the new box.
 
 ```bash
 # 1. host -> new devvm, into the directory t3-restore-state reads
@@ -691,7 +690,7 @@ sudo t3-restore-state --all            # or: sudo t3-restore-state <user>
 (`--snapshot FILE` names another). Root decompresses it in `/var/lib/t3-restore` (root
 0700) and checks it with `PRAGMA quick_check` before touching anything. Every step inside
 the user's home runs as the user, so a symlink the user planted there reaches only what
-they could write anyway. It stops a running `t3-serve@<user>`, moves the live database and
+they could write anyway. It stops a running `t3code.service` (`systemctl --user -M <user>@`), moves the live database and
 its WAL aside, installs the snapshot as `statev2.sqlite` (mode 0600) and starts the serve
 again. `--if-missing` does nothing for a user who has any T3 database. If the box ran a
 night before the restore, its own nightly snapshot of the empty database is now the newest
