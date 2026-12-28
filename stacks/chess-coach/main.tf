@@ -63,7 +63,11 @@ module "app" {
 
   # Open sign-up: an account that enrols through Chess Coach joins Chess
   # Coach Users at once (spec 001, signup.open).
-  signup_mode      = "open"
+  signup_mode = "open"
+  # TELEMETRY_WRITE_KEY (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come
+  # from the module (error_reports).
+  extra_env        = local.telemetry_env
+  secret_env       = local.telemetry_secret_env
   initial_user_pks = [data.authentik_user.viktor.id]
   admin_user_pks   = [data.authentik_user.viktor.id]
 
