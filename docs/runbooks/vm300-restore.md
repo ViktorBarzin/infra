@@ -197,6 +197,8 @@ Run from the devvm. A pull from VM 301 cannot read other users' files: over the 
      'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.102\C$\Users\Emo -Mode Copy'
    ```
 
+   VM 300, VM 301 and the devvm share the host's `pve` disk. On 2026-12-27, 4 threads pushed the disk to 35 MB/s read and 47 MB/s write and raised an etcd slow-commit alert. Use `-Ipg 8` for a gentle copy: robocopy then runs one thread (it refuses `/IPG` with `/MT`) and waits 8 ms after each 64 KB block, which caps a big file at about 7 MB/s. `-Threads` (default 16) sets the threads when there is no `-Ipg`. Small files are bound by latency anyway: with 2 threads, Emo's 3.2 GB took 26 minutes.
+
    SMB credentials belong to one logon session, and each SSH login is a new session, so the script maps the share every time. `Get-SmbConnection` also lists other sessions' connections; testing it instead of mapping leads to "Access is denied".
 
 4. On VM 301, run the owner script below per user. The copy creates files owned by `BUILTIN\Administrators`; on VM 300 the user owned them. The script changes only those, because Windows gives a few profile files to `SYSTEM` on purpose.
@@ -226,7 +228,7 @@ The copy ran at 11 to 20 MB/s, limited by the disks: both VMs' disks are on the 
 The copy script, `profile-copy.ps1`. `-Mode Measure` counts the files and bytes the copy covers, on either machine:
 
 ```powershell
-param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List')
+param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List', [int]$Threads = 16, [int]$Ipg = 0)
 $ErrorActionPreference = 'Stop'
 if ($Dst -like '\\*') {
   $share = ($Dst -split '\\')[0..3] -join '\'
@@ -252,7 +254,7 @@ $xf = @('NTUSER.DAT*', 'ntuser.ini', 'ntuser.pol', 'UsrClass.dat*', "$Src\AppDat
   'File Explorer.lnk', 'Administrative Tools.lnk', 'Control Panel.lnk', 'Server Manager.lnk', 'LiveCaptions.lnk', 'VoiceAccess.lnk')
 $log = "C:\Windows\Temp\p300-$Mode-$(Split-Path $Src -Leaf).log"
 $common = @('/COPY:DAT', '/DCOPY:DAT', '/XJ', '/B', '/R:1', '/W:1', '/NP', "/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
-$extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', '/MT:16', '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]
+$extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', $(if ($Ipg -gt 0) { "/IPG:$Ipg" } else { "/MT:$Threads" }), '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]
 & robocopy.exe $Src $Dst @common @extra | Out-Null
 "robocopy exit=$LASTEXITCODE (0 to 7 is success) log=$log"
 Get-Content -Encoding Unicode $log | Select-String '^\s+(Dirs|Files|Bytes|Times) :\s+\d|ERROR \d+|\*EXTRA' | % Line
