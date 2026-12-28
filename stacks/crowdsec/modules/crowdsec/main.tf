@@ -865,10 +865,15 @@ resource "kubernetes_deployment" "crowdsec-web" {
       app                             = "crowdsec_web"
       "kubernetes.io/cluster-service" = "true"
       tier                            = var.tier
+      # Scale-to-zero (ADR-0022): parked when idle, woken by the first
+      # request through the ingress, after Authentik.
+      "sablier.enable"      = "true"
+      "sablier.group"       = "crowdsec-web"
+      "sablier.ready-after" = "5s"
     }
   }
   spec {
-    replicas = 1
+    replicas = 0
     strategy {
       type = "RollingUpdate"
     }
@@ -953,6 +958,7 @@ resource "kubernetes_deployment" "crowdsec-web" {
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].replicas,                               # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }
@@ -989,6 +995,10 @@ module "ingress" {
   # ingress_factory work (fixing it there forces a full-platform re-apply).
   service_name    = "crowdsec-web"
   auth            = "required"
+  # Scale-to-zero (ADR-0022): loading page on a cold hit, 3h idle park.
+  sablier = {
+    group = "crowdsec-web"
+  }
   tls_secret_name = var.tls_secret_name
   extra_annotations = {
     "gethomepage.dev/description" = "CrowdSec decisions and alerts UI"
@@ -2099,7 +2109,7 @@ resource "kubernetes_manifest" "crowdsec_opnsense_agent_secret" {
 # crowdsec-reconciler (2026-12-27): one long-running pod that runs the LAPI
 # reconcile (lapi-reconcile.sh in a LAPI pod: list and CAPI decisions on the
 # home IP, the trusted-infra allowlist with the dynamic site addresses, the
-# OPNsense and journals agents) and then the IPv6 ban widener
+# OPNsense, journals and pods agents, the crowdsec-web credentials) and then the IPv6 ban widener
 # (ipv6-ban-widen.sh in an agent pod) every 5 minutes, start to start. Until
 # 2026-12-27 they were the crowdsec-lapi-reconcile and crowdsec-ipv6-ban-widen
 # CronJobs, each */5: 576 pods a day (Viktor, R730 disk-operations plan,
@@ -2169,6 +2179,18 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
             secret_name = "crowdsec-journals-agent"
           }
         }
+        volume {
+          name = "pods-agent"
+          secret {
+            secret_name = "crowdsec-pods-agent"
+          }
+        }
+        volume {
+          name = "web"
+          secret {
+            secret_name = kubernetes_manifest.external_secret["crowdsec-web"].manifest.metadata.name
+          }
+        }
 
         container {
           name    = "reconcile"
@@ -2193,6 +2215,10 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
               {
                 printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
                 printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
+                printf "PODS_AGENT_PASSWORD='%s'\n" "$(cat /pods-agent/password)"
+                printf "WEB_BOUNCER_KEY='%s'\n" "$(cat /web/CS_API_KEY)"
+                printf "WEB_MACHINE_ID='%s'\n" "$(cat /web/CS_MACHINE_ID)"
+                printf "WEB_MACHINE_PASSWORD='%s'\n" "$(cat /web/CS_MACHINE_PASSWORD)"
                 printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
                 printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
                 cat /config/allowlist.txt
@@ -2263,6 +2289,16 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
             mount_path = "/journals-agent"
             read_only  = true
           }
+          volume_mount {
+            name       = "pods-agent"
+            mount_path = "/pods-agent"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "web"
+            mount_path = "/web"
+            read_only  = true
+          }
 
           resources {
             requests = {
@@ -2277,7 +2313,7 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
       }
     }
   }
-  depends_on = [kubernetes_manifest.crowdsec_opnsense_agent_secret, kubernetes_manifest.crowdsec_journals_agent_secret]
+  depends_on = [kubernetes_manifest.crowdsec_opnsense_agent_secret, kubernetes_manifest.crowdsec_journals_agent_secret, kubernetes_manifest.crowdsec_agent_secret]
   lifecycle {
     ignore_changes = [
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
