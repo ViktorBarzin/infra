@@ -2,7 +2,7 @@
 
 Prerequisites: the stack is applied (`homelab tf apply mailserver`, `homelab tf apply monitoring`), the pod `send-later` is Ready, and the `Send Later` group is on for Viktor's Slack in notify.
 
-1. **Unit tests**: `python3 -m unittest stacks/mailserver/send-later/test_send_later.py` passes; the GitHub Actions run of `send-later.yml` on the pushed commit is green.
+1. **Unit tests**: `python3 -m unittest discover -s stacks/mailserver/modules/mailserver/send-later -p "test_*.py"` passes; the GitHub Actions run of `send-later.yml` on the pushed commit is green.
 2. **Rewrite** (`outcome.rewrite-under-30s`): APPEND a draft to me@ `Send Later` with subject `in 3m send-later test` and To set to a test address. Within 30 s the subject reads `<date> <time> UTC send-later test`.
 3. **On time, devices off** (`outcome.on-time-devices-off`): the message arrives at the test address within 1 min of the rewritten time, subject `send-later test`; me@ Sent holds a copy; `Send Later` is empty. Viktor's Mac Thunderbird and iPhone are not involved (the draft is put there over IMAP from the devvm).
 4. **Bcc** (`send.hides-bcc`): repeat with a Bcc recipient; both get it and the received headers name no Bcc.

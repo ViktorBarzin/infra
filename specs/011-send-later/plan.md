@@ -22,7 +22,7 @@ failures and the service being down. Everything is declared in
 
 **Storage**: none of its own. All state lives in IMAP: the folder a message is in, its subject, and two IMAP keywords (`$SendLaterSending`, `$SendLaterFailed` reason in a header on the Failed copy)
 
-**Testing**: `unittest` for the subject parser and the scheduling decisions (pure functions, frozen clock); an IMAP/SMTP fake for the send flow; GitHub Actions workflow `send-later.yml`, path-filtered on `stacks/mailserver/send-later/**` (ADR-0002). End to end: quickstart.md against the live server
+**Testing**: `unittest` for the subject parser and the scheduling decisions (pure functions, frozen clock); an IMAP/SMTP fake for the send flow; GitHub Actions workflow `send-later.yml`, path-filtered on `stacks/mailserver/modules/mailserver/send-later/**` (ADR-0002). End to end: quickstart.md against the live server
 
 **Target Platform**: Kubernetes 1.35, namespace `mailserver`, one Deployment
 
@@ -30,7 +30,7 @@ failures and the service being down. Everything is declared in
 
 **Performance Goals**: subject rewrite within 30 s of a move (`outcome.rewrite-under-30s`); send within 1 min of the due time (`outcome.on-time-devices-off`)
 
-**Constraints**: no fixed-interval mailbox polling (`watch.event-driven`); IDLE is re-issued every 25 minutes because servers drop idle sessions after 30 (RFC 2177), which is a keepalive, not a mailbox check; at most once per message (`send.at-most-once`); 64 MiB memory limit
+**Constraints**: no fixed-interval mailbox polling (`watch.event-driven`); IDLE is re-issued every 25 minutes because servers drop idle sessions after 30 (RFC 2177), which is a keepalive, not a mailbox check; at most once per message (`send.at-most-once`); 256 MiB memory limit, which caps a message at 25 MiB (sending peaks at about 7 times the message size, near 195 MiB, once the Sent copy is appended)
 
 **Scale/Scope**: one mailbox, a handful of messages a week
 
@@ -68,9 +68,9 @@ Gate: passes. Re-checked after Phase 1: still passes.
 - **Rewrite**: IMAP cannot change a header in place. The service APPENDs the message with the new subject (same flags, `$SendLaterSeen` keyword) and deletes the old one. A message carrying `$SendLaterSeen` is never rewritten again, so `in 2h` keeps its first resolution.
 - **At most once**: before sending, the service sets `$SendLaterSending` on the message. On start, any message already carrying that keyword is moved to Failed with "may have been sent before a restart; check Sent" instead of being sent again (`send.at-most-once`).
 - **Failed**: the message is APPENDed to `Send Later/Failed` with an added `X-Send-Later-Error: <reason>` header and its original subject, then deleted from `Send Later`. Moving it back without that keyword re-arms it (`fail.rearm`); the service strips `X-Send-Later-Error` when it rewrites.
-- **Sending**: parse the stored message, take envelope recipients from To, Cc and Bcc, delete the Bcc header, strip the time prefix from Subject, add a fresh `Date` and keep `Message-ID`, then `sendmail` as me@. The Sent copy is the message as sent (no Bcc header), APPENDed with `\Seen`.
-- **Metrics** (port 9100, `prometheus.io/scrape` annotation): `send_later_heartbeat_timestamp_seconds` (updated on every loop and IDLE refresh), `send_later_sent_total`, `send_later_queue_messages`, and `send_later_failed_message{subject,reason}` = 1 for each message now in `Send Later/Failed` (bounded by that folder's size, so the labels stay few). The names go on the `kubernetes-service-endpoints` keep allowlist.
-- **Alerts** (new file `alert_rules/send-later.yaml`, group `Send Later`): `SendLaterFailed` fires per failed message while it sits in Failed and names its subject and reason (`fail.alerts`); it is `severity: info` because Viktor acts on it, not the alert fixer agent. `SendLaterDown` fires when the heartbeat is older than 10 minutes or absent (`health.alerts-when-down`); it is `warning`, so the alert fixer may repair the service. The group is switched on for Viktor's Slack #alerts on notify.viktorbarzin.me: a new rule reaches nobody until someone switches it on.
+- **Sending**: parse the stored message, take envelope recipients from To, Cc and Bcc, delete the Bcc header from what goes over SMTP, strip the time prefix from Subject, add a fresh `Date` and keep `Message-ID`, then `sendmail` as me@. Headers a client writes on a draft for itself (`DRAFT_HEADERS`) are removed. The Sent copy is the message as sent plus its Bcc header, as mail clients file it, APPENDed with `\Seen`.
+- **Metrics** (port 9100, `prometheus.io/scrape` annotation): `send_later_heartbeat_timestamp_seconds` (updated on every pass and on every server response during IDLE, which Dovecot sends every 2 minutes), `send_later_sent_total`, `send_later_queue_messages`, and `send_later_failed_message{subject,reason}` = 1 for each message now in `Send Later/Failed` (bounded by that folder's size, so the labels stay few). The names go on the `kubernetes-service-endpoints` keep allowlist.
+- **Alerts** (new file `alert_rules/send-later.yaml`, group `Send Later`): `SendLaterFailed` fires per failed message while it sits in Failed and names its subject and reason (`fail.alerts`); it is `severity: info` because Viktor acts on it, not the alert fixer agent. `SendLaterDown` fires when the heartbeat has been absent, or older than 5 minutes, for 10 minutes (`health.alerts-when-down`); it is `warning`, so the alert fixer may repair the service. The group is switched on for Viktor's Slack #alerts on notify.viktorbarzin.me: a new rule reaches nobody until someone switches it on.
 
 ## Project Structure
 
@@ -90,7 +90,7 @@ specs/011-send-later/
 ### Source Code (repository root)
 
 ```text
-stacks/mailserver/send-later/
+stacks/mailserver/modules/mailserver/send-later/
 ├── send_later.py          # parser, scheduler, IMAP/SMTP loop, metrics
 └── test_send_later.py     # unittest: parser, scheduler, fake-server flow
 stacks/mailserver/modules/mailserver/send_later.tf   # ConfigMap, ExternalSecret, Deployment, Service-less scrape annotations

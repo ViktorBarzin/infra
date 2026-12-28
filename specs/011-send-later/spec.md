@@ -108,7 +108,7 @@ The service learns of new messages as they arrive instead of checking on a timer
 - **send.at-most-once**: Each message MUST be sent at most once, including across restarts and failures after the send.
 - **send.interrupted-fails**: A message found mid-send after a restart, which may already have gone out, MUST move to Failed with the reason "interrupted send, check Sent" and MUST NOT be sent again.
 - **late.sixty-minutes**: A message no more than 60 minutes past its send time MUST be sent at once; one more than 60 minutes late MUST be a failure.
-- **fail.moves-to-failed**: A failure (no or unreadable time, missing, unknown or ambiguous zone, more than 60 minutes late, refused send, interrupted send) MUST move the message to `Send Later/Failed` with its content unchanged and the reason recorded on it, and MUST NOT retry it.
+- **fail.moves-to-failed**: A failure (no or unreadable time, missing, unknown or ambiguous zone, more than 60 minutes late, larger than 25 MiB, refused send, interrupted send) MUST move the message to `Send Later/Failed` with its content unchanged and the reason recorded on it, and MUST NOT retry it.
 - **fail.alerts**: Each failure MUST raise one alert in Slack #alerts naming the subject and the reason.
 - **fail.rearm**: A message moved from `Send Later/Failed` back into `Send Later` MUST be handled as a new message.
 - **watch.event-driven**: The service MUST learn of changes to `Send Later` from the mail server as they happen, with no fixed-interval checking of the mailbox, and MUST sleep until the next send time between events.
