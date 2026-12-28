@@ -311,6 +311,36 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.service }} answers nothing but failures (5xx or clients giving up) and no request has succeeded: the upstream looks down, not slow"
+      - alert: IngressRouteNoBackend
+        # A route answers 502, 503 or 504 while no request reached its
+        # service at all: no pod is Ready behind it, so Traefik answers the
+        # 503 itself (allowEmptyServices) before calling the service. Such a
+        # 503 is counted only on traefik_router_requests_total, never on
+        # traefik_service_requests_total, so HighServiceErrorRate,
+        # IngressErrorRate5xxHigh and IngressUpstreamDown cannot see it.
+        # Until 2026-12-27 the errors Middleware fetched its page from the
+        # error-pages service for each such 503, and that service's series
+        # carried the signal; the error-page plugin (spec 009) answers
+        # inside Traefik, so this rule replaces it. The last clause keeps it
+        # apart from IngressUpstreamDown: a backend that answers, even with
+        # errors, has service requests and is reported there. Grouped by
+        # service, so one app with several routes fires once. A Deployment
+        # scaled to 0 on purpose behind a live route (anisette) fires only
+        # when 5 requests arrive in 30 min with none succeeding.
+        expr: |
+          (
+            sum by (service) (increase(traefik_router_requests_total{code=~"50[234]"}[30m])) >= 5
+            unless on(service)
+            sum by (service) (increase(traefik_router_requests_total{code=~"2..|3.."}[30m])) > 0
+          )
+          unless on(service)
+          sum by (service) (increase(traefik_service_requests_total[30m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} has no Ready backend: Traefik answers its routes with 5xx and no request reaches the service"
+          description: "Every request to this route in the last 30 min failed and none reached the service, which means no endpoint is Ready. Check `kubectl -n <namespace> get deploy,pods,endpointslices` for the namespace in the service name: Pending pods (node capacity), a crash loop, or a Deployment scaled to 0."
       - alert: TvIngressStalled
         # The tv-only replacement for the exclusion above, added the same
         # day and deliberately built on a DIFFERENT statistic. Two things
@@ -373,36 +403,23 @@ groups:
         # problem. Raised from 5m to 10m on 2026-05-18.
         # Load-test routes (`*-load-test-*`, a deliberate test from the
         # devvm, stacks/real-estate-crawler/wrongmove-load-test-window.tf)
-        # are left out, as in ScrapeVolumeAnomaly and IngressTTFB. Their
-        # own service is excluded by name, but every 5xx they return is
-        # ALSO counted on traefik-error-pages-errorpage-service (the errors
-        # middleware fetches the themed page), whose ratio is always ~100%
-        # and which carries no route label. So the load-test routers' 500-504
-        # (traefik_router_requests_total keeps the route) are subtracted
-        # from the error-pages series. error-pages itself stays in: a
-        # backend with no endpoints shows its 503s ONLY there (the frigate
-        # and matrix outages of 2026-12-10/12 did; both still match).
-        # Added 2026-12-19: a Wrongmove load test at 18:30-18:45 UTC put
-        # 0.76 req/s of 503s on the load-test route (1.2% of 63 req/s) and
-        # the same 0.76 req/s on error-pages, which fired both rules.
+        # are left out by service name, as in ScrapeVolumeAnomaly and
+        # IngressTTFB. A backend with no endpoints is not counted here at
+        # all: Traefik answers its 503 before any service request, so only
+        # traefik_router_requests_total sees it, and IngressRouteNoBackend
+        # reports it.
         expr: |
           (
             (
-              (sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
-                - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
-              or sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
             )
             / (
-              (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
-                - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
-              or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
             )
             * 100
           ) > 5
           and (
-            (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
-              - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
-            or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+            sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
           ) > 0.1
           and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
         for: 10m

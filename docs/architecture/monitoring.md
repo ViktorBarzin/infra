@@ -334,6 +334,17 @@ from start to finish, so it also counts:
   answers 502 on purpose to any request carrying
   `x-set-response-status-code: 502`, which is how the Saved-page and
   error-page checks fake an outage.
+- **No backend at all.** A route whose service has no Ready pod gets its 503
+  from Traefik before any service request, so it shows on
+  `traefik_router_requests_total` only and none of the service-based rules
+  above see it. **`IngressRouteNoBackend`** reports it, per service: at least
+  5 answers of 502-504 and no success on its routes over 30 minutes, with no
+  request reaching the service, held 15 minutes. A backend that answers, even
+  with errors, has service requests and belongs to `IngressUpstreamDown`. Until
+  2026-12-27 the errors Middleware carried this signal on the error-pages
+  service's series; the error-page plugin answers inside Traefik (spec 009).
+  Over the 7 days before it was added, 23 services met it for 15 minutes or
+  more, most during the node4 drain of 2026-12-27 that left 36 pods Pending.
 - **Streams.** `terminal-session-events` (SSE, 220-260s per response),
   `woodpecker` (`/api/stream/events`) and `paperless-mcp` (`GET /mcp`, up to
   1,001s) keep one response open by design, and are excluded. So is
@@ -365,14 +376,8 @@ from start to finish, so it also counts:
   traffic is the test pushing the app past capacity, so they are excluded;
   real users take the site's normal Ingress, which stays covered. Since
   2026-12-19 the edge-volume alert `ScrapeVolumeAnomaly` leaves them out too,
-  together with the error-pages service, whose requests repeat ones already
-  counted on their origin service (a test answered with 503s doubled the
-  edge rate through it). The 5xx ratio alerts `HighServiceErrorRate` and
-  `IngressErrorRate5xxHigh` also leave them out, but they keep the error-pages
-  service, because a backend with no endpoints shows its 503s only there.
-  Instead they subtract the load-test routers' 500-504
-  (`traefik_router_requests_total`, which keeps the route) from the
-  error-pages series.
+  and so do the 5xx ratio alerts `HighServiceErrorRate` and
+  `IngressErrorRate5xxHigh`, by service name.
 - **Payload transfer on a low-traffic proxy.** `reverse-proxy-ha-london`
   (since 2026-12-10, joining `ha-sofia`): it serves a few requests a minute, so
   one cold load of the HA app (~60 chunks and images fetched at once from a
