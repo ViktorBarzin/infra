@@ -38,10 +38,8 @@ variable "tls_secret_name" {
 # - The chess-coach@viktorbarzin.me alias (stacks/mailserver aliases.txt), the
 #   contact address in the app's chess.com User-Agent.
 locals {
-  # Every Deployment in this stack: web, jobs and engine. 0 until the first
-  # images exist, so no pod sits in ImagePullBackOff and fires
-  # PodStuckPending (docs/agents/new-app.md, step 5).
-  replicas = 0 # set to 1 with the first green build
+  # Every Deployment in this stack: web, jobs and engine.
+  replicas = 1
 }
 
 module "app" {
