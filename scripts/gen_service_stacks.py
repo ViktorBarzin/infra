@@ -226,10 +226,6 @@ SERVICES = [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:edge"),
     ]),
-    ("freshrss", "freshrss", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
     ("navidrome", "navidrome", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:aux"),

@@ -27,7 +27,6 @@ Widget-capable matches (candidate): **26**
 | `forgejo` | `forgejo` | `https://forgejo.viktorbarzin.me` | `link-only` |
 | `freedify` | `music-emo` | `https://music-emo.viktorbarzin.me` | `link-only` |
 | `freedify` | `music-viktor` | `https://music-viktor.viktorbarzin.me` | `link-only` |
-| `freshrss` | `rss` | `https://rss.viktorbarzin.me` | `freshrss` |
 | `frigate` | `frigate` | `https://frigate.viktorbarzin.me` | `frigate` |
 | `frigate` | `frigate-lan` | `https://frigate-lan.viktorbarzin.lan` | `frigate` |
 | `grampsweb` | `family` | `https://family.viktorbarzin.me` | `link-only` |

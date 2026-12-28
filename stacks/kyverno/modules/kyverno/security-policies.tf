@@ -68,7 +68,7 @@ locals {
     "apache/*", "clickhouse/*", "cloudflare/*", "coturn/*", "crowdsecurity/*",
     "curlimages/*", "deluan/*", "dgtlmoon/*", "dolthub/*",
     "dpage/*", "dperson/*", "edoburu/*", "esanchezm/*",
-    "freikin/*", "freshrss/*", "gotenberg/*", "hackmdio/*", "hashicorp/*",
+    "freikin/*", "gotenberg/*", "hackmdio/*", "hashicorp/*",
     "headscale/*", "jhonderson/*", "kebe/*", "library/*",
     "lissy93/*", "louislam/*", "matrixdotorg/*", "mauriceboe/*",
     "mendhak/*",

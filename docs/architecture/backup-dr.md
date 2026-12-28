@@ -1570,7 +1570,6 @@ pushes of the last 5 minutes.
 | Nextcloud | ✓ | ✓ | — | ✓ | proxmox-lvm |
 | Calibre-Web | ✓ | ✓ | — | ✓ | proxmox-lvm |
 | Forgejo | ✓ | ✓ | — | ✓ | proxmox-lvm |
-| FreshRSS | ✓ | ✓ | — | ✓ | proxmox-lvm |
 | ActualBudget | ✓ | ✓ | — | ✓ | proxmox-lvm |
 | NovelApp | ✓ | ✓ | — | ✓ | proxmox-lvm |
 | Headscale | ✓ | ✓ | — | ✓ | proxmox-lvm |

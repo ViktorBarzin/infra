@@ -115,7 +115,7 @@ The cluster uses a five-tier namespace system managed by Kyverno, which automati
 | 1-cluster | `1-cluster-*` | Cluster services (prometheus, grafana, kyverno) | 700000 |
 | 2-gpu | `2-gpu-*` | GPU workloads (ollama, comfyui, stable-diffusion) | 500000 |
 | 3-edge | `3-edge-*` | Edge services (cloudflared, headscale, technitium) | 300000 |
-| 4-aux | `4-aux-*` | Auxiliary apps (vaultwarden, immich, freshrss) | 200000 |
+| 4-aux | `4-aux-*` | Auxiliary apps (vaultwarden, immich) | 200000 |
 
 ## How It Works
 
@@ -175,7 +175,7 @@ Kyverno policies automatically inject namespace labels, LimitRange, ResourceQuot
 - **Loki**: Log aggregation
 - **Alertmanager**: Alert routing
 
-**Application Services**: Woodpecker CI, Gitea, PostgreSQL, MySQL, Redis, Ollama, ComfyUI, Stable Diffusion, Freshrss, and 50+ more services.
+**Application Services**: Woodpecker CI, Gitea, PostgreSQL, MySQL, Redis, Ollama, ComfyUI, Stable Diffusion, and 50+ more services.
 
 ## Configuration
 

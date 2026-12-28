@@ -124,7 +124,6 @@ locals {
     roundcubemail = { connection_limit = 5 }
     speedtest     = { connection_limit = 5 }
     shlink        = { connection_limit = 12 }
-    freshrss      = { connection_limit = 5 }
     grafana       = { connection_limit = 8 }
     forgejo       = { connection_limit = 30 }
     nextcloud     = { connection_limit = 32 }

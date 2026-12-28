@@ -131,7 +131,6 @@
 | terminal-api | Public machine API for Terminal Lobby at `terminal-api.viktorbarzin.me` (no Authentik, no source-IP allowlist): CrowdSec 401 ban, rate limit, then Lobby bearer tokens (`devvm_external_agents`, Vault `secret/terminal-lobby`). No ttyd. agent-api's agent inbox (messages in the `inbox` Postgres database, used through `homelab inbox` over the socket `/run/agent-api/inbox.sock`) is devvm-only and not exposed here. Runbook `docs/runbooks/terminal-api.md` | terminal |
 | bastion | Jump-only SSH on 443: `ssh.viktorbarzin.me` (SSH inside TLS, Traefik `IngressRouteTCP` on `websecure`) → ProxyJump to devvm / pfSense / Proxmox. Keys only, accounts from Vault `secret/bastion`, Slack post per login. Runbook `docs/runbooks/bastion-ssh.md` | bastion |
 | forgejo | Git forge. Open native self-signup (Turnstile captcha + email confirm) + Authentik & GitHub OAuth sign-in; see `docs/runbooks/forgejo-open-signups.md` | forgejo |
-| freshrss | RSS reader | freshrss |
 | drone-logbook | DJI flight-log analyzer (Open DroneLog, upstream image) — dronelog.viktorbarzin.me | drone-logbook |
 | navidrome | Music streaming | navidrome |
 | networking-toolbox | Network tools | networking-toolbox |
@@ -187,7 +186,7 @@ eurooffice, glitchtip, bambuddy, homebox, langfuse
 mail, wg, headscale, immich, calibre, vaultwarden,
 mailserver-antispam, mailserver-admin, webhook, uptime,
 dawarich, tuya, meshcentral, nextcloud, actualbudget,
-forgejo, freshrss, navidrome, ollama, openwebui,
+forgejo, navidrome, ollama, openwebui,
 isponsorblocktv, speedtest, freedify, rybbit, paperless,
 servarr, prowlarr, bazarr, radarr, sonarr, flaresolverr,
 jellyfin, jellyseerr, tdarr, affine, health, family

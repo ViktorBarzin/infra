@@ -96,7 +96,6 @@ graph TB
 - roundcubemail (since 2026-12-26: role `roundcubemail`, CONNECTION LIMIT 5)
 - speedtest (since 2026-12-26: role `speedtest`, CONNECTION LIMIT 5)
 - shlink (since 2026-12-26: role `shlink`, CONNECTION LIMIT 12)
-- freshrss (since 2026-12-26: role `freshrss`, CONNECTION LIMIT 5; its password reaches FreshRSS through `data/config.php`, which an init container rewrites at every start)
 - 5 active PG roles
 
 ### MySQL standalone
@@ -201,7 +200,6 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - speedtest (Vault static role `pg-speedtest`, Tuesday 10:16)
 - roundcubemail (Vault static role `pg-roundcubemail`, Tuesday 10:22)
 - shlink (Vault static role `pg-shlink`, Tuesday 10:24)
-- freshrss (Vault static role `pg-freshrss`, Tuesday 10:11; reloader restarts the pod and its init container writes the new password into `data/config.php`)
 - grafana (Vault static role `pg-grafana`, Tuesday 10:02)
 - nextcloud (Vault static role `pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 
