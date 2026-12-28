@@ -31,7 +31,7 @@ Counts on 2026-09-03: **67** on `nfs-pve`, **8** on `nfs-truenas`, 1 on `nfs-syn
 kubectl get pv -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}' | sort | uniq -c
 ```
 
-The eight still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, `ytdlp/ytdlp-data-host`, `ytdlp/ytdlp-highlights-data-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
+The six still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
 
 Moving a volume copies no data — the PV keeps its `volumeHandle`, server and share. Two things stall the apply if unhandled, both documented in `modules/kubernetes/nfs_volume/main.tf`: the Retain PV keeps the deleted claim's `claimRef` so the new PVC cannot bind until it is cleared, and a Succeeded CronJob pod still holds `kubernetes.io/pvc-protection` so the old PVC stays in `Terminating`.
 

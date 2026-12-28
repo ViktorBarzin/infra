@@ -22,7 +22,7 @@ vpn_clients: dict[str, Node] = {}
 #     "frigate", "f1-stream", "excalidraw", "dashy", "calibre", "audiobookshelf"
 # }
 namespaces_to_not_visualize = {
-    "ytdlp", "wireguard", "webhook-handler", "url", "travel-blog", "registry",
+    "wireguard", "webhook-handler", "url", "travel-blog", "registry",
     "redis", "openid-help-page", "localai", "kubernetes-dashboard",
     "headscale", "hackmd", "finance-app", "dbaas", "crowdsec",
     "cloudflared", "city-guesser"

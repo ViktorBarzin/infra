@@ -593,12 +593,12 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # CONFIGURED but idle (3): authentik (5 running pods carry the env; it opens
 #   connections lazily), redis itself (the redis-backup CronJob below runs
 #   weekly and connects to redis-master.redis), uptime-kuma (Redis monitor).
-# PARKED at 0/0 replicas but configured (3): affine, grampsweb, ytdlp
-#   (its yt-highlights deployment). Each live Deployment spec still names
-#   redis-master, so scaling one back up must not hit a closed port. Drop a
-#   name here if its stack is ever retired.
+# PARKED at 0/0 replicas but configured (2): affine, grampsweb. Each live
+#   Deployment spec still names redis-master, so scaling one back up must not
+#   hit a closed port. Drop a name here if its stack is ever retired.
 # Retired since the snapshot, and dropped from the list: realestate-crawler
-#   (the old Wrongmove app) and netbox, on 2026-12-26.
+#   (the old Wrongmove app) and netbox, on 2026-12-26; ytdlp (yt-highlights)
+#   on 2026-12-28.
 #
 # Two extra rules cover the exporter sidecar on 9121: Prometheus scrapes the
 # pod IP directly from the monitoring namespace, and the sidecar's httpGet
@@ -658,7 +658,6 @@ locals {
     # docs/runbooks/verify-jobs.md) writes, reads and deletes one key in db 15.
     "verify",
     "website",
-    "ytdlp",
   ]
 }
 

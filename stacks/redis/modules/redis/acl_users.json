@@ -16,6 +16,5 @@
   "trading-bot": "~* &* +@all",
   "turnstile-gate": "~* &* +@all",
   "tv": "~* &* +@all",
-  "uptime-kuma": "~* &* +@all",
-  "ytdlp": "~* &* +@all"
+  "uptime-kuma": "~* &* +@all"
 }

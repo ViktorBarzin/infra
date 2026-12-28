@@ -109,5 +109,3 @@ Widget-capable matches (candidate): **26**
 | `xray` | `xray-grpc` | `https://xray-grpc.viktorbarzin.me` | `link-only` |
 | `xray` | `xray-vless` | `https://xray-vless.viktorbarzin.me` | `link-only` |
 | `xray` | `xray-ws` | `https://xray-ws.viktorbarzin.me` | `link-only` |
-| `ytdlp` | `yt-highlights` | `https://yt-highlights.viktorbarzin.me` | `link-only` |
-| `ytdlp` | `ytdlp` | `https://yt.viktorbarzin.me` | `link-only` |

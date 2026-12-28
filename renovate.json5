@@ -224,8 +224,7 @@
     // the repo. Left out: ci/Dockerfile (the infra-ci image; a broken one
     // would break the rails that revert it, the same reason .woodpecker/** is
     // ignored) and the Dockerfiles nothing builds (ha-addons/airplay_spotify,
-    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles,
-    // stacks/ytdlp/yt-highlights).
+    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles).
     {
       description: "The dockerfile manager finds every Dockerfile; off unless the next rule lists it",
       matchManagers: ["dockerfile"],

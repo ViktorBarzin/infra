@@ -95,13 +95,6 @@ SERVICES = [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:aux"),
     ]),
-    ("ytdlp", "youtube_dl", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("tier", "LOCAL_TIER:aux"),
-        ("openrouter_api_key", "var.openrouter_api_key"),
-        ("slack_bot_token", "var.slack_bot_token"),
-        ("slack_channel", "var.slack_channel"),
-    ]),
     ("immich", "immich", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("postgresql_password", "var.immich_postgresql_password"),
