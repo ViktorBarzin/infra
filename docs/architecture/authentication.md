@@ -497,7 +497,6 @@ system settings there, not in the admin UI.
 - Vault K8s secrets engine roles:
   - `dashboard-admin` - K8s dashboard admin token
   - `ci-deployer` - Deploy workloads via CI/CD
-  - `openclaw` - AI assistant cluster access
   - `local-admin` - Local development access
 
 ## Configuration

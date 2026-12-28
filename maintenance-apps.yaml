@@ -187,8 +187,6 @@ absent:
     ha-fleet:
       - fleet-boot.viktorbarzin.me
       - vault-active.vault
-    openclaw:
-      - 192.168.1.8
     stremio:
       # Its nginx resolves through kube-dns, so names stop resolving once
       # the R730 is off.

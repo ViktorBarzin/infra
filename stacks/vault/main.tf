@@ -788,7 +788,7 @@ resource "kubernetes_cron_job_v1" "vault_audit_rotate" {
 # =============================================================================
 # Kubernetes Auth Method
 # =============================================================================
-# Used by ESO, Woodpecker CI, and OpenClaw to authenticate to Vault.
+# Used by ESO and Woodpecker CI to authenticate to Vault.
 
 resource "vault_auth_backend" "kubernetes" {
   type       = "kubernetes"
@@ -1369,7 +1369,7 @@ resource "vault_kubernetes_auth_backend_role" "eso" {
   bound_service_account_names      = ["external-secrets"]
   bound_service_account_namespaces = ["external-secrets"]
   token_policies                   = [vault_policy.eso_reader.name]
-  token_ttl                        = 864000 # 10d (staggered from ci/openclaw)
+  token_ttl                        = 864000 # 10d (staggered from ci)
   token_period                     = 864000 # periodic: auto-renews indefinitely
 }
 
@@ -1417,90 +1417,6 @@ resource "vault_kubernetes_auth_backend_role" "woodpecker_sync" {
   token_policies                   = [vault_policy.woodpecker_sync.name]
   token_ttl                        = 691200 # 8d (staggered from others)
   token_period                     = 691200 # periodic: auto-renews indefinitely
-}
-
-# --- OpenClaw Policy & Role ---
-
-resource "vault_policy" "openclaw_k8s" {
-  name   = "openclaw-k8s"
-  policy = <<-EOT
-    path "kubernetes/creds/openclaw" {
-      capabilities = ["read"]
-    }
-    path "secret/data/*" {
-      capabilities = ["read", "list"]
-    }
-    # A devvm user's hand-made credential files and loose secrets
-    # (docs/runbooks/devvm-credentials.md): SSH and GPG private keys, the
-    # cluster-admin kubeconfig, Git PATs. Only an admin restores them on a
-    # rebuilt box; no workload reads them, so the secret/data/* grant above
-    # stops short of them (2026-11-11).
-    path "secret/data/workstation/+/files/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/files/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/data/workstation/+/loose/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/loose/*" {
-      capabilities = ["deny"]
-    }
-    # MCP server secrets of ~/.claude.json and ~/.codex/config.toml (the
-    # session store keeps those files redacted), restored the same way.
-    path "secret/data/workstation/+/mcp" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/mcp" {
-      capabilities = ["deny"]
-    }
-    # The devvm's own SSH host keys, installed only on the box that replaces
-    # it (devvm-host-identity below).
-    path "secret/data/workstation/devvm/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/devvm/*" {
-      capabilities = ["deny"]
-    }
-    # Cloud's OpenTofu state key (cloud repo backlog B09): only the
-    # cloud-reconciler policy reads it (cloud_policies.tf), so the
-    # secret/data/* grant above stops short of it.
-    path "secret/data/cloud/state-key" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/cloud/state-key" {
-      capabilities = ["deny"]
-    }
-    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
-    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
-    # grant above stops short of them.
-    path "secret/data/recovery/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/recovery/*" {
-      capabilities = ["deny"]
-    }
-    # The Tier-0 OpenTofu state passphrase (ADR-0046): only admins, CI and
-    # the agent apply role read it, so the secret/data/* grant above stops
-    # short of it.
-    path "secret/data/tofu-state" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/tofu-state" {
-      capabilities = ["deny"]
-    }
-  EOT
-}
-
-resource "vault_kubernetes_auth_backend_role" "openclaw" {
-  backend                          = vault_auth_backend.kubernetes.path
-  role_name                        = "openclaw"
-  bound_service_account_names      = ["openclaw"]
-  bound_service_account_namespaces = ["openclaw"]
-  token_policies                   = [vault_policy.openclaw_k8s.name]
-  token_ttl                        = 777600 # 9d (staggered from others)
-  token_period                     = 777600 # periodic: auto-renews indefinitely
 }
 
 # --- Terraform State Policy & Role (Claude Agent) ---
@@ -1671,7 +1587,7 @@ resource "vault_kubernetes_auth_backend_role" "terraform_state" {
   bound_service_account_names      = ["claude-agent", "default"]
   bound_service_account_namespaces = ["claude-agent"]
   token_policies                   = [vault_policy.terraform_state.name]
-  token_ttl                        = 518400 # 6d (staggered from others: ci=7d, eso=10d, woodpecker=8d, openclaw=9d)
+  token_ttl                        = 518400 # 6d (staggered from others: ci=7d, eso=10d, woodpecker=8d)
   token_period                     = 518400 # periodic: auto-renews indefinitely
 }
 
@@ -1698,7 +1614,7 @@ resource "vault_kubernetes_auth_backend_role" "vpn_portal" {
   bound_service_account_names      = ["vpn-portal"]
   bound_service_account_namespaces = ["vpn-portal"]
   token_policies                   = [vault_policy.vpn_portal.name]
-  token_ttl                        = 345600 # 4d (staggered from ci=7d, eso=10d, woodpecker=8d, openclaw=9d, terraform-state=6d, hermes=5d)
+  token_ttl                        = 345600 # 4d (staggered from ci=7d, eso=10d, woodpecker=8d, terraform-state=6d, hermes=5d)
   token_period                     = 345600 # periodic: auto-renews indefinitely
 }
 
@@ -2203,17 +2119,6 @@ resource "vault_kubernetes_secret_backend_role" "ci_deployer" {
   token_max_ttl                 = 3600
   kubernetes_role_type          = "ClusterRole"
   kubernetes_role_name          = kubernetes_cluster_role.ci_deployer.metadata[0].name
-}
-
-# --- OpenClaw — short-lived tokens for existing SA ---
-
-resource "vault_kubernetes_secret_backend_role" "openclaw" {
-  backend                       = vault_kubernetes_secret_backend.k8s.path
-  name                          = "openclaw"
-  allowed_kubernetes_namespaces = ["*"]
-  token_default_ttl             = 3600
-  token_max_ttl                 = 86400
-  service_account_name          = "openclaw"
 }
 
 # --- Local Admin — dynamic kubeconfig tokens ---

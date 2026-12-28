@@ -149,7 +149,6 @@
 | health | Apple Health data dashboard (PostgreSQL) | health |
 | whisper | Wyoming Faster Whisper STT (CPU on GPU node) | whisper |
 | grampsweb | Genealogy web app (Gramps Web) | grampsweb |
-| openclaw | AI agent gateway (OpenClaw) | openclaw |
 | poison-fountain | Anti-AI scraping (tarpit + poison) | poison-fountain |
 | priority-pass | Boarding pass color transformer | priority-pass |
 | status-page | Status page | status-page |
@@ -193,7 +192,7 @@ owntracks, dawarich, tuya, meshcentral, nextcloud, actualbudget,
 forgejo, freshrss, navidrome, ollama, openwebui,
 isponsorblocktv, speedtest, freedify, rybbit, paperless,
 servarr, prowlarr, bazarr, radarr, sonarr, flaresolverr,
-jellyfin, jellyseerr, tdarr, affine, health, family, openclaw
+jellyfin, jellyseerr, tdarr, affine, health, family
 ```
 
 ### Special Subdomains

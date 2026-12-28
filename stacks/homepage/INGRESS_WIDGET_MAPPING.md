@@ -59,7 +59,6 @@ Widget-capable matches (candidate): **26**
 | `ntfy` | `ntfy` | `https://ntfy.viktorbarzin.me` | `link-only` |
 | `nvidia` | `nvidia-exporter` | `https://nvidia-exporter.viktorbarzin.lan` | `link-only` |
 | `onlyoffice` | `onlyoffice` | `https://onlyoffice.viktorbarzin.me` | `link-only` |
-| `openclaw` | `openclaw` | `https://openclaw.viktorbarzin.me` | `link-only` |
 | `owntracks` | `owntracks` | `https://owntracks.viktorbarzin.me` | `link-only` |
 | `paperless-ngx` | `paperless-ngx` | `https://pdf.viktorbarzin.me` | `paperlessngx` |
 | `plotting-book` | `plotting-book` | `https://plotting-book.viktorbarzin.me` | `link-only` |

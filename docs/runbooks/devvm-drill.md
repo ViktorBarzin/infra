@@ -25,7 +25,7 @@ orphan, non-renewable tokens with a 4 h hard limit; CI's policy may create
 tokens through that role and nothing else. Policy `devvm-host-identity` reads
 the live devvm's SSH host keys, `secret/workstation/devvm/ssh-host-keys`; the
 role allows it, but the handoff asks for it only for the replacement, so a
-drill's token cannot read them. `ci`, `eso-reader`, `openclaw-k8s` and
+drill's token cannot read them. `ci`, `eso-reader` and
 `terraform-state` deny `secret/data/workstation/devvm/*`. When the playbook starts reading a
 new Vault path, add it to the policy, or a fresh build fails at that task.
 
