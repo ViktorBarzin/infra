@@ -162,6 +162,30 @@ resource "helm_release" "proxmox_csi" {
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
       },
+      # Throwaway volumes on the SAS pool: dbaas pg-restore-test's CNPG
+      # Cluster (the Immich restore-test scratch volume is a candidate too).
+      # The other classes are Retain, so deleting the PVC kept the
+      # LV: the first restore runs on 2026-12-27 left 4 Released PVs (80Gi +
+      # 3x 10Gi) holding sas/data space, which took the pool past 85% used
+      # (SASThinPoolFilling) and under lvm-pvc-snapshot's 10% floor, so the
+      # SAS PVCs got no snapshot that night. Delete frees the LV with the
+      # PVC. Only for data that is safe to lose the moment its pod ends.
+      {
+        name                 = "proxmox-lvm-encrypted-sas-scratch"
+        storage              = "sas-lvm"
+        reclaimPolicy        = "Delete"
+        fstype               = "ext4"
+        ssd                  = false
+        cache                = "none"
+        volumeBindingMode    = "WaitForFirstConsumer"
+        allowVolumeExpansion = true
+        extraParameters = {
+          "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
+          "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
+        }
+      },
     ]
 
     # Sidecar leader election: lease 120s, renew deadline 90s, retry 30s.

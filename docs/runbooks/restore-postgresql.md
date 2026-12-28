@@ -159,7 +159,10 @@ Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
 Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`).
 The log names the target and the marker it found. A leftover Cluster or
 Deployment in `pg-restore-test` is deleted by the next run. Run it with a
-chosen target by setting `TARGET_TIME` on a copy of the Job.
+chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
+Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
+`Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
+stays behind as a Released PV.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
