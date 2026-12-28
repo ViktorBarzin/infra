@@ -247,6 +247,12 @@ class Service:
         self.mirror_cache = {}
         self.opt_in, self.opt_in_mtime = set(), None
         self.metrics.set("ci_route_dry_run", 1 if cfg.dry_run else 0)
+        # Counters the alerts watch start at 0: Prometheus sees no increase in
+        # a series whose first sample is already 1.
+        for result in ("failed", "rules-error", "mirror-timeout"):
+            self.metrics.inc("ci_route_routes_total", 0, result=result)
+        self.metrics.inc("ci_route_backstop_missed_total", 0)
+        self.metrics.inc("ci_route_mirror_timeouts_total", 0)
 
     # ---- inputs ---------------------------------------------------------
 
@@ -432,7 +438,7 @@ class Service:
             mirror_error = f"(could not read the push mirror: {e})"
         route.state, route.result = "failed", "mirror-timeout"
         route.detail = f"GitHub's {route.ref} did not contain {route.sha[:8]} after {self.cfg.mirror_wait}s; mirror error: {mirror_error or 'none'}"
-        self.metrics.inc("ci_route_mirror_timeouts_total", repo=route.repo)
+        self.metrics.inc("ci_route_mirror_timeouts_total")
         self.slack(f"ci-route: the GitHub mirror of {route.repo} did not get {route.sha[:8]} on {route.ref} within "
                    f"{self.cfg.mirror_wait // 60} min, so {route.workflow} was not started. Mirror error: "
                    f"{mirror_error or 'none recorded'}. Fix the mirror, then push again or POST /route.")
@@ -674,7 +680,7 @@ class Service:
                 return False
         log("backstop-missed", repo=repo, github=github, workflow=rule.workflow, branch=branch, sha=tip["sha"],
             last_built=last, dry_run=self.cfg.dry_run)
-        self.metrics.inc("ci_route_backstop_missed_total", repo=repo, workflow=rule.workflow)
+        self.metrics.inc("ci_route_backstop_missed_total")
         self.enqueue(Route(repo, github, rule.workflow, "branch", branch, tip["sha"], "backstop",
                            hosted_only=rule.hosted_only))
         return True

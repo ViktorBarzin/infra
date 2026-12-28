@@ -159,6 +159,14 @@ class Harness(unittest.TestCase):
                                start_runner=self.runners.append, watch=lambda *a: False)
 
 
+class AlertCounters(Harness):
+    def test_the_counters_alerts_watch_exist_at_zero_from_the_start(self):
+        out = self.make().metrics.render()
+        for line in ('ci_route_routes_total{result="failed"} 0', "ci_route_backstop_missed_total 0",
+                     "ci_route_mirror_timeouts_total 0"):
+            self.assertIn(line, out)
+
+
 class OptInAndMapping(Harness):
     def test_an_unlisted_repo_builds_nothing(self):
         svc = self.make()
@@ -253,7 +261,7 @@ class MirrorWait(Harness):
         route = list(svc.routes.values())[0]
         self.assertEqual((route.state, route.result), ("failed", "mirror-timeout"))
         self.assertIn("Permission denied", self.slacked[0])
-        self.assertIn('ci_route_mirror_timeouts_total{repo="viktor/jobs"} 1', svc.metrics.render())
+        self.assertIn('ci_route_mirror_timeouts_total 1', svc.metrics.render())
 
 
 class Coalescing(Harness):
@@ -319,7 +327,7 @@ class Backstop(Harness):
         svc = self.make()
         self.assertEqual(svc.backstop_once(), 1)
         self.assertEqual(self.gh.dispatched, [("ViktorBarzin/jobs", "build.yml", "master", "ubuntu-latest")])
-        self.assertIn('ci_route_backstop_missed_total{repo="viktor/jobs",workflow="build.yml"} 1', svc.metrics.render())
+        self.assertIn('ci_route_backstop_missed_total 1', svc.metrics.render())
 
     def test_a_tip_that_has_a_run_is_left_alone(self):
         self.only_jobs()
