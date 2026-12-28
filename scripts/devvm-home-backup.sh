@@ -25,7 +25,7 @@
 # restore floor (a .vma restores the whole VM in one shot; this script does not).
 #
 # 3-2-1 IS PRESERVED. Copy 1 = live on sdc. Copy 2 = here, on sda. Copy 3 =
-# Synology: `offsite-sync-backup`'s monthly full pass (days 1-7) rsyncs all of
+# Synology: `offsite-sync-backup`'s monthly full pass rsyncs all of
 # /mnt/backup with `-H`, which rebuilds the hardlink farm remotely instead of
 # exploding it into N full copies. Nothing extra to wire up.
 #

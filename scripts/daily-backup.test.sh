@@ -243,6 +243,10 @@ grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=$want sqlite_bytes=
 grep -qx "pvc-data/$WEEK/demo/a/data/blob" "$E/root/.changed-files" && grep -qx "sqlite-backup/$WEEK/demo/a/data/db/app.db" "$E/root/.changed-files" \
   && ok "e2e: manifest lists the copied file and the SQLite export" || bad "e2e: manifest: $(cat "$E/root/.changed-files")"
 
+# The first run of a week no longer asks offsite-sync for a full walk:
+# offsite-sync links the new week on the Synology itself (2026-12-28).
+[ ! -e "$E/root/.force-full-sync" ] && ok "e2e: a new week sets no .force-full-sync" || bad "e2e: a new week set .force-full-sync"
+
 # Same snapshot again: nothing changed, so rsync moves no bytes and the
 # database, unchanged since its export this week, is not exported again.
 # On 2026-12-28 166-291 MB of the 436 MB of exports a night came from

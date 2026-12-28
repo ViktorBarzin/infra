@@ -384,10 +384,8 @@ WEEK=$(date +%Y-%W)
 PREV=$(ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | tail -1 || true)
 # The first run of a week starts a new pvc-data/<week>/ whose unchanged files
 # are hard links into last week's (--link-dest). Those links are not in the
-# change list below, so that night offsite-sync must walk everything with -H
-# to rebuild them on the Synology; see the end of this step.
-NEW_WEEK=""
-[ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ] || NEW_WEEK=1
+# change list below; offsite-sync sees the new week and links it on the
+# Synology to its copy of last week before it sends the list.
 # Files this run actually wrote, relative to BACKUP_ROOT, for the sync
 # manifest. Filled per PVC from rsync's own report.
 CHANGED_LIST=$(mktemp)
@@ -790,13 +788,6 @@ else
     manifest_append < "${CHANGED_LIST}"
     log "  ${CHANGED_COUNT} written files added to the offsite manifest"
     rm -f "${CHANGED_LIST}" "${RSYNC_OUT}"
-
-    # Weekly full Synology walk: see NEW_WEEK above. It also carries this
-    # week's deletions and the prune below to the Synology.
-    if [ -n "${NEW_WEEK}" ] && [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ]; then
-        log "  new week ${WEEK}: flagging next offsite-sync as full"
-        touch "${BACKUP_ROOT}/.force-full-sync"
-    fi
 
     # Prune old weekly versions (keep 4)
     ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
