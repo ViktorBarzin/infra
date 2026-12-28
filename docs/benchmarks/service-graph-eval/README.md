@@ -29,5 +29,5 @@ A question is correct under the scoring rule at the top of `questions.md`: the a
 | File | Contents | State |
 |---|---|---|
 | `questions.md` | the 20 questions, answers, proofs and the scoring rule | written 2026-12-27 |
-| `runs.tsv` | one row per question per arm: `qid`, `arm`, `answer_namespaces`, `hits`, `wrong`, `correct`, `judge_note` | written 2026-12-28 |
+| `runs.tsv` | one row per round, question and arm: `round`, `qid`, `arm`, `answer_namespaces`, `hits`, `wrong`, `correct`, `judge_note` | written 2026-12-28 |
 | `verdict.md` | correct count per arm, the delta, and whether the hook is switched on | written 2026-12-28 |

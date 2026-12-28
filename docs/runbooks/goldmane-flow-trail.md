@@ -561,7 +561,7 @@ and `_edges` has no plan at all.
   off**: its `hooks.json` entry lands only in the commit that records a
   passing blind eval (`docs/benchmarks/service-graph-eval/`, at least 4 of 20
   more correct answers with the graph; `eval.threshold`). The 2026-12-28 run
-  scored 4 with the graph and 6 without (`verdict.md`), so only the CLI and the
+  scored 4 with the graph and 6 without, and 4 against 4 after the graph fix (`verdict.md`), so only the CLI and the
   prompt section reach agents.
 
 ## Monitoring & health (infra #61)
