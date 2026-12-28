@@ -111,17 +111,39 @@ printf '>f+++++++++ a\n' >"$WORK/stats"
 [ -z "$(rsync_literal_bytes "$WORK/stats")" ] && ok "rsync stats: none after a kill" || bad "rsync stats: invented $(rsync_literal_bytes "$WORK/stats")"
 
 # Nextcloud's copy leaves out what Nextcloud rebuilds: the app code in html/
-# (the image reinstalls it) and the preview thumbnails, 136k of its 155k
-# files, which took 406 s to walk on 2026-12-28 for 0 changed bytes. Run
-# through real rsync so the patterns are checked, with an old copy of the
-# excluded files already in the destination.
-N=$WORK/nc; mkdir -p "$N/src/html/apps" "$N/src/data/appdata_oc1/preview/1" "$N/src/data/admin/files" "$N/src/config" "$N/dst/html"
-touch "$N/src/html/apps/a.php" "$N/src/data/appdata_oc1/preview/1/p.jpg" "$N/src/data/admin/files/doc.txt" "$N/src/config/config.php" "$N/dst/html/old.php"
+# (the image reinstalls it), the installed apps in custom_apps/ (occ
+# app:install fetches them again) and the preview thumbnails. They were
+# 11,286 + 136k of its 155k files, which took 406 s to walk on 2026-12-28 for
+# 0 changed bytes. Run through real rsync so the patterns are checked, with
+# an old copy of the excluded files already in the destination.
+N=$WORK/nc; mkdir -p "$N/src/html/apps" "$N/src/custom_apps/calendar" "$N/src/data/appdata_oc1/preview/1" "$N/src/data/admin/files/custom_apps" "$N/src/config" "$N/dst/html" "$N/dst/custom_apps/tasks"
+touch "$N/src/html/apps/a.php" "$N/src/custom_apps/calendar/app.php" "$N/src/data/appdata_oc1/preview/1/p.jpg" "$N/src/data/admin/files/doc.txt" \
+  "$N/src/data/admin/files/custom_apps/notes.txt" "$N/src/config/config.php" "$N/dst/html/old.php" "$N/dst/custom_apps/tasks/old.php"
 mapfile -t filt < <(pvc_rsync_filters nextcloud/nextcloud-data-encrypted)
 rsync -a --delete "${filt[@]}" "$N/src/" "$N/dst/"
 [ -f "$N/dst/data/admin/files/doc.txt" ] && [ -f "$N/dst/config/config.php" ] && ok "nextcloud: files and config copied" || bad "nextcloud: user files missing: $(cd "$N/dst" && find . -type f)"
-[ ! -e "$N/dst/html" ] && [ ! -e "$N/dst/data/appdata_oc1/preview" ] && ok "nextcloud: html and previews left out, old copies removed" || bad "nextcloud: excluded paths copied: $(cd "$N/dst" && find . -type f)"
+[ -f "$N/dst/data/admin/files/custom_apps/notes.txt" ] && ok "nextcloud: a user folder named custom_apps is copied" || bad "nextcloud: user's custom_apps folder left out"
+[ ! -e "$N/dst/html" ] && [ ! -e "$N/dst/custom_apps" ] && [ ! -e "$N/dst/data/appdata_oc1/preview" ] && ok "nextcloud: html, custom_apps and previews left out, old copies removed" || bad "nextcloud: excluded paths copied: $(cd "$N/dst" && find . -type f)"
 [ -z "$(pvc_rsync_filters forgejo/forgejo-data-encrypted)" ] && ok "other volumes: no filters" || bad "forgejo filters: $(pvc_rsync_filters forgejo/forgejo-data-encrypted)"
+
+# The databases of a Chromium profile are not exported: the profile's raw
+# files are in pvc-data, and no one restores one database of a browser
+# profile on its own. 19 of the 54 exports on 2026-12-28. Other volumes keep
+# every database, wherever it sits.
+for p in "proxy/proxy-profile-vbarzin-gmail-com-5f8bbfba Default/heavy_ad_intervention_opt_out.db" \
+         "proxy/proxy-profile-vbarzin-gmail-com-5f8bbfba profile/Default/declarative_performance_observer.db" \
+         "proxy/proxy-profile-vbarzin-gmail-com-5f8bbfba profile/first_party_sets.db" \
+         "proxy/proxy-profile-x first_party_sets.db" \
+         "chrome-emo/chrome-emo-profile-encrypted chromium-data/Default/heavy_ad_intervention_opt_out.db" \
+         "chrome-service/chrome-service-profile-encrypted .pki/nssdb/cert9.db"; do
+  set -- $p
+  sqlite_export_wanted "$1" "$2" && bad "browser db exported: $1 $2" || ok "browser db skipped: $1 $2"
+done
+for p in "frigate/frigate-config-encrypted frigate.db" "demo/a Default/app.db" "proxy/proxy-profile-x notes.db"; do
+  set -- $p
+  sqlite_export_wanted "$1" "$2" && ok "db exported: $1 $2" || bad "db skipped: $1 $2"
+done
+set --
 
 # --- The whole script, against stubs -----------------------------------
 # A host with three PVC origins: A has a snapshot from this run, B's
@@ -221,9 +243,30 @@ grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=$want sqlite_bytes=
 grep -qx "pvc-data/$WEEK/demo/a/data/blob" "$E/root/.changed-files" && grep -qx "sqlite-backup/$WEEK/demo/a/data/db/app.db" "$E/root/.changed-files" \
   && ok "e2e: manifest lists the copied file and the SQLite export" || bad "e2e: manifest: $(cat "$E/root/.changed-files")"
 
-# Same snapshot again: nothing changed, so rsync moves no bytes.
+# Same snapshot again: nothing changed, so rsync moves no bytes and the
+# database, unchanged since its export this week, is not exported again.
+# On 2026-12-28 166-291 MB of the 436 MB of exports a night came from
+# volumes where rsync wrote 0 bytes.
 backup
 grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=0 " "$E/log" && ok "e2e: an unchanged volume transfers 0 bytes" || bad "e2e: rerun: $(grep 'pvc demo/a' "$E/log")"
+grep -q -E "pvc demo/a: .* sqlite_bytes=0" "$E/log" && ! grep -q "SQLite.*: demo/a/" "$E/log" \
+  && ok "e2e: an unchanged database is not exported again" || bad "e2e: unchanged db exported: $(grep -E 'demo/a' "$E/log")"
+[ "$(metric daily_backup_sqlite_unchanged)" = 1 ] && [ "$(metric daily_backup_sqlite_ok)" = 0 ] \
+  && ok "e2e: unchanged database counted" || bad "e2e: unchanged=$(metric daily_backup_sqlite_unchanged) ok=$(metric daily_backup_sqlite_ok)"
+[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2300 ] && ok "e2e: the week's export stays" || bad "e2e: export gone"
+
+# The database changes: it is exported again, with the new row.
+sqlite3 "$E/fix/${A}_snap_$TS/data/db/app.db" "insert into t values ('z')"
+backup
+[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2301 ] && grep -q "SQLite: demo/a/data/db/app.db" "$E/log" \
+  && ok "e2e: a changed database is exported again" || bad "e2e: changed db: rows=$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db") $(grep 'demo/a' "$E/log")"
+
+# A new week starts with an empty sqlite-backup/<week>/: every database is
+# exported, changed or not.
+mv "$E/root/sqlite-backup/$WEEK" "$E/root/sqlite-backup/2000-01"
+backup
+[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2301 ] && [ "$(metric daily_backup_sqlite_ok)" = 1 ] \
+  && ok "e2e: a new week exports every database" || bad "e2e: new week: $(grep 'demo/a' "$E/log")"
 
 # An inventory from yesterday's run is refused: nothing is mounted, the
 # earlier copies stay, and the run fails.
