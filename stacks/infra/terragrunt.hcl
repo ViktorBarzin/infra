@@ -3,9 +3,9 @@ include "root" {
   path = find_in_parent_folders()
 }
 
-# The root's `k8s_providers` generate block now declares `telmate/proxmox`
-# in required_providers for every stack (harmless for non-infra stacks —
-# they just don't instantiate a `provider "proxmox" {}` block).
+# The root declares `telmate/proxmox` in required_providers for the stacks
+# whose code uses it; scripts/stack-providers finds the `provider "proxmox"`
+# block below in this file.
 #
 # Here we add the per-stack provider config + the tfvar variable for the
 # API URL. Credentials come from `local.viktor` in main.tf, the ephemeral read

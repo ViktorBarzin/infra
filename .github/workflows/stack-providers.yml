@@ -1,0 +1,33 @@
+name: stack-providers
+
+# ADR-0002: checks run on GitHub Actions. scripts/stack-providers decides which
+# providers the root terragrunt.hcl declares for each stack, so its tests run
+# on any change to it, and it runs once over every stack so a file it cannot
+# read fails here rather than in a plan.
+on:
+  push:
+    paths:
+      - 'scripts/stack-providers'
+      - 'scripts/stack_providers_test.py'
+      - 'terragrunt.hcl'
+      - 'stacks/**'
+      - 'modules/**'
+      - '.github/workflows/stack-providers.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        run: python3 scripts/stack_providers_test.py
+      - name: Every stack
+        run: |
+          for f in stacks/*/terragrunt.hcl; do
+            d=$(dirname "$f")
+            printf '%-32s %s\n' "$(basename "$d")" "$(scripts/stack-providers "$d")"
+          done
