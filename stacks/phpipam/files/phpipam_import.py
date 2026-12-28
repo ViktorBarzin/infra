@@ -23,6 +23,10 @@ Each run reads every Source first:
     was last seen. Skipped when REGISTRY_URL or REGISTRY_TOKEN is unset.
 Ranges with no Source (tunnels, the Vermont complex alias, Kubernetes, IPv6)
 and STATIC_HOSTS, a few addresses no Source reports, are declared below.
+Before the rows, it asserts the layout: sections, locations, VLANs, each
+subnet's custom_registry_kind field (the network kind the device registry's
+access map reads, Net.registry_kind) and the read-only API app wifi, whose
+code comes from WIFI_API_CODE (the registry reads the subnets with it).
 Then it reconciles phpIPAM rows (hand rows are never touched), publishes the
 registry names, the OpenWrt sites' lease names and the hand-row names to
 viktorbarzin.lan, and exits non-zero if any Source failed. Hand rows win a
@@ -57,6 +61,9 @@ TTL = 300
 COMMENT = "phpipam"
 GRACE_HOURS = 24
 
+# The device registry's network kinds (wifi src/lib/access.ts NETWORK_KINDS).
+REGISTRY_KINDS = ("home", "guest", "iot", "management", "servers", "cameras", "tailnet")
+
 
 @dataclass(frozen=True)
 class Net:
@@ -71,17 +78,26 @@ class Net:
     reverse_zone: str | None = None
     # A range shown in phpIPAM that never holds a row (Kubernetes pods and services).
     ranges_only: bool = False
+    # What the device registry calls this network (wifi specs/001-device-registry,
+    # access.networks-from-inventory): one of REGISTRY_KINDS, written to the
+    # subnet's custom_registry_kind field. None keeps the network off the
+    # registry's access map.
+    registry_kind: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.registry_kind is not None and self.registry_kind not in REGISTRY_KINDS:
+            raise ValueError(f"{self.cidr}: registry_kind {self.registry_kind!r} is not one of {REGISTRY_KINDS}")
 
 
 NETWORKS = [
-    Net("192.168.1.0/24", "Sofia home LAN", "Sofia", reverse_zone="1.168.192.in-addr.arpa"),
-    Net("192.168.11.0/24", "Sofia guest Wi-Fi", "Sofia"),
-    Net("192.168.12.0/24", "Sofia IoT (not in use yet)", "Sofia"),
+    Net("192.168.1.0/24", "Sofia home LAN", "Sofia", reverse_zone="1.168.192.in-addr.arpa", registry_kind="home"),
+    Net("192.168.11.0/24", "Sofia guest Wi-Fi", "Sofia", registry_kind="guest"),
+    Net("192.168.12.0/24", "Sofia IoT (not in use yet)", "Sofia", registry_kind="iot"),
     # Home router .1 to OPNsense .2, a second subnet on the home LAN segment (ADR-0049).
     Net("172.31.255.0/30", "Sofia transit link (home router to OPNsense)", "Sofia"),
-    Net("10.0.10.0/24", "Sofia management (VLAN 10)", "Sofia", vlan=10),
-    Net("10.0.20.0/24", "Sofia Kubernetes (VLAN 20)", "Sofia", vlan=20),
-    Net("10.0.30.0/24", "Sofia CCTV (VLAN 30)", "Sofia", vlan=30),
+    Net("10.0.10.0/24", "Sofia management (VLAN 10)", "Sofia", vlan=10, registry_kind="management"),
+    Net("10.0.20.0/24", "Sofia Kubernetes (VLAN 20)", "Sofia", vlan=20, registry_kind="servers"),
+    Net("10.0.30.0/24", "Sofia CCTV (VLAN 30)", "Sofia", vlan=30, registry_kind="cameras"),
     Net("10.3.2.0/24", "WireGuard site tunnels", "Sofia"),
     # The break-glass WireGuard on the home router (scripts/sofia-flint/provision.sh, bgwg).
     Net("172.31.254.0/24", "Sofia break-glass WireGuard (home router)", "Sofia"),
@@ -100,16 +116,20 @@ NETWORKS = [
     Net("2001:470:6e:43d::/64", "HE tunnel /64 (he6 on the home router)", "Sofia"),
     Net("2001:470:6f:43d::/64", "HE routed /64 on VLAN 10 (SLAAC)", "Sofia", vlan=10),
     Net("fdfe:e989:d3ce:1::/64", "Sofia home LAN ULA (Matter)", "Sofia"),
-    Net("192.168.8.0/24", "London LAN", "London", publish="london", reverse_zone="8.168.192.in-addr.arpa"),
-    Net("192.168.9.0/24", "London Guest", "London", publish="london", reverse_zone="9.168.192.in-addr.arpa"),
+    Net("192.168.8.0/24", "London LAN", "London", publish="london", reverse_zone="8.168.192.in-addr.arpa",
+        registry_kind="home"),
+    Net("192.168.9.0/24", "London Guest", "London", publish="london", reverse_zone="9.168.192.in-addr.arpa",
+        registry_kind="guest"),
     # GL's IoT network on the London Flint (uci network.iot), set up but not brought up.
-    Net("192.168.10.0/24", "London IoT (set up on the Flint, not in use)", "London"),
+    Net("192.168.10.0/24", "London IoT (set up on the Flint, not in use)", "London", registry_kind="iot"),
     Net("2a01:4b00:ab23:1200::/56", "London native IPv6 (Hyperoptic delegation)", "London"),
-    Net("192.168.0.0/24", "Valchedrym LAN", "Valchedrym", publish="valchedrym", reverse_zone="0.168.192.in-addr.arpa"),
-    Net("192.168.3.0/24", "Mladost 3 LAN", "Mladost 3", publish="mladost3", reverse_zone="3.168.192.in-addr.arpa"),
+    Net("192.168.0.0/24", "Valchedrym LAN", "Valchedrym", publish="valchedrym", reverse_zone="0.168.192.in-addr.arpa",
+        registry_kind="home"),
+    Net("192.168.3.0/24", "Mladost 3 LAN", "Mladost 3", publish="mladost3", reverse_zone="3.168.192.in-addr.arpa",
+        registry_kind="home"),
     # mx2's subnet in its Oracle VCN (stacks/backup-mx); its tunnel address is in 10.3.2.0/24.
     Net("10.99.0.0/24", "mx2 Oracle VCN", "mx2"),
-    Net("100.64.0.0/10", "Headscale tailnet", None),
+    Net("100.64.0.0/10", "Headscale tailnet", None, registry_kind="tailnet"),
 ]
 _PARSED = [(ipaddress.ip_network(n.cidr), n) for n in NETWORKS]
 # Addresses no Source reports, kept as declared rows: address -> (name, what it is).
@@ -1436,7 +1456,9 @@ def location_coordinates(rows: list[tuple]) -> list[tuple[int, str, str]]:
 
 
 def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
-    """Subnets, locations and VLANs as NETWORKS describes them; returns CIDR -> subnet id."""
+    """Subnets, locations, VLANs and API apps as NETWORKS and API_APPS describe them; returns CIDR -> subnet id."""
+    # First: ALTER TABLE commits implicitly, so it runs before any other write.
+    has_kind = ensure_custom_fields(cur, dry_run)
     sections = ensure_sections(cur, dry_run)
     cur.execute("SELECT id, name FROM locations")
     locations = {name: int(i) for i, name in cur.fetchall()}
@@ -1471,8 +1493,10 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
     ids: dict[str, int] = {}
     for n in NETWORKS:
         net = ipaddress.ip_network(n.cidr)
+        # A dry run before the field exists reads NULL in its place.
+        kind_col = "custom_registry_kind" if has_kind else "NULL"
         cur.execute("SELECT id, sectionId, location, vlanId, masterSubnetId, scanAgent, pingSubnet, discoverSubnet,"
-                    " resolveDNS"
+                    f" resolveDNS, {kind_col}"
                     " FROM subnets WHERE subnet=%s AND mask=%s",
                     (str(int(net.network_address)), str(net.prefixlen)))
         hit = cur.fetchone()
@@ -1488,27 +1512,89 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
                 continue
             cur.execute(
                 "INSERT INTO subnets (subnet, mask, sectionId, description, masterSubnetId, location, vlanId,"
-                " showName, pingSubnet, discoverSubnet, resolveDNS, scanAgent, isFolder)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, 1, 0, 0, 0, 0, 0)",
+                " showName, pingSubnet, discoverSubnet, resolveDNS, scanAgent, isFolder, custom_registry_kind)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, 1, 0, 0, 0, 0, 0, %s)",
                 (str(int(net.network_address)), str(net.prefixlen), section, n.description, max(master, 0),
-                 loc or 0, vlan or 0),
+                 loc or 0, vlan or 0, n.registry_kind),
             )
             ids[n.cidr] = int(cur.lastrowid)
             continue
         sid = int(hit[0])
         ids[n.cidr] = sid
-        want = (section, loc or 0, vlan or 0, max(master, 0), 0, 0, 0, 0)
-        have = tuple(int(x or 0) for x in hit[1:])
+        want = (section, loc or 0, vlan or 0, max(master, 0), 0, 0, 0, 0, n.registry_kind)
+        have = (*(int(x or 0) for x in hit[1:9]), hit[9] or None)
         if have != want:
-            print(f"  subnet {n.cidr}: section/location/VLAN/parent/scan flags {have} -> {want}")
+            print(f"  subnet {n.cidr}: section/location/VLAN/parent/scan flags/registry kind {have} -> {want}")
             if not dry_run:
                 cur.execute("UPDATE subnets SET sectionId=%s, location=%s, vlanId=%s, masterSubnetId=%s, scanAgent=0,"
-                            " pingSubnet=0, discoverSubnet=0, resolveDNS=0 WHERE id=%s",
-                            (section, loc or 0, vlan or 0, max(master, 0), sid))
+                            " pingSubnet=0, discoverSubnet=0, resolveDNS=0, custom_registry_kind=%s WHERE id=%s",
+                            (section, loc or 0, vlan or 0, max(master, 0), n.registry_kind, sid))
     ensure_access(cur, sections, dry_run)
+    ensure_api_apps(cur, os.environ.get("WIFI_API_CODE"), dry_run)
     if not dry_run:
         db.commit()
     return ids
+
+
+def ensure_custom_fields(cur, dry_run: bool) -> bool:
+    """The subnets.custom_registry_kind custom field; True when the column exists (or a real run just added it).
+
+    phpIPAM treats every extra subnets column as a custom field, and its API
+    returns it as a top-level key of each subnet (app_nest_custom_fields 0)."""
+    cur.execute("SHOW COLUMNS FROM subnets LIKE 'custom_registry_kind'")
+    if cur.fetchone():
+        return True
+    print("  adding subnet field custom_registry_kind")
+    if dry_run:
+        return False
+    cur.execute("ALTER TABLE subnets ADD COLUMN custom_registry_kind VARCHAR(16) NULL DEFAULT NULL")
+    return True
+
+
+# Read-only API apps: app_id -> (app_permissions, app_security, app_nest_custom_fields, app_comment).
+# Permission 1 is read. ssl_code takes the app code as a token header over HTTPS;
+# phpIPAM counts X-Forwarded-Proto https as HTTPS (IPAM_TRUST_X_FORWARDED).
+API_APPS = {
+    "wifi": (1, "ssl_code", 0, "Device registry, read-only (phpipam-import)"),
+}
+
+
+def ensure_api_apps(cur, code: str | None, dry_run: bool) -> None:
+    """The API switched on and the wifi app (the device registry's network read) with code; skipped without a code.
+
+    Prints what changes and never the code itself."""
+    if not code:
+        print("  API app wifi: WIFI_API_CODE unset, left as it is")
+        return
+    cur.execute("SELECT api FROM settings WHERE id=1")
+    hit = cur.fetchone()
+    # settings.api is binary(1): pymysql returns b"1".
+    if hit and (hit[0].decode() if isinstance(hit[0], bytes) else str(hit[0])) != "1":
+        print("  turning the API on")
+        if not dry_run:
+            cur.execute("UPDATE settings SET api='1' WHERE id=1")
+    for app_id, (perms, security, nest, comment) in API_APPS.items():
+        cur.execute("SELECT id, app_code, app_permissions, app_security, app_nest_custom_fields, app_comment"
+                    " FROM api WHERE app_id=%s", (app_id,))
+        hit = cur.fetchone()
+        if not hit:
+            print(f"  creating API app {app_id} (permission {perms}, {security})")
+            if not dry_run:
+                cur.execute("INSERT INTO api (app_id, app_code, app_permissions, app_security, app_nest_custom_fields,"
+                            " app_comment) VALUES (%s, %s, %s, %s, %s, %s)",
+                            (app_id, code, perms, security, nest, comment))
+            continue
+        have = {"code": hit[1], "permissions": int(hit[2] or 0), "security": hit[3] or "",
+                "nest_custom_fields": int(hit[4] or 0), "comment": hit[5] or ""}
+        want = {"code": code, "permissions": perms, "security": security,
+                "nest_custom_fields": nest, "comment": comment}
+        changed = [k for k in want if have[k] != want[k]]
+        if not changed:
+            continue
+        print(f"  API app {app_id}: {', '.join(changed)} changed")
+        if not dry_run:
+            cur.execute("UPDATE api SET app_code=%s, app_permissions=%s, app_security=%s, app_nest_custom_fields=%s,"
+                        " app_comment=%s WHERE id=%s", (code, perms, security, nest, comment, int(hit[0])))
 
 
 def ensure_sections(cur, dry_run: bool) -> dict[str, int]:
