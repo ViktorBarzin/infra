@@ -61,6 +61,10 @@ Rules: never write an `import {}` block, a data source loop or a resource for a 
 
 Apply order for the Cloud pieces from a fresh start: `dbaas` (roles must exist before Vault's static roles rotate them), then `vault` (static roles, policies, and CI's write grants on `secret/cloud/system`, `secret/cloud/inviter`, `secret/garage` and `secret/cloud/garage`), then `garage` (the S3 store for Buckets; it writes `secret/cloud/garage`), then `authentik` and `cloud`. M5 keeps that order (`docs/runbooks/cloud.md`, "Apply M5"). Before the first `cloud` apply with the console (M4), seed `secret/cloud-console` (`docs/runbooks/cloud.md`).
 
+## Providers: each stack gets only the ones its code uses
+
+The root `terragrunt.hcl` pins the eight shared providers in `local.provider_pins` (kubernetes, helm, vault, cloudflare, authentik, kubectl, proxmox, forgejo; Renovate owns each pin). For each stack, `scripts/stack-providers` reads its `.tf` files, the `generate` blocks in its `terragrunt.hcl` and every local module it calls, and lists the providers named by a `resource`, `data`, `ephemeral` or `provider` block. The root generates `required_providers` and `provider` blocks for those only, and `cloudflare_provider.tf` (whose key comes from Vault, so it brings vault along) only where Cloudflare is used. Using a new provider in a stack needs no declaration: the next plan picks it up. A provider outside the eight goes in an `*_override.tf` generate block, as `stacks/backup-mx` adds OCI. Tests: `python3 scripts/stack_providers_test.py`.
+
 ## Provider credentials: ephemeral reads, never data sources
 
 Terraform saves every data source in state, with all of its attributes. A `data "vault_kv_secret_v2"` therefore puts a copy of the whole Vault path in the state, not only the key that the stack uses. Until 2026-12-06 the root `terragrunt.hcl` read all of `secret/platform` this way for the Cloudflare API key, so every state held a copy of `secret/platform`.
