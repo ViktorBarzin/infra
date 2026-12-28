@@ -102,12 +102,12 @@ server:
         secretKeyRef:
           name: authentik-email
           key: AUTHENTIK_EMAIL__PASSWORD
-    # Do NOT set AUTHENTIK_POSTGRESQL__CONN_MAX_AGE here. With PgBouncer in
-    # session mode every persistent Django connection pins a server connection
-    # 1:1, so the 3x(20+5) pool saturated during the 2026-06-10 rolling
-    # restart (58s pool waits, readiness flapping, and the shared CNPG primary
-    # failed over mid-storm). The ~1-2ms/request connection-setup saving is
-    # not worth that risk on the shared PG substrate.
+    # Leave AUTHENTIK_POSTGRESQL__CONN_MAX_AGE unset (0), as Authentik
+    # documents for a transaction pool: Django opens a PgBouncer connection
+    # per request, which costs PgBouncer no server connection. While PgBouncer
+    # ran in session mode (until 2026-12-28) a persistent Django connection
+    # pinned a server connection 1:1, and the pool saturated during the
+    # 2026-06-10 rolling restart.
   # Liveness budget sized for slow boots (2026-06-10 incident): during a
   # rolling restart pods queue on authentik's DB migration lock; the go layer
   # answers /-/health/live before the core is up, so with the default 3x10s
@@ -222,8 +222,8 @@ worker:
       value: "5432"
     - name: AUTHENTIK_POSTGRESQL__DISABLE_SERVER_SIDE_CURSORS
       value: "true"
-    # Keep cache settings in lockstep with server.env. (No CONN_MAX_AGE —
-    # see the server.env note: session-mode PgBouncer pins persistent conns.)
+    # Keep cache settings in lockstep with server.env. (No CONN_MAX_AGE: see
+    # the server.env note.)
     - name: AUTHENTIK_CACHE__TIMEOUT_FLOWS
       value: "1800"
     - name: AUTHENTIK_CACHE__TIMEOUT_POLICIES

@@ -93,8 +93,20 @@ Signin latency is dominated by screen count and round trips, not server time
   are inert due to `existingSecret`): 3 gunicorn workers, 30m flow-plan cache,
   15m policy cache, gunicorn `max_requests=10000`/jitter=1000 (recycle
   hardening — decorrelates the 9 workers' recycles from PG blips). **No
-  `CONN_MAX_AGE`** — persistent Django connections pin a PgBouncer server conn
-  1:1 and saturate the session-mode pool (reverted 2026-06-10).
+  `CONN_MAX_AGE`**, as Authentik documents for a transaction pool (in the
+  session mode used until 2026-12-28, persistent connections pinned server
+  connections 1:1 and saturated the pool, reverted 2026-06-10).
+- **Database path** (2026-12-28): Authentik's own PgBouncer
+  (`modules/authentik/pgbouncer.ini`, 3 pods) runs in **transaction mode**
+  with `server_idle_timeout=60`, so it holds a server connection only for
+  the length of a transaction. What needs one backend across statements
+  takes the **direct path** to the primary (`var.postgresql_host`, port
+  5432) through `AUTHENTIK_POSTGRESQL__DIRECT__HOST`/`PORT` on server and
+  worker: the channel layer's pool and its `LISTEN channels_messages`, the
+  worker's dramatiq LISTEN and advisory locks, and the startup migration
+  lock. `AUTHENTIK_POSTGRESQL__DISABLE_SERVER_SIDE_CURSORS=true`. Rollback:
+  revert the commit that set `pool_mode = transaction` and apply the stack;
+  the direct path also works with session mode.
 - **Static assets cached immutable**: `/static` ingress carve-out adds
   `Cache-Control: public, max-age=31536000, immutable` (entry points carry
   the version, `chunks/` a content hash; authentik itself sends no max-age).

@@ -48,7 +48,7 @@ graph TB
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
 | PostgreSQL (CNPG) | PG 18.6 with PostGIS and pgvector (`ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18-pgvector0.8.7-20261117`, pinned by digest; `vector` is a trusted extension, so a database owner can create it; PostGIS needs a superuser) | `dbaas` namespace | `pg-cluster-v18`: primary + 1 replica, auto-failover. The PG16 rollback copy `pg-cluster` was deleted on 2026-12-07 |
-| PgBouncer | - | `authentik` namespace | Pools Authentik's own connections only. App databases have no pooler |
+| PgBouncer | 1.26.2 | `authentik` namespace | Pools Authentik's own connections only, in transaction mode; Authentik's LISTEN and advisory-lock sessions go straight to the primary. App databases have no pooler |
 | MySQL | 26.10.0 (`docker.io/library/mysql:26.10.0`) | `dbaas` namespace | Single MySQL instance (StatefulSet `mysql-v26`). The 8.4.8 rollback copy `mysql-standalone` was deleted on 2026-12-26 |
 | Redis | Latest | `redis` namespace | Shared cache layer |
 | Vault DB Engine | - | `vault` namespace | Automated credential rotation |
@@ -71,7 +71,7 @@ graph TB
    - Auto-failover on primary failure
    - Replicas for read scaling
 
-2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 400 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, to 350 on 2026-12-02 for wrongmove, bead wm-kbg7, and to 400 on 2026-12-26 for the apps that moved from MySQL), so each app's pool size counts against one shared budget. Server-side TCP keepalives (idle 60 s, interval 10 s, count 6, `tcp_user_timeout` 120 s, since 2026-12-26) drop the session of a pod that died without closing it about 2 min after its last traffic; before, the kernel's 7200 s default kept such sessions for over 2 h (`docs/agents/databases.md`, "CNPG tuning").
+2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`, transaction mode). Each app closes its own idle connections instead (`docs/agents/databases.md`, "Idle connections and Authentik's reserved slots"). `max_connections` is 400 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, to 350 on 2026-12-02 for wrongmove, bead wm-kbg7, and to 400 on 2026-12-26 for the apps that moved from MySQL), so each app's pool size counts against one shared budget. Server-side TCP keepalives (idle 60 s, interval 10 s, count 6, `tcp_user_timeout` 120 s, since 2026-12-26) drop the session of a pod that died without closing it about 2 min after its last traffic; before, the kernel's 7200 s default kept such sessions for over 2 h (`docs/agents/databases.md`, "CNPG tuning").
 
 3. **Credential Rotation**: Vault DB engine rotates credentials every 7 days
    - Apps fetch credentials from Vault on startup

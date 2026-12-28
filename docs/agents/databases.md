@@ -103,6 +103,7 @@ There is no shared pooler (Viktor, 2026-12-27: it saved memory, not disk operati
 | langfuse | Prisma `connection_limit=3` per pod (`postgresql.args`, rendered as `DATABASE_ARGS`); Prisma's default was 17 per pod | `stacks/langfuse/values.yaml` |
 | forgejo | `MAX_IDLE_CONNS=2`, `CONN_MAX_IDLETIME=60s` | `stacks/forgejo/main.tf` |
 | trading | SQLAlchemy `pool_size=1` per engine; overflow connections close on return | trading `shared/db.py` |
+| Authentik | its own PgBouncer in transaction mode, `server_idle_timeout=60`; LISTEN, advisory locks and migrations take the direct path (`docs/architecture/authentication.md`, "Database path") | `stacks/authentik/modules/authentik/` |
 
 CrowdSec (Go keeps 2 idle per pool and has no setting for it) and claude_memory (keeps 2 warm on purpose: a new backend's first plans cost it 0.8-2 s) keep theirs.
 
