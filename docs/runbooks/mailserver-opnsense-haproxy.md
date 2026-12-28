@@ -119,8 +119,11 @@ ansible-playbook -i playbooks/inventory.ini playbooks/opnsense.yml -e opnsense_a
 scripts/opnsense-verify --host 10.0.10.1 --profile production
 ```
 
-The tasks prune objects that are not in the YAML, so a run resets the pools
-and frontends to the declared state. `--check --diff` lists what would change.
+A run resets the pools and frontends to the declared state. The write tasks
+delete nothing; a last pass ("HAProxy leftovers") deletes what the YAML no
+longer lists, frontends first and health checks last, because OPNsense refuses
+to delete an object another one still links to. `--check --diff` lists what
+would change, but cannot show such a refusal: check mode deletes nothing.
 
 Timeouts: each mail frontend sets `client_timeout_ms: 3600000` (OPNsense field
 `tuning_timeoutClient`) and each backend `server_timeout_ms: 3600000`, so an
