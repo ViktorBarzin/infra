@@ -274,12 +274,6 @@ SERVICES = [
         ("tier", "LOCAL_TIER:aux"),
         ("additional_credentials", "var.freedify_credentials"),
     ]),
-    ("affine", "affine", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("postgresql_password", "var.affine_postgresql_password"),
-        ("smtp_password", 'var.mailserver_accounts["info@viktorbarzin.me"]'),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
     ("plotting-book", "plotting-book", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("tier", "LOCAL_TIER:aux"),
@@ -316,7 +310,6 @@ VAR_TYPES = {
     "clickhouse_postgres_password": "string",
     "wealthfolio_password_hash": "string",
     "speedtest_db_password": "string",
-    "affine_postgresql_password": "string",
     "health_postgresql_password": "string",
     "health_secret_key": "string",
     "gemini_api_key": "string",

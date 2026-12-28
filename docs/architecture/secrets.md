@@ -126,7 +126,6 @@ Vault DB engine provides automatic 7 days credential rotation for:
 **PostgreSQL databases** (12):
 - health
 - linkwarden
-- affine
 - woodpecker
 - claude_memory
 - speedtest (`pg-speedtest`)

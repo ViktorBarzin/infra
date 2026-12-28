@@ -87,7 +87,6 @@ graph TB
 - trading-bot
 - apple-health-data (health)
 - linkwarden
-- affine
 - woodpecker
 - claude-memory-mcp
 - tripit
@@ -192,7 +191,6 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 **PostgreSQL Rotation**:
 - health (apple-health-data)
 - linkwarden
-- affine
 - woodpecker
 - claude_memory
 - tripit (Vault static role `pg-tripit`)

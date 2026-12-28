@@ -380,7 +380,7 @@ The stack reads none of these into Terraform (ADR-0046). ExternalSecrets in the 
 
 ### Changing a mailbox password
 1. Write the new value into `secret/platform#mailserver_accounts` with `vault kv patch -cas=<version>`.
-2. Update the copies. `secret/affine`, `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
+2. Update the copies. `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
 3. Raise `local.mailserver_accounts_version` in `stacks/mailserver/modules/mailserver/main.tf` by one and apply `stacks/mailserver`. ESO renders `postfix-accounts.cf` again into Secret `mailserver-accounts`, and Reloader restarts the mailserver.
 4. Check: SMTP AUTH on `mail.viktorbarzin.me:587` with the new password succeeds and the old one gets `535`.
 

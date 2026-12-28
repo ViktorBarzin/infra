@@ -50,7 +50,6 @@ locals {
     "webhook.viktorbarzin.me",
     "ntfy.viktorbarzin.me",
     "novelapp.viktorbarzin.me",
-    "affine.viktorbarzin.me",
     "dolt-workbench.viktorbarzin.me",
     "linkwarden.viktorbarzin.me",
     "tandoor.viktorbarzin.me",

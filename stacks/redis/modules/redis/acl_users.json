@@ -4,7 +4,6 @@
   "backup": "resetchannels -@all +ping +bgsave +sync +psync +replconf",
   "probe": "resetchannels -@all +ping",
   "verify": "~* &* +@all",
-  "affine": "~* &* +@all",
   "browser-bridge": "~* &* +@all",
   "dawarich": "~* &* +@all",
   "grampsweb": "~* &* +@all",

@@ -8,7 +8,6 @@ Widget-capable matches (candidate): **26**
 | `actualbudget` | `budget-anca` | `https://budget-anca.viktorbarzin.me` | `link-only` |
 | `actualbudget` | `budget-emo` | `https://budget-emo.viktorbarzin.me` | `link-only` |
 | `actualbudget` | `budget-viktor` | `https://budget-viktor.viktorbarzin.me` | `link-only` |
-| `affine` | `affine` | `https://affine.viktorbarzin.me` | `link-only` |
 | `aiostreams` | `aiostreams` | `https://aiostreams.viktorbarzin.me` | `link-only` |
 | `audiobookshelf` | `audiobookshelf` | `https://audiobookshelf.viktorbarzin.me` | `audiobookshelf` |
 | `authentik` | `authentik` | `https://authentik.viktorbarzin.me` | `authentik` |

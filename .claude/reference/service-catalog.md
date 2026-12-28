@@ -141,7 +141,6 @@
 | ollama | LLM server (GPU) | ollama |
 | frigate | NVR/camera (GPU) | frigate |
 | ebook2audiobook | E-book to audio (GPU) | ebook2audiobook |
-| affine | Visual canvas/whiteboard (PostgreSQL + Redis) | affine |
 | health | Apple Health data dashboard (PostgreSQL) | health |
 | whisper | Wyoming Faster Whisper STT (CPU on GPU node) | whisper |
 | grampsweb | Genealogy web app (Gramps Web) | grampsweb |
@@ -188,7 +187,7 @@ dawarich, tuya, meshcentral, nextcloud, actualbudget,
 forgejo, navidrome, ollama, openwebui,
 isponsorblocktv, speedtest, freedify, rybbit, paperless,
 servarr, prowlarr, bazarr, radarr, sonarr, flaresolverr,
-jellyfin, jellyseerr, tdarr, affine, health, family
+jellyfin, jellyseerr, tdarr, health, family
 ```
 
 ### Special Subdomains
