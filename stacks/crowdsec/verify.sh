@@ -16,7 +16,7 @@ _waf_blocks_xss() {
 verify_component() {
   check "LAPI converged" retry 300 10 workload_ready crowdsec deployment/crowdsec-lapi
   check "AppSec converged" retry 300 10 workload_ready crowdsec deployment/crowdsec-appsec
-  check "agents converged on every node" retry 300 10 workload_ready crowdsec daemonset/crowdsec-agent
+  check "log agent converged" retry 300 10 workload_ready crowdsec deployment/crowdsec-agent-logs
   check "firewall bouncers converged" retry 300 10 workload_ready crowdsec daemonset/crowdsec-firewall-bouncer
   check "every CrowdSec scrape target is up" expect_prom 'min(up{job=~"crowdsec.*"})' -eq 1
   check "CAPI blocklist decisions loaded (> 10k)" expect_prom 'sum(cs_active_decisions)' -gt 10000
