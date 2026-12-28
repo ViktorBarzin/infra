@@ -182,6 +182,16 @@ resource "kubernetes_deployment" "torrserver" {
     labels = {
       app  = "torrserver"
       tier = local.tiers.aux
+      # Scale-to-zero enrollment (ADR-0022): kept for the household TV but
+      # asleep when idle (usage audit 2026-12-28). Its only route for clients
+      # is the torrserver.viktorbarzin.me ingress (the Service is ClusterIP;
+      # torrserver-bt carries BitTorrent peers only), so a request through
+      # Traefik wakes it. While parked, torrserver-bt has no endpoints.
+      "sablier.enable" = "true"
+      "sablier.group"  = "torrserver"
+      # 5s settling delay after k8s readiness: covers Traefik endpoint-list
+      # propagation so the first forwarded request never hits a 503 race.
+      "sablier.ready-after" = "5s"
     }
   }
   spec {
@@ -254,6 +264,7 @@ resource "kubernetes_deployment" "torrserver" {
       spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }
@@ -321,7 +332,14 @@ resource "kubernetes_service" "torrserver-bt" {
 }
 
 module "torrserver_ingress" {
-  source          = "../../modules/kubernetes/ingress_factory"
+  source = "../../modules/kubernetes/ingress_factory"
+  # Scale-to-zero (ADR-0022). BLOCKING, not the dynamic loading page: TV
+  # TorrServer clients call its JSON and stream API, and a 200 HTML loading
+  # page would break them; a held request looks like a slow start.
+  sablier = {
+    group    = "torrserver"
+    strategy = "blocking"
+  }
   namespace       = kubernetes_namespace.tor-proxy.metadata[0].name
   name            = "torrserver"
   tls_secret_name = var.tls_secret_name
