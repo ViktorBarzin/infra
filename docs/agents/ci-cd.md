@@ -119,9 +119,8 @@ detection (gate, backup snapshot, baseline), `settle` after the apply loops,
 `woodpecker/renovate-rails-<pipeline>` pinned to the pushed commit, and a
 manual-event pipeline `.woodpecker/renovate-verify.yml` that verifies each
 stack and on failure reverts (ignore entry, rollback apply, Slack, `broken`
-issue). An hourly cron
-(`.woodpecker/renovate-redispatch.yml`) restarts a verify that ended before its
-verdict. It acts only on renovate-bot commits not yet handed off, tracked by
+issue). The hand-off of every later run restarts a verify that ended before
+its verdict. It acts only on renovate-bot commits not yet handed off, tracked by
 the ConfigMap `woodpecker/renovate-rails`; other commits are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
 pipeline reverts it. Apply runs and verify reverts take the ConfigMap lock
@@ -143,7 +142,7 @@ image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
 maintenance crons (drift-detection, provision-user, router-provision), the
 jobs a Scheduled run starts when their files changed (pve-scripts-sync,
 registry-config-sync, pve-nfs-exports-sync, postmortem-todos), the Renovate verify
-pipelines (`renovate-verify.yml`, `renovate-redispatch.yml`), and the
+pipelines (`renovate-verify.yml`), and the
 manual `breakglass-infra-ci.yml`. **No build/test pipeline on any repo — do not
 (re)introduce one.** (`.woodpecker/k8s-portal.yml`, the last in-cluster image
 build, was removed 2026-06-13 — k8s-portal now builds on GHA → ghcr, see

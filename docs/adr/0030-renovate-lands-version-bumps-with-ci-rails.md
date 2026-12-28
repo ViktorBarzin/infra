@@ -71,7 +71,7 @@ The verify pipelines and the redispatch cron run on Woodpecker repo 1 (the GitHu
 
 ## Amendment 2026-12-27: the rails run in the Scheduled run (ADR-0064)
 
-An infra push starts no pipeline since ADR-0064. The rails' prepare, apply, state push and hand-off run in the hourly Scheduled run or a Run now instead of a push pipeline; the verify pipeline, the redispatch cron and the lock are unchanged. What changes in the decisions above:
+An infra push starts no pipeline since ADR-0064. The rails' prepare, apply, state push and hand-off run in the hourly Scheduled run or a Run now instead of a push pipeline; the verify pipeline and the lock are unchanged. The separate hourly redispatch cron was retired on 2026-12-28: each Scheduled run's hand-off already redispatches every open hand-off and now reports the hand-off metrics. What changes in the decisions above:
 
 - Point 5: the next apply run's range starts at the last good apply (`woodpecker/infra-last-applied`), not at the previous push pipeline's commit, so it still includes a revert.
 - Point 9: the Renovate wrapper no longer reads pipelines. It waits until the rails marker (`woodpecker/renovate-rails`, `last_handled`) covers its last commit, and runs at :47, so one bump lands per hour.
