@@ -196,7 +196,9 @@ groups:
         annotations:
           summary: "Prometheus rejected its last config or rules reload and is still running the previous rules"
           description: "The prometheus-server log says why: look for 'loading groups failed' or 'Error reloading config'. Check the changed file with promtool (docs/agents/monitoring.md, 'Where Prometheus alert rules live'); a Go template that does arithmetic or a scalar compared with a scalar fails the whole reload."
-      # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15).
+      # phpipam-import's CronJob runs daily (ADR-0032; every 30 minutes until
+      # 2026-12-28, every 5 until 2026-10-15); the device registry starts the
+      # runs in between.
       # CronJobFailingRepeatedly covers runs that fail; this covers runs that
       # stop happening (CronJob suspended, controller not
       # scheduling, a wedged Job under Forbid blocking every later run), so
@@ -221,12 +223,14 @@ groups:
       # every run still wrote the other five sources, and the site now has
       # its own alert, ValchedrymTunnelDown.
       - alert: PhpipamImportStale
-        expr: (time() - max by (namespace) (kube_cronjob_status_last_schedule_time{namespace="phpipam", cronjob="phpipam-import"})) > 5400
+        # The CronJob runs daily at 04:41 since 2026-12-28; the device
+        # registry starts the runs in between (DeviceRegistryPhpipamTriggerFailing).
+        expr: (time() - max by (namespace) (kube_cronjob_status_last_schedule_time{namespace="phpipam", cronjob="phpipam-import"})) > 93600
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "phpIPAM import last started {{ $value | humanizeDuration }} ago (threshold: 90m)"
+          summary: "phpIPAM import's daily run last started {{ $value | humanizeDuration }} ago (threshold: 26h)"
       - alert: EtcdBackupStale
         expr: (time() - kube_cronjob_status_last_successful_time{cronjob="backup-etcd", namespace="default"}) > 691200
         for: 30m

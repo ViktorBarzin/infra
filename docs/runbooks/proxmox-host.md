@@ -252,7 +252,9 @@ The thin-pool gauge is free percent (100 minus `lvs` `data_percent`).
 `lvm-pvc-snapshot` pushes it once a day at the end of its nightly-chain
 step, after it prunes old snapshots. An `lvs` run before the prune can
 read about 3 points fuller on `sas`, so compare with the journal line
-(`journalctl -u lvm-pvc-snapshot`), not with an `lvs` taken later.
+(`journalctl -u lvm-pvc-snapshot`), not with an `lvs` taken later. Since
+2026-12-28 the run prunes first, so the journal's `Thin pool free space`
+line is after the prune as well.
 
 1. Read both trends in GB a day (or points a day for a pool):
 
