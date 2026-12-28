@@ -4614,7 +4614,7 @@
         src: files/devvm/50-devvm-pane-cap.conf.j2
         dest: /etc/systemd/user/scope.d/50-devvm-pane-cap.conf
         mode: "0644"
-      notify: reload systemd
+      notify: reload user managers
 
     # A prefix drop-in (claude-.scope.d) applies to every unit whose name
     # starts with claude-, so this reaches agent conversation scopes and not
@@ -4634,7 +4634,7 @@
         dest: "/etc/systemd/user/{{ item }}-.scope.d/60-agent-conversation-cap.conf"
         mode: "0644"
       loop: [claude, pi]
-      notify: reload systemd
+      notify: reload user managers
 
     - name: Give system.slice a priority edge
       ansible.builtin.copy:
@@ -7015,6 +7015,21 @@
     - name: reload systemd
       ansible.builtin.systemd_service:
         daemon_reload: true
+
+    # A drop-in under /etc/systemd/user reaches a running user manager only
+    # after that manager's own daemon-reload; the system reload above does not
+    # do it. Until 2026-12-28 nothing did, so a changed scope cap applied only
+    # once a user's manager restarted. The reload re-applies the cap to scopes
+    # that are already running.
+    - name: reload user managers
+      ansible.builtin.shell: |
+        set -eu
+        for unit in $(systemctl list-units --type=service --state=running --no-legend --plain 'user@*.service' | awk '{print $1}'); do
+          uid=${unit#user@}; uid=${uid%.service}
+          name=$(getent passwd "$uid" | cut -d: -f1)
+          [ -n "$name" ] && systemctl --user -M "$name@" daemon-reload
+        done
+      changed_when: true
 
     # Defined after "reload systemd", so a changed unit file is loaded first.
     # Only when the proxy script itself changed, not another helper in the same
