@@ -96,6 +96,8 @@ class FakeGitHub:
             if ref not in self.tip:
                 return None
             return {"sha": self.tip[ref]}
+        if parts[4] == "actions" and parts[5] == "runs" and "head_sha" in q:
+            return {"workflow_runs": [r for r in self.runs if r["head_sha"] == q["head_sha"][0]]}
         if parts[4] == "actions" and parts[7] == "runs":
             wf = parts[6]
             if wf in self.missing_workflows:
@@ -416,6 +418,16 @@ class HTTP(Harness):
         self.assertEqual((out["listed"], out["dry_run"]), (True, False))
         self.assertEqual(out["pushes"][0]["decisions"][0]["start"], True)
         self.assertEqual((out["routes"][0]["result"], out["routes"][0]["run"]["id"]), ("hosted", 9))
+
+
+class RecordAfterRestart(Harness):
+    def test_a_commit_this_process_never_saw_is_answered_from_githubs_runs(self):
+        self.gh.runs = [{"id": 4, "head_sha": B, "head_branch": "master", "status": "completed", "conclusion": "success",
+                         "event": "workflow_dispatch", "path": ".github/workflows/build.yml", "html_url": "u"},
+                        {"id": 5, "head_sha": B, "head_branch": "master", "status": "completed", "conclusion": "success",
+                         "event": "push", "path": ".github/workflows/other.yml"}]
+        out = self.make().find("viktor/jobs", B)
+        self.assertEqual([(r["workflow"], r["run"]["id"]) for r in out["routes"]], [("build.yml", 4)])
 
 
 if __name__ == "__main__":

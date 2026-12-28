@@ -518,10 +518,33 @@ class Service:
         for r in routes:
             if r.state == "done" and r.result in ("hosted", "homelab", "already-building") and not (r.run or {}).get("conclusion"):
                 self._resolve_run(r)
+        views = [r.view() for r in routes]
+        listed = repo in self.listed()
+        if not pushes and not routes and listed and len(sha) == 40:
+            # Records live in memory, so after a restart GitHub's runs of the
+            # commit are the record.
+            views = self._runs_of(repo, sha)
         # listed: ci-route builds this repo's pushes, so a caller waits for its
         # record rather than for a Woodpecker pipeline (homelab ci watch).
-        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "listed": repo in self.listed(),
-                "pushes": pushes, "routes": [r.view() for r in routes]}
+        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "listed": listed,
+                "pushes": pushes, "routes": views}
+
+    def _runs_of(self, repo, sha):
+        """GitHub's runs of a commit, shaped as routes, for a commit this process never saw."""
+        try:
+            github = self.github_repo_of(repo)
+            if not github:
+                return []
+            gh = self.github_for(github)
+            runs = (gh.get(f"/repos/{github}/actions/runs?head_sha={sha}&per_page=20") or {}).get("workflow_runs") or []
+        except (OSError, ValueError, KeyError, LookupError) as e:
+            log("run-lookup-failed", repo=repo, sha=sha, error=str(e))
+            return []
+        return [{"workflow": (r.get("path") or "").rsplit("/", 1)[-1] or r.get("name"), "github": github, "sha": sha,
+                 "origin": "github", "state": "done", "result": "found", "detail": "from GitHub's runs of the commit",
+                 "run": {"id": r["id"], "url": r.get("html_url"), "status": r.get("status"),
+                         "conclusion": r.get("conclusion"), "head_sha": r.get("head_sha")}}
+                for r in runs if r.get("event") == "workflow_dispatch"]
 
     def _resolve_run(self, route):
         """The GitHub run that builds a route's commit, looked up when asked for."""
