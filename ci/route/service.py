@@ -138,7 +138,8 @@ class Forgejo:
         return self.http.call("GET", f"/repos/{full}/raw/{RULES_FILE}?ref={q}", raw=True)
 
     def compare(self, full, base, head):
-        """(changed file names, commit messages) of base...head, or None."""
+        """(changed file names, commits) of base...head, or None. Each commit is
+        (message, its own file names, or None when Forgejo sent none)."""
         try:
             c = self.http.call("GET", f"/repos/{full}/compare/{base}...{head}")
         except (OSError, ValueError) as e:
@@ -147,8 +148,10 @@ class Forgejo:
         if not c:
             return None
         files = [f["filename"] for f in c.get("files") or []]
-        messages = [(x.get("commit") or {}).get("message", "") for x in c.get("commits") or []]
-        return files, messages
+        commits = [((x.get("commit") or {}).get("message", ""),
+                    None if x.get("files") is None else [f["filename"] for f in x["files"]])
+                   for x in c.get("commits") or []]
+        return files, commits
 
     def branch(self, full, name):
         b = self.http.call("GET", f"/repos/{full}/branches/{urllib.parse.quote(name, safe='')}")
@@ -659,9 +662,14 @@ class Service:
         last = max(runs, key=lambda r: r.get("created_at", ""))["head_sha"]
         cmp = self.forgejo.compare(repo, last, tip["sha"])
         if cmp is not None:
-            files, messages = cmp
-            if messages and all(rules.skip_ci(m) for m in messages):
+            files, commits = cmp
+            built = [c for c in commits if not rules.skip_ci(c[0])]
+            if commits and not built:
                 return False
+            # A commit marked [skip ci] was left unbuilt on purpose: only the
+            # files of the other commits count, when Forgejo lists them.
+            if built and all(c[1] is not None for c in built):
+                files = sorted({f for c in built for f in c[1]})
             if not rules.paths_match(rule, files):
                 return False
         log("backstop-missed", repo=repo, github=github, workflow=rule.workflow, branch=branch, sha=tip["sha"],

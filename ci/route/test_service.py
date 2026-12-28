@@ -32,6 +32,7 @@ class FakeForgejo:
         self.rules = {}  # repo -> .ci-route.yml text
         self.files = {}  # (repo, base, head) -> files
         self.messages = {}
+        self.commits = {}  # (repo, base, head) -> [(message, files)]
         self.tips = {}  # (repo, branch) -> (sha, message)
         self.tags = {}
 
@@ -47,7 +48,10 @@ class FakeForgejo:
 
     def compare(self, full, base, head):
         files = self.files.get((full, base, head))
-        return None if files is None else (files, self.messages.get((full, base, head), ["change"]))
+        if files is None:
+            return None
+        commits = self.commits.get((full, base, head)) or [(m, None) for m in self.messages.get((full, base, head), ["change"])]
+        return files, commits
 
     def branch(self, full, name):
         t = self.tips.get((full, name))
@@ -350,6 +354,20 @@ class Backstop(Harness):
         self.fj.tips[("viktor/jobs", "master")] = (C, "Add a file [skip ci]")
         self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
         self.fj.messages[("viktor/jobs", B, C)] = ["Real change", "Add a file [skip ci]"]
+        self.assertEqual(self.make().backstop_once(), 1)
+
+    def test_files_of_a_commit_marked_skip_ci_do_not_count(self):
+        # offline-reader 080df589 changed build-capture.yml with [ci skip] on
+        # purpose; the docs commit after it must not build it.
+        self.only_jobs()
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py", "README.md"]
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak [ci skip]", ["src/a.py"])]
+        svc = self.make()
+        self.assertEqual(svc.backstop_once(), 0)
+        self.assertNotIn("ci_route_backstop_errors_total", svc.metrics.render())
+        # Without the skip-ci commit's exclusion, the same range builds.
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak", ["src/a.py"])]
         self.assertEqual(self.make().backstop_once(), 1)
 
     def test_a_workflow_github_does_not_have_is_skipped_not_an_error(self):
