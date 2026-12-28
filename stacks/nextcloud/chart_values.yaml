@@ -132,6 +132,17 @@ nextcloud:
     - name: pve-nfs-ssd
       persistentVolumeClaim:
         claimName: nextcloud-pve-nfs-ssd-root
+    # The office_hosts app (main.tf kubernetes_config_map.office_hosts_app).
+    - name: office-hosts-app
+      configMap:
+        name: nextcloud-office-hosts-app
+        items:
+          - key: info.xml
+            path: appinfo/info.xml
+          - key: routes.php
+            path: appinfo/routes.php
+          - key: NewController.php
+            path: lib/Controller/NewController.php
   extraVolumeMounts:
     - name: apache-tuning
       mountPath: /etc/apache2/mods-available/mpm_prefork.conf
@@ -140,6 +151,9 @@ nextcloud:
       mountPath: /mnt/pve-nfs
     - name: pve-nfs-ssd
       mountPath: /mnt/pve-nfs-ssd
+    - name: office-hosts-app
+      mountPath: /var/www/html/custom_apps/office_hosts
+      readOnly: true
 
 internalDatabase:
   enabled: false
@@ -198,6 +212,7 @@ readinessProbe:
 podAnnotations:
   dependency.kyverno.io/wait-for: "pg-cluster-rw.dbaas:5432,redis-master.redis:6379"
   secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis,nextcloud-oidc"
+  configmap.reloader.stakater.com/reload: "nextcloud-office-hosts-app"
 
 # OnRootMismatch: kubelet only recursively chowns the volume to fsGroup if the
 # root dir's GID doesn't already match. Without this, every pod restart triggers

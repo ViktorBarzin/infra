@@ -32,9 +32,9 @@ verify_component() {
   check "login page renders" expect_ingress nextcloud.viktorbarzin.me /login '200'
   check "WebDAV asks for credentials (not 5xx)" expect_ingress nextcloud.viktorbarzin.me /remote.php/dav/ '401' -X PROPFIND
   check "docs. bare host opens a new document" _office_redirect docs.viktorbarzin.me / \
-    'https://docs.viktorbarzin.me/apps/eurooffice/new?name=Untitled%20document.docx&dir=/Documents'
+    'https://docs.viktorbarzin.me/apps/office_hosts/new?kind=docx'
   check "sheets. bare host opens a new spreadsheet" _office_redirect sheets.viktorbarzin.me / \
-    'https://sheets.viktorbarzin.me/apps/eurooffice/new?name=Untitled%20spreadsheet.xlsx&dir=/Documents'
+    'https://sheets.viktorbarzin.me/apps/office_hosts/new?kind=xlsx'
   check "docs./home opens the documents list" _office_redirect docs.viktorbarzin.me /home \
     'https://docs.viktorbarzin.me/apps/office/documents'
   check "sheets./home opens the spreadsheets list" _office_redirect sheets.viktorbarzin.me /home \

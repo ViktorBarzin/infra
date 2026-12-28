@@ -8,7 +8,7 @@ docs.viktorbarzin.me and sheets.viktorbarzin.me become two more names for the ho
 
 ```text
 browser ──► docs.  / sheets.  (Traefik, office_ingress[host])
-              │  "/"     302 ► /apps/eurooffice/new?name=Untitled …&dir=/Documents ──► editor
+              │  "/"     302 ► /apps/office_hosts/new?kind=… ► newest blank, or eurooffice/new ──► editor
               │  "/home" 302 ► /apps/office/{documents|spreadsheets}
               │  "/s/…"  office_ingress_shares[host]: Turnstile ► Nextcloud
               └  other   ► Nextcloud (same pod as nextcloud.viktorbarzin.me)

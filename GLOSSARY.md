@@ -604,8 +604,12 @@ _Avoid_: router provisioning run, router sync
 ### Office documents
 
 **Office host**:
-docs.viktorbarzin.me or sheets.viktorbarzin.me. Each is the household Nextcloud under another name. Its bare address opens a new blank file of one kind, a document or a spreadsheet, and its /home address lists the files of that kind. Files opened there are the same files as on nextcloud.viktorbarzin.me.
+docs.viktorbarzin.me or sheets.viktorbarzin.me. Each is the household Nextcloud under another name. Its bare address opens a **Blank file** of one kind, a document or a spreadsheet, creating one only when none exists, and its /home address lists the files of that kind. Files opened there are the same files as on nextcloud.viktorbarzin.me.
 _Avoid_: Google Docs clone, docs app
+
+**Blank file**:
+An "Untitled document" or "Untitled spreadsheet" in a person's Documents folder whose contents are still the editor's empty template, with no editor holding it open and no share. An office host reopens the newest and moves the older ones to the trash bin.
+_Avoid_: empty file, draft
 
 **Edit link**:
 A Nextcloud share link that lets anyone who holds it edit one file in the browser, without an account.
