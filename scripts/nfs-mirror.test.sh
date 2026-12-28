@@ -191,5 +191,17 @@ run_mirror
   && [ ! -e "$DST/mysql-backup/per-db/app/dump_2026_12_27_00_00.sql.gz.part" ] \
   && ok "a dump still being written (.part) is not mirrored" || bad "a dump still being written (.part) is not mirrored"
 
+# --- night 4: the Postgres WAL archive bucket ---
+# The SQLite sidecar excludes (*-wal) also matched the directory
+# cloud-buckets/current/pg-cluster-v18-wal, so the main Postgres WAL archive
+# never reached sda or the Synology (found 2026-12-28, 38 GB missing).
+mkdir -p "$GB/current/pg-cluster-v18-wal/wals/0000000100000001"
+echo seg >"$GB/current/pg-cluster-v18-wal/wals/0000000100000001/000000010000000100000002.zst"
+echo side >"$SRC/app/queue.db-wal"
+run_mirror
+[ -f "$DST/cloud-buckets/current/pg-cluster-v18-wal/wals/0000000100000001/000000010000000100000002.zst" ] \
+  && ok "a directory named *-wal is mirrored" || bad "a directory named *-wal is mirrored"
+[ ! -e "$DST/app/queue.db-wal" ] && ok "a SQLite -wal file is still left out" || bad "a SQLite -wal file is still left out"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi
