@@ -241,7 +241,7 @@ func mtRenamedEnv(env []corev1.EnvVar) []corev1.EnvVar {
 // restart-group class and its reject rule does not refuse the pod.
 func TestMaintenance_TwinClassFromGroup_NoOwnClass(t *testing.T) {
 	src := mtFixtureSource(t, "orders", "api")
-	src.Deployment.Spec.Template.Spec.PriorityClassName = "tier-1-cluster"
+	src.Deployment.Spec.Template.Spec.PriorityClassName = "critical"
 	p := int32(5)
 	src.Deployment.Spec.Template.Spec.Priority = &p
 	never := corev1.PreemptNever

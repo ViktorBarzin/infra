@@ -87,7 +87,7 @@ Custom quotas: authentik, monitoring (opted out), nvidia (opted out), nextcloud,
 LimitRange opt-out: `resource-governance/custom-limitrange=true` + custom `kubernetes_limit_range` in stack.
 
 ### Other Policies
-- `inject-priority-class-from-tier` (CREATE only), `inject-ndots` (ndots:2), `sync-tier-label`
+- `inject-priority-class-from-restart-group` (CREATE only; `require-priority-class-of-restart-group` refuses any other class, ADR-0066), `inject-ndots` (ndots:2), `sync-tier-label`
 - `goldilocks-vpa-auto-mode`: VPA `off` globally — Terraform owns resources, Goldilocks observe-only
 - Security policies ALL Audit mode: `deny-privileged-containers`, `deny-host-namespaces`, `restrict-sys-admin`, `require-trusted-registries`
 

@@ -809,7 +809,7 @@ helm install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version
   >"$TMP/kyverno-install.log" 2>&1 &
 KYVERNO_PID=$!
 # The priority classes the tests name (stacks/kyverno resource-governance.tf).
-for pc in tier-0-core:1000000:PreemptLowerPriority tier-4-aux:200000:Never guest:50000:Never nice-to-have-gpu:150000:PreemptLowerPriority; do
+for pc in critical:1000000:PreemptLowerPriority nice-to-have:100000:Never guest:50000:Never nice-to-have-gpu:150000:PreemptLowerPriority; do
   IFS=: read -r name value policy <<<"$pc"
   printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: %s\nvalue: %s\npreemptionPolicy: %s\n---\n' "$name" "$value" "$policy"
 done | ka apply -f - >/dev/null || { echo "FAIL: priority classes"; exit 1; }
@@ -1350,7 +1350,7 @@ expect_fail "calico-apiserver refuses the reconciler a Calico policy in p-adopt,
 pod_prio() { # ns priorityClassName
   ka run "prio-$2" -n "$1" --image=busybox --dry-run=server --overrides="{\"spec\":{\"priorityClassName\":\"$2\",\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}"
 }
-expect_ok   "a tier-0-core pod outside managed namespaces is untouched" pod_prio default tier-0-core
+expect_ok   "a critical pod outside managed namespaces is untouched" pod_prio default critical
 
 # --- Cloud's real modules, applied as the reconciler ----------------------------
 # render.ts wrote the root module and variables into $TMP/tofu. tofu test

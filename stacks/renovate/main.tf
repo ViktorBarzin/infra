@@ -131,19 +131,11 @@ resource "kubernetes_namespace" "renovate" {
   }
 }
 
-# Same value as tier-3-edge, so the Woodpecker step pods a Renovate push starts
-# (tier-3-edge) cannot preempt this pod mid-run, which happened twice on
-# 2026-10-11 at tier-4-aux. preemption_policy Never: Renovate itself never
-# evicts another pod to get scheduled; it waits for room instead.
-resource "kubernetes_priority_class_v1" "renovate" {
-  metadata {
-    name = "renovate"
-  }
-  value             = 400000
-  preemption_policy = "Never"
-  global_default    = false
-  description       = "Renovate CronJob: tier-3-edge value, never preempts (stacks/renovate)."
-}
+# The CronJob sets no priority class. Its pod takes the namespace's class,
+# nice-to-have, which ci step pods can preempt; Viktor chose that on
+# 2026-12-27 (ADR-0066). files/run-renovate.sh says what to do if
+# preemptions mid-run return. From 2026-10-11 to 2026-12-27 it had its own
+# renovate class (400000, never preempts).
 
 resource "kubernetes_manifest" "external_secret" {
   field_manager {

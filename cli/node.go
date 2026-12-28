@@ -268,9 +268,9 @@ func ndKyvernoClass(groups map[string]string, p corev1.Pod) string {
 		base = "guest"
 	case ns == "woodpecker":
 		base = "ci"
-	case g == "2-user-facing" || g == "2-must-have" || g == "3-user-facing":
+	case g == "2-user-facing":
 		base = "user-facing"
-	case g == "3-nice-to-have" || g == "4-nice-to-have":
+	case g == "3-nice-to-have":
 		base = "nice-to-have"
 	}
 	if base == "guest" || base == "ci" {

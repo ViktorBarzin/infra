@@ -438,7 +438,7 @@ def test_hook_triggers_restart_hold_and_release_name_groups_2_and_3(
     assert "3 more Services depend on those (second hop)." in text
     assert re.search(r"Graph age: \d+[dhm]", text)
     args = log.read_text()
-    assert "get namespaces -l restart-group in (2-user-facing,3-nice-to-have,2-must-have,3-user-facing,4-nice-to-have)" in args
+    assert "get namespaces -l restart-group in (2-user-facing,3-nice-to-have)" in args
 
 
 def test_hook_targets_restart_hold_of_named_namespaces(

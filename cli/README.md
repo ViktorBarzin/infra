@@ -893,8 +893,7 @@ Cloudflare calls stop at the first 401, 403 or 429. Design:
 After a Proxmox host restart, apps come back in **waves**. Spec:
 `specs/007-restart-waves`; decision: ADR-0058. A namespace's group is its
 `restart-group` label, set in the stack's Terraform: `1-critical`,
-`2-user-facing` or `3-nice-to-have` (until every namespace is relabelled it
-also reads the old `2-must-have`, `3-user-facing` and `4-nice-to-have`). `kube-system`,
+`2-user-facing` or `3-nice-to-have`. `kube-system`,
 `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count
 as group 1 when they have no label. GoKubeDownscaler, from
 `stacks/kube-downscaler`, keeps the state. The namespace annotation

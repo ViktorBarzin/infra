@@ -73,7 +73,6 @@ kind: Pod
 metadata: {name: ch-restore-test, namespace: claude-sessions}
 spec:
   restartPolicy: Never
-  priorityClassName: tier-4-aux
   enableServiceLinks: false   # else CLICKHOUSE_PORT=tcp://...:8123 reaches clickhouse-backup
   containers:
     - name: clickhouse

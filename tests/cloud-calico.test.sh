@@ -148,7 +148,7 @@ ok "Calico $CALICO_VERSION and calico-apiserver run in kind"
 
 kubectl apply --server-side -f "$TMP/eso-crds.yaml" >/dev/null && kubectl wait --for=condition=Established crd --all --timeout=60s >/dev/null \
   || { echo "FAIL: ESO CRDs"; exit 1; }
-printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: tier-4-aux\nvalue: 200000\npreemptionPolicy: Never\n' | kubectl apply -f - >/dev/null
+printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: guest\nvalue: 50000\npreemptionPolicy: Never\n' | kubectl apply -f - >/dev/null
 kubectl apply -f "$TMP/rbac.yaml" >/dev/null || { echo "FAIL: RBAC"; exit 1; }
 if kubectl apply -f "$TMP/tier.yaml" >/dev/null 2>"$TMP/apply.err" && kubectl apply -f "$TMP/floors.yaml" >/dev/null 2>>"$TMP/apply.err"; then
   ok "calico-apiserver accepts tier cloud and both floors as infra renders them"

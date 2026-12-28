@@ -223,8 +223,8 @@ resource "kubernetes_persistent_volume_claim" "primary_config_encrypted" {
 # SCHEDULER ENTIRELY, so the pod ignored the nvidia.com/gpu=true:NoSchedule taint
 # that reserves k8s-node1 for GPU work — a NoSchedule taint is a scheduler
 # predicate, and the kubelet does not enforce it. The primary therefore sat on
-# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (1.2M priority
-# vs this pod's tier-0-core 1.0M). Re-adding a pin here would reintroduce both.
+# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (then 1.2M
+# priority vs this pod's 1.0M). Re-adding a pin here would reintroduce both.
 resource "kubernetes_deployment" "technitium" {
   # resource "kubernetes_daemonset" "technitium" {
   metadata {

@@ -331,17 +331,25 @@
     # give it maximal grace within 180s:
     #   apps (0/200k) 10s, edge/gpu (400k/600k) 15s -> DB tier reached at ~50s
     #   DB tier (800k) 90s                           -> DBs drain 50-140s (<180) OK
-    #   core (1M, traefik ~26s) 30s                  -> 140-170s (<180) OK  [merged into the 800k rung 2026-12-27, below]
+    #   core (1M, traefik ~26s) 30s                  -> 140-170s (<180) OK  [re-keyed 2026-12-27, below]
     #   gpu-workload + system/node 15s               -> tail; force-killed at 180s
     # Apps tolerate SIGKILL; databases do not -- this deliberately favours DBs.
     #
-    # 2026-12-27: pod priority follows the restart group
-    # (docs/plans/2026-12-27-priority-follows-restart-group.md). The databases
-    # move from tier-1-cluster (800k) to critical (1M), with Traefik, Vault and
-    # the rest of group 1, and a pod keeps its old number until it restarts.
-    # So the 1M rung is gone: 800k to 1,199,999 is one 90s rung, and every
-    # database gets 90s whichever class it carries. Traefik now drains with
-    # the databases instead of after them. The ladder totals 185s.
+    # 2026-12-27: pod priority follows the restart group (ADR-0066). First the
+    # 1M rung was merged into the 800k rung, while the databases moved from
+    # tier-1-cluster (800k) to critical (1M). Then the old classes were
+    # deleted, and each rung now starts at one of the new class values:
+    #   0      10s  no class, guest 50k, nice-to-have 100k, nice-to-have-gpu 150k
+    #   300k   10s  ci
+    #   600k   15s  user-facing, user-facing-gpu 650k
+    #   800k   90s  critical 1M, critical-gpu 1.05M: databases, Vault, Traefik
+    #   2e9    15s  system-cluster-critical
+    #   2e9+1k 15s  system-node-critical
+    # The databases are reached after 35s and drain until 125s. The ladder
+    # totals 155s, under the 180s host ceiling. The 90s rung starts at 800k,
+    # not 1M: no class sits between them, and a database started under the
+    # old tier-1-cluster (800k) keeps that number until it restarts, so it
+    # still gets 90s.
     #
     # This is the half tied to P1 bead code-xgcg, "no working graceful shutdown
     # on power loss". Before this playbook, live /configz on every node read
@@ -359,16 +367,12 @@
     kubelet_shutdown_ladder:
       - priority: 0
         shutdownGracePeriodSeconds: 10
-      - priority: 200000
+      - priority: 300000
         shutdownGracePeriodSeconds: 10
-      - priority: 400000
-        shutdownGracePeriodSeconds: 15
       - priority: 600000
         shutdownGracePeriodSeconds: 15
       - priority: 800000
         shutdownGracePeriodSeconds: 90
-      - priority: 1200000
-        shutdownGracePeriodSeconds: 15
       - priority: 2000000000
         shutdownGracePeriodSeconds: 15
       - priority: 2000001000
@@ -378,7 +382,7 @@
     # kubelet takes a systemd inhibitor lock at startup and asks logind to delay
     # shutdown long enough to run the ladder; logind caps that request at
     # InhibitDelayMaxSec and grants the smaller of the two. The ladder totals
-    # 185s, so a node whose logind sits at the 5s default runs 5s of it and
+    # 155s, so a node whose logind sits at the 5s default runs 5s of it and
     # force-kills the rest, databases included.
     #
     # 480s is what all six nodes have carried since 2026-07-20, verified live on
@@ -831,7 +835,7 @@
         fail_msg: >-
           logind is enforcing {{ logind_live.stdout.split()[-1] | int // 1000000 }}s
           against {{ kubelet_logind_inhibit_seconds }}s declared. The kubelet
-          ladder totals 185s, so a shutdown would be cut short and pods above the
+          ladder totals 155s, so a shutdown would be cut short and pods above the
           cut force-killed. Reboot this node to pick up the drop-in.
       when: not logind_dropin.changed
       tags: kubelet

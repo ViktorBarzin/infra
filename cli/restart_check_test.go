@@ -178,19 +178,3 @@ func TestRestartStatus_heldNamespacesAndGroupCounts(t *testing.T) {
 		t.Fatalf("status with no hold:\n%s", out.String())
 	}
 }
-
-// group.legacy-values: until every namespace is relabelled, the four-group
-// values read as the group each became, so check passes mid-migration.
-func TestRestartGroup_legacyValuesRead(t *testing.T) {
-	for v, want := range map[string]rsGroup{
-		"2-must-have": rsUserFacing, "3-user-facing": rsUserFacing, "4-nice-to-have": rsNiceToHave,
-		"1-critical": rsCritical, "2-user-facing": rsUserFacing, "3-nice-to-have": rsNiceToHave,
-	} {
-		if got, ok := rsParseGroup(v); !ok || got != want {
-			t.Errorf("rsParseGroup(%q) = %v, %v; want %v", v, got, ok, want)
-		}
-	}
-	if _, ok := rsParseGroup("5-whatever"); ok {
-		t.Error("an unknown value parsed")
-	}
-}
