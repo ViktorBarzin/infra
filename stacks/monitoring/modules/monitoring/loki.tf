@@ -180,6 +180,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       metadata[0].labels["tier"], # tier stamped live by tier-labeling; TF doesn't declare it here
     ]

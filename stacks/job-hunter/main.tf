@@ -287,9 +287,10 @@ resource "kubernetes_deployment" "job_hunter" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,              # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image,      # CI_SETS_IMAGE: first-party image, deployed by its own CI
-      spec[0].template[0].spec[0].init_container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].spec[0].init_container[0].image,                              # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       # Stakater Reloader stamps this on every secret-triggered restart. The

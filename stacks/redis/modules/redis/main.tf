@@ -450,6 +450,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # The VCT is immutable on a live StatefulSet (see the annotations note
       # above); ignoring it lets the record above change without a failed apply.
