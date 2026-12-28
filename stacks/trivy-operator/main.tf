@@ -344,9 +344,13 @@ resource "helm_release" "trivy_operator" {
     }
 
     # The operator caches every report and watched workload in memory.
+    # Measured over 28 days to 2026-12-28: working set averages ~700 MiB,
+    # daily peaks 750-1020 MiB, and it was memcg OOM-killed at the old 1Gi
+    # limit on 2026-12-28 (KernelOOMKiller, anon-rss 1.0 GB). The request
+    # follows the steady state; the limit leaves room for report growth.
     resources = {
-      requests = { cpu = "50m", memory = "256Mi" }
-      limits   = { memory = "1Gi" }
+      requests = { cpu = "50m", memory = "768Mi" }
+      limits   = { memory = "2Gi" }
     }
   })]
 }
