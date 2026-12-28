@@ -48,6 +48,8 @@
 #
 # The kind cluster and Calico come from tests/cloud-calico/kind.sh, which
 # refuses to start when too many other kind clusters hold inotify instances.
+# The cluster is reused between runs, reset to Calico alone before each
+# (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a throwaway one.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=cloud-calico/kind.sh
@@ -70,9 +72,8 @@ TOFU_PLUGINS="${TOFU_PLUGIN_DIR:-$CLOUD_REPO/.tools/providers}"
 
 cloud_calico_preflight || exit 1
 
-CLUSTER="cloud-calico-$$"
 TMP="$(mktemp -d)"
-cleanup() { kind delete cluster --name "$CLUSTER" >/dev/null 2>&1; rm -rf "$TMP"; }
+cleanup() { kind_reuse_down; rm -rf "$TMP"; }
 trap cleanup EXIT
 mkdir -p "$TMP/home"
 
@@ -143,7 +144,7 @@ PY
 
 # --- kind with Calico -----------------------------------------------------------------
 export KUBECONFIG="$TMP/kubeconfig"
-cloud_calico_kind_up "$CLUSTER" "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
+cloud_calico_kind_up "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
 ok "Calico $CALICO_VERSION and calico-apiserver run in kind"
 
 kubectl apply --server-side -f "$TMP/eso-crds.yaml" >/dev/null && kubectl wait --for=condition=Established crd --all --timeout=60s >/dev/null \

@@ -246,6 +246,8 @@
 # modules/project is used (the modules reach the cloud repo's master with
 # M2). The kind cluster and Calico come from tests/cloud-calico/kind.sh, which
 # refuses to start when too many other kind clusters hold inotify instances.
+# The cluster is reused between runs, reset to Calico alone before each
+# (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a throwaway one.
 # Takes about ten minutes.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -275,12 +277,11 @@ TOFU="${TOFU_BIN:-$CLOUD_REPO/.tools/tofu}"
 TOFU_PLUGINS="${TOFU_PLUGIN_DIR:-$CLOUD_REPO/.tools/providers}"
 [ -x "$TOFU" ] && [ -d "$TOFU_PLUGINS" ] || { echo "FAIL: no pinned OpenTofu at $TOFU or provider mirror at $TOFU_PLUGINS (cloud repo README, \"Reconciler\")"; exit 1; }
 cloud_calico_preflight || exit 1
-CLUSTER="${CLOUD_ACCESS_CLUSTER:-cloud-access-$$}"
 TMP="$(mktemp -d)"
 VAULT_PID=""
 cleanup() {
   [ -n "$VAULT_PID" ] && kill "$VAULT_PID" 2>/dev/null
-  kind delete cluster --name "$CLUSTER" >/dev/null 2>&1
+  kind_reuse_down
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -783,7 +784,7 @@ for ver in eso["spec"]["versions"]:
 PY
 
 export KUBECONFIG="$TMP/kubeconfig"
-cloud_calico_kind_up "$CLUSTER" "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
+cloud_calico_kind_up "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
 
 ka() { kubectl "$@"; }
 kr() { kubectl --as="system:serviceaccount:cloud:cloud-reconciler" "$@"; }
