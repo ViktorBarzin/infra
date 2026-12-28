@@ -26,7 +26,7 @@ every command of one Pi session in pi-<PI_SESSION_ID>.scope, held open while
 the pi process (this shell's parent) lives, when the user bus exists (in
 $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's service starts agents without
 XDG_RUNTIME_DIR). The user scope drop-in
-(/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives the scope a 6G cap,
+(/etc/systemd/user/pi-.scope.d/60-agent-conversation-cap.conf) gives the scope a 12G cap,
 and a command that fills it loses its own processes, not the Pi session. One
 scope per session, not per command, keeps the page cache its commands read in
 a live cgroup, where the kernel counts a re-read as working set (agent-scope

@@ -4616,6 +4616,26 @@
         mode: "0644"
       notify: reload systemd
 
+    # A prefix drop-in (claude-.scope.d) applies to every unit whose name
+    # starts with claude-, so this reaches agent conversation scopes and not
+    # people's panes. Check: systemctl --user show claude-<id>.scope -p MemoryMax
+    - name: Make the agent conversation scope drop-in directories
+      tags: [conversation-cap]
+      ansible.builtin.file:
+        path: "/etc/systemd/user/{{ item }}-.scope.d"
+        state: directory
+        mode: "0755"
+      loop: [claude, pi]
+
+    - name: Give agent conversation scopes a larger cap than a pane
+      tags: [conversation-cap]
+      ansible.builtin.copy:
+        src: files/devvm/60-agent-conversation-cap.conf
+        dest: "/etc/systemd/user/{{ item }}-.scope.d/60-agent-conversation-cap.conf"
+        mode: "0644"
+      loop: [claude, pi]
+      notify: reload systemd
+
     - name: Give system.slice a priority edge
       ansible.builtin.copy:
         src: files/devvm/50-devvm-priority.conf
