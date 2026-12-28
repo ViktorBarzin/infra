@@ -88,6 +88,6 @@ An unlinked agent sees shared data only. A Shopper links it on `/agents` to shar
 
 ## CI and deploy
 
-Woodpecker repo 619 (`ViktorBarzin/basket`) is in `woodpecker_api_token` of `ci_repo_secrets`, so a push to Forgejo `master` starts the GitHub build. Its deploy sets the images of Deployments `basket` and `basket-worker`.
+`viktor/basket` is in `stacks/ci-route/repos.txt`, so a push to Forgejo `master` starts the GitHub build through ci-route. Woodpecker repo 619 (`ViktorBarzin/basket`) runs its deploy. Its deploy sets the images of Deployments `basket` and `basket-worker`.
 
 The deploy role `ci-deploy-basket` comes from `"619" = "basket"` in `ci_deploy_repos` (`stacks/woodpecker/repo-accounts.tf`); its RoleBinding lives in namespace `basket`, so it was applied after the stack's first apply (2026-12-22).

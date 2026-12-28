@@ -662,10 +662,20 @@ groups:
       # rate, because that pull job thrashes in every 15-minute run and its
       # pod is gone before a per-pod for: 10m completes (pending 8.5 min on
       # 2026-12-27). keep_firing_for bridges the gap to the next pod.
+      # Trivy's image scan pods (trivy-system, scan-vulnerabilityreport-*,
+      # container named after the scanned workload) are left out: the scan
+      # unpacks the image's layers once, so its usage is page cache of files
+      # it writes and reads one time, not files it needs again. Measured over
+      # the 7 days to 2026-12-28: usage pinned at the 1Gi limit for
+      # calibre-web-automated, dawarich, paperless-ngx, tika and others, while
+      # their working set peaked at 128-355 MiB, and IO stall reached 37%
+      # (dawarich). A higher limit would fill the same way on a multi-GB
+      # image; the scan's disk cost is bounded by scanJobsConcurrentLimit = 1
+      # in stacks/trivy-operator instead.
       - alert: ContainerMemoryThrashing
         expr: |
           max by (namespace, container) (
-            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!=""}[10m])) > 0.2
+            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!="", pod!~"scan-vulnerabilityreport-.+"}[10m])) > 0.2
             and on (namespace, pod, container)
             (
               max by (namespace, pod, container) (container_memory_usage_bytes{container!=""})
