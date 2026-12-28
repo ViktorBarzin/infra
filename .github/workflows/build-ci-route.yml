@@ -3,7 +3,8 @@ name: Build ci-route
 # ADR-0002: infra-owned image built off-infra on GHA -> ghcr. The ci-route
 # service (ci/route/service.py, stacks/ci-route) starts each listed repo's
 # GitHub workflows when Forgejo reports a push (docs/architecture/ci-cd.md,
-# "ci-route"). The unit tests gate the image.
+# "ci-route"). The unit tests gate the image; the last step rolls it out
+# through first-party-deploy (scripts/first-party-deploy.sh).
 on:
   push:
     branches: [master]
@@ -43,3 +44,22 @@ jobs:
           tags: |
             ghcr.io/viktorbarzin/ci-route:latest
             ghcr.io/viktorbarzin/ci-route:${{ github.sha }}
+      - name: Trigger the Woodpecker deploy
+        if: github.ref == 'refs/heads/master'
+        env:
+          WOODPECKER_TOKEN: ${{ secrets.WOODPECKER_TOKEN }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          body=$(jq -nc --arg tag "$IMAGE_TAG" \
+            '{branch: "master", variables: {PIPELINE: "first-party-deploy", APP: "ci-route", IMAGE_TAG: $tag, IMAGE_DIGEST: ""}}')
+          for attempt in 1 2 3; do
+            status=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+              https://ci.viktorbarzin.me/api/repos/1/pipelines \
+              -H "Authorization: Bearer $WOODPECKER_TOKEN" \
+              -H 'Content-Type: application/json' -d "$body")
+            if [ "$status" -ge 200 ] && [ "$status" -lt 300 ]; then
+              echo "Woodpecker deploy triggered (HTTP $status)"; exit 0
+            fi
+            echo "attempt $attempt: HTTP $status, retrying in 30s"; sleep 30
+          done
+          echo "could not trigger the Woodpecker deploy"; exit 1
