@@ -1,6 +1,8 @@
 # HAProxy (haproxy.yml). Objects are separate API items linked by uuid, so they are
 # written in dependency order: health check, servers, backends, ACLs, actions,
-# frontends. Server names are <backend>_<server> because OPNsense server names are
+# frontends. OPNsense refuses to delete an item that another one still links to
+# ("in use by"), so these writes delete nothing; "HAProxy leftovers" deletes what
+# the file no longer lists in the reverse order, once nothing links to it. Server names are <backend>_<server> because OPNsense server names are
 # global. Backends that send PROXY v2 check their servers without it
 # (healthCheckProxyProto disable), on the non-PROXY check ports where given.
 - name: Read haproxy.yml
@@ -31,7 +33,6 @@
         type: tcp
         interval: 5s
         description: TCP connect check (playbooks/opnsense.yml)
-    prune: true
   register: opn_hap_checks
 
 - name: HAProxy servers
@@ -52,7 +53,6 @@
       {%-   endfor -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_hap_servers
 
 - name: HAProxy backends
@@ -82,7 +82,6 @@
                'description': b.name}) -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_hap_backends
 
 - name: HAProxy ACLs
@@ -101,7 +100,6 @@
       {%-   endfor -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_hap_acls
 
 - name: HAProxy actions
@@ -123,7 +121,6 @@
       {%-   endfor -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_hap_actions
 
 - name: HAProxy frontends
@@ -150,8 +147,36 @@
                'description': f.description}) -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_hap_frontends
+
+# Users before what they use: a server goes only after the backend that listed
+# it has been rewritten without it. Each pass names the items written above, so
+# it changes none of them and deletes the rest.
+- name: HAProxy leftovers
+  opnsense_mvc:
+    controller: haproxy/settings
+    item: "{{ hap_kind.item }}"
+    search: "haproxy/settings/search_{{ hap_kind.search }}"
+    item_root: "{{ hap_kind.item }}"
+    match_key: name
+    items: >-
+      {%- set out = [] -%}
+      {%- for k in hap_kind.written.uuids -%}
+      {%-   set _ = out.append({'name': k}) -%}
+      {%- endfor -%}
+      {{ out }}
+    prune: true
+  loop:
+    - { item: frontend, search: frontends, written: "{{ opn_hap_frontends }}" }
+    - { item: action, search: actions, written: "{{ opn_hap_actions }}" }
+    - { item: acl, search: acls, written: "{{ opn_hap_acls }}" }
+    - { item: backend, search: backends, written: "{{ opn_hap_backends }}" }
+    - { item: server, search: servers, written: "{{ opn_hap_servers }}" }
+    - { item: healthcheck, search: healthchecks, written: "{{ opn_hap_checks }}" }
+  loop_control:
+    loop_var: hap_kind
+    label: "{{ hap_kind.item }}"
+  register: opn_hap_leftovers
 
 - name: Test the HAProxy configuration
   ansible.builtin.uri:
@@ -159,7 +184,8 @@
   register: opn_hap_test
   failed_when: opn_hap_test.json.result is search('ALERT')
   when: not ansible_check_mode and (opn_hap_general is changed or opn_hap_checks is changed or opn_hap_servers is changed
-        or opn_hap_backends is changed or opn_hap_acls is changed or opn_hap_actions is changed or opn_hap_frontends is changed)
+        or opn_hap_backends is changed or opn_hap_acls is changed or opn_hap_actions is changed or opn_hap_frontends is changed
+        or opn_hap_leftovers is changed)
 
 - name: Reconfigure HAProxy
   ansible.builtin.uri:
