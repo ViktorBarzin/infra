@@ -2307,7 +2307,7 @@ resource "kubernetes_cron_job_v1" "postgresql_restore_test" {
                   metadata {}
                   spec {
                     access_modes       = ["ReadWriteOnce"]
-                    storage_class_name = "proxmox-lvm-encrypted-sas"
+                    storage_class_name = "proxmox-lvm-encrypted-sas-scratch"
                     resources {
                       requests = {
                         storage = "10Gi"
