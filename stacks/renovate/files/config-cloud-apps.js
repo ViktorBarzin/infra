@@ -137,7 +137,7 @@ module.exports = {
   packageRules: [
     {
       description:
-        "@viktorbarzin/* packages come from Forgejo's npm registry, where the template installs them from (app-kit ADR-0003)",
+        "@viktorbarzin/* packages come from Forgejo's npm registry, where the template installs them from (app-stack ADR-0003)",
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
       registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],

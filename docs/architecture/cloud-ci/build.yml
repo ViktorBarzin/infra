@@ -106,7 +106,7 @@ jobs:
           no-cache: true
       - run: bun install --frozen-lockfile
       # The @viktorbarzin/* packages come from Forgejo's npm registry
-      # (bunfig.toml, app-kit ADR-0003). Say so plainly when one is missing
+      # (bunfig.toml, app-stack ADR-0003). Say so plainly when one is missing
       # instead of failing inside bun.
       - name: Check the @viktorbarzin packages resolve on Forgejo
         if: failure()
@@ -121,10 +121,10 @@ jobs:
             if [ -z "$version" ]; then missing="$missing $spec"; fi
           done
           if [ -n "$missing" ]; then
-            echo "::error title=publish @viktorbarzin packages first::Not on Forgejo's npm registry:$missing. Publish them from viktor/app-kit (README, 'Releasing'), then refresh this repo with app-kit's scripts/export-template.ts."
+            echo "::error title=publish @viktorbarzin packages first::Not on Forgejo's npm registry:$missing. Publish them from viktor/app-stack (README, 'Releasing'), then refresh this repo with app-stack's scripts/export-template.ts."
             exit 1
           fi
-          [ -f bun.lock ] || { echo "::error title=bun.lock missing::Run app-kit's scripts/export-template.ts; it writes bun.lock."; exit 1; }
+          [ -f bun.lock ] || { echo "::error title=bun.lock missing::Run app-stack's scripts/export-template.ts; it writes bun.lock."; exit 1; }
       - run: bun run check
       # vite writes src/routeTree.gen.ts, which typecheck needs.
       - run: bun run build

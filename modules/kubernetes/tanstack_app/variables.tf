@@ -1,4 +1,4 @@
-# Inputs for one first-party TanStack Start app (ADR-0001 in app-kit
+# Inputs for one first-party TanStack Start app (ADR-0001 in app-stack
 # docs/adr/0001-default-app-stack.md). Defaults follow the ADR; README.md explains each
 # choice and the env contract the app reads.
 

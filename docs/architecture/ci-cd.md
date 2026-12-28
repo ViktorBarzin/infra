@@ -808,7 +808,7 @@ type-checks, builds and pushes the image and triggers the deploy, with
 `concurrency: cancel-in-progress`. Unit, HTTP and e2e tests run before a
 change lands, as each repo's AGENTS.md says. Public repos such as
 viktor/app-template keep their test jobs, because their minutes are free.
-app-kit's `template/.github/workflows/build.yml` holds this shape, and
+app-stack's `template/.github/workflows/build.yml` holds this shape, and
 `scripts/workflows.test.ts` checks it. cloud, tv, wealth, alexa-assistant,
 trip-reel and infra-map follow it. tripit keeps its lint and CLI-test job
 (decision of 2026-09-24).
@@ -904,7 +904,7 @@ the homelab's at run time:
   `docker/setup-buildx-action` at it (`driver: remote`, `endpoint:
   tcp://buildkitd.woodpecker.svc.cluster.local:1234`) and sets no
   `cache-from`/`cache-to`; on GitHub's runners it builds on the runner's own
-  Docker Engine (see "GitHub Actions minutes"). app-kit's template has this
+  Docker Engine (see "GitHub Actions minutes"). app-stack's template has this
   shape. Before, each fallback build pulled the Actions
   cache over the home internet link and pushed it back, 1-5 minutes per
   image. Only the `run-jobs` step of Woodpecker repo 1 may connect
@@ -994,7 +994,7 @@ Woodpecker or GitHub does not answer this check, the route logs it and
 dispatches as before.
 
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
-with it: app-kit's template (and so viktor/app-template) has no push trigger and
+with it: app-stack's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and
 prints the `woodpecker_api_token` mapping step. A repo's push starts no build
 until its Woodpecker id is in that mapping.
@@ -1037,7 +1037,7 @@ The deploy reads nothing from the repo, so it clones nothing, and the
 deploy runs one pod, the deploy step; the workspace volume starts no helper
 pod (see "Workspace volumes"). With a clone, a separate check and local-path's
 two helper pods it ran five, each costing about 1,000 disk writes on a CI
-node. The templates (`app-kit`'s
+node. The templates (`app-stack`'s
 `template/.woodpecker/deploy.yml`, exported to `app-template`, and
 `scripts/offinfra-templates/deploy.yml.tmpl`) generate this shape.
 

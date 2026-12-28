@@ -1,6 +1,6 @@
 # The shared sign-in client for Cloud's Apps, every App, public or private
 # (M2 contract, Addendum v2 point 7, Viktor's session 2026-11-13; Cloud v1
-# plan in the cloud repo, "How does a private App check sign-in?"; app-kit
+# plan in the cloud repo, "How does a private App check sign-in?"; app-stack
 # K1, 2026-11-14).
 #
 # One OAuth2 provider and application, `cloud-apps`, owned by this repo and

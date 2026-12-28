@@ -67,7 +67,7 @@
     # The key checksum is of that path's Release.key.
     devvm_kubectl_minor: "1.34"
     devvm_kubectl_release_gpg_sha256: 7627818cf7bae52f9008c93e8b1f961f53dea11d40891778de216fb1b43be54d
-    # Bun for TypeScript apps (ADR-0001, app-kit docs/adr/0001-default-app-stack.md).
+    # Bun for TypeScript apps (ADR-0001, app-stack docs/adr/0001-default-app-stack.md).
     # Pinned to the version every app names in "packageManager": a Bun older
     # than the one that wrote bun.lock cannot read it (1.3.11 fails on a 1.4.3
     # lockfile). Bump it together with the apps: change both lines, then run

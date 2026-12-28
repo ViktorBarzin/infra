@@ -88,7 +88,7 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
   the bootstrap token, which cannot read `secret/workstation/*`, so it skips
   every credential and every clone that needs one. Then check, as root:
   `ls /home/wizard/.vault-token /home/emo/.vault-token`; `ls /home/emo/code`
-  lists `tv`, `agents`, `app-kit` and `vermont-device-configs`; and
+  lists `tv`, `agents`, `app-stack` and `vermont-device-configs`; and
   `readlink /home/emo/bin/hikreboot.py` points into
   `~/code/vermont-device-configs/bin/` (his repo's `devvm-setup.sh` ran; since
   2026-11-12 it installs no timer, the B4 watchdog runs on ha-sofia). On a drill this means handing the drill an admin
@@ -516,7 +516,7 @@ re-run (a 3 h child token, with the safety steps in "What to check"):
   identical to the live homes; content identical except the comment lines
   of `~/.config/sops/age/keys.txt`, which is a Vault ref; `kubectl get
   nodes` lists 6, `gh auth status`, Forgejo SSH, both GPG secret keys,
-  emo's minted Vault token); repos (emo's `tv`, `agents`, `app-kit`,
+  emo's minted Vault token); repos (emo's `tv`, `agents`, `app-stack`,
   `vermont-device-configs`; wizard's locked `~/code/infra`; a private
   clone over SSH and HTTPS); dotfiles (chezmoi applied, its status shows
   the same drift pattern as on the live box); `~/.claude` (`settings.json`

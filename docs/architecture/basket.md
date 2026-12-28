@@ -73,7 +73,7 @@ Do not retry a blocked site by hand from the devvm: it shares the home address. 
 
 ## Agents
 
-`homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-kit `docs/stack.md`, "API clients").
+`homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-stack `docs/stack.md`, "API clients").
 
 The provider allows the `client_credentials` grant. The first agent account is `svc-basket-agent` in Basket Agents (`stacks/basket/authentik.tf`), with its app password in Vault `secret/basket-agent` `app_password`. A token lasts 15 minutes:
 
