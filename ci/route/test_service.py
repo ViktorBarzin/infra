@@ -69,6 +69,7 @@ class FakeGitHub:
         self.runs = []  # dicts: head_sha, head_branch, status, created_at, workflow
         self.dispatched = []
         self.expires_at = None
+        self.missing_workflows = set()
 
     def get(self, path):
         u = urlsplit(path)
@@ -97,6 +98,8 @@ class FakeGitHub:
             return {"sha": self.tip[ref]}
         if parts[4] == "actions" and parts[7] == "runs":
             wf = parts[6]
+            if wf in self.missing_workflows:
+                raise http_error(404)
             runs = [r for r in self.runs if r.get("workflow", "build.yml") == wf]
             if "head_sha" in q:
                 runs = [r for r in runs if r["head_sha"] == q["head_sha"][0]]
@@ -339,6 +342,13 @@ class Backstop(Harness):
         svc = self.make()
         self.assertEqual(svc.backstop_once(), 0)
         self.assertIn('ci_route_mirror_behind{branch="master",repo="viktor/jobs"} 1', svc.metrics.render())
+
+    def test_a_workflow_github_does_not_have_is_skipped_not_an_error(self):
+        self.only_jobs()
+        self.gh.missing_workflows = {"build.yml"}
+        svc = self.make()
+        self.assertEqual(svc.backstop_once(), 0)
+        self.assertNotIn("ci_route_backstop_errors_total", svc.metrics.render())
 
     def test_only_skip_ci_commits_since_the_last_build_are_left_alone(self):
         self.only_jobs()
