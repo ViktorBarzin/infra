@@ -140,6 +140,16 @@ resource "kubernetes_deployment" "eurooffice" {
             name  = "ALLOW_PRIVATE_IP_ADDRESS"
             value = "true"
           }
+          # Use the fonts and cache tag baked into the image. With the default
+          # (true) the entrypoint regenerates AllFonts.js from the image's own
+          # fonts and documentserver-flush-cache.sh picks a new cache tag from
+          # the clock, so every pod start changed every versioned asset URL:
+          # browsers re-downloaded ~4 MB gzip of editor code and Cloudflare
+          # missed until it refilled. The tag now changes only with the image.
+          env {
+            name  = "GENERATE_FONTS"
+            value = "false"
+          }
           # First boot initialises the bundled Postgres and RabbitMQ, which
           # takes a minute or two.
           startup_probe {

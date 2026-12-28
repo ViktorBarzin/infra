@@ -94,6 +94,14 @@ nextcloud:
         // At 10MB the log rotates to nextcloud.log.1 (1 kept) → ~20MB max.
         'log_rotate_size' => 10485760,
         'mail_smtpdebug' => false,
+        // Keep one Postgres connection per Apache worker (at most
+        // MaxRequestWorkers, 30) instead of a new one per request: a
+        // Postgres connect costs 17-50 ms, and p50 latency doubled when the
+        // database moved from MySQL to Postgres on 2026-12-26. The weekly
+        // password rotation restarts the pod (Reloader), which drops them.
+        'dbpersistent' => true,
+        // Heavy daily background jobs run 01:00-05:00 UTC, not in the day.
+        'maintenance_window_start' => 1,
       );
     # The office hosts (docs., sheets.; specs/012-office-hosts) serve this
     # same Nextcloud. trusted_domains here wins over config.php's copy.
@@ -230,7 +238,8 @@ resources:
   limits:
     memory: 8Gi
   requests:
-    cpu: 50m
+    # Peaks at 1.2 cores; at 50m the pod got a tiny CPU share on a busy node.
+    cpu: 500m
     memory: 256Mi
 
 cronjob:
