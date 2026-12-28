@@ -149,6 +149,15 @@ steps:
         # Sanity check: kubeconfig works
         kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
 
+      # ── Leaked Woodpecker workspace claims ──
+      # Deletes a wp-* claim that no pod uses, is 30 minutes old and was
+      # created before every workflow still queued or running was queued
+      # (Woodpecker's /api/queue/info), so never one a running pipeline
+      # owns. Runs before the apply lock, so a skipped run reaps too. A
+      # failure only warns. Was the CronJob woodpecker-pvc-reaper (hourly,
+      # 6 h age gate) until 2026-12-28.
+      - bash scripts/ci-run reap
+
       # ── Window, CI apply lock, Forgejo master ──
       # A Scheduled run or Run now skips (green) while a Maintenance window is
       # open; takes the CI apply lock first (a Scheduled run skips when a live
@@ -163,8 +172,26 @@ steps:
         bash scripts/ci-run start "$CI_PIPELINE_EVENT"
         RC=$?
         set -e
-        if [ "$RC" = 10 ]; then echo "Skipped: nothing applied this time (see above)"; exit 0; fi
+        if [ "$RC" = 10 ]; then
+          echo "Skipped: nothing applied this time (see above)"
+          bash scripts/ci-run status green
+          exit 0
+        fi
         [ "$RC" = 0 ] || exit "$RC"
+
+      # ── Helm releases wedged in pending-upgrade ──
+      # A helm upgrade killed mid-flight leaves its release record in
+      # pending-upgrade, and every later apply of that stack fails with
+      # "another operation in progress". scripts/helm-unstick deletes such a
+      # record when it is over 30 minutes old and the release has a deployed
+      # revision to fall back to, in monitoring, crowdsec and nextcloud. It
+      # runs here, holding the apply lock and before the applies, so the
+      # stack behind the wedge applies in this run. A namespace it could not
+      # read turns the run red at the end.
+      - |
+        if ! KUBECONFIG="$PWD/config" bash scripts/helm-unstick; then
+          echo "helm-unstick could not read every namespace" > .unstick_red
+        fi
 
       # ── Detect changed stacks ──
       - |
@@ -755,15 +782,28 @@ steps:
           echo "=== a job could not be planned or started; see the ci-jobs lines above ==="
           exit 1
         fi
+        if [ -s .unstick_red ]; then
+          echo "=== $(cat .unstick_red); see the helm-unstick lines above ==="
+          exit 1
+        fi
+        # A green Scheduled run ends the red streak (InfraCIRed) and stamps
+        # its finish (InfraCIScheduledRunMissing); a red one reports from
+        # notify-failure. A Run now reports nothing.
+        bash scripts/ci-run status green
 
       # (No Slack post on success — Viktor 2026-07-02: CI notifies on FAILED
       # runs only; the notify-failure step below covers those.)
 
   # Slack on failure (runs even if apply step fails)
   - name: notify-failure
-    image: curlimages/curl
+    # infra-ci for bash: scripts/ci-run reports the red run.
+    image: ghcr.io/viktorbarzin/infra-ci:latest
     depends_on: [apply]
     commands:
+      # A red Scheduled run adds one to the red streak InfraCIRed reads. A
+      # run that failed before its clone has no scripts and reports nothing;
+      # InfraCIScheduledRunMissing covers it.
+      - '[ ! -f scripts/ci-run ] || bash scripts/ci-run status red'
       # The apply step already named the failed stacks (.notified) when that
       # is why it is red; a stack that keeps failing is reported once.
       - |

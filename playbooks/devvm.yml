@@ -4260,13 +4260,23 @@
             group: root
           loop: "{{ devvm_t3_data_users | select('in', ansible_facts['getent_passwd']) | list }}"
 
+        # The first name, 50-devvm-t3.conf, sorted before Ubuntu's
+        # user@.service.d/timeout.conf (TimeoutStopSec=5), which then won:
+        # drop-ins apply in file name order across every directory.
+        - name: Remove the T3 manager drop-in under its first name
+          ansible.builtin.file:
+            path: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/50-devvm-t3.conf"
+            state: absent
+          loop: "{{ devvm_t3_data_users | select('in', ansible_facts['getent_passwd']) | list }}"
+          notify: reload systemd
+
         # Only a daemon-reload: OOMScoreAdjust and Delegate take effect when the
         # manager next starts, MemoryLow and the mount order at once. Never
         # restart user@: it ends every tmux session of that user.
         - name: Order each T3 user's manager after their T3 data and give it T3's floor
           ansible.builtin.template:
             src: files/devvm/user-t3-manager.conf.j2
-            dest: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/50-devvm-t3.conf"
+            dest: "/etc/systemd/system/user@{{ ansible_facts['getent_passwd'][item][1] }}.service.d/zz-devvm-t3.conf"
             mode: "0644"
             owner: root
             group: root
