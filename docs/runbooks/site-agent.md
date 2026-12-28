@@ -111,8 +111,9 @@ minutes and clears the topics of a device that left the list.
 
 `provision.sh` installs them and lists them in `/etc/sysupgrade.conf`
 (London: `scripts/london-flint/provision.sh`; Sofia:
-`scripts/sofia-flint/provision.sh`). CI runs both every hour and on each change
-to `scripts/site-agent/` (`.woodpecker/router-provision.yml`).
+`scripts/sofia-flint/provision.sh`). A change to `scripts/site-agent/` reaches
+the routers only when an admin runs `homelab router apply <sofia|london|all>`
+after it lands (Router apply, GLOSSARY.md); nothing runs them on a schedule.
 
 | file | London | Sofia |
 |---|---|---|
@@ -268,8 +269,8 @@ Each of these keeps every lease and fails open:
 - **Agent off for a while**: `ssh root@192.168.1.1 '/etc/init.d/site-agent stop'`.
   Its stop removes the jump, so the LAN is unchecked. This does not last:
   the firewall include enables and starts the agent again on the next
-  firewall reload (GL reloads it on every WAN lease renewal), and the hourly
-  CI `provision.sh` run does too. `/etc/init.d/site-agent disable` does not
+  firewall reload (GL reloads it on every WAN lease renewal), and a router
+  apply does too. `/etc/init.d/site-agent disable` does not
   change that. To keep the agent from writing anything, flip Sofia to
   observe (above); to keep it from blocking, use force-log (above). To take
   it off London for good, follow "Rollback to format 2", step 2, together
@@ -296,13 +297,13 @@ step. Run each check before the next step.
    ssh root@10.3.2.6 'uci -q -X show dhcp' >/tmp/sofia-research/london-dhcp.before
    ```
 
-1. **A: the agent lands on master.** CI's router-provision run installs the
-   new agent at both sites. Sofia gets `SA_MANAGE=manage`, the firewall
+1. **A: the agent lands on master**, then `homelab router apply all` installs
+   the new agent at both sites. Sofia gets `SA_MANAGE=manage`, the firewall
    include and the `sysupgrade.conf` entries. The registry still has Sofia at
    observe, so the body has no `all` line: effective observe, no chain, no
    jump, no uci write.
-   - The Woodpecker router-provision pipeline holding the commit is green,
-     with no `WARNING` or `FAILED` line.
+   - The run's summary names the landed commit and shows exit 0 at both sites,
+     with no `WARNING` line.
    - `ssh root@192.168.1.1 '/usr/bin/site-agent status; logread -e site-agent | grep heartbeat | tail -2; iptables -S forwarding_lan_rule; ipset list -n | grep ^sa_ || echo no-sets'`
      prints `mode=observe jumps=0` and `no-sets`.
    - `ssh root@192.168.1.1 'uci -q -X show dhcp' | diff /tmp/sofia-research/dhcp.before -`
@@ -370,8 +371,8 @@ step. Run each check before the next step.
   registry's sites admin page. An observed site stays without rules whatever
   its mode. `/etc/site-agent.force-log` on the router turns enforce into log.
 - **The agent itself**: edit `scripts/site-agent/site-agent.sh`, run
-  `sh scripts/site-agent/test.sh`, and merge; CI runs both `provision.sh`
-  scripts on the change.
+  `sh scripts/site-agent/test.sh`, land it, then run
+  `homelab router apply all`; nothing installs it before that.
 - **A Mosquitto password**: change the key in Vault and run the site's
   `provision.sh`; for `mqtt_london_ha` also update ha-london's MQTT
   integration, for `mqtt_sofia_bridge` the `site-agent-sofia` login in
@@ -455,9 +456,8 @@ sections:
    it then writes nothing there, and the app keeps serving format 3. To take
    it off too, stop and disable `site-agent` and `mosquitto`, delete uci
    `firewall.site_agent`, and remove their files the same way.
-3. Revert the infra change on master. CI's provision run puts the earlier
-   agent back on London with `router_token`; or run the reverted
-   `scripts/london-flint/provision.sh` from the devvm at once.
+3. Revert the infra change on master, then `homelab router apply london`
+   puts the earlier agent back on London with `router_token`.
 4. Check its log and its chain as the reverted `london-site.md` describes.
    The revert also swaps `SiteAgentSyncStale` back for the earlier alert,
    which reads `wifi_router_last_poll_timestamp_seconds`; the app still

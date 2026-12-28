@@ -104,7 +104,7 @@ reason=15 (4-way handshake timeout). Затова и на 17.12 отговори
 Как да се върне: `/root/wireless.bak.20261225-ch11` и
 `/root/mt7990.b0.dat.bak.20261225-ch11` на рутера, после
 `wifi down MT7990.1.1; wifi up MT7990.1.1`. Върни и проверката в
-`provision.sh`, иначе CI ще вдигне предупреждение.
+`provision.sh`, иначе `homelab router apply sofia` ще отпечата предупреждение.
 
 Проверка: `homelab logs query '{host="flint-sofia"} |= "18:de:50:f2:10:5e" |= "disconnected"'`.
 

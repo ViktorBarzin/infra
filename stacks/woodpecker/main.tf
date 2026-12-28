@@ -410,13 +410,14 @@ locals {
   # enabled flag when it exists. Before 2026-12-27 they were made by hand
   # through the API, and one made without "enabled" never fired. All live on
   # repo 1 (ViktorBarzin/infra): the admin token cannot start pipelines on
-  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left alone.
+  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left
+  # alone, so retiring one is two steps: drop it here, then DELETE it through
+  # the API once this is applied.
   woodpecker_crons = [
     # The Scheduled run (ADR-0064): every Pending stack, hourly.
     { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
     { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
     { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
-    { repo = "1", name = "router-provision", schedule = "17 * * * *", enabled = true },
     { repo = "1", name = "t3-membership-sync", schedule = "*/15 * * * *", enabled = false },
   ]
   woodpecker_cron_lines = "${join("\n", [for c in local.woodpecker_crons : "${c.repo}|${c.name}|${c.schedule}|${c.enabled}"])}\n"

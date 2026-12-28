@@ -231,7 +231,7 @@ break-glass WireGuard. Router password: Vault `secret/viktor` key
   then remove the old line from both authorized_keys files. Update the Vaultwarden item
   (`homelab vault put "breakglass ssh key" --update --from-kv 'secret/viktor#breakglass_ssh_privkey'`)
   and the laptop copy.
-- **Router reset:** the next `provision.sh` run (CI, hourly) puts bgwg and its peers back.
+- **Router reset:** `homelab router apply sofia` puts bgwg and its peers back.
 
 ## History
 

@@ -16,6 +16,12 @@ hours) against yesterday's close. Weekend rows only carry Friday forward, so
 Saturday, Sunday and Monday before Wealthfolio's first recalc all show
 Friday's move.
 
+Runs as the last step of the wealthfolio chain (files/chain.sh) in the
+wealthfolio pod's pg-sync sidecar, straight after each copy to Postgres.
+It POSTs only when ha-sofia's copy of the sensor differs from the computed
+one, read with one GET. A state set through /api/states is gone after an HA
+restart, so the GET's 404 is also what restores the sensor then.
+
 Runs on the job-runtime image (python3 + psql); stdlib only.
 Env:
   PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD - wealthfolio_sync DB
@@ -27,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -130,26 +137,51 @@ def fetch_totals():
     return parse_totals(out)
 
 
-def push(payload):
-    req = urllib.request.Request(
+def needs_post(current, payload):
+    """Whether HA's copy of the sensor (None when HA has none) differs from `payload`."""
+    if current is None:
+        return True
+    sent = json.loads(json.dumps(payload))  # the types HA hands back
+    return current.get("state") != sent["state"] or current.get("attributes") != sent["attributes"]
+
+
+def _ha_request(method, payload=None):
+    return urllib.request.Request(
         "%s/api/states/%s" % (os.environ["HA_URL"].rstrip("/"), ENTITY_ID),
-        data=json.dumps(payload).encode(),
+        data=None if payload is None else json.dumps(payload).encode(),
         headers={
             "Authorization": "Bearer %s" % os.environ["HA_TOKEN"],
             "Content-Type": "application/json",
         },
-        method="POST",
+        method=method,
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+
+
+def fetch_current():
+    """The sensor as ha-sofia holds it now, or None when it has none (after a restart)."""
+    try:
+        with urllib.request.urlopen(_ha_request("GET"), timeout=20) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return None
+        raise
+
+
+def push(payload):
+    with urllib.request.urlopen(_ha_request("POST", payload), timeout=20) as resp:
         return resp.status
 
 
 def main():
     payload = build_state(fetch_totals(), dt.datetime.now(dt.timezone.utc).date())
-    status = push(payload)
     a = payload["attributes"]
-    print("pushed %s=%s (%s %s, as of %s) -> HTTP %s" % (
-        ENTITY_ID, payload["state"], a["total_short"], a["change_short"], a["as_of"], status))
+    summary = "%s=%s (%s %s, as of %s)" % (
+        ENTITY_ID, payload["state"], a["total_short"], a["change_short"], a["as_of"])
+    if not needs_post(fetch_current(), payload):
+        print("unchanged, skipped %s" % summary)
+        return
+    print("pushed %s -> HTTP %s" % (summary, push(payload)))
 
 
 if __name__ == "__main__":
