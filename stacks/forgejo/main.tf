@@ -293,9 +293,15 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__git_0X2E_timeout__GC"
             value = "1800"
           }
+          # 100 since 2026-12-28 (was 1000): 119 repos held 14.8k loose
+          # objects, about 125 each, below the old threshold, so they were
+          # never packed. They were a third of the 41k files the nightly
+          # daily-backup walks on this volume. A post-push gc --auto at 100
+          # packs them into one small new pack (git repack -d -l) and leaves
+          # the big pack alone until gc.autoPackLimit (50 packs) is reached.
           env {
             name  = "FORGEJO__git_0X2E_config__gc_0X2E_auto"
-            value = "1000"
+            value = "100"
           }
           # --- MySQL connection-pool cap (2026-09-01 incident, infra#83).
           # Forgejo shared `mysql.dbaas` (max_connections=80) with 7 other apps
