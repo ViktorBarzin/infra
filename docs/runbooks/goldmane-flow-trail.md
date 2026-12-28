@@ -465,7 +465,7 @@ outside the cluster is `<kind>:<address>`, such as `nfs:192.168.1.127`.
 
 | Kind | Source | Written by |
 |---|---|---|
-| `observed` | the `edge` table above, `src_ns -> dst_ns` where `action = 'allow'` and neither end is `-`, minus sources in `OBSERVED_IGNORE_SOURCES` (traefik, monitoring, uptime-kuma, verify: they reach nearly every Service, so their traffic is not dependency) | the `aggregate` stream, unchanged |
+| `observed` | the `edge` table above, `src_ns -> dst_ns` where `action = 'allow'` and neither end is `-`, with a last flow inside `OBSERVED_WINDOW` (default 30 days, so deleted namespaces drop out), minus sources in `OBSERVED_IGNORE_SOURCES` (traefik, monitoring, uptime-kuma, verify: they reach nearly every Service, so their traffic is not dependency) | the `aggregate` stream, unchanged |
 | `declared` | plan or state JSON of each stack (`tofu show -json`), no HCL parsing | CI, through `PUT /v1/config-edges` |
 | `live` | the running cluster's PVs, PVCs, ExternalSecrets and Ingresses | CI, through `PUT /v1/config-edges` |
 
