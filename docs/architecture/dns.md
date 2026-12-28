@@ -53,7 +53,7 @@ graph TB
             SplitHorizon[split-horizon-sync<br/>every 6h]
             DNSOpt[dns-optimization<br/>every 6h]
             PassSync[password-sync<br/>every 6h]
-            Import[phpipam-import<br/>every 30min]
+            Import[phpipam-import<br/>on registry change + daily]
         end
     end
 
@@ -626,7 +626,7 @@ Devices get automatic DNS registration without manual intervention. See [network
 Summary:
 1. **Kea DHCP** on OPNsense assigns IP (9 reservations across 3 subnets, `playbooks/files/opnsense/dhcp.yml`). DHCP option 6 (DNS servers) is pushed with two IPs per internal subnet: internal resolver + AdGuard public fallback (`94.140.14.14`) — clients survive an internal DNS outage.
 2. **Kea DDNS** sends **TSIG-signed** RFC 2136 dynamic update to Technitium (A + PTR records) — immediate. Key `kea-ddns` (HMAC-SHA256); Technitium enforces both source-IP ACL and TSIG signature on `viktorbarzin.lan` + reverse zones. Off since 2026-07-18 on pfSense and not configured on OPNsense (see "Dynamic updates" above), so DHCP names currently reach DNS through phpipam-import only.
-3. **phpipam-import** CronJob (every 30 min, ADR-0032) records every address in phpIPAM from Kea, OPNsense ARP (after a ping sweep of the home LAN), the Sofia Flint 4 (read for phpIPAM; its lease names are not published), the site routers, Kubernetes, WireGuard and Headscale. Names flow into phpIPAM from DHCP and DNS; it publishes to Technitium only the Device registry's names ("Device registry names" below), the OpenWrt sites' lease names (below) and the names on hand rows (rows whose description does not start with `-- `), marking the records it owns outside the site ranges with the record comment `phpipam`. It never overwrites a record it does not own. `phpipam-pfsense-import`, `phpipam-remote-import` and `phpipam-dns-sync` were replaced by it on 2026-10-13.
+3. **phpipam-import** (ADR-0032; started by the Device registry when a name or an address changes, and daily by its CronJob) records every address in phpIPAM from Kea, OPNsense ARP (after a ping sweep of the home LAN), the Sofia Flint 4 (read for phpIPAM; its lease names are not published), the site routers, Kubernetes, WireGuard and Headscale. Names flow into phpIPAM from DHCP and DNS; it publishes to Technitium only the Device registry's names ("Device registry names" below), the OpenWrt sites' lease names (below) and the names on hand rows (rows whose description does not start with `-- `), marking the records it owns outside the site ranges with the record comment `phpipam`. It never overwrites a record it does not own. `phpipam-pfsense-import`, `phpipam-remote-import` and `phpipam-dns-sync` were replaced by it on 2026-10-13.
 
 ### London devices
 
@@ -635,7 +635,7 @@ Every device that takes a lease from the London Flint (LAN 192.168.8.0/24, guest
 ```mermaid
 flowchart LR
   D[London device] -->|DHCP| F[Flint dnsmasq<br/>leases + curated names]
-  F -->|every 30 min, SSH via OPNsense| I[phpipam-import<br/>files/phpipam_import.py]
+  F -->|each run, SSH via OPNsense| I[phpipam-import<br/>files/phpipam_import.py]
   I -->|one row per MAC| P[(phpIPAM<br/>London LAN / London Guest)]
   I -->|A + PTR, changes only| T[Technitium primary<br/>viktorbarzin.lan]
   T -->|AXFR| R[secondaries, OPNsense Unbound]
@@ -657,7 +657,7 @@ The Device registry (the wifi app, `stacks/wifi`, ADR-0059) holds one name per *
 - **Publishing.** Each name is written once per run, as an A record and a PTR, in the same pass as the other names: London addresses through the London rules above, Sofia home LAN addresses (192.168.1.0/24) as A records marked `phpipam` beside the hand-row names, with the PTR in `1.168.192.in-addr.arpa`. The device's MACs get the registry name only at that site and no name at any other. Registry names are claimed before lease names, so no lease takes one. A name with an address in no tracked range, or on the tailnet, is skipped with a `WARN` line.
 - **Precedence.** A hand row with the same name keeps it, and the run logs `WARN registry name ... is a hand row's`. A name another writer holds elsewhere in the zone is not written (`WARN name ... is held elsewhere in DNS`); the registry refuses a name on its reserved list when it is set (`name.unique`), but in phase 1 it does not yet ask Technitium, so a clash with another writer's record shows up here first. A registry name that moves between sites is not a clash with its own old `phpipam` records.
 - **When the registry cannot be read**, the run marks the source `registry` failed, and every DNS pass, A or PTR, only adds missing records: it changes and deletes none, so the registry's names stay as they were. The run exits non-zero (`CronJobFailingRepeatedly`). Without `REGISTRY_URL` or `REGISTRY_TOKEN` it skips the registry and runs as before.
-- **Latency.** A rename or a move reaches DNS within an hour: the job runs every 30 minutes and records have a TTL of 300 s (`outcome.name-follows-in-1h`).
+- **Latency.** A rename or a move reaches DNS within minutes, and resolvers that cached the old answer follow within the 300 s TTL (`outcome.name-follows-in-1h`). The registry starts a run 30 s after a change to a name, a MAC, a sighting or a reservation (wifi `inventory.import-on-change`, contracts/consumers.md "phpIPAM import trigger"): it copies the CronJob's job template into a Job `phpipam-import-registry-<suffix>` through the Role `phpipam-import-trigger` (`stacks/phpipam`), and waits while another run is going. The script's MySQL lock (`RUN_LOCK`) keeps two runs from writing at once. The CronJob's own daily run covers the sources the registry does not see. A failing trigger raises `DeviceRegistryPhpipamTriggerFailing`.
 - **Valchedrym and Mladost 3** follow in phase 2, when their routers report to the registry; until then their names come from their routers' leases with the site suffixes.
 
 ## Automation CronJobs
@@ -669,7 +669,7 @@ The Device registry (the wifi app, `stacks/wifi`, ADR-0059) holds one name per *
 | `dns-anomaly-monitor` | `25 * * * *` | technitium | Last-hour dashboard stats summed over all three instances → Pushgateway |
 | `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
 | `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
-| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; Device registry names, site lease names and hand-row names → Technitium A + PTR; other Sofia home LAN row names → PTR only. Also keeps each subnet's `custom_registry_kind` and the read-only API app `wifi` that the Device registry reads the networks with (`docs/architecture/networking.md`, phpIPAM). Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
+| `phpipam-import` | `41 4 * * *`, and on Device registry change | phpipam | Address inventory (ADR-0032): every source → phpIPAM; Device registry names, site lease names and hand-row names → Technitium A + PTR; other Sofia home LAN row names → PTR only. Also keeps each subnet's `custom_registry_kind` and the read-only API app `wifi` that the Device registry reads the networks with (`docs/architecture/networking.md`, phpIPAM). Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
 
 ### Password Rotation Flow
 
@@ -841,7 +841,7 @@ Common causes:
 For internal `.viktorbarzin.lan` records:
 0. A service behind Traefik needs nothing: give its Ingress a `*.viktorbarzin.lan` host (`root_domain = "viktorbarzin.lan"` on `ingress_factory`) and external-dns writes the A record on the primary within seconds, and deletes it when the Ingress goes away. The replicas follow in seconds by NOTIFY; OPNsense's Unbound copy follows on its SOA refresh, up to 15 minutes. Hosts on a Traefik IngressRoute with no Ingress object are not covered; declare those in `static_lan_a_records` (`stacks/technitium/modules/technitium/static_records.tf`), which the `technitium-config` Job writes during the apply.
 1. In the phpIPAM web UI (`phpipam.viktorbarzin.me`), set the hostname on the address and give it a description that does not start with `-- ` (that makes it a hand row, which the importer never changes)
-2. Within 30 minutes `phpipam-import` publishes it to Technitium, unless the name already points elsewhere (it logs a warning and leaves it)
+2. The next `phpipam-import` run publishes it to Technitium, unless the name already points elsewhere (it logs a warning and leaves it). phpIPAM edits start no run, so that is the daily 04:41 run or the next one the Device registry starts; to publish now, start one: `kubectl -n phpipam create job phpipam-import-manual-$(date +%s) --from=cronjob/phpipam-import`
 3. A London or Sofia device is better named in the Device registry (`devices.viktorbarzin.me`: the device's owner on its own page, or Viktor on `/admin`), which names it at whichever site it was last seen; a Valchedrym or Mladost 3 device with a static lease on its site router
 4. Or add directly in Technitium web UI (`technitium.viktorbarzin.me`), or declaratively in `static_lan_a_records` (`static_records.tf`, `.lan` only)
 

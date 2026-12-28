@@ -96,7 +96,8 @@ resource "kubernetes_deployment" "ci_route" {
   metadata {
     name      = "ci-route"
     namespace = kubernetes_namespace.ci_route.metadata[0].name
-    labels    = local.labels
+    # Kyverno copies the namespace tier onto every Deployment; set it here too.
+    labels = merge(local.labels, { tier = local.tiers.aux })
   }
   spec {
     replicas = 1
@@ -264,7 +265,7 @@ provider "restapi" {
   timeout              = 30
 }
 
-resource "restapi_object" "forgejo_system_hook" {
+resource "restapi_object" "forgejo_push_hook" {
   path = "/admin/hooks"
   data = jsonencode({
     type   = "forgejo"
@@ -274,11 +275,14 @@ resource "restapi_object" "forgejo_system_hook" {
       url          = "http://ci-route.ci-route.svc.cluster.local:8080/hooks/forgejo"
       content_type = "json"
       secret       = sensitive(module.webhook_secret.value)
+      # Without it POST /admin/hooks makes a default webhook, which Forgejo
+      # only copies into repos created later (routers/api/v1/utils/hook.go).
+      is_system_webhook = "true"
     }
   })
-  # Forgejo never returns the secret, and adds fields of its own (id,
-  # created_at, branch_filter...).
-  ignore_changes_to       = ["config.secret"]
+  # Forgejo never returns the secret or the flag, and adds fields of its own
+  # (id, created_at, branch_filter...).
+  ignore_changes_to       = ["config.secret", "config.is_system_webhook"]
   ignore_server_additions = true
   # Deliveries start the moment the hook exists; let the service be up first.
   depends_on = [kubernetes_deployment.ci_route]

@@ -82,7 +82,7 @@ is what the ceiling looks like when it is finally reached.
 
 **The audit trail is already off-box.** The `audit-tail` sidecar
 (`busybox`, `tail -F` on the audit log, read-only mount) exists so Alloy
-ships audit lines to Loki as `job=vault-audit` — without it the audit log
+ships audit lines to Loki as `{job="vault/audit-tail"}` — without it the audit log
 would sit on the PVC and the V1–V7 alert rules could not fire. Practically,
 this means the on-disk file is not the only copy of the audit record, which
 is what makes truncation a reasonable first move rather than evidence

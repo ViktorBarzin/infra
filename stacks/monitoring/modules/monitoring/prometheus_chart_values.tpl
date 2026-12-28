@@ -549,9 +549,9 @@ prometheus-node-exporter:
   resources:
     requests:
       cpu: 25m
-      memory: 100Mi
+      memory: 64Mi
     limits:
-      memory: 100Mi
+      memory: 64Mi
 # NOTE: The parent chart forwards subchart values under `prometheus-pushgateway:`,
 # not `pushgateway:` — using the wrong key silently no-ops.
 prometheus-pushgateway:

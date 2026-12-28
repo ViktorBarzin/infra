@@ -128,23 +128,53 @@ sqlite_copy() {
     mv -f -- "${stage}" "${dest}"
 }
 
-# rsync_literal_bytes <rsync output>: the bytes rsync wrote, from --stats.
-# Prints nothing when the output has no stats (rsync was killed).
 # pvc_rsync_filters <ns/pvc>: rsync options, one per line, that leave out
 # what a volume's app rebuilds by itself.
 #   nextcloud-data-encrypted: html/ is the app code, which the image's
-#   entrypoint reinstalls, and data/appdata_*/preview/ the thumbnails,
-#   which Nextcloud regenerates. The nextcloud-backup CronJob leaves both
-#   out as well. They were 136k of the volume's 155k files: on 2026-12-28
-#   walking them took 406 s for 0 changed bytes. --delete-excluded removes
-#   them from this week's copy too; earlier weeks keep theirs.
+#   entrypoint reinstalls; custom_apps/ the apps installed from the app
+#   store, which `occ app:install` downloads again; data/appdata_*/preview/
+#   the thumbnails, which Nextcloud regenerates. They were 11,286 + 136k of
+#   the volume's 155k files: on 2026-12-28 walking html/ and the previews
+#   took 406 s for 0 changed bytes. This copy is Nextcloud's only one since
+#   the nextcloud-backup CronJob was retired on 2026-12-28. --delete-excluded
+#   removes them from this week's copy too; earlier weeks keep theirs.
 pvc_rsync_filters() {
     case "$1" in
         nextcloud/nextcloud-data-encrypted)
-            printf '%s\n' --exclude=/html/ '--exclude=/data/appdata_*/preview/' --delete-excluded ;;
+            printf '%s\n' --exclude=/html/ --exclude=/custom_apps/ '--exclude=/data/appdata_*/preview/' --delete-excluded ;;
     esac
 }
 
+# sqlite_export_wanted <ns/pvc> <path in the volume>: returns 1 for the
+# databases of a Chromium profile (the proxy's browser profiles, chrome-emo,
+# chrome-service). A browser profile is restored as a whole from pvc-data,
+# which has their raw files, never one database at a time. They were 19 of
+# the 54 exports on 2026-12-28.
+sqlite_export_wanted() {
+    case "$1" in
+        proxy/proxy-profile-*|chrome-emo/*|chrome-service/*)
+            case "$2" in
+                chromium-data/*|Default/*|*/Default/*|.pki/nssdb/*|first_party_sets.db|*/first_party_sets.db|\
+                *heavy_ad_intervention_opt_out.db|*declarative_performance_observer.db)
+                    return 1 ;;
+            esac ;;
+    esac
+    return 0
+}
+
+# sqlite_signature <db>: size and modification time (to the nanosecond) of
+# the database and of its -wal and -journal, the files an export reads. The
+# same signature on a later snapshot means the same database.
+sqlite_signature() {
+    local f sig=""
+    for f in "$1" "$1-wal" "$1-journal"; do
+        sig+="$(stat -c '%s %y' -- "${f}" 2>/dev/null || echo -);"
+    done
+    printf '%s\n' "${sig}"
+}
+
+# rsync_literal_bytes <rsync output>: the bytes rsync wrote, from --stats.
+# Prints nothing when the output has no stats (rsync was killed).
 rsync_literal_bytes() {
     sed -n -E 's/^Literal data: ([0-9,]+) bytes.*/\1/p' "$1" | tr -d , | tail -1
 }
@@ -258,6 +288,7 @@ daily_backup_pvc_failed ${PVC_FAIL:-0}
 daily_backup_pvc_missing ${PVC_MISSING:-0}
 daily_backup_sqlite_ok ${SQLITE_OK:-0}
 daily_backup_sqlite_raw_wal ${SQLITE_RAW:-0}
+daily_backup_sqlite_unchanged ${SQLITE_UNCHANGED:-0}
 daily_backup_sqlite_failed ${SQLITE_FAIL:-0}
 EOF
 }
@@ -328,7 +359,7 @@ STATUS=0
 TOTAL_BYTES=0
 RSYNC_BYTES=0 SQLITE_BYTES=0 RSYNC_NO_STATS=""
 PVC_COUNT=0 PVC_PARTIAL=0 PVC_FAIL=0 PVC_MISSING=0
-SQLITE_OK=0 SQLITE_RAW=0 SQLITE_FAIL=0
+SQLITE_OK=0 SQLITE_RAW=0 SQLITE_FAIL=0 SQLITE_UNCHANGED=0
 
 # DO NOT truncate the manifest here.
 #
@@ -353,14 +384,26 @@ WEEK=$(date +%Y-%W)
 PREV=$(ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | tail -1 || true)
 # The first run of a week starts a new pvc-data/<week>/ whose unchanged files
 # are hard links into last week's (--link-dest). Those links are not in the
-# change list below, so that night offsite-sync must walk everything with -H
-# to rebuild them on the Synology; see the end of this step.
-NEW_WEEK=""
-[ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ] || NEW_WEEK=1
+# change list below; offsite-sync sees the new week and links it on the
+# Synology to its copy of last week before it sends the list.
 # Files this run actually wrote, relative to BACKUP_ROOT, for the sync
 # manifest. Filled per PVC from rsync's own report.
 CHANGED_LIST=$(mktemp)
 RSYNC_OUT=$(mktemp)
+# The SQLite exports of this week: one line "<ns/pvc>/<path>\t<signature>"
+# per export, appended after it is published; the last line for a database
+# wins. A database whose signature has not changed since its export this
+# week is not exported again: until 2026-12-28 every database was exported
+# every night, 436 MB, of which 166-291 MB came from volumes where rsync
+# wrote 0 bytes. The file lives in the week's folder, so a new week starts
+# with none and exports every database once.
+SQLITE_STATE="${BACKUP_ROOT}/sqlite-backup/${WEEK}/.exported"
+declare -A SQLITE_EXPORTED=()
+if [ -f "${SQLITE_STATE}" ]; then
+    while IFS=$'\t' read -r db_key db_sig; do
+        SQLITE_EXPORTED["${db_key}"]=${db_sig}
+    done < "${SQLITE_STATE}"
+fi
 
 # Cache LV→PVC mapping (fallback if kubectl is down next time)
 if kubectl get pv -o json > /tmp/pv-list.json 2>/dev/null; then
@@ -490,6 +533,38 @@ else
                 # and its state to /srv/nfs/mailserver-backup/<week>/. Only
                 # the container logs are left out of that copy.
                 log "  skip ${ns_pvc} (covered by mailserver/mailserver-backup)"
+                continue ;;
+            # Volumes that hold a second copy of data another backup already
+            # covers (added 2026-12-28; each claim was checked live that day).
+            # Their LVM snapshots are unchanged.
+            vault/audit-vault-0|vault/audit-vault-1|vault/audit-vault-2)
+                # Vault's audit log. The audit-tail sidecar ships every line
+                # to Loki ({job="vault/audit-tail"}, 26 weeks), and
+                # vault-audit-rotate gzips the log to
+                # /srv/nfs/vault-backup/audit/ (30 days) before truncating it.
+                log "  skip ${ns_pvc} (audit log is in Loki and vault-audit-rotate's archives)"
+                continue ;;
+            vault/data-vault-1|vault/data-vault-2)
+                # Raft followers: the same data as data-vault-0, which stays
+                # in this backup (all three voters at one index on
+                # 2026-12-28). A restore uses a raft snapshot from
+                # vault-raft-backup (/srv/nfs/vault-backup, 30 days) or
+                # data-vault-0; the followers rejoin and replicate.
+                log "  skip ${ns_pvc} (Raft follower of data-vault-0; covered by vault-raft-backup)"
+                continue ;;
+            technitium/technitium-secondary-config-encrypted|technitium/technitium-tertiary-config-encrypted)
+                # Replicas: their zones come from the primary by catalog
+                # zone and AXFR, and the technitium-config Job sets their
+                # per-instance settings again on a rebuilt volume
+                # (stacks/technitium, config.tf). The primary's volume stays
+                # in this backup.
+                log "  skip ${ns_pvc} (replica of technitium-primary-config-encrypted)"
+                continue ;;
+            chrome-service/chrome-service-profile-encrypted)
+                # chrome-service/chrome-service-backup: rsync --link-dest of
+                # the profile to /srv/nfs/chrome-service-backup/<date>/ daily,
+                # 14 generations, which nfs-mirror carries to sda.
+                log "  skip ${ns_pvc} (covered by chrome-service/chrome-service-backup)"
                 continue ;;
         esac
 
@@ -640,10 +715,17 @@ else
                 # Process substitution, not a pipe: the loop's counters must
                 # outlive it.
                 while read -r dbfile; do
+                    relpath="${dbfile#${PVC_MOUNT}/}"
+                    sqlite_export_wanted "${ns_pvc}" "${relpath}" || continue
                     # Verify it's actually SQLite (magic number check)
                     if head -c 15 "$dbfile" 2>/dev/null | grep -q 'SQLite format 3'; then
-                        relpath="${dbfile#${PVC_MOUNT}/}"
                         dest_file="${BACKUP_ROOT}/sqlite-backup/${WEEK}/${ns_pvc}/${relpath}"
+                        db_key="${ns_pvc}/${relpath}"
+                        db_sig=$(sqlite_signature "${dbfile}")
+                        if [ -f "${dest_file}" ] && [ "${SQLITE_EXPORTED["${db_key}"]:-}" = "${db_sig}" ]; then
+                            SQLITE_UNCHANGED=$((SQLITE_UNCHANGED + 1))
+                            continue
+                        fi
                         mkdir -p "$(dirname "${dest_file}")"
                         # sqlite_copy caps each step at 5 minutes, the same
                         # hang guard as the rsync above, and publishes only a
@@ -660,6 +742,8 @@ else
                                 log "    SQLite (raw copy with its WAL replayed, checked; ${SQLITE_ERROR}): ${ns_pvc}/${relpath}"
                             fi
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
+                            printf '%s\t%s\n' "${db_key}" "${db_sig}" >> "${SQLITE_STATE}"
+                            SQLITE_EXPORTED["${db_key}"]=${db_sig}
                         else
                             SQLITE_FAIL=$((SQLITE_FAIL + 1))
                             if [ -f "${dest_file}" ]; then
@@ -689,7 +773,7 @@ else
         pvc_done "${pvc_result}"
     done
 
-    log "  PVC copy: ${PVC_COUNT} OK, ${PVC_PARTIAL} partial, ${PVC_FAIL} failed, ${PVC_MISSING} missing; rsync wrote ${RSYNC_BYTES} bytes${RSYNC_NO_STATS:+ (+ ${RSYNC_NO_STATS} volume(s) without stats)}; SQLite: ${SQLITE_OK} copied (${SQLITE_RAW} raw+wal), ${SQLITE_FAIL} failed, ${SQLITE_BYTES} bytes; $(( $(date +%s) - RUN_START )) s"
+    log "  PVC copy: ${PVC_COUNT} OK, ${PVC_PARTIAL} partial, ${PVC_FAIL} failed, ${PVC_MISSING} missing; rsync wrote ${RSYNC_BYTES} bytes${RSYNC_NO_STATS:+ (+ ${RSYNC_NO_STATS} volume(s) without stats)}; SQLite: ${SQLITE_OK} copied (${SQLITE_RAW} raw+wal), ${SQLITE_UNCHANGED} unchanged since this week's export, ${SQLITE_FAIL} failed, ${SQLITE_BYTES} bytes; $(( $(date +%s) - RUN_START )) s"
     if [ $((PVC_FAIL + PVC_PARTIAL + PVC_MISSING + SQLITE_FAIL)) -gt 0 ]; then
         STATUS=1
     fi
@@ -704,13 +788,6 @@ else
     manifest_append < "${CHANGED_LIST}"
     log "  ${CHANGED_COUNT} written files added to the offsite manifest"
     rm -f "${CHANGED_LIST}" "${RSYNC_OUT}"
-
-    # Weekly full Synology walk: see NEW_WEEK above. It also carries this
-    # week's deletions and the prune below to the Synology.
-    if [ -n "${NEW_WEEK}" ] && [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ]; then
-        log "  new week ${WEEK}: flagging next offsite-sync as full"
-        touch "${BACKUP_ROOT}/.force-full-sync"
-    fi
 
     # Prune old weekly versions (keep 4)
     ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
