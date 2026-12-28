@@ -32,6 +32,7 @@ class FakeForgejo:
         self.rules = {}  # repo -> .ci-route.yml text
         self.files = {}  # (repo, base, head) -> files
         self.messages = {}
+        self.commits = {}  # (repo, base, head) -> [(message, files)]
         self.tips = {}  # (repo, branch) -> (sha, message)
         self.tags = {}
 
@@ -47,7 +48,10 @@ class FakeForgejo:
 
     def compare(self, full, base, head):
         files = self.files.get((full, base, head))
-        return None if files is None else (files, self.messages.get((full, base, head), ["change"]))
+        if files is None:
+            return None
+        commits = self.commits.get((full, base, head)) or [(m, None) for m in self.messages.get((full, base, head), ["change"])]
+        return files, commits
 
     def branch(self, full, name):
         t = self.tips.get((full, name))
@@ -155,6 +159,14 @@ class Harness(unittest.TestCase):
                                start_runner=self.runners.append, watch=lambda *a: False)
 
 
+class AlertCounters(Harness):
+    def test_the_counters_alerts_watch_exist_at_zero_from_the_start(self):
+        out = self.make().metrics.render()
+        for line in ('ci_route_routes_total{result="failed"} 0', "ci_route_backstop_missed_total 0",
+                     "ci_route_mirror_timeouts_total 0"):
+            self.assertIn(line, out)
+
+
 class OptInAndMapping(Harness):
     def test_an_unlisted_repo_builds_nothing(self):
         svc = self.make()
@@ -249,7 +261,7 @@ class MirrorWait(Harness):
         route = list(svc.routes.values())[0]
         self.assertEqual((route.state, route.result), ("failed", "mirror-timeout"))
         self.assertIn("Permission denied", self.slacked[0])
-        self.assertIn('ci_route_mirror_timeouts_total{repo="viktor/jobs"} 1', svc.metrics.render())
+        self.assertIn('ci_route_mirror_timeouts_total 1', svc.metrics.render())
 
 
 class Coalescing(Harness):
@@ -262,6 +274,25 @@ class Coalescing(Harness):
         self.assertEqual(len(self.gh.dispatched), 1)
         route = list(svc.routes.values())[0]
         self.assertEqual((route.sha, route.shas), (C, [B, C]))
+
+
+class JoinDuringTheLastCheck(Harness):
+    def test_a_push_that_joins_while_the_mirror_is_checked_is_checked_too(self):
+        svc = self.make(run_now=False)
+        svc.handle_push(push(after=B))
+        asked, real_get = [], self.gh.get
+
+        def get(path):
+            if "/compare/" in path:
+                asked.append(path.split("/compare/")[1].split("...")[0])
+                if len(asked) == 1:
+                    svc.handle_push(push(before=B, after=C))  # arrives mid-check, joins
+            return real_get(path)
+
+        self.gh.get = get
+        self.queue.pop()()
+        self.assertEqual(asked, [B, C])
+        self.assertEqual(len(self.gh.dispatched), 1)
 
 
 class Routing(Harness):
@@ -315,7 +346,7 @@ class Backstop(Harness):
         svc = self.make()
         self.assertEqual(svc.backstop_once(), 1)
         self.assertEqual(self.gh.dispatched, [("ViktorBarzin/jobs", "build.yml", "master", "ubuntu-latest")])
-        self.assertIn('ci_route_backstop_missed_total{repo="viktor/jobs",workflow="build.yml"} 1', svc.metrics.render())
+        self.assertIn('ci_route_backstop_missed_total 1', svc.metrics.render())
 
     def test_a_tip_that_has_a_run_is_left_alone(self):
         self.only_jobs()
@@ -350,6 +381,20 @@ class Backstop(Harness):
         self.fj.tips[("viktor/jobs", "master")] = (C, "Add a file [skip ci]")
         self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
         self.fj.messages[("viktor/jobs", B, C)] = ["Real change", "Add a file [skip ci]"]
+        self.assertEqual(self.make().backstop_once(), 1)
+
+    def test_files_of_a_commit_marked_skip_ci_do_not_count(self):
+        # offline-reader 080df589 changed build-capture.yml with [ci skip] on
+        # purpose; the docs commit after it must not build it.
+        self.only_jobs()
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py", "README.md"]
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak [ci skip]", ["src/a.py"])]
+        svc = self.make()
+        self.assertEqual(svc.backstop_once(), 0)
+        self.assertNotIn("ci_route_backstop_errors_total", svc.metrics.render())
+        # Without the skip-ci commit's exclusion, the same range builds.
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak", ["src/a.py"])]
         self.assertEqual(self.make().backstop_once(), 1)
 
     def test_a_workflow_github_does_not_have_is_skipped_not_an_error(self):

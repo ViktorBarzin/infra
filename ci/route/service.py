@@ -138,7 +138,8 @@ class Forgejo:
         return self.http.call("GET", f"/repos/{full}/raw/{RULES_FILE}?ref={q}", raw=True)
 
     def compare(self, full, base, head):
-        """(changed file names, commit messages) of base...head, or None."""
+        """(changed file names, commits) of base...head, or None. Each commit is
+        (message, its own file names, or None when Forgejo sent none)."""
         try:
             c = self.http.call("GET", f"/repos/{full}/compare/{base}...{head}")
         except (OSError, ValueError) as e:
@@ -147,8 +148,10 @@ class Forgejo:
         if not c:
             return None
         files = [f["filename"] for f in c.get("files") or []]
-        messages = [(x.get("commit") or {}).get("message", "") for x in c.get("commits") or []]
-        return files, messages
+        commits = [((x.get("commit") or {}).get("message", ""),
+                    None if x.get("files") is None else [f["filename"] for f in x["files"]])
+                   for x in c.get("commits") or []]
+        return files, commits
 
     def branch(self, full, name):
         b = self.http.call("GET", f"/repos/{full}/branches/{urllib.parse.quote(name, safe='')}")
@@ -244,6 +247,12 @@ class Service:
         self.mirror_cache = {}
         self.opt_in, self.opt_in_mtime = set(), None
         self.metrics.set("ci_route_dry_run", 1 if cfg.dry_run else 0)
+        # Counters the alerts watch start at 0: Prometheus sees no increase in
+        # a series whose first sample is already 1.
+        for result in ("failed", "rules-error", "mirror-timeout"):
+            self.metrics.inc("ci_route_routes_total", 0, result=result)
+        self.metrics.inc("ci_route_backstop_missed_total", 0)
+        self.metrics.inc("ci_route_mirror_timeouts_total", 0)
 
     # ---- inputs ---------------------------------------------------------
 
@@ -411,11 +420,19 @@ class Service:
         deadline = start + self.cfg.mirror_wait
         while True:
             try:
+                checked = route.sha
                 if self._mirror_has(gh, route):
-                    waited = self.clock() - start
-                    self.metrics.inc("ci_route_mirror_wait_seconds_sum", waited)
-                    self.metrics.inc("ci_route_mirror_wait_seconds_count")
-                    return True
+                    with self.lock:
+                        # A push that joined during the check moved the sha:
+                        # look again for it. Otherwise stop taking joins.
+                        if route.sha == checked:
+                            route.state = "routing"
+                    if route.state == "routing":
+                        waited = self.clock() - start
+                        self.metrics.inc("ci_route_mirror_wait_seconds_sum", waited)
+                        self.metrics.inc("ci_route_mirror_wait_seconds_count")
+                        return True
+                    continue
             except urllib.error.HTTPError as e:
                 if e.code != 404:  # 404: GitHub does not have the commit yet
                     raise
@@ -429,7 +446,7 @@ class Service:
             mirror_error = f"(could not read the push mirror: {e})"
         route.state, route.result = "failed", "mirror-timeout"
         route.detail = f"GitHub's {route.ref} did not contain {route.sha[:8]} after {self.cfg.mirror_wait}s; mirror error: {mirror_error or 'none'}"
-        self.metrics.inc("ci_route_mirror_timeouts_total", repo=route.repo)
+        self.metrics.inc("ci_route_mirror_timeouts_total")
         self.slack(f"ci-route: the GitHub mirror of {route.repo} did not get {route.sha[:8]} on {route.ref} within "
                    f"{self.cfg.mirror_wait // 60} min, so {route.workflow} was not started. Mirror error: "
                    f"{mirror_error or 'none recorded'}. Fix the mirror, then push again or POST /route.")
@@ -659,14 +676,19 @@ class Service:
         last = max(runs, key=lambda r: r.get("created_at", ""))["head_sha"]
         cmp = self.forgejo.compare(repo, last, tip["sha"])
         if cmp is not None:
-            files, messages = cmp
-            if messages and all(rules.skip_ci(m) for m in messages):
+            files, commits = cmp
+            built = [c for c in commits if not rules.skip_ci(c[0])]
+            if commits and not built:
                 return False
+            # A commit marked [skip ci] was left unbuilt on purpose: only the
+            # files of the other commits count, when Forgejo lists them.
+            if built and all(c[1] is not None for c in built):
+                files = sorted({f for c in built for f in c[1]})
             if not rules.paths_match(rule, files):
                 return False
         log("backstop-missed", repo=repo, github=github, workflow=rule.workflow, branch=branch, sha=tip["sha"],
             last_built=last, dry_run=self.cfg.dry_run)
-        self.metrics.inc("ci_route_backstop_missed_total", repo=repo, workflow=rule.workflow)
+        self.metrics.inc("ci_route_backstop_missed_total")
         self.enqueue(Route(repo, github, rule.workflow, "branch", branch, tip["sha"], "backstop",
                            hosted_only=rule.hosted_only))
         return True

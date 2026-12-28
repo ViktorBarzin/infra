@@ -57,11 +57,13 @@ def main(since):
 
     listed = {line.split("#")[0].strip().lower() for line in REPOS.read_text().splitlines()} - {""}
 
-    # ci-route's side: one push line per delivery, one route line per route.
+    # ci-route's side: one push line per delivery, one route line per route. A
+    # commit can be pushed twice (a branch, then a tag a build makes), so the
+    # ref is part of the key.
     svc = {}
     for m in loki('\\"event\\": \\"push\\"'):
         if m.get("event") == "push" and m["repo"] in listed:
-            svc[(m["repo"], m["after"])] = m
+            svc[(m["repo"], m["after"], m["ref"])] = m
     target = {}
     for m in loki('\\"event\\": \\"route\\"'):
         if m.get("event") == "route" and m.get("origin") == "push":
@@ -80,7 +82,7 @@ def main(since):
                 continue
             d = wp(f"/repos/{r['id']}/pipelines/{p['number']}")
             steps = [c for w in d.get("workflows") or [] for c in w.get("children") or []]
-            relay[(full, p["commit"])] = sorted(s["name"] for s in steps if s["state"] != "skipped" and s["name"].endswith((".yml", ".yaml")))
+            relay[(full, p["commit"], p["ref"])] = sorted(s["name"] for s in steps if s["state"] != "skipped" and s["name"].endswith((".yml", ".yaml")))
 
     # Where infra's ci-route pipelines sent each relay route.
     went = {}
@@ -116,7 +118,8 @@ def main(since):
             relay_places = went.get((key[0].split("/")[1], wf), [])
             places.append(f"{wf}: ci-route {target.get((key[0], key[1], wf), '?')}, relay {'/'.join(relay_places) or '?'}")
         why = (m or {}).get("ignored") or ""
-        print("OK  " if same else "DIFF", key[0].ljust(28), key[1][:8], "ci-route", mine if m else "(no push seen)",
+        print("OK  " if same else "DIFF", key[0].ljust(28), key[1][:8], key[2].replace("refs/heads/", "").ljust(14),
+              "ci-route", mine if m else "(no push seen)",
               why, "relay", theirs, "; ".join(places))
     print(f"\n{agree} agree, {differ} differ, of {agree + differ} pushes to listed repos since {since}")
     return 1 if differ else 0

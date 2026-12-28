@@ -37,13 +37,13 @@ groups:
         # have built and that has no GitHub run: a lost webhook, a restart
         # during a route, or a route that failed. It has started the build.
         expr: |
-          sum by (repo, workflow) (increase(ci_route_backstop_missed_total[1h])) > 0
+          sum(increase(ci_route_backstop_missed_total[1h])) > 0
         for: 0m
         labels:
           severity: warning
         annotations:
-          summary: 'ci-route found an unbuilt push in {{ $labels.repo }} ({{ $labels.workflow }}) and started it'
-          description: 'The push never got a build from its webhook. Find why: homelab logs query ''{namespace="ci-route"} |= "{{ $labels.repo }}"'' --since 2h (no "push" line for the commit means Forgejo did not deliver the hook; a "route" line with result failed means the route broke). Runbook: docs/runbooks/ci-route.md'
+          summary: 'ci-route found {{ $value | printf "%.0f" }} unbuilt push(es) in the last hour and started their builds'
+          description: 'Each push never got a build from its webhook. Which repo: homelab logs query ''{namespace="ci-route"} |= "backstop-missed"'' --since 2h. Then why: no "push" line for the commit means Forgejo did not deliver the hook; a "route" line with result failed means the route broke. Runbook: docs/runbooks/ci-route.md'
       - alert: CIRouteMirrorBehind
         # GitHub's copy of a listed repo lacks the Forgejo tip for two
         # backstop passes in a row, or a route gave up waiting for it (10
@@ -52,7 +52,7 @@ groups:
         expr: |
           max by (repo) (ci_route_mirror_behind) > 0
           or
-          sum by (repo) (increase(ci_route_mirror_timeouts_total[1h])) > 0
+          label_replace(sum(increase(ci_route_mirror_timeouts_total[1h])) > 0, "repo", "(see the Slack message)", "", "")
         for: 35m
         labels:
           severity: warning
