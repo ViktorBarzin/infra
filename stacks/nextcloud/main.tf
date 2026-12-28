@@ -9,13 +9,16 @@ variable "postgresql_host" { type = string }
 # Nextcloud image tag, read by Renovate (docker.io/library/nextcloud). Majors
 # step one at a time (32 -> 33 -> 34 -> 35): the image entrypoint refuses to
 # skip a major. Majors are held in renovate.json5 and applied by hand. Before
-# each hop: suspend the watchdog CronJob, maintenance mode on, a pg_dump -Fc of
-# the nextcloud DB, and a thin LVM snapshot of the data PVC
-# (`lvcreate -s` on the Proxmox host, named <lv>_snap_<YYYYMMDD_HHMM> so the
-# nightly prune removes them). The entrypoint runs occ upgrade and keeps the
-# maintenance flag; after the last hop: maintenance off, occ app:update --all,
-# and compare the enabled apps with the dump (32 -> 35 on 2026-10-12 took four
-# minutes per hop, and the whiteboard app had to be reinstalled).
+# each hop: maintenance mode on, a pg_dump -Fc of the nextcloud DB, and a thin
+# LVM snapshot of the data PVC (`lvcreate -s` on the Proxmox host, named
+# <lv>_snap_<YYYYMMDD_HHMM> so the nightly prune removes them). The entrypoint
+# runs occ upgrade and keeps the maintenance flag, also when files/upgrade-hook.sh
+# has to finish a hop that stopped; after the last hop: maintenance off,
+# occ app:update --all, and compare the enabled apps with the dump (32 -> 35 on
+# 2026-10-12 took four minutes per hop, and the whiteboard app had to be
+# reinstalled). Maintenance mode answers 503 to every request, so after 10
+# minutes of it HighServiceErrorRate and IngressErrorRate5xxHigh fire for
+# nextcloud; during a supervised window that is expected.
 # Never set this below the version in the DB; Nextcloud refuses a downgrade.
 variable "nextcloud_image_tag" {
   type = string
@@ -197,7 +200,16 @@ resource "helm_release" "nextcloud" {
   cleanup_on_fail = false
   version         = "9.4.6"
 
-  values     = [templatefile("${path.module}/chart_values.yaml", { tls_secret_name = var.tls_secret_name, postgresql_host = var.postgresql_host, image_tag = var.nextcloud_image_tag })]
+  values = [
+    templatefile("${path.module}/chart_values.yaml", { tls_secret_name = var.tls_secret_name, postgresql_host = var.postgresql_host, image_tag = var.nextcloud_image_tag }),
+    # One script as three entrypoint hooks: an image upgrade that stops halfway
+    # (probe kill, rollout, node drain, failed migration) is finished on the
+    # next container start, and the maintenance flag goes back to what it was
+    # before the upgrade. Why and how: the header of files/upgrade-hook.sh.
+    yamlencode({ nextcloud = { hooks = {
+      for hook in ["pre-upgrade", "post-upgrade", "before-starting"] : hook => file("${path.module}/files/upgrade-hook.sh")
+    } } }),
+  ]
   timeout    = 6000
   depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret]
 }
@@ -497,205 +509,6 @@ resource "kubernetes_config_map" "backup-script" {
       echo "Restore completed!"
       echo "Remember to run: kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --off"
     EOF
-  }
-}
-
-# Watchdog: runs every 5 minutes with two jobs:
-#  1. Apache runaway recovery — if >40 workers (normal 5-15), rollout-restart
-#     to recover node CPU.
-#  2. F1 self-heal — if occ reports needsDbUpgrade=true (an interrupted
-#     `occ upgrade` after an image bump left the app in maintenance mode),
-#     re-run `occ upgrade` and clear maintenance mode.
-resource "kubernetes_service_account" "nextcloud_watchdog" {
-  metadata {
-    name      = "nextcloud-watchdog"
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-}
-
-resource "kubernetes_role" "nextcloud_watchdog" {
-  metadata {
-    name      = "nextcloud-watchdog"
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-  rule {
-    api_groups = ["apps"]
-    resources  = ["deployments"]
-    verbs      = ["get", "patch"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list", "get"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods/exec"]
-    verbs      = ["create"]
-  }
-}
-
-resource "kubernetes_role_binding" "nextcloud_watchdog" {
-  metadata {
-    name      = "nextcloud-watchdog"
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.nextcloud_watchdog.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.nextcloud_watchdog.metadata[0].name
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-}
-
-locals {
-  nextcloud_watchdog_suspended = false
-}
-
-resource "kubernetes_cron_job_v1" "nextcloud_watchdog" {
-  metadata {
-    name      = "nextcloud-watchdog"
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-
-  spec {
-    # */30 since 2026-08-16 (was */5). At 5-minute granularity this was 288 pod
-    # creations a day, and on this host that is not free — each pod create and
-    # destroy writes containerd overlay layers, a kubelet pod dir, /var/log/pods
-    # and a systemd transient scope plus the ext4 journal metadata for all of
-    # it, and k8s node root disks are 43% of sdc's write IOPS with cronjob churn
-    # as the driver.
-    #
-    # Both self-heals below were measured quiet over Loki's full 30-day
-    # retention: 0 runaway detections, 0 restarts, 0 stuck-maintenance clears.
-    # Apache workers ran min 7 / median 11 / max 17 against a threshold of 40,
-    # so the runaway check has ~2.3x headroom before it would even trip.
-    #
-    # It is deliberately SLOWED rather than removed. The maintenance-mode
-    # self-heal is the ONLY detection for a failure that has twice caused a
-    # multi-hour silent outage (~20.5h, and the ~22h 2026-05-26 incident) and
-    # that the health probes structurally CANNOT see — all three hit
-    # /status.php, which answers 200 in maintenance mode, so the pod reads Ready
-    # throughout. Against ~20h undetected, a slower check is still a large win.
-    #
-    # NOTE the interaction with MAINT_GRACE_MIN=30 in the script: it only clears
-    # a flag that has been set for at least 30 minutes, so at a 30-minute
-    # cadence the worst case to clear becomes ~60 minutes rather than ~30. That
-    # is the accepted cost of this change; shorten the cadence (not the grace,
-    # which exists to protect deliberate maintenance windows) if it ever bites.
-    schedule                      = "*/30 * * * *"
-    # true only for a planned window longer than the 30-minute grace below
-    # (the MySQL-to-Postgres convert on 2026-12-26). Back to false after it.
-    suspend                       = local.nextcloud_watchdog_suspended
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    concurrency_policy            = "Forbid"
-
-    job_template {
-      metadata {}
-      spec {
-        # 600s (was 120s) so the F1 self-heal `occ upgrade` isn't killed
-        # mid-migration. concurrency_policy=Forbid prevents overlap.
-        active_deadline_seconds = 600
-        template {
-          metadata {}
-          spec {
-            service_account_name = kubernetes_service_account.nextcloud_watchdog.metadata[0].name
-            restart_policy       = "Never"
-
-            container {
-              name  = "watchdog"
-              image = "bitnami/kubectl:latest"
-
-              command = ["/bin/bash", "-c", <<-EOF
-                set -e
-                # Find the nextcloud pod
-                POD=$(kubectl get pods -n nextcloud -l app.kubernetes.io/name=nextcloud -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-                if [ -z "$POD" ]; then
-                  echo "No nextcloud pod found, skipping"
-                  exit 0
-                fi
-
-                # Count Apache worker processes (exclude grep itself and the parent apache2 process)
-                WORKERS=$(kubectl exec -n nextcloud "$POD" -c nextcloud -- pgrep -c apache2 2>/dev/null || echo "0")
-                echo "$(date): Apache worker count: $WORKERS"
-
-                # Normal operation: 5-15 workers. Runaway threshold: 40+
-                if [ "$WORKERS" -gt 40 ]; then
-                  echo "RUNAWAY DETECTED: $WORKERS Apache workers (threshold: 40)"
-                  echo "Restarting nextcloud deployment..."
-                  kubectl rollout restart deployment nextcloud -n nextcloud
-                  echo "Restart triggered at $(date)"
-                else
-                  echo "Apache workers within normal range ($WORKERS <= 40)"
-                fi
-
-                # F1 self-heal: an image bump runs `occ upgrade` in the
-                # entrypoint, but if that's interrupted (e.g. a probe restart
-                # mid-upgrade) occ reports needsDbUpgrade=true and the app sits
-                # in maintenance mode (503). Re-run the upgrade and clear
-                # maintenance mode. Gated on needsDbUpgrade only, so a
-                # deliberate manual maintenance window is left untouched.
-                ST=$(kubectl exec -n nextcloud "$POD" -c nextcloud -- php occ status --output=json 2>/dev/null || true)
-                if echo "$ST" | grep -q '"needsDbUpgrade":true'; then
-                  echo "$(date): needsDbUpgrade=true → running occ upgrade"
-                  kubectl exec -n nextcloud "$POD" -c nextcloud -- php occ upgrade --no-interaction || true
-                  kubectl exec -n nextcloud "$POD" -c nextcloud -- php occ maintenance:mode --off || true
-                  echo "$(date): self-heal occ upgrade complete"
-                else
-                  echo "$(date): occ status healthy (no DB upgrade pending)"
-                fi
-
-                # F3 self-heal: maintenance mode stuck ON while the DB upgrade
-                # is already COMPLETE (maintenance=true + needsDbUpgrade=false).
-                # F1 above gates on needsDbUpgrade, so this quadrant had no
-                # cover: on 2026-08-15 an image bump finished its occ upgrade but
-                # never cleared maintenance mode, and every client 503'd for
-                # ~20.5h while this watchdog logged "healthy" every 5 min. The
-                # probes did not catch it either — all three hit /status.php,
-                # which answers 200 in maintenance mode, so the pod stayed
-                # Ready. Same class as the ~22h 2026-05-26 incident noted at the
-                # top of this file. (Do NOT "fix" this by pointing the probes at
-                # an endpoint that fails in maintenance mode: the liveness probe
-                # would then restart the pod mid-upgrade, which is exactly how
-                # F1 gets created.)
-                #
-                # A DELIBERATE maintenance window is protected by a grace
-                # period rather than a flag: `occ maintenance:mode --on`
-                # rewrites config.php, so its mtime is how long the mode has
-                # been on. For a planned window longer than the grace, suspend
-                # this CronJob:
-                #   kubectl -n nextcloud patch cronjob nextcloud-watchdog \
-                #     -p '{"spec":{"suspend":true}}'
-                MAINT_GRACE_MIN=30
-                if echo "$ST" | grep -q '"maintenance":true' && echo "$ST" | grep -q '"needsDbUpgrade":false'; then
-                  CFG_MTIME=$(kubectl exec -n nextcloud "$POD" -c nextcloud -- stat -c %Y /var/www/html/config/config.php 2>/dev/null || echo 0)
-                  MAINT_MIN=0
-                  if [ "$CFG_MTIME" -gt 0 ]; then
-                    MAINT_MIN=$(( ($(date +%s) - CFG_MTIME) / 60 ))
-                  fi
-                  if [ "$MAINT_MIN" -ge "$MAINT_GRACE_MIN" ]; then
-                    echo "$(date): maintenance mode ON ~$MAINT_MIN min with no pending DB upgrade -> clearing stuck flag"
-                    kubectl exec -n nextcloud "$POD" -c nextcloud -- php occ maintenance:mode --off || true
-                  else
-                    echo "$(date): maintenance mode ON ~$MAINT_MIN min (grace $MAINT_GRACE_MIN min) -> leaving alone"
-                  fi
-                fi
-              EOF
-              ]
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 

@@ -1,0 +1,43 @@
+groups:
+  - name: Send Later
+    # The send-later Deployment in namespace mailserver (stacks/mailserver
+    # send_later.tf, spec specs/011-send-later) sends me@viktorbarzin.me's
+    # scheduled mail from its "Send Later" IMAP folder. Prometheus scrapes
+    # its Service send-later through the kubernetes-service-endpoints job.
+    # Viktor switches this group on at notify.viktorbarzin.me; until then it
+    # reaches no one.
+    rules:
+      - alert: SendLaterFailed
+        # One instance per subject and reason in Send Later/Failed; the value
+        # is how many messages share them, so it is > 0, not == 1. The service
+        # rereads Failed on each pass of its loop (at least every 25 minutes),
+        # so the alert can stay up to 25 minutes after the message is moved
+        # out or deleted. It also clears while the service is down or
+        # restarting, when the series is gone; SendLaterDown covers that.
+        # The max drops the pod's address, so a restart does not raise it again.
+        # info: Viktor acts on it, not the alert fixer.
+        expr: max by (subject, reason) (send_later_failed_message) > 0
+        for: 0m
+        labels:
+          severity: info
+        annotations:
+          summary: "Scheduled mail \"{{ $labels.subject }}\" is in Send Later/Failed: {{ $labels.reason }}"
+          description: "The scheduled mail \"{{ $labels.subject }}\" is in me@viktorbarzin.me's Send Later/Failed folder: {{ $labels.reason }}. {{ if match \"^sent, but\" $labels.reason }}It already went out. Delete it and do not move it back, or every recipient gets it again.{{ else if match \"^interrupted send\" $labels.reason }}It may already have gone out. Look in Sent first, and move it back into Send Later only if it is not there.{{ else if match \"^too large\" $labels.reason }}It was not sent. The service does not send mail over 25 MiB and marks it with the $SendLaterTooLarge keyword instead of an X-Send-Later-Error header. Send it from a mail client, or make it smaller and move it back into Send Later.{{ else }}It was not sent. The reason is also in its X-Send-Later-Error header. Fix the time at the start of the subject or the refused address, then move it back into Send Later, or delete it.{{ end }} This alert can stay up to 25 minutes after the message leaves Failed, because the service rereads that folder on each pass. It also clears while the service is down or restarting; SendLaterDown covers that."
+      - alert: SendLaterDown
+        # The heartbeat moves on every pass of the service's loop and on every
+        # response the mail server sends while the service idles (Dovecot's
+        # "* OK Still here", every 2 minutes), so it is normally under 2
+        # minutes old. /healthz fails once it is 5 minutes old; the readiness
+        # probe then takes the pod out of the Service, so a stuck loop shows
+        # here as an absent heartbeat as well, and the liveness probe restarts
+        # it. Either branch fires after 10 minutes: absent, or older than 5
+        # minutes.
+        expr: |
+          (time() - max(send_later_heartbeat_timestamp_seconds)) > 300
+            or absent(send_later_heartbeat_timestamp_seconds)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Send later has had no heartbeat for 10 minutes; scheduled mail from me@ may not go out"
+          description: "For 10 minutes the send-later service in namespace mailserver has reported no heartbeat, or one older than 5 minutes, so mail in me@viktorbarzin.me's Send Later folder may not be sent on time. Real fault or misfire: kubectl -n mailserver get pods -l app=send-later (missing, Pending, CrashLoopBackOff or not Ready is real); kubectl -n mailserver logs deploy/send-later (IMAP login, certificate or connection errors); and check the mail server's IMAP: kubectl -n mailserver get pods -l app=mailserver, and openssl s_client -connect mail.viktorbarzin.me:993 from a pod. If the pod is Running and Ready and curl http://send-later.mailserver:9100/metrics shows a fresh send_later_heartbeat_timestamp_seconds, the scrape is at fault, not the service: check the kubernetes-service-endpoints target and the send_later_.+ keep allowlist in prometheus_chart_values.tpl. Never send queued mail by hand: a message carrying $SendLaterSending may already have gone out."

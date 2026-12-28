@@ -252,6 +252,13 @@ EXCLUDES=(
     # queue.db, 2026-05/06). They must NEVER be in a raw mirror anyway: a -wal/-shm
     # without an atomic .db snapshot is useless to restore from. Consistent SQLite
     # copies are made separately by daily-backup (SQLite backup API).
+    # The pattern also matches directories: until 2026-12-28 it dropped the
+    # main Postgres WAL archive, cloud-buckets/current/pg-cluster-v18-wal, so
+    # it reached neither sda nor the Synology. A rule ending in / matches only
+    # directories, so these keep every directory and exclude only the files.
+    --include='*-wal/'
+    --include='*-shm/'
+    --include='*-journal/'
     --exclude='*-wal'
     --exclude='*-shm'
     --exclude='*-journal'

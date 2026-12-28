@@ -315,9 +315,8 @@ flowchart TD
   Proxmox and the devvm ship to Loki are read by one CrowdSec agent Deployment, `crowdsec-journals`
   (`stacks/crowdsec/modules/crowdsec/journals.tf`), registered with the LAPI as
   machine `journals` by the `crowdsec-reconciler` Deployment (password: Vault
-  `secret/platform` `crowdsec_journals_agent_password`). A Loki acquisition in
-  the DaemonSet agents would count each event once per node, hence the single
-  replica. The journal lines in Loki are bare messages, so each LogQL query
+  `secret/platform` `crowdsec_journals_agent_password`). It is kept apart from
+  the pod-log agent (`crowdsec-agent-logs`) because a Loki outage crashes it. The journal lines in Loki are bare messages, so each LogQL query
   rebuilds `<time> <host> sshd[1]: <message>` with `line_format`, and the stock
   `crowdsecurity/sshd` and `crowdsecurity/linux` parsers apply unchanged.
   Bans are enforced since 2026-11-11 (`simulation: false` in `journals.tf`). Sources: `{job="sshd-pve"}`, `{job="sshd-devvm"}`,
