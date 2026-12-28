@@ -7,12 +7,19 @@
 # a worker here boots a read-only Flatcar OS from the ssd VG and keeps the
 # bulk data on a second disk on local-lvm:
 #
-#   ssd VG (scsi0)        OS, /etc, kubelet state, containerd metadata and
-#                         content store
-#   local-lvm (scsi1)     ext4 "kube-data" at /var/mnt/data, bind-mounted at
-#                         the containerd snapshotter root (image layers and
-#                         container writable layers), /var/lib/kubelet/pods
-#                         (emptyDirs) and /var/log/pods
+#   ssd VG (scsi0)        what a boot reads: OS, /etc, the kubernetes sysext,
+#                         kubelet state, containerd's database and container
+#                         records
+#   local-lvm (scsi1)     ext4 "kube-data" at /var/mnt/data, bind-mounted
+#                         wherever the node writes and does not read at boot
+#                         (local.data_binds): image layers, container writes,
+#                         pulled layers before unpack, emptyDirs, /var/log,
+#                         CNI binaries and state, Calico's and Alloy's paths
+#
+# So the SSD takes writes only when containers start and stop: containerd's
+# database, the runtime's container records and the kubelet's state, which
+# the node reads at every boot (docs/runbooks/flatcar-workers.md, "SSD
+# writes"). FlatcarWorkerSSDWrites alerts when a new writer lands there.
 #
 # The snapshotter ROOT is on the HDD, not only its snapshots/ directory: the
 # kubelet sizes imagefs from the filesystem that holds the snapshotter root,
@@ -120,18 +127,35 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 3
+      generation = 4
     }
   }
 
   data_mount = "/var/mnt/data"
-  # HDD directory => where it is bind-mounted. Unit names are
-  # `systemd-escape --path --suffix=mount <target>`.
+  # HDD directory => where it is bind-mounted, and its mode. Everything the
+  # node writes and does not read at boot goes here; a new host path that
+  # writes belongs here too. Targets hold only [a-z0-9./] so the mount unit
+  # name is the path with "/" turned into "-" (systemd-escape --path); the
+  # ct_config precondition enforces it.
   data_binds = {
-    "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", unit = "var-lib-containerd-io.containerd.snapshotter.v1.overlayfs.mount", mode = 448 }
-    "kubelet-pods"         = { target = "/var/lib/kubelet/pods", unit = "var-lib-kubelet-pods.mount", mode = 488 }
-    "pod-logs"             = { target = "/var/log/pods", unit = "var-log-pods.mount", mode = 493 }
+    # Image layers and container writes. The snapshotter ROOT, not only its
+    # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
+    "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
+    # Pulled layers, written whole before unpack and deleted after it.
+    "containerd-content" = { target = "/var/lib/containerd/io.containerd.content.v1.content", mode = 493 }
+    # Mount points made and removed for each layer unpacked.
+    "containerd-tmpmounts" = { target = "/var/lib/containerd/tmpmounts", mode = 448 }
+    "kubelet-pods"         = { target = "/var/lib/kubelet/pods", mode = 488 }
+    # Pod logs, Calico's own log files, login records.
+    "log" = { target = "/var/log", mode = 493 }
+    # The kubelet copies the CNI plugins here at every start, Calico its own
+    # at every calico-node start.
+    "cni-bin"   = { target = "/opt/cni/bin", mode = 493 }
+    "cni-state" = { target = "/var/lib/cni", mode = 448 }
+    "calico"    = { target = "/var/lib/calico", mode = 493 }
+    "alloy"     = { target = "/var/lib/alloy", mode = 493 }
   }
+  bind_unit = { for dir, b in local.data_binds : dir => "${replace(trimprefix(b.target, "/"), "/", "-")}.mount" }
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
 
@@ -496,7 +520,7 @@ locals {
               },
               {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${local.data_binds["containerd-overlayfs"].target}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-tmpmounts", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
               },
             ]
           },
@@ -512,7 +536,7 @@ locals {
               },
               {
                 name     = "40-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${local.data_binds["kubelet-pods"].target} ${local.data_binds["pod-logs"].target}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log", "cni-bin"] : local.data_binds[d].target])}\n"
               },
               {
                 # Longer than the graceful node shutdown it runs.
@@ -545,9 +569,31 @@ locals {
           },
           # kured reboots the node, after the kured-sentinel-gate checks.
           { name = "locksmithd.service", mask = true },
+          {
+            # As on the Ubuntu nodes (playbooks/k8s-node-tuning.yml): one
+            # journal commit a minute for writes nobody fsyncs, and no atime
+            # updates for files that are only read.
+            name    = "root-remount.service"
+            enabled = true
+            contents = <<-EOT
+              [Unit]
+              Description=Root filesystem: noatime, journal commit every 60 s
+              DefaultDependencies=no
+              After=systemd-remount-fs.service
+              Before=local-fs.target
+
+              [Service]
+              Type=oneshot
+              RemainAfterExit=true
+              ExecStart=/usr/bin/mount -o remount,noatime,commit=60 /
+
+              [Install]
+              WantedBy=local-fs.target
+            EOT
+          },
         ],
         [for dir, b in local.data_binds : {
-          name     = b.unit
+          name     = local.bind_unit[dir]
           enabled  = true
           contents = <<-EOT
             [Unit]
@@ -575,6 +621,13 @@ data "ct_config" "worker" {
   content      = yamlencode(local.butane[each.key])
   strict       = true
   pretty_print = false
+
+  lifecycle {
+    precondition {
+      condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./]+$", b.target))])
+      error_message = "data_binds targets may hold only [a-z0-9./], so the mount unit name needs no systemd escaping."
+    }
+  }
 }
 
 resource "proxmox_virtual_environment_file" "ignition" {
