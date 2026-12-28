@@ -19,6 +19,8 @@
 #   DeviceRegistryNetworkReadStale fires two hours and 10 minutes after
 #     the last good phpIPAM network read, including a registry that never
 #     read.
+#   DeviceRegistryPhpipamTriggerFailing fires after 30 minutes of failed
+#     phpIPAM import trigger passes and stays quiet for a shorter failure.
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).

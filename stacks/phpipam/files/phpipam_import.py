@@ -1094,11 +1094,37 @@ def desc(text: str) -> str:
     return f"-- {text} --"[:64]
 
 
+# Runs start from the CronJob (daily) and from the device registry when what it
+# serves changed. Forbid covers only the CronJob's own Jobs, so each run waits
+# here for the one before it; a run takes about 30 s, the Job deadline is 900 s.
+RUN_LOCK = "phpipam-import"
+RUN_LOCK_WAIT = 600
+
+
+def take_run_lock(cur) -> bool:
+    """Wait for any other run to finish; False when it took longer than RUN_LOCK_WAIT."""
+    cur.execute("SELECT GET_LOCK(%s, %s)", (RUN_LOCK, RUN_LOCK_WAIT))
+    row = cur.fetchone()
+    return bool(row) and row[0] == 1
+
+
 def main() -> int:
     import pymysql  # in the job image only; the tests never need it
 
     dry_run = os.environ.get("DRY_RUN") == "1"
     src_dir = os.environ["SOURCE_DIR"]
+    db = pymysql.connect(
+        host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
+        password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
+        # TLS without verification: dbaas serves a self-signed certificate, and
+        # MySQL 8.4's caching_sha2_password needs TLS for a full login.
+        ssl={"check_hostname": False}, autocommit=False,
+    )
+    cur = db.cursor()
+    # Before every read, so a run that waited reads what changed meanwhile.
+    if not take_run_lock(cur):
+        print(f"another run held the {RUN_LOCK} lock for {RUN_LOCK_WAIT} s; not starting")
+        return 1
     now = dt.datetime.now().replace(microsecond=0)
     failed: set[str] = set()
     offline: set[str] = set()  # failed sites whose router is offline; their <Site>TunnelDown alert reports it
@@ -1222,14 +1248,6 @@ def main() -> int:
     elif os.environ.get("REGISTRY_URL"):
         print(f"source registry: {len(registry_entries)} names")
 
-    db = pymysql.connect(
-        host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
-        password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
-        # TLS without verification: dbaas serves a self-signed certificate, and
-        # MySQL 8.4's caching_sha2_password needs TLS for a full login.
-        ssl={"check_hostname": False}, autocommit=False,
-    )
-    cur = db.cursor()
     subnet_ids = ensure_layout(cur, db, dry_run)
 
     def load_rows() -> list[Row]:

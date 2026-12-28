@@ -147,7 +147,8 @@ run_chain() { # [args...] -> prints the log; leaves $CALLS and $WORK_METRICS
   [ -n "${SEED_SECONDS:-}" ] && { mkdir -p "$WORK/state"; printf '%s\n' "$SEED_SECONDS" >"$SECONDS_FILE"; }
   (
     export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK
-    export NIGHTLY_CHAIN_POLL=${NIGHTLY_CHAIN_POLL:-0} NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
+    # The dump poll keeps its default unless a test sets it.
+    export NIGHTLY_CHAIN_API_POLL=${NIGHTLY_CHAIN_API_POLL:-0} NIGHTLY_CHAIN_RETRY_DELAY=0 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_SOURCE_ONLY=1
     export NIGHTLY_CHAIN_DUMP_SECONDS_FILE=$SECONDS_FILE
     # shellcheck source=nightly-chain.sh
     . "$HERE/nightly-chain.sh"
@@ -314,7 +315,7 @@ starts=$(grep -o 'create job -n [a-z]* [a-z-]*-chain' "$CALLS" | awk '{print $5}
 
 # On the fake clock, one slot: postgresql 300 s, vault 60 s, etcd 60 s, 30 s polls.
 # The next dump starts in the poll that sees a slot free, not one poll later.
-out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=1 NIGHTLY_CHAIN_POLL=30 FAKE_START=1000000 \
+out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=1 NIGHTLY_CHAIN_DUMP_POLL=30 FAKE_START=1000000 \
   JOB_SECONDS="postgresql-backup:300 vault-raft-backup:60 backup-etcd:60" run_chain)
 grep -q 'nightly_chain_dump_queue_seconds{step="default/backup-etcd"} 360' "$WORK_METRICS" \
   && ok "a freed slot is filled in the poll that sees it free" || bad "refill: $(grep queue "$WORK_METRICS") $out"
@@ -331,8 +332,19 @@ grep -q 'dump done: dbaas/postgresql-backup-chain-[0-9]* in 300s, queued 0s' <<<
 grep -qx 'dbaas/postgresql-backup 300' "$SECONDS_FILE" && grep -qx 'default/backup-etcd 60' "$SECONDS_FILE" \
   && ok "run times are kept for the next night's order" || bad "record: $(cat "$SECONDS_FILE" 2>&1)"
 
+# A finished dump is noticed within the dump poll, 5 s by default: at 30 s,
+# the etcd dump that ended at 00:07:38 on 2026-12-28 was seen at 00:08:25.
+# The API check stays 30 s apart, so a down API is not asked every 5 s.
+out=$(NIGHTLY_CHAIN_DOW=3 NIGHTLY_CHAIN_API_POLL=30 API_SLOW=1 FAKE_START=1000000 \
+  JOB_SECONDS="postgresql-backup:7 backup-etcd:7" run_chain)
+secs=$(grep -o 'nightly_chain_dump_seconds{step="dbaas/postgresql-backup"} [0-9]*' "$WORK_METRICS" | awk '{print $2}')
+[ -n "$secs" ] && [ "$secs" -le 12 ] && ok "a finished dump is noticed within 5 s (7 s dump seen at ${secs}s)" \
+  || bad "dump noticed late: ${secs:-none}s $out"
+api_wait=$(sed -n "$(order 'get --raw /readyz'),\$p" "$CALLS" | grep -m1 '^sleep')
+[ "$api_wait" = "sleep 30" ] && ok "the API check still waits 30 s between tries" || bad "API wait: ${api_wait:-none}"
+
 # The cap holds while slots refill: two slots, three dumps, never three at once.
-out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=2 NIGHTLY_CHAIN_POLL=30 FAKE_START=1000000 \
+out=$(NIGHTLY_CHAIN_DOW=7 NIGHTLY_CHAIN_DUMP_PARALLEL=2 NIGHTLY_CHAIN_DUMP_POLL=30 FAKE_START=1000000 \
   JOB_SECONDS="postgresql-backup:300 vault-raft-backup:60 backup-etcd:60" run_chain)
 [ "$(cat "$WORK/max_active")" = 2 ] && ok "at most NIGHTLY_CHAIN_DUMP_PARALLEL dumps run at once" || bad "cap: $(cat "$WORK/max_active")"
 
@@ -346,7 +358,7 @@ grep -qx 'default/backup-etcd 600' "$SECONDS_FILE" && grep -qx 'vault/vault-raft
 # is safe to copy. A dump past DUMP_TIMEOUT may still be writing.
 results=$(
   export PATH="$WORK:$PATH" CALLS WORK_METRICS CRONJOBS_FILE WORK_DIR=$WORK NIGHTLY_CHAIN_DOW=7 FAIL_JOB=backup-etcd
-  export NIGHTLY_CHAIN_POLL=30 NIGHTLY_CHAIN_DUMP_TIMEOUT=120 JOB_SECONDS="vault-raft-backup:600"
+  export NIGHTLY_CHAIN_DUMP_POLL=30 NIGHTLY_CHAIN_DUMP_TIMEOUT=120 JOB_SECONDS="vault-raft-backup:600"
   export NIGHTLY_CHAIN_SOURCE_ONLY=1 NIGHTLY_CHAIN_LOCK_LIB=/dev/null NIGHTLY_CHAIN_DUMP_SECONDS_FILE=$SECONDS_FILE
   : >"$CALLS"; rm -f "$WORK/created" "$WORK/created_at" "$WORK/finished" "$WORK/active"; echo 1000000 >"$WORK/clock"
   . "$HERE/nightly-chain.sh"

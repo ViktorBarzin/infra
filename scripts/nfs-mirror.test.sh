@@ -203,5 +203,25 @@ run_mirror
   && ok "a directory named *-wal is mirrored" || bad "a directory named *-wal is mirrored"
 [ ! -e "$DST/app/queue.db-wal" ] && ok "a SQLite -wal file is still left out" || bad "a SQLite -wal file is still left out"
 
+# --- night 5: Lidarr's music and its soulseek downloads ---
+# Re-downloadable, so Viktor chose not to back them up (2026-12-28): 5.4 GB
+# and 1.7 GB on sda. Lidarr's database and config still are.
+L=$SRC/servarr/lidarr
+mkdir -p "$L/music/Artist/Album" "$L/soulseek/complete" "$L/Backups/scheduled"
+echo flac >"$L/music/Artist/Album/01.flac"
+echo flac >"$L/soulseek/complete/02.flac"
+echo db >"$L/lidarr.db"; echo cfg >"$L/config.xml"; echo zip >"$L/Backups/scheduled/lidarr_backup.zip"
+run_mirror
+[ ! -e "$DST/servarr/lidarr/music/Artist/Album/01.flac" ] && [ ! -e "$DST/servarr/lidarr/soulseek/complete/02.flac" ] \
+  && ok "Lidarr's music and soulseek downloads are not mirrored" || bad "Lidarr's music and soulseek downloads are not mirrored"
+[ -f "$DST/servarr/lidarr/lidarr.db" ] && [ -f "$DST/servarr/lidarr/config.xml" ] && [ -f "$DST/servarr/lidarr/Backups/scheduled/lidarr_backup.zip" ] \
+  && ok "Lidarr's database, config and backups are mirrored" || bad "Lidarr's database, config and backups are mirrored"
+# The excludes leave a copy already on sda in place: rsync --delete skips
+# excluded paths, and the mirror passes no --delete-excluded.
+mkdir -p "$DST/servarr/lidarr/music/Old"; echo old >"$DST/servarr/lidarr/music/Old/03.flac"
+run_mirror
+[ -f "$DST/servarr/lidarr/music/Old/03.flac" ] && ok "a copy of an excluded path already on sda is left alone" \
+  || bad "a copy of an excluded path already on sda is left alone"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

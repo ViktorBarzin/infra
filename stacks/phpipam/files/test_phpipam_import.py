@@ -1074,6 +1074,20 @@ class RegistryWiringTests(unittest.TestCase):
     def test_a_failed_fetch_fails_the_run(self):
         self.assertIn('failed.add("registry")', self.MAIN)
 
+    def test_the_run_lock_comes_before_any_read_or_write(self):
+        """The registry starts runs besides the CronJob, whose Forbid covers only its own Jobs."""
+        self.assertLess(self.MAIN.index("take_run_lock(cur)"), self.MAIN.index("tech = Technitium("))
+
+
+class RunLockTests(unittest.TestCase):
+    def test_a_run_waits_for_the_one_before_it(self):
+        cur = FakeCursor(lambda sql, params: [(1,)])
+        self.assertTrue(pi.take_run_lock(cur))
+        self.assertEqual(cur.calls, [("SELECT GET_LOCK(%s, %s)", ("phpipam-import", pi.RUN_LOCK_WAIT))])
+
+    def test_a_run_that_waited_too_long_does_not_start(self):
+        self.assertFalse(pi.take_run_lock(FakeCursor(lambda sql, params: [(0,)])))
+
 
 # --- the device registry's access map (wifi specs/001-device-registry, research R16) ---
 
