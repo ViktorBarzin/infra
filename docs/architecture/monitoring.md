@@ -325,7 +325,11 @@ from start to finish, so it also counts:
   DERP relay (`headscale-headscale-derp-*`) is the same kind of route, so it
   is left out of the 12h arm (2026-12-27): with no 2xx to clear it, a 5-minute
   blip held the alert for 12h. Its clients reconnect every few seconds, so the
-  30m arm still catches a real outage. The outage Worker's canary
+  30m arm still catches a real outage. MeshCentral
+  (`meshcentral-meshcentral-80`) is left out of the 12h arm for the same
+  reason: its agents on `/agent.ashx` log as code 0, and a 2xx comes only when
+  someone opens the web UI. Agents retry about twice a minute, so the 30m arm
+  catches an outage. The outage Worker's canary
   (`echo-failover-canary-*`, `stacks/echo`) is left out of both arms: it
   answers 502 on purpose to any request carrying
   `x-set-response-status-code: 502`, which is how the Saved-page and
