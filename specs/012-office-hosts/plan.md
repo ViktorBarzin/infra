@@ -41,7 +41,7 @@ Nextcloud ──"Log in with Authentik"──► Authentik app "Nextcloud" (grou
 | Principle | Status |
 |---|---|
 | I. Declared state only | Pass. Ingress, middlewares, Authentik objects and Helm values are HCL. Nextcloud app settings that live in its database are set by the start hook from the chart values, so a restart re-applies them. |
-| II. Public repo | Pass. The client secret is a TF `random_password` in a Kubernetes Secret. Anca's and emo's Authentik usernames stay in Vault `secret/nextcloud#linked_accounts`, so the repo has no facts about them. |
+| II. Public repo | Pass. The client secret is generated into Vault and reaches the pod through an ExternalSecret; the Authentik provider keeps it in state as a registered Residual secret. Anca's and emo's Authentik usernames stay in Vault `secret/nextcloud#linked_accounts`, so the repo has no facts about them. |
 | III. Docs move with the system | Pass. service-catalog `nextcloud` row, `docs/agents/service-notes.md`, glossary terms. |
 | IV. Test first | Exempt: OpenTofu and config. Live checks in quickstart.md and verify.sh. |
 | V. Budget outside calls | Pass. One app-store download for user_oidc, only when the app is missing. |

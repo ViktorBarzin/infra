@@ -202,11 +202,11 @@ resource "helm_release" "nextcloud" {
 
   values = [
     templatefile("${path.module}/chart_values.yaml", {
-      tls_secret_name = var.tls_secret_name
-      postgresql_host = var.postgresql_host
-      image_tag       = var.nextcloud_image_tag
-      trusted_domains = concat(["localhost", "nextcloud.viktorbarzin.me"], [for k in keys(local.office_hosts) : "${k}.viktorbarzin.me"])
-      linked_uids     = join(" ", local.office_linked_uids)
+      tls_secret_name    = var.tls_secret_name
+      postgresql_host    = var.postgresql_host
+      image_tag          = var.nextcloud_image_tag
+      trusted_domains    = concat(["localhost", "nextcloud.viktorbarzin.me"], [for k in keys(local.office_hosts) : "${k}.viktorbarzin.me"])
+      linked_uids        = join(" ", local.office_linked_uids)
       oidc_client_id     = local.oidc_client_id
       oidc_discovery_url = local.oidc_discovery_url
     }),
@@ -226,7 +226,7 @@ resource "helm_release" "nextcloud" {
     ) } }),
   ]
   timeout    = 6000
-  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, kubernetes_secret_v1.oidc]
+  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret]
 }
 
 resource "kubernetes_config_map" "apache_tuning" {
@@ -438,15 +438,17 @@ locals {
   # Authentik. In Vault, not here, so the public repo holds nothing about
   # the people other than Viktor. Drives the Authentik group and uid claim in
   # authentik.tf and the Documents folders the start hook makes.
-  linked_accounts = jsondecode(data.vault_kv_secret_v2.nextcloud.data["linked_accounts"])
+  linked_accounts = jsondecode(module.linked_accounts.value)
   # The uids are Nextcloud account names, not secret; nonsensitive keeps the
   # Helm values diff readable in a plan.
   office_linked_uids = nonsensitive(sort(values(local.linked_accounts)))
 }
 
-data "vault_kv_secret_v2" "nextcloud" {
-  mount = "secret"
-  name  = "nextcloud"
+# Only this field reaches the state; the path also holds a Homepage password.
+module "linked_accounts" {
+  source = "../../modules/vault/kv_field"
+  path   = "nextcloud"
+  field  = "linked_accounts"
 }
 
 module "office_ingress" {
@@ -579,20 +581,18 @@ resource "kubernetes_manifest" "office_home" {
   }
 }
 
-# Client secret of the Authentik OAuth2 provider "nextcloud" (authentik.tf).
-# The start hook (office-hooks.sh) writes it into user_oidc from the env.
-resource "random_password" "oidc_client_secret" {
-  length  = 64
-  special = false
-}
-
-resource "kubernetes_secret_v1" "oidc" {
-  metadata {
-    name      = "nextcloud-oidc"
+# Client secret of the Authentik OAuth2 provider "nextcloud" (authentik.tf),
+# generated into Vault (ADR-0046) and copied into Secret nextcloud-oidc, which
+# the start hook (office-hooks.sh) reads from the env. Rotate by bumping
+# wo_version.
+module "oidc_client_secret" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/nextcloud/oidc"
+  keys       = { client_secret = { length = 64 } }
+  wo_version = 1
+  external_secret = {
     namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-  data = {
-    client_secret = random_password.oidc_client_secret.result
+    name      = "nextcloud-oidc"
   }
 }
 

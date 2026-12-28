@@ -40,6 +40,7 @@ reference form exists.
 | glitchtip | `authentik_provider_oauth2.glitchtip`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/glitchtip/oidc` | same |
 | langfuse | `authentik_provider_oauth2.langfuse`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/langfuse/oidc` | same |
 | bambuddy | `authentik_provider_oauth2.bambuddy`, `data.vault_kv_secret_v2.oidc_client_secret` | same; the path holds only this key | same |
+| nextcloud | `authentik_provider_oauth2.nextcloud`, `data.vault_kv_secret_v2.oidc_client_secret` | same; the read is the one-key path `generated/nextcloud/oidc` | same |
 | homebox | `authentik_provider_oauth2.homebox`, `data.vault_kv_secret_v2.homebox` | same; the whole-path read also brings `api_key_pepper` | an admin moves `oidc_client_secret` to its own Vault path |
 | k8s-dashboard | `authentik_provider_oauth2.k8s_dashboard`, `data.vault_kv_secret_v2.k8s_dashboard` | same; the path holds only the 3 oauth2-proxy keys | same as the first row |
 | tripit | `authentik_provider_oauth2.tripit_app` | public PKCE client, but Authentik still returns a computed `client_secret` | same as the first row |
@@ -145,6 +146,7 @@ stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard
 stacks/k8s-dashboard:kubernetes_secret.dashboard_injector_conf
 stacks/k8s-flatcar-workers:random_password.token_secret
 stacks/langfuse:data.vault_kv_secret_v2.oidc
+stacks/nextcloud:data.vault_kv_secret_v2.oidc_client_secret
 stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
 stacks/servarr/aiostreams:kubernetes_secret.catalog_marks

@@ -20,6 +20,15 @@ provider "authentik" {
   token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
+# Authentik's provider has no write-only client_secret, so the provider takes
+# the value from this one-key path and both keep it in state: a Residual
+# secret (docs/agents/residual-secrets.md).
+data "vault_kv_secret_v2" "oidc_client_secret" {
+  mount      = "secret"
+  name       = module.oidc_client_secret.path
+  depends_on = [module.oidc_client_secret]
+}
+
 data "authentik_flow" "default_authorization_implicit_consent" {
   slug = "default-provider-authorization-implicit-consent"
 }
@@ -72,7 +81,7 @@ resource "authentik_provider_oauth2" "nextcloud" {
   name          = "nextcloud"
   client_id     = local.oidc_client_id
   client_type   = "confidential"
-  client_secret = random_password.oidc_client_secret.result
+  client_secret = data.vault_kv_secret_v2.oidc_client_secret.data["client_secret"]
 
   authorization_flow = data.authentik_flow.default_authorization_implicit_consent.id
   # default-provider-invalidation-flow, pinned as in stacks/glitchtip (the flow
