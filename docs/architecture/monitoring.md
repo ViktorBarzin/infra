@@ -173,8 +173,8 @@ cluster error/warn line counts (5-min window) → `sensor.cluster_log_errors_5m`
 view plus a Grafana-link button. Those sensors reach Loki via the Traefik LB IP
 `10.0.20.203` + a `Host: loki.viktorbarzin.lan` header (`verify_ssl: false`).
 **Update 2026-06-10:** `loki.viktorbarzin.lan` is now **registered in Technitium**
-as a CNAME → `ingress.viktorbarzin.lan` (the anchor whose A record auto-tracks the
-live Traefik LB IP), added via the Technitium API and AXFR-replicated to all 3
+as a CNAME → `ingress.viktorbarzin.lan` (the anchor whose A record follows the
+live Traefik LB IP on each apply of `stacks/technitium`), added via the Technitium API and AXFR-replicated to all 3
 instances — so it resolves by name LAN-wide. The **PVE host** promtail (see
 "External host: pve" below) uses the name directly, with **no `/etc/hosts` pin**.
 This HA sensor and the rpi-sofia promtail still pin the LB IP in their own configs

@@ -3,9 +3,10 @@
 # Watches Ingress objects and, for every host under viktorbarzin.lan, keeps an
 # A record (the Ingress status address, i.e. Traefik's LB IP) plus a TXT
 # ownership record "edns-a-<host>" in the Technitium primary, over RFC 2136
-# with the external-dns TSIG key (dynamic_updates.tf sets the key and the zone
-# policy). It reacts to Ingress events within seconds; replicas and pfSense's
-# copy of the zone pick changes up on their own refresh (up to ~30 min).
+# with the external-dns TSIG key (declared in dynamic_updates.tf, installed
+# with the zone policy by the technitium-config Job, config.tf). It reacts to
+# Ingress events within seconds; the replicas follow by NOTIFY in about 10 s,
+# OPNsense's copy of the zone on its own refresh (up to 15 min).
 #
 # policy=sync deletes a record when its Ingress goes away, but only records
 # carrying this instance's TXT ownership (owner k8s-lan). Names held by any
@@ -76,5 +77,5 @@ resource "helm_release" "external_dns" {
     }
   })]
 
-  depends_on = [kubernetes_cron_job_v1.technitium_dynamic_updates]
+  depends_on = [kubernetes_job.technitium_config]
 }
