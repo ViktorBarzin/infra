@@ -106,7 +106,7 @@ sequenceDiagram
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
 | docker-mailserver | 18 (exact tag in `main.tf`, bumped by Renovate) | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
-| Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
+| Roundcubemail | 1.7.7-apache | `mailserver` namespace | Webmail UI (Postgres-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
 | Brevo EU (ex-Sendinblue) | SaaS | — | Outbound SMTP relay (300/day free) |
@@ -181,7 +181,7 @@ Postfix → relayhost [smtp-relay.brevo.com]:587 (SASL auth + TLS required)
 https://mail.viktorbarzin.me → Traefik → Roundcubemail
   IMAP: ssl://mailserver:993 (internal K8s service)
   SMTP: tls://mailserver:587 (internal K8s service)
-  DB: MySQL (mysql.dbaas.svc.cluster.local)
+  DB: Postgres (pg-cluster-rw.dbaas.svc.cluster.local, database roundcubemail)
 ```
 
 ### Paperless ingest mailbox (docs@)
