@@ -316,23 +316,24 @@ fi
 # (scripts/tg-plan-gate.sh; TG_PLAN_GATE=0 turns that off).
 # shellcheck source=scripts/tg-plan-gate.sh
 . "$REPO_ROOT/scripts/tg-plan-gate.sh"
-tg_run "$@"
-
-# After an apply that can change public viktorbarzin.me records, start an
-# internal-view-sync run so the LAN view follows in about a minute instead of
-# at the next hourly run (ADR-0047). Best effort: without access to the
-# technitium namespace this only warns, and the hourly run catches up.
-# TG_APPLIED is false when the plan gate skipped an apply with no changes.
-if $TG_APPLIED && [ -n "$STACK_NAME" ] \
-  && [ -n "$(find "$REPO_ROOT/stacks/$STACK_NAME" -name '*.tf' -exec grep -lsE 'cloudflare_(dns_)?record|cloudflare_workers_route|ingress_factory|dns_type' {} + 2>/dev/null)" ]; then
-  # find + grep -l, not grep --include: the CI image's busybox grep has no
-  # --include, so this never matched there and printed grep's usage instead.
-  if kubectl -n technitium create job "internal-view-sync-apply-$(date +%s)" --from=cronjob/internal-view-sync >/dev/null 2>&1; then
-    echo "[tg] started an internal-view-sync run for the LAN view of viktorbarzin.me" >&2
-  else
-    echo "[tg] WARN: could not start internal-view-sync; the hourly run will catch up" >&2
-  fi
+# A mutating run keeps a copy of the apply's output, so the step below knows
+# what it changed.
+TG_APPLY_LOG=""
+if $is_mutating && [ -n "$STACK_NAME" ]; then
+  TG_APPLY_LOG=$(mktemp)
 fi
+tg_rc=0
+tg_run "$@" || tg_rc=$?
+
+# Start the sync jobs this apply made necessary, and only those: the LAN view
+# of viktorbarzin.me after a Cloudflare record changed (ADR-0047), the Uptime
+# Kuma monitors after an Ingress or a Service changed. They run after a failed
+# apply too, for what it did change. Best effort: scripts/tg-after-apply.
+if [ -n "$TG_APPLY_LOG" ]; then
+  python3 "$REPO_ROOT/scripts/tg-after-apply" "$TG_APPLY_LOG" || true
+  rm -f "$TG_APPLY_LOG"
+fi
+[ "$tg_rc" = 0 ] || exit "$tg_rc"
 
 # After mutating operations: commit the encrypted state (Tier 0) or no-op
 # (Tier 1 — PG is authoritative)

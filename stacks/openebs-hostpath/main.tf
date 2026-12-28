@@ -10,8 +10,10 @@
 #
 # In node-deployment mode (chart >= 4.5.0) the provisioner is a DaemonSet. The
 # pod on the node the claim was scheduled to makes the folder with mkdir and
-# removes it with rm -rf in its own container, through the host's / mounted at
-# /host; the other pods ignore the claim. No helper pod starts. The volume is a
+# removes it with rm -rf in its own container, through a host mount at
+# /host/<base path>; the other pods ignore the claim. No helper pod starts. The
+# chart mounts the node's whole / there; the post-renderer below narrows it to
+# the base path. The volume is a
 # `local` PV pinned to that node, so later steps follow the first pod there,
 # as on local-path.
 #
@@ -102,4 +104,13 @@ resource "helm_release" "openebs_hostpath" {
       }]
     }
   })]
+
+  # The chart mounts the node's whole / read-write at /host and has no setting
+  # for it. The pod only touches /host/<base path>, so the post-renderer mounts
+  # just the base path there (files/host-mount-postrender.sh, which fails if
+  # the chart stops rendering that mount; tests/openebs-host-mount-postrender.test.sh).
+  postrender = {
+    binary_path = "${path.module}/files/host-mount-postrender.sh"
+    args        = [local.base_path]
+  }
 }

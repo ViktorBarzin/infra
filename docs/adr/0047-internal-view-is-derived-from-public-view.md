@@ -14,7 +14,7 @@
 - **Same names.** The Internal view holds the Public view's names, including the `*` wildcard. Content is identical except for addresses.
 - **Address rule.** A WAN A record, and a proxied CNAME to the cluster tunnel, become the internal Traefik address. AAAA records to Traefik's public IPv6 address are dropped. A name that Cloudflare serves off the cluster (another tunnel or a Worker route) gets its public answer. Every other record is copied with its TTL.
 - **Overrides.** Terraform declares the names whose internal address differs from the Address rule: `git`, `mail`, `turn`, `rustdesk` and `vlmcs` get their own LAN address. `vpn` and `xray-reality` keep the WAN address, because Traefik does not carry their ports.
-- **Tool.** octoDNS reads Cloudflare and writes Technitium over RFC 2136 and AXFR. A small octoDNS processor applies the Address rule and Overrides. It runs every hour, and `scripts/tg` starts a run after an apply that can change Cloudflare records. octoDNS refuses a plan that changes more than 30% of the zone.
+- **Tool.** octoDNS reads Cloudflare and writes Technitium over RFC 2136 and AXFR. A small octoDNS processor applies the Address rule and Overrides. It runs every hour, and `scripts/tg` starts a run after an apply that changed a Cloudflare record (since 2026-12-28; before, after every apply of a stack that could). octoDNS refuses a plan that changes more than 30% of the zone.
 - **Private names** go on `viktorbarzin.lan`, as ADR-0021 says.
 
 ## Considered options

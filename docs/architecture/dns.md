@@ -442,7 +442,7 @@ Consequences:
 - **Superset rule kept.** The mail-auth records (SPF, MX, `_dmarc`, DKIM) are copied, so the mailserver sees the same policy as the internet. Before 2026-06-10 the zone lacked them, and rspamd quarantined inbound `@viktorbarzin.me` mail.
 - **Unknown names** resolve to Traefik on both views, through the wildcard, and get its 404.
 - **Private names** belong in `viktorbarzin.lan`.
-- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply of a stack that can write Cloudflare records. A run that fails, for example on `connection refused` while the single primary pod restarts or moves during a node reboot, retries every 30s for up to 15 min before the Job fails. octoDNS refuses a plan that changes more than 30% of the zone; that refusal is not retried. Operations: `docs/runbooks/internal-view-sync.md`.
+- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply that changed a Cloudflare record or Worker route, or the job itself (`scripts/tg-after-apply` reads the apply's output; an apply that changed no record starts nothing). That run waits 120 s before it reads, and an apply within those 120 s starts no second run, so a CI run that applies many stacks starts a few runs. A run that fails, for example on `connection refused` while the single primary pod restarts or moves during a node reboot, retries every 30s for up to 15 min before the Job fails. octoDNS refuses a plan that changes more than 30% of the zone; that refusal is not retried. Operations: `docs/runbooks/internal-view-sync.md`.
 
 ## NodeLocal DNSCache## NodeLocal DNSCache
 
@@ -858,7 +858,7 @@ For external `.viktorbarzin.me` records:
 2. Run `scripts/tg apply` on the service stack — DNS record is auto-created
 3. For non-standard records (MX, TXT), add a `cloudflare_dns_record` resource in `stacks/cloudflared/modules/cloudflared/cloudflare.tf`
 4. For a Valia site (off-infra Cloudflare Pages), add the entry to `local.sites` in `stacks/valia-sites/main.tf` (`docs/runbooks/valia-sites.md`)
-5. Never add a `viktorbarzin.me` record in Technitium: `internal-view-sync` copies the public record to the LAN within an hour, or about a minute after a `scripts/tg apply`. A name whose LAN address must differ is an Override in `stacks/technitium/modules/technitium/internal_view.tf`
+5. Never add a `viktorbarzin.me` record in Technitium: `internal-view-sync` copies the public record to the LAN within an hour, or about 2.5 minutes after the `scripts/tg apply` that changed it. A name whose LAN address must differ is an Override in `stacks/technitium/modules/technitium/internal_view.tf`
 
 ## Incident History
 
