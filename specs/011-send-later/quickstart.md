@@ -8,5 +8,5 @@ Prerequisites: the stack is applied (`homelab tf apply mailserver`, `homelab tf 
 4. **Bcc** (`send.hides-bcc`): repeat with a Bcc recipient; both get it and the received headers name no Bcc.
 5. **Failures** (`fail.*`): move in `Hello`, `2026-12-29 09:00 Hello` and `2026-12-28 08:00 Europe/London late` (more than 60 minutes ago); each lands in `Send Later/Failed` with `X-Send-Later-Error`, and `SendLaterFailed` fires once per message with subject and reason. Delete them; the alerts resolve.
 6. **Restart** (`watch.resumes`): schedule `in 4m restart test`, delete the pod after the rewrite, and check it is still sent on time.
-7. **Down alert** (`health.alerts-when-down`): scale to 0 in a transient test, wait 10 min, see `SendLaterDown`, scale back with an apply.
+7. **Down alert** (`health.alerts-when-down`): scale to 0 in a transient test, see `SendLaterDown` firing within 10 minutes, scale back. Check first that no one is applying the mailserver stack: an apply puts the replica back and ends the test.
 8. **Clients**: from Thunderbird and from the iPhone, save a draft `in 5m client test`, move it to `Send Later`, see the rewrite and the send. If the iPhone cannot move a draft, stop and tell Viktor before release.

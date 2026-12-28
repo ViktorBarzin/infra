@@ -188,7 +188,7 @@ the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
 
 | Component | Version/Mode | Purpose |
 |-----------|--------------|---------|
-| VPA | Goldilocks "Initial" mode | Resource recommendation (not auto-scaling) |
+| krr | Run on demand (VPA and Goldilocks removed 2026-06-12) | Resource recommendation, no cluster footprint |
 | Kyverno | Policy engine | Auto-generate LimitRange + ResourceQuota per tier |
 | PriorityClass | Per restart group (ADR-0066): critical 1M, user-facing 600K, ci 300K, nice-to-have 100K, guest 50K, `-gpu` twins | Pod preemption during resource pressure |
 | QoS Class | Guaranteed (0-2), Burstable (3-4) | Eviction order |
