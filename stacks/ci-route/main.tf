@@ -246,9 +246,13 @@ ephemeral "vault_kv_secret_v2" "ci_global" {
   name  = "ci/global"
 }
 
-data "vault_kv_secret_v2" "ci_route" {
-  mount = "secret"
-  name  = "ci-route"
+# The hook's secret is a Residual secret (docs/agents/residual-secrets.md):
+# restapi_object keeps its whole body in the state. kv_field reads only this
+# field, so no other key of secret/ci-route reaches the state.
+module "webhook_secret" {
+  source = "../../modules/vault/kv_field"
+  path   = "ci-route"
+  field  = "webhook_secret"
 }
 
 provider "restapi" {
@@ -269,7 +273,7 @@ resource "restapi_object" "forgejo_system_hook" {
     config = {
       url          = "http://ci-route.ci-route.svc.cluster.local:8080/hooks/forgejo"
       content_type = "json"
-      secret       = data.vault_kv_secret_v2.ci_route.data["webhook_secret"]
+      secret       = sensitive(module.webhook_secret.value)
     }
   })
   # Forgejo never returns the secret, and adds fields of its own (id,
