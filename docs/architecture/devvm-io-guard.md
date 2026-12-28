@@ -61,6 +61,10 @@ iocost acts on the devvm's own queue. When other VMs saturate the host's `sdc`, 
 
 Rollback: `sudo systemctl stop devvm-iocost` writes `enable=0`. Tests: `bash playbooks/files/devvm/devvm-iocost-test.sh` (against a fake sysfs).
 
+## No weekly fstrim
+
+Ubuntu's `fstrim.timer` is disabled on the devvm (`playbooks/devvm.yml`, tag `fstrim`), as on k8s-master (`docs/agents/nodes.md`). QEMU charges discards to the disk's `mbps_wr=60` cap, so the weekly trim of the root disk's free space kept the devvm stalled 74-86% for 25 minutes on 2026-12-21 while the host disk was idle. The host HDDs cannot discard (`discard_max_bytes=0`); a trim only returns thin-pool space, and the devvm's share is at most about 67 GB of a pool with 2 TiB free. A one-off `sudo fstrim -v /` in a quiet hour returns that space when the pool needs it.
+
 ## devvm-io-guard
 
 Source: `playbooks/files/devvm/devvm-io-guard` (its docstring is the full contract). Unit: `devvm-io-guard.service`, `Type=simple`, as root with the same sandboxing as `playwright-reaper`. Settings: `/etc/default/devvm-io-guard`, rendered from the `devvm_io_guard_*` vars in `playbooks/devvm.yml`.

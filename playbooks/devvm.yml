@@ -4517,6 +4517,19 @@
         daemon_reload: true
       when: not (ansible_check_mode and devvm_iocost_unit.changed)
 
+    # Ubuntu's weekly fstrim is off. QEMU charges discards to the disk's
+    # 60 MB/s write cap, so a trim of the root disk's free space kept the devvm
+    # stalled 74-86% for 25 minutes (2026-12-21) while the host disk was idle.
+    # The host HDDs cannot discard; a trim only returns thin-pool space, and
+    # the devvm's share of that is at most ~67 GB of a pool with 2 TiB free.
+    # Rollback: systemctl enable --now fstrim.timer.
+    - name: Disable the weekly guest fstrim
+      tags: [fstrim]
+      ansible.builtin.systemd_service:
+        name: fstrim.timer
+        enabled: false
+        state: stopped
+
     # The build gate: at most 3 heavy builds and tests from agents' process
     # trees at once (specs/010-build-gate, docs/architecture/devvm-build-gate.md).
     # iocost decides who waits for the disk; this decides how much heavy work
