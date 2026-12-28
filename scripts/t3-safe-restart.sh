@@ -15,6 +15,10 @@
 
 # ---- shared config defaults (honour the original T3_* override names) -----------
 : "${LOG_TAG:=t3-safe-restart}"
+# The busy gate (gate_query, gate_is_safe, active_threads_query) is shared
+# with t3-update, so it lives in t3-user-service.sh, installed beside this file.
+# shellcheck source=scripts/t3-user-service.sh
+. "${T3_USER_SERVICE_LIB:-$(dirname "${BASH_SOURCE[0]}")/t3-user-service.sh}"
 : "${FREEZE_FILE:=${T3_FREEZE_FILE:-/etc/t3-autoupdate.freeze}}"
 : "${STATE_DIR:=${T3_STATE_DIR:-/var/lib/t3-autoupdate}}"
 : "${LAST_GOOD_FILE:=$STATE_DIR/last-good}"
@@ -335,17 +339,7 @@ warm_db() {
   return 0
 }
 
-# Top-level threads with a live run: what a restart interrupts. Child threads
-# (thread:subagent:*, thread:delegated-task:*, ...) are left out because their
-# parent restarts them. "waiting" covers a thread whose turn ended but whose
-# monitors, background commands or workflows still run in the agent process.
-ACTIVE_THREADS_SQL="SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs
-  WHERE status IN ('queued','preparing','starting','running','waiting')
-    AND thread_id NOT LIKE 'thread:%' ORDER BY thread_id;"
-
-# active_threads_query <db path or file: URI>: one thread id per line; nothing
-# for a DB without the v2 tables.
-active_threads_query() { sqlite3 -batch -noheader "$1" "$ACTIVE_THREADS_SQL" 2>/dev/null; }
+# ACTIVE_THREADS_SQL and active_threads_query come from t3-user-service.sh.
 
 # active_threads <user>: the same, read as the owner from the live DB.
 active_threads() {

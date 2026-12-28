@@ -40,3 +40,13 @@ Two things read `dns_logs`: the Technitium Grafana dashboard (24 hours by defaul
 - A row that the copy misses is lost when Postgres deletes it 14 days later. In the 90 days to 2026-12-26 the copy missed one row. `docs/runbooks/network-ids.md` has the check and the fill.
 - The app deletes old rows with one `DELETE` statement every cleanup run, under Npgsql's default command timeout of 30 seconds, because its connection string sets none. A large backlog can run past the timeout, roll back and start again on every run. The cut from 90 to 14 days on 2026-12-26 removed 20,356,289 rows, so they were deleted by hand, one day per statement, before `maxLogDays` changed (`docs/architecture/dns.md`, "Query Logging"). In normal operation each run deletes about 15 minutes of rows.
 - The Technitium Grafana dashboard shows at most 14 days. Its quick ranges stop at 14 days.
+
+## Amendment 2026-12-27: one day, unlogged
+
+`dns_logs` keeps 1 day, not 14, and is an UNLOGGED table. At 14 days it was 18 GB of the CNPG cluster's 46 GB, so it was 40% of every weekly base backup of the WAL archive, and its inserts with 15 indexes were about 9% of the cluster's WAL (`docs/plans/2026-12-27-postgres-wal-reduction.md`). ClickHouse had every row of the 14 days, checked by per-day counts, before the old rows were dropped. The Grafana dashboard reads 24 hours.
+
+- The window to notice a copy gap is now one day; `NetsecTechnitiumStale` fires long before that.
+- An UNLOGGED table writes no WAL. It is not in the WAL archive, the base backups or the replicas, and a crash or failover leaves it empty: the rows not yet copied, at most the newest 15 minutes, are lost. The nightly `pg_dump` still includes it.
+- The id sequence `dns_logs_dlid_seq` is detached from the table (`OWNED BY NONE`) and stays logged, so `dlid` keeps rising after a failover and the copy's dlid cursor stays valid.
+- The app creates the table logged on a new or restored database. Container `dns-logs-unlogged` in CronJob `technitium-password-sync` (every 6 hours) sets it back.
+- The cut replaced the table in one transaction instead of deleting rows: a new unlogged table got the last day's 257,836 rows, the old table was dropped, and the 15 indexes and the primary key were built again under their own names. It held the table lock for 5 seconds.

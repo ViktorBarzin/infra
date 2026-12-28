@@ -1,5 +1,7 @@
 # t3-watchdog — wedged t3-serve auto-recovery
 
+> **Since the T3 user service (2026-12-28)** the watchdog also probes each user's `t3code.service`. It restarts a wedged one through the user's manager (`systemctl --user -M <user>@ restart t3code`) with no backup or rollback, which the launcher covers, and skips a user whose launcher has an update pending. `docs/architecture/t3-user-service.md`.
+
 **What:** `t3-watchdog.timer` (minutely, devvm) probes every running
 `t3-serve@<user>` on `127.0.0.1:$T3_PORT/` (10s timeout). Three consecutive
 failures on a unit that is `active` and up >600s → pre-restart DB snapshot →

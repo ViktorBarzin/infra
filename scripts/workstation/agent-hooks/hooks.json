@@ -88,15 +88,6 @@
       "harnesses": {"codex": "hook"}
     },
     {
-      "name": "codex-budget-turn-end",
-      "event": "Stop",
-      "command": "homelab codex budget turn-end 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
-    },
-    {
       "name": "langfuse-codex",
       "event": "Stop",
       "command": "cd \"$HOME\" && LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node /opt/langfuse/codex-observability-plugin/dist/index.mjs",
@@ -127,24 +118,6 @@
       "requires": "/usr/local/libexec/claude-presence/release",
       "timeout": 3,
       "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
-    },
-    {
-      "name": "codex-budget-turn-end-subagent",
-      "event": "SubagentStop",
-      "command": "homelab codex budget turn-end 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
-    },
-    {
-      "name": "codex-budget-gate",
-      "event": "UserPromptSubmit",
-      "command": "homelab codex budget gate 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
     },
     {
       "name": "claude-tmux-state-clear",

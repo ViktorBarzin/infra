@@ -4,7 +4,8 @@
 # consumer does: a request through the HTTP proxy (:8888) and one through
 # SOCKS5 with proxy-side DNS (:1080) must both leave from Great Britain.
 # Two geo sources per path, and GB from either counts, because a single geo
-# database can mislocate the exit (egress-country-probe.tf has the history).
+# database can mislocate the exit: in November 2026 ifconfig.co's MaxMind
+# database put the live GB exit 194.88.100.141 in US/Virginia.
 VERIFY_GROUP="app"
 VERIFY_NAMESPACES="proxy"
 VERIFY_ALERTNAMES="^(VPNEgress.*|ProxyEgress.*)$"

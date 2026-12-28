@@ -310,7 +310,7 @@ class Blocks(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 hit = check(cmd)
                 self.assertIsNotNone(hit, cmd)
-                self.assertIn('unit=~"t3-serve@.*"', hit)
+                self.assertIn('{job="devvm-t3"}', hit)
 
     def test_whole_disk_scans(self):
         for cmd in BLOCKED_WIDE:

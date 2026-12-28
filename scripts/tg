@@ -308,39 +308,25 @@ if $is_tf_op && [ -f .terraform.lock.hcl ]; then
   fi
 fi
 
-# Build the terragrunt invocation:
-#  - add -auto-approve right after `apply` for --non-interactive runs (CI)
-#  - add -lock-timeout for state-locking verbs (plan/apply/destroy/refresh) so
-#    a contended state lock WAITS instead of failing instantly (see
-#    LOCK_TIMEOUT above). Non-locking verbs (init/validate/output/fmt) skip it.
-args=("$@")
-has_non_interactive=false
-for arg in "${args[@]}"; do
-  case "$arg" in
-    --non-interactive) has_non_interactive=true ;;
-  esac
-done
-
-tg_args=()
-for arg in "${args[@]}"; do
-  tg_args+=("$arg")
-  if [ "$arg" = "apply" ] && $has_non_interactive; then
-    tg_args+=("-auto-approve")
-  fi
-done
-if $is_tf_op; then
-  tg_args+=("-lock-timeout=$LOCK_TIMEOUT")
-fi
-terragrunt "${tg_args[@]}"
+# Run terragrunt: -auto-approve right after `apply` for --non-interactive runs
+# (CI), -lock-timeout for the state-locking verbs (plan/apply/destroy/refresh)
+# so a contended state lock WAITS instead of failing instantly (see
+# LOCK_TIMEOUT above), and a non-interactive apply plans first and applies only
+# when the plan has changes, so an unchanged stack writes no new state
+# (scripts/tg-plan-gate.sh; TG_PLAN_GATE=0 turns that off).
+# shellcheck source=scripts/tg-plan-gate.sh
+. "$REPO_ROOT/scripts/tg-plan-gate.sh"
+tg_run "$@"
 
 # After an apply that can change public viktorbarzin.me records, start an
 # internal-view-sync run so the LAN view follows in about a minute instead of
 # at the next hourly run (ADR-0047). Best effort: without access to the
 # technitium namespace this only warns, and the hourly run catches up.
-is_apply=false
-for arg in "$@"; do [ "$arg" = "apply" ] && is_apply=true; done
-if $is_apply && [ -n "$STACK_NAME" ] \
-  && grep -rqsE --include='*.tf' 'cloudflare_(dns_)?record|cloudflare_workers_route|ingress_factory|dns_type' "$REPO_ROOT/stacks/$STACK_NAME"; then
+# TG_APPLIED is false when the plan gate skipped an apply with no changes.
+if $TG_APPLIED && [ -n "$STACK_NAME" ] \
+  && [ -n "$(find "$REPO_ROOT/stacks/$STACK_NAME" -name '*.tf' -exec grep -lsE 'cloudflare_(dns_)?record|cloudflare_workers_route|ingress_factory|dns_type' {} + 2>/dev/null)" ]; then
+  # find + grep -l, not grep --include: the CI image's busybox grep has no
+  # --include, so this never matched there and printed grep's usage instead.
   if kubectl -n technitium create job "internal-view-sync-apply-$(date +%s)" --from=cronjob/internal-view-sync >/dev/null 2>&1; then
     echo "[tg] started an internal-view-sync run for the LAN view of viktorbarzin.me" >&2
   else

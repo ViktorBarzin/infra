@@ -4,10 +4,12 @@ groups:
       # Context (smart) search latency. The vchord clip_index must stay
       # resident in PG shared_buffers; if it decays out of cache an ANN
       # probe pays a ~1.8s cold storage read vs ~4ms warm. Since 2026-08-16
-      # ONE CronJob does both: immich-search-probe (immich ns, */5) prewarms
-      # the index on the :00/:30 ticks, then measures a representative ANN
-      # query and pushes these gauges to the Pushgateway. It also carries a
-      # warmup sidecar that keeps the CLIP model resident.
+      # ONE CronJob does both: immich-search-probe (immich ns, every 4 hours
+      # since 2026-12-27) prewarms the index, then measures a representative
+      # ANN query and pushes these gauges to the Pushgateway. A gauge holds its
+      # value until the next run, so a slow or cold reading fires 15 minutes
+      # after the run and stays until a better one. The CLIP model is kept
+      # resident by the clip-keepalive sidecar of immich-machine-learning.
       # keep_firing_for: probe latency straddles the 1s line while the
       # clip_index is partially evicted — 6 fire/resolve pairs in 7 days for
       # one cache-cold episode (measured 2026-08-10).
@@ -70,12 +72,13 @@ groups:
         annotations:
           summary: "Immich clip_index only {{ $value | printf \"%.0f\" }}% resident in PG shared_buffers — smart search will be slow (the prewarm step of immich-search-probe may be failing)"
       - alert: ImmichSearchProbeStale
-        expr: time() - immich_smart_search_probe_last_run_timestamp{job="immich-search-probe"} > 1800
+        # Runs every 4 hours (23 */4); 9 h is two missed runs plus slack.
+        expr: time() - immich_smart_search_probe_last_run_timestamp{job="immich-search-probe"} > 32400
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Immich search probe has not reported in {{ $value | printf \"%.0f\" }}s — immich-search-probe CronJob may be broken"
+          summary: "Immich search probe has not reported in {{ $value | printf \"%.0f\" }}s (>9h, runs every 4h) — immich-search-probe CronJob may be broken"
       # The shared Stremio account must carry no raw torrent rows: a London
       # device would torrent from the flat's line, which the ISP objects to.
       # Torrent rows play only through "P2P via Sofia" (stacks/servarr/aiostreams,
@@ -133,7 +136,7 @@ groups:
         annotations:
           summary: "Immich thumbnail reconciler has not reported in {{ $value | printf \"%.0f\" }}s (>48h) — the self-heal for dropped thumbnail jobs is not running"
       # Outcome check for the upload -> thumbnail pipeline (added 2026-11-02),
-      # fed every 10 min by the immich-thumbnail-freshness CronJob. From
+      # fed hourly (since 2026-12-27) by the immich-thumbnail-freshness CronJob. From
       # 2026-10-23 to 2026-11-02 uploads waited 3-21 hours for a thumbnail
       # (a hung NFS 4.2 copy jammed the storage-template queue, then the
       # worker died) and no existing alert fired. Counts uploads from the
@@ -154,7 +157,8 @@ groups:
         annotations:
           summary: "{{ $value | printf \"%.0f\" }} Immich uploads are over 15 min old with no thumbnail — check queue depths in Redis (immich_bull:<queue>:wait/active) and the immich-worker log"
       - alert: ImmichThumbnailFreshnessStale
-        expr: time() - immich_thumbnail_freshness_last_run_timestamp{job="immich-thumbnail-freshness"} > 3600
+        # Hourly (37 * * * *); 2 h is one missed run.
+        expr: time() - immich_thumbnail_freshness_last_run_timestamp{job="immich-thumbnail-freshness"} > 7200
         for: 10m
         labels:
           severity: warning
@@ -221,29 +225,3 @@ groups:
         annotations:
           summary: "Immich 5xx at {{ $value | printf \"%.1f\" }}/min (threshold 1/min) — baseline is zero"
           description: "Server-side errors on immich-server, which normally emits none. Fires well below IngressErrorRate5xxHigh's 5% ratio, so treat it as the early warning. Check `kubectl -n immich get pods` and the immich-api logs; a Keel minor-version roll can produce a brief 502 burst, which should clear inside the 10m hold."
-      # Downloads that were left partial. Traefik writes its 200 and
-      # Content-Length before the body, so a transfer that dies part-way is
-      # logged as an ordinary success and the recipient is left with a
-      # truncated JPEG — correct on top, flat grey below the cut. That went
-      # unnoticed until someone reported the grey photo (2026-08-29).
-      #
-      # Deliberately NOT alerting on immich_original_downloads_cut: a cut
-      # response is routine on a mobile connection and HTTP range requests
-      # recover it. In the session that prompted this, 5 of 9 assets were
-      # cut and 4 resumed cleanly. `unrecovered` was the 1 that really was
-      # broken, which is the number worth a Slack line.
-      - alert: ImmichDownloadsLeftPartial
-        expr: immich_original_downloads_unrecovered{job="immich-download-truncation"} > 0
-        for: 30m
-        keep_firing_for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: "{{ $value | printf \"%.0f\" }} Immich download(s) left partial in the last hour — recipient holds a truncated file (grey below the cut). Check the immich-download-truncation job log for the asset ids and client."
-      - alert: ImmichDownloadTruncationProbeStale
-        expr: immich_download_truncation_probe_success{job="immich-download-truncation"} == 0 or absent(immich_download_truncation_probe_success{job="immich-download-truncation"})
-        for: 3h
-        labels:
-          severity: warning
-        annotations:
-          summary: "immich-download-truncation probe failing or absent for 3h — nothing is watching for partial downloads (it needs both Loki and the immich DB)."

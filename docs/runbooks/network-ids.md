@@ -81,12 +81,13 @@ nothing, although the TCP port answers.
 | `NetsecFlowsStale` | no row written to `flows` for 30 minutes | the four checks above, in order |
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
-| `NetsecTechnitiumStale` | CronJob `netsec-technitium` copied no newer Technitium lookup for 30 minutes | "Technitium query log" below |
+| `NetsecTechnitiumStale` | CronJob `netsec-technitium` (every 6 hours) copied no newer Technitium lookup for 13 hours; Postgres keeps one day, so fix it within about 11 hours | "Technitium query log" below |
 | `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 15 minutes while AGH is on, or finished no run | "AdGuard Home query log" below |
 | `NetsecAghEntriesLost` | AdGuard Home's in-memory ring had already dropped lookups `netsec-agh` had not read | "AdGuard Home query log" below |
 | `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
 | `SuricataCaptureDrops` | Suricata missed more than 1% of the packets it should inspect over an hour (blind spots, not dropped traffic) | `docs/runbooks/opnsense.md`, "Suricata tuning", capture section |
-| `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (CronJob `netsec-alerts`) | "A home host hit a malware rule" below |
+| `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (`alerts` container of `netsec-agh`) | "A home host hit a malware rule" below |
+| `NetsecAlertsStale` | the `alerts` container of `netsec-agh` finished no run for 45 minutes | `kubectl -n netsec logs deploy/netsec-agh -c alerts`; the ClickHouse wait below; the `netsec_alerts` password in `netsec-secrets` |
 | `CameraVlanBlockedTraffic` | the VLAN 30 camera started traffic the firewall blocked | "Camera VLAN blocked traffic" below |
 | `CrowdSecOpnsenseAgentSilent` | OPNsense's agent sent nothing to LAPI for 15 minutes | `ssh root@10.0.10.1 'service crowdsec status'`, `/var/log/crowdsec/crowdsec.log` |
 | `CrowdSecBanMirrorNotPulling` | the ban mirror for the Sofia Flint pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-ban-mirror` |
@@ -128,7 +129,7 @@ ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
 ## Technitium query log
 
 `netsec.technitium` is copied from Postgres `technitium.dns_logs` by CronJob
-`netsec-technitium` every 15 minutes (`stacks/netsec/files/technitium_pull.{sh,sql}`).
+`netsec-technitium` every 6 hours (`stacks/netsec/files/technitium_pull.{sh,sql}`; every 15 minutes until 2026-12-27). A run copies 500,000 rows a round and goes on while a round comes back full, up to 16 rounds (8 M rows), so a flood day like 2026-12-16 (6.6 M rows) is copied in one or two runs, inside the one day Postgres keeps.
 It and `netsec-alerts` wait up to about 4 minutes for ClickHouse before they
 fail, so a ClickHouse restart (one Recreate replica, about 2 minutes down)
 does not fail the run.
@@ -405,9 +406,9 @@ homelab metrics query 'cs_node_hits_ok_total{pod=~"crowdsec-journals.*", name="c
 ```
 
 If the agent cannot log in to the LAPI, the machine `journals` is not
-registered yet: the `crowdsec-lapi-reconcile` CronJob registers it every 5
-minutes, or run it now with
-`kubectl -n crowdsec create job --from=cronjob/crowdsec-lapi-reconcile reconcile-now`.
+registered yet: the `crowdsec-reconciler` Deployment registers it every 5
+minutes, or start a run now by deleting its pod:
+`kubectl -n crowdsec delete pod -l app=crowdsec-reconciler`.
 
 Its bans are enforced since 2026-11-11, together with the OPNsense agent's.
 

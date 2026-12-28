@@ -1,5 +1,7 @@
 # Valia sites are served off-infra (Cloudflare Pages), synced in-cluster
 
+**Update 2026-12-27:** the in-cluster sync is retired. Viktor removed the `valia-sites-sync` CronJob (R730 disk-operations plan, `docs/plans/2026-12-27-iops-ci-programme.md`); the sites stay on Cloudflare Pages and are deployed by hand (`docs/runbooks/valia-sites.md`).
+
 Valia (Viktor's mother) authors small one-page static sites in Google Drive folders she
 shares, and keeps asking for them to be hosted — two exist already (`stem95su`, `bridge`)
 and more are expected. We decided all **Valia sites** are served **off-infra on Cloudflare

@@ -1,4 +1,4 @@
-# Runs inside a LAPI pod (sh -s, from the crowdsec-lapi-reconcile CronJob).
+# Runs inside a LAPI pod (sh -s, from the crowdsec-reconciler Deployment).
 # The CronJob prepends OPNSENSE_AGENT_PASSWORD=..., JOURNALS_AGENT_PASSWORD=...
 # and HOME_IP=... on stdin, so the passwords never appear in a command line the
 # Kubernetes API records, and the home address never appears in git.

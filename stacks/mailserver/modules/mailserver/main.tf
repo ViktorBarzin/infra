@@ -1292,7 +1292,10 @@ resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
     concurrency_policy            = "Replace"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "*/20 * * * *"
+    # Hourly since 2026-12-27 (was */20; Viktor, R730 disk-operations plan):
+    # EmailRoundtripFailing already waited an hour. Uptime Kuma's push monitor
+    # "Email Roundtrip E2E" expects a push every 2 h (stacks/uptime-kuma).
+    schedule = "53 * * * *"
     job_template {
       metadata {}
       spec {
@@ -1512,7 +1515,7 @@ sys.exit(0 if (success and not both_pushes_failed) else 1)
 # Mailserver Backup — Daily rsync of maildirs, mail-state, and log
 # Pattern mirrors vaultwarden-backup (pod_affinity for RWO co-location, /backup
 # write to NFS, Pushgateway metrics). Runs at 03:00 to avoid overlap with
-# mysql-backup (00:30), vaultwarden-backup (*/6h), email-roundtrip (*/20m).
+# mysql-backup (00:30), vaultwarden-backup (*/6h), email-roundtrip (hourly at :53).
 # Total loss of this PVC = all maildirs + DKIM keys gone; regenerating DKIM
 # requires DNS changes, hence backup is critical.
 # =============================================================================

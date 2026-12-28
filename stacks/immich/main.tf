@@ -1443,6 +1443,40 @@ resource "kubernetes_deployment" "immich-machine-learning" {
             failure_threshold     = 3
           }
         }
+        # Keeps the CLIP *textual* (smart-search) model resident on the shared
+        # T4. MACHINE_LEARNING_MODEL_TTL=600 is one GLOBAL knob (immich has no
+        # per-model pin), so without traffic CLIP unloads after 600 s idle like
+        # OCR and face, and the next search pays the cold load. A ping every
+        # 300 s keeps it loaded while idle OCR/face still free their VRAM. The
+        # TTL must stay > 0: at 0 nothing unloads and onnxruntime's arena
+        # starved the shared T4 (2026-06-02, commit 579974bea).
+        #
+        # A sidecar since 2026-12-27 (Viktor, R730 disk-operations plan). It
+        # was the warmup container of the immich-search-probe CronJob, which
+        # had to run every 9 minutes only to beat the TTL; before 2026-08-16 it
+        # was its own clip-keepalive CronJob (commit 4ebb412fb). Textual only:
+        # smart search is text -> embedding -> vector index, and the visual
+        # encoder is import-time and left to unload. The modelName MUST match
+        # MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL above. A failed ping is logged
+        # and retried on the next loop: ImmichSmartSearchSlow covers the effect.
+        container {
+          name  = "clip-keepalive"
+          image = "docker.io/curlimages/curl:8.24.0"
+          command = ["/bin/sh", "-c", <<-EOT
+            while true; do
+              sleep 300
+              curl -sf -m 30 -o /dev/null \
+                -F 'entries={"clip":{"textual":{"modelName":"ViT-B-16-SigLIP2__webli"}}}' \
+                -F 'text=keepalive' \
+                http://127.0.0.1:3003/predict || echo "$(date -u +%FT%TZ) clip keepalive ping failed"
+            done
+          EOT
+          ]
+          resources {
+            requests = { cpu = "5m", memory = "8Mi" }
+            limits   = { memory = "32Mi" }
+          }
+        }
         volume {
           name = "cache"
           persistent_volume_claim {
@@ -1473,8 +1507,15 @@ resource "kubernetes_service" "immich-machine-learning" {
   }
 }
 
-# Smart-search maintenance + probe. Does all three jobs that keep context
-# search fast, in ONE pod per tick.
+# Smart-search maintenance + probe: prewarms the vector working set and times
+# a real search, every 4 hours.
+#
+# Every 4 hours since 2026-12-27 (was */9; Viktor, R730 disk-operations plan,
+# docs/plans/2026-12-27-iops-ci-programme.md). The CLIP keep-alive ping that
+# needed a run inside the 600 s model TTL moved to the clip-keepalive sidecar
+# of the immich-machine-learning Deployment above, so this job no longer has a
+# reason to run often: the index decays out of shared_buffers over days, and
+# the residency and latency alerts read the last pushed value.
 #
 # Consolidated 2026-08-16 from three separate */5 CronJobs — clip-index-prewarm,
 # clip-keepalive and immich-search-probe — which fired on the same tick against
@@ -1490,10 +1531,10 @@ resource "kubernetes_service" "immich-machine-learning" {
 # alerts and cluster-health check #46 all key on it; renaming would move metrics
 # for no benefit.
 #
-# Per tick:
+# Per run:
 #   init  measure  (postgres image — has psql)
 #         · re-prewarms clip_index, the smart_search TOAST, smart_search and
-#           the face_search TOAST, but only on :00/:30 ticks
+#           the face_search TOAST
 #         · times a representative random-vector ANN query two ways: what
 #           Postgres says the query took (the alerting series) and how long
 #           the psql process took end to end (context only)
@@ -1503,19 +1544,15 @@ resource "kubernetes_service" "immich-machine-learning" {
 #           re-ranks with (in the TOAST up to Immich v3.x, inline in the heap
 #           as halfvec from v4.0.0).
 #         · writes Prometheus exposition text to a shared emptyDir
-#   then, in parallel:
+#   then:
 #     push    (curl image) — POSTs those metrics to the Pushgateway
-#     warmup  (curl image) — pings the CLIP textual encoder so it stays resident
 #
 # A random probe vector each run samples different vchord lists, so the metric
 # reflects true cache warmth rather than one hot list. Stock images only — never
 # apt/pip install at runtime (see the status-page-pusher disk-write incident).
 #
-# Failure coupling, accepted deliberately: a failing keepalive now fails the
-# whole Job, where before it failed its own. That is arguably an improvement —
-# a standalone clip-keepalive failing was easy to miss — and the probe's own
-# health is reported by immich_smart_search_probe_success in the metrics, not by
-# the Job's exit code, so alerting is unaffected either way.
+# The probe's own health is reported by immich_smart_search_probe_success in
+# the metrics, not by the Job's exit code.
 resource "kubernetes_cron_job_v1" "immich-search-probe" {
   metadata {
     name      = "immich-search-probe"
@@ -1525,8 +1562,8 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "*/9 * * * *" # was */5 until 2026-11-03 (sdc write load). */9 keeps the longest gap at 9 min, under the 600 s CLIP model TTL the warmup ping must beat.
-    starting_deadline_seconds     = 60
+    schedule                      = "23 */4 * * *" # every 4 hours since 2026-12-27 (was */9, */5 until 2026-11-03)
+    starting_deadline_seconds     = 900            # a missed start waits 4 hours otherwise
     job_template {
       metadata {}
       spec {
@@ -1556,33 +1593,30 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                 # pressure from thumbnail/OCR/library jobs — the postgres
                 # postStart hook prewarms once at pod start and
                 # pg_prewarm.autoprewarm only reloads at startup, so nothing
-                # else re-warms it during runtime. 288 re-warms a day was far
-                # more than that decay rate needs, so this now fires on the
-                # :00 and :30 ticks only (48/day). ImmichClipIndexColdCache
+                # else re-warms it during runtime. Every run since 2026-12-27
+                # (6 a day; 48 on the :00/:30 ticks before), still far more
+                # often than that decay needs. ImmichClipIndexColdCache
                 # watches the actual residency percentage and is the backstop
                 # if that assumption is ever wrong.
                 #
-                # 10# forces base 10 — bash reads a bare "05" as octal and errors.
-                if [ $(( 10#$(date +%M) % 30 )) -eq 0 ]; then
-                  # Ordered deliberately: clip_index and the smart_search TOAST
-                  # are the smart-search read path and go in first, so that under
-                  # buffer pressure face_search's TOAST is the one that loses.
-                  # pg_prewarm does NOT descend into TOAST (proven 2026-09-06:
-                  # pg_prewarm('smart_search') warms 1,632 blocks of a 13MB stub and
-                  # 0 of the 88,320 TOAST blocks holding the vectors), which is why
-                  # a 100% clip_index residency reading could sit next to a 19.3s
-                  # query. reltoastrelid, not the pg_toast_NNNNN name, which is
-                  # OID-derived and changes across a dump/restore.
-                  if psql -v ON_ERROR_STOP=1 \
-                      -c "SELECT pg_prewarm('clip_index');" \
-                      -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='smart_search' AND relnamespace='public'::regnamespace;" \
-                      -c "SELECT pg_prewarm('smart_search');" \
-                      -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='face_search' AND relnamespace='public'::regnamespace;" \
-                      >/dev/null 2>&1; then
-                    echo "prewarm ok"
-                  else
-                    echo "prewarm FAILED" >&2
-                  fi
+                # Ordered deliberately: clip_index and the smart_search TOAST
+                # are the smart-search read path and go in first, so that under
+                # buffer pressure face_search's TOAST is the one that loses.
+                # pg_prewarm does NOT descend into TOAST (proven 2026-09-06:
+                # pg_prewarm('smart_search') warms 1,632 blocks of a 13MB stub and
+                # 0 of the 88,320 TOAST blocks holding the vectors), which is why
+                # a 100% clip_index residency reading could sit next to a 19.3s
+                # query. reltoastrelid, not the pg_toast_NNNNN name, which is
+                # OID-derived and changes across a dump/restore.
+                if psql -v ON_ERROR_STOP=1 \
+                    -c "SELECT pg_prewarm('clip_index');" \
+                    -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='smart_search' AND relnamespace='public'::regnamespace;" \
+                    -c "SELECT pg_prewarm('smart_search');" \
+                    -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='face_search' AND relnamespace='public'::regnamespace;" \
+                    >/dev/null 2>&1; then
+                  echo "prewarm ok"
+                else
+                  echo "prewarm FAILED" >&2
                 fi
 
                 # Two numbers, deliberately separate (2026-09-04, bead code-9hb8):
@@ -1748,42 +1782,6 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                 name       = "shared"
                 mount_path = "/shared"
               }
-              resources {
-                requests = { cpu = "10m", memory = "16Mi" }
-                limits   = { memory = "32Mi" }
-              }
-            }
-            # Keeps the CLIP *textual* (smart-search) model resident on the
-            # shared T4. Was its own clip-keepalive CronJob on */5 until
-            # 2026-08-16; folded in here because it was firing on the same tick
-            # against the same app, and a pod that is already being created
-            # costs nothing extra to carry it.
-            #
-            # MACHINE_LEARNING_MODEL_TTL=600 is a single GLOBAL knob — without
-            # traffic CLIP unloads after 600s idle exactly like OCR/face (immich
-            # has no per-model pin). Pinging every 5 min keeps a search query
-            # off the cold-load path while idle OCR/face still free their VRAM.
-            # Textual only: smart search is text->embedding->pgvector, and the
-            # visual encoder is import-time and intentionally left to unload.
-            # The modelName MUST match MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL
-            # on the deployment above.
-            #
-            # Deliberately a SEPARATE container rather than another line in a
-            # shell: exec form (no shell) is what lets the JSON quotes pass
-            # through verbatim, and sibling containers start in parallel, so
-            # this does not delay the push above.
-            container {
-              name = "warmup"
-              # curl baked into the image — never apt/apk/pip install at
-              # runtime in a CronJob (writes to the node container layer on
-              # every run; see status-page-pusher disk-write incident).
-              image = "docker.io/curlimages/curl:8.24.0"
-              command = [
-                "curl", "-sf", "-m", "30",
-                "-F", "entries={\"clip\":{\"textual\":{\"modelName\":\"ViT-B-16-SigLIP2__webli\"}}}",
-                "-F", "text=keepalive",
-                "http://immich-machine-learning:3003/predict",
-              ]
               resources {
                 requests = { cpu = "10m", memory = "16Mi" }
                 limits   = { memory = "32Mi" }
@@ -2090,8 +2088,12 @@ resource "kubernetes_cron_job_v1" "postgresql_base" {
   }
 }
 
-# Every 15 min: a restore marker for the weekly restore test, and the WAL
-# archiver's state for the ImmichWal* alerts (files/archive-probe.sh).
+# Hourly (every 15 min until 2026-12-27; Viktor, R730 disk-operations plan): a
+# restore marker for the weekly restore test, and the WAL archiver's state for
+# the ImmichWal* alerts (files/archive-probe.sh). The marker is also the WAL
+# activity that makes archive_timeout close a segment on an idle database, so
+# ImmichWalArchivingFailing compares the newest archive with this probe's own
+# run time, not with now.
 resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
   metadata {
     name      = "postgresql-archive-probe"
@@ -2099,7 +2101,7 @@ resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
   }
   spec {
     concurrency_policy            = "Forbid"
-    schedule                      = "*/15 * * * *"
+    schedule                      = "17 * * * *"
     starting_deadline_seconds     = 300
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1

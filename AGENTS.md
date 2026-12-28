@@ -16,7 +16,7 @@ Every infrastructure change is HCL, applied with OpenTofu through Terragrunt, ev
 
 ## Running Terraform
 - Run `vault login -method=oidc`, then `homelab tf plan|validate|apply <stack>`. Always use the full form: bare `homelab tf` prints `unknown command: "tf"`, which reads as "the verb does not exist".
-- It wraps `scripts/tg`, which runs OpenTofu with the state encryption key, `PG_CONN_STR`, `-lock-timeout` (default `5m`, `TG_LOCK_TIMEOUT`) so a held lock waits, and `-auto-approve` for `--non-interactive`. Never run bare `terragrunt`, `tofu` or `terraform`: Terraform cannot read the encrypted states, and bare `tofu` lacks the Tier-0 key and `PG_CONN_STR`.
+- It wraps `scripts/tg`, which runs OpenTofu with the state encryption key, `PG_CONN_STR`, `-lock-timeout` (default `5m`, `TG_LOCK_TIMEOUT`) so a held lock waits, and `-auto-approve` for `--non-interactive`. A `--non-interactive` apply plans first and skips the apply when the plan has no changes, so an unchanged stack writes no new state (`scripts/tg-plan-gate.sh`; `TG_PLAN_GATE=0` forces the apply). Never run bare `terragrunt`, `tofu` or `terraform`: Terraform cannot read the encrypted states, and bare `tofu` lacks the Tier-0 key and `PG_CONN_STR`.
 - On a Tier-1 stack, bare terragrunt fails in "Initializing the backend" with `pq: password authentication failed for user "<your-os-user>"`. **That error means you skipped `scripts/tg`, not that your permission tier is too low.** Misreading it led agents to abandon local verification 15 times in a month.
 - **Before changing a stack**, read its `docs/{architecture,runbooks,plans,post-mortems}/` files: they are the starting state. Report any mismatch between them and the live cluster as a finding.
 

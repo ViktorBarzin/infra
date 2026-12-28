@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, the shared Postgres, node disk load and router configuration; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load and router configuration; add other areas as their terms settle.
 
 ## Language
 
@@ -374,18 +374,11 @@ _Avoid_: telemetry, recorder data, logs
 Hourly summaries of a numeric entity's **History**, kept with no end date. They feed the energy dashboard and graphs older than the **History** window. An entity with no **History** gets none.
 _Avoid_: LTS, statistics (alone)
 
-### Borrowing Anca's Codex account
+### Anca's shared Codex account
 
 **Shared Codex account**:
-Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**.
+Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**. Viktor manages its use by hand; nothing gates a prompt.
 _Avoid_: Codex subscription, Viktor's Codex login
-
-**Owner**:
-Anca, whose **Shared Codex account** it is. Her own use is never gated.
-
-**Borrower**:
-A devvm user other than the **Owner** who uses the **Shared Codex account** within the **Allowance**: Viktor and emo.
-_Avoid_: guest, we, other users
 
 **Usage window**:
 One of the two rolling limits on the **Shared Codex account**, five-hourly and weekly, each with a percent used and a reset time.
@@ -395,20 +388,15 @@ _Avoid_: quota, bucket, rate limit
 One snapshot of both **Usage windows** for the whole account, taken from OpenAI.
 _Avoid_: sample, poll
 
-**Reserve**:
-The part of a **Usage window** kept free for the **Owner**. The weekly reserve shrinks as the reset comes closer.
-_Avoid_: buffer, headroom
-
-**Allowance**:
-How far **Borrowers** may push a **Usage window**'s account total: everything above the **Reserve**.
-_Avoid_: quota, cap, budget
+**Stop**:
+The state after the usage endpoint refused a **Reading** with 401, 403 or 429, in which no further **Reading** is taken until an admin clears it.
 
 **Weekly pace**:
-The even rate of use that would take the **Shared Codex account** to its weekly **Ceiling** over seven days. Everyone's use counts toward this shared target.
+The even rate of use that would take the **Shared Codex account** to 90% of its weekly **Usage window** over seven days. Everyone's use counts toward this shared target.
 _Avoid_: daily allowance, daily quota
 
 **Pace recommendation**:
-The share of the weekly **Usage window** suggested for the next 24 hours or until reset, whichever comes first. It spreads the unused **Allowance** over the time left and changes as the **Reserve** changes.
+The share of the weekly **Usage window** suggested for the next 24 hours or until reset, whichever comes first. It spreads the points left to the 90% target over the time left.
 _Avoid_: daily limit
 
 **Provisional window**:
@@ -419,23 +407,7 @@ An independent review that the main agent requests from a different model family
 
 **Pace block**:
 A pause on new **Automatic second opinions** from Astra while account use exceeds the **Weekly pace** target. It ends when the target catches up.
-_Avoid_: Yield, shared account closure
-
-**Yield**:
-The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
-_Avoid_: pause, backoff, cooldown
-
-**Override**:
-A time-boxed permission for **Borrowers** to go past the **Allowance**, still bounded by the **Ceiling** and the **Yield**.
-_Avoid_: bypass, force
-
-**Owner away**:
-A state, set on the **Owner**'s word, in which **Borrowers** may use the account up to the **Ceiling** and the **Reserve** rules pause.
-_Avoid_: owner absent, vacation mode
-
-**Ceiling**:
-The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
-_Avoid_: hard cap, max
+_Avoid_: shared account closure
 
 ### The agent pool
 
@@ -612,16 +584,6 @@ _Avoid_: consumer, client
 **Blast radius**:
 The set of **Dependents** a change or outage of one **Service** can reach.
 
-
-### Shared Postgres
-
-**Pooler**:
-The one service in front of the shared Postgres that apps connect to. It lends each transaction one of a few server connections, so an app's idle connections cost Postgres nothing.
-_Avoid_: bouncer, proxy, PgBouncer (the product)
-
-**Direct connection**:
-A connection to the shared Postgres that bypasses the **Pooler**, for work that must keep one server session throughout: backups, migrations, change notifications and session locks.
-_Avoid_: raw connection, primary connection
 
 ### Node disk load
 

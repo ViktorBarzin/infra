@@ -56,12 +56,13 @@ groups:
           summary: "{{ $labels.instance }}: {{ $value }} broken manifest reference(s) — orphan index or missing blob"
           description: "The forgejo-integrity-probe CronJob found {{ $value }} manifest/blob references that return non-200 on {{ $labels.instance }}. Rebuild the affected image per docs/runbooks/forgejo-registry-rebuild-image.md. (registry.viktorbarzin.me retired Phase 4 of forgejo-registry-consolidation 2026-05-07 — only forgejo.viktorbarzin.me remains.)"
       - alert: RegistryIntegrityProbeStale
-        expr: time() - registry_manifest_integrity_last_run_timestamp > 3600
+        # forgejo-integrity-probe runs daily at 04:30 UTC since 2026-12-27.
+        expr: time() - registry_manifest_integrity_last_run_timestamp > 93600
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.instance }} integrity probe has not reported in >1h — CronJob may be broken"
+          summary: "{{ $labels.instance }} integrity probe has not reported in >26h (it runs daily at 04:30 UTC) — CronJob may be broken"
       - alert: RegistryCatalogInaccessible
         expr: registry_manifest_integrity_catalog_accessible == 0
         for: 15m

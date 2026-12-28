@@ -6,6 +6,7 @@ Each T3 user's database lives on its own HDD volume, separate from the devvm roo
 |---|---|
 | T3 data disk | VM 102 `scsi2`, storage `local-lvm` (HDD), serial `devvm-t3data`, same 60 MB/s caps as `scsi0`, ext4 label `t3data` on the whole disk, mounted at `/srv/t3-data` |
 | T3 data | `/srv/t3-data/<user>`, bind-mounted at `/home/<user>/.t3/userdata` for the users in `devvm_t3_data_users` (`playbooks/devvm.yml`) |
+| T3 runtime | `/srv/t3-data/<user>/runtime`, bind-mounted at `/home/<user>/.t3/runtime` for the same users: the releases T3's launcher stages and the database copy it takes before each update (`docs/architecture/t3-user-service.md`). `t3-cutover-user-service` moves it; until then the playbook reports it "unmoved" and skips the bind |
 | T3 memory floors | `devvm_t3_memory_low` (`playbooks/devvm.yml`): `MemoryLow` on each listed `t3-serve@` unit, with the T3 slice and `system.slice` raised to match, so each T3 database stays in the page cache. Its reads are small random pages that the HDD serves slowly |
 
 The live devvm is not in Terraform. The disk is added on the host with `qm set`, as below; a rebuilt devvm needs the same command.
@@ -25,6 +26,8 @@ qm set 102 --scsi2 local-lvm:40,discard=on,iothread=1,aio=threads,serial=devvm-t
 Then apply the playbook with `--tags t3-data`. It formats the disk once (label `t3data`), mounts it at `/srv/t3-data` and makes a 0700 directory per user. Its fstab lines carry `nofail`, so a missing disk does not stop the boot; T3 then does not start for the listed users, because `t3-serve@` requires its data mount.
 
 ## Move a user's T3 data
+
+For a user moving to the T3 user service, `t3-cutover-user-service` does this move itself (`docs/runbooks/t3-user-service.md`). The steps below are for a user who stays on `t3-serve@`.
 
 Do this before the user's bind mount goes into `devvm_t3_data_users`. It stops that user's T3 for a few minutes and interrupts their running threads.
 

@@ -152,7 +152,8 @@ class User:
     # admits them; Authentik's users list in forward-auth-apps.json must name
     # them too. A guest whose row is gone is dropped from the dispatch.
     t3_guests: tuple[str, ...] = ()
-    # Whether this user's T3 server (t3-serve@) runs. False stops it and keeps
+    # Whether this user's T3 server (t3code.service, or t3-serve@ for a user
+    # not yet moved) runs. False stops it and keeps
     # every other per-user daemon, for someone who works only in terminal
     # sessions. Reversible like parked: the .env, port and state stay.
     t3_serve: bool = True
