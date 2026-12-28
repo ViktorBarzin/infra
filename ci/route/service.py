@@ -420,11 +420,19 @@ class Service:
         deadline = start + self.cfg.mirror_wait
         while True:
             try:
+                checked = route.sha
                 if self._mirror_has(gh, route):
-                    waited = self.clock() - start
-                    self.metrics.inc("ci_route_mirror_wait_seconds_sum", waited)
-                    self.metrics.inc("ci_route_mirror_wait_seconds_count")
-                    return True
+                    with self.lock:
+                        # A push that joined during the check moved the sha:
+                        # look again for it. Otherwise stop taking joins.
+                        if route.sha == checked:
+                            route.state = "routing"
+                    if route.state == "routing":
+                        waited = self.clock() - start
+                        self.metrics.inc("ci_route_mirror_wait_seconds_sum", waited)
+                        self.metrics.inc("ci_route_mirror_wait_seconds_count")
+                        return True
+                    continue
             except urllib.error.HTTPError as e:
                 if e.code != 404:  # 404: GitHub does not have the commit yet
                     raise

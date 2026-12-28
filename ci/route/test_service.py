@@ -276,6 +276,25 @@ class Coalescing(Harness):
         self.assertEqual((route.sha, route.shas), (C, [B, C]))
 
 
+class JoinDuringTheLastCheck(Harness):
+    def test_a_push_that_joins_while_the_mirror_is_checked_is_checked_too(self):
+        svc = self.make(run_now=False)
+        svc.handle_push(push(after=B))
+        asked, real_get = [], self.gh.get
+
+        def get(path):
+            if "/compare/" in path:
+                asked.append(path.split("/compare/")[1].split("...")[0])
+                if len(asked) == 1:
+                    svc.handle_push(push(before=B, after=C))  # arrives mid-check, joins
+            return real_get(path)
+
+        self.gh.get = get
+        self.queue.pop()()
+        self.assertEqual(asked, [B, C])
+        self.assertEqual(len(self.gh.dispatched), 1)
+
+
 class Routing(Harness):
     def test_a_private_repo_at_the_gate_goes_to_the_homelab_runner(self):
         self.gh.private, self.gh.minutes = {"ViktorBarzin/jobs"}, 1960
