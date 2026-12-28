@@ -423,7 +423,7 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape" {
               dynamic "env" {
                 for_each = concat(local.wrongmove_db_env, [
                   { name = "NODE_ENV", value = "production" },
-                  # 2, the most a CronJob may use (app-kit docs/stack.md).
+                  # 2, the most a CronJob may use (app-stack docs/stack.md).
                   { name = "JOB_POOL_MAX", value = "2" },
                 ])
                 content {

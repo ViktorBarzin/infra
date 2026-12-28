@@ -231,7 +231,7 @@ and a cwd-relative path, neither of which holds in an arbitrary session.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `openclaw/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/openclaw/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
+| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `reverse-proxy/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
 | `ha ssh [--instance sofia\|london] [-i KEY] -- <cmd>` | write | run `<cmd>` on the HA host over ssh with deterministic non-interactive flags (explicit key = the invoking user's `~/.ssh/id_ed25519`, no user ssh-config, no known_hosts prompt). sofia (`vbarzin@192.168.1.8`) is reachable from the devvm LAN; london (`hassio@192.168.8.103`) is reachable over the site-to-site tunnel (verified 2026-11-13) |
 
 `--instance` defaults to **sofia** (the devvm shares the Sofia LAN). `ha token`
@@ -909,6 +909,43 @@ scaling, and Terraform ignores `downscaler/*` annotations. This is the
 ADR-0058 exception to the Terraform-only rule above. Design:
 `docs/architecture/restart-waves.md`; operator steps:
 `docs/runbooks/proxmox-host-restart.md`.
+
+### v0.88 verb: router apply
+
+`homelab router apply <sofia|london|all>` (write) applies the repo's router
+configuration to the Sofia Flint 4 (`root@192.168.1.1`) and the London Flint 2
+(`root@10.3.2.6`, over WireGuard). Nothing else applies it: until 2026-12-28
+the Woodpecker pipeline `router-provision` ran the same scripts every hour,
+and in its last week it repaired something once (Router apply, GLOSSARY.md).
+
+- Claims `host:flint-sofia` and/or `host:flint-london` on the presence board
+  for an hour; a claim another session holds is a refusal, and ours goes back.
+  The home resilience drill claims the same label.
+- Clones infra master, depth 1, into a new directory under `$TMPDIR` and runs
+  `sh scripts/sofia-flint/provision.sh`, then `sh scripts/london-flint/provision.sh`,
+  from it. Never a worktree or the caller's checkout.
+- The scripts read `secret/viktor`, `secret/wifi`, `secret/breakglass`,
+  `secret/netsec` and `secret/infra-map` with the caller's Vault token, and log
+  in to the routers and the Proxmox host with the caller's own SSH key, so
+  only an admin can run it. It checks `vault token lookup` first. `ROUTER`,
+  `PVE` and `SSH_OPTS` are dropped from the scripts' environment, so a value
+  left in a shell cannot send one site's script to another router; to reach
+  London over IPv6 with the tunnel down, run its script by hand as its header
+  says.
+- Streams the output, then prints each router's exit status and every
+  `changed:` (a repair) and `WARNING` (a web UI setting that differs, or a
+  check that failed) line. A failed site does not stop the next; any failure,
+  or a run that found another run's `/tmp/provision.lock` on the router
+  (`skipped:`), exits non-zero.
+- Pushes `router_provision_last_status` to the Pushgateway
+  (`10.0.20.100:30091`, job `router-provision`, instance `flint-sofia` or
+  `flint-london`, a PUT that replaces the group); `RouterProvisionFailing`
+  fires an hour after a run that did not finish, until one does.
+- No `--check`: both scripts check and repair in one pass and have no dry-run
+  mode, so the flag is refused. What a run will change is the diff of
+  `scripts/sofia-flint/`, `scripts/london-flint/` and `scripts/site-agent/`
+  since the last apply, plus anything changed on the router by hand or by a
+  firmware upgrade.
 
 ## Build / install
 

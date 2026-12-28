@@ -26,7 +26,7 @@ from acl_sync import ADMIN_USER, DEFAULT_USER_LINE, Redis, SyncError
 
 HERE = Path(__file__).parent
 USERS = json.loads((HERE / "acl_users.json").read_text())
-IMAGE = "docker.io/library/redis:8.10.3-alpine"
+IMAGE = "docker.io/library/redis:8.12.1-alpine"  # the production image, stacks/redis/modules/redis/main.tf
 
 
 def fake_passwords(users: dict[str, str] = USERS, salt: str = "a") -> dict[str, str]:
@@ -130,20 +130,20 @@ class ClientListRedis:
         pass
 
 
-def test_run_counts_default_clients_outside_the_allowed_namespaces():
-    result = acl_sync.run(USERS, fake_passwords, lambda: cast(Redis, ClientListRedis()), lambda: {"10.0.0.1"})
+def test_count_counts_default_clients_outside_the_allowed_namespaces():
+    result = acl_sync.count(fake_passwords, lambda: cast(Redis, ClientListRedis()), lambda: {"10.0.0.1"}, USERS)
     assert result.counts["default"] == 3
     assert result.default_unexpected == 1
     assert result.default_lookup_error == ""
 
 
-def test_run_counts_every_default_client_when_the_pod_lookup_fails():
+def test_count_counts_every_default_client_when_the_pod_lookup_fails():
     # Fail towards a red R3 gate: without the pod list no default client is
     # known to be rybbit's.
     def broken() -> set[str]:
         raise SyncError("Kubernetes API refused: HTTPError 403")
 
-    result = acl_sync.run(USERS, fake_passwords, lambda: cast(Redis, ClientListRedis()), broken)
+    result = acl_sync.count(fake_passwords, lambda: cast(Redis, ClientListRedis()), broken, USERS)
     assert result.default_unexpected == 3
     assert "403" in result.default_lookup_error
 
@@ -250,10 +250,13 @@ def docker_ok() -> bool:
 needs_docker = pytest.mark.skipif(not docker_ok(), reason=f"docker or {IMAGE} not available")
 
 
-def seed_text(admin_password: str) -> str:
-    """What acl.tf writes into the redis-acl-seed Secret."""
-    digest = hashlib.sha256(admin_password.encode()).hexdigest()
-    return f"user default on nopass ~* &* +@all\nuser {ADMIN_USER} on #{digest} {USERS[ADMIN_USER]}\n"
+def seed_text(passwords: dict[str, str], users: dict[str, str] = USERS) -> str:
+    """What acl.tf's redis-acl-seed template renders: default unchanged, then
+    every user of acl_users.json with the #<sha256> of its Vault password."""
+    lines = ["user default on nopass ~* &* +@all"]
+    for name in sorted(users):
+        lines.append(f"user {name} on #{hashlib.sha256(passwords[name].encode()).hexdigest()} {users[name]}")
+    return "\n".join(lines) + "\n"
 
 
 class RedisBox:
@@ -275,8 +278,11 @@ class RedisBox:
     def user(self) -> str:
         return f"{os.getuid()}:{os.getgid()}"
 
-    def init(self, admin_password: str) -> str:
-        (self.tmp / "seed" / "users.acl").write_text(seed_text(admin_password))
+    def init(self, passwords: dict[str, str]) -> str:
+        (self.tmp / "seed" / "users.acl").write_text(seed_text(passwords))
+        return self.init_from_written_seed()
+
+    def init_from_written_seed(self) -> str:
         out = self.docker(
             "run", "--rm", "--user", self.user(), "--entrypoint", "sh",
             "-v", f"{self.data}:/data", "-v", f"{self.tmp / 'seed'}:/seed:ro",
@@ -350,39 +356,49 @@ def test_redis_will_not_start_without_its_aclfile(box):
 
 
 @needs_docker
-def test_seed_then_sync_creates_every_user_without_disturbing_default(box):
+def test_a_redis_started_from_the_seed_serves_every_user_before_any_sync(box):
+    # No timer runs the sync: a Redis whose aclfile is new (a new PVC, a
+    # restore) must come up with every user from the seed alone.
     pw = fake_passwords()
-    assert "seeded" in box.init(pw[ADMIN_USER])
+    assert "seeded" in box.init(pw)
     box.start()
-    assert box.acl_list()[-1] == DEFAULT_USER_LINE
+    assert DEFAULT_USER_LINE in box.acl_list()
+    for name in USERS:
+        assert box.as_user(name, pw[name], "PING") == "PONG", name
 
-    held = box.connect()  # a client on the default user, like every consumer today
+    held = box.connect()  # a client on the default user, as rybbit is
     assert held.call("PING") == "PONG"
-
     result = sync(box, pw)
     assert result.ok, result.error
-    assert result.changes == len(USERS) - 1  # acl-admin already came from the seed
+    assert result.changes == 0  # the seed already is the render
     assert result.auth == {u: 1.0 for u in USERS}
-    assert result.counts.get(ADMIN_USER) == 1
-    assert result.counts.get("default", 0) >= 1
-
-    desired = acl_sync.render(USERS, pw)
-    assert sorted(box.acl_list()) == sorted(u.line for u in desired.values())
     assert held.call("PING") == "PONG"
     held.close()
 
+    desired = acl_sync.render(USERS, pw)
+    assert sorted(box.acl_list()) == sorted(u.line for u in desired.values())
     saved = (box.data / "acl" / "users.acl").read_text()
     assert sorted(saved.splitlines()) == sorted(u.line for u in desired.values())
     assert not any(p in saved for p in pw.values())
 
-    again = sync(box, pw)
-    assert again.ok and again.changes == 0
+
+@needs_docker
+def test_sync_creates_a_user_the_seed_did_not_have(box):
+    pw = fake_passwords()
+    older = {k: v for k, v in USERS.items() if k != "tv"}
+    (box.tmp / "seed" / "users.acl").write_text(seed_text(pw, older))
+    box.init_from_written_seed()
+    box.start()
+    result = sync(box, pw)
+    assert result.ok, result.error
+    assert result.changes == 1
+    assert box.as_user("tv", pw["tv"], "PING") == "PONG"
 
 
 @needs_docker
 def test_restricted_users_get_only_their_commands(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
 
@@ -412,7 +428,7 @@ def test_restricted_users_get_only_their_commands(box):
 @needs_docker
 def test_backup_user_runs_the_backup_jobs_commands(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     out = box.docker(
@@ -429,7 +445,7 @@ def test_a_refused_login_falls_back_to_default_and_the_backup_check_sees_it(box)
     # redis-cli carries on as default after a refused AUTH and exits 0, so
     # the redis-backup job compares the PING output with "PONG" (main.tf).
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     check = f'login=$(redis-cli -p {box.port} --no-auth-warning --user backup PING 2>&1); [ "$login" = PONG ]; echo "rc=$?"'
@@ -448,7 +464,7 @@ def test_probe_script_pings_as_the_probe_user(box):
     # (main.tf). It must answer PONG as `probe`, not as `default`, so the R3
     # count sees no default client from the kubelet.
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     out = box.docker(
@@ -496,7 +512,7 @@ def test_ready_script_fails_while_loading(tmp_path, reply, rc, ready):
 )
 def test_broken_vault_document_changes_nothing(box, broken):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     before = box.acl_list()
     bad = dict(pw)
@@ -504,13 +520,12 @@ def test_broken_vault_document_changes_nothing(box, broken):
     result = sync(box, bad)
     assert not result.ok
     assert box.acl_list() == before
-    assert result.counts  # the counter still reported
 
 
 @needs_docker
 def test_unknown_user_is_removed_and_changed_password_is_applied(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     box.as_user(ADMIN_USER, pw[ADMIN_USER], "ACL", "SETUSER", "stray", "on", "nopass", "~*", "+@all")
@@ -525,13 +540,13 @@ def test_unknown_user_is_removed_and_changed_password_is_applied(box):
 @needs_docker
 def test_restart_keeps_users_and_init_refreshes_acl_admin(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     box.stop()
 
     new_admin = "M" * 40
-    assert "kept" in box.init(new_admin)
+    assert "kept" in box.init(dict(pw, **{ADMIN_USER: new_admin}))
     box.start()
     assert box.as_user("tv", pw["tv"], "PING") == "PONG"  # survived the restart
     assert box.as_user(ADMIN_USER, new_admin, "PING") == "PONG"
@@ -546,7 +561,7 @@ def test_restart_keeps_users_and_init_refreshes_acl_admin(box):
 def test_seed_matches_redis_normal_form(box):
     """The seed's acl-admin line, once loaded, prints as the render's line."""
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     desired = acl_sync.render(USERS, pw)
     assert desired[ADMIN_USER].line in box.acl_list()
@@ -556,7 +571,7 @@ def test_seed_matches_redis_normal_form(box):
 @needs_docker
 def test_every_run_saves_so_a_lost_save_heals(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     assert sync(box, pw).ok
     acl_file = box.data / "acl" / "users.acl"
@@ -570,7 +585,7 @@ def test_every_run_saves_so_a_lost_save_heals(box):
 @needs_docker
 def test_partial_exec_is_reported_and_saved(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     users = dict(USERS, tv="~* &* +@all +nosuchcommand")
     result = sync(box, pw, users)
@@ -585,12 +600,12 @@ def test_partial_exec_is_reported_and_saved(box):
 @needs_docker
 def test_unexpected_default_client_line_from_a_real_client_list_holds_no_secret(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
     stranger = box.connect()  # a client on default from an address no rybbit pod has
     stranger.call("CLIENT", "SETNAME", "stranger")
     stranger.call("SET", "k", pw["immich"])  # a secret in a command's arguments
-    result = acl_sync.run(USERS, lambda: dict(pw), box.connect, set)
+    result = acl_sync.count(lambda: dict(pw), box.connect, set, USERS)
     stranger.close()
     found = [c for c in result.default_unexpected_clients if c.fields["name"] == "stranger"]
     assert len(found) == 1
@@ -603,15 +618,15 @@ def test_unexpected_default_client_line_from_a_real_client_list_holds_no_secret(
 @needs_docker
 def test_counts_report_zero_for_idle_users(box):
     pw = fake_passwords()
-    box.init(pw[ADMIN_USER])
+    box.init(pw)
     box.start()
-    result = sync(box, pw)
+    result = acl_sync.count(lambda: dict(pw), box.connect, set, USERS)
     assert set(result.counts) >= {"default", *USERS}
     assert result.counts["immich"] == 0
     assert result.counts[ADMIN_USER] == 1
 
 
-def test_counts_report_zero_even_when_the_render_fails():
+def test_counts_report_even_when_the_vault_document_is_broken():
     class FakeRedis:
         def call(self, *args: str) -> object:
             if args[:2] == ("CLIENT", "LIST"):
@@ -623,7 +638,6 @@ def test_counts_report_zero_even_when_the_render_fails():
 
     bad = fake_passwords()
     bad.pop("tv")
-    result = acl_sync.run(USERS, lambda: bad, lambda: cast(Redis, FakeRedis()))
-    assert not result.ok
+    result = acl_sync.count(lambda: bad, lambda: cast(Redis, FakeRedis()), set, USERS)
     assert result.counts["default"] == 1
     assert result.counts["tv"] == 0

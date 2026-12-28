@@ -3,14 +3,14 @@
 #
 #   1. redis-acl-sync (stacks/redis/modules/redis/acl_sync.py) and the
 #      redis-v2 init container (acl_init.sh), with pytest against a real
-#      redis:8.10.3-alpine container: the seed boots Redis, the sync renders
+#      redis:8.12.1-alpine container: the seed boots Redis, the sync renders
 #      every user of acl_users.json as a #<sha256> hash, every user can AUTH
 #      and PING, the restricted users get only their commands, a client on
 #      `default` stays connected, a broken input changes nothing.
 #   2. The RedisAclSync* alerts in stacks/monitoring pass `promtool check
 #      rules` and the unit tests in tests/redis-acl/alerts.test.yml.
 #
-# Needs python3 with pytest, PyYAML, and docker with the redis:8.10.3-alpine
+# Needs python3 with pytest, PyYAML, and docker with the redis:8.12.1-alpine
 # and prom/prometheus images.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"

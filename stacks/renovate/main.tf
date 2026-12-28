@@ -2,7 +2,7 @@
 # every 2 hours (skipped while an infra pipeline runs).
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
-# repos: bun.lock dependencies on the default app stack (app-kit
+# repos: bun.lock dependencies on the default app stack (app-stack
 # docs/adr/0001-default-app-stack.md, "Delivery") and, since 2026-12-08, the
 # Dockerfile FROM lines of every first-party image repo. Its own config
 # (files/config-apps.js), repo list, run limit and cache. It shares the renovate-bot account, the renovate-env Secret and the

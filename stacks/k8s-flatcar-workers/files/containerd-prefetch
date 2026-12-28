@@ -1,0 +1,12 @@
+#!/bin/sh
+# containerd's two databases live on the HDD data disk, and bbolt maps them
+# with readahead off, so containerd's start reads them one 4 KiB page at a
+# time. Reading them first, whole, turns thousands of small reads into a few
+# large ones; on a busy HDD each small read costs 12-127 ms.
+# Not the content store's manifests and configs: they are ~100 small files,
+# and reading them first costs as many HDD reads as containerd saves.
+for f in /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db \
+         /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/metadata.db; do
+  [ -e "$f" ] && cat "$f" > /dev/null
+done
+exit 0

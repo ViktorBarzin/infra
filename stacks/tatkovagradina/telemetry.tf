@@ -1,4 +1,4 @@
-# Telemetry for the shop (infra ADR-0041, app-kit ADR-0002,
+# Telemetry for the shop (infra ADR-0041, app-stack ADR-0002,
 # docs/runbooks/product-analytics.md). The server sends Product events to the
 # Event pipeline in rybbit, which files them under the shop's own Analytics
 # site (stacks/rybbit analytics_app_site_ids); the browser script uses the

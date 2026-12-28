@@ -363,6 +363,12 @@ resource "kubectl_manifest" "installation_dual_stack" {
       # took 2m23s on k8s-node5, and a node keeps its network-unavailable
       # taint until all of calico-node's init containers finish (infra#329).
       flexVolumePath = "None"
+      # No Calico CSI driver: this removes the csi-node-driver DaemonSet (one
+      # pod per node, about 200 MiB in all). The driver exists only for
+      # Dikastes, Calico's app-layer policy sidecar. On 2026-12-28 no pod
+      # mounted a csi.tigera.io volume, no FelixConfiguration set
+      # policySyncPathPrefix, and the ApplicationLayer CRD was not installed.
+      kubeletVolumePluginPath = "None"
     }
   })
 }

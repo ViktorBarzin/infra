@@ -315,16 +315,6 @@ SERVICES = [
         ("smtp_password", 'var.mailserver_accounts["info@viktorbarzin.me"]'),
         ("tier", "LOCAL_TIER:aux"),
     ]),
-    ("openclaw", "openclaw", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("ssh_key", "var.openclaw_ssh_key"),
-        ("skill_secrets", "var.openclaw_skill_secrets"),
-        ("gemini_api_key", "var.gemini_api_key"),
-        ("llama_api_key", "var.llama_api_key"),
-        ("brave_api_key", "var.brave_api_key"),
-        ("modal_api_key", "var.modal_api_key"),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
 ]
 
 # Variable type overrides (var_name -> type declaration)
@@ -384,8 +374,6 @@ VAR_TYPES = {
     "webhook_handler_git_user": "string",
     "webhook_handler_git_token": "string",
     "webhook_handler_ssh_key": "string",
-    "openclaw_ssh_key": "string",
-    "openclaw_skill_secrets": "map(string)",
     "actualbudget_credentials": "map(any)",
     "freedify_credentials": "map(any)",
     "realestate_crawler_notification_settings": "map(string)",

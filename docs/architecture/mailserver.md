@@ -1,6 +1,6 @@
 # Mail Server Architecture
 
-Last updated: 2026-12-25 (me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
+Last updated: 2026-12-28 (Authentication-Results header for mail clients; 2026-12-25: me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
 
 ## Overview
 
@@ -106,7 +106,7 @@ sequenceDiagram
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
 | docker-mailserver | 18 (exact tag in `main.tf`, bumped by Renovate) | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
-| Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
+| Roundcubemail | 1.7.7-apache | `mailserver` namespace | Webmail UI (Postgres-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
 | Brevo EU (ex-Sendinblue) | SaaS | — | Outbound SMTP relay (300/day free) |
@@ -181,7 +181,7 @@ Postfix → relayhost [smtp-relay.brevo.com]:587 (SASL auth + TLS required)
 https://mail.viktorbarzin.me → Traefik → Roundcubemail
   IMAP: ssl://mailserver:993 (internal K8s service)
   SMTP: tls://mailserver:587 (internal K8s service)
-  DB: MySQL (mysql.dbaas.svc.cluster.local)
+  DB: Postgres (pg-cluster-rw.dbaas.svc.cluster.local, database roundcubemail)
 ```
 
 ### Paperless ingest mailbox (docs@)
@@ -272,6 +272,7 @@ docker-mailserver ships Fail2ban, but it is explicitly disabled here: `ENABLE_FA
 - Spam filtering with phishing detection and Oletools
 - DKIM signing (selector `mail2026b`, RSA-3072, since 2026-12-06; selector `mail`, RSA-2048, before that, and `mail2026` for a few hours on 2026-12-06). Brevo relays all outbound mail and, with its tracking on, rewrites every body to HTML, so Gmail reports this signature as `body hash did not verify`. DMARC passes on Brevo's own `brevo1`/`brevo2` signatures (RSA-2048, keys held by Brevo). Check the signature on a local copy instead: `rspamc symbols < <message file>` shows `R_DKIM_ALLOW (viktorbarzin.me:s=mail2026b)`. To test signing without sending mail, run in the `docker-mailserver` container: `rspamc --mime -u me@viktorbarzin.me < test.eml > signed.eml`, then `rspamc symbols < signed.eml`
 - DMARC verification on inbound mail
+- `Authentication-Results` header on inbound mail (since 2026-12-28, `override.d/milter_headers.conf`): the DKIM, SPF and DMARC results rspamd computed, for mail clients to show. Thunderbird's DKIM Verifier reads it instead of looking up DNS itself. rspamd removes any `Authentication-Results` header the message arrived with first, so a sender cannot plant one. Mail sent by our own logged-in users gets no such header.
 - DMARC aggregate reports to other domains (`RSPAMD_DMARC_REPORTS=1`, since 2026-12-25): rspamd records the DMARC result of inbound mail in Redis, and a cron job at 00:30 sends the previous day's report to every sending domain whose record has an `rua`. Reports go from `postmaster@viktorbarzin.me` through a loopback-only Postfix service (`127.0.0.1:10026`) and out via Brevo. Bounces from report addresses reach `me@` through the `postmaster@` alias. Preview without sending: `su -s /bin/bash _rspamd -c 'rspamadm dmarc_report -n -v <YYYYMMDD>'` in the `docker-mailserver` container. This sends reports only; our own `_dmarc` record still asks for none
 - Auto-learns from Junk folder movements (`RSPAMD_LEARN=1`)
 - DNS through an `unbound` sidecar (loopback `127.0.0.1:5335`, cluster DNS as fallback), set in `override.d/options.inc`. DNS blocklists (Spamhaus, URIBL, DNSWL, SURBL) refuse queries forwarded through public resolvers, and both CoreDNS and OPNsense forward to public resolvers (CoreDNS to 8.8.8.8/1.1.1.1, OPNsense's Unbound to Cloudflare over DNS-over-TLS). Before 2026-10-31 Spamhaus answered `127.255.255.254` and rspamd switched those lists off. Check: `rspamc stat` scans should show `RBL_*`/`URIBL_*` hits and no `*_BLOCKED*` symbols.

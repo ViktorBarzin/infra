@@ -83,10 +83,9 @@ fall back faster than when the R730 is really off. The Proxmox host stays up in
 - **Firewall reloads.** GL reloads the firewall on WAN and AdGuard Home events,
   which removes the drill's jumps; during `homelab-gone` and `both` the drill
   puts them back each second (`reasserted` in the log).
-- **CI's provision run.** It runs at :17 UTC and after every push to
-  `scripts/sofia-flint/`. No case starts if it could overlap :12 to :25; the
-  drill waits instead. While cases run, the drill holds `provision.sh`'s own
-  lock `/tmp/provision.lock`, so a run after a push skips.
+- **Router apply.** While cases run, the drill holds `provision.sh`'s own
+  lock `/tmp/provision.lock`, so `homelab router apply sofia` skips and says
+  so. Both claim `host:flint-sofia` on the presence board.
 - **One at a time.** `/tmp/sofia-drill.lock`; a new drill is refused while one
   runs or while a timer of an earlier one is pending.
 - **Start check.** The drill refuses to start unless the router passes the
@@ -97,19 +96,19 @@ fall back faster than when the R730 is really off. The Proxmox host stays up in
 Two devvm sessions: one starts the run and ends its turn, a later one reads
 the result. The devvm can lose the internet in between; nothing depends on it.
 
-Total: about 16 minutes of cases (worst case 27) after the wait for the quiet
-window, then the reboot. Started at 02:20 UTC (or any time from 02:00), the
-drill waits until 02:27, the first case begins about 02:27:30, the cases end about
-02:43 (02:57 at the latest, when the dead-man fires), the router reboots about
-02:44:30 and is back about 02:47, and `run-all` exits about 02:50. Worst case,
-with the dead-man, a 15-minute reboot and a verify-boot retry: 03:20.
+Total: about 16 minutes of cases (worst case 27), then the reboot. Started at
+02:20 UTC (or any time from 02:00), the first case begins about 02:20:30, the
+cases end about 02:36 (02:50 at the latest, when the dead-man fires), the
+router reboots about 02:37:30 and is back about 02:40, and `run-all` exits
+about 02:43. Worst case, with the dead-man, a 15-minute reboot and a
+verify-boot retry: 03:13.
 
 **Session 1, at T-5 min** (02:15 UTC for a 02:20 start), as `wizard` in
 `~/code/infra` on an up-to-date `master`:
 
 ```sh
 BG="ssh -i $HOME/.ssh/breakglass-vm breakglass@92.5.37.10"
-presence claim router:sofia-flint --ttl 5400 --purpose "home resilience drill: breaks the Sofia router on purpose, reverts itself"
+presence claim host:flint-sofia --ttl 5400 --purpose "home resilience drill: breaks the Sofia router on purpose, reverts itself"
 $BG 'git -C ~/infra pull -q --ff-only && git -C ~/infra log --oneline -1'      # same commit as master here
 $BG '~/infra/scripts/sofia-flint/resilience-drill-ctl.sh run-all --dry-run --with-reboot'
 #   prints both plans; must show "health now: ok" twice, ssh-router ok lines, and end "dry-run rc=0"
@@ -137,7 +136,7 @@ $BG 'systemctl list-units "sofia-drill-*" --no-legend; tail -n 2 ~/.local/state/
 #   no unit left = finished; the last line has rc=, main= and reboot=
 scripts/sofia-flint/resilience-drill-ctl.sh collect-vm     # copies the VM's last run, adds the household probe, prints the tables
 scripts/sofia-flint/resilience-drill-ctl.sh verify-boot    # adds the cluster checks (netsec-agh rows) the VM cannot run
-presence release router:sofia-flint
+presence release host:flint-sofia
 ```
 
 If a unit is still running, follow it with

@@ -1,10 +1,12 @@
-# Dedicated secret holding ONLY the Home Assistant API tokens, split out of
-# openclaw-secrets so the `homelab ha token` CLI verb can serve non-admin
-# operators (emo = emil.barzin@gmail.com, group "Home Server Admins") WITHOUT
-# granting them read on the full skill_secrets blob (which also carries
-# slack_webhook + uptime_kuma_password). openclaw's own deployment keeps reading
-# openclaw-secrets — this is purely an additive, least-privilege carve-out for
-# the CLI. See infra/cli/cmd_ha.go + docs/adr/0012.
+# Dedicated secret holding ONLY the Home Assistant API tokens, for the
+# `homelab ha token` CLI verb (cli/cmd_ha.go, docs/adr/0012). It serves
+# non-admin operators (emo = emil.barzin@gmail.com, group "Home Server Admins")
+# WITHOUT granting them read on the full skill_secrets blob, which also carries
+# slack_webhook and uptime_kuma_password.
+#
+# It lives here because this stack fronts both Home Assistant instances
+# (ha-sofia and ha-london). It sat in the openclaw namespace until OpenClaw was
+# retired on 2026-12-28.
 resource "kubernetes_manifest" "ha_tokens_secret" {
   field_manager {
     force_conflicts = true
@@ -14,7 +16,7 @@ resource "kubernetes_manifest" "ha_tokens_secret" {
     kind       = "ExternalSecret"
     metadata = {
       name      = "ha-tokens"
-      namespace = kubernetes_namespace.openclaw.metadata[0].name
+      namespace = kubernetes_namespace.reverse-proxy.metadata[0].name
     }
     spec = {
       refreshInterval = "1h"
@@ -34,6 +36,8 @@ resource "kubernetes_manifest" "ha_tokens_secret" {
           }
         }
       }
+      # Vault secret/openclaw keeps its name after OpenClaw's retirement: the
+      # HA tokens' canonical home, read by several other stacks too.
       data = [{
         secretKey = "skill_secrets"
         remoteRef = { key = "openclaw", property = "skill_secrets" }
@@ -42,22 +46,13 @@ resource "kubernetes_manifest" "ha_tokens_secret" {
   }
 }
 
-# The tokens come from the skill_secrets JSON in Vault secret/openclaw. ESO
-# adopted the Secret that a kubernetes_secret used to write (ADR-0046).
-removed {
-  from = kubernetes_secret.ha_tokens
-  lifecycle {
-    destroy = false
-  }
-}
-
 # get on JUST the ha-tokens secret (resource_names pins it to this one object),
 # bound to the "Home Server Admins" OIDC group — the group emo authenticates
-# into. Scope deliberately excludes openclaw-secrets and every other secret.
+# into. Scope deliberately excludes every other secret in this namespace.
 resource "kubernetes_role" "ha_tokens_reader" {
   metadata {
     name      = "ha-tokens-reader"
-    namespace = kubernetes_namespace.openclaw.metadata[0].name
+    namespace = kubernetes_namespace.reverse-proxy.metadata[0].name
   }
   rule {
     api_groups     = [""]
@@ -70,7 +65,7 @@ resource "kubernetes_role" "ha_tokens_reader" {
 resource "kubernetes_role_binding" "ha_tokens_reader" {
   metadata {
     name      = "ha-tokens-reader"
-    namespace = kubernetes_namespace.openclaw.metadata[0].name
+    namespace = kubernetes_namespace.reverse-proxy.metadata[0].name
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
@@ -83,7 +78,7 @@ resource "kubernetes_role_binding" "ha_tokens_reader" {
     api_group = "rbac.authorization.k8s.io"
   }
   # emo's default kubeconfig is this ServiceAccount (stacks/chrome-service/rbac.tf),
-  # not his OIDC identity, so agent sessions on the devvm never hold the group
+  # not their OIDC identity, so agent sessions on the devvm never hold the group
   # above: the OIDC login needs a browser and expires. Without this subject
   # `homelab ha token` returned 403 in every agent session, and scripts that
   # ignored the exit code sent an empty Bearer token, which ha-sofia raised as

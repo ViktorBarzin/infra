@@ -2,8 +2,8 @@
 
 The drill breaks the home router on purpose, so what must never regress is
 that it puts things back: the drill's own revert, the per-case timer when the
-drill dies, the refusal to start on an unhealthy router or beside another
-drill, and the window around CI's hourly provision run.
+drill dies, and the refusal to start on an unhealthy router or beside another
+drill.
 
 The tests run the real script under dash with stand-ins for GL's kmwan
 helpers, iptables, ip, uci, ubus, dig, conntrack and start-stop-daemon. A
@@ -93,9 +93,7 @@ echo $! >"$pf"
             "AGH_MARK": str(tmp / "agh-failover"),
             "KMWAN": str(self.kmwan),
             "KMWAN_LIB": str(lib),
-            # No quiet window, short cases.
-            "QUIET_FROM": "99999",
-            "QUIET_TO": "99999",
+            # Short cases.
             "BASELINE": "0",
             "SETTLE": "0",
             "RECOVER_WAIT": "4",
@@ -130,22 +128,6 @@ echo $! >"$pf"
 @pytest.fixture
 def router(tmp_path: Path) -> Router:
     return Router(tmp_path)
-
-
-@pytest.mark.parametrize(
-    ("minute", "length", "wait"),
-    [
-        (10, 60, 0),  # :10-:11, clear
-        (10, 180, 1020),  # :10-:13 touches :12, wait to :27
-        (20, 60, 420),  # inside the window
-        (30, 600, 0),  # :30-:40
-        (50, 1800, 2220),  # :50-:20 next hour, wait to :27 next hour
-    ],
-)
-def test_quiet_window_around_ci_provision(router: Router, minute: int, length: int, wait: int) -> None:
-    t = 3600 * 500_000 + minute * 60
-    out = router.run("quiet-wait", str(t), str(length), env={"QUIET_FROM": "720", "QUIET_TO": "1560"})
-    assert out.stdout.strip() == str(wait)
 
 
 def test_revert_and_verify_are_no_ops_on_a_healthy_router(router: Router) -> None:

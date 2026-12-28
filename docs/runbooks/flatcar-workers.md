@@ -6,8 +6,8 @@ Stack: `stacks/k8s-flatcar-workers`. Pilot: `k8s-node6` (VMID 206, 10.0.20.106),
 
 | Disk | Storage | Holds |
 |---|---|---|
-| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | Flatcar (A/B `/usr`), `/etc`, kubelet state, containerd metadata and content store |
-| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted at the containerd snapshotter root, `/var/lib/kubelet/pods` and `/var/log/pods` |
+| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads in many small pieces: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, the runtime's per-container records |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths |
 
 The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
 
@@ -16,6 +16,18 @@ The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB).
 - **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
 - **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
 - **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+
+## SSD writes
+
+The SSD holds every Flatcar worker's OS, so a worker writes there only what a boot reads back in many small pieces: the runtime's per-container records and the kubelet's state. They change only when a container starts or stops, and with the ext4 journal commits their fsyncs force they come to ~1 KiB/s on a quiet node and 14-40 KiB/s, over 30 minutes, on one taking many pods (most of it ext4 journal commits). Everything else goes to the HDD through `local.data_binds`.
+
+- **containerd's database is on the HDD.** It took about 38 KB of writes per transaction (bbolt rewrites each changed page's path to the root), most of what reached the SSD. containerd reads it at start, so `containerd-prefetch` (an `ExecStartPre`) reads it and the snapshotter's database whole first: a few large HDD reads instead of thousands of 4 KiB ones, which is what slowed the Ubuntu nodes' containerd to minutes at a host restart.
+- **The content store is on the HDD too.** Pulled layers land there before unpack. Its ~100 small manifests and configs cost containerd a few hundred small HDD reads at start; reading them first saves nothing. To trade those reads for SSD writes again, drop `containerd-content` from `data_binds`.
+
+- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would.
+- **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
+- **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./]`, so the mount unit name needs no escaping.
+- **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
 
 ## Build a worker
 
@@ -77,3 +89,5 @@ The k8s-version-upgrade chain leaves Flatcar workers out (they have no apt), so 
 | `systemctl reboot` to Ready, drained node | 68 s, of which about 41 s is the kubelet's graceful shutdown |
 | Rebuild, apply to Ready | 139 s |
 | Ubuntu worker on the HDD, for comparison | the kernel starts 72 s after power-on (a clone of k8s-node5, 2026-12-28) |
+| Cold power-on to Ready with containerd's database on the HDD | 35 s, 1,064 HDD reads before Ready (34 s and 1,412 with it on the SSD) |
+| SSD writes, freshly built node, 30 min | 14 KiB/s with containerd's database on the HDD (2,318 transactions); 50 KiB/s with it on the SSD (1,817 transactions); before any bind, 30 KiB/s plus 1.6 times every pulled byte |

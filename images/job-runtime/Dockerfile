@@ -6,7 +6,7 @@
 # majors open a pull request); other pins change deliberately.
 FROM python:3.15-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 
-# postgresql-client: net-worth-to-ha (wealthfolio) reads the wealthfolio_sync DB
+# postgresql-client: the wealthfolio chain (pg-sync sidecar) writes and reads the wealthfolio_sync DB
 # android-tools (adb): projector-logcat streams the London projector's logcat
 RUN apk add --no-cache curl jq sqlite openssh-client postgresql-client android-tools
 

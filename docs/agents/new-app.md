@@ -1,12 +1,12 @@
 # New first-party app
 
-New apps use the default stack from ADR-0001 (app-kit `docs/adr/0001-default-app-stack.md`):
+New apps use the default stack from ADR-0001 (app-stack `docs/adr/0001-default-app-stack.md`):
 TanStack Start on Bun, Drizzle on the shared CNPG Postgres, sign-in through
 an Authentik OAuth2 application. On the infra side one module call deploys
 it: `modules/kubernetes/tanstack_app` (README there). `stacks/tasks` is the
 reference caller.
 
-The app's own code starts from the app template (app-kit `template/`, later
+The app's own code starts from the app template (app-stack `template/`, later
 exported to `viktor/app-template`), whose `docs/new-app.md` covers the app
 side. This page is the infra half.
 
@@ -144,7 +144,7 @@ label, or with a value that is not one of the three, and exits non-zero.
 Since 2026-11-14 a non-admin's new app goes on **Cloud**, not through this
 page: `cloud new <app>` creates the repo from the template, a Project with a
 Postgres and the App, and a push deploys it. The guide is
-`~/code/app-kit/docs/stack.md`, "Running on Cloud"; Cloud's side is
+`~/code/app-stack/docs/stack.md`, "Running on Cloud"; Cloud's side is
 `docs/architecture/cloud.md`. The rest of this section describes the infra
 path that emo's apps from before that date still use.
 

@@ -293,7 +293,6 @@ Woodpecker is **deploy + cluster-touching steps only**:
 | provision-user | `.woodpecker/provision-user.yml` | Add namespace-owner user from Vault spec |
 | registry-config-sync | `.woodpecker/registry-config-sync.yml` | SCP `modules/docker-registry/*` → `10.0.20.10` on change |
 | pve-nfs-exports-sync | `.woodpecker/pve-nfs-exports-sync.yml` | Sync `scripts/pve-nfs-exports` → `/etc/exports` on PVE |
-| router-provision | `.woodpecker/router-provision.yml` | Runs `scripts/sofia-flint/provision.sh` and `scripts/london-flint/provision.sh` over SSH, hourly (Woodpecker cron `router-provision`, `17 * * * *`, repo 1), so a GL firmware upgrade or reset is repaired within the hour. Both scripts are idempotent and only warn on settings a web UI owns. `scripts/ci/router-provision.sh` pushes status, `changed:` counts (hourly runs only) and `WARNING` counts to the Pushgateway, job `router-provision`; alerts `RouterProvisionFailing`, `Stale`, `Reverted`, `Warnings`. Since 2026-12-19 |
 | postmortem-todos | `.woodpecker/postmortem-todos.yml` | Auto-resolve safe TODOs from new post-mortems |
 | k8s-portal | `.woodpecker/k8s-portal.yml` | Path-filtered deploy for the portal |
 | breakglass-infra-ci | `.woodpecker/breakglass-infra-ci.yml` | **Manual** ghcr pull-and-save of infra-ci to the registry VM |
@@ -462,8 +461,9 @@ pods from 2026-12-05.
   Woodpecker 3.x `POST /api/repos/1/cron` stores `"enabled"` as sent, so a body
   of only name, schedule and branch makes a cron that never fires (its
   `next_exec` stays put). Send `"enabled": true`, then `GET` the cron to check.
-  `router-provision` was created that way on 2026-12-19 and raised
-  `RouterProvisionStale` until it was switched on with `PATCH {"enabled":true}`.
+  The crons live in `local.woodpecker_crons` (`stacks/woodpecker/main.tf`),
+  which the `vault-woodpecker-sync` job creates or updates; a cron dropped from
+  that list stays in Woodpecker until it is deleted through the API.
 - **Locks wait, then fail** (since 2026-12-26): `scripts/tg` waits up to 10
   minutes on both tiers in CI (`TG_LOCK_TIMEOUT=10m` for the Tier-1 PG lock,
   `TG_VAULT_LOCK_WAIT=600` for the Tier-0 Vault lock a person holds; CI reads
@@ -589,7 +589,14 @@ hour later, or a Run now at once. How a run goes (`scripts/ci-run`):
    `registry-config-sync` and `postmortem-todos`, each listing its files in
    its own `.yml` as `variables.job_paths`. Their state is kept in the same
    ConfigMap as `job.<name>` (last good commit), `job.<name>.run` and
-   `job.<name>.failed`. `router-provision` keeps its own hourly cron.
+   `job.<name>.failed`.
+
+The site routers' configuration is not applied from CI. Until 2026-12-28 the
+`router-provision` pipeline ran `scripts/sofia-flint/provision.sh` and
+`scripts/london-flint/provision.sh` every hour; in its last week it repaired
+something once. An admin now runs them from the devvm with
+`homelab router apply <sofia|london|all>` (Router apply, GLOSSARY.md), and
+CI holds no router SSH key.
 
 Slack names a failed stack once, in the run where it first failed
 (`ci-run notify`); later runs that apply it again stay quiet. drift-detection
@@ -597,8 +604,8 @@ counts a Pending stack as clean (`ci-apply-marker unapplied`), since the next
 Scheduled run applies it.
 
 A bare manual run on repo 82 starts only `default.yml`: the other workflows
-that accept a bare manual run (`router-provision`, `t3-membership-sync`,
-`breakglass-infra-ci` and the four jobs) are filtered to repo 1.
+that accept a bare manual run (`t3-membership-sync`, `breakglass-infra-ci`
+and the four jobs) are filtered to repo 1.
 
 Tests: `bash scripts/ci-run.test.sh`, `python3 scripts/ci_jobs_test.py`,
 `bash scripts/ci-apply-marker.test.sh`.
@@ -808,7 +815,7 @@ type-checks, builds and pushes the image and triggers the deploy, with
 `concurrency: cancel-in-progress`. Unit, HTTP and e2e tests run before a
 change lands, as each repo's AGENTS.md says. Public repos such as
 viktor/app-template keep their test jobs, because their minutes are free.
-app-kit's `template/.github/workflows/build.yml` holds this shape, and
+app-stack's `template/.github/workflows/build.yml` holds this shape, and
 `scripts/workflows.test.ts` checks it. cloud, tv, wealth, alexa-assistant,
 trip-reel and infra-map follow it. tripit keeps its lint and CLI-test job
 (decision of 2026-09-24).
@@ -904,7 +911,7 @@ the homelab's at run time:
   `docker/setup-buildx-action` at it (`driver: remote`, `endpoint:
   tcp://buildkitd.woodpecker.svc.cluster.local:1234`) and sets no
   `cache-from`/`cache-to`; on GitHub's runners it builds on the runner's own
-  Docker Engine (see "GitHub Actions minutes"). app-kit's template has this
+  Docker Engine (see "GitHub Actions minutes"). app-stack's template has this
   shape. Before, each fallback build pulled the Actions
   cache over the home internet link and pushed it back, 1-5 minutes per
   image. Only the `run-jobs` step of Woodpecker repo 1 may connect
@@ -994,7 +1001,7 @@ Woodpecker or GitHub does not answer this check, the route logs it and
 dispatches as before.
 
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
-with it: app-kit's template (and so viktor/app-template) has no push trigger and
+with it: app-stack's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and
 prints the `woodpecker_api_token` mapping step. A repo's push starts no build
 until its Woodpecker id is in that mapping.
@@ -1037,7 +1044,7 @@ The deploy reads nothing from the repo, so it clones nothing, and the
 deploy runs one pod, the deploy step; the workspace volume starts no helper
 pod (see "Workspace volumes"). With a clone, a separate check and local-path's
 two helper pods it ran five, each costing about 1,000 disk writes on a CI
-node. The templates (`app-kit`'s
+node. The templates (`app-stack`'s
 `template/.woodpecker/deploy.yml`, exported to `app-template`, and
 `scripts/offinfra-templates/deploy.yml.tmpl`) generate this shape.
 

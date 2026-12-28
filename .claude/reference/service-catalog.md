@@ -5,7 +5,7 @@
 ## Critical - Network & Auth (Tier: core)
 | Service | Description | Stack |
 |---------|-------------|-------|
-| technitium | DNS server (10.0.20.201 = primary + 2 replicas that follow it by NOTIFY; blocking and PostgreSQL query logging on all three, replicas kept in step by `technitium-blocking-sync`; Postgres keeps 14 days, the history is in ClickHouse `netsec.technitium`, ADR-0062); external-dns for `*.viktorbarzin.lan` Ingress hosts; `internal-view-sync` (hourly octoDNS CronJob, ADR-0047) writes the whole internal `viktorbarzin.me` zone from the public Cloudflare zone | technitium |
+| technitium | DNS server (10.0.20.201 = primary + 2 replicas that follow it through the catalog zone `catalog.invalid` and NOTIFY; per-instance settings from the `technitium-config` Job, run on apply when they change; blocking and PostgreSQL query logging on all three, replicas kept in step by `technitium-blocking-sync`; Postgres keeps 14 days, the history is in ClickHouse `netsec.technitium`, ADR-0062); external-dns for `*.viktorbarzin.lan` Ingress hosts; `internal-view-sync` (hourly octoDNS CronJob, ADR-0047) writes the whole internal `viktorbarzin.me` zone from the public Cloudflare zone | technitium |
 | headscale | Tailscale control server. Policy mode `database` (env `HEADSCALE_POLICY_MODE`): the live policy is the base `stacks/headscale/acl.hujson` plus the Device roles, pushed by the Device registry (`wifi`), its only writer. The base also goes to Vault `secret/headscale` `base_policy`, and the `policy-seed` init container loads it into an empty database. Alerts `HeadscalePolicyPushStale`, `HeadscalePolicyPushFailing`, `HeadscalePolicyDrift`, `HeadscaleApiKeyExpiring`, and the negative probe `TailscaleProbeReachesApiServer`. Runbook `docs/runbooks/headscale-policy.md` | headscale |
 | breakglass | Break-glass host outside Sofia: OCI Always-Free E2.1.Micro `breakglass` (Frankfurt) running Claude Code and T3 (`https://breakglass.tail87ee0.ts.net`, Tailscale Serve, tailnet only) for user `breakglass`; reaches the Sofia LAN `192.168.1.0/24` through the Flint's subnet route on Viktor's tailscale.com tailnet, whose whole policy, settings and auth keys this stack owns. Root keys for PVE :52222 (`from="192.168.1.1"`, `playbooks/pve-host.yml` tag `breakglass-host`) and the router, iDRAC user `breakglass` (slot 3, Login + System Control). Secrets `secret/breakglass`. Daily self-test pushed to gatus on mx2 (`breakglass / daily self-test`); Loki alert `PVEsshLoginWithBreakglassHostKey`. Runbook `docs/runbooks/breakglass-host.md` | breakglass |
 | ha-fleet | Home Assistant boxes at client sites: per-site Cloudflare tunnels in any zone the fleet's one Cloudflare token (`secret/ha-fleet/_cf_seed`) reaches, at the fleet default domain (`secret/ha-fleet/_domain`) or the box's own, DNS names, site repo, HA admin and Installer logins, each site's backup key, reset token and backup store login (derived from `secret/ha-fleet-backups#master`), applied by `homelab fleet` (`docs/architecture/ha-fleet.md`); boot server is the Cloud app `fleet-boot` | ha-fleet |
@@ -35,7 +35,7 @@
 | uptime-kuma | Status monitoring | uptime-kuma |
 | crowdsec | Security/WAF (PostgreSQL backend); the home address may be banned by probing and attack scenarios, not by crawl or rate-limit scenarios or blocklists (2026-11-19); AppSec Deployment inspects requests for the Traefik bouncer (ADR-0027); `crowdsec-c2-mirror` (LB `10.0.20.212:41412`) serves `c2-block` decisions to the Sofia Flint, which rejects forwarded connections to them (network IDS phase 3; OPNsense alias `crowdsec_c2` until 2026-12-15); `crowdsec-ban-mirror` (LB `10.0.20.216:41412`) serves `ban` decisions to the Sofia Flint, the perimeter firewall (ADR-0048) | crowdsec |
 | kyverno | Policy engine | kyverno |
-| openebs-hostpath | OpenEBS LocalPV Hostpath 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes (`woodpecker.viktorbarzin.me/ci-node=true`), unprivileged, analytics off. StorageClass `ci-scratch` (reclaim Delete, WaitForFirstConsumer, `/opt/ci-scratch`) for Woodpecker workspace volumes; it makes and deletes the folders itself, so no helper pod starts. Covered by `DaemonSetMissingPods` and `PVCStuckPending` | openebs-hostpath |
+| openebs-hostpath | OpenEBS LocalPV Hostpath 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes (`woodpecker.viktorbarzin.me/ci-node=true`), unprivileged, analytics off, mounting only `/opt/ci-scratch` from the node (a post-renderer narrows the chart's whole-`/` mount). StorageClass `ci-scratch` (reclaim Delete, WaitForFirstConsumer, `/opt/ci-scratch`) for Woodpecker workspace volumes; it makes and deletes the folders itself, so no helper pod starts. Covered by `DaemonSetMissingPods` and `PVCStuckPending` | openebs-hostpath |
 | sablier | Scale-to-zero wake layer (ADR-0022): scales enrolled Deployments (label `sablier.enable=true`) 0↔1 via a vendored Traefik plugin middleware; holds the first request, parks after idle session. `sablier.sablier.svc:10000` | sablier |
 | kube-downscaler | GoKubeDownscaler 1.4.4, `deploy/go-kube-downscaler`, in restart group 1. Holds the apps of restart groups 2 and 3 at 0 through a Proxmox host restart and brings them back in waves, driven by `homelab restart check\|hold\|release\|status`. Acts only on a namespace with `downscaler/force-downtime` or a workload with a `downscaler/original-replicas` record; Terraform ignores `downscaler/*` annotations. Design `docs/architecture/restart-waves.md`, ADR-0058, spec `specs/007-restart-waves` | kube-downscaler |
 
@@ -149,7 +149,6 @@
 | health | Apple Health data dashboard (PostgreSQL) | health |
 | whisper | Wyoming Faster Whisper STT (CPU on GPU node) | whisper |
 | grampsweb | Genealogy web app (Gramps Web) | grampsweb |
-| openclaw | AI agent gateway (OpenClaw) | openclaw |
 | poison-fountain | Anti-AI scraping (tarpit + poison) | poison-fountain |
 | priority-pass | Boarding pass color transformer | priority-pass |
 | status-page | Status page | status-page |
@@ -193,7 +192,7 @@ owntracks, dawarich, tuya, meshcentral, nextcloud, actualbudget,
 forgejo, freshrss, navidrome, ollama, openwebui,
 isponsorblocktv, speedtest, freedify, rybbit, paperless,
 servarr, prowlarr, bazarr, radarr, sonarr, flaresolverr,
-jellyfin, jellyseerr, tdarr, affine, health, family, openclaw
+jellyfin, jellyseerr, tdarr, affine, health, family
 ```
 
 ### Special Subdomains

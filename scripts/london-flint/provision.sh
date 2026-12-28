@@ -7,11 +7,12 @@
 # An upgrade also drops /etc/rc.d boot links (4.11.3, 2026-12-05); this script
 # lists ours in sysupgrade.conf so the next upgrade keeps them.
 # It is idempotent: packages already present at the wanted version are left
-# alone, so a second run changes nothing. CI runs it every hour and after
-# every push that changes a file it installs (.woodpecker/router-provision.yml),
-# so an upgrade is repaired within the hour. Each line that reports a repair
-# starts with "changed:"; on an hourly run such a line means something on the
-# router had moved, and CI raises RouterProvisionReverted.
+# alone, so a second run changes nothing. Each line that reports a repair
+# starts with "changed:". Nothing runs it on a schedule (Router apply,
+# GLOSSARY.md): an admin runs it after landing a change to a file it installs
+# and after a firmware upgrade, with `homelab router apply london`, which runs
+# this file from a fresh clone of infra master with the caller's Vault token
+# and SSH key.
 #
 # It also loads the WAN brute-force bans from wan-bruteforce.sh, site-agent
 # (device roles, reservations, presence) with its Mosquitto, the BitTorrent
@@ -25,13 +26,11 @@
 # 10.0.0.0/8 rule, and one setting that does: the tunnel zone's masquerade,
 # which a firmware upgrade turned back on without the UI showing it.
 #
-# CI logs in as root with its own key, router-provision@ci (private half in
-# Vault secret/woodpecker/router_provision_ssh_key). SSH keys live in LuCI's
-# SSH-Keys page, so that line is added there, not here.
+# SSH keys live in LuCI's SSH-Keys page, not here.
 #
-# By hand, from the devvm, which reaches the router over the WireGuard tunnel:
-#   scripts/london-flint/provision.sh
-# If the tunnel is down, the router answers SSH on its LAN IPv6 address:
+# The devvm reaches the router over the WireGuard tunnel. If the tunnel is
+# down, the router answers SSH on its LAN IPv6 address; the verb always uses
+# 10.3.2.6, so run this file by hand from an up-to-date master:
 #   ROUTER=root@2a01:4b00:ab23:1200::1 SSH_OPTS="-o HostKeyAlias=10.3.2.6" scripts/london-flint/provision.sh
 #
 # What gets installed is described in docs/architecture/london-site.md
@@ -46,12 +45,18 @@ PROBE_VERSION=0.6.3
 # no noise, quality or bitrate, so it exports nothing useful.
 EXPORTER_PKGS="prometheus-node-exporter-lua prometheus-node-exporter-lua-wifi_stations prometheus-node-exporter-lua-netstat prometheus-node-exporter-lua-openwrt"
 
-# One run at a time: CI's hourly run, a run after a push and one by hand would
-# otherwise share the files in the router's /tmp. A lock older than 15
-# minutes is left over from a run that died.
+# One run at a time: two runs would otherwise share the files in the router's
+# /tmp. A lock older than 15 minutes is left over from a run that died. mkdir
+# exits 1 on a held lock; ssh exits 255 when it cannot reach the router (the
+# tunnel is down), which is a failure, not a skip.
+rc=0
 # shellcheck disable=SC2086
-ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' ||
-	{ echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0; }
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' || rc=$?
+case $rc in
+0) ;;
+1) echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0 ;;
+*) echo "ERROR: cannot reach $ROUTER over SSH (exit $rc)" >&2; exit "$rc" ;;
+esac
 
 tmp=$(mktemp -d)
 # shellcheck disable=SC2086
