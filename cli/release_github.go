@@ -25,9 +25,6 @@ func (p buildPlace) String() string {
 	return "the devvm"
 }
 
-// infraWoodpeckerRepo is ViktorBarzin/infra in Woodpecker, which runs ci-route.
-const infraWoodpeckerRepo = 1
-
 // tvBuildPlace says where the TV build should run first. GitHub's
 // workflow_dispatch builds a branch's tip, so an earlier commit builds here.
 func tvBuildPlace(o releaseOpts, target, masterTip string) (buildPlace, string) {
@@ -40,40 +37,20 @@ func tvBuildPlace(o releaseOpts, target, masterTip string) (buildPlace, string) 
 	return buildOnGitHub, "master's tip; the devvm builds it if GitHub does not take the job"
 }
 
-// tvRouteVars asks ci-route to start the TV workflow on GitHub's runners only.
-func tvRouteVars(s releaseSpec) map[string]string {
-	return map[string]string{
-		"PIPELINE":       "ci-route",
-		"ROUTE_REPO":     s.GitHubRepo,
-		"ROUTE_WORKFLOW": s.TVWorkflow,
-		"ROUTE_REF":      "master",
-		"ROUTE_FORCE":    "hosted-only",
-	}
-}
-
-// routeTVToGitHub runs ci-route and reports whether GitHub took the job. A
-// failed route step means it dispatched nothing: the minutes are at the gate,
-// GitHub refused the job, or the route itself broke. Each leaves the build to
-// the devvm, and the devvm path refuses to push a code that appeared on ghcr
+// routeTVToGitHub asks ci-route to start the TV workflow on GitHub's runners
+// only, and reports whether GitHub took the job. Any other answer means it
+// dispatched nothing: the minutes are at the gate (not-routed), GitHub
+// refused the job, or the route itself broke. Each leaves the build to the
+// devvm, and the devvm path refuses to push a code that appeared on ghcr
 // meanwhile, so a build GitHub started anyway cannot be published twice.
 func (r *releaseRun) routeTVToGitHub() bool {
-	vars := tvRouteVars(r.spec)
-	n, err := r.wp.startManualPipeline(infraWoodpeckerRepo, vars)
+	rt, err := ciRouteRequest(ciRouteAsk{Repo: "ViktorBarzin/" + r.spec.GitHubRepo, Workflow: r.spec.TVWorkflow,
+		Ref: "master", Force: "hosted-only"})
 	if err != nil {
-		r.say("could not start ci-route (%v)", err)
+		r.say("GitHub did not take the job (%v); building here", err)
 		return false
 	}
-	r.say("asked ci-route for GitHub's runners: infra pipeline %d", n)
-	p, err := r.wp.waitPipeline(infraWoodpeckerRepo, n, 8*time.Minute, r.out)
-	if err != nil {
-		r.say("ci-route pipeline %d did not finish (%v)", n, err)
-		return false
-	}
-	if p.Status != "success" {
-		r.say("GitHub did not take the job (infra pipeline %d ended %s; https://ci.viktorbarzin.me/repos/%d/pipeline/%d says why)",
-			n, p.Status, infraWoodpeckerRepo, n)
-		return false
-	}
+	r.say("asked ci-route for GitHub's runners: %s %s", r.spec.TVWorkflow, rt.outcome())
 	return true
 }
 

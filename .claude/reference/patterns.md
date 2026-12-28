@@ -47,7 +47,7 @@ Rybbit analytics injection is GONE (2026-07-17). It was briefly folded into the 
 Key files: `modules/kubernetes/anubis_instance/`, `stacks/poison-fountain/`, `stacks/cloudflared/modules/cloudflared/worker_failover.js`, `stacks/traefik/modules/traefik/main.tf`
 
 ## Terragrunt Architecture
-- Root `terragrunt.hcl`: DRY providers, backend, variable loading, `generate "tiers"` block
+- Root `terragrunt.hcl`: provider pins (each stack declares only the providers its code uses, `scripts/stack-providers`), backend, variable loading, `generate "tiers"` block
 - Each stack: `stacks/<service>/main.tf`, state at `state/stacks/<service>/terraform.tfstate`
 - Platform modules: `stacks/platform/modules/<service>/`, shared: `modules/kubernetes/`
 - Run it through `scripts/tg` or `homelab tf`, never bare `terragrunt`. Syntax: `--non-interactive`, `run --all -- <command>` (not `run-all`)

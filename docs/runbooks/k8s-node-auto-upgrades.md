@@ -194,7 +194,7 @@ ansible-playbook -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml --tags
 ssh wizard@<node-ip> 'systemctl is-enabled apt-daily-upgrade.timer; apt-mark showhold; sudo unattended-upgrade --dry-run 2>&1 | tail -3'
 ```
 
-Why cloud-init is disabled after the first boot: k8s-node4 and k8s-node5 were bootstrapped on 2026-05-26 from hand-made Proxmox snippets whose runcmd uninstalled unattended-upgrades, reset `/etc/containerd/config.toml` and restarted containerd. cloud-init re-runs the runcmd whenever Proxmox issues a new instance-id, which it did on node5 on 2026-07-18 and 2026-07-28, and that undid a hand fix from June. node4's snippet is now managed by `playbooks/pve-host.yml` (tag `snippets`, files in `playbooks/files/pve/snippets/`) and keeps only the identity settings, and node5 is a Flatcar worker since 2026-12-28; the originals are kept next to them on the host as timestamped backups. With cloud-init disabled, a disk grown in Proxmox is not auto-extended at boot: run `sudo growpart /dev/sda 1 && sudo resize2fs /dev/sda1` on the node.
+Why cloud-init is disabled after the first boot: k8s-node4 and k8s-node5 were bootstrapped on 2026-05-26 from hand-made Proxmox snippets whose runcmd uninstalled unattended-upgrades, reset `/etc/containerd/config.toml` and restarted containerd. cloud-init re-runs the runcmd whenever Proxmox issues a new instance-id, which it did on node5 on 2026-07-18 and 2026-07-28, and that undid a hand fix from June. both nodes are Flatcar workers since 2026-12-28 (node5) and 2026-12-29 (node4), and their snippets are gone; the originals are kept next to them on the host as timestamped backups. With cloud-init disabled, a disk grown in Proxmox is not auto-extended at boot: run `sudo growpart /dev/sda 1 && sudo resize2fs /dev/sda1` on the node.
 
 ### Roll back a bad apt upgrade
 1. Identify the package(s) that broke things from `/var/log/apt/history.log` on the affected node.
@@ -264,7 +264,6 @@ Measured 2026-10-19 on a manual reboot of k8s-node5 (cordon, then `systemctl reb
 | Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Cloud-init for new nodes | `infra/modules/create-template-vm/cloud_init.yaml` |
 | unattended-upgrades config on running nodes | `infra/playbooks/k8s-node-tuning.yml` (tags `patching`, `cloudinit`) |
-| node4 Proxmox snippet | `infra/playbooks/pve-host.yml` (tag `snippets`) |
 | Slack webhook | Vault `secret/kured` → `slack_kured_webhook` (ExternalSecret `kured/kured-notify`) |
 | Post-mortem | `infra/docs/post-mortems/2026-03-16-kured-containerd-cascade-outage.html` |
 | Architecture doc | `infra/docs/architecture/automated-upgrades.md` (OS section) |

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -18,8 +21,18 @@ import (
 //
 // `ci watch` follows that record when ci-route builds the repo (listed, and
 // not in its dry run); otherwise it watches the Woodpecker pipeline as before.
+// Its POST /route starts a workflow at a ref's tip on request: `homelab deploy
+// tv` asks it for tv's android.yml and server-image.yml.
 
 const ciRouteDefaultURL = "https://ci-route.viktorbarzin.me"
+
+// ciRouteURL is the service's address; HOMELAB_CI_ROUTE_URL overrides it.
+func ciRouteURL() string {
+	if base := firstEnv("HOMELAB_CI_ROUTE_URL"); base != "" {
+		return base
+	}
+	return ciRouteDefaultURL
+}
 
 type ciRouteRun struct {
 	ID         int64  `json:"id"`
@@ -57,13 +70,9 @@ type ciRouteRecord struct {
 
 // ciRouteLookup reads ci-route's record of a commit. repo is Forgejo's owner/name.
 func ciRouteLookup(repo, sha string) (ciRouteRecord, error) {
-	base := firstEnv("HOMELAB_CI_ROUTE_URL")
-	if base == "" {
-		base = ciRouteDefaultURL
-	}
 	var rec ciRouteRecord
 	q := url.Values{"repo": {repo}, "sha": {sha}}
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Get(base + "/routes?" + q.Encode())
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Get(ciRouteURL() + "/routes?" + q.Encode())
 	if err != nil {
 		return rec, err
 	}
@@ -72,6 +81,91 @@ func ciRouteLookup(repo, sha string) (ciRouteRecord, error) {
 		return rec, fmt.Errorf("ci-route answered HTTP %d for %s %s", resp.StatusCode, repo, short(sha))
 	}
 	return rec, json.NewDecoder(resp.Body).Decode(&rec)
+}
+
+// ciRouteAsk is the body of POST /route.
+type ciRouteAsk struct {
+	Repo     string `json:"repo"`     // GitHub owner/name
+	Workflow string `json:"workflow"` // a file in .github/workflows
+	Ref      string `json:"ref"`      // the branch whose tip builds
+	Force    string `json:"force"`    // "", "homelab", "hosted" or "hosted-only"
+}
+
+// ciRouteWait bounds POST /route. ci-route answers when the route is done,
+// or after 15 minutes with the route still queued behind another of the same
+// repo, workflow, ref and force.
+const ciRouteWait = 16 * time.Minute
+
+// ciRouteToken is the bearer POST /route needs: HOMELAB_CI_ROUTE_TOKEN, else
+// Vault secret/ci-route api_token.
+func ciRouteToken() (string, error) {
+	if t := firstEnv("HOMELAB_CI_ROUTE_TOKEN"); t != "" {
+		return t, nil
+	}
+	ensureVaultAddr()
+	cmd := exec.Command("vault", "kv", "get", "-field=api_token", "secret/ci-route")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if t := strings.TrimSpace(string(out)); err == nil && t != "" {
+		return t, nil
+	}
+	msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+	return "", fmt.Errorf("cannot read Vault secret/ci-route api_token (%s); run `vault login -method=oidc`, or ask an admin for read on it", msg)
+}
+
+// ciRouteRequest asks ci-route to start a workflow at the ref's tip and
+// returns its route once ci-route has routed it. err is set when no build
+// started; it carries the route's result and ci-route's detail.
+func ciRouteRequest(ask ciRouteAsk) (ciRouteRoute, error) {
+	var rt ciRouteRoute
+	token, err := ciRouteToken()
+	if err != nil {
+		return rt, err
+	}
+	body, err := json.Marshal(ask)
+	if err != nil {
+		return rt, err
+	}
+	req, err := http.NewRequest(http.MethodPost, ciRouteURL()+"/route", bytes.NewReader(body))
+	if err != nil {
+		return rt, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: ciRouteWait}).Do(req)
+	if err != nil {
+		return rt, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return rt, fmt.Errorf("ci-route answered HTTP %d to POST /route for %s: %s", resp.StatusCode, ask.Workflow, strings.TrimSpace(string(msg)))
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rt); err != nil {
+		return rt, fmt.Errorf("ci-route's answer to POST /route for %s: %w", ask.Workflow, err)
+	}
+	switch rt.Result {
+	case "hosted", "homelab", "already-building":
+		return rt, nil
+	}
+	return rt, fmt.Errorf("ci-route did not start %s: %s", ask.Workflow, rt.outcome())
+}
+
+// outcome is a route's result for a person: the result, or the state while
+// it has none, then ci-route's detail and the GitHub run once known.
+func (r ciRouteRoute) outcome() string {
+	s := r.Result
+	if s == "" {
+		s = r.State
+	}
+	if r.Detail != "" {
+		s += ": " + r.Detail
+	}
+	if r.Run != nil && r.Run.URL != "" {
+		s += " " + r.Run.URL
+	}
+	return s
 }
 
 // ciRouteVerdict reads one look at the record. done is true when nothing more
