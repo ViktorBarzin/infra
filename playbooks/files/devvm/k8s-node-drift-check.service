@@ -20,4 +20,6 @@ StandardError=journal
 SuccessExitStatus=0 1 2
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=20min
+# Covers the script's 1800 s ansible cap plus 300 s for the kubelet half, with
+# room to push metrics; stays under the hourly timer.
+TimeoutStartSec=40min

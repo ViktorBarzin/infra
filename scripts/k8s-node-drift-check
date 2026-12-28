@@ -89,8 +89,16 @@ fi
 # has. Parsed from PLAY RECAP rather than from task output, because the recap is
 # the one line per host whose format ansible has kept stable.
 
+# The cap is 1800 s. It was 900 s until 2026-12-28, when the playbook had grown
+# (the boot-path and GPU-driver plays of 2026-12-26/27, `serial: 1`) until a
+# full --check took 10 to 14.5 min on a quiet hour, and the 15:02, 16:05 and
+# 17:12 UTC runs that day were killed at exactly 15 min (rc=124, no PLAY RECAP),
+# which reads as "could not check" and fired K8sNodeDriftCheckFailing. 1800 s
+# is twice the slowest finished run. It and the kubelet half's 300 s must stay
+# inside TimeoutStartSec in playbooks/files/devvm/k8s-node-drift-check.service
+# (40 min), and the run inside the hourly timer.
 log "--- ansible-playbook --check --diff (six nodes) ---"
-ANSIBLE_FORCE_COLOR=0 timeout 900 ansible-playbook \
+ANSIBLE_FORCE_COLOR=0 timeout 1800 ansible-playbook \
   -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml \
   --check --diff > "$RECAP_FILE" 2>&1
 ANSIBLE_RC=$?
