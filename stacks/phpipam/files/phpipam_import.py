@@ -56,6 +56,9 @@ from dataclasses import dataclass, field
 
 ZONE = "viktorbarzin.lan"
 TTL = 300
+# The replicas copy only the zones in Technitium's catalog zone, so a zone this
+# job creates joins it. The name is stacks/technitium config.tf local.catalog_zone.
+CATALOG = "catalog.invalid"
 # Technitium record comment marking records this job owns outside the site
 # ranges (hand-row names), so a renamed or deleted hand row can be cleaned up.
 COMMENT = "phpipam"
@@ -1430,7 +1433,7 @@ def sync_ptrs(tech: Technitium, zones: set[str], rev: str, want: dict[str, str],
     """Make the PTR records of reverse zone `rev` exactly `want` (owner -> target); add_only deletes nothing."""
     if rev not in zones:
         print(f"  creating reverse zone {rev}")
-        tech.write("/api/zones/create", zone=rev, type="Primary")
+        tech.write("/api/zones/create", zone=rev, type="Primary", catalog=CATALOG)
         current: dict[str, set[str]] = {}
     else:
         current = tech.ptrs(rev)
