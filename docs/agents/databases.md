@@ -92,6 +92,28 @@ To give Projects more, raise `max_connections` together with the primary's memor
 
 **Per-Project limits.** `temp_file_limit` is superuser-only, so `cloud_provisioner` sets it on Project roles through its SET grant, and a Project role cannot lift it. `statement_timeout` and `idle_in_transaction_session_timeout` can be set per role too, but any role can change them in its own session, so for a Project they are defaults, not limits.
 
+## Idle connections and Authentik's reserved slots
+
+There is no shared pooler (Viktor, 2026-12-27: it saved memory, not disk operations, and any app could take Authentik's slots). Each app closes the connections it leaves idle, because an idle backend still costs the primary about 2 MiB, Authentik's about 9:
+
+| App | Setting | Where |
+|---|---|---|
+| app-kit apps | `@viktorbarzin/pg` 1.3.0 or later: a pool connection idle 30 s closes; the realtime LISTEN client stays | each app's `package.json` |
+| tv | postgres.js `min` 0, `idle_timeout` 30 s (`POOL_MIN`) | tv `server/packages/data/src/pg.ts` |
+| langfuse | Prisma `connection_limit=3` per pod (`postgresql.args`, rendered as `DATABASE_ARGS`); Prisma's default was 17 per pod | `stacks/langfuse/values.yaml` |
+| forgejo | `MAX_IDLE_CONNS=2`, `CONN_MAX_IDLETIME=60s` | `stacks/forgejo/main.tf` |
+| trading | SQLAlchemy `pool_size=1` per engine; overflow connections close on return | trading `shared/db.py` |
+
+CrowdSec (Go keeps 2 idle per pool and has no setting for it) and claude_memory (keeps 2 warm on purpose: a new backend's first plans cost it 0.8-2 s) keep theirs.
+
+**At the next planned Postgres restart** (Viktor's decision, 2026-12-28): reserve 20 slots for Authentik. Sign-in is the gate to every service, and today any role can take the last free slots. Add `reserved_connections: "20"` next to `max_connections` in the `pg-cluster-v18` spec in `stacks/dbaas/modules/dbaas/main.tf` (bump `pg_params` in `null_resource.pg_cluster_v18`), and run once on the primary:
+
+```sql
+GRANT pg_use_reserved_connections TO authentik;
+```
+
+`reserved_connections` (PostgreSQL 16+) has postmaster context, so it takes a rolling restart with a switchover, and a switchover briefly breaks Authentik's sign-in; do it in a maintenance window, not alone. CNPG 1.30.2 neither fixes nor blocks the parameter. After it, roles without the grant can open 400 - 3 - 20 = 377 connections; `authentik` can also use the 20. The role has no CONNECTION LIMIT, and both PgBouncer and the direct path log in as it. Check: `SHOW reserved_connections;` reads 20, and `SELECT pg_has_role('authentik', 'pg_use_reserved_connections', 'member');` reads `t`.
+
 ## ha-london's history database
 
 `ha_london` (`stacks/dbaas/modules/dbaas/ha_london_db.tf`, since 2026-11-28) is the recorder database of the London Home Assistant Pi, which connects from London through `postgresql-lb` (10.0.20.200:5432). Its role is static, not a Vault static role: the Pi keeps the URL in its own `secrets.yaml` and cannot follow the Tuesday rotation. The password is Vault `secret/viktor` `pg_ha_london_password`, read ephemerally. After changing it, increment `password_version` in `ha_london_db.tf` and apply `dbaas`, which re-runs the provisioner; then the Pi's `secrets.yaml` needs the new value. CONNECTION LIMIT 20, CONNECT revoked from PUBLIC. The CNPG query `ha_london_recorder` exports `cnpg_ha_london_recorder_age_seconds`. Operation and rollback: `docs/architecture/london-site.md`, "History (recorder)".

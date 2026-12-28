@@ -166,6 +166,11 @@ postgresql:
     existingSecret: ${db_secret}
     secretKeys:
       userPasswordKey: password
+  # Rendered as DATABASE_ARGS, which the web and worker entrypoints append to
+  # the URL they build. Prisma's default pool is 2 x CPUs + 1 = 17 per pod
+  # here, and its idle connections stayed open for hours on the shared
+  # cluster; 3 per pod caps web plus worker at 6.
+  args: "connection_limit=3"
   migration:
     autoMigrate: true
 

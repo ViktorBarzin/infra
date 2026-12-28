@@ -309,7 +309,7 @@ resource "kubernetes_deployment" "forgejo" {
           # that also broke the other seven apps. The same storm OOMKilled the
           # pod at 07:02Z, and while it was down Woodpecker lost a real
           # terraform apply (could not read the pipeline definition).
-          # Capping forgejo at 25 open / 10 idle means forgejo can never
+          # Capping forgejo at 25 open connections means forgejo can never
           # monopolise the pool: under a future storm its requests QUEUE for a
           # free connection (Go database/sql blocks up to the request context
           # deadline) instead of erroring 1040, and >=55 connections stay
@@ -350,9 +350,16 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__database__MAX_OPEN_CONNS"
             value = "25"
           }
+          # Idle connections: keep 2 and close any idle for 60 s, so a quiet
+          # Forgejo gives the shared Postgres its connections back (each costs
+          # the primary a few MiB). A burst still opens up to MAX_OPEN_CONNS.
           env {
             name  = "FORGEJO__database__MAX_IDLE_CONNS"
-            value = "10"
+            value = "2"
+          }
+          env {
+            name  = "FORGEJO__database__CONN_MAX_IDLETIME"
+            value = "60s"
           }
           env {
             name  = "FORGEJO__database__CONN_MAX_LIFETIME"
