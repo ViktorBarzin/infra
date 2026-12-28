@@ -604,7 +604,7 @@ resource "kubernetes_config_map" "agh_pull" {
   }
   data = {
     "agh_pull.py" = file("${path.module}/files/agh_pull.py")
-    # The Sofia Flint's host key, the line CI's router provision pins.
+    # The Sofia Flint's host key, from the repo's pinned router host keys.
     "known_hosts" = join("\n", [for l in split("\n", file("${path.module}/../../scripts/ci/router-known-hosts")) : l if startswith(l, "192.168.1.1 ")])
   }
 }

@@ -184,12 +184,12 @@ forward slots, so the home had no DNS although the Flint's WAN was up. Since
 then the Flint answers every household lookup itself with GL's built-in
 AdGuard Home (AGH) 0.107.73, and only homelab names go to Technitium.
 
-How it is set up (all by `scripts/sofia-flint/provision.sh`, which CI runs
-hourly):
+How it is set up (all by `scripts/sofia-flint/provision.sh`, which an admin
+runs with `homelab router apply sofia`):
 
 - **AGH settings** are `scripts/sofia-flint/sofia-agh.yaml`, installed as
   `/etc/AdGuardHome/config.yaml`. A change in AGH's own web UI is put back on
-  the next run (a `changed:` line, so `RouterProvisionReverted` fires). No rate
+  the next router apply (a `changed:` line in its summary). No rate
   limit (the default 20 per second per /24 would drop the household, which all
   shares 192.168.1.0/24). AAAA answers are off, as dnsmasq's `filter_aaaa` had
   them: the household has no IPv6.

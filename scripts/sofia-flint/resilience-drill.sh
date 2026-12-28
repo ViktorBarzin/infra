@@ -44,10 +44,6 @@ RECOVER_WAIT=${RECOVER_WAIT:-120}
 KILL_PHASE=${KILL_PHASE:-120}
 FAILOVER_WAIT=${FAILOVER_WAIT:-90}
 FAILBACK_WAIT=${FAILBACK_WAIT:-240}
-# CI's hourly router-provision run starts at :17 UTC and can reload the
-# firewall and dnsmasq; no case may overlap minutes :12 to :25.
-QUIET_FROM=${QUIET_FROM:-720}
-QUIET_TO=${QUIET_TO:-1560}
 DRY=0
 
 now() { date +%s; }
@@ -84,8 +80,7 @@ set_agh_true() {
 	ubus call gl-session call '{"module":"adguardhome","func":"set_config","params":{"enabled":true,"dns_enabled":true}}' >/dev/null
 }
 
-# Minimum length of each case in the worst case, for the quiet-window check
-# and the dead-man: change + revert wait + settle (+ kill and failover phases).
+# Minimum length of each case in the worst case, for the dead-man: change + revert wait + settle (+ kill and failover phases).
 case_max() {
 	case "$1" in
 	a1-cut) echo $((A1_SECS + RECOVER_WAIT + SETTLE)) ;;
@@ -96,23 +91,6 @@ case_max() {
 	esac
 }
 
-# Seconds to wait before a span of LEN seconds starting at T stays clear of
-# the quiet window in this hour and the next; 0 if it is clear now.
-quiet_wait() {
-	t=$1 len=$2
-	s=$((t % 3600))
-	e=$((s + len))
-	if { [ "$s" -lt "$QUIET_TO" ] && [ "$e" -ge "$QUIET_FROM" ]; } ||
-		{ [ "$e" -ge $((QUIET_FROM + 3600)) ]; }; then
-		if [ "$s" -lt "$QUIET_TO" ]; then
-			echo $((QUIET_TO - s + 60))
-		else
-			echo $((3600 - s + QUIET_TO + 60))
-		fi
-		return
-	fi
-	echo 0
-}
 
 # ---------------------------------------------------------------- changes --
 # Each apply_* writes $D/applied.<what> BEFORE the change, so every revert
@@ -301,8 +279,8 @@ deadman_main() {
 	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then rm -rf "$LOCK"; fi
 }
 
-# Hold provision.sh's own lock while cases run, so a CI run after a push
-# skips instead of resetting the firewall mid-case. provision.sh removes a
+# Hold provision.sh's own lock while cases run, so `homelab router apply
+# sofia` skips instead of resetting the firewall mid-case. provision.sh removes a
 # lock older than 15 minutes, so keep it fresh.
 take_provlock() {
 	i=0
@@ -498,12 +476,7 @@ run_main() {
 	CASE=-
 	echo $$ >"$LOCK/pid"
 	total=$(plan_total)
-	w=$(quiet_wait "$(now)" "$total")
-	if [ "$w" -gt 0 ]; then
-		log - wait secs="$w" reason=ci-provision-window
-		sleep_until $(($(now) + w))
-	fi
-	# Re-check after the wait: the router must be healthy before anything breaks.
+	# The router must be healthy before anything breaks.
 	if p=$(problems); then :; else
 		log - abort reason=not-healthy-before-start problems="$(echo "$p" | tr ' ' ,)"
 		rm -rf "$LOCK"
@@ -529,15 +502,6 @@ run_main() {
 		if [ $(($(now) + $(case_max "$c"))) -gt "$deadline" ]; then
 			log "$c" skip reason=past-deadman
 			continue
-		fi
-		w=$(quiet_wait "$(now)" "$(case_max "$c")")
-		if [ "$w" -gt 0 ]; then
-			if [ $(($(now) + w + $(case_max "$c"))) -gt "$deadline" ]; then
-				log "$c" skip reason=quiet-window-past-deadman
-				continue
-			fi
-			log "$c" wait secs="$w" reason=ci-provision-window
-			while [ "$w" -gt 0 ]; do keep_provlock; sleep 5; w=$((w - 5)); done
 		fi
 		if ! run_case "$c"; then
 			log "$c" abort reason=revert-not-verified-or-aborted
@@ -615,11 +579,10 @@ start() {
 	CASES=$(echo "$CASES" | tr -s ' ' | sed 's/^ //; s/ $//')
 	take_lock || return 1
 	total=$(plan_total)
-	w=$(quiet_wait "$(now)" "$total")
 	if [ "$DRY" = 1 ]; then
 		rm -rf "$LOCK"
 		echo "plan: $CASES"
-		echo "worst case $total s; quiet-window wait now: $w s (no case may overlap :$((QUIET_FROM / 60))-:$((QUIET_TO / 60 - 1)) UTC)"
+		echo "worst case $total s"
 		echo "dead-man: start + $((total + 180)) s reverts everything still applied"
 		if hp=$(problems); then hp=ok; else hp="problems:$hp"; fi
 		echo "health now: $hp"
@@ -678,7 +641,6 @@ verify)
 		exit 1
 	fi
 	;;
-quiet-wait) quiet_wait "${2:-$(now)}" "${3:-0}" ;;
 status)
 	[ -f "$LOG" ] && tail -n 20 "$LOG"
 	for f in "$D"/*.pid; do [ -e "$f" ] && echo "$(basename "$f") $(cat "$f") $(kill -0 "$(cat "$f")" 2>/dev/null && echo alive || echo gone)"; done
