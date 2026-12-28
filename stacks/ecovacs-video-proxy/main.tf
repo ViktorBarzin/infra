@@ -170,8 +170,9 @@ resource "kubernetes_deployment" "this" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].replicas,                       # set by HA London
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].replicas,                                                                 # set by HA London
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
 }

@@ -206,11 +206,16 @@ out=$(NIGHTLY_CHAIN_DOW=3 API_DOWN=1 run_chain)
 grep -q 'create job' "$CALLS" && bad "created Jobs with the API down" || ok "API down: no dumps"
 grep -q 'systemctl start --wait daily-backup' "$CALLS" && ok "API down: host backups still run" || bad "api down host: $(cat "$CALLS")"
 [ "$(tail -1 <<<"$out")" = "rc=1" ] && ok "API down counts as a failed night" || bad "api down rc: $out"
+grep -q 'nightly_chain_api_up 0' "$WORK_METRICS" && ok "API down is reported" || bad "api down metric: $(cat "$WORK_METRICS")"
 
 out=$(NIGHTLY_CHAIN_DOW=3 API_SLOW=2 run_chain)
 grep -q 'create job -n dbaas postgresql-backup' "$CALLS" && ok "API slow at start: dumps run once it answers" || bad "api slow: no dumps: $out"
 [ "$(grep -c 'get --raw /readyz' "$CALLS")" = 3 ] && ok "API slow: checked until ready" || bad "api slow probes: $(grep -c readyz "$CALLS")"
 [ "$(tail -1 <<<"$out")" = "rc=0" ] && ok "API slow at start is not a failed night" || bad "api slow rc: $out"
+# The Pushgateway keeps the last value pushed, so a night whose API answers
+# must push 1, or the 0 of an earlier night stays (2026-12-28 showed 0 after
+# a good start, left from 12-27).
+grep -q 'nightly_chain_api_up 1' "$WORK_METRICS" && ok "API up is reported" || bad "api up metric: $(cat "$WORK_METRICS")"
 
 out=$(NIGHTLY_CHAIN_DOW=3 run_chain --only backup-etcd,daily-backup)
 grep -q 'postgresql-backup' "$CALLS" && bad "--only ran another dump" || ok "--only limits the dumps"

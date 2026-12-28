@@ -200,7 +200,8 @@ To test the Synology copy on another day, run `systemctl start immich-synology-p
 template with `SOURCE=synology` added to the `restore` container's env
 (`kubectl -n immich get cronjob postgresql-restore-test -o json`, edit, `kubectl create -f -`).
 A failed run leaves its log in the Job until the next run replaces it; the
-scratch volume is deleted with the pod.
+scratch volume, on the Delete-reclaim class `proxmox-lvm-encrypted-sas-scratch`,
+is deleted with the pod, LV included.
 
 ## Restore test (2026-10-20)
 

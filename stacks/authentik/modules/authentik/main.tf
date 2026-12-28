@@ -1,4 +1,7 @@
 variable "tls_secret_name" {}
+# The primary of the shared CNPG cluster: PgBouncer's server and the
+# direct path for the sessions a transaction pool cannot carry.
+variable "postgresql_host" { type = string }
 variable "postgres_password" {
   type      = string
   sensitive = true
@@ -123,10 +126,12 @@ resource "helm_release" "authentik" {
   cleanup_on_fail = true
   timeout         = 6000
 
-  # file(), not templatefile(): values.yaml has no template expressions, and
+  # templatefile() with one plain input. Never pass a sensitive value here:
   # templatefile() with the sensitive Vault inputs failed the 2026.8.5 apply
   # with "function returned an inconsistent result" (pipeline #2812).
-  values = [file("${path.module}/values.yaml")]
+  values = [templatefile("${path.module}/values.yaml", {
+    postgresql_host = var.postgresql_host
+  })]
 }
 
 

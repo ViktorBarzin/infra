@@ -1,6 +1,6 @@
 # ADR-0065: The service dependency graph comes from drift-detection and reaches agents unasked
 
-- Status: proposed
+- Status: accepted (2026-12-28; the hook part stays off, see Rollout)
 - Date: 2026-12-27
 - Related: ADR-0014 (Goldmane edges), ADR-0058 (restart groups), `.woodpecker/drift-detection.yml`, `stacks/goldmane-edge-aggregator`, `scripts/workstation/agent-hooks/`, `GLOSSARY.md` (Service dependency graph)
 
@@ -15,7 +15,7 @@ Agents answer "what breaks if X goes down" by reading prose in `.claude/referenc
 - **Edge Drift is drift.** A Declared Edge with no Live Edge, or the reverse, goes into the nightly drift report and alerts through the existing `DriftUnaddressed` path. Observed Edges never count as Edge Drift.
 - **Storage** is a second table in the `goldmane_edges` database. `homelab edges --dependents <service>` merges the three kinds, and the aggregator serves the merged graph as JSON on an internal-only endpoint.
 - **Delivery needs no action from the agent.** A PreToolUse hook on mutating commands (tg/homelab tf apply|destroy, kubectl delete|rollout restart|scale|drain|cordon, helm, homelab restart/maintenance) adds the target's direct Dependents with their edge kind, a count of second-hop Dependents and the graph's age. It informs and never blocks. It fetches the graph on demand with a conditional request and keeps the last copy, so it costs nothing while the graph is unchanged and still answers when pg-cluster or the endpoint is down. No timer runs on the devvm. claude-agent-service adds one hop in both directions to the alert-fixer prompt; issue-responder and post-mortem get the graph through their agent definitions and the hook. Pi gets no hook: its PreToolUse path can only block.
-- **Rollout is gated by an eval.** 20 blast-radius questions from past post-mortems, a blind agent with and without the graph. The hook ships only if the graph answers at least 4 more correctly; otherwise only `homelab edges --dependents` stays.
+- **Rollout is gated by an eval.** 20 blast-radius questions from past post-mortems, a blind agent with and without the graph. The hook ships only if the graph answers at least 4 more correctly; otherwise only `homelab edges --dependents` stays. The 2026-12-28 run scored 4 correct with the graph and 6 without, and 4 against 4 after the graph fix (`docs/benchmarks/service-graph-eval/verdict.md`), so the hook is off and the CLI and the alert-fixer prompt section ship.
 
 ## Considered options
 

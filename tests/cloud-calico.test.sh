@@ -48,6 +48,8 @@
 #
 # The kind cluster and Calico come from tests/cloud-calico/kind.sh, which
 # refuses to start when too many other kind clusters hold inotify instances.
+# The cluster is reused between runs, reset to Calico alone before each
+# (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a throwaway one.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=cloud-calico/kind.sh
@@ -70,9 +72,8 @@ TOFU_PLUGINS="${TOFU_PLUGIN_DIR:-$CLOUD_REPO/.tools/providers}"
 
 cloud_calico_preflight || exit 1
 
-CLUSTER="cloud-calico-$$"
 TMP="$(mktemp -d)"
-cleanup() { kind delete cluster --name "$CLUSTER" >/dev/null 2>&1; rm -rf "$TMP"; }
+cleanup() { kind_reuse_down; rm -rf "$TMP"; }
 trap cleanup EXIT
 mkdir -p "$TMP/home"
 
@@ -143,12 +144,12 @@ PY
 
 # --- kind with Calico -----------------------------------------------------------------
 export KUBECONFIG="$TMP/kubeconfig"
-cloud_calico_kind_up "$CLUSTER" "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
+cloud_calico_kind_up "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
 ok "Calico $CALICO_VERSION and calico-apiserver run in kind"
 
 kubectl apply --server-side -f "$TMP/eso-crds.yaml" >/dev/null && kubectl wait --for=condition=Established crd --all --timeout=60s >/dev/null \
   || { echo "FAIL: ESO CRDs"; exit 1; }
-printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: tier-4-aux\nvalue: 200000\npreemptionPolicy: Never\n' | kubectl apply -f - >/dev/null
+printf 'apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata:\n  name: guest\nvalue: 50000\npreemptionPolicy: Never\n' | kubectl apply -f - >/dev/null
 kubectl apply -f "$TMP/rbac.yaml" >/dev/null || { echo "FAIL: RBAC"; exit 1; }
 if kubectl apply -f "$TMP/tier.yaml" >/dev/null 2>"$TMP/apply.err" && kubectl apply -f "$TMP/floors.yaml" >/dev/null 2>>"$TMP/apply.err"; then
   ok "calico-apiserver accepts tier cloud and both floors as infra renders them"

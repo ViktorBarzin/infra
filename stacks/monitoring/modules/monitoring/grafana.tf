@@ -189,7 +189,6 @@ locals {
     # Wrongmove (immovika/realestate-crawler); a copy of its web/grafana/
     # dashboard.json, which says which process serves each family.
     "wrongmove.json" = "Applications"
-    "openclaw.json"  = "Applications"
     # Developer tooling. These MUST be listed: the fallback below is "General",
     # which is Grafana's reserved built-in folder — the sidecar cannot create
     # it, so provisioning fails with "A folder with that name already exists"
@@ -199,7 +198,6 @@ locals {
     "terminal-lobby-usage.json" = "Applications"
     "claude-usage.json"         = "Applications"
     "agent-pool-limits.json"    = "Applications"
-    "alexa-assistant.json"      = "Applications"
     # tv streaming phases and the Cloudflare cache profile (tv repo,
     # tv/cf_cache.py; stacks/tv/cloudflare-analytics.tf).
     "tv-streaming.json" = "Applications"

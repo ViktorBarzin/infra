@@ -1,8 +1,8 @@
 groups:
   # Internal DNS freshness (2026-11-14). Technitium replicas must follow
-  # the primary within seconds (NOTIFY, set up by technitium-zone-sync),
-  # and internal-view-sync must keep the Internal view of viktorbarzin.me
-  # current. tests/technitium-replication.test.sh
+  # the primary within seconds (catalog zone NOTIFY, set up by the
+  # technitium-config Job), and internal-view-sync must keep the Internal
+  # view of viktorbarzin.me current. tests/technitium-replication.test.sh
   # runs promtool unit tests on this group.
   - name: "Internal DNS freshness"
     rules:
@@ -18,7 +18,7 @@ groups:
           severity: warning
         annotations:
           summary: "Technitium {{ $labels.role }} serves {{ $labels.zone }} at serial {{ $value | printf \"%.0f\" }}, not the primary's. New records are missing on that replica"
-          description: "Check the replica's zone in its web UI (technitium-{{ $labels.role }}-web:5380) and the last technitium-zone-sync job log: it sets the primary's notifyNameServers and the replicas' notifyAllowedNetworks. Run the job by hand to resync."
+          description: "Check the replica's zone in its web UI (technitium-{{ $labels.role }}-web:5380): it should be a member of catalog.invalid. The primary's catalog.invalid zone NOTIFYs both replicas and each replica needs notifyAllowedNetworks; the technitium-config Job sets both. Resync the zone on the replica to catch up. docs/architecture/dns.md, Zone Not Replicating"
       - alert: TechnitiumSOAProbeFailed
         expr: probe_success{job="technitium-soa"} == 0 or up{job="technitium-soa"} == 0
         for: 10m

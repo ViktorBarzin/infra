@@ -238,7 +238,7 @@ groups:
           severity: warning
           subsystem: k8s-upgrade
         annotations:
-          summary: "Kubelet version skew at rest — a half-done k8s upgrade (no chain Job running). Inspect: kubectl get nodes -o custom-columns=NODE:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion"
+          summary: "Kubelet version skew at rest — a half-done k8s upgrade (no chain Job running). Inspect: kubectl get nodes -o custom-columns=NODE:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,OS:.status.nodeInfo.osImage"
       # EtcdPreUpgradeSnapshotMissing: the k8s-version-upgrade agent pushes
       # `k8s_upgrade_in_flight=1` + `k8s_upgrade_snapshot_taken=0` at Stage 0,
       # then sets snapshot_taken=1 in Stage 2 after etcdctl confirms the

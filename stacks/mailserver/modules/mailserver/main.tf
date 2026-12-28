@@ -278,7 +278,7 @@ resource "kubernetes_config_map" "mailserver_config" {
     # +10 takes a fully authenticated mail (about -3) past add_header (6),
     # so it is filed in Junk. force_actions.conf caps it there: a wrong hit
     # is recoverable from Junk, a reject is not.
-    "composites.conf"   = <<-EOF
+    "composites.conf" = <<-EOF
     BRAND_DISPLAY_SPOOF {
       expression = "BRAND_IN_FROM_NAME & !BRAND_OWN_DOMAIN";
       score = 10.0;
@@ -286,8 +286,19 @@ resource "kubernetes_config_map" "mailserver_config" {
       description = "Display name names a brand, From domain is not the brand's";
     }
     EOF
-    "brand_names.map"   = file("${path.module}/extra/rspamd/brand_names.map")
-    "brand_domains.map" = file("${path.module}/extra/rspamd/brand_domains.map")
+    # Authentication-Results header with the DKIM, SPF and DMARC verdicts
+    # rspamd already computes, so mail clients (Thunderbird's DKIM Verifier)
+    # read the result instead of doing their own DNS lookups (2026-12-28).
+    # rspamd strips any Authentication-Results header that arrived with the
+    # message first (remove = 0, the default), so a sender cannot forge one.
+    # extended_spam_headers repeats DMS's local.d setting: override.d
+    # replaces the whole module section.
+    "milter_headers.conf" = <<-EOF
+    extended_spam_headers = true;
+    use = ["authentication-results"];
+    EOF
+    "brand_names.map"     = file("${path.module}/extra/rspamd/brand_names.map")
+    "brand_domains.map"   = file("${path.module}/extra/rspamd/brand_domains.map")
     # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
     # a listed domain). Mounted straight into /etc/rspamd/local.d/maps.d:
     # docker-mailserver copies only override.d, and an override.d
@@ -646,7 +657,7 @@ resource "kubernetes_deployment" "mailserver" {
       spec {
         container {
           name              = "docker-mailserver"
-          image             = "mailserver/docker-mailserver:18.1.0"
+          image             = "mailserver/docker-mailserver:18.1.2"
           image_pull_policy = "IfNotPresent"
           # NET_ADMIN lets DMS install the nftables rules that restrict its
           # Postfix PROXY protocol ports to PROXY_PROTOCOL_TRUSTED_NETWORKS. DMS
@@ -774,7 +785,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           dynamic "volume_mount" {
-            for_each = ["multimap.conf", "composites.conf", "settings.conf", "brand_names.map", "brand_domains.map"]
+            for_each = ["multimap.conf", "composites.conf", "settings.conf", "milter_headers.conf", "brand_names.map", "brand_domains.map"]
             content {
               name       = "config"
               mount_path = "/tmp/docker-mailserver/rspamd/override.d/${volume_mount.value}"
@@ -1684,178 +1695,6 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
 }
 
 # =============================================================================
-# Roundcube Backup — Daily rsync of html + enigma PVCs to NFS
-# Roundcube uses two encrypted RWO PVCs (see roundcubemail.tf):
-#   - roundcubemail-html-encrypted   → /var/www/html (plugins, user sessions, skin overrides)
-#   - roundcubemail-enigma-encrypted → /var/roundcube/enigma (user-uploaded PGP keys)
-# Losing either one = users lose plugin state + have to re-import PGP keys.
-# Mirrors the mailserver-backup pattern but:
-#   - pod_affinity targets app=roundcubemail (both PVCs attach to the
-#     Roundcube pod, not mailserver)
-#   - schedule offset by +10m (03:10) so two NFS-writers don't overlap
-#   - writes to /srv/nfs/roundcube-backup/<YYYY-WW>/{html,enigma}/
-# =============================================================================
-module "nfs_roundcube_backup_host" {
-  source             = "../../../../modules/kubernetes/nfs_volume"
-  name               = "roundcube-backup-host"
-  namespace          = kubernetes_namespace.mailserver.metadata[0].name
-  nfs_server         = var.nfs_server
-  nfs_path           = "/srv/nfs/roundcube-backup"
-  storage_class_name = "nfs-pve"
-}
-
-resource "kubernetes_cron_job_v1" "roundcube-backup" {
-  metadata {
-    name      = "roundcube-backup"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-    # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
-    annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
-    }
-  }
-  spec {
-    concurrency_policy        = "Replace"
-    failed_jobs_history_limit = 5
-    # +10 min offset vs mailserver-backup (03:00) to avoid NFS contention.
-    schedule = "10 3 * * *"
-    # Suspended since 2026-11-10: nightly-chain starts this with
-    # `kubectl create job --from=cronjob/...` after the night's drains and
-    # before nfs-mirror copies /srv/nfs, which still updates
-    # lastSuccessfulTime for the *BackupStale alerts. The schedule is kept
-    # only as documentation of the old time.
-    suspend                       = true
-    starting_deadline_seconds     = 10
-    successful_jobs_history_limit = 10
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 3
-        ttl_seconds_after_finished = 10
-        template {
-          metadata {}
-          spec {
-            # RWO co-location: Roundcube PVCs are ReadWriteOnce; the backup
-            # pod must land on the same node as the Roundcube pod (single
-            # replica, Recreate strategy — see roundcubemail.tf).
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = {
-                      app = "roundcubemail"
-                    }
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name  = "roundcube-backup"
-              image = "docker.io/library/alpine"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -euxo pipefail
-                apk add --no-cache rsync
-                _t0=$(date +%s)
-                _rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-
-                week=$(date +"%Y-%W")
-                prev_week=$(date -d @$(( $(date +%s) - 604800 )) +"%Y-%W")
-                dst=/backup/$week
-                mkdir -p "$dst"
-
-                # Use --link-dest against previous week for space-efficient
-                # incrementals (unchanged files are hardlinked, not re-copied).
-                link_dest_arg=""
-                if [ -n "$prev_week" ] && [ -d "/backup/$prev_week" ]; then
-                  link_dest_arg="--link-dest=/backup/$prev_week"
-                fi
-
-                # Roundcube data layout (from deployment volume mounts in roundcubemail.tf):
-                #   /src/html   -> roundcubemail-html-encrypted   (html PVC)
-                #   /src/enigma -> roundcubemail-enigma-encrypted (enigma PVC, PGP keys)
-                for src in /src/html /src/enigma; do
-                  [ -d "$src" ] || { echo "SKIP missing $src"; continue; }
-                  name=$(basename "$src")
-                  rsync -aH --delete $link_dest_arg "$src/" "$dst/$name/"
-                done
-
-                # Rotate — keep 8 weekly snapshots (~2 months)
-                find /backup -maxdepth 1 -mindepth 1 -type d -regex '.*/[0-9][0-9]*-[0-9][0-9]*$' | sort | head -n -8 | xargs -r rm -rf
-
-                _dur=$(($(date +%s) - _t0))
-                _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                echo "=== Backup IO Stats ==="
-                echo "duration: $${_dur}s"
-                echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
-                echo "output:  $(du -sh "$dst" | awk '{print $1}')"
-
-                _out_bytes=$(du -sb "$dst" | awk '{print $1}')
-                wget -qO- --post-data "backup_duration_seconds $${_dur}
-                backup_read_bytes $(( _rb1 - _rb0 ))
-                backup_written_bytes $(( _wb1 - _wb0 ))
-                backup_output_bytes $${_out_bytes}
-                backup_last_success_timestamp $(date +%s)
-                " "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/roundcube-backup" || true
-              EOT
-              ]
-              volume_mount {
-                name       = "html"
-                mount_path = "/src/html"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "enigma"
-                mount_path = "/src/enigma"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "backup"
-                mount_path = "/backup"
-              }
-            }
-            volume {
-              name = "html"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.roundcube_html_encrypted.metadata[0].name
-                read_only  = true
-              }
-            }
-            volume {
-              name = "enigma"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.roundcube_enigma_encrypted.metadata[0].name
-                read_only  = true
-              }
-            }
-            volume {
-              name = "backup"
-              persistent_volume_claim {
-                claim_name = module.nfs_roundcube_backup_host.claim_name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
-
-
-# =============================================================================
 # Spam mailbox targeted retention (code-oy4)
 #
 # The @viktorbarzin.me catch-all routes to spam@viktorbarzin.me. Unbounded
@@ -1876,8 +1715,8 @@ resource "kubernetes_cron_job_v1" "roundcube-backup" {
 #
 # Implementation: kubectl exec into the mailserver pod because the
 # Maildir lives on a RWO encrypted PVC; a sibling CronJob would fail to
-# attach the volume while the mailserver pod holds it. Pattern mirrors
-# the `nextcloud-watchdog` in stacks/nextcloud/main.tf.
+# attach the volume while the mailserver pod holds it. Pattern: a
+# ServiceAccount whose Role allows pods/exec, used by a kubectl CronJob.
 # =============================================================================
 resource "kubernetes_service_account" "spam_retention" {
   metadata {

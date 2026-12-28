@@ -78,18 +78,20 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             name  = "WOODPECKER_BACKEND_K8S_STORAGE_RWX"
             value = "false"
           }
-          # The workspace of every workflow this agent runs: local-path, like
-          # the chart agents. A gha-runner pipeline writes about 2 MB here; the
-          # infra pipelines it also takes clone here. From 2026-12-26 to 27 it
-          # was proxmox-lvm-sas, and that cost more than it saved: formatting
-          # each new 40G volume wrote about 0.9 GB to the SAS disk, and that
-          # class keeps a volume after its claim is deleted (reclaimPolicy
-          # Retain), so every pipeline left one behind, 53 in 4 hours.
-          # local-path deletes the folder with the claim. The size is a claim
-          # figure only; local-path enforces no quota.
+          # The workspace of every workflow this agent runs: ci-scratch
+          # (stacks/openebs-hostpath), a folder on the CI node that the
+          # node's provisioner pod makes and deletes itself. On local-path
+          # each claim started two helper pods. A gha-runner pipeline writes
+          # about 2 MB here; the infra pipelines it also takes clone here.
+          # From 2026-12-26 to 27 it was proxmox-lvm-sas, and that cost more
+          # than it saved: formatting each new 40G volume wrote about 0.9 GB
+          # to the SAS disk, and that class keeps a volume after its claim is
+          # deleted (reclaimPolicy Retain), so every pipeline left one behind,
+          # 53 in 4 hours. The size is a claim figure only; ci-scratch
+          # enforces no quota.
           env {
             name  = "WOODPECKER_BACKEND_K8S_STORAGE_CLASS"
-            value = "local-path"
+            value = "ci-scratch"
           }
           env {
             name  = "WOODPECKER_BACKEND_K8S_VOLUME_SIZE"
@@ -140,6 +142,9 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
   depends_on = [helm_release.woodpecker]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }

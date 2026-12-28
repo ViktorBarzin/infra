@@ -33,6 +33,9 @@ from datetime import datetime, timedelta, timezone
 
 WINDOW_HOURS = 24
 MIN_REPLICASETS = 3
+# Repeats of an already-replaced image set needed to call it a fight; one is
+# a rollback (see find_flipflops).
+MIN_RETURNS = 2
 # How recently the fight must have had a round to count as still running.
 # Sized against the CronJob's 6h period: a live fight always has a round
 # inside it, and a fixed one clears within one scan instead of a whole day.
@@ -47,7 +50,8 @@ def _parse(ts):
 
 def find_flipflops(replicasets, now, window_hours=WINDOW_HOURS,
                    min_replicasets=MIN_REPLICASETS,
-                   active_within_hours=ACTIVE_WITHIN_HOURS):
+                   active_within_hours=ACTIVE_WITHIN_HOURS,
+                   min_returns=MIN_RETURNS):
     """Return the deployments whose image set is being rewritten in a loop.
 
     `replicasets` is a list of {namespace, owner, creationTimestamp, images}.
@@ -85,8 +89,18 @@ def find_flipflops(replicasets, now, window_hours=WINDOW_HOURS,
         states = [images for _, images in collapsed]
 
         # A forward-only history has every state exactly once. A repeat means
-        # something put back a value that had already been replaced.
-        if len(collapsed) < 3 or len(states) == len(set(states)):
+        # something put back a value that had already been replaced. One
+        # repeat is a single rollback (A -> B -> A): since Renovate owns the
+        # pins, a bump the Renovate rails revert does exactly that, and when
+        # anything else in the pod template changed between the two, the
+        # revert makes a NEW ReplicaSet instead of reusing the old one
+        # (mailserver 18.1.0 -> 18.1.1 -> 18.1.0, 2026-12-27, fired this
+        # alert for nobody's fight). A fight returns again and again, so it
+        # takes at least MIN_RETURNS repeats. Every fight seen so far cleared
+        # that bar within hours (book-search 2026-12-26: two returns in 13
+        # minutes; Keel hourly; proxy-gw-1 six rounds in 30 minutes).
+        returns = sum(1 for idx, images in enumerate(states) if images in states[:idx])
+        if returns < min_returns:
             continue
 
         # Is the fight still running? Take the most recent moment an

@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load and router configuration; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, router configuration and office documents; add other areas as their terms settle.
 
 ## Language
 
@@ -548,7 +548,11 @@ _Avoid_: static IP, central DHCP lease
 
 **Device role**:
 What a **Known device** may reach in the homelab beyond its own LAN. A device has at most one, and it holds at every **Site** the device visits; on the tailnet it adds to what the device's user already reaches. A device with none is treated as a guest at every site. It does not cover traffic between neighbours on one LAN.
-_Avoid_: London role, permission, group, VLAN
+_Avoid_: London role, permission, group, VLAN, zone
+
+**Role request**:
+A signed-in person's ask for one **Device role** on one **Known device**, with an optional reason and an optional end date. It may be for the device the person is using or for one they own. Any role may be asked for, and an admin approves it, approves it with another role or end date, or refuses it. Approving a newcomer's first request also lets them use the **Device registry**. A role given until an end date falls back to the device's earlier role when the date passes.
+_Avoid_: access request, permission request, ticket
 
 **Device merge**:
 Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
@@ -596,3 +600,17 @@ _Avoid_: OOM, memory pressure
 **Router apply**:
 Applying the routers' configuration from the repo to the **Home router** and the London router, done by hand. Nothing applies it on a schedule, so the repo is the record of what was last applied.
 _Avoid_: router provisioning run, router sync
+
+### Office documents
+
+**Office host**:
+docs.viktorbarzin.me or sheets.viktorbarzin.me. Each is the household Nextcloud under another name. Its bare address opens a new blank file of one kind, a document or a spreadsheet, and its /home address lists the files of that kind. Files opened there are the same files as on nextcloud.viktorbarzin.me.
+_Avoid_: Google Docs clone, docs app
+
+**Edit link**:
+A Nextcloud share link that lets anyone who holds it edit one file in the browser, without an account.
+_Avoid_: public link (a link can also be read-only)
+
+**Linked account**:
+A Nextcloud account that one Authentik user signs into, paired by an explicit mapping, never by matching names or emails.
+_Avoid_: SSO user, OIDC user

@@ -4,7 +4,7 @@ variable "nfs_server" { type = string }
 # (beads code-8ywc + code-146x). Original disable rationale was "operational
 # overhead vs benefit after node2 incident" — re-evaluated because the wave 1
 # detection layer (K8s audit, Vault audit, source-IP anomaly rules) needs Loki.
-# Resource budget: SingleBinary mode, 2-4Gi memory, proxmox-lvm PVC that
+# Resource budget: SingleBinary mode, 1Gi request and 8Gi limit, proxmox-lvm PVC that
 # autoresizes from 50Gi to 200Gi, 26-week retention (30 days for Claude
 # telemetry), ruler enabled pointed at prometheus-alertmanager.
 resource "helm_release" "loki" {
@@ -153,14 +153,19 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
         container {
           name  = "pause"
           image = "registry.k8s.io/pause:3.10.2"
+          # 16Mi, not the pause process's few hundred KiB: the limit must also
+          # hold runc's init process, which runs in the container's cgroup
+          # before it execs pause. On the Flatcar workers that takes about
+          # 6 MB, so a 4Mi limit had the OOM killer end every start
+          # (k8s-node6, 2026-12-28).
           resources {
             requests = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
             limits = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
           }
         }
@@ -180,6 +185,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       metadata[0].labels["tier"], # tier stamped live by tier-labeling; TF doesn't declare it here
     ]
@@ -929,8 +935,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # upstreams, and it logs "failover: ...". Household DNS keeps
               # working without ad blocking or the per-device query log; the
               # watchdog logs "failback: ..." once AGH answers again. While the
-              # failover lasts, provision.sh's hourly run also prints a WARNING
-              # (RouterProvisionWarnings). Tested 2026-12-26 by stopping AGH.
+              # failover lasts, a router apply also prints a WARNING. Tested
+              # 2026-12-26 by stopping AGH.
               alert  = "FlintDnsFailover"
               expr   = "sum by (host) (count_over_time({job=\"syslog\", host=\"flint-sofia\", app=\"sofia-agh-watchdog\"} |~ \"^failover: \" [15m])) > 0"
               for    = "0s"
@@ -962,6 +968,26 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "cloudflared losing edge/tunnel connections (>20/5m) — possible egress/WAN trouble"
                 description = "cloudflared edge-connection failures exceeded 20 in 5m (steady-state ~2/6h; the 2026-06-27 egress incident hit 37-85/5m). Pods usually stay Running so the replica-health alert is blind — this log canary is the early egress signal. Correlate with InternetEgressDown / EgressOnlyDivergence. Runbook: docs/runbooks/opnsense-egress.md."
+              }
+            },
+          ]
+        },
+        {
+          # Nextcloud's office start hook (stacks/nextcloud/office-hooks.sh)
+          # never stops the container, so Nextcloud keeps serving sync and
+          # calendars when it fails. It prints this line instead, and this rule
+          # is what notices it: until the next good start, Authentik sign-in or
+          # the Documents folders on the office hosts may be missing.
+          name = "Nextcloud office hosts"
+          rules = [
+            {
+              alert  = "NextcloudOfficeHooksFailed"
+              expr   = "sum(count_over_time({namespace=\"nextcloud\"} |= \"office-hooks: FAILED\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "Nextcloud office start hook failed"
+                description = "The Nextcloud container started without its office settings (user_oidc provider, Documents folders). The error is on the lines before 'office-hooks: FAILED' in the nextcloud pod log. The hook runs again on the next start. See docs/agents/service-notes.md, Nextcloud."
               }
             },
           ]
@@ -1108,33 +1134,6 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
-          # wa-bot (stacks/wa-bot, docs/runbooks/wa-bot.md). The bot used to post
-          # these to #alerts itself; since its egress lock (2026-10-21) it cannot
-          # reach Slack, so it logs each one as a line containing
-          # {"audit":true,"event":"alert","text":"wa-bot: ..."} and these rules
-          # carry the text to Alertmanager -> #alerts. The text holds the type
-          # and the numbers, and becomes the alert's `text` label.
-          #   quota:   "wa-bot: 800 of 1000 free-tier conversations used this
-          #            month." / "wa-bot: free-tier cap of 1000 ... reached ..."
-          # Approved by Viktor 2026-10-21. Any container in the namespace counts,
-          # which is how the route was tested (a TEST line pushed into Loki).
-          # WaBotPinLockout was removed the same day: Viktor dropped the bot's
-          # PIN, so its "wrong PINs" lockout line can no longer be logged.
-          name = "wa-bot"
-          rules = [
-            {
-              alert  = "WaBotFreeTierQuota"
-              expr   = "sum by (text) (count_over_time({namespace=\"wa-bot\"} |= `\"event\":\"alert\"` |= `free-tier` | regexp `\"text\":\"(?P<text>[^\"]*)\"` [15m])) > 0"
-              for    = "0m"
-              labels = { severity = "warning", lane = "event" }
-              annotations = {
-                summary     = "{{ $labels.text }}"
-                description = "wa-bot counts 24-hour conversation windows against Meta's free tier (1,000 a month, no payment method on the app). At 80% it warns; at the cap it stops replying until the next month. Runbook: docs/runbooks/wa-bot.md."
-              }
-            },
-          ]
-        },
-        {
           # Terminal Lobby API (terminal-api.viktorbarzin.me, stacks/terminal/
           # terminal_api.tf). Moved here from a Prometheus rule on Traefik's
           # 401 count on 2026-10-07, when the host's source-IP allowlist was
@@ -1160,17 +1159,13 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
-          # t3 session-auth + auto-upgrade health (devvm host scripts → journald →
-          # Loki). Backstops the gated-nightly t3 tracker: the dispatch logs every
-          # real-user pairing outcome (success endpoint + fallback) and the enforcer
-          # logs every rollback/freeze. These catch a bad nightly that broke pairing
-          # for real users between the tracker's own bump-time gate runs — the
-          # 2026-06-09 failure class (mint/bootstrap broke, all users on the pair
-          # prompt). Route: Loki ruler → Alertmanager → default #alerts Slack.
-          # Runbook: docs/runbooks/t3-version-bump.md.
-          # The T3AutoUpdate* identifier regex covers every t3-safe-restart.sh
-          # caller (t3-autoupdate, t3-migrate-idle, t3-watchdog) — rollback/freeze
-          # log lines are identical regardless of which timer triggered them.
+          # t3 session-auth + update health (devvm host scripts → journald and
+          # each user's T3 log → Loki). The dispatch logs every real-user pairing
+          # outcome (success endpoint + fallback); these catch a release that
+          # broke pairing for real users — the 2026-06-09 failure class
+          # (mint/bootstrap broke, all users on the pair prompt). Route: Loki
+          # ruler → Alertmanager → default #alerts Slack.
+          # Runbook: docs/runbooks/t3-user-service.md.
           name = "t3 Auth & Upgrades"
           rules = [
             {
@@ -1183,8 +1178,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "critical" }
               annotations = {
                 summary     = "t3 dispatch pairing is failing for real users (>3/10m)"
-                description = "t3-dispatch is failing to mint/exchange session cookies — users land on the t3 pair prompt instead of their workspace. Likely a bad t3 build broke the pairing API/schema (2026-06-09 class). Freeze the tracker (touch /etc/t3-autoupdate.freeze) and roll back per the runbook."
-                runbook     = "docs/runbooks/t3-version-bump.md"
+                description = "t3-dispatch is failing to mint/exchange session cookies — users land on the t3 pair prompt instead of their workspace. Likely a bad t3 release broke the pairing API/schema (2026-06-09 class). Stop t3-update.timer so no other user takes the release, and move the affected users back with `t3 update --allow-downgrade <version>` per the runbook."
+                runbook     = "docs/runbooks/t3-user-service.md"
               }
             },
             {
@@ -1199,65 +1194,12 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "t3 dispatch is using the FALLBACK pairing endpoint — t3 moved the pairing API"
                 description = "A t3 build is pairing via the legacy /api/auth/bootstrap because the preferred /api/auth/browser-session 404s. Still works via fallback, but add the new endpoint to pairEndpoints in scripts/t3-dispatch/main.go before a future build drops the legacy one."
-                runbook     = "docs/runbooks/t3-version-bump.md"
+                runbook     = "docs/runbooks/t3-drop-attribution.md"
               }
             },
             {
-              # The enforcer's health-check failed a build and auto-rolled-back the
-              # binary. The gate worked — but a bad nightly shipped, so you should know.
-              # Window widened 15m -> 12h: this is an event-count alert with
-              # `for: 0m`, so each rollback fired then resolved 15m later when
-              # the lookback emptied, and the next nightly retry fired it again.
-              # Measured 2026-08-10: 7 fire/resolve pairs in 7 days = 14 Slack
-              # posts, every firing duration 15-20m. A 12h window keeps one
-              # alert per nightly cycle instead of one per rollback event.
-              # unit=~ (this and the next two rules, 2026-11-11): only runs
-              # inside the t3 systemd units count. A scratch run typed in a
-              # shell on the live box logged "rolling back" and "ROLLBACK
-              # FAILED" into this journal, paged, and held this alert for 12h
-              # over the next real bump. Every in-unit line also arrives as
-              # the unit's stdout, which always carries the unit label.
-              # Scratch runs: see "Scratch runs" in docs/runbooks/t3-version-bump.md.
-              alert  = "T3AutoUpdateRolledBack"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"rolling back|rolled back\" [12h])) > 0"
-              for    = "0m"
-              labels = { severity = "warning" }
-              annotations = {
-                summary     = "t3 auto-update rolled back a bad build (gate worked)"
-                description = "The t3 enforcer installed a new build, its pairing health-check failed, and it auto-rolled-back. Investigate the bad build before the next cycle retries it; pin T3_PIN to a known-good if it recurs."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # Rollback itself failed (npm couldn't reinstall the previous build):
-              # the box may be left on a broken t3. Manual fix needed.
-              alert  = "T3AutoUpdateRollbackFailed"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"ROLLBACK FAILED\" [15m])) > 0"
-              for    = "0m"
-              labels = { severity = "critical" }
-              annotations = {
-                summary     = "t3 auto-update rollback FAILED — t3 may be broken on the devvm"
-                description = "The enforcer detected a bad build but could not reinstall the previous version. t3 may be broken for all users. Fix manually per the runbook (set T3_PIN to last-good, npm i -g, restore state if migrated)."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # The tracker refused to advance (pre-run auth gate tripped, or the
-              # /etc/t3-autoupdate.freeze switch is set). Surfaces a stuck-on-purpose
-              # tracker so it isn't silently frozen forever.
-              alert  = "T3AutoUpdateFrozen"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"FROZEN\" [25h])) > 0"
-              for    = "0m"
-              labels = { severity = "warning" }
-              annotations = {
-                summary     = "t3 auto-update is FROZEN (not tracking nightly)"
-                description = "The t3 tracker froze — either the pre-run pairing gate tripped or /etc/t3-autoupdate.freeze is set. t3 is held at the last-good pin and is NOT picking up new builds until cleared. Confirm pairing is healthy, then remove the freeze."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # The wedge watchdog detected a dead/unresponsive t3-serve listener
-              # and safe-restarted it (2026-07-08 class: OOMPolicy=continue keeps
+              # The wedge watchdog detected a dead/unresponsive T3 server listener
+              # and restarted it (2026-07-08 class: OOMPolicy=continue keeps
               # the main proc alive but it drops its listener after a cgroup OOM).
               # Self-healed — skim why it wedged (cgroup OOM is the usual suspect).
               alert  = "T3WatchdogRestarted"
@@ -1265,8 +1207,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               for    = "0m"
               labels = { severity = "warning" }
               annotations = {
-                summary     = "t3-watchdog auto-restarted a wedged t3-serve instance"
-                description = "A t3-serve instance stopped answering its local port while its unit stayed active; the watchdog safe-restarted it and pairing verified. Self-healed. Check the devvm journal (identifier=t3-watchdog) for which user and the failure reason."
+                summary     = "t3-watchdog auto-restarted a wedged T3 server"
+                description = "A user's T3 server (t3code.service) stopped answering its local port while its unit stayed active; the watchdog restarted it. Self-healed. Check the devvm journal (identifier=t3-watchdog) for which user and the failure reason."
                 runbook     = "docs/runbooks/t3-watchdog.md"
               }
             },
@@ -1279,8 +1221,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               for    = "0m"
               labels = { severity = "critical" }
               annotations = {
-                summary     = "t3-watchdog EXHAUSTED — a t3-serve instance keeps wedging and stays down"
-                description = "The watchdog restarted the same t3-serve instance to its flap cap within the window and it is still failing probes, so it stood down. Investigate: cgroup OOM kills (journalctl -k), state.sqlite size, the running build; restart manually once the cause is addressed."
+                summary     = "t3-watchdog EXHAUSTED — a T3 server keeps wedging and stays down"
+                description = "The watchdog restarted the same user's T3 server to its flap cap within the window and it is still failing probes, so it stood down. Investigate: cgroup OOM kills (journalctl -k), state.sqlite size, the running build; restart manually once the cause is addressed."
                 runbook     = "docs/runbooks/t3-watchdog.md"
               }
             },
@@ -1470,8 +1412,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # change on Anthropic's side to what a setup-token needs shows up
               # before the Pool next fails. The timer runs once a day, so a 25h
               # window keeps one failure firing until after the next day's
-              # run, the same shape as T3AutoUpdateFrozen. A passing run by hand
-              # does not clear it early.
+              # run. A passing run by hand does not clear it early.
               alert  = "AgentPoolFallbackCanaryFailed"
               expr   = "sum by (unit) (count_over_time({job=\"devvm-journal\", unit=~\"agent-pool-fallback-canary@.+[.]service\"} |= \"canary FAILED\" [25h])) > 0"
               for    = "0m"

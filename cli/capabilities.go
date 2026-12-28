@@ -542,7 +542,7 @@ func capabilities() []capability {
 				"who is reading", "who is writing", "writing to the disk", "devvm disk", "space"},
 			Detail: []string{
 				"When: node_filesystem_avail_bytes for the free-space curve; a slope change dates the writer.",
-				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, t3-serve@<user>, docker, system units);",
+				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, which hold each user's T3, docker, system units);",
 				"        cgroup_io_read_ios_total for who reads. devvm_io_guard_* and the guard's journal,",
 				"        {job=\"devvm-journal\", unit=\"devvm-io-guard.service\"}, show clamps and what it stopped.",
 				"Then size only the one directory that writer owns: du -sh <dir>. A du over a home takes",
@@ -952,6 +952,26 @@ func capabilities() []capability {
 				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
 				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
 				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+			},
+		},
+		{
+			// 2026-12-28 (Router apply, GLOSSARY.md): router config reaches the
+			// routers only by hand; the hourly pipeline is gone.
+			Intent:  "apply the repo's router configuration to the Sofia or London router (provision.sh, site-agent release)",
+			Use:     "homelab router apply <sofia|london|all>",
+			Instead: "running scripts/sofia-flint/provision.sh or scripts/london-flint/provision.sh from a worktree, or waiting for CI (nothing applies router config on a schedule)",
+			Synonyms: []string{"router", "flint", "flint 4", "flint 2", "gl.inet", "openwrt", "provision", "provision.sh",
+				"router config", "router configuration", "site-agent", "home router", "sofia router", "london router",
+				"192.168.1.1", "10.3.2.6", "firmware upgrade"},
+			Unless: []string{"reboot", "wifi password"},
+			Detail: []string{
+				"Claims host:flint-sofia / host:flint-london, clones infra master into a temp dir and runs the site's",
+				"        provision.sh with your Vault token and SSH key (admins only: it reads secret/viktor), then lists",
+				"        every changed: and WARNING line. A failed site does not stop the next; any failure exits non-zero.",
+				"No --check: the scripts have no dry-run mode. Read the diff of scripts/sofia-flint, scripts/london-flint",
+				"        and scripts/site-agent since the last apply to know what a run will change.",
+				"Run it after landing a change to those scripts and after a router firmware upgrade or reset.",
+				"Docs: docs/architecture/networking.md (Sofia), docs/architecture/london-site.md, docs/runbooks/site-agent.md.",
 			},
 		},
 		{

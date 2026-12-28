@@ -37,7 +37,7 @@ when:
     evaluate: 'PIPELINE == "" || PIPELINE == "ci-run"'
 
 # The clone step asks for the apply step's memory. Its pod is the first
-# consumer of the workspace PVC, which is local-path (WaitForFirstConsumer),
+# consumer of the workspace PVC, a ci-scratch node folder (WaitForFirstConsumer),
 # so the node it lands on is the node every later step must run on. With the
 # plugin-git default request (50Mi), the scheduler picked a CI node that had
 # room for the clone but not for apply's 3Gi, and apply sat Pending with
@@ -149,6 +149,15 @@ steps:
         # Sanity check: kubeconfig works
         kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
 
+      # ── Leaked Woodpecker workspace claims ──
+      # Deletes a wp-* claim that no pod uses, is 30 minutes old and was
+      # created before every workflow still queued or running was queued
+      # (Woodpecker's /api/queue/info), so never one a running pipeline
+      # owns. Runs before the apply lock, so a skipped run reaps too. A
+      # failure only warns. Was the CronJob woodpecker-pvc-reaper (hourly,
+      # 6 h age gate) until 2026-12-28.
+      - bash scripts/ci-run reap
+
       # ── Window, CI apply lock, Forgejo master ──
       # A Scheduled run or Run now skips (green) while a Maintenance window is
       # open; takes the CI apply lock first (a Scheduled run skips when a live
@@ -163,12 +172,30 @@ steps:
         bash scripts/ci-run start "$CI_PIPELINE_EVENT"
         RC=$?
         set -e
-        if [ "$RC" = 10 ]; then echo "Skipped: nothing applied this time (see above)"; exit 0; fi
+        if [ "$RC" = 10 ]; then
+          echo "Skipped: nothing applied this time (see above)"
+          bash scripts/ci-run status green
+          exit 0
+        fi
         [ "$RC" = 0 ] || exit "$RC"
+
+      # ── Helm releases wedged in pending-upgrade ──
+      # A helm upgrade killed mid-flight leaves its release record in
+      # pending-upgrade, and every later apply of that stack fails with
+      # "another operation in progress". scripts/helm-unstick deletes such a
+      # record when it is over 30 minutes old and the release has a deployed
+      # revision to fall back to, in monitoring, crowdsec and nextcloud. It
+      # runs here, holding the apply lock and before the applies, so the
+      # stack behind the wedge applies in this run. A namespace it could not
+      # read turns the run red at the end.
+      - |
+        if ! KUBECONFIG="$PWD/config" bash scripts/helm-unstick; then
+          echo "helm-unstick could not read every namespace" > .unstick_red
+        fi
 
       # ── Detect changed stacks ──
       - |
-        PLATFORM_STACKS="dbaas authentik crowdsec monitoring nvidia mailserver cloudflared kyverno metallb redis traefik technitium headscale rbac k8s-portal vaultwarden reverse-proxy metrics-server vpa nfs-csi cnpg sealed-secrets uptime-kuma xray infra-maintenance platform vault reloader descheduler external-secrets"
+        PLATFORM_STACKS="dbaas authentik crowdsec monitoring nvidia mailserver cloudflared kyverno metallb redis traefik technitium headscale rbac k8s-portal vaultwarden reverse-proxy metrics-server nfs-csi cnpg sealed-secrets uptime-kuma xray infra-maintenance platform vault reloader descheduler external-secrets"
 
         # Ensure we have enough history for diff (clone may be shallow)
         if ! git rev-parse HEAD~1 >/dev/null 2>&1; then
@@ -268,6 +295,32 @@ steps:
           # modules/create-template-vm).
           MODULE_ROOTS=$(cat .changed_files | grep '^modules/' \
             | awk -F/ 'NF>=3 {print $1"/"$2"/"$3} NF>=2 {print $1"/"$2}' | sort -u || true)
+          # Close the set over module-to-module calls. tanstack_app and wine_app
+          # call ../ingress_factory, tanstack_app calls app_signup, which calls
+          # ../api_token: a change to the inner module must also reach the
+          # stacks of the outer one, which name only the outer path. Without
+          # this, the 13 tanstack_app stacks kept a Middleware reference that
+          # an ingress_factory change (spec 009, 2026-12-27) removed from every
+          # other stack. Paths are resolved with awk, not realpath, so the step
+          # needs no GNU coreutils.
+          if [ -n "$MODULE_ROOTS" ]; then
+            while :; do
+              ADDED=""
+              for f in $(grep -rlE 'source[[:space:]]*=[[:space:]]*"\.\.?/' modules --include='*.tf' 2>/dev/null); do
+                caller=$(dirname "$f" | awk -F/ 'NF>=3 {print $1"/"$2"/"$3; next} {print}')
+                echo "$MODULE_ROOTS" | grep -qxF "$caller" && continue
+                for src in $(sed -nE 's/^[[:space:]]*source[[:space:]]*=[[:space:]]*"(\.\.?\/[^"]*)".*/\1/p' "$f"); do
+                  callee=$(echo "$(dirname "$f")/$src" | awk -F/ '{n=0; for (i=1;i<=NF;i++) { if ($i=="" || $i==".") continue; if ($i=="..") { if (n>0) n--; continue } a[++n]=$i } s=a[1]; for (i=2;i<=n;i++) s=s"/"a[i]; print s}')
+                  if echo "$MODULE_ROOTS" | grep -qxF "$callee"; then
+                    ADDED="$ADDED $caller"
+                    break
+                  fi
+                done
+              done
+              [ -z "$ADDED" ] && break
+              MODULE_ROOTS=$(printf '%s\n' $MODULE_ROOTS $ADDED | sort -u)
+            done
+          fi
           if [ -n "$MODULE_ROOTS" ]; then
             echo "Shared module(s) changed — fanning out to consuming app stacks:"
             echo "$MODULE_ROOTS" | sed 's/^/  /'
@@ -646,7 +699,10 @@ steps:
       # the commit just pushed. The marker moves, and a manual-event pipeline
       # (.woodpecker/renovate-verify.yml) starts on that pinned commit; pushes
       # do not cancel it. Older hand-offs with no verify pipeline running get
-      # one too (the hourly redispatch cron does the same).
+      # one too, and the open hand-offs go to the Pushgateway for
+      # RenovateRailsHandoffStuck and RenovateRailsRedispatchStale. This is
+      # the only redispatch: the hourly cron that repeated it was retired on
+      # 2026-12-28.
       - |
         CI_COMMIT_SHA=$(cat .run_sha) bash scripts/renovate-rails handoff
 
@@ -726,15 +782,28 @@ steps:
           echo "=== a job could not be planned or started; see the ci-jobs lines above ==="
           exit 1
         fi
+        if [ -s .unstick_red ]; then
+          echo "=== $(cat .unstick_red); see the helm-unstick lines above ==="
+          exit 1
+        fi
+        # A green Scheduled run ends the red streak (InfraCIRed) and stamps
+        # its finish (InfraCIScheduledRunMissing); a red one reports from
+        # notify-failure. A Run now reports nothing.
+        bash scripts/ci-run status green
 
       # (No Slack post on success — Viktor 2026-07-02: CI notifies on FAILED
       # runs only; the notify-failure step below covers those.)
 
   # Slack on failure (runs even if apply step fails)
   - name: notify-failure
-    image: curlimages/curl
+    # infra-ci for bash: scripts/ci-run reports the red run.
+    image: ghcr.io/viktorbarzin/infra-ci:latest
     depends_on: [apply]
     commands:
+      # A red Scheduled run adds one to the red streak InfraCIRed reads. A
+      # run that failed before its clone has no scripts and reports nothing;
+      # InfraCIScheduledRunMissing covers it.
+      - '[ ! -f scripts/ci-run ] || bash scripts/ci-run status red'
       # The apply step already named the failed stacks (.notified) when that
       # is why it is red; a stack that keeps failing is reported once.
       - |

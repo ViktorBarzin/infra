@@ -43,8 +43,9 @@
 #                            pages Viktor; post to Slack; push; delete the
 #                            hand-off
 #   renovate-rails exit      non-zero when a bump failed
-#   renovate-rails redispatch  (hourly cron) start a verify pipeline for every
-#                            hand-off that has none running
+#   renovate-rails redispatch  start a verify pipeline for every hand-off that
+#                            has none running, and report the open hand-offs
+#                            (the hand-off of every apply run does the same)
 #
 # Which commits: every commit authored by renovate-bot on master after the last
 # commit the rails handled (ConfigMap woodpecker/renovate-rails, key
@@ -953,7 +954,7 @@ stage_redispatch() { # [skip]
   return "$rc"
 }
 
-# Pushgateway lines for the hourly redispatch, from a hand-off list on stdin:
+# Pushgateway lines for the redispatch, from a hand-off list on stdin:
 # how many hand-offs are open, the age of the oldest, and the run time.
 # Alerts RenovateRailsHandoffStuck and RenovateRailsRedispatchStale read them.
 handoff_metrics() { # now-epoch
@@ -967,11 +968,13 @@ pgw_push() { # job; exposition body on stdin
   curl -sf --max-time 20 --data-binary @- "$PGW/metrics/job/$1" >/dev/null
 }
 
-# The hourly cron (.woodpecker/renovate-redispatch.yml): redispatch, then
-# report. A failed metrics push fails the run, so its Slack step says so.
-stage_redispatch_cron() {
+# Redispatch (but <skip>), then report the open hand-offs to the Pushgateway.
+# Every apply run does this in its hand-off, so the hourly Scheduled run
+# retries a verify that ended early; the separate hourly cron that did it
+# until 2026-12-28 cloned infra 24 times a day for the same work.
+stage_redispatch_report() { # [skip]
   local rc=0 items
-  stage_redispatch || rc=1
+  stage_redispatch "${1:-}" || rc=1
   items=$(handoff_list) || { log "ERROR: cannot list the hand-offs for the metrics"; return 1; }
   if ! handoff_metrics "$(date +%s)" <<<"$items" | pgw_push renovate-rails-redispatch; then
     log "ERROR: Pushgateway push failed"
@@ -1276,7 +1279,7 @@ stage_finish() {
   # newest master instead, so the rollback apply keeps every later change to
   # the stack (a human edit, another bump, a newer Tier-0 state commit).
   if [ "$need_revert" = 1 ] && [ "${RAILS_REVERT_ON_MASTER:-0}" = 1 ]; then
-    # The verdict is kept; the hand-off stays for the hourly redispatch.
+    # The verdict is kept; the hand-off stays for the next run's redispatch.
     apply_lock || return 2
     local pinned
     pinned=$(git rev-parse HEAD)
@@ -1490,9 +1493,10 @@ stage_handoff() {
     set_marker "${CI_COMMIT_SHA:-$sha}"
     dispatch "$name" || rc=1
   fi
-  # Older hand-offs whose verify pipeline is gone. The hourly cron does the
-  # same, so a failure here only warns.
-  stage_redispatch "${name:-}" || log "WARN: could not start a verify pipeline for every open hand-off; the hourly redispatch retries"
+  # Older hand-offs whose verify pipeline is gone, then the metrics that
+  # RenovateRailsHandoffStuck and RenovateRailsRedispatchStale read. The next
+  # run does both again, so a failure here only warns.
+  stage_redispatch_report "${name:-}" || log "WARN: could not start a verify pipeline for every open hand-off, or report them; the next run retries"
   return "$rc"
 }
 
@@ -1528,7 +1532,7 @@ stage_verify() {
   log "hand-off $name from apply pipeline #$(jq -r '.data.push_pipeline // "?"' <<<"$cm"): $(for c in $(cat .rails_commits); do git log -1 --format='%h %s' "$c"; done | paste -sd';' -); checked out ${sha:0:8}"
   RAILS_REVERT_ON_MASTER=1 stage_finish
   if [ $? -eq 2 ]; then
-    log "ERROR: no revert this time; the hand-off stays and the hourly redispatch verifies it again"
+    log "ERROR: no revert this time; the hand-off stays and the next run's redispatch verifies it again"
     return 1
   fi
   if ! ci_push "Renovate rails verdict on $name"; then
@@ -1581,7 +1585,7 @@ main() {
     push) stage_push "${2:-deploy}" ;;
     handoff) stage_handoff ;;
     verify) stage_verify ;;
-    redispatch) stage_redispatch_cron ;;
+    redispatch) stage_redispatch_report ;;
     exit) stage_exit ;;
     *) echo "usage: renovate-rails prepare|owned|overlap <stack>|settle|push <label>|unlock|handoff|verify|redispatch|exit" >&2; return 2 ;;
   esac

@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "4e108d89"
+  default = "5009a822"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -447,6 +447,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
   lifecycle {
     create_before_destroy = true
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

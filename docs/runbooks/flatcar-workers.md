@@ -1,0 +1,115 @@
+# Flatcar workers
+
+A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
+
+Stack: `stacks/k8s-flatcar-workers`. Pilot: `k8s-node6` (VMID 206, 10.0.20.106), since 2026-12-28. The other workers are Ubuntu nodes (`docs/agents/nodes.md`).
+
+| Disk | Storage | Holds |
+|---|---|---|
+| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads in many small pieces: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, the runtime's per-container records |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths |
+
+The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
+
+## What configures a worker
+
+- **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
+- **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
+- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+
+## SSD writes
+
+The SSD holds every Flatcar worker's OS, so a worker writes there only what a boot reads back in many small pieces: the runtime's per-container records and the kubelet's state. They change only when a container starts or stops, and with the ext4 journal commits their fsyncs force they come to ~1 KiB/s on a quiet node and 14-40 KiB/s, over 30 minutes, on one taking many pods (most of it ext4 journal commits). Everything else goes to the HDD through `local.data_binds`.
+
+- **containerd's database is on the HDD.** It took about 38 KB of writes per transaction (bbolt rewrites each changed page's path to the root), most of what reached the SSD. containerd reads it at start, so `containerd-prefetch` (an `ExecStartPre`) reads it and the snapshotter's database whole first: a few large HDD reads instead of thousands of 4 KiB ones, which is what slowed the Ubuntu nodes' containerd to minutes at a host restart.
+- **The content store is on the HDD too.** Pulled layers land there before unpack. Its ~100 small manifests and configs cost containerd a few hundred small HDD reads at start; reading them first saves nothing. To trade those reads for SSD writes again, drop `containerd-content` from `data_binds`.
+
+- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would.
+- **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
+- **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./]`, so the mount unit name needs no escaping.
+- **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
+
+## Build a worker
+
+1. Pick a free VMID, IP and MAC, and add an entry to `local.workers` in `stacks/k8s-flatcar-workers/main.tf`.
+2. Add the node to the lists that name every worker:
+   - `stacks/proxmox-csi/modules/proxmox-csi/main.tf` (`k8s_nodes`) and `stacks/proxmox-csi/ghost-reconcile.tf` (`NODES`);
+   - `playbooks/reboot-boot-order.yml` (order 20; the last worker by VMID carries `up: 60`);
+   - `stacks/phpipam/files/devices.yaml`;
+   - `playbooks/devvm.yml`, the Traefik node addresses in the nftables filter;
+   - `playbooks/files/opnsense/haproxy.yml`, the four `mailserver_nodes_*` pools, then `playbooks/opnsense.yml --tags haproxy -e opnsense_allow_production=true`;
+   - `.claude/reference/proxmox-inventory.md`.
+3. `homelab tf apply k8s-flatcar-workers`. The first boot runs Ignition, downloads the sysext, reboots once (to remove `flatcar.autologin`) and joins: about 90 s from VM creation to Ready.
+4. Check: the node is Ready, `kubectl get csinode <node>` reports `csi.proxmox.sinextra.dev` count 20, and `kubectl get pods -A --field-selector spec.nodeName=<node>` shows every DaemonSet pod Running.
+
+## When to rebuild
+
+Ignition runs once, at a worker's first boot, so whatever it sets changes only with a rebuild. Upgrades do not need one.
+
+| Change | How it reaches a worker |
+|---|---|
+| Kubernetes patch or minor version | In place: the k8s-version-upgrade chain swaps the kubernetes sysext and reboots the node |
+| Flatcar OS release | In place: `update-engine` writes the passive `/usr` partition, kured reboots the node |
+| kubelet configuration (`kubelet-config` ConfigMap) | At the next Kubernetes upgrade (`kubeadm upgrade node`), or a rebuild |
+| CPU or memory | Terraform updates the VM; it takes effect at the next reboot |
+| Anything in the Butane config: network, sysctls, containerd config and mirrors, journald, `data_binds`, units, SSH keys, kubelet flags and labels, kernel arguments | Rebuild |
+| Disk size or storage (the VM ignores disk changes) | Rebuild |
+| A failed SSD or data disk, a broken filesystem, a failed join | Rebuild |
+| `flatcar_version` | Only new builds; running workers keep updating themselves |
+
+A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its zeros too, then the first boot) and re-pulls every image the worker runs.
+
+## Rebuild a worker
+
+For a row above that says rebuild.
+
+1. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
+2. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
+3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
+4. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+
+The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
+
+## Upgrade Kubernetes
+
+Automatic. The k8s-version-upgrade chain upgrades Flatcar workers with the Ubuntu ones, one node at a time, and tells them apart by the `osImage` the kubelet reports. On a Flatcar worker it runs `scripts/update_k8s_flatcar.sh` over SSH instead of `update_k8s.sh`:
+
+1. download `kubernetes-v<version>-x86-64.raw` into `/opt/extensions/kubernetes` and check it against the bakery's `SHA256SUMS`;
+2. run that version's `kubeadm upgrade node` from the image, mounted read-only;
+3. point `/etc/extensions/kubernetes.raw` at it, keep the previous image, delete older ones;
+4. reboot 5 s later. The boot merges the new kubelet; the chain uncordons the node once the new boot is Ready at the target version, 79 s after the script started on k8s-node6.
+
+No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with an empty overlay, hiding `/opt/extensions` and `/opt/bin` until the next boot. Preflight holds the whole upgrade while the target's extension is not in the bakery's `SHA256SUMS`: the bakery builds daily and has skipped releases (1.35.7). Rollback: run the script with the previous version, which is still on the disk. The chain logs in as `wizard` with its own key (Vault `secret/k8s-upgrade` `ssh_key_pub`), which Ignition installs.
+
+## OS updates
+
+`update-engine` (stable channel) installs each new Flatcar release into the passive `/usr` partition and creates `/run/reboot-required`. The kured sentinel gate and kured then reboot the node in the 02:00-06:00 London window, as for the Ubuntu nodes; `locksmithd` is masked. `flatcar_version` in the stack only sets the image a new build starts from. To move it, take the sha512 from the release's `flatcar_production_proxmoxve_image.img.DIGESTS.asc` after `gpg --verify` against the Flatcar image signing key (fingerprint in `scripts/flatcar-image-upload`).
+
+## Debug
+
+- **SSH** as `wizard` or `core` with Viktor's key. The journal is in RAM: `sudo journalctl -b`. First boot: `sudo journalctl -t ignition`.
+- **Serial console**: `qm terminal <vmid>` on the host shows kernel messages; there is no autologin.
+- **VGA console**: systemd's status lines and the emergency shell go to `tty0`, the last `console=`. Capture it on the host with `echo "screendump /root/<vmid>.ppm" | qm monitor <vmid>`.
+- **Boot time**: `systemd-analyze` and `systemd-analyze critical-chain kubelet.service`.
+
+## Constraints and why
+
+- **The data disk has no discard.** QEMU counts discards against the disk's 60 MB/s write cap: mkfs's default discard pass over 256 GB took over 40 minutes, stalled udev and timed out `/usr` at the first pilot boot. The filesystem is made with `-E nodiscard,assume_storage_prezeroed=1`, the disk has `discard = "ignore"`, and the thin volume keeps its high-water mark (at most 256 GB per worker).
+- **The token's grant is on a pool.** PVE deletes a VM's `/vms/<id>` ACLs when it destroys the VM, so the worker token (`terraform-workers@pve!tf`, `playbooks/pve-host.yml` tag `workers-tf`) has its role on pool `k8s-flatcar-workers`. The VMs carry no tags: `create_vm` checks tag rights on `/vms/<id>` without the pool and returns 403.
+- **The VM ignores disk changes after creation.** Proxmox CSI hotplugs PVC disks as `scsi2`-`scsi30`, and the provider deletes every disk its plan does not name when it changes the disk list.
+- **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
+- **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
+- **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
+
+## Measured on k8s-node6 (2026-12-28)
+
+| Event | Time |
+|---|---|
+| Cold power-on (`qm start`) to Ready | 31 s (4 s of it PVE writing the cloud-init ISO) |
+| Firmware, GRUB, kernel, initrd, userspace | 4.9 s, 4.6 s, 4.0 s, 5.6 s, 8.1 s |
+| `systemctl reboot` to Ready, drained node | 68 s, of which about 41 s is the kubelet's graceful shutdown |
+| Rebuild, apply to Ready | 139 s |
+| Ubuntu worker on the HDD, for comparison | the kernel starts 72 s after power-on (a clone of k8s-node5, 2026-12-28) |
+| Cold power-on to Ready with containerd's database on the HDD | 35 s, 1,064 HDD reads before Ready (34 s and 1,412 with it on the SSD) |
+| Kubernetes upgrade in place (sysext swap and reboot), drained node | 79 s to Ready and 165 MiB of SSD writes with the download; 43 s and 18 MiB for a rollback to the image still on disk |
+| SSD writes, freshly built node, 30 min | 14 KiB/s with containerd's database on the HDD (2,318 transactions); 50 KiB/s with it on the SSD (1,817 transactions); before any bind, 30 KiB/s plus 1.6 times every pulled byte |

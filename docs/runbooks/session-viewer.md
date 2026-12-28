@@ -107,7 +107,7 @@ sudo scripts/session-viewer/backfill.py                    # default --days 30; 
 sudo scripts/session-viewer/backfill.py --check            # replays nothing; compares the viewer with the store
 ```
 
-Before it sends, it makes one health call per Langfuse address and one authenticated call per key pair, and stops at the first answer that is not 200. After the replays it makes one count request per session to the viewer and compares each session's traces with its turns in the **Session store**. It names each session that is `missing from the viewer` or `short by N`; for a Claude Code session the line ends with its `plugin state key`.
+Before it sends, it makes one health call per Langfuse address and one authenticated call per key pair, and stops at the first answer that is not 200. After the replays it makes one count request per session to the viewer and compares each session's traces with its turns in the **Session store**. It names each session that is `missing from the viewer` or `short by N`; a Claude Code session's line names its session id.
 
 | Exit | Meaning |
 |---|---|
@@ -116,23 +116,22 @@ Before it sends, it makes one health call per Langfuse address and one authentic
 | 3 | some replays failed, each named in the log with `replay exited <code>` |
 | 4 | at least one session is missing from the viewer, after a replay run or with `--check`; exit 3 wins when replays failed too |
 
-A second run does not send a turn twice: the Claude plugin's state (`~/.claude/state/langfuse_state.json`) and the Codex sidecars (`<rollout>.jsonl.langfuse`) record what was handed on (backfill.no-duplicates). The same records mean a second run does not fill a gap either. The Claude plugin forgets a session 30 days after it last recorded it, so a later run with `--days` beyond that window sends those sessions again; delete their traces in the viewer first. The Claude plugin marks turns as sent before its flush, which it caps at 5 s, so a dropped flush loses those turns until they are resent by hand.
+A second run does not send a turn twice: the Claude plugin's state (one folder per session, `~/.claude/state/langfuse/<session id>/`) and the Codex sidecars (`<rollout>.jsonl.langfuse`) record what was handed on (backfill.no-duplicates). The same records mean a second run does not fill a gap either. The Claude plugin forgets a session 30 days after it last recorded it, so a later run with `--days` beyond that window sends those sessions again; delete their traces in the viewer first. The Claude plugin marks turns as sent before its flush, which it caps at 5 s, so a dropped flush loses those turns until they are resent by hand.
 
 On exit 4, or `short by` lines:
 
 1. Wait some minutes for ingestion to catch up, then run `--check` again with the same `--days` and `--user`. Act only on what it still names.
 2. `short by 1` is usually not a loss. The store's count is an upper bound: a prompt with no reply, a `[Request interrupted by user]` marker and turns a fork copied from another session make no trace. `missing` is a failure.
-3. To resend one Claude Code session: delete its traces in the viewer (the session's page in its organisation), then remove the printed state key from the owner's state file, and run the backfill again with `--user <owner>`:
+3. To resend one Claude Code session: delete its traces in the viewer (the session's page in its organisation), then empty the session's state file as the owner, and run the backfill again with `--user <owner>`:
 
    ```sh
-   u=emo; key=<plugin state key>; home="$(getent passwd "$u" | cut -d: -f6)"
-   sudo -u "$u" flock "$home/.claude/state/langfuse_state.lock" python3 -c 'import json, os, sys; p, k = sys.argv[1:]; d = json.load(open(p)); d.pop(k, None); json.dump(d, open(p + ".edit", "w")); os.replace(p + ".edit", p)' \
-     "$home/.claude/state/langfuse_state.json" "$key"
+   u=emo; sid=<session id>; d="$(getent passwd "$u" | cut -d: -f6)/.claude/state/langfuse/$sid"
+   sudo -u "$u" mkdir -p "$d"
+   sudo -u "$u" flock "$d/langfuse_state.lock" sh -c 'echo {} > "$1/langfuse_state.json"' sh "$d"
    ```
 
-   The file is one JSON object keyed by state key. The plugin holds `langfuse_state.lock` while it reads and rewrites it, so the edit takes the same lock.
+   Each session has its own folder (`claude_hook_runner.py`); the plugin holds `langfuse_state.lock` there while it reads and rewrites the file, so the edit takes the same lock. An empty file rather than none: a session with no file copies its entry from the shared `~/.claude/state/langfuse_state.json` of before 2026-12-28 on its next firing.
 
-   Moving the whole file aside instead resends every session of that user, adding a second copy of every observation to each trace still in the viewer, which the count check cannot see ([Rebuild](#rebuild-after-the-viewers-data-is-lost)).
 4. To resend one Codex thread: delete its traces in the viewer, remove `<rollout>.jsonl.langfuse` beside the rollout as the owner, and run the backfill again with `--user <owner>`.
 
 Compare the counts (outcome.complete-30-days, within 2%):
@@ -153,7 +152,8 @@ The viewer's ClickHouse data is in the claude-sessions backup since 2026-12-26 (
 
    ```sh
    u=emo; home="$(getent passwd "$u" | cut -d: -f6)"
-   sudo -u "$u" mv "$home/.claude/state/langfuse_state.json" "$home/.claude/state/langfuse_state.json.before-rebuild"
+   sudo -u "$u" mv "$home/.claude/state/langfuse" "$home/.claude/state/langfuse.before-rebuild"
+   sudo -u "$u" mv "$home/.claude/state/langfuse_state.json" "$home/.claude/state/langfuse_state.json.before-rebuild" 2>/dev/null
    homelab claude-sessions sql "SELECT DISTINCT path FROM claude.codex_lines WHERE os_user = '$u' AND ts >= now() - INTERVAL 30 DAY FORMAT TSVRaw" \
      | while IFS= read -r p; do sudo -u "$u" rm -f -- "$home/$p.langfuse"; done
    ```

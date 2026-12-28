@@ -1,4 +1,4 @@
-# Telemetry for Cloud's console (infra ADR-0041, app-kit ADR-0002, cloud
+# Telemetry for Cloud's console (infra ADR-0041, app-stack ADR-0002, cloud
 # ADR-0007, docs/runbooks/product-analytics.md). The console server sends
 # Product events to the Event pipeline in rybbit; the console reads the Write
 # key through secret_env (console.tf). The GlitchTip DSNs come from the module

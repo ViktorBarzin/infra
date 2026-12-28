@@ -68,10 +68,11 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 - **`homelab` CLI** (source `cli/`): `homelab manifest` lists every verb, tagged read or write. `homelab tf apply` claims presence for you. Docs: `cli/README.md`, `docs/agents/homelab-cli.md`.
 - **Maintenance window** (Sofia R730 off): `homelab maintenance check|start|end|abort|purge`. While it is open, `scripts/tg` and `first-party-deploy` refuse to run. `docs/runbooks/maintenance-window.md`.
 - **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when a critical or user-facing pod would go Pending and switches CNPG and Vault primaries off first.
+- **Site routers** (Router apply, GLOSSARY.md): nothing applies router configuration on a schedule. After landing a change to `scripts/sofia-flint/`, `scripts/london-flint/` or `scripts/site-agent/`, or after a router firmware upgrade, run `homelab router apply <sofia|london|all>` (admins; it claims `host:flint-<site>` and prints every change).
 - **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
 - **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
 - **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.
-- **`build-gate: waiting, ...`** on a command's stderr: the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
+- **`build-gate: waiting, ...`** on a command's stderr (the gate is off since 2026-12-28, infra#359): the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
 - **`[devvm-io-guard] Stopped ...`** or **`BLOCKED by scan-guard`**: the guard protected etcd's disk. Narrow the path or use the tool the note names; never re-run as is. `docs/architecture/devvm-io-guard.md`.
 
 ## Owner and users

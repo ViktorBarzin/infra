@@ -46,7 +46,7 @@ The stall was visible in `/proc/pressure/io` and in the IO guard's log, which re
 |---|---|
 | Limit concurrent heavy agent builds and tests (build gate, spec 010) | done |
 | Agents' commands yield the disk to people (iocost, IOWeight=50 on agent command scopes) | done |
-| Judge iocost and the gate together in a quiet host window with the 10-agent replay (`specs/010-build-gate/quickstart.md`, test 15) | not automatable: needs a quiet host and live agents; run by the SEV session |
+| Judge iocost and the gate together in a quiet host window with the 10-agent replay (`specs/010-build-gate/quickstart.md`, test 15) | done for iocost, 2026-12-28, quiet host: light reader p95 256-436 ms on vs 745-1,220 ms off, p50 22-47 ms vs 247-430 ms; iocost stays on ([devvm-io-guard.md](../architecture/devvm-io-guard.md), "iocost"). The gate was not judged: it is switched off since 2026-12-28 (infra#359, its SIGSTOP holds broke job-control agent shells) |
 
 ## Lessons
 

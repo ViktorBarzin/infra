@@ -1,6 +1,6 @@
 # ADR-0033: external-dns owns the records for *.viktorbarzin.lan Ingress hosts
 
-- Status: accepted
+- Status: accepted; amended 2026-12-28 (decision 4, see "Amendment: settings set on change")
 - Date: 2026-10-14
 - Related: `docs/architecture/dns.md` ("Dynamic updates", "Adding a New DNS Record"), `docs/runbooks/opnsense-unbound.md` ("Kea DHCP-DDNS TSIG"), `stacks/technitium/modules/technitium/{external_dns.tf,dynamic_updates.tf}`
 
@@ -88,3 +88,16 @@ While planning, two more facts came to light:
 - The tertiary instance refuses zone transfers for `.lan`
   (`zoneTransfer=Deny`). It matters only if the LB sends pfSense's transfer to
   that instance's node.
+
+## Amendment: settings set on change
+
+2026-12-28. Decision 4's hourly CronJob is gone. The TSIG keys, the update ACL
+and the key policies are still declared in Terraform (`dynamic_updates.tf`),
+and the `technitium-config` Job (`config.tf`) writes them to all three
+instances during an apply, only when they or a config volume change. The
+replicas now take their zones from the catalog zone `catalog.invalid`, which
+also lets every instance answer zone transfers, so the tertiary no longer
+refuses OPNsense's transfer of `.lan` (the second open question). Viktor asked
+for infra jobs that run only when relevant (`docs/plans/2026-12-27-iops-ci-programme.md`).
+TSIG key rotation is still an edit to `dynamic_updates.tf`; a key changed only
+in Vault needs a run of the Job (`docs/runbooks/technitium-apply.md`).

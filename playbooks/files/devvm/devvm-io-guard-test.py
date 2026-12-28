@@ -28,20 +28,18 @@ import unittest
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "devvm-io-guard")
 
+# An agent's Bash commands share one scope per conversation (agent-scope).
 BASH_SCOPE = ("/user.slice/user-1000.slice/user@1000.service/app.slice/"
-              "run-u5001.scope")
+              "claude-7616dbe4-71d0-431b-9d52-782b195609d3.scope")
 PANE_SCOPE = ("/user.slice/user-1000.slice/user@1000.service/app.slice/"
               "tmux-spawn-abc.scope")
 EMO_SCOPE = ("/user.slice/user-1002.slice/user@1002.service/app.slice/"
              "run-u77.scope")
 SYSTEM = "/system.slice/docker.service"
-# T3 runs every agent, and every command an agent runs, flat in one system
-# unit per user. The cgroup path keeps systemd's escape for the dash literally.
-T3_UNIT = "/system.slice/system-t3\\x2dserve.slice/t3-serve@wizard.service"
-T3_EMO = "/system.slice/system-t3\\x2dserve.slice/t3-serve@emo.service"
-# The T3 user service (2026-12-27): upstream's t3code.service in the user's
-# own systemd, inside their login slice.
+# T3 runs as upstream's t3code.service in the user's own systemd, inside
+# their login slice, with every agent and every command an agent runs.
 T3_USER = "/user.slice/user-1000.slice/user@1000.service/app.slice/t3code.service"
+T3_EMO = "/user.slice/user-1002.slice/user@1002.service/app.slice/t3code.service"
 CLAUDE = "/home/wizard/.local/share/claude/versions/2.3.1"
 MB = 1024 * 1024
 
@@ -199,7 +197,7 @@ class Box:
     def proc_del(self, pid):
         shutil.rmtree(os.path.join(self.proc, str(pid)), ignore_errors=True)
 
-    def guard(self, **overrides):
+    def guard(self, uid_name=lambda u: "u%d" % u, **overrides):
         env = {
             "DEVVM_IO_GUARD_DRY_RUN": "0",
             "DEVVM_IO_GUARD_DEVNUM": "252:0",
@@ -219,7 +217,7 @@ class Box:
             self.fairshare_runs += 1
 
         return G.Guard(cfg, kill=kill, run_fairshare=fairshare,
-                       log=self.lines.append, uid_name=lambda u: "u%d" % u,
+                       log=self.lines.append, uid_name=uid_name,
                        start_unit=self.units_started.append)
 
     def session_result(self, user, result):
@@ -262,11 +260,9 @@ class Scanners(unittest.TestCase):
                                     "/system.slice/user.slice-lookalike"))
 
     def test_an_agent_scan_under_t3_is_eligible(self):
-        self.assertTrue(G.eligible(["ugrep", "-r", "x", "/home"], T3_UNIT))
+        self.assertTrue(G.eligible(["ugrep", "-r", "x", "/home"], T3_USER + "/agents"))
         self.assertTrue(G.eligible(["bfs", "/"], T3_EMO))
-        self.assertFalse(G.eligible([CLAUDE], T3_UNIT))
-        self.assertFalse(G.eligible(
-            ["ugrep", "x"], "/system.slice/system-t3\\x2dserve.slice"))
+        self.assertFalse(G.eligible([CLAUDE], T3_USER))
 
     def test_psi_is_read_as_a_fraction(self):
         text = ("some avg10=30.60 avg60=13.97 avg300=17.36 total=3\n"
@@ -374,68 +370,14 @@ class Stages(unittest.TestCase):
         self.assertEqual(self.box.io_max(1003), "252:0 riops=33")
         self.assertEqual(len(self.box.logged("clamp-adjust")), 1)
 
-    def test_t3_agents_are_clamped_with_their_users_slice(self):
-        # 2026-12-11: T3 agents made 57% of the devvm's reads over 7 days and
-        # login slices 12%, yet the guard clamped only the login slices
-        # ("readers=-") and the agents kept the disk saturated.
-        self.box.t3(T3_UNIT)
-        g = self.box.guard()
-        self.box.pressure(0.9, 0.9)
-        rios = {"n": 0}
-
-        def before(t):
-            rios["n"] += 50
-            self.box.t3(T3_UNIT, rios=rios["n"])
-        self.run_until(g, 0, 20, before=before)
-        self.assertTrue(g.clamped)
-        # The T3 unit is the only reader, so it gets the whole clamp; the idle
-        # login slices are held to it too, as a lone reader's always were.
-        self.assertEqual(self.box.t3_io_max(T3_UNIT), "252:0 riops=100")
-        self.assertEqual(self.box.io_max(1000), "252:0 riops=100")
-        self.assertIn("readers=t3:wizard", self.box.logged("clamp")[0])
-
-    def test_the_clamp_is_split_over_every_reading_cgroup(self):
-        # A user reading from a terminal and from T3 at once takes two shares,
-        # so the devvm as a whole stays under CLAMP_RIOPS.
-        self.box.t3(T3_UNIT)
-        g = self.box.guard()
-        self.box.pressure(0.9, 0.9)
-        rios = {"n": 0}
-
-        def before(t):
-            rios["n"] += 50
-            self.box.t3(T3_UNIT, rios=rios["n"])
-            self.box.slice(1000, rios=rios["n"])
-            self.box.slice(1002, rios=rios["n"])
-        self.run_until(g, 0, 20, before=before)
-        self.assertEqual(self.box.t3_io_max(T3_UNIT), "252:0 riops=33")
-        self.assertEqual(self.box.io_max(1000), "252:0 riops=33")
-        self.assertEqual(self.box.io_max(1002), "252:0 riops=33")
-
-    # 2026-12-16: the T3 server shared one io.max with every agent it ran, so
+    # 2026-12-16: the T3 server shared one cgroup with every agent it ran, so
     # agent builds starved the server's own database and git reads and the T3
     # UI stalled ("thread list" failed after 10 s). A delegated unit keeps
-    # the server in <unit>/server, uncapped, and the agents in <unit>/agents.
-    def test_a_split_t3_unit_is_clamped_on_its_agents_only(self):
-        self.box.t3(T3_UNIT)
-        self.box.t3_split(T3_UNIT)
-        g = self.box.guard()
-        self.box.pressure(0.9, 0.9)
-        rios = {"n": 0}
-
-        def before(t):
-            rios["n"] += 50
-            self.box.t3(T3_UNIT, rios=rios["n"])
-        self.run_until(g, 0, 20, before=before)
-        self.assertTrue(g.clamped)
-        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/agents"), "252:0 riops=100")
-        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/server"), "")
-        self.assertEqual(self.box.t3_io_max(T3_UNIT), "")
-
+    # the server in <unit>/server and the agents in <unit>/agents.
     def test_agents_are_moved_out_of_the_server_group(self):
-        self.box.t3(T3_UNIT)
-        self.box.t3_split(T3_UNIT)
-        server = T3_UNIT + "/server"
+        self.box.t3(T3_USER)
+        self.box.t3_split(T3_USER)
+        server = T3_USER + "/server"
         agent = {"T3CODE_THREAD_ID": "thread-a", "HOME": "/home/wizard"}
         self.box.proc_add(500, ["t3", "serve"], server)
         self.box.proc_add(501, ["claude", "--output-format", "stream-json"],
@@ -447,99 +389,69 @@ class Stages(unittest.TestCase):
         self.box.proc_add(503, ["git", "status"], server, ppid=500)
         g = self.box.guard()
         self.run_until(g, 0, 2)
-        self.assertEqual(self.box.procs_in(T3_UNIT + "/agents"), {501, 502})
-        with open(os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
+        self.assertEqual(self.box.procs_in(T3_USER + "/agents"), {501, 502})
+        with open(os.path.join(self.box.cg, T3_USER.lstrip("/"),
                                "cgroup.subtree_control")) as fh:
             self.assertIn("+io", fh.read())
 
-    def test_agents_of_the_t3_user_service_are_split_too(self):
-        self.box.t3(T3_USER)
-        self.box.t3_split(T3_USER)
-        server = T3_USER + "/server"
-        self.box.proc_add(600, ["t3", "serve"], server)
-        self.box.proc_add(601, ["claude"], server, ppid=600,
-                          environ={"T3CODE_THREAD_ID": "thread-b"})
-        g = self.box.guard()
-        self.run_until(g, 0, 2)
-        self.assertEqual(self.box.procs_in(T3_USER + "/agents"), {601})
-
     def test_the_t3_user_service_belongs_to_its_user(self):
         self.assertEqual(G.t3_owner(T3_USER + "/agents", lambda uid: "wizard"), "wizard")
-        self.assertEqual(G.t3_owner(T3_UNIT, lambda uid: "x"), "wizard")
         self.assertIsNone(G.t3_owner("/user.slice/user-1000.slice/session-3.scope",
                                      lambda uid: "wizard"))
 
     def test_an_unsplit_t3_unit_is_left_alone(self):
-        self.box.t3(T3_UNIT)
-        self.box.proc_add(501, ["claude"], T3_UNIT,
+        self.box.t3(T3_USER)
+        self.box.proc_add(501, ["claude"], T3_USER,
                           environ={"T3CODE_THREAD_ID": "thread-a"})
         g = self.box.guard()
         self.run_until(g, 0, 4)
         self.assertFalse(os.path.exists(
-            os.path.join(self.box.cg, T3_UNIT.lstrip("/"), "agents")))
+            os.path.join(self.box.cg, T3_USER.lstrip("/"), "agents")))
 
     def test_an_agent_scan_under_t3_is_killed_alone(self):
         # The T3 unit also holds the T3 server and every agent, so only the
         # scanner goes, never the unit.
-        self.box.t3(T3_UNIT)
-        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
-        self.box.proc_add(1101, [CLAUDE], T3_UNIT, ppid=1100, start=6)
-        self.box.proc_add(1102, ["ugrep", "-r", "x", "/home"], T3_UNIT,
+        self.box.t3(T3_USER)
+        self.box.proc_add(1100, ["t3", "serve"], T3_USER, start=5)
+        self.box.proc_add(1101, [CLAUDE], T3_USER, ppid=1100, start=6)
+        self.box.proc_add(1102, ["ugrep", "-r", "x", "/home"], T3_USER,
                           ppid=1101, start=7)
         g = self.box.guard()
         self.box.pressure(0.9, 0.9)
         self.run_until(g, 0, 50, before=self.grow(1102, 4 * MB, 50))
         self.assertEqual(self.box.signals, [(1102, signal.SIGTERM)])
-        self.assertIn("user=t3:wizard", self.box.logged("kill")[0])
+        self.assertIn("user=t3:u1000", self.box.logged("kill")[0])
         g.step(52)
-        kill_file = os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
+        kill_file = os.path.join(self.box.cg, T3_USER.lstrip("/"),
                                  "cgroup.kill")
         self.assertFalse(os.path.exists(kill_file))
 
-    def test_release_lifts_the_t3_clamp_through_fairshare(self):
-        self.box.t3(T3_UNIT)
-        g = self.box.guard()
-        self.box.pressure(0.9, 0.9)
-        rios = {"n": 0}
-
-        def before(t):
-            rios["n"] += 50
-            self.box.t3(T3_UNIT, rios=rios["n"])
-        self.run_until(g, 0, 20, before=before)
-        self.assertTrue(g.clamped)
-        self.box.pressure(0.0, 0.0)
-        self.run_until(g, 22, 90)
-        self.assertFalse(g.clamped)
-        self.assertEqual(self.box.fairshare_runs, 1)
-
     def test_scanner_is_killed_after_the_clamp_fails_to_help(self):
         self.box.proc_add(400, ["zsh", "-c", "source snap; grep -r x ~"],
-                          BASH_SCOPE, ppid=1, start=10, stderr=self.out)
+                          BASH_SCOPE, ppid=1, start=10, stderr="/dev/null")
         self.box.proc_add(401, ["ugrep", "-r", "x", "/home"], BASH_SCOPE,
-                          ppid=400, start=11, stderr="/dev/null")
+                          ppid=400, start=11, stderr=self.out)
         g = self.box.guard()
         self.box.pressure(0.9, 0.9)
         # 20 s to clamp, then 30 s clamped before a kill is allowed.
         self.run_until(g, 0, 48, before=self.grow(401, 4 * MB, 50))
         self.assertEqual(self.box.signals, [])
         self.run_until(g, 50, 50, before=self.grow(401, 4 * MB, 50))
-        # The scope holds nothing but the shell and the scanner, so the whole
-        # command goes, which is what stops an xargs batch from carrying on.
-        self.assertEqual(sorted(self.box.signals),
-                         [(400, signal.SIGTERM), (401, signal.SIGTERM)])
+        # Only the scanner goes: the conversation's scope also holds its
+        # other commands, so it is never killed whole.
+        self.assertEqual(self.box.signals, [(401, signal.SIGTERM)])
         self.assertEqual(len(self.box.logged("kill")), 1)
-        # The message lands where Claude reads the command's output: the
-        # scope's shell, because the scanner's own stderr went to /dev/null.
+        # The message lands where Claude reads the command's output.
         with open(self.out) as fh:
             note = fh.read()
         self.assertIn("devvm-io-guard", note)
         self.assertIn("homelab claude-sessions sql", note)
-        # Two seconds later anything left in the scope is SIGKILLed.
+        # Two seconds later the scanner, if still there, is SIGKILLed.
         g.step(52)
+        self.assertEqual(self.box.signals[-1], (401, signal.SIGKILL))
         kill_file = os.path.join(self.box.cg, BASH_SCOPE.lstrip("/"),
                                  "cgroup.kill")
-        with open(kill_file) as fh:
-            self.assertEqual(fh.read().strip(), "1")
+        self.assertFalse(os.path.exists(kill_file))
 
     def test_kill_needs_pressure_still_high(self):
         self.box.proc_add(401, ["ugrep", "x"], PANE_SCOPE, start=11)
@@ -594,10 +506,10 @@ class Stages(unittest.TestCase):
         # 10 s and its cgroup could make at most 25-50 reads/s under the
         # clamp, so neither the bytes nor the 1,000-reads gate could pass,
         # and the guard logged no-victim with top_wait_s=8-9 for minutes.
-        self.box.t3(T3_UNIT)
-        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
+        self.box.t3(T3_USER)
+        self.box.proc_add(1100, ["t3", "serve"], T3_USER, start=5)
         self.box.proc_add(1102, ["du", "-sxm", "/home/wizard/.local"],
-                          T3_UNIT, ppid=1100, start=7)
+                          T3_USER, ppid=1100, start=7)
         g = self.box.guard()
         self.box.pressure(0.9, 0.9)
         # 0.04 MB/s and 0.9 s of every second blocked on IO.
@@ -864,17 +776,17 @@ class SessionStop(unittest.TestCase):
     def setUp(self):
         self.box = Box()
         self.box.slice(1000, rios=0)
-        self.box.t3(T3_UNIT)
+        self.box.t3(T3_USER)
         self.box.disk_bytes_rate = 6 * MB
-        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
+        self.box.proc_add(1100, ["t3", "serve"], T3_USER, start=5)
         self.box.proc_add(1101, [CLAUDE, "--output-format", "stream-json"],
-                          T3_UNIT, ppid=1100, start=6,
+                          T3_USER, ppid=1100, start=6,
                           environ={"T3CODE_THREAD_ID": "thread-a", "T3_PORT": "3773"})
-        self.box.proc_add(1102, ["node", "vite", "build"], T3_UNIT, ppid=1101,
+        self.box.proc_add(1102, ["node", "vite", "build"], T3_USER, ppid=1101,
                           start=7, environ={"T3CODE_THREAD_ID": "thread-a",
                                             "T3_PORT": "3773"})
         self.box.proc_add(1201, [CLAUDE, "--output-format", "stream-json"],
-                          T3_UNIT, ppid=1100, start=8,
+                          T3_USER, ppid=1100, start=8,
                           environ={"T3CODE_THREAD_ID": "thread-b", "T3_PORT": "3773"})
         self.rates = {1102: 4 * MB, 1201: MB // 2}
 
@@ -894,7 +806,8 @@ class SessionStop(unittest.TestCase):
     def guard(self, **overrides):
         opts = {"SESSION_RESULT_ROOT": os.path.join(self.box.root, "results")}
         opts.update(overrides)
-        g = self.box.guard(**opts)
+        # T3's cgroup names the uid; the stop request names the user.
+        g = self.box.guard(uid_name={1000: "wizard"}.get, **opts)
         self.box.pressure(0.9, 0.9)
         return g
 

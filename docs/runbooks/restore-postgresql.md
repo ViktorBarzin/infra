@@ -159,7 +159,10 @@ Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
 Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`).
 The log names the target and the marker it found. A leftover Cluster or
 Deployment in `pg-restore-test` is deleted by the next run. Run it with a
-chosen target by setting `TARGET_TIME` on a copy of the Job.
+chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
+Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
+`Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
+stays behind as a Released PV.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
@@ -185,7 +188,7 @@ the data disappeared.
 
 Since 2026-11-03 the nightly `postgresql-backup` job no longer writes a single
 `pg_dumpall` file. It writes `globals_<ts>.sql.gz` (roles, tablespaces) and one
-`pg_dump -Fc` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
+`pg_dump -Fc --compress=zstd:1` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
 Project databases (`p_*`) go to `cloud-per-db/<db>/dump_<ts>.dump` instead,
 apart from the homelab's, because Cloud's backup Jobs read that directory
 ([cloud.md](cloud.md), "Restore a Project database"). To restore everything
@@ -207,6 +210,14 @@ age -d -i age/offline-identity.txt /backup/per-db/terraform_state/dump_<ts>.dump
 ```
 
 The identity is in the emergency kit (`age/offline-identity.txt`) and in Vaultwarden ("sops age offline recovery key"). The states inside stay OpenTofu-encrypted, so a Tier-1 stack still needs Vault's transit key `tofu-state` to plan.
+
+`technitium` is restored without the rows of `dns_logs`: since 2026-12-28 its
+dump holds the table's definition, indexes, primary key and id sequence, not
+its rows (`--exclude-table-data=public.dns_logs`). The table is Technitium's
+query log of the last day, and it is UNLOGGED, so the WAL archive and the base
+backups do not hold its rows either. ClickHouse `netsec.technitium` holds
+every lookup (ADR-0062; `restore-clickhouse.md`). After a restore the table
+starts empty and Technitium fills it again.
 
 The full-dump procedure below still applies to the older `dump_*.sql.gz` files,
 which age out of the 14-day retention by 2026-11-17.
@@ -266,7 +277,7 @@ PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.passwo
 PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -c "\l"
 
 # Check table counts for critical databases
-for db in health linkwarden affine woodpecker claude_memory; do
+for db in health linkwarden woodpecker claude_memory; do
   echo "=== $db ==="
   PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -d $db -c \
     "SELECT schemaname, tablename, n_live_tup FROM pg_stat_user_tables ORDER BY n_live_tup DESC LIMIT 5;"
@@ -283,7 +294,7 @@ kubectl rollout restart deployment -n linkwarden
 
 ## Restore Single Database (from per-db backup)
 
-Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
+Per-database backups use `pg_dump -Fc --compress=zstd:1` (custom format, zstd since 2026-12-28; `pg_restore` 16 or newer reads them, older gzip dumps read as before) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
 
 ### 1. List available per-db backups
 ```bash

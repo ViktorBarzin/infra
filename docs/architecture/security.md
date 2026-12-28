@@ -191,21 +191,17 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   `origin=CAPI`, put `"CAPI"` back in `dryRunOrigins` (a dynamic reload) or
   whitelist the address. Each poll now carries the full CAPI set: 2.1 MB measured on 2026-10-02,
   against 1 KB without it.
-- **The agents must POLL the traefik log, not trust inotify (2026-09-03).** The
-  helm chart renders every `agent.acquisition` entry with `force_inotify: true`
-  and `poll_without_inotify: false`, and with inotify alone an agent keeps
-  reading a file that has been rotated or replaced by a container restart.
-  Measured: the live container was writing `traefik/3.log` while the agent still
-  held an fd on `traefik/2.log` from the previous evening, and lines-read stayed
-  frozen at 54,238 across 80 fresh requests. Both replacements happen constantly
-  — traefik restarted five times during the crawler incident, and kubelet
-  rotates the file every 1.5-3h because traefik logs every request as JSON.
-  **Consequence: after each agent restart CrowdSec saw traefik for a couple of
-  hours and was then blind**, starving every `http_*` scenario, which is the
-  deeper reason the Meta crawl was never banned. The traefik entry is therefore
-  declared in `kubernetes_config_map.crowdsec_traefik_acquisition` (ours, with
-  polling) rather than by the chart. The mailserver entries the chart still
-  generates have the same fault, deliberately left alone.
+- **One agent reads the pod logs through the Kubernetes API (since
+  2026-12-28).** `crowdsec-agent-logs` (`stacks/crowdsec/modules/crowdsec/agent.tf`,
+  machine `pods`) streams the Traefik and mailserver containers' logs with the
+  `kubernetes` datasource, which starts at the end of each log and follows pods
+  as they come and go. It replaced the chart's per-node DaemonSet, whose file
+  tailing went blind after every rotation until `poll_without_inotify` was
+  forced on (2026-09-03), and whose buckets were split per Traefik replica.
+  Loki is not in the path, so a Loki outage does not stop detection. Mail lines
+  carry `type: syslog`, so the postfix and dovecot parsers both match. Parity was
+  checked before the switch: the new agent ran simulated beside the DaemonSet
+  over the same window.
 - **Per-IP detection cannot catch a distributed crawl, measured twice
   (2026-09-03).** Meta sent 9,300-11,000 requests/hour to forgejo from 61-63
   addresses, each in its own `/64`, at 0.059-0.121 req/s. Replaying that trace
@@ -241,7 +237,7 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   webhook callbacks come from the blocked space, so the Traefik bouncer's
   `exemptScenarios = ["static-blocklist/meta-asn"]` and `exemptRoutes` let that
   list's range decisions through on exactly `webhook.viktorbarzin.me/fb/webhook`
-  and `wa.viktorbarzin.me/webhook` (host and exact path; no prefix). An Ip-scope
+  (host and exact path; no prefix). An Ip-scope
   ban, a CAPI ban or another static list on the same address still blocks, and
   AppSec still inspects the request. The compensating control is the backend's
   HMAC check: webhook-handler answers 403 to a POST whose `X-Hub-Signature` does
@@ -539,9 +535,9 @@ rate-limit middleware (`OriginStatus` 0) and every other host still count.
 The exclusion is in the scenario's filter, not a parser whitelist, so those
 lines still feed the crawl scenarios.
 The whitelist file and the custom scenarios are `subPath` mounts, which
-don't hot-update, so the agent pods carry `checksum/whitelist` and
+don't hot-update, so the agent pod carries `checksum/whitelist` and
 `checksum/custom-scenarios` annotations and Terraform rolls the
-`crowdsec-agent` DaemonSet whenever either changes.
+`crowdsec-agent-logs` Deployment whenever either changes.
 
 #### The earlier Traefik bouncer plugin, and why this one is not a repeat
 
@@ -684,7 +680,8 @@ node's next reboot rather than when the playbook runs.
 
 | Policy | Purpose | Mode |
 |--------|---------|------|
-| `inject-priority-class-from-tier` | Set pod priorityClass based on namespace tier | Enforce (CREATE only) |
+| `inject-priority-class-from-restart-group` | Set pod priorityClass from the namespace restart-group label (ADR-0066) | Enforce (CREATE only) |
+| `require-priority-class-of-restart-group` | Refuse a pod or template that names another class than its restart group's, except `system-*` | Enforce (CREATE only) |
 | `inject-ndots` | Set DNS `ndots:2` for faster lookups | Enforce |
 | `sync-tier-label` | Propagate tier label to child resources | Enforce |
 | `goldilocks-vpa-auto-mode` | Disable VPA globally (VPA off) | Enforce |
@@ -1108,7 +1105,7 @@ postinst runs as root and probes ttyd on loopback to verify each release, and
 with root reset the package could not finish configuring (infra#195). Only the
 admins are in the docker group since 2026-11-15, and root can remove the table
 anyway, so leaving root out protected nothing. The T3 servers admit root for
-the same reason: t3-watchdog and t3-safe-restart probe them as root on
+the same reason: t3-watchdog probes them as root on
 loopback, and with root reset the watchdog took every serve for dead and
 restarted it every ~20 min. The rig still refuses root.
 
@@ -1279,7 +1276,7 @@ spec:
    client). Note what that does not cover: it is a parser-stage whitelist, so a ban
    added by hand with `cscli decisions add` **is** enforced against an internal
    address, in-kernel on every node. Editing the configmap also needs the
-   `crowdsec-agent` DaemonSet restarted (subPath mount).
+   `crowdsec-agent-logs` Deployment restarted (subPath mount); Terraform does it through the checksum annotation.
 
 ### Kyverno Policy Blocking Deployment
 

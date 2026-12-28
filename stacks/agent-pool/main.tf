@@ -21,7 +21,7 @@ variable "tls_secret_name" {
 
 locals {
   namespace = "agent-pool"
-  image     = "docker.io/eceasy/cli-proxy-api:v8.1.34"
+  image     = "docker.io/eceasy/cli-proxy-api:v8.1.39"
   python    = "docker.io/library/python:3.15.3-alpine"
   # One Client key per OS user and per in-cluster agent (key.per-principal).
   # Each is secret/agent-pool#client_key_<name with _>, value pool-<name>-<40 hex>.
@@ -453,7 +453,8 @@ resource "kubernetes_deployment" "pool" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

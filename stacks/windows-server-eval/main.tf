@@ -135,8 +135,11 @@ resource "proxmox_virtual_environment_vm" "eval" {
   tags        = ["windows", "evaluation", "terraform"]
 
   # A test box: it does not start with the host and is not in a restart wave.
+  # Paused since 2026-12-28 (Viktor): not in use yet, and its Windows Update
+  # and Defender bursts (up to 3-5 MB/s) land on the HDD mirror every k8s
+  # node boots from. Set true to start it again.
   on_boot         = false
-  started         = true
+  started         = false
   stop_on_destroy = true
 
   # SeaBIOS: on an empty disk the Windows CD boots with no "press any key"

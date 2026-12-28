@@ -1,4 +1,4 @@
-# App databases on the shared CNPG cluster (ADR-0001 in app-kit docs/adr,
+# App databases on the shared CNPG cluster (ADR-0001 in app-stack docs/adr,
 # "Provisioning"). One entry per app; the key is the database name and the
 # owner role (underscores). The role starts with a placeholder password that
 # the Vault static role pg-<app> (stacks/vault app_db_roles.tf, pg_app_roles)
@@ -34,9 +34,6 @@ locals {
     # Date Night (TanStack Start, Forgejo viktor/datenight): ideas, dates and
     # the weekly shortlist. Migrations run from the `migrate` init container.
     datenight = {}
-    # alexa-assistant (TanStack Start, Forgejo viktor/alexa-assistant): the
-    # London Echo skill's state and its pg-boss queue (schema pgboss).
-    alexa_assistant = {}
     # Cloud's console (TanStack Start, Forgejo viktor/cloud): Users, Projects,
     # Budgets and the change history. Project databases are not in this map;
     # Cloud's reconciler creates them as cloud_provisioner (cloud_postgres.tf).
@@ -55,9 +52,6 @@ locals {
     # Homebox, the home inventory (stacks/homebox). Homebox migrates its own
     # schema at start.
     homebox = {}
-    # learning (Python, ~/code/learning). Tables come from SQLAlchemy
-    # create_all at app start. Moved off SQLite on a block volume 2026-11-09.
-    learning = {}
     # ntfy (stacks/ntfy): users, access rules, tokens, and the message cache if
     # one is ever enabled. ntfy creates its own schema on start (database-url,
     # v2.18+). Moved off SQLite on a block volume 2026-11-09 with ntfy's pgimport.
@@ -127,7 +121,6 @@ locals {
     roundcubemail = { connection_limit = 5 }
     speedtest     = { connection_limit = 5 }
     shlink        = { connection_limit = 12 }
-    freshrss      = { connection_limit = 5 }
     grafana       = { connection_limit = 8 }
     forgejo       = { connection_limit = 30 }
     nextcloud     = { connection_limit = 32 }
@@ -160,6 +153,26 @@ locals {
     "technitium/synchronous_commit" = "off"
     "aiostreams/synchronous_commit" = "off"
     "glitchtip/synchronous_commit"  = "off"
+  }
+
+  # Per-table storage parameters: ALTER TABLE <table> SET (<parameter> =
+  # <value>) in <db> (null_resource.pg_table_setting below), keyed
+  # "<db>/<table>/<parameter>", for a table in schema public of any database
+  # on the cluster. The value lives in pg_class.reloptions: it survives an
+  # app's ALTER TABLE, a table rewrite, VACUUM FULL and a dump and restore,
+  # and is lost only if the app drops and creates the table again. Removing
+  # an entry leaves the setting in place; RESET it by hand.
+  pg_table_settings = {
+    # Dawarich points, 2026-12-28 (Viktor approved, docs/plans/2026-12-27-
+    # iops-ci-programme.md unit 2). Dawarich counts each user's points every
+    # 6 hours (Users::PointsCounterCorrectionJob) with an index-only scan of
+    # the 81 MB index_points_on_user_id_and_created_at, which reads the
+    # 3.45 GB heap for every page not marked all-visible. At the default
+    # scale factors autovacuum waits for 20% of 2.18M rows to change, so it
+    # never ran and 17% of the pages stayed unmarked: about 130k disk reads
+    # per count. At 1% it vacuums after about 22k changed or inserted rows.
+    "dawarich/points/autovacuum_vacuum_scale_factor"        = "0.01"
+    "dawarich/points/autovacuum_vacuum_insert_scale_factor" = "0.01"
   }
 
   # The entries that set a connection_limit, keyed by database.
@@ -299,6 +312,39 @@ resource "null_resource" "pg_database_setting" {
       PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
       kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
         psql -U postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE ${self.triggers.database} SET ${self.triggers.parameter} = '${self.triggers.value}'"
+    EOT
+  }
+}
+
+# Per-table storage parameters from local.pg_table_settings. A separate
+# resource per (database, table, parameter), so changing one value re-runs
+# only its ALTER TABLE. SET (...) takes a SHARE UPDATE EXCLUSIVE lock, which
+# blocks no reads or writes, and autovacuum uses the new value on its next
+# pass; nothing restarts.
+resource "null_resource" "pg_table_setting" {
+  for_each   = local.pg_table_settings
+  depends_on = [null_resource.pg_app_db]
+
+  triggers = {
+    database  = split("/", each.key)[0]
+    table     = split("/", each.key)[1]
+    parameter = split("/", each.key)[2]
+    value     = each.value
+  }
+
+  lifecycle {
+    # Database, table, parameter and value go unquoted into SQL.
+    precondition {
+      condition     = can(regex("^[a-z][a-z0-9_]*/[a-z][a-z0-9_]*/[a-z][a-z0-9_.]*$", each.key)) && can(regex("^[A-Za-z0-9_.]+$", each.value))
+      error_message = "pg_table_settings keys are \"<database>/<table>/<parameter>\" in lowercase Postgres identifiers, and values are letters, digits, dots and underscores."
+    }
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
+      kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
+        psql -U postgres -d ${self.triggers.database} -v ON_ERROR_STOP=1 -c "ALTER TABLE public.${self.triggers.table} SET (${self.triggers.parameter} = ${self.triggers.value})"
     EOT
   }
 }

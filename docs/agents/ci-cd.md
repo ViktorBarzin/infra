@@ -24,7 +24,11 @@ which starts infra's `.woodpecker/ci-route.yml` → it dispatches GHA
 `.github/workflows/build.yml` (committed on Forgejo, mirrors over; no `on.push`,
 only `workflow_dispatch` with input `runner`) on GitHub's runners, or on
 one-shot homelab runners when the private minutes are used up
-(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). On a
+(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). The
+ci-route service (`stacks/ci-route`, `docs/runbooks/ci-route.md`) is replacing
+the relay: one Forgejo webhook, opt-in `stacks/ci-route/repos.txt`, per-repo
+`.ci-route.yml`. It runs as a dry run beside the relays until its cut-over,
+so keep the relay step for now and also add a new repo to `repos.txt`. On a
 homelab runner the work folder and Docker-in-Docker's data sit in memory
 emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
 4Gi each), so a step name change in `.woodpecker/gha-runner.yml` (`run-jobs`,
@@ -50,8 +54,7 @@ its step runs as `default`, which has no rights. Deployment image is `ignore_cha
 sticks vs `terragrunt apply`; CronJobs track `:latest` + `imagePullPolicy:
 Always`. (Keel was a redundant net here until it was retired on
 2026-10-11.) Apps without a Woodpecker repo of their own (the infra-built
-k8s-portal, excalidraw and pages-publish, plus interview-prep-app,
-learning and trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
+k8s-portal, excalidraw and pages-publish, plus trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
 on Woodpecker repo 1 instead, with `PIPELINE=first-party-deploy`, `APP` and
 `IMAGE_TAG`. While a Maintenance window is open, or its marker cannot be read,
 `scripts/maintenance-gate.py` makes that pipeline refuse every deploy and
@@ -119,9 +122,8 @@ detection (gate, backup snapshot, baseline), `settle` after the apply loops,
 `woodpecker/renovate-rails-<pipeline>` pinned to the pushed commit, and a
 manual-event pipeline `.woodpecker/renovate-verify.yml` that verifies each
 stack and on failure reverts (ignore entry, rollback apply, Slack, `broken`
-issue). An hourly cron
-(`.woodpecker/renovate-redispatch.yml`) restarts a verify that ended before its
-verdict. It acts only on renovate-bot commits not yet handed off, tracked by
+issue). The hand-off of every later run restarts a verify that ended before
+its verdict. It acts only on renovate-bot commits not yet handed off, tracked by
 the ConfigMap `woodpecker/renovate-rails`; other commits are unaffected. A
 failed apply of a stack the rails own does not fail the step, since the verify
 pipeline reverts it. Apply runs and verify reverts take the ConfigMap lock
@@ -140,10 +142,10 @@ until the rails handled its last bump, so one bump lands per hour. Runbook: `doc
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
-maintenance crons (drift-detection, provision-user, router-provision), the
+maintenance crons (drift-detection, provision-user), the
 jobs a Scheduled run starts when their files changed (pve-scripts-sync,
 registry-config-sync, pve-nfs-exports-sync, postmortem-todos), the Renovate verify
-pipelines (`renovate-verify.yml`, `renovate-redispatch.yml`), and the
+pipelines (`renovate-verify.yml`), and the
 manual `breakglass-infra-ci.yml`. **No build/test pipeline on any repo — do not
 (re)introduce one.** (`.woodpecker/k8s-portal.yml`, the last in-cluster image
 build, was removed 2026-06-13 — k8s-portal now builds on GHA → ghcr, see

@@ -16,7 +16,7 @@ when:
   event: cron
   cron: drift-detection
 
-# The clone step asks for detect-drift's memory so the local-path workspace
+# The clone step asks for detect-drift's memory so the ci-scratch workspace
 # PVC binds on a node where that step fits (see the clone comment in
 # default.yml).
 clone:

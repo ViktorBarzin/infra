@@ -520,7 +520,8 @@ resource "kubernetes_deployment" "dawarich" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -632,11 +633,9 @@ resource "kubernetes_service" "dawarich" {
 # }
 module "ingress" {
   source = "../../modules/kubernetes/ingress_factory"
-  # owntracks bridge hook posts to /api/v1/owntracks/points?api_key=... from
-  # outside the cluster; mobile location apps also POST programmatically with
-  # an api_key. Forward-auth would 302 these clients into a login they can't
+  # Mobile location apps POST programmatically with an api_key. Forward-auth would 302 these clients into a login they can't
   # complete. Dawarich enforces api_key at app layer.
-  # auth = "none": Location tracking API — mobile apps + OwnTracks bridge POST via api_key; forward-auth 302s break programmatic clients.
+  # auth = "none": Location tracking API — mobile apps POST via api_key; forward-auth 302s break programmatic clients.
   auth            = "none"
   dns_type        = "proxied"
   namespace       = kubernetes_namespace.dawarich.metadata[0].name
@@ -644,7 +643,7 @@ module "ingress" {
   tls_secret_name = var.tls_secret_name
   # Rails serves all its fingerprinted assets itself and the map view adds an
   # API burst per page load — the default 10/50 limiter 429s the asset tail
-  # from a single client IP (and risks dropping OwnTracks/mobile ingestion
+  # from a single client IP (and risks dropping mobile ingestion
   # POSTs on the same host). Dedicated 100/1000 limiter defined in
   # stacks/traefik/modules/traefik/middleware.tf.
   skip_default_rate_limit = true

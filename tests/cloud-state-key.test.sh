@@ -5,7 +5,7 @@
 # The policy text comes from the repo, unchanged: the cloud-reconciler and
 # cloud-project locals in stacks/vault/cloud_policies.tf, and every
 # vault_policy in stacks/vault/main.tf that grants read on secret/data/*
-# (ci, eso-reader, openclaw-k8s, terraform-state). The test checks that:
+# (ci, eso-reader, terraform-state). The test checks that:
 #   the cloud-reconciler policy reads the key and cannot write, patch,
 #     soft-delete or destroy it;
 #   a Project token (cloud-project, rendered for p-demo) cannot read it;
@@ -13,7 +13,7 @@
 #     and still reads another path (secret/cloud/system), so the deny is
 #     narrow;
 #   no broad reader is left out: the list of secret/data/* policies in
-#     main.tf is exactly the four above.
+#     main.tf is exactly the three above.
 #
 # Needs vault and python3. Runs in seconds; no cluster. HOME is a temp
 # directory, so ~/.vault-token is never touched.
@@ -32,7 +32,7 @@ FAILS=0
 ok() { echo "ok   $1"; }
 bad() { echo "BAD  $1"; FAILS=$((FAILS + 1)); }
 
-BROAD="ci eso-reader openclaw-k8s terraform-state"
+BROAD="ci eso-reader terraform-state"
 
 python3 - "$HERE" "$TMP" <<'PY'
 import re, sys, pathlib

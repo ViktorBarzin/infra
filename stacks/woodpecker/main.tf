@@ -23,7 +23,7 @@ locals {
   # Pipeline step pods run on these nodes only (WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
-  # disk, and the workspace PVC is local-path on the same disk; spread over
+  # disk, and the workspace folder (ci-scratch) is on the same disk; spread over
   # five workers, every new image was unpacked five times. Three nodes, not
   # all five: with only node2 and node4, both sat at 98-99% memory requests
   # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
@@ -206,9 +206,8 @@ resource "kubernetes_secret" "git_crypt_key" {
 # The job used -U root which doesn't work with CNPG (superuser is 'postgres').
 # Vault DB engine manages the woodpecker credentials via rotation.
 
-# Woodpecker server data is on local-path (node-local storage), NOT NFS.
-# The old NFS PV was unused — PVC was already bound to local-path PV.
-# No PV management needed here.
+# The server keeps no data on disk: its database is the shared Postgres and the
+# chart's server volume is off (persistentVolume.enabled = false in values.yaml).
 
 # Helm release for Woodpecker CI
 # Database datasource is now injected from ExternalSecret via envFrom
@@ -411,14 +410,14 @@ locals {
   # enabled flag when it exists. Before 2026-12-27 they were made by hand
   # through the API, and one made without "enabled" never fired. All live on
   # repo 1 (ViktorBarzin/infra): the admin token cannot start pipelines on
-  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left alone.
+  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left
+  # alone, so retiring one is two steps: drop it here, then DELETE it through
+  # the API once this is applied.
   woodpecker_crons = [
     # The Scheduled run (ADR-0064): every Pending stack, hourly.
     { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
     { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
     { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
-    { repo = "1", name = "renovate-rails-redispatch", schedule = "47 * * * *", enabled = true },
-    { repo = "1", name = "router-provision", schedule = "17 * * * *", enabled = true },
     { repo = "1", name = "t3-membership-sync", schedule = "*/15 * * * *", enabled = false },
   ]
   woodpecker_cron_lines = "${join("\n", [for c in local.woodpecker_crons : "${c.repo}|${c.name}|${c.schedule}|${c.enabled}"])}\n"
@@ -633,8 +632,11 @@ module "ingress" {
 # woodpecker-db-creds (and every other database ExternalSecret) seconds after
 # Vault rotates the role. Runbook: docs/runbooks/db-credential-rotation.md.
 
-# ---------------------------------------------------------------------------
-# Workspace-PVC reaper.
+# Workspace-PVC reaper: `scripts/ci-run reap`, in every infra apply run
+# (.woodpecker/default.yml) since 2026-12-28. It was the CronJob
+# woodpecker-pvc-reaper here (hourly, a 6 h age gate, its own Role), which
+# Terraform removes; the run already has the rights and the Woodpecker token
+# it needs to tell a leaked claim from a running pipeline's.
 #
 # WHY THIS EXISTS. Woodpecker's kubernetes backend creates one PVC per pipeline
 # ("a temporary PVC is created for the lifetime of the pipeline") and deletes it
@@ -669,148 +671,11 @@ module "ingress" {
 # AND KUBERNETES GC CANNOT HELP. mkPersistentVolumeClaim sets only Name and
 # Namespace in ObjectMeta — no ownerReferences and no labels — so there is no
 # edge for the garbage collector to follow, and a reaper cannot use a label
-# selector either. Hence the `wp-` name prefix below.
+# selector either. Hence the reaper matches the `wp-` name prefix.
 #
 # WHAT IT ACTUALLY COSTS. Not much disk: measured with du on each node the seven
 # orphans held ~130 MB total (node2 66M, node5 34M, node4 27M, node3 28K),
-# because local-path enforces no quota and the 10G VOLUME_SIZE is a claim figure
+# because the workspace class enforces no quota and the 10G VOLUME_SIZE is a claim figure
 # only. The real cost is that a leaked PVC on the WaitForFirstConsumer binding
 # mode stays Pending forever with no consumer ever arriving, which fires
 # PVCStuckPending permanently — two of them had been firing for 10 days.
-resource "kubernetes_service_account" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-}
-
-resource "kubernetes_role" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  # Namespaced deliberately. The sibling pod reaper in infra-maintenance uses a
-  # ClusterRole because it sweeps -A; this one must never reach outside
-  # woodpecker. No PV verbs are needed: local-path is reclaimPolicy=Delete, so
-  # deleting the PVC cascades to the PV and the provisioner's teardown pod
-  # removes /opt/local-path-provisioner/<pv>_woodpecker_<pvc>.
-  rule {
-    api_groups = [""]
-    resources  = ["persistentvolumeclaims"]
-    verbs      = ["list", "delete"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list"]
-  }
-}
-
-resource "kubernetes_role_binding" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.pvc_reaper.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.pvc_reaper.metadata[0].name
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-}
-
-resource "kubernetes_cron_job_v1" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  spec {
-    # Hourly since 2026-12-26 (was daily at 04:37). A leak costs ~20 MB, but
-    # every leaked claim also fires PVCStuckPending, and with a daily run and
-    # the old 24h age gate a claim leaked in the evening fired for ~34 hours
-    # (wp-01masv3s4dh81r5ecpnrwbsbxg, leaked 2026-12-26 18:52 UTC when an
-    # apiserver EOF made "could not destroy workflow" skip stopVolume).
-    # Offset minute is the house convention so reapers do not all land on the
-    # same tick.
-    schedule                      = "37 * * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-    concurrency_policy            = "Forbid"
-    job_template {
-      metadata {
-        name = "woodpecker-pvc-reaper"
-      }
-      spec {
-        ttl_seconds_after_finished = 600
-        # Same reasoning as cleanup-failed-pods (infra-maintenance, commit
-        # 22ba5c67): with concurrency_policy Forbid, a run that never finishes
-        # silently cancels every later schedule, so the deadline is what keeps
-        # the cadence. That job wedged for real when the apiserver restarted
-        # mid-run.
-        active_deadline_seconds = 300
-        template {
-          metadata {
-            name = "woodpecker-pvc-reaper"
-          }
-          spec {
-            service_account_name = kubernetes_service_account.pvc_reaper.metadata[0].name
-            container {
-              name  = "reap"
-              image = "bitnami/kubectl:latest"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -u
-
-                # Every PVC referenced by any pod in the namespace, in ANY phase.
-                # Phase matters: a pipeline mid-run has a Running pod holding its
-                # claim, and a pod that is Pending because its node is busy still
-                # owns one. Filtering by phase here would delete a live workspace.
-                kubectl -n woodpecker get pods \
-                  -o go-template='{{range .items}}{{range .spec.volumes}}{{if .persistentVolumeClaim}}{{.persistentVolumeClaim.claimName}}{{"\n"}}{{end}}{{end}}{{end}}' \
-                  | sort -u > /tmp/inuse
-
-                now=$(date +%s)
-
-                # Only wp-* claims. Woodpecker names them wp-<workflow-ulid>-N-<volume>,
-                # and nothing else in this namespace uses that prefix. There are no
-                # labels to select on, which is the upstream gap this works around.
-                kubectl -n woodpecker get pvc \
-                  -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.creationTimestamp}}{{"\n"}}{{end}}' \
-                  | while read -r name created; do
-                      case "$name" in wp-*) ;; *) continue ;; esac
-                      [ -n "$created" ] || continue
-
-                      # Never touch a claim a pod still references.
-                      if grep -qxF "$name" /tmp/inuse; then continue; fi
-
-                      # Age gate. A pipeline can outlive its own pods briefly
-                      # between steps, so a claim is only orphaned if it has been
-                      # unreferenced AND is older than any plausible workflow.
-                      # Measured in the Woodpecker DB over the 30 days to
-                      # 2026-12-26 (7,137 finished workflows): p99.9 55 min, max
-                      # 1h55m (a killed one; the 1h pipeline timeout ends the
-                      # rest). 6h is three times that max, because deleting a
-                      # live workspace fails a build. Was 24h until 2026-12-26.
-                      age_start=$(date -d "$created" +%s 2>/dev/null) || continue
-                      [ $((now - age_start)) -gt 21600 ] || continue
-
-                      echo "reaping orphaned workspace PVC $name (created $created)"
-                      kubectl -n woodpecker delete pvc "$name" --ignore-not-found
-                    done
-              EOT
-              ]
-            }
-            restart_policy = "Never"
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}

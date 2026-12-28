@@ -14,8 +14,8 @@
 - PVE host NFS: `/srv/nfs/etcd-backup/` (PVC `infra-etcd-backup-host` in `default`). The newest snapshot is the newest `etcd-snapshot-*.age` there.
 - sda: `/mnt/backup/etcd-backup/` (nfs-mirror, nightly chain).
 - Synology: `192.168.1.13:/volume1/Backup/Viki/pve-backup/etcd-backup/` (offsite-sync-backup Step 1, from sda).
-- Retention: 30 days on the NFS share, the same on sda (nfs-mirror deletes what the share deleted); the Synology drops a file at the next full pass.
-- Older formats age out with the same 30-day rule, by 2027-01-26 at the latest:
+- Retention: 7 days on the NFS share (30 until 2026-12-28; the Job prunes after each snapshot with `find -mtime +6`), the same on sda (nfs-mirror deletes what the share deleted); the Synology drops a file at the next full pass.
+- Older formats age out with the same 7-day rule, by 2027-01-03 at the latest:
   - `etcd-snapshot-*.db.age` (2026-12-26 only) is age without gzip: in step 2, leave out `gzip -dc`.
   - `etcd-snapshot-*.db` (before 2026-12-26) is plaintext: skip step 2's decrypt and decompress.
 

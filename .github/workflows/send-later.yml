@@ -1,0 +1,29 @@
+name: send-later
+
+# ADR-0002: the send-later service's tests run here, not in the cluster.
+# The service runs on Python 3.15 (job-runtime image); its tests need 3.14+
+# for imaplib's IDLE support. Spec: specs/011-send-later.
+on:
+  push:
+    paths:
+      - 'stacks/mailserver/modules/mailserver/send-later/**'
+      - '.github/workflows/send-later.yml'
+  pull_request:
+    paths:
+      - 'stacks/mailserver/modules/mailserver/send-later/**'
+      - '.github/workflows/send-later.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: unittest
+        run: python3 -m unittest discover -s stacks/mailserver/modules/mailserver/send-later -p 'test_*.py' -v

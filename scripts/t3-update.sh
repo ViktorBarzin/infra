@@ -3,11 +3,10 @@
 # time, through upstream's own update path (`t3 update`). Run every 15 minutes
 # by t3-update.timer. Installed to /usr/local/bin/t3-update.
 #
-# Why: our old updater (t3-autoupdate and t3-migrate-idle) restarted the
-# system units itself and its 24 h forced restart killed running agents.
 # Upstream's launcher records the update, snapshots the database, trial-starts
-# the new release and restores the snapshot when the trial fails, but only for
-# its own per-user service (docs/architecture/t3-user-service.md).
+# the new release and restores the snapshot when the trial fails
+# (docs/architecture/t3-user-service.md). This only picks when: it never
+# interrupts a running turn, and forces the update after MAX_DEFER_SECONDS.
 #
 # Per user with t3code.service installed, each run logs one decision line:
 #   user=<u> running=<v> latest=<v> behind=<n> decision=<what> [reason]
@@ -32,7 +31,7 @@ UPDATE_TIMEOUT="${T3_UPDATE_TIMEOUT:-3600}"
 DRY_RUN="${T3_DRY_RUN:-0}"
 
 # The stable releases, oldest first. npm's `latest` dist-tag is the stable
-# channel `t3 update` follows (the same source t3-autoupdate used).
+# channel `t3 update` follows.
 stable_versions() {
   if [ -n "${T3_UPDATE_VERSIONS:-}" ]; then tr ' ' '\n' <<<"$T3_UPDATE_VERSIONS"; return; fi
   npm view t3 versions --json 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -vE -- '-' | sort -V
@@ -53,11 +52,6 @@ behind() {
     [ "$(printf '%s\n%s\n' "$base" "$v" | sort -V | tail -n 1)" = "$v" ] && n=$((n+1))
   done
   echo "$n"
-}
-
-# Users with the user service: the OS users t3-dispatch serves.
-service_users() {
-  awk -F= '!/^[[:space:]]*#/&&NF==2{gsub(/[[:space:]]/,"",$2);print $2}' "$T3_USER_MAP" 2>/dev/null | sort -u
 }
 
 defer_file() { printf '%s/%s.deferred-since\n' "$STATE_DIR" "$1"; }
@@ -108,7 +102,7 @@ main() {
   [ -n "$latest" ] || { LOG "cannot read the newest stable t3 release; skipping this run"; return 0; }
   versions="$(stable_versions)"
   [ -n "$versions" ] || versions="$latest"
-  for u in $(service_users); do
+  for u in $(t3u_users); do
     decide "$u" "$latest" "$versions" || rc=1
   done
   return "$rc"

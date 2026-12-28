@@ -19,7 +19,7 @@ locals {
   devvm_lobby_port_numbers = concat(range(3773, 3781), [7681, 7683, 7684, 7685, 7686, 7687, 7688, 7690, 8710])
   # 7690 is acd-demux (stacks/ac). Until 2026-11-01 the lobby's T3 view
   # sidecar tl-t3-view also listened there; it is retired (ADR-0046).
-  # 3773-3779 are the users' t3-serve@ instances (roster.yaml t3_port) and 3780
+  # 3773-3779 are the users' T3 servers (roster.yaml t3_port) and 3780
   # is t3-dispatch; Traefik routes each user's T3 host to them (stacks/t3code).
 
   devvm_lobby_ports = [
@@ -41,7 +41,7 @@ locals {
     # on 8710; agent-api's other routes require a bearer token, and /metrics
     # needs none but holds only call counts.
     monitoring = { ports = [7684, 8710], priority = 12 }
-    # t3-probe's t3serve leg times wizard's t3-serve directly (stacks/t3code/probe.py)
+    # t3-probe's t3serve leg times wizard's T3 server directly (stacks/t3code/probe.py)
     t3code = { ports = [3773], priority = 13 }
   }
 

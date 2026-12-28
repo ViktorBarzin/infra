@@ -10,7 +10,8 @@
 # edit there is reverted on the next run; change the Public view (Terraform)
 # or the Overrides instead.
 #
-# Runs hourly, and after each Terraform apply (scripts/tg starts a run). octoDNS
+# Runs hourly, and after an apply that changed a Cloudflare record or this
+# job (scripts/tg starts a run through scripts/tg-after-apply). octoDNS
 # refuses a plan that updates or deletes more than 30% of the zone; the run
 # then changes nothing and InternalViewSyncRefused fires. To apply a
 # reviewed large plan: docs/runbooks/internal-view-sync.md.
@@ -88,9 +89,10 @@ locals {
   })
 }
 
-# The TSIG key the job signs its AXFR and updates with. technitium-dynamic-
-# updates (dynamic_updates.tf) installs it and lets it write any record type
-# in viktorbarzin.me. 44 alphanumeric characters are valid base64 (33 bytes).
+# The TSIG key the job signs its AXFR and updates with. The technitium-config
+# Job (config.tf, policies in dynamic_updates.tf) installs it and lets it write
+# any record type in viktorbarzin.me. 44 alphanumeric characters are valid
+# base64 (33 bytes).
 module "internal_view_tsig" {
   source     = "../../../../modules/vault/generated_secret"
   path       = "generated/technitium/internal-view-tsig"

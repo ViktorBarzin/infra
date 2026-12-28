@@ -26,25 +26,11 @@ mktree() { # root, devnum, uid:bytes...
   done
 }
 
-# A fake T3 slice: one t3-serve@<user>.service per user:bytes.
-mkt3() { # root, devnum, user:bytes...
-  local root="$1" dn="$2"; shift 2
-  for spec in "$@"; do
-    local user="${spec%%:*}" bytes="${spec##*:}"
-    mkdir -p "$root/t3-serve@$user.service"
-    printf '%s rbytes=%s wbytes=0 rios=1 wios=0 dbytes=0 dios=0\n' "$dn" "$bytes" \
-      > "$root/t3-serve@$user.service/io.stat"
-    : > "$root/t3-serve@$user.service/io.max"
-  done
-}
-
-run() { # root, state, [clamp file], [t3 root], [diskstats] -> stdout
-  local root="$1" state="$2" clamp="${3:-/nonexistent}" t3="${4:-/nonexistent}"
-  local disk="${5:-/nonexistent}"
+run() { # root, state, [clamp file], [diskstats] -> stdout
+  local root="$1" state="$2" clamp="${3:-/nonexistent}" disk="${4:-/nonexistent}"
   DEVVM_IO_FAIRSHARE_DISKSTATS="$disk" \
   DEVVM_IO_GUARD_CLAMP_FILE="$clamp" \
   DEVVM_IO_FAIRSHARE_CGROUP_ROOT="$root" \
-  DEVVM_IO_FAIRSHARE_T3_ROOT="$t3" \
   DEVVM_IO_FAIRSHARE_STATE="$state" \
   DEVVM_IO_FAIRSHARE_DRY_RUN=1 \
   DEVVM_TEXTFILE_DIR="" \
@@ -150,96 +136,20 @@ else
   bad "without a clamp file a lone user is uncapped, as before" "got: $(tr '\n' '|' <<<"$out7")"
 fi
 
-# --- T3 agents count as their user's work ---------------------------------
-# T3 runs every agent of a user, and every command those agents run, in
-# system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service, outside the
-# user's login slice. On 2026-12-11 that unit made 57% of the devvm's reads
-# while this timer saw only login slices. ME is the user running the test, so
-# the unit name resolves to a real uid; uid 64000 has no account.
-ME_UID="$(id -u)"; ME="$(id -nu)"
-if (( ME_UID < 1000 )); then
-  echo "  skip T3 cases: run as a uid >= 1000"
-else
-  # ME works only through T3, the other user in a terminal: two active users,
-  # ME's T3 unit takes ME's share and ME's quiet login slice stays uncapped.
-  T6=$(mktemp -d); S6="$T6/state"
-  mktree "$T6/cg" "$DN" "$ME_UID:0" 64000:0
-  mkt3 "$T6/t3" "$DN" "$ME:0"
-  run "$T6/cg" "$S6" /nonexistent "$T6/t3" >/dev/null
-  sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S6" 2>/dev/null
-  mktree "$T6/cg" "$DN" "$ME_UID:0" 64000:$((16 * 1024 * 1024))
-  mkt3 "$T6/t3" "$DN" "$ME:$((16 * 1024 * 1024))"
-  out8="$(run "$T6/cg" "$S6" /nonexistent "$T6/t3")"
-  if grep -q '2 active' <<<"$out8" \
-     && grep -q "would set t3-serve@$ME io.max: riops=200 rbps=31457280 wbps=31457280" <<<"$out8" \
-     && grep -q "would set user-$ME_UID io.max: riops=max rbps=max wbps=max" <<<"$out8"; then
-    ok "a user working through T3 is active and their T3 unit takes the share"
-  else
-    bad "a user working through T3 is active and their T3 unit takes the share" "got: $(tr '\n' '|' <<<"$out8")"
-  fi
-
-  # ME works in a terminal and through T3 at once: the share is split between
-  # the two, so ME still takes no more than one user's share.
-  sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S6" 2>/dev/null
-  mktree "$T6/cg" "$DN" "$ME_UID:$((16 * 1024 * 1024))" 64000:$((32 * 1024 * 1024))
-  mkt3 "$T6/t3" "$DN" "$ME:$((32 * 1024 * 1024))"
-  out9="$(run "$T6/cg" "$S6" /nonexistent "$T6/t3")"
-  if grep -q "would set t3-serve@$ME io.max: riops=100 rbps=15728640 wbps=15728640" <<<"$out9" \
-     && grep -q "would set user-$ME_UID io.max: riops=100 rbps=15728640 wbps=15728640" <<<"$out9" \
-     && grep -q "would set user-64000 io.max: riops=200 rbps=31457280 wbps=31457280" <<<"$out9"; then
-    ok "a user active in a terminal and in T3 splits one share between them"
-  else
-    bad "a user active in a terminal and in T3 splits one share between them" "got: $(tr '\n' '|' <<<"$out9")"
-  fi
-
-  # The guard's clamp holds a lone T3 user too.
-  T7=$(mktemp -d); S7="$T7/state"; C7="$T7/clamp"
-  echo 50 > "$C7"
-  mkt3 "$T7/t3" "$DN" "$ME:0"
-  mkdir -p "$T7/cg"
-  out10="$(run "$T7/cg" "$S7" "$C7" "$T7/t3")"
-  if grep -q "would set t3-serve@$ME io.max: riops=50 rbps=max wbps=max" <<<"$out10"; then
-    ok "a lone T3 user is held to the guard's clamp"
-  else
-    bad "a lone T3 user is held to the guard's clamp" "got: $(tr '\n' '|' <<<"$out10")"
-  fi
-
-  # A delegated T3 unit keeps the T3 server in <unit>/server and the agents
-  # in <unit>/agents. Only the agents take the share, so agent builds cannot
-  # starve the server's own reads (2026-12-16).
-  T9=$(mktemp -d); S9="$T9/state"
-  mktree "$T9/cg" "$DN" "$ME_UID:0" 64000:0
-  mkt3 "$T9/t3" "$DN" "$ME:0"
-  mkdir -p "$T9/t3/t3-serve@$ME.service/server" "$T9/t3/t3-serve@$ME.service/agents"
-  : > "$T9/t3/t3-serve@$ME.service/agents/io.max"
-  run "$T9/cg" "$S9" /nonexistent "$T9/t3" >/dev/null
-  sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S9" 2>/dev/null
-  mktree "$T9/cg" "$DN" "$ME_UID:0" 64000:$((16 * 1024 * 1024))
-  mkt3 "$T9/t3" "$DN" "$ME:$((16 * 1024 * 1024))"
-  DRY_OUT="$(run "$T9/cg" "$S9" /nonexistent "$T9/t3")"
-  if grep -q "would set t3-serve@$ME io.max: riops=200" <<<"$DRY_OUT" \
-     && grep -q "t3-serve@$ME.service/agents/io.max" <<<"$DRY_OUT"; then
-    ok "a split T3 unit takes the share on its agents group"
-  else
-    bad "a split T3 unit takes the share on its agents group" "got: $(tr '\n' '|' <<<"$DRY_OUT")"
-  fi
-  rm -rf "$T6" "$T7" "$T9"
-fi
-
 # --- caps apply only while the disk is slow --------------------------------
 # A share is a fixed number, so it throttles a user even when the disk is idle.
 # On 2026-12-16 three users counted as active, emo only through an attached
-# terminal, and wizard's T3 unit sat at 60 reads/s against a 66 cap while the
+# terminal, and wizard's T3 sat at 60 reads/s against a 66 cap while the
 # disk was 28% busy at 7 ms a read. The caps now apply only when reads took
 # longer than 15 ms on average over the last interval.
 T8=$(mktemp -d); S8="$T8/state"; D8="$T8/diskstats"
 mktree "$T8/cg" "$DN" 1000:0 1002:0
 mkdisk "$D8" 1000 10000
-run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8" >/dev/null
+run "$T8/cg" "$S8" /nonexistent "$D8" >/dev/null
 sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
 mktree "$T8/cg" "$DN" 1000:$((16 * 1024 * 1024)) 1002:$((16 * 1024 * 1024))
 mkdisk "$D8" 2000 18000                     # 1000 reads at 8 ms
-out11="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+out11="$(run "$T8/cg" "$S8" /nonexistent "$D8")"
 if grep -q '2 active' <<<"$out11" && grep -q 'reads took 8 ms' <<<"$out11" \
    && [[ "$(grep -c 'io.max: riops=max rbps=max wbps=max' <<<"$out11")" == 2 ]]; then
   ok "two working users stay uncapped while the disk answers in 8 ms"
@@ -250,7 +160,7 @@ fi
 sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
 mktree "$T8/cg" "$DN" 1000:$((32 * 1024 * 1024)) 1002:$((32 * 1024 * 1024))
 mkdisk "$D8" 3000 48000                     # 1000 reads at 30 ms
-out12="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+out12="$(run "$T8/cg" "$S8" /nonexistent "$D8")"
 if [[ "$(grep -c 'io.max: riops=200 rbps=31457280 wbps=31457280' <<<"$out12")" == 2 ]]; then
   ok "the shares apply when reads take 30 ms"
 else
@@ -263,7 +173,7 @@ fi
 sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
 mktree "$T8/cg" "$DN" 1000:$((48 * 1024 * 1024)) 1002:$((48 * 1024 * 1024))
 mkdisk "$D8" 3010 49000                     # 10 reads at 100 ms
-out13="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+out13="$(run "$T8/cg" "$S8" /nonexistent "$D8")"
 if [[ "$(grep -c 'io.max: riops=max rbps=max wbps=max' <<<"$out13")" == 2 ]]; then
   ok "ten slow reads in an interval leave the users uncapped"
 else
@@ -275,7 +185,7 @@ C8="$T8/clamp"; echo 50 > "$C8"
 sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
 mktree "$T8/cg" "$DN" 1000:$((64 * 1024 * 1024)) 1002:$((64 * 1024 * 1024))
 mkdisk "$D8" 4010 57000                     # 1000 reads at 8 ms
-out14="$(run "$T8/cg" "$S8" "$C8" /nonexistent "$D8")"
+out14="$(run "$T8/cg" "$S8" "$C8" "$D8")"
 if [[ "$(grep -c 'io.max: riops=50 rbps=max wbps=max' <<<"$out14")" == 2 ]]; then
   ok "a fast disk does not lift the guard's clamp"
 else

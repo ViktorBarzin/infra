@@ -88,4 +88,14 @@ One Forgejo webhook reaches ci-route. It builds only listed repos, waits for the
 | Kyverno leases | renew every 30 s |
 | proxmox-csi leases | lease 120 s, renew deadline 90 s, renew every 30 s |
 | node heartbeat lease | 80 s; node grace period 100 s, set first |
-| External Secrets refresh | slower only where no runbook depends on it |
+| External Secrets refresh | dropped (Viktor 2026-12-28: under 1% of etcd writes for 120 stack edits) |
+
+## CI scratch folders (unit 5, live 2026-12-28)
+
+Every Woodpecker workspace claim uses the StorageClass `ci-scratch` (`stacks/openebs-hostpath`, OpenEBS LocalPV Hostpath 4.6.0 in node-deployment mode, unprivileged, analytics off). The provisioner pod on each CI node makes and deletes the folders itself, so local-path starts no helper pods for CI. local-path stays for the Maintenance window's Twin volumes.
+
+| Measure (kube-apiserver audit log) | Before, local-path | After, ci-scratch |
+|---|---|---|
+| Helper pods in `local-path-storage` per hour | 42 mean, 33 median (12-27 15:00 to 12-28 12:00) | 0 (13:15 to 14:15, 40 workflows) |
+| Pods per workspace claim | 2 helpers (102 for 51 claims, 12-28 10:00 to 12:00) | 0 |
+| Provisioning event writes per claim | 1 | 3, one per provisioner pod |

@@ -1,0 +1,83 @@
+groups:
+  - name: ci-route
+    # ci-route (stacks/ci-route, code ci/route/service.py) starts each listed
+    # repo's GitHub workflows when the Forgejo system webhook reports a push.
+    # Its /metrics is scraped through the Service (job
+    # kubernetes-service-endpoints). Every counter starts at zero when the
+    # pod starts, so the rules use increase() over a window. While
+    # ci_route_dry_run is 1 the service dispatches nothing and the relay
+    # pipelines build, so a failure here costs no build yet.
+    # Runbook: docs/runbooks/ci-route.md
+    rules:
+      - alert: CIRouteDown
+        # Pushes made while it is down are built by the backstop pass at
+        # start; nothing is built while it stays down.
+        expr: |
+          (max(up{job="kubernetes-service-endpoints", namespace="ci-route", service="ci-route"}) or on() vector(0)) < 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ci-route is down: app pushes start no GitHub build until it is back'
+          description: 'kubectl -n ci-route get pods; kubectl -n ci-route logs deploy/ci-route --tail=50. When it starts again its backstop pass builds every listed repo whose branch tip GitHub has no run for. Runbook: docs/runbooks/ci-route.md'
+      - alert: CIRouteRoutesFailing
+        # A route that raised (GitHub or Woodpecker refused a call, a token
+        # expired) or a repo whose .ci-route.yml does not parse. Each also
+        # posts to Slack with the repo and the error.
+        expr: |
+          sum(increase(ci_route_routes_total{result=~"failed|rules-error"}[30m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} ci-route route(s) failed in the last 30 min: those pushes did not start their build'
+          description: 'The Slack message of each names the repo, workflow and error. Logs: homelab logs query ''{namespace="ci-route"} |= "route-error"'' --since 1h. A failed route is tried again by the next backstop pass (every 20 min). Runbook: docs/runbooks/ci-route.md'
+      - alert: CIRouteMissedBuild
+        # The backstop found a branch tip that its repo's rules say should
+        # have built and that has no GitHub run: a lost webhook, a restart
+        # during a route, or a route that failed. It has started the build.
+        expr: |
+          sum by (repo, workflow) (increase(ci_route_backstop_missed_total[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ci-route found an unbuilt push in {{ $labels.repo }} ({{ $labels.workflow }}) and started it'
+          description: 'The push never got a build from its webhook. Find why: homelab logs query ''{namespace="ci-route"} |= "{{ $labels.repo }}"'' --since 2h (no "push" line for the commit means Forgejo did not deliver the hook; a "route" line with result failed means the route broke). Runbook: docs/runbooks/ci-route.md'
+      - alert: CIRouteMirrorBehind
+        # GitHub's copy of a listed repo lacks the Forgejo tip for two
+        # backstop passes in a row, or a route gave up waiting for it (10
+        # min). workflow_dispatch builds GitHub's tip, so nothing builds the
+        # push until the mirror catches up.
+        expr: |
+          max by (repo) (ci_route_mirror_behind) > 0
+          or
+          sum by (repo) (increase(ci_route_mirror_timeouts_total[1h])) > 0
+        for: 35m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The GitHub mirror of {{ $labels.repo }} is behind Forgejo, so its pushes are not built'
+          description: 'Read the mirror error: curl -s -H "Authorization: token $(vault kv get -field=forgejo_token secret/ci-route)" https://forgejo.viktorbarzin.me/api/v1/repos/{{ $labels.repo }}/push_mirrors | jq ".[].last_error". Sync it now: POST /api/v1/repos/{{ $labels.repo }}/push_mirrors-sync. Once GitHub has the tip, the next backstop pass builds it. Runbook: docs/runbooks/ci-route.md'
+      - alert: CIRouteBackstopStale
+        # The backstop pass has not finished for an hour: missed pushes are
+        # not being caught, and the mirror and token gauges are frozen.
+        expr: |
+          (time() - max(ci_route_backstop_last_run_timestamp_seconds)) > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ci-route has not finished a backstop pass in over an hour'
+          description: 'kubectl -n ci-route logs deploy/ci-route | grep backstop. A pass reads each listed repo from Forgejo and GitHub; an unreachable API or an expired token stops it. Runbook: docs/runbooks/ci-route.md'
+      - alert: CIRouteGitHubTokenExpiring
+        # GitHub sends each fine-grained token's expiry with every answer;
+        # the service exports it per owner after each backstop pass.
+        expr: |
+          (min by (owner) (ci_route_github_token_expiry_timestamp_seconds) - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The ci-route GitHub token for {{ $labels.owner }} expires in {{ $value | humanizeDuration }}'
+          description: 'When it expires, every build of a {{ $labels.owner }} repo stops starting. Make a new fine-grained token with the same repositories and permissions (docs/runbooks/ci-route.md, "Tokens"), then: vault kv patch secret/ci-route github_token_{{ $labels.owner }}=<token>. Reloader restarts the pod within the hour (the ExternalSecret refreshes hourly); kubectl -n ci-route annotate externalsecret ci-route force-sync=$(date +%s) --overwrite to go faster.'

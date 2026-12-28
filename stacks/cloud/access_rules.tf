@@ -88,7 +88,7 @@
 #     secret, projected and downwardAPI volumes; sets no runtimeClassName,
 #     nodeName, nodeSelector, affinity, extra tolerations, host network, PID
 #     or IPC, shared process namespace, service account other than default,
-#     priority class other than guest (or tier-4-aux until step 7 of the 2026-12-27 priority plan), or prometheus.io/* annotation;
+#     priority class other than guest, or prometheus.io/* annotation;
 #     sets topologySpreadConstraints only on an App pod, and then exactly
 #     one soft spread over its own App's pods on kubernetes.io/hostname;
 #     requests no GPU or other extended resource; and limits the ephemeral
@@ -297,7 +297,7 @@ locals {
 
   # The labels every namespace the reconciler creates or changes must carry,
   # each with one of these values. The two resource-governance labels keep
-  # Kyverno from generating its tier-4-aux quota and limit range; the
+  # Kyverno from generating its 4-aux tier quota and limit range; the
   # reconciler writes the namespace's only ones (cloud_governance below).
   # Pod Security is restricted, or baseline for a Project with a privileges
   # Grant (the cloud repo's spec 001-grants, I6): baseline still refuses
@@ -443,7 +443,7 @@ locals {
   # into an 18 server badly, so renovate.json5 holds majors in stacks/cloud.
   cloud_pg_task = {
     container = "pg"
-    image     = "docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579"
+    image     = "docker.io/library/postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
     # The image's postgres user, who owns the manual dump directory
     # (stacks/dbaas postgresql-backup makes it).
     uid = 999
@@ -894,9 +894,7 @@ locals {
 
   # The priority classes a Project pod may carry. Kyverno injects guest by the
   # p-* namespace name when a pod has none (inject-priority-class-from-restart-group).
-  # tier-4-aux stays allowed until the old classes are deleted
-  # (docs/plans/2026-12-27-priority-follows-restart-group.md, step 7).
-  cloud_priority_classes = ["guest", "tier-4-aux"]
+  cloud_priority_classes = ["guest"]
 
   # Pod volumes and resources Cloud renders. Pod Security restricted already
   # refuses hostPath and the other node volumes.

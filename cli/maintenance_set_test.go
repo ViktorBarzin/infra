@@ -313,8 +313,7 @@ func TestMaintenance_moveSiblingNames_portDecidesWithoutAScheme(t *testing.T) {
 }
 
 // start.db-order: Moved is sorted with the Authentik server first, then by
-// the namespace's restart group (a legacy value reads as its new group, no
-// label last), then by key.
+// the namespace's restart group (no label last), then by key.
 func TestMaintenance_startDBOrder_byRestartGroup(t *testing.T) {
 	set := mtFixtureSet(t)
 	keys := mtMovedKeys(set)
@@ -325,7 +324,7 @@ func TestMaintenance_startDBOrder_byRestartGroup(t *testing.T) {
 		t.Errorf("ledger group %s", got)
 	}
 	if got := mtMovedApp(t, set, "orders/mailer").Group; got != rsUserFacing {
-		t.Errorf("orders/mailer group %s, want 3-user-facing read as 2-user-facing", got)
+		t.Errorf("orders/mailer group %s, want 2-user-facing", got)
 	}
 	for i := 2; i < len(set.Moved); i++ {
 		if mtGroupRank(set.Moved[i-1].Group) > mtGroupRank(set.Moved[i].Group) {

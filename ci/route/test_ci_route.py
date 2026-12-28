@@ -110,6 +110,21 @@ class Refusal(unittest.TestCase):
         jobs = [{"id": 1, "status": "queued", "conclusion": None, "runner_name": None, "steps": []}]
         self.assertFalse(ci_route.refused(jobs, lambda job_id: []))
 
+    def test_unreadable_annotations_of_a_stepless_failed_job_count_as_refused(self):
+        # A fine-grained token has no Checks permission to read them.
+        jobs = load("jobs-refused.json")["jobs"]
+        self.assertTrue(ci_route.refused(jobs, lambda job_id: None))
+        self.assertFalse(ci_route.refused(load("jobs-ok.json")["jobs"], lambda job_id: None))
+
+
+class TokenExpiry(unittest.TestCase):
+    def test_githubs_expiry_header_is_kept_as_a_timestamp(self):
+        gh = ci_route.GitHub("t")
+        gh._note_expiry("2027-03-01 10:00:00 UTC")
+        self.assertEqual(gh.expires_at, 1803895200.0)
+        gh._note_expiry("garbage")
+        self.assertEqual(gh.expires_at, 1803895200.0)
+
 
 class Route(unittest.TestCase):
     def setUp(self):
@@ -130,7 +145,7 @@ class Route(unittest.TestCase):
 
     def test_a_public_repo_always_goes_to_github(self):
         gh = FakeGitHub(private=set())
-        self.assertEqual(self.route(gh, "app-kit", minutes=5000), "hosted")
+        self.assertEqual(self.route(gh, "app-stack", minutes=5000), "hosted")
         self.assertEqual(gh.dispatched, [("build.yml", "master", "ubuntu-latest")])
         self.assertEqual(self.started, [])
 

@@ -203,7 +203,8 @@ resource "kubernetes_deployment" "uptime-kuma" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -359,6 +360,12 @@ module "ingress_public" {
 #   1. K8s API — list ingresses cluster-wide, filter by annotation
 #   2. ConfigMap fallback — read /config/targets.json (legacy list from
 #      cloudflare_proxied_names)
+#
+# When it runs: after an apply that changed an Ingress or this job's own
+# resources (scripts/tg starts a run, scripts/tg-after-apply), and once a day
+# as the safety net for Ingresses no apply touches (Helm charts, Cloud apps)
+# and a restored Kuma database. It was hourly until 2026-12-28; Viktor asked
+# for infra jobs to run only when something relevant changed.
 # =============================================================================
 
 resource "kubernetes_service_account_v1" "external_monitor_sync" {
@@ -414,7 +421,7 @@ resource "kubernetes_cron_job_v1" "external_monitor_sync" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "11 * * * *"
+    schedule                      = "11 4 * * *"
     job_template {
       metadata {}
       spec {
@@ -700,11 +707,18 @@ PYEOF
 #      can delete them when the annotation goes away without ever touching a
 #      statically declared monitor.
 #
-# Why a CronJob and not a one-shot Job:
-# - louislam/uptime-kuma has no Terraform provider (only a CLI tool).
-# - UK v2 stores monitors in MariaDB (`uptimekuma` on mysql.dbaas); if the DB
-#   is wiped/restored we must re-create them.
-# - CronJob self-heals drift (manual UI edits, UK restarts, DB restores).
+# When it runs: after an apply that changed a Service or this job's own
+# resources (the static list is internal_monitor_targets; scripts/tg starts a
+# run, scripts/tg-after-apply), and once a day as the safety net for drift no
+# apply makes: UI edits, the interval floor below, a restored Kuma database,
+# annotated Services that Helm makes. It was hourly until 2026-12-28; Viktor
+# asked for infra jobs to run only when something relevant changed.
+# - louislam/uptime-kuma has no Terraform provider (only a CLI tool), so a job
+#   writes the monitors.
+# - The MySQL monitor's password (Vault static role mysql-uptimekuma, Tuesday
+#   rotation) needs no run at rotation: MySQL roles rotate with RETAIN CURRENT
+#   PASSWORD, so the old password works for a week and the daily run moves the
+#   monitor to the new one long before it stops.
 #
 # Managed monitors (name -> desired spec) are defined in local.internal_monitors
 # below. Add new internal-service monitors there.
@@ -1164,7 +1178,7 @@ resource "kubernetes_cron_job_v1" "internal_monitor_sync" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "41 * * * *"
+    schedule                      = "41 4 * * *"
     job_template {
       metadata {}
       spec {

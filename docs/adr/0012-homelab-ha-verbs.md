@@ -19,11 +19,14 @@ gap for every user in every directory.
   *resolution* and host *SSH*, neither of which an API-only MCP can provide. The
   value is endpoint/secret/host resolution, exactly like `net`/`dns` (ADR-0010).
 - **`ha token` resolves live from the cluster, not from an env var.** It reads
-  the dedicated k8s Secret `openclaw/ha-tokens` (one key per instance: `sofia` /
+  the dedicated k8s Secret `reverse-proxy/ha-tokens` (one key per instance: `sofia` /
   `london`) via the ambient kubeconfig. This is robust to env drift — the precise
   failure that made agents re-derive the pipeline. Read-tier, prints the bare
   token to stdout so it composes in `$(…)`, mirroring `memory secret`.
-- **The token is split into its own least-privilege secret** (`stacks/openclaw/ha_tokens.tf`).
+- **The token is split into its own least-privilege secret**
+  (`stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf`; it was in the
+  `openclaw` namespace until OpenClaw was retired on 2026-12-28, and moved to
+  the stack that fronts both HA instances).
   It was originally read from `openclaw-secrets` → `skill_secrets` (a JSON blob
   also holding `slack_webhook` + `uptime_kuma_password`), which only cluster
   admins can read — so the verb hung/failed for the non-admin operator it was
@@ -31,8 +34,7 @@ gap for every user in every directory.
   OIDC identity is barred from secrets in `openclaw`). `ha-tokens` carries only
   the HA tokens, with a Role+RoleBinding granting `get` on *just that secret* to
   the `Home Server Admins` group (k8s RBAC can't scope to a JSON sub-key, hence
-  the separate object). openclaw's own deployment keeps reading `openclaw-secrets`
-  — this is purely additive.
+  the separate object).
 - **The same binding also covers the `chrome-service/emo-browser` ServiceAccount**
   (2026-10-26). That SA is emo's default kubeconfig on the devvm, and agent
   sessions cannot complete the browser-based OIDC login, so with the group grant

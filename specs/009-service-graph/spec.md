@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-27
 
-**Status**: Approved (design settled with Viktor in the grilling session of 2026-12-27; "yes, go build it", with the refresh tied to CI instead of a 5-minute timer)
+**Status**: Approved (design settled with Viktor in the grilling session of 2026-12-27; "yes, go build it", with the refresh tied to CI instead of a 5-minute timer). Built and live 2026-12-28; the eval scored 4 with the graph and 6 without, and 4 against 4 after the graph fix, so under **hook.gated** the hook is off (`docs/benchmarks/service-graph-eval/verdict.md`)
 
 **Input**: User description: "Let's design it first. Ideally agents get this for free without having to know about it explicitly." Decision record: ADR-0065. Terms: `GLOSSARY.md`, section "Service dependency graph".
 
@@ -109,6 +109,7 @@ Before the hook is switched on for every user, a blind evaluation shows that the
 - **service.key**: A Service MUST be named by its namespace, the key Goldmane edges already use, so that all three edge kinds join on one key. A dependency outside the cluster MUST be named `<kind>:<address>`, such as `nfs:192.168.1.127`.
 - **edge.kinds**: Every Dependency edge MUST have one kind: `observed`, `declared` or `live`. An edge MUST record its source Service, its target Service, its kind, what it was derived from (the resource address for `declared`, the object `kind/namespace/name` for `live`), and when it was last written.
 - **edge.observed-source**: Observed Edges MUST come from the existing Goldmane edge table, unchanged, counting only `allow` flows.
+- **edge.observed-window**: The graph MUST list a namespace pair as an Observed Edge only when its last allowed flow is within a configured window (30 days by default). Older pairs are namespaces that stopped talking; on 2026-12-28, 286 names in the graph were namespaces that no longer existed, 274 of them among the 343 Dependents of dbaas.
 - **edge.observed-ignore**: The graph MUST drop the Observed Edges whose source is a namespace on a configured list of routers, scrapers and probers (traefik, monitoring, uptime-kuma, verify on 2026-12-27). Their traffic reaches nearly every Service and would make them a Dependent of everything. Their Declared and Live Edges, and Observed Edges to them, still count.
 - **declared.from-plan**: Declared Edges MUST come from the plan JSON that CI produces for each stack, without parsing HCL.
 - **declared.kinds**: The extractor MUST derive a Declared Edge for each: persistent volume on an NFS server (target `nfs:<server>`), ExternalSecret reading Vault (target `vault`), ExternalSecret reading `database/static-creds/pg-*` (target `dbaas`), and ingress with Authentik forward-auth (target `authentik`).

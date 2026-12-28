@@ -3,6 +3,7 @@
 # =============================================================================
 
 variable "tls_secret_name" { type = string }
+variable "postgresql_host" { type = string }
 
 # pgbouncer's config file and env carry the database password in normal
 # arguments, so the state keeps that one field (a Residual secret until
@@ -19,5 +20,6 @@ module "authentik" {
   source            = "./modules/authentik"
   tier              = local.tiers.cluster
   tls_secret_name   = var.tls_secret_name
+  postgresql_host   = var.postgresql_host
   postgres_password = sensitive(module.authentik_postgres_password.value)
 }

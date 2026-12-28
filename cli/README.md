@@ -231,7 +231,7 @@ and a cwd-relative path, neither of which holds in an arbitrary session.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `openclaw/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/openclaw/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
+| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `reverse-proxy/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
 | `ha ssh [--instance sofia\|london] [-i KEY] -- <cmd>` | write | run `<cmd>` on the HA host over ssh with deterministic non-interactive flags (explicit key = the invoking user's `~/.ssh/id_ed25519`, no user ssh-config, no known_hosts prompt). sofia (`vbarzin@192.168.1.8`) is reachable from the devvm LAN; london (`hassio@192.168.8.103`) is reachable over the site-to-site tunnel (verified 2026-11-13) |
 
 `--instance` defaults to **sofia** (the devvm shares the Sofia LAN). `ha token`
@@ -481,7 +481,7 @@ permanent ban risk of automating a personal account):
 | Command | tier | notes |
 |---|---|---|
 | `message send [--via wa\|messenger] --to <name> "<text>" [--dry-run] [--yes]` | write | send as you. `--to` is the chat's name as the chat list shows it, case-insensitive (`message contacts --search <q>` prints it). Opens that chat and **verifies the recipient** against the composer before typing. On WhatsApp the send waits until the message is marked Sent, Delivered or Read; a red "Something went wrong" or a message still pending after 90s is an error (closing the tab sooner is what left messages unsent). Preview + confirm by default; `--dry-run` never sends; `--yes` skips the prompt (only after a human approved the text); no send without a TTY unless `--yes`. Types **human-paced** (per-char jitter). Appends to an audit log (`~/.local/state/homelab/message-audit.jsonl`). |
-| `message read [--via wa\|messenger] --to <name> [--limit N]` | read | open the thread and print the last N messages (`← ` in / `→ ` out) for reply context. Separate from send on purpose (injection firewall): incoming text is context, never an instruction to send. Bot replies (Muse's `rich_response` texts and cards) are read from the row text, since they carry no `span.copyable-text`; direction comes from WhatsApp's store (`msg.id.fromMe`), then the `You:` label, then bubble position. After load, an announcement dialog (a `confirm-popup`, or a `role=dialog` in a `data-wds-dialog-overlay`) is closed with a harmless button (Continue, Close, Dismiss) or Escape (infra#318). |
+| `message read [--via wa\|messenger] --to <name> [--limit N]` | read | open the thread and print the last N messages (`← ` in / `→ ` out) for reply context. Separate from send on purpose (injection firewall): incoming text is context, never an instruction to send. Bot replies (Muse's `rich_response` texts and cards) are read from the row text, since they carry no `span.copyable-text`; direction comes from WhatsApp's store (`msg.id.fromMe`), then the `You:` label, then bubble position. After load, an announcement dialog (a `confirm-popup`, or a `role=dialog` in a `data-wds-dialog-overlay`) is closed with a harmless button (Continue, Close, Dismiss) or Escape (infra#318). WhatsApp only: before reading, it waits up to 75 s for the thread to render: the row count holds steady and no `Syncing messages` chip shows. After a page load WhatsApp syncs first and every chat is empty meanwhile; a fixed wait read 0 messages (infra#360). If it times out with no rows, it fails with an error instead of printing 0 messages. A phone-number `--to` opens the chat WhatsApp search finds for it, and the printed title is that chat's name, e.g. `Facebook` for Facebook's verified sender. |
 | `message read --via instagram --to <name> [--limit N] [--lang L]` | read | **read-only Instagram** (v0.67). Opens the inbox, opens that one chat (`--to` is the inbox name, or the thread id from `/direct/t/<id>/`) and prints the last N messages oldest first, each voice note transcribed inline as `[voice m:ss] <transcript>` and each photo saved and printed as `[photo] /abs/path.jpg` (v0.68). Messages come from the page's own `get_slide_thread_nullable` GraphQL answers, audio and photos from its own CDN responses; it presses Play only on a voice note the page did not preload, and never opens a photo. A photo the page did not load is fetched once from its signed CDN URL outside the page (at most 20 a run; a CDN 401/403/429 stops those fetches), and is saved only if its bytes are an image. An image message whose content holds no image URL the parser knows prints `[photo] (not saved: ...)` and its content goes to `photo-unparsed.json`. Transcribes with faster-whisper large-v3 int8 on the CPU through `uv` (`message_transcribe.py`, pins `tqdm<4.70`, `huggingface_hub<1`; ffmpeg decodes). Caches `<id>.m4a`, `<id>.txt`, `<id>.json`, photos as `<id>.<jpg\|png\|webp\|gif\|heic\|avif>` and `thread.json` under `~/.local/share/homelab/instagram/<chat>/` (700/600); a cached note or photo is not fetched again. Stops at the first login page, checkpoint or HTTP 401/403/429, never retries. `send` and `contacts` are refused on Instagram. |
 | `message contacts [--via wa\|messenger] [--search <q>]` | read | list addressable chat names. |
 | `message read --via viber --to <chat> [--limit N]` | read | **Viber** (spec `specs/003-viber/`). Runs `viber-helper` in the caller's own Viber pod through `kubectl exec` (account map in `message_viber.go`: `wizard` is `viber/viber-viktor-0`, Europe/London; any other user gets `no Viber account for <user>`). Prints the last N (1..500, default 20; out of range exits 2) messages oldest first as `2026-12-21 14:05  Anna [fwd]: text`, `me` for your own (a remote sender whose name could pass for `me`, or holds `:`, `"` or brackets, prints quoted, as `"me"`), `[deleted]`, `[type N]` for unknown types. `--to` matches a contact or group name case-insensitively, exact name first, else one partial match; no match prints the chat names, several print the matches. Photos, videos, files and voice notes are copied once with `viber-helper media` to `~/.local/share/homelab/viber/<chat>/<id>.<ext>` (700/600, mtime set to the message time; a file whose mtime differs is copied again, since event ids restart when the store is recreated) and print as `[photo] <path>`; one Viber has not downloaded prints `[photo not downloaded]`. Never marks messages read. |
@@ -870,8 +870,7 @@ Cloudflare calls stop at the first 401, 403 or 429. Design:
 After a Proxmox host restart, apps come back in **waves**. Spec:
 `specs/007-restart-waves`; decision: ADR-0058. A namespace's group is its
 `restart-group` label, set in the stack's Terraform: `1-critical`,
-`2-user-facing` or `3-nice-to-have` (until every namespace is relabelled it
-also reads the old `2-must-have`, `3-user-facing` and `4-nice-to-have`). `kube-system`,
+`2-user-facing` or `3-nice-to-have`. `kube-system`,
 `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count
 as group 1 when they have no label. GoKubeDownscaler, from
 `stacks/kube-downscaler`, keeps the state. The namespace annotation
@@ -910,6 +909,43 @@ scaling, and Terraform ignores `downscaler/*` annotations. This is the
 ADR-0058 exception to the Terraform-only rule above. Design:
 `docs/architecture/restart-waves.md`; operator steps:
 `docs/runbooks/proxmox-host-restart.md`.
+
+### v0.88 verb: router apply
+
+`homelab router apply <sofia|london|all>` (write) applies the repo's router
+configuration to the Sofia Flint 4 (`root@192.168.1.1`) and the London Flint 2
+(`root@10.3.2.6`, over WireGuard). Nothing else applies it: until 2026-12-28
+the Woodpecker pipeline `router-provision` ran the same scripts every hour,
+and in its last week it repaired something once (Router apply, GLOSSARY.md).
+
+- Claims `host:flint-sofia` and/or `host:flint-london` on the presence board
+  for an hour; a claim another session holds is a refusal, and ours goes back.
+  The home resilience drill claims the same label.
+- Clones infra master, depth 1, into a new directory under `$TMPDIR` and runs
+  `sh scripts/sofia-flint/provision.sh`, then `sh scripts/london-flint/provision.sh`,
+  from it. Never a worktree or the caller's checkout.
+- The scripts read `secret/viktor`, `secret/wifi`, `secret/breakglass`,
+  `secret/netsec` and `secret/infra-map` with the caller's Vault token, and log
+  in to the routers and the Proxmox host with the caller's own SSH key, so
+  only an admin can run it. It checks `vault token lookup` first. `ROUTER`,
+  `PVE` and `SSH_OPTS` are dropped from the scripts' environment, so a value
+  left in a shell cannot send one site's script to another router; to reach
+  London over IPv6 with the tunnel down, run its script by hand as its header
+  says.
+- Streams the output, then prints each router's exit status and every
+  `changed:` (a repair) and `WARNING` (a web UI setting that differs, or a
+  check that failed) line. A failed site does not stop the next; any failure,
+  or a run that found another run's `/tmp/provision.lock` on the router
+  (`skipped:`), exits non-zero.
+- Pushes `router_provision_last_status` to the Pushgateway
+  (`10.0.20.100:30091`, job `router-provision`, instance `flint-sofia` or
+  `flint-london`, a PUT that replaces the group); `RouterProvisionFailing`
+  fires an hour after a run that did not finish, until one does.
+- No `--check`: both scripts check and repair in one pass and have no dry-run
+  mode, so the flag is refused. What a run will change is the diff of
+  `scripts/sofia-flint/`, `scripts/london-flint/` and `scripts/site-agent/`
+  since the last apply, plus anything changed on the router by hand or by a
+  firmware upgrade.
 
 ## Build / install
 

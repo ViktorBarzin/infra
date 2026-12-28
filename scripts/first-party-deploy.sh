@@ -43,14 +43,12 @@ g=ghcr.io/viktorbarzin
 # One line per Deployment: namespace, deployment, then container=image pairs.
 # `set image` addresses init containers by name as well.
 case "$app" in
+  ci-route)
+    targets="ci-route ci-route ci-route=$g/ci-route:$ref" ;;
   excalidraw)
     targets="excalidraw excalidraw excalidraw=$g/excalidraw-library:$ref" ;;
-  interview-prep-app)
-    targets="interview-prep-app interview-prep-app interview-prep-app=$g/interview-prep-app:$ref" ;;
   k8s-portal)
     targets="k8s-portal k8s-portal portal=$g/k8s-portal:$ref" ;;
-  learning)
-    targets="learning learning learning=$g/learning:$ref" ;;
   pages-publish)
     targets="pages-publish pages-publish pages-publish=$g/pages-publish:$ref" ;;
   trading-bot)

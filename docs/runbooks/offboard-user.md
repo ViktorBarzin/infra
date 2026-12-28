@@ -37,7 +37,7 @@ Then, without you:
   it, and posts what it did to `#alerts`.
 - **within the hour** — the devvm reconcile reads that committed roster,
   regenerates `/etc/ttyd-user-map` + `/etc/t3-serve/dispatch.json` without them
-  (`t3-dispatch` then answers **403** on their T3 host, `t3-<user>.viktorbarzin.me`), disables `t3-serve@`, `playwright-mcp@`,
+  (`t3-dispatch` then answers **403** on their T3 host, `t3-<user>.viktorbarzin.me`), uninstalls their T3 user service (`t3 service uninstall`; `~/.t3` is kept), disables `playwright-mcp@`,
   `playwright-snapshot-refresh@`, `claude-auth-sync@` and `tl-t3-sync@`, and locks
   the login. Their account, home, clones, sticky ports and Vault backups are all
   left in place.
@@ -54,7 +54,7 @@ longer has `t3_host`, so the next `stacks/t3code` apply drops the host, and thei
 `{"users": [...]}` entry comes out of `stacks/authentik/forward-auth-apps.json` by
 hand (then apply `stacks/authentik`). CI does not apply `stacks/t3code` for a
 roster-only commit. Until then nothing answers on the host: the dispatch has no
-entry for them and their `t3-serve@` is disabled.
+entry for them and their T3 user service is uninstalled.
 
 An admin (`tier: admin`) is never cut by a membership diff: group membership is
 exactly what it would revoke, and an admin locked out cannot undo it. They are
@@ -85,7 +85,7 @@ reported as `protected` in the sync's output instead.
      https://forgejo.viktorbarzin.me/api/v1/users/<forgejo_login>/tokens/devvm-git
    ```
    Note: their already-running sessions keep dropped groups until cycled — restart
-   `t3-serve@<os_user>` to enforce immediately.
+   their T3 (`sudo systemctl --user -M <os_user>@ restart t3code`) to enforce immediately.
 5. **Verify:** their T3 host `t3-<user>.viktorbarzin.me` answers 403 from
    `t3-dispatch` (or Authentik denies them once the host's entry is gone) and
    they cannot log in. Nothing

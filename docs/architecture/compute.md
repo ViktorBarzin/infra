@@ -23,6 +23,7 @@ graph TB
         NODE3["VM 203: k8s-node3<br/>8c / 32GB"]
         NODE4["VM 204: k8s-node4<br/>8c / 32GB"]
         NODE5["VM 205: k8s-node5<br/>8c / 32GB"]
+        NODE6["VM 206: k8s-node6<br/>8c / 16GB<br/>Flatcar, OS on SSD"]
     end
 
     subgraph K8s["Kubernetes Cluster v1.34.8"]
@@ -78,10 +79,9 @@ graph TB
 | k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Worker (joined 2026-05-26) | None |
+| k8s-node6 | 206 | 8 | 16GB | vmbr1:vlan20 (10.0.20.106) | Flatcar worker pilot since 2026-12-28: OS on the `ssd` VG, data on `local-lvm` (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`) | None |
 
-<!-- k8s-node6 (VMID 206) removed 2026-07-18: decommissioned 2026-07-01 but zombie-rejoined on the power-outage reboot (onboot=1); drained + Node deleted + VM destroyed. See docs/post-mortems/2026-07-18-sofia-power-outage-unclean-shutdown.md -->
-
-**Total Cluster Resources**: 56 vCPUs, ~184GB RAM (k8s-node1 16c/40GB, master 16GB, 4 workers at 8c/32GB each)
+**Total Cluster Resources**: 64 vCPUs, ~200GB RAM (k8s-node1 16c/40GB, master 16GB, 4 workers at 8c/32GB each, the Flatcar pilot k8s-node6 at 8c/16GB)
 
 > **All Linux VMs are hand-managed in Proxmox, NOT in Terraform**
 > (decided 2026-05-26, commit 44c3770a). The telmate/proxmox v3.0.2
@@ -168,7 +168,7 @@ graph TB
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
 | Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. A GPU pod gets its restart group's `-gpu` class, which outranks non-GPU pods of the same group only (ADR-0066) |
-| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, plus `libnvidia-gl-595-server` for the EGL/GLES userland that the headless package leaves out (the android-emulator's `-gpu host` mode needs it), pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
+| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, plus the userland the headless package leaves out: `libnvidia-gl-595-server` for EGL/GLES (the android-emulator's `-gpu host` mode needs it) and `libnvidia-encode-595-server`/`libnvidia-decode-595-server` for NVENC/NVDEC (tv's live ladders, stremio). The toolkit's CDI spec only passes pods the libraries installed on the host, so after installing one restart the toolkit and device-plugin pods on the node, then the GPU pods, pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 
 **Driver on the host.** Until 2026-12-26 the operator's driver container
@@ -188,7 +188,7 @@ the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
 
 | Component | Version/Mode | Purpose |
 |-----------|--------------|---------|
-| VPA | Goldilocks "Initial" mode | Resource recommendation (not auto-scaling) |
+| krr | Run on demand (VPA and Goldilocks removed 2026-06-12) | Resource recommendation, no cluster footprint |
 | Kyverno | Policy engine | Auto-generate LimitRange + ResourceQuota per tier |
 | PriorityClass | Per restart group (ADR-0066): critical 1M, user-facing 600K, ci 300K, nice-to-have 100K, guest 50K, `-gpu` twins | Pod preemption during resource pressure |
 | QoS Class | Guaranteed (0-2), Burstable (3-4) | Eviction order |

@@ -575,6 +575,7 @@ resource "kubernetes_deployment" "chatterbox" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Off-peak CronJobs own the replica count — don't let apply reset it.
       spec[0].replicas,
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
@@ -612,9 +613,9 @@ resource "kubernetes_service" "chatterbox" {
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Option-A off-peak control: SA + Role (scale the Deployment) + RoleBinding +
-# three CronJobs (window-up preflight, mid-window guard, window-down). Mirrors
-# the nextcloud-watchdog in-cluster-kubectl pattern (SA → Role → bitnami/kubectl
-# CronJob, no kubeconfig).
+# three CronJobs (window-up preflight, mid-window guard, window-down). The
+# in-cluster kubectl pattern: SA → Role → bitnami/kubectl CronJob, no
+# kubeconfig.
 # ─────────────────────────────────────────────────────────────────────────────
 
 resource "kubernetes_service_account" "offpeak" {

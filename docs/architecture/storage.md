@@ -31,7 +31,7 @@ Counts on 2026-09-03: **67** on `nfs-pve`, **8** on `nfs-truenas`, 1 on `nfs-syn
 kubectl get pv -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}' | sort | uniq -c
 ```
 
-The eight still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, `ytdlp/ytdlp-data-host`, `ytdlp/ytdlp-highlights-data-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
+The six still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
 
 Moving a volume copies no data — the PV keeps its `volumeHandle`, server and share. Two things stall the apply if unhandled, both documented in `modules/kubernetes/nfs_volume/main.tf`: the Retain PV keeps the deleted claim's `claimRef` so the new PVC cannot bind until it is cleared, and a Succeeded CronJob pod still holds `kubernetes.io/pvc-protection` so the old PVC stays in `Terminating`.
 
@@ -41,7 +41,7 @@ The workload has to be scaled to 0 for any of this: `pvc-protection` holds the d
 
 (A short-lived parallel `nfs-proxmox` StorageClass was removed on 2026-04-25, commit 484b4c71, during the vault NFS-hostile migration.)
 
-**Second block pool (sdd, added 2026-11-03)**: 2x 600 GB 10K SAS (Dell ST600MM0069, 2017, about 65,400 power-on hours each) in bays 6 and 7, as PERC virtual disk `sas` (RAID1, write-back, adaptive read-ahead, 64K stripe, same policies as sdc). On the host it is `sdd`, `wwn-0x6d0946603b92b600327cad9c5059bc29`, holding VG `sas` with thin pool `sas/data` (537.6 GiB, 64K chunks, 2 GiB metadata) and Proxmox storage `sas-lvm`. Two StorageClasses point at it: `proxmox-lvm-sas` and `proxmox-lvm-encrypted-sas`, configured like their sdc counterparts.
+**Second block pool (sdd, added 2026-11-03)**: 2x 600 GB 10K SAS (Dell ST600MM0069, 2017, about 65,400 power-on hours each) in bays 6 and 7, as PERC virtual disk `sas` (RAID1, write-back, adaptive read-ahead, 64K stripe, same policies as sdc). On the host it is `sdd`, `wwn-0x6d0946603b92b600327cad9c5059bc29`, holding VG `sas` with thin pool `sas/data` (537.6 GiB, 64K chunks, 2 GiB metadata) and Proxmox storage `sas-lvm`. Two StorageClasses point at it: `proxmox-lvm-sas` and `proxmox-lvm-encrypted-sas`, configured like their sdc counterparts. A third, `proxmox-lvm-encrypted-sas-scratch`, is the encrypted class with reclaim `Delete`, for throwaway volumes only (today the dbaas restore test's Cluster and the Immich restore test's scratch volume): every other Proxmox class is `Retain`, so a deleted PVC keeps its LV and the pool space until someone removes it on the host.
 
 It exists to take random-I/O load off sdc: over the week to 2026-11-02 sdc averaged 207 reads/s and 351 writes/s on a pair rated for roughly 150-200 random IOPS, with read latency p50 5.7 ms and p99 58 ms. The goal is hourly p99 read latency under 20 ms on both sdc and sdd. The pool was created empty. Which workloads move here is still open; the candidates measured so far are database engines (about 32% of sdc reads in 181 GB), databases plus devvm, and databases plus regenerable caches. The pool suits small, hot volumes and is too small for bulk data such as `nfs-data` or the k8s node root disks.
 
@@ -149,6 +149,8 @@ graph TB
 | StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. 8 PVs on 2026-09-03, down from 59 on 09-01, migrating to `nfs-pve` per stack. (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
 | StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
+| openebs-hostpath | Helm chart `localpv-provisioner` 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes, unprivileged, analytics off | Namespace: openebs-hostpath, `stacks/openebs-hostpath` | Makes and deletes `ci-scratch` folders in its own container, so no helper pod starts; local-path starts two per claim. The pod mounts only `/opt/ci-scratch` from the node, at `/host/opt/ci-scratch`: the chart mounts the whole `/`, and a post-renderer (`stacks/openebs-hostpath/files/host-mount-postrender.sh`) narrows it. |
+| StorageClass `ci-scratch` | RWO, WaitForFirstConsumer, reclaim Delete, no quota | CI nodes only (`allowedTopologies` on `woodpecker.viktorbarzin.me/ci-node=true`) | Woodpecker workspace volumes, nothing else. Folders under `/opt/ci-scratch` on the node's root disk; a `local` PV pinned to the node the first step ran on. |
 | ~~TrueNAS VM~~ | **DECOMMISSIONED 2026-04-13** | Was VM 9000 at 10.0.10.15 | Replaced by Proxmox NFS. VM still in stopped state pending deletion. |
 | ~~democratic-csi-iscsi~~ | **REMOVED** | Was namespace: iscsi-csi | Replaced by Proxmox CSI (2026-04-02) |
 | ~~StorageClass `iscsi-truenas`~~ | **REMOVED** | Was cluster-wide | Replaced by `proxmox-lvm` |
@@ -198,7 +200,7 @@ graph TB
 5. **Passphrase management**: ExternalSecret syncs passphrase from Vault KV (`secret/viktor/proxmox_csi_encryption_passphrase`) → K8s Secret. Backup key at `/root/.luks-backup-key` on PVE host.
 
 **Services on encrypted storage (2026-04-15 migration):**
-vaultwarden, dbaas (mysql+pg+pgadmin), mailserver, nextcloud, forgejo, matrix, n8n, affine, health, hackmd, redis, headscale, frigate, meshcentral, technitium, actualbudget, grampsweb, owntracks, wealthfolio, monitoring (alertmanager)
+vaultwarden, dbaas (mysql+pg+pgadmin), mailserver, nextcloud, forgejo, matrix, n8n, health, hackmd, redis, headscale, frigate, meshcentral, technitium, actualbudget, grampsweb, wealthfolio, monitoring (alertmanager)
 
 **Services migrated later** (post-audit catch-up): paperless-ngx (2026-04-25 — sensitive document scans had been left on plain `proxmox-lvm` by an abandoned attempt; rsync swap cleaned up the orphan and re-did via Terraform). Vault raft cluster (2026-04-25 — all 3 voters migrated from `nfs-proxmox` to `proxmox-lvm-encrypted` after the 2026-04-22 raft-leader-deadlock post-mortem found NFS fsync semantics incompatible with raft consensus log; rolled non-leader-first with force-finalize on the pvc-protection finalizer to avoid pod-recreating on the old PVCs).
 
@@ -275,7 +277,7 @@ Levers (in order of leverage-per-effort):
    moved 5 more (tandoor, speedtest, hackmd, changedetection, send — see
    History "2026-06-05"). Pre-flighted-and-rejected (stay on block): plotting-book
    (SQLite+WAL), stirling-pdf (H2), navidrome/ntfy/uptime-kuma/vaultwarden/
-   freshrss/actualbudget/openclaw (SQLite), rybbit (ClickHouse). **This is the
+   freshrss/actualbudget (SQLite), rybbit (ClickHouse). **This is the
    chosen long-term strategy (option ①)** — keep proxmox-csi's mobility, shrink
    the block footprint, prevent the ghost loop (`code-dfjn`); not TopoLVM/Longhorn.
 2. **Add another K8s worker VM** — each new worker brings up to 29 fresh
@@ -298,6 +300,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 | `stacks/proxmox-csi/` | Terraform stack for Proxmox CSI plugin + StorageClass |
 | `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`, legacy `nfs-truenas`) |
 | `stacks/local-path/` | local-path provisioner, StorageClass `local-path` and its `nodePathMap` in ConfigMap `local-path-config` |
+| `stacks/openebs-hostpath/` | OpenEBS LocalPV Hostpath DaemonSet and StorageClass `ci-scratch`, for Woodpecker workspaces |
 | `modules/kubernetes/nfs_volume/` | Reusable module for static NFS PV/PVC creation |
 | `config.tfvars` | Variable `nfs_server = "192.168.1.127"` shared by all stacks |
 

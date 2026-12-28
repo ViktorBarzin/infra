@@ -12,7 +12,13 @@
 #   HeadscalePolicyDrift fires for an hour after the drift counter steps;
 #   HeadscaleApiKeyExpiring fires 14 days before the key expires;
 #   TailscaleProbeReachesApiServer fires when the role-less probe node
-#     reached the k8s API server.
+#     reached the k8s API server;
+#   RoleRequestMailFailing ("Device registry requests" group) fires for an
+#     hour after a role request email failed, or an admin email was skipped,
+#     and stays quiet for a requester without an email;
+#   DeviceRegistryNetworkReadStale fires two hours and 10 minutes after
+#     the last good phpIPAM network read, including a registry that never
+#     read.
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).
@@ -23,11 +29,11 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# The two rule groups, one file each in the monitoring stack's alert_rules/,
+# The rule groups, one file each in the monitoring stack's alert_rules/,
 # joined into one rules file (each file starts with its own `groups:` line).
 . "$HERE/tests/lib/alert-rules.sh"
 echo "groups:" >"$TMP/tailnet.rules.yml"
-for g in "Device registry tailnet" "Tailscale subnet router"; do
+for g in "Device registry tailnet" "Tailscale subnet router" "Device registry requests"; do
   RULES="$(alert_rules_file "$g")" || exit 1
   tail -n +2 "$RULES" >>"$TMP/tailnet.rules.yml"
 done

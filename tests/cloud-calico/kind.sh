@@ -19,12 +19,17 @@ cloud_calico_preflight() {
   fi
 }
 
-# cloud_calico_kind_up <cluster> <kind image> <calico version> <work dir>
-# Creates the cluster with its kubeconfig at $KUBECONFIG, installs Calico and
-# waits until the node is Ready and calico-apiserver serves the API. Prints
-# the reason and returns 1 on failure.
+# shellcheck source=../lib/kind-reuse.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/kind-reuse.sh"
+
+# cloud_calico_kind_up <kind image> <calico version> <work dir>
+# Gives the run a kind cluster with Calico, its kubeconfig at $KUBECONFIG,
+# and waits until the node is Ready and calico-apiserver serves the API. Both
+# tests share one cluster per user (tests/lib/kind-reuse.sh): Calico is its
+# base, installed once, and each run starts from that base. The trap of the
+# test calls kind_reuse_down. Prints the reason and returns 1 on failure.
 cloud_calico_kind_up() {
-  local cluster="$1" image="$2" version="$3" dir="$4"
+  local image="$1" version="$2" dir="$3"
   cat >"$dir/kind.yaml" <<'EOF'
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -33,8 +38,14 @@ networking:
   podSubnet: 10.244.0.0/16
   serviceSubnet: 10.96.0.0/16
 EOF
-  kind create cluster --name "$cluster" --image "$image" --config "$dir/kind.yaml" --kubeconfig "$KUBECONFIG" >"$dir/kind.log" 2>&1 \
-    || { echo "FAIL: kind create cluster"; tail -20 "$dir/kind.log"; return 1; }
+  kind_reuse_up cloud-calico "$image" "$dir/kind.yaml" "calico $version $(sha256sum <"${BASH_SOURCE[0]}")" \
+    _cloud_calico_install "$version" "$dir" || return 1
+  _cloud_calico_wait "$version"
+}
+
+# The base: Calico's operator chart, its Installation and APIServer.
+_cloud_calico_install() {
+  local version="$1" dir="$2"
   # From 3.32 the chart ships no CRDs; the operator installs them on start
   # (stacks/calico). So the chart installs only the operator, and the
   # Installation and APIServer resources follow once their CRDs exist.
@@ -68,6 +79,14 @@ metadata:
   name: default
 spec: {}
 EOF
+  _cloud_calico_wait "$version"
+}
+
+# Waits until Calico and its API server serve and the node is Ready. The
+# tiers call goes through calico-apiserver, so a restored base's stale
+# statuses cannot pass it alone.
+_cloud_calico_wait() {
+  local version="$1"
   for _ in $(seq 1 120); do
     kubectl get tiers.projectcalico.org default >/dev/null 2>&1 \
       && [ "$(kubectl get tigerastatus calico -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = "True" ] \

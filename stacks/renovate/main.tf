@@ -2,7 +2,7 @@
 # every 2 hours (skipped while an infra pipeline runs).
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
-# repos: bun.lock dependencies on the default app stack (app-kit
+# repos: bun.lock dependencies on the default app stack (app-stack
 # docs/adr/0001-default-app-stack.md, "Delivery") and, since 2026-12-08, the
 # Dockerfile FROM lines of every first-party image repo. Its own config
 # (files/config-apps.js), repo list, run limit and cache. It shares the renovate-bot account, the renovate-env Secret and the
@@ -110,7 +110,7 @@ locals {
   # Slim image: datasource lookups are plain HTTP inside Node, and infra has
   # no lock files, so the 2.6 GB -full image adds nothing. Renovate bumps this
   # pin itself, at most once a week (renovate.json5).
-  image = "docker.io/renovate/renovate:45.44.5@sha256:cd8c4b60e1fd612ad9d571919d31b55c8c628c1535fb3bd3801a8a105cf25d51"
+  image = "docker.io/renovate/renovate:45.56.3@sha256:84a8f1b50ce8b643aa1656d49ae5ef7183d7d887bc00f1d1e8fa7152c0a1a432"
   labels = {
     app = "renovate"
   }
@@ -131,19 +131,11 @@ resource "kubernetes_namespace" "renovate" {
   }
 }
 
-# Same value as tier-3-edge, so the Woodpecker step pods a Renovate push starts
-# (tier-3-edge) cannot preempt this pod mid-run, which happened twice on
-# 2026-10-11 at tier-4-aux. preemption_policy Never: Renovate itself never
-# evicts another pod to get scheduled; it waits for room instead.
-resource "kubernetes_priority_class_v1" "renovate" {
-  metadata {
-    name = "renovate"
-  }
-  value             = 400000
-  preemption_policy = "Never"
-  global_default    = false
-  description       = "Renovate CronJob: tier-3-edge value, never preempts (stacks/renovate)."
-}
+# The CronJob sets no priority class. Its pod takes the namespace's class,
+# nice-to-have, which ci step pods can preempt; Viktor chose that on
+# 2026-12-27 (ADR-0066). files/run-renovate.sh says what to do if
+# preemptions mid-run return. From 2026-10-11 to 2026-12-27 it had its own
+# renovate class (400000, never preempts).
 
 resource "kubernetes_manifest" "external_secret" {
   field_manager {

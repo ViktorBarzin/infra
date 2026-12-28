@@ -29,15 +29,16 @@
 # hand-off. A reverted bump turns this pipeline red; InfraCIRed reads the
 # Scheduled runs only.
 #
-# renovate-redispatch.yml (hourly cron) starts this pipeline again for a
-# hand-off whose verify pipeline ended before its verdict.
+# Every apply run's hand-off (the hourly Scheduled run, or a Run now) starts
+# this pipeline again for a hand-off whose verify pipeline ended before its
+# verdict (scripts/renovate-rails, stage_redispatch_report).
 
 when:
   - event: manual
     evaluate: 'PIPELINE == "renovate-verify" && RAILS_HANDOFF != ""'
 
 # Same as default.yml: the clone asks for the verify step's memory so the
-# local-path workspace PVC binds on a node where that step fits (a rollback
+# ci-scratch workspace PVC binds on a node where that step fits (a rollback
 # apply runs terragrunt). The verify step checks out the pinned commit itself.
 clone:
   git:

@@ -1,8 +1,8 @@
 # Per-user containment for the shared devvm (setup-devvm.sh §10, 2026-06-22;
 # MemoryHigh dropped 2026-07-02; swap bounded rather than off 2026-09-02).
 # Applies to EACH user-<uid>.slice = all of one user's ssh/tmux work. Mirrors
-# the t3-serve@.service caps so a user is bounded in whichever surface they
-# work in.
+# the T3 caps (t3code-devvm.conf.j2) so a user is bounded in whichever surface
+# they work in.
 #
 # MemorySwapMax was 0 from 2026-06-22, because a user runaway had
 # swap-thrashed the throttled virtual disk into an I/O storm and the box was

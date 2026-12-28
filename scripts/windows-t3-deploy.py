@@ -229,7 +229,8 @@ $ErrorActionPreference='Stop'
     code = js.get("credential") or js.get("token") or js.get("code")
     if not code:
         sys.exit(f"no pairing code in: {sorted(js)}")
-    r = as_devvm_user(name, ["t3", "environment", "link", f"https://{a['host']}", "--pairing-code", code,
+    # The user's own t3 (`t3 install`): sudo's PATH does not include ~/.local/bin.
+    r = as_devvm_user(name, [f"/home/{name}/.local/bin/t3", "environment", "link", f"https://{a['host']}", "--pairing-code", code,
                              "--access", "full-access", "--base-dir", f"/home/{name}/.t3"])
     print(r.stdout.strip() or r.stderr.strip())
     if r.returncode != 0:

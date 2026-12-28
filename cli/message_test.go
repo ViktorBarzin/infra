@@ -168,3 +168,26 @@ func TestMessageWADismissClicksOnlyHarmlessLabels(t *testing.T) {
 		t.Error("dismissPopups() lost its harmless-label allowlist")
 	}
 }
+
+// Right after a page load WhatsApp Web is still syncing and the chat renders
+// no messages, so read must wait for the thread instead of a fixed sleep, or
+// it reads 0 messages from every chat (infra#360).
+func TestMessageWAReadWaitsForThread(t *testing.T) {
+	start := strings.Index(messageWAJS, "async function doRead()")
+	if start < 0 {
+		t.Fatal("message_wa.js has no doRead()")
+	}
+	body := messageWAJS[start:]
+	open := strings.Index(body, "await openFuzzy(TO);")
+	wait := strings.Index(body, "await waitThread();")
+	store := strings.Index(body, "WAWebCollections")
+	if open < 0 || wait < 0 || wait < open {
+		t.Fatal("doRead no longer waits for the thread (waitThread) after opening the chat")
+	}
+	if store < wait {
+		t.Error("doRead reads the WhatsApp store before the thread has loaded")
+	}
+	if !strings.Contains(messageWAJS, "/Syncing messages/i") {
+		t.Error("waitThread no longer holds the read while WhatsApp shows 'Syncing messages'")
+	}
+}

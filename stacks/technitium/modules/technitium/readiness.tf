@@ -32,11 +32,12 @@ resource "null_resource" "technitium_readiness_gate" {
   # below (bead code-yizt, 2026-09-03).
   #
   # Dropping it loses no coverage, because the properties this gate asserts are
-  # watched continuously by Prometheus rather than only at apply time. Verified
-  # live 2026-09-03, all inactive: TechnitiumDNSDown (deployment availability,
-  # for=5m), TechnitiumZoneCountMismatch (replica zone-count parity, for=15m),
-  # TechnitiumZoneSyncStale (sync freshness >1h) and DNSQueryRateDropped (pods
-  # actually answering, for=10m). The gate's unique value is failing an APPLY
+  # watched continuously by Prometheus rather than only at apply time:
+  # TechnitiumDNSDown (deployment availability, for=5m), TechnitiumSOAProbeFailed
+  # and TechnitiumReplicaSerialBehind (each instance serves viktorbarzin.me and
+  # viktorbarzin.lan at the primary's serial, for=10m; they replaced the
+  # zone-count alerts of technitium-zone-sync on 2026-12-28) and
+  # DNSQueryRateDropped (pods actually answering, for=10m). The gate's unique value is failing an APPLY
   # that breaks DNS, and an apply that changes nothing cannot break it.
   triggers = {
     primary_digest   = sha256(jsonencode(kubernetes_deployment.technitium.spec[0].template[0].spec[0].container[0]))

@@ -14,7 +14,7 @@ CAS_VAULT_PATH="${CLAUDE_AUTH_VAULT_PATH:-secret/workstation/claude-users/$CAS_U
 CAS_STATE_DIR="${CLAUDE_AUTH_STATE_DIR:-$CAS_HOME/.local/state/claude-auth-sync}"
 CAS_LOG="$CAS_STATE_DIR/sync.log"
 # Where a long-lived per-user setup-token is materialized as an env file
-# (KEY=VALUE) for start-claude.sh + t3-serve@.service to load. Lives under the
+# (KEY=VALUE) for start-claude.sh + the user's t3code.service to load. Lives under the
 # already-ReadWritePaths config dir so the sandboxed service may write it.
 CAS_TOKEN_ENV_FILE="${CLAUDE_AUTH_TOKEN_ENV_FILE:-$CAS_CONFIG_DIR/claude-oauth.env}"
 
@@ -141,10 +141,10 @@ cas_restore() {
 # be stored in this user's OWN Vault path (field `setup_token`). When present it
 # is the authoritative credential: it bypasses the shared
 # ~/.claude/.credentials.json OAuth refresh-token rotation entirely — the fix for
-# users running many concurrent Claude sessions (interactive + t3-serve + always-on
+# users running many concurrent Claude sessions (interactive + T3 + always-on
 # agents) that otherwise race on refresh and wipe each other's refresh token.
 # We materialize it to a user-owned env file that start-claude.sh and
-# t3-serve@.service load as CLAUDE_CODE_OAUTH_TOKEN. This is the user's OWN
+# t3code.service load as CLAUDE_CODE_OAUTH_TOKEN. This is the user's OWN
 # Enterprise identity, NOT the forbidden legacy SHARED token — it never crosses
 # OS users. Returns 0 when a token is active, so the caller skips the
 # rotating-credential validate/backup/restore (probing the now-vestigial

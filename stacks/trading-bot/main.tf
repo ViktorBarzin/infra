@@ -435,6 +435,7 @@ resource "kubernetes_deployment" "trading-bot-frontend" {
     # CI_SETS_IMAGE: first-party images, deployed by their own CI
     # (scripts/first-party-deploy.sh sets dashboard and api-gateway).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -821,6 +822,7 @@ resource "kubernetes_deployment" "trading-bot-workers" {
     # CI_SETS_IMAGE: first-party images, deployed by their own CI
     # (scripts/first-party-deploy.sh sets all 6 worker containers).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that

@@ -6,12 +6,11 @@
 # writes ~/.config/systemd/user/t3code.service, run by the user's own systemd
 # (user@<uid>.service) through T3's __service-launcher, which updates, snapshots
 # the database, trial-starts and rolls back by itself
-# (docs/architecture/t3-user-service.md). Before 2026-12-28 T3 ran as the
-# system unit t3-serve@<user>; a user whose t3code.service is installed is on
-# the user service, any other user is not.
+# (docs/architecture/t3-user-service.md). A user whose t3code.service is
+# installed has T3; any other user does not.
 #
-# Used by t3-update, t3-cutover-user-service, t3-watchdog, t3-provision-users,
-# t3-restore-state and t3-safe-restart. Callers may set LOG_TAG before sourcing.
+# Used by t3-update, t3-watchdog, t3-provision-users and t3-restore-state.
+# Callers may set LOG_TAG before sourcing.
 
 : "${LOG_TAG:=t3-user-service}"
 : "${T3_HOME_BASE:=/home}"
@@ -21,9 +20,6 @@
 : "${T3_DISPATCH_ENV:=/etc/t3-dispatch.env}"
 : "${T3_USER_MAP:=/etc/ttyd-user-map}"
 : "${T3_DOMAIN:=viktorbarzin.me}"
-# The default for a user who is on neither service yet: "system" or "user".
-# playbooks/devvm.yml writes it from devvm_t3_service.
-: "${T3_SERVICE_MODE_FILE:=/etc/t3-serve/service-mode}"
 T3U_UNIT=t3code.service
 
 # Session cookie in a Set-Cookie line under either name t3-dispatch accepts.
@@ -37,25 +33,27 @@ t3u_unit_file() { printf '%s/.config/systemd/user/%s\n' "$(t3u_home "$1")" "$T3U
 # are in /etc/systemd/user/t3code.service.d/40-devvm.conf (the playbook's).
 t3u_dropin_file() { printf '%s/.config/systemd/user/%s.d/50-devvm-port.conf\n' "$(t3u_home "$1")" "$T3U_UNIT"; }
 t3u_installed() { [ -f "$(t3u_unit_file "$1")" ]; }
-t3u_default_mode() {
-  local m; m="$(tr -d '[:space:]' <"$T3_SERVICE_MODE_FILE" 2>/dev/null)"
-  [ "$m" = user ] && echo user || echo system
+# t3u_users: the OS users t3-dispatch serves (right side of each user map line).
+t3u_users() {
+  awk -F= '!/^[[:space:]]*#/&&NF==2{gsub(/[[:space:]]/,"",$2);print $2}' "$T3_USER_MAP" 2>/dev/null | sort -u
 }
 
 # t3u_as <user> <cmd...>: run as the user with their systemd user bus, so
-# `systemctl --user` and `t3 service` reach their own manager.
+# `systemctl --user` and `t3 service` reach their own manager. From the
+# user's home: `t3 service install` creates its working directory, and the
+# caller's (another user's checkout) is not theirs to write.
 t3u_as() {
-  local u="$1" uid; shift
+  local u="$1" uid home; shift
   uid="$(id -u "$u")" || return 1
-  runuser -u "$u" -- env HOME="$(t3u_home "$u")" XDG_RUNTIME_DIR="/run/user/$uid" \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+  home="$(t3u_home "$u")"
+  (cd "$home" && runuser -u "$u" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@")
 }
 # t3u_ctl <user> <systemctl args...>: the user's manager, from root.
 t3u_ctl() { local u="$1"; shift; systemctl --user -M "$u@" "$@"; }
 
 # The user's own t3 CLI: the launcher `t3 install` wrote, else the newest
-# release staged in their runtime. Never /usr/bin/t3, which belongs to the
-# system units and is frozen once nobody runs them.
+# release staged in their runtime.
 t3u_cli() {
   local h; h="$(t3u_home "$1")"
   if [ -x "$h/.local/bin/t3" ]; then printf '%s\n' "$h/.local/bin/t3"; return 0; fi
@@ -96,8 +94,8 @@ t3u_write_dropin() {
   local u="$1" port="$2" f content
   case "$port" in ''|*[!0-9]*) LOG "no port for $u; drop-in not written"; return 1;; esac
   f="$(t3u_dropin_file "$u")"
-  content="# Managed by t3-provision-users and t3-cutover-user-service (infra repo,
-# scripts/t3-user-service.sh). Local edits are overwritten.
+  content="# Managed by t3-provision-users (infra repo, scripts/t3-user-service.sh).
+# Local edits are overwritten.
 # The port t3-dispatch sends this user to (roster.yaml t3_port).
 [Service]
 Environment=T3CODE_PORT=$port
@@ -107,6 +105,20 @@ Environment=T3_PORT=$port
   runuser -u "$u" -- install -d -m 0755 "$(dirname "$f")" || return 1
   printf '%s' "$content" | runuser -u "$u" -- sh -c 'umask 022; cat >"$1.tmp" && mv -f "$1.tmp" "$1"' _ "$f" || return 1
   echo changed
+}
+
+# t3u_manager_oom <user>: give the user's running manager the OOM score its
+# drop-in sets (zz-devvm-t3.conf, 0). systemd applies OOMScoreAdjust only when
+# the manager starts, managers start at login and stay up, and a manager at
+# 100 cannot start T3 below 100. Writing the configured value into /proc is
+# what `t3 service protect` does for the same reason.
+t3u_manager_oom() {
+  local unit pid want
+  unit="user@$(id -u "$1").service"
+  pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null)"
+  want="$(systemctl show -p OOMScoreAdjust --value "$unit" 2>/dev/null)"
+  case "$pid:$want" in 0:*|:*|*:) return 0;; esac
+  [ "$(cat "/proc/$pid/oom_score_adj" 2>/dev/null)" = "$want" ] || echo "$want" >"/proc/$pid/oom_score_adj"
 }
 
 # t3u_install_cli <user> <t3 executable>: `t3 install` puts the user's own
@@ -143,9 +155,8 @@ t3u_verify_pairing() {
   printf '%s' "$out" | grep -qiE "$T3U_SESSION_COOKIE_RE"
 }
 
-# ---- the busy gate (moved here from t3-migrate-idle.sh on 2026-12-27) ------
-# Shared by t3-migrate-idle (the system units) and t3-update (the user
-# service): a restart now would stop work a person is waiting on.
+# ---- the busy gate, for t3-update ------------------------------------------
+# A restart now would stop work a person is waiting on.
 
 # Top-level threads with a live run: what a restart interrupts. Child threads
 # (thread:subagent:*, thread:delegated-task:*, ...) are left out because their

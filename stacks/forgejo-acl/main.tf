@@ -105,7 +105,7 @@ resource "forgejo_collaborator" "infra_map_reader" {
 locals {
   error_bridge_repos = toset([
     "tv", "tripit", "health", "tasks", "vpn-portal", "priority-pass",
-    "offline-reader", "nextcloud-todos", "trip-reel", "cloud", "alexa-assistant",
+    "offline-reader", "nextcloud-todos", "trip-reel", "cloud",
   ])
   error_bridge_grants = merge(
     { for r in local.error_bridge_repos : "${r}/error-bot" => { repo = r, user = "error-bot" } },

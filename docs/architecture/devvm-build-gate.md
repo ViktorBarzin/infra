@@ -2,6 +2,8 @@
 
 The devvm's disk is one slow spindle shared with the Kubernetes cluster. On 2026-12-27 about 10 agents ran builds and tests at once and stalled it for everyone ([post-mortem](../post-mortems/2026-12-27-devvm-agent-io-stall.md)). The build gate runs at most 3 heavy builds and tests from agents' process trees at once and queues the rest. Spec: `specs/010-build-gate/spec.md`; design and contracts: `specs/010-build-gate/`.
 
+**Status: off since 2026-12-28** (`devvm_build_gate_enabled: false` in `playbooks/devvm.yml`, infra#359). Agent shells run with job control on: Claude Code's bash snapshot sets `set -o monitor`. Under job control, bash's wait reports the gate's SIGSTOP as a stopped job, so a command like `python3 edit.py && next` printed `Stopped` and went on without the held step, 10 times out of 10. The gate comes back once it holds a command in a way the parent shell's wait does not see.
+
 ```text
 exec in an agent's tree ─► BPF (sched_process_exec) ─► SIGSTOP before the first instruction
                                                           │
