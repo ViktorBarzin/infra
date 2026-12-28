@@ -108,7 +108,7 @@ module "nfs_postgresql_host" {
 
 # WAL archive of the Immich Postgres (2026-12-27). Postgres's archive_command,
 # files/archive-wal.sh, writes each finished WAL segment here compressed; the
-# weekly base backup and this archive replace the nightly pg_dumpall
+# weekly base backup and this archive cover the days between the weekly pg_dumpall
 # (docs/plans/2026-12-27-mysql-immich-delta-backups.md). Under /srv/nfs/immich/,
 # so it reaches the Synology straight from NFS like the dumps, skipping sda.
 # The directory is made by hand once, owned by the image's postgres uid:
@@ -1864,9 +1864,13 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
     name      = "postgresql-backup"
     namespace = kubernetes_namespace.immich.metadata[0].name
     # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
+    # this schedule: "sunday" means every night that is a Sunday (UTC). Weekly
+    # since 2026-12-28 (plan docs/plans/2026-12-27-mysql-immich-delta-backups.md,
+    # step 7, which planned monthly; Viktor chose weekly, with the main
+    # Postgres): the WAL archive and the Thursday base cover the days between,
+    # and the Friday postgresql-restore-test checks them.
     annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
+      "backup.viktorbarzin.me/nightly-chain" = "sunday"
     }
   }
   spec {
@@ -1921,11 +1925,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 mv "$out.partial" "$out"
                 trap - EXIT
 
-                # 14 day retention. dump_*.sql are the uncompressed dumps from
-                # before 2026-10-20; they age out under the same rule.
+                # 28 day retention: four weekly dumps. dump_*.sql are the
+                # uncompressed dumps from before 2026-10-20; they age out under
+                # the same rule.
                 cd /backup
-                find . -name "dump_*.sql" -type f -mtime +14 -delete
-                find . -name "dump_*.sql.gz" -type f -mtime +14 -delete
+                find . -name "dump_*.sql" -type f -mtime +28 -delete
+                find . -name "dump_*.sql.gz" -type f -mtime +28 -delete
                 # A SIGKILLed run (OOM, node loss) skips the EXIT trap and leaves
                 # its .partial. The patterns above never match it, so clear those
                 # older than a day; the running dump's .partial is minutes old.

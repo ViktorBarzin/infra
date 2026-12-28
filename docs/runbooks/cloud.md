@@ -588,7 +588,7 @@ UPDATE projects SET purge_after = purge_after + interval '7 days'
  WHERE slug = '<p>' AND deleted_at IS NOT NULL AND purged_at IS NULL;
 ```
 
-After the purge only the nightly dumps are left; see "Restore a Project
+After the purge only the weekly dumps are left; see "Restore a Project
 database" below.
 
 **Rolling back** the console and reconciler to a release before B28d:
@@ -958,8 +958,8 @@ into its own directory: `/backup/cloud-per-db/<db>/dump_<ts>.dump`
 (`/srv/nfs/postgresql-backup/cloud-per-db/` on the Proxmox host), apart from
 the homelab's `/backup/per-db/`. Dumps a User takes on demand are in
 `/backup/cloud-manual/<db>/manual_<ts>.dump`, a directory owned by uid 999
-that only Cloud's backup Jobs write. Both keep 14 days; the nightly job
-deletes older files. Before 2026-11-19 the nightly dumps of `p_*` databases
+that only Cloud's backup Jobs write. Both keep 28 days; the weekly job
+deletes older files (since 2026-12-28; 14 days while it ran nightly). Before 2026-11-19 the nightly dumps of `p_*` databases
 were in `/backup/per-db/` and age out of it by 2026-12-03.
 [restore-postgresql.md](restore-postgresql.md), "Restore Single Database",
 has the general steps.
@@ -984,7 +984,7 @@ run, so a Job that cannot write there means the directory was changed by
 hand. Rollback of the task Jobs: delete the `cloud-pg-task` and
 `cloud-pg-task-secret` policies with their bindings and the Role `cloud-reconciler-tasks` (in `stacks/cloud`
 `pg_backups.tf` and `access_rules.tf`); every task then fails as
-`job_refused`, and the nightly dumps keep running. Restores below are the
+`job_refused`, and the weekly dumps keep running. Restores below are the
 Operator's way into the existing database.
 
 1. Find the database:
