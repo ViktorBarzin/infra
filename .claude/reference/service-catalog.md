@@ -67,7 +67,6 @@
 | android-emulator | Shared Android 16 test emulator (adb 10.0.20.200:5555, noVNC android-emulator.viktorbarzin.lan) | android-emulator |
 | anisette | SCALED TO 0 since 2026-12-05 (infra#229: Apple refuses the Xcode app token through it; SideStore uses ani.jkcoxson.com). Self-hosted Apple anisette-data server (fdkevin0/anisette-server-rs, Windows ADI backend, tag@digest; replaced Dadoum/anisette-v3-server 2026-12-05 after Apple stopped accepting Android ADI, infra#229) for sideloading the TripIt iOS Shell via SideStore; SideStore uses https://anisette.viktorbarzin.me (dns_type internal, valid cert), anisette.viktorbarzin.lan also kept; auth=none, local-only allowlist, V1 identity in an emptyDir | anisette |
 | dawarich | Location history | dawarich |
-| owntracks | Location tracking | owntracks |
 | nextcloud | File sync/share | nextcloud |
 | eurooffice | Euro-Office Document Server (OnlyOffice fork): opens docx/xlsx/pptx in the browser from Nextcloud through the `eurooffice` connector app. Stateless standalone image (bundled Postgres/Redis/RabbitMQ), JWT shared with Nextcloud from the TF-generated `eurooffice-jwt` Secret is the only gate (`auth=none`) — eurooffice.viktorbarzin.me | eurooffice |
 | calibre | E-book management (may be merged into ebooks stack) | calibre |
@@ -187,7 +186,7 @@ eurooffice, glitchtip, bambuddy, homebox, langfuse
 ```
 mail, wg, headscale, immich, calibre, vaultwarden,
 mailserver-antispam, mailserver-admin, webhook, uptime,
-owntracks, dawarich, tuya, meshcentral, nextcloud, actualbudget,
+dawarich, tuya, meshcentral, nextcloud, actualbudget,
 forgejo, freshrss, navidrome, ollama, openwebui,
 isponsorblocktv, speedtest, freedify, rybbit, paperless,
 servarr, prowlarr, bazarr, radarr, sonarr, flaresolverr,

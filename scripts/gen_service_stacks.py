@@ -181,11 +181,6 @@ SERVICES = [
         ("tier", "LOCAL_TIER:edge"),
         ("credentials", "var.actualbudget_credentials"),
     ]),
-    ("owntracks", "owntracks", [
-        ("tls_secret_name", "var.tls_secret_name"),
-        ("owntracks_credentials", "var.owntracks_credentials"),
-        ("tier", "LOCAL_TIER:aux"),
-    ]),
     ("dawarich", "dawarich", [
         ("tls_secret_name", "var.tls_secret_name"),
         ("database_password", "var.dawarich_database_password"),
@@ -372,7 +367,6 @@ VAR_TYPES = {
     "realestate_crawler_notification_settings": "map(string)",
     "homepage_credentials": "map(any)",
     "mailserver_accounts": "map(any)",
-    "owntracks_credentials": "string",
 }
 
 TERRAGRUNT_HCL = """\

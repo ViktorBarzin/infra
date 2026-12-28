@@ -76,7 +76,7 @@ locals {
     "netsampler/*", "nousresearch/*", "nvidia/*",
     # 2026-10-30: osminogin (tor-simple, replaced dperson/torproxy).
     "osminogin/*",
-    "openresty/*", "opentripplanner/*", "owntracks/*",
+    "openresty/*", "opentripplanner/*",
     "phpipam/*", "phpmyadmin/*", "privatebin/*", "prom/*",
     # 2026-07-12: sablierapp (scale-to-zero wake layer, ADR-0022).
     "prompve/*", "rancher/*", "rhasspy/*", "roundcube/*",

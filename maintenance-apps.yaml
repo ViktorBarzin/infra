@@ -169,8 +169,6 @@ absent:
     - git.viktorbarzin.me
     - ns:claude-agent
   namespaces:
-    owntracks:
-      - dawarich.viktorbarzin.me
     datenight:
       - nextcloud.viktorbarzin.me
       - budget-http-api-viktor.actualbudget

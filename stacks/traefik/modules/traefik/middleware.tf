@@ -5,8 +5,8 @@
 # Rate limiting middleware.
 #
 # THIS IS A CHAIN, NOT THE LIMITER. `rate-limit` is the name ~115 ingresses
-# reference (ingress_factory auto-attaches it, plus two hand-rolled ingresses in
-# stacks/owntracks and stacks/freedify and the reverse_proxy factory), so the
+# reference (ingress_factory auto-attaches it, plus a hand-rolled ingress in
+# stacks/freedify and the reverse_proxy factory), so the
 # name stays and the chain expands in place: real-ip first, then the limiter.
 #
 # WHY A CHAIN. Until 2026-09-09 this was a bare rateLimit with no
@@ -680,8 +680,8 @@ resource "kubernetes_manifest" "middleware_authentik_rate_limit" {
 # the map view adds a points/API burst on load — a single page load from one
 # client IP blows past the default 10/50 limiter and 429s the asset tail
 # (seventh instance of the burst pattern, after ha-sofia, ActualBudget, noVNC,
-# tripit, health and authentik). Background location ingestion (OwnTracks
-# bridge + mobile api_key POSTs) rides the same host, so 429s here also risk
+# tripit, health and authentik). Background location ingestion (mobile
+# api_key POSTs) rides the same host, so 429s here also risk
 # dropped pings. Burst absorbs a couple of full page loads back-to-back.
 resource "kubernetes_manifest" "middleware_dawarich_rate_limit" {
   manifest = {
