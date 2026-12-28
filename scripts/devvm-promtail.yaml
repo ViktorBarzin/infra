@@ -32,6 +32,12 @@ server:
 
 positions:
   filename: /var/lib/promtail/positions.yaml
+  # 60 s, not the 10 s default (2026-12-28). Each save fsyncs positions.yaml,
+  # and that fsync forced an ext4 journal commit on the root disk every 10 s,
+  # so the mount's commit=60 never got to batch anything: 372,574 of 372,575
+  # jbd2 commits were forced (docs/research/2026-12-27-devvm-disk/writes.md,
+  # section 4). The cost: after a crash promtail re-ships up to 60 s of lines.
+  sync_period: 60s
 
 clients:
   - url: https://loki.viktorbarzin.lan/loki/api/v1/push

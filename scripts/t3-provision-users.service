@@ -5,3 +5,10 @@ After=network.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/t3-provision-users
+# IOWeight 10 of the default 100 (2026-12-28): it reads 5-33k files a run,
+# and playbook applies start it 4-5 times a day, mostly while people work.
+# iocost (devvm-iocost.service) honours weights: while the disk is saturated
+# it gets a tenth of the share of each busy sibling in system.slice, and full
+# speed while the disk is idle. Weights are per level, so against the user
+# slices it still gets what system.slice (weight 200) gets.
+IOWeight=10
