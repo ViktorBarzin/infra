@@ -2099,7 +2099,7 @@ resource "kubernetes_manifest" "crowdsec_opnsense_agent_secret" {
 # crowdsec-reconciler (2026-12-27): one long-running pod that runs the LAPI
 # reconcile (lapi-reconcile.sh in a LAPI pod: list and CAPI decisions on the
 # home IP, the trusted-infra allowlist with the dynamic site addresses, the
-# OPNsense and journals agents) and then the IPv6 ban widener
+# OPNsense, journals and pods agents) and then the IPv6 ban widener
 # (ipv6-ban-widen.sh in an agent pod) every 5 minutes, start to start. Until
 # 2026-12-27 they were the crowdsec-lapi-reconcile and crowdsec-ipv6-ban-widen
 # CronJobs, each */5: 576 pods a day (Viktor, R730 disk-operations plan,
@@ -2169,6 +2169,12 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
             secret_name = "crowdsec-journals-agent"
           }
         }
+        volume {
+          name = "pods-agent"
+          secret {
+            secret_name = "crowdsec-pods-agent"
+          }
+        }
 
         container {
           name    = "reconcile"
@@ -2193,6 +2199,7 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
               {
                 printf "OPNSENSE_AGENT_PASSWORD='%s'\n" "$(cat /agent/password)"
                 printf "JOURNALS_AGENT_PASSWORD='%s'\n" "$(cat /journals-agent/password)"
+                printf "PODS_AGENT_PASSWORD='%s'\n" "$(cat /pods-agent/password)"
                 printf "HOME_IP='%s'\n" "$(cat /config/home-ip)"
                 printf "cat > /tmp/allowlist.txt <<'ALLOWLIST'\n"
                 cat /config/allowlist.txt
@@ -2263,6 +2270,11 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
             mount_path = "/journals-agent"
             read_only  = true
           }
+          volume_mount {
+            name       = "pods-agent"
+            mount_path = "/pods-agent"
+            read_only  = true
+          }
 
           resources {
             requests = {
@@ -2277,7 +2289,7 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
       }
     }
   }
-  depends_on = [kubernetes_manifest.crowdsec_opnsense_agent_secret, kubernetes_manifest.crowdsec_journals_agent_secret]
+  depends_on = [kubernetes_manifest.crowdsec_opnsense_agent_secret, kubernetes_manifest.crowdsec_journals_agent_secret, kubernetes_manifest.crowdsec_agent_secret]
   lifecycle {
     ignore_changes = [
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1

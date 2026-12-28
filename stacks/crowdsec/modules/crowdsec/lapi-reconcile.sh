@@ -1,5 +1,6 @@
 # Runs inside a LAPI pod (sh -s, from the crowdsec-reconciler Deployment).
-# The CronJob prepends OPNSENSE_AGENT_PASSWORD=..., JOURNALS_AGENT_PASSWORD=...
+# The reconciler prepends OPNSENSE_AGENT_PASSWORD=..., JOURNALS_AGENT_PASSWORD=...,
+# PODS_AGENT_PASSWORD=...
 # and HOME_IP=... on stdin, so the passwords never appear in a command line the
 # Kubernetes API records, and the home address never appears in git.
 # 0. Blocklist decisions that hold the home address are deleted (see below).
@@ -10,6 +11,7 @@
 #    the list changes, so the address from the last good run stays.
 # 2. The OPNsense edge firewall's agent is a registered machine.
 # 3. The server journals agent (crowdsec-journals Deployment) is a registered machine.
+# 4. The cluster log agent (crowdsec-agent-logs Deployment, agent.tf) is a registered machine "pods".
 set -eu
 LIST=trusted-infra
 WANT=/tmp/allowlist.txt
@@ -71,3 +73,5 @@ cscli machines add opnsense-edge --password "$OPNSENSE_AGENT_PASSWORD" --force -
 echo "machine opnsense-edge registered"
 cscli machines add journals --password "$JOURNALS_AGENT_PASSWORD" --force -f /dev/null >/dev/null
 echo "machine journals registered"
+cscli machines add pods --password "$PODS_AGENT_PASSWORD" --force -f /dev/null >/dev/null
+echo "machine pods registered"
