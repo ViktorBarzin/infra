@@ -77,7 +77,7 @@ Automatic. The k8s-version-upgrade chain upgrades Flatcar workers with the Ubunt
 1. download `kubernetes-v<version>-x86-64.raw` into `/opt/extensions/kubernetes` and check it against the bakery's `SHA256SUMS`;
 2. run that version's `kubeadm upgrade node` from the image, mounted read-only;
 3. point `/etc/extensions/kubernetes.raw` at it, keep the previous image, delete older ones;
-4. reboot 5 s later. The boot merges the new kubelet; the chain uncordons the node once the new boot is Ready at the target version. About a minute.
+4. reboot 5 s later. The boot merges the new kubelet; the chain uncordons the node once the new boot is Ready at the target version, 79 s after the script started on k8s-node6.
 
 No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with an empty overlay, hiding `/opt/extensions` and `/opt/bin` until the next boot. Preflight holds the whole upgrade while the target's extension is not in the bakery's `SHA256SUMS`: the bakery builds daily and has skipped releases (1.35.7). Rollback: run the script with the previous version, which is still on the disk. The chain logs in as `wizard` with its own key (Vault `secret/k8s-upgrade` `ssh_key_pub`), which Ignition installs.
 
@@ -111,5 +111,5 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 | Rebuild, apply to Ready | 139 s |
 | Ubuntu worker on the HDD, for comparison | the kernel starts 72 s after power-on (a clone of k8s-node5, 2026-12-28) |
 | Cold power-on to Ready with containerd's database on the HDD | 35 s, 1,064 HDD reads before Ready (34 s and 1,412 with it on the SSD) |
-| Kubernetes upgrade in place (sysext swap and reboot), 1.35.11 to 1.35.12 | about a minute to Ready; 136 MB downloaded to the SSD |
+| Kubernetes upgrade in place (sysext swap and reboot), drained node | 79 s to Ready and 165 MiB of SSD writes with the download; 43 s and 18 MiB for a rollback to the image still on disk |
 | SSD writes, freshly built node, 30 min | 14 KiB/s with containerd's database on the HDD (2,318 transactions); 50 KiB/s with it on the SSD (1,817 transactions); before any bind, 30 KiB/s plus 1.6 times every pulled byte |
