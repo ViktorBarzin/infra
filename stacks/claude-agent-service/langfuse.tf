@@ -2,7 +2,7 @@
 # Claude Code run in the three Deployments of this stack sends its session to
 # Langfuse, into the Agents organisation. The fixer and the alert fixer run as
 # child processes of the main pod and Error runs run in the error runner, so
-# the three Deployments cover the fixer's jobs too; fixer-tick and
+# the three Deployments cover the fixer's jobs too; the fixer's ticks and
 # error-bridge run no Claude Code.
 #
 # How it works: Claude Code reads /etc/claude-code/managed-settings.json, which

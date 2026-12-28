@@ -1,6 +1,5 @@
-# Remote syslog. Two destinations: everything to the Grafana Alloy syslog receiver
-# (plan decision 10; BSD/RFC3164 format), and the firewall log to the CrowdSec
-# NodePort as pfSense does today (syslog.yml).
+# Remote syslog: everything to the Grafana Alloy syslog receiver (plan decision 10;
+# BSD/RFC3164 format), plus any extra targets in syslog.yml (none since 2026-12-28).
 - name: Read syslog.yml
   ansible.builtin.set_fact:
     opn_syslog: "{{ lookup('file', opn_dir + '/syslog.yml') | from_yaml }}"

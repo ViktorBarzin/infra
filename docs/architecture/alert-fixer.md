@@ -64,7 +64,7 @@ The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://n
 
 - **One alert**: an admin switches it off with its **Agent** button at https://notify.viktorbarzin.me (or `/a/<alertname>`). It takes effect at the next poll.
 - **Everything**: set `ALERT_FIXER_ENABLED` to `0` in `stacks/claude-agent-service/main.tf` and apply. The pod restarts, which ends a running agent run.
-- **Every automated agent at once**: `ALERT_FIXER_ENABLED=0` as above, plus `AFK_KILL_SWITCH=true` on the deployment and on the `fixer-tick` CronJob, and `suspend = true` on `fixer-tick`, then apply. Revert the four values to start them again.
+- **Every automated agent at once**: `ALERT_FIXER_ENABLED=0` as above, plus `AFK_KILL_SWITCH=true` on the deployment, then apply. The issue fixer's webhook and its ticks both read the kill switch. Revert the two values to start them again.
 - **One alert for a while**: an Alertmanager silence. A silenced alert is not eligible.
 
 ## Escalation
