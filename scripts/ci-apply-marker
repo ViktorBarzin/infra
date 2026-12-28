@@ -59,16 +59,18 @@ marker_data() {
   if [ -z "$out" ]; then echo '{}'; else jq -c '.data // {}' <<<"$out"; fi
 }
 
-# The clone is shallow (depth 2): fetch more of master until <sha> is there.
-# 0 found, 1 not in master's newest 5000 commits, 2 a fetch failed.
-have_commit() { # sha
+# The clone is shallow (depth 2): fetch more of master until <sha> is an
+# ancestor of <head>. Having <sha> is not enough: the mirror clone can bring it
+# in while the depth-2 fetch of Forgejo master makes a commit between the two a
+# boundary, which hides the path. 0 an ancestor, 1 not one within master's
+# newest 5000 commits, 2 a fetch failed.
+reaches() { # sha head
   local depth
-  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  for depth in 50 500 5000; do
+  for depth in 50 500 5000 ""; do
+    git cat-file -e "$1^{commit}" 2>/dev/null && git merge-base --is-ancestor "$1" "$2" 2>/dev/null && return 0
+    [ -n "$depth" ] && [ -s "$(git rev-parse --git-path shallow)" ] || return 1
     git fetch -q --depth="$depth" origin master 2>/dev/null || return 2
-    git cat-file -e "$1^{commit}" 2>/dev/null && return 0
   done
-  return 1
 }
 
 # True when a shallow boundary commit lies in base..head. Git shows such a
@@ -100,13 +102,13 @@ usable_marker() { # data-json head
   local sha rc
   sha=$(jq -r '.sha // empty' <<<"$1")
   [ -n "$sha" ] || return 0
-  have_commit "$sha"
+  reaches "$sha" "$2"
   rc=$?
   if [ "$rc" = 2 ]; then
     log "ERROR: git fetch failed while looking for the last-applied commit ${sha:0:9}"
     return 1
   fi
-  if [ "$rc" = 0 ] && git merge-base --is-ancestor "$sha" "$2" 2>/dev/null; then echo "$sha"; fi
+  if [ "$rc" = 0 ]; then echo "$sha"; fi
   return 0
 }
 
@@ -177,9 +179,9 @@ stage_followers() { # base head
         log "pending stack $s has no recorded base: $f follows it"
         echo "$f"; break
       fi
-      have_commit "$sb"; rc=$?
+      reaches "$sb" "$head"; rc=$?
       if [ "$rc" = 2 ]; then log "ERROR: git fetch failed while looking for ${sb:0:9}"; return 1; fi
-      if [ "$rc" = 1 ] || ! git merge-base --is-ancestor "$sb" "$head" 2>/dev/null; then
+      if [ "$rc" = 1 ]; then
         log "pending stack $s: its base ${sb:0:9} is not an ancestor of ${head:0:9}; $f follows it"
         echo "$f"; break
       fi
