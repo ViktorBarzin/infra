@@ -41,7 +41,7 @@ sudo systemctl stop build-gate      # rollback: every held command is thawed at 
 
 ## How a command waits
 
-The gate holds a waiting command with the cgroup v2 freezer, not a signal. It makes `build-gate-hold-<pid>`, a child of the command's own cgroup, freezes it, and moves the command and the processes it has started into it. On admission it thaws the child, moves them back and removes it. A child of the command's own cgroup keeps its scope's memory cap and IO weight.
+The gate holds a waiting command with the cgroup v2 freezer, not a signal. It makes `build-gate-hold-<pid>`, a child of the command's own cgroup, freezes it, and moves the command and the processes it has started into it. On admission it moves them back to their own cgroup while the hold is still frozen, so none can fork into a hold that is no longer frozen, then removes it. A waiter that ends while frozen has its hold removed. Only a frozen hold counts as held: a process in a leftover thawed hold is held like any other. A child of the command's own cgroup keeps its scope's memory cap and IO weight.
 
 Why not SIGSTOP, which the gate used until 2026-12-28: a stopped child is reported to its parent. Claude Code's shell snapshot turns job control on (`set -o monitor`), so bash saw a held build as a stopped job, ran the next step without it and killed it on exit (infra#359). A frozen task is not reported to its parent; the shell waits until the thaw. `scripts/build-gate/freezer_test.go` checks this on the box.
 
