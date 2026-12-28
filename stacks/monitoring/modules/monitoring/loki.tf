@@ -4,7 +4,7 @@ variable "nfs_server" { type = string }
 # (beads code-8ywc + code-146x). Original disable rationale was "operational
 # overhead vs benefit after node2 incident" — re-evaluated because the wave 1
 # detection layer (K8s audit, Vault audit, source-IP anomaly rules) needs Loki.
-# Resource budget: SingleBinary mode, 2-4Gi memory, proxmox-lvm PVC that
+# Resource budget: SingleBinary mode, 1Gi request and 8Gi limit, proxmox-lvm PVC that
 # autoresizes from 50Gi to 200Gi, 26-week retention (30 days for Claude
 # telemetry), ruler enabled pointed at prometheus-alertmanager.
 resource "helm_release" "loki" {
