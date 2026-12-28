@@ -231,9 +231,6 @@ groups:
       # to target, at which point kured resumes.
       # Opportunistic workers are left out: they are upgraded by re-running
       # playbooks/physical-node.yml, not by the chain, so they lag by design.
-      # Flatcar workers are counted: the chain skips them, so after a chain this
-      # fires (and holds kured) until stacks/k8s-flatcar-workers moves them to
-      # the new version (docs/runbooks/flatcar-workers.md).
       - alert: K8sVersionSkew
         expr: count(count by (kubelet_version) (kube_node_info unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"})) > 1 unless on() (kube_job_status_active{namespace="k8s-upgrade", job_name=~"k8s-upgrade-(preflight|master|worker|postflight)-.*"} > 0)
         for: 15m
@@ -241,7 +238,7 @@ groups:
           severity: warning
           subsystem: k8s-upgrade
         annotations:
-          summary: "Kubelet version skew at rest — a half-done k8s upgrade (no chain Job running). Inspect: kubectl get nodes -o custom-columns=NODE:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,OS:.status.nodeInfo.osImage. Only Flatcar nodes behind: bump stacks/k8s-flatcar-workers (docs/runbooks/flatcar-workers.md)"
+          summary: "Kubelet version skew at rest — a half-done k8s upgrade (no chain Job running). Inspect: kubectl get nodes -o custom-columns=NODE:.metadata.name,VERSION:.status.nodeInfo.kubeletVersion,OS:.status.nodeInfo.osImage"
       # EtcdPreUpgradeSnapshotMissing: the k8s-version-upgrade agent pushes
       # `k8s_upgrade_in_flight=1` + `k8s_upgrade_snapshot_taken=0` at Stage 0,
       # then sets snapshot_taken=1 in Stage 2 after etcdctl confirms the
