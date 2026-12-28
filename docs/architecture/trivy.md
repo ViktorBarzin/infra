@@ -26,7 +26,7 @@ flowchart LR
 
 | Component | Image | Notes |
 |---|---|---|
-| `trivy-operator` Deployment | `mirror.gcr.io/aquasec/trivy-operator:0.35.0` | Watches workloads, runs config audit in-process, serves `trivy_*` metrics. 256Mi request, 1Gi limit. |
+| `trivy-operator` Deployment | `mirror.gcr.io/aquasec/trivy-operator:0.35.0` | Watches workloads, runs config audit in-process, serves `trivy_*` metrics. 768Mi request, 2Gi limit (steady working set ~700 MiB, peaks near 1 GiB). |
 | `trivy-server` StatefulSet | `mirror.gcr.io/aquasec/trivy:0.75.0` | Holds the vulnerability DB and the per-layer analysis cache on an emptyDir. 512Mi request, 2Gi limit. Priority `nice-to-have`, the namespace's restart-group class (ADR-0066), so a ci or higher pod can preempt it and the cache is then lost, as on 2026-10-10. |
 | scan Jobs | `mirror.gcr.io/aquasec/trivy:0.75.0` | One per workload, one at a time. 128M request, 1Gi limit, 10 minute timeout, failed scans retried after 15 minutes. |
 | node-collector Jobs | `ghcr.io/aquasecurity/node-collector:0.3.1` | One per node, one at a time. Tolerates the control-plane and GPU taints so every node is assessed. |
