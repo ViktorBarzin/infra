@@ -162,6 +162,8 @@ resource "kubernetes_manifest" "external_secret_import" {
             HA_LONDON_TOKEN = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
             # The device registry's names (stacks/wifi GET /api/registry/names).
             REGISTRY_TOKEN = "{{ .registry_token_phpipam }}"
+            # The code the import sets on phpIPAM's read-only API app wifi.
+            WIFI_API_CODE = "{{ .wifi_api_code }}"
           }
         }
       }
@@ -178,10 +180,26 @@ resource "kubernetes_manifest" "external_secret_import" {
         { secretKey = "skill_secrets", remoteRef = { key = "openclaw", property = "skill_secrets" } },
         # Accepted only on /api/registry/names (wifi specs/001-device-registry).
         { secretKey = "registry_token_phpipam", remoteRef = { key = "wifi", property = "registry_token_phpipam" } },
+        # module.wifi_api_code below.
+        { secretKey = "wifi_api_code", remoteRef = { key = "generated/phpipam/api-wifi", property = "app_code" } },
       ]
     }
   }
-  depends_on = [kubernetes_namespace.phpipam]
+  depends_on = [kubernetes_namespace.phpipam, module.wifi_api_code]
+}
+
+# The app code of phpIPAM's read-only API app wifi (ADR-0046): the device
+# registry (stacks/wifi, PHPIPAM_API_CODE) reads the subnets and their
+# custom_registry_kind with it. phpipam-import writes it into the api table on
+# every run (ensure_api_apps), so this path is the only copy that matters.
+# phpIPAM's app_code is varchar(32). Rotating: bump wo_version; the next import
+# run sets the new code, and the registry's next read uses it once ESO and
+# Reloader have restarted it.
+module "wifi_api_code" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/phpipam/api-wifi"
+  keys       = { app_code = { length = 32 } }
+  wo_version = 1
 }
 
 # PHP2Shell (CVE-2026-109618, CVE-2026-109619) interim mitigation, 2026-10-21.
@@ -529,8 +547,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               ]
               # TECH_USER, TECH_PASS, TECH_API_TOKEN, HA_SOFIA_TOKEN,
               # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET,
-              # HEADSCALE_API_KEY and REGISTRY_TOKEN, from the
-              # phpipam-import-secrets ExternalSecret.
+              # HEADSCALE_API_KEY, REGISTRY_TOKEN and WIFI_API_CODE, from
+              # the phpipam-import-secrets ExternalSecret.
               env_from {
                 secret_ref {
                   name = "phpipam-import-secrets"

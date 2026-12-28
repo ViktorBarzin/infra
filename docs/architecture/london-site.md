@@ -147,6 +147,30 @@ Viktor, 2026-12-26). So media adds nothing over guest in London today. Every
 role still has at least one `role` line (iot's repeats the sign-in page),
 because the agent refuses a body in which a device's role has none.
 
+**Role requests and temporary roles.** Besides their own group's role, a
+signed-in person can ask for any role on the device they are on or on a
+device they own (a **Role request**, `GLOSSARY.md`), with an optional reason
+and end date, on `/request`. A device has at most one open request; a new one
+replaces it. A person the registry does not know yet may ask too, for the
+device they are on only, and approving that first request also adds them to
+the app's users group in Authentik. Viktor decides on `/admin/requests`:
+approve as asked, approve with another role or end date, or refuse with a
+note. An approved request changes the device's role exactly like a role set
+by hand, so the router picks it up on its next poll. A role approved with an
+end date is temporary: the registry stores the role the device had at
+approval, and its end-date loop (every minute, env `ROLE_EXPIRY`) puts that
+role back once the date passes, also after a restart. Any later role change by
+hand clears the end date (`role.hand-change-cancels-end`). Each new request
+mails the admins (`ADMIN_EMAILS`, from the Authentik users behind
+`admin_user_pks`), and each decision mails the person when the registry knows
+their email address; mail goes from `noreply@viktorbarzin.me` through the
+in-cluster mailserver, and a failed send never blocks the request. The
+`/access` page shows what each role reaches on every house's networks, read
+from phpIPAM's subnets and their `custom_registry_kind` field every 30
+minutes through the read-only API app `wifi` (env `NETWORK_READ`;
+`docs/architecture/networking.md`, phpIPAM). Spec: user stories 9 and 10 of
+`specs/001-device-registry/`.
+
 **The guest network.** br-guest (192.168.9.0/24) has no SSID today, but its
 zone forwards to `wgclient1`. Two static firewall rules that `provision.sh`
 writes, independent of the agent, keep it closed: `sa_guest_signin` accepts

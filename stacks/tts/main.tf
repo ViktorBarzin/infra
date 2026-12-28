@@ -613,9 +613,9 @@ resource "kubernetes_service" "chatterbox" {
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Option-A off-peak control: SA + Role (scale the Deployment) + RoleBinding +
-# three CronJobs (window-up preflight, mid-window guard, window-down). Mirrors
-# the nextcloud-watchdog in-cluster-kubectl pattern (SA → Role → bitnami/kubectl
-# CronJob, no kubeconfig).
+# three CronJobs (window-up preflight, mid-window guard, window-down). The
+# in-cluster kubectl pattern: SA → Role → bitnami/kubectl CronJob, no
+# kubeconfig.
 # ─────────────────────────────────────────────────────────────────────────────
 
 resource "kubernetes_service_account" "offpeak" {
