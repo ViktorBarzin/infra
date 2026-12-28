@@ -1,0 +1,21 @@
+groups:
+  - name: Wealthfolio
+    rules:
+      - alert: WealthfolioChainStale
+        # Metric source: the wealthfolio chain in the wealthfolio pod's
+        # pg-sync sidecar (stacks/wealthfolio/files/chain.sh, ADR-0034). It
+        # pushes this after a run in which every step succeeded: prices
+        # (weekdays 07:00-21:45 UTC, every 15 min), the copy to Postgres and
+        # net worth to ha-sofia. It runs at least hourly, so 3 h is three or
+        # more missed or failed runs. The chain replaced two CronJobs that
+        # CronJobFailingRepeatedly covered; crond inside a pod has no Job
+        # for that rule to see.
+        expr: |
+          (time() - wealthfolio_chain_last_success_timestamp_seconds{job="wealthfolio-chain"}) > 3 * 3600
+            or absent(wealthfolio_chain_last_success_timestamp_seconds{job="wealthfolio-chain"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The wealthfolio chain has not completed for 3 hours; the watch's net worth and the wealth dashboard are going stale"
+          description: "No run of the wealthfolio chain (prices, copy to Postgres, net worth to ha-sofia) has succeeded for over 3 hours, or none ever pushed. Each step logs a line: kubectl -n wealthfolio logs deploy/wealthfolio -c pg-sync. A 401 from ha-sofia is the token in Vault secret/openclaw skill_secrets.home_assistant_sofia_token; a failed login is secret/wealthfolio web_password; 'market:sync-error' is Yahoo; a copy failure is Postgres. Design: docs/adr/0034-net-worth-reaches-the-watch-through-ha.md."

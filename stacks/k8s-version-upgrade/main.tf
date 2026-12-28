@@ -365,6 +365,7 @@ resource "kubernetes_config_map" "k8s_upgrade_scripts" {
     "kured-lock.sh"          = file("${path.module}/../../scripts/kured-lock.sh")
     "cloud-drain-handoff.sh" = file("${path.module}/../../scripts/cloud-drain-handoff.sh")
     "update_k8s.sh"          = file("${path.module}/../../scripts/update_k8s.sh")
+    "update_k8s_flatcar.sh"  = file("${path.module}/../../scripts/update_k8s_flatcar.sh")
     "compat-gate.py"         = file("${path.module}/scripts/compat-gate.py")
     "coredns-sync.py"        = file("${path.module}/scripts/coredns-sync.py")
     "addon-compat.json"      = file("${path.module}/scripts/addon-compat.json")
@@ -508,10 +509,8 @@ resource "kubernetes_cron_job_v1" "k8s_version_check" {
                 # Fixed 2026-05-23 after node4-only chain failure.
                 # Opportunistic workers (ADR-0045) are left out: they lag by
                 # design until playbooks/physical-node.yml upgrades them.
-                # Flatcar workers too: stacks/k8s-flatcar-workers moves them
-                # (scripts/upgrade-step.sh, apt_kubelet_versions).
-                RUNNING=$(/usr/local/bin/kubectl get nodes -l '!node-role.viktorbarzin.me/opportunistic' -o json \
-                  | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar") | not) | .status.nodeInfo.kubeletVersion' \
+                RUNNING=$(/usr/local/bin/kubectl get nodes -l '!node-role.viktorbarzin.me/opportunistic' \
+                  -o jsonpath='{range .items[*]}{.status.nodeInfo.kubeletVersion}{"\n"}{end}' \
                   | tr -d v | sort -V | head -1)
                 RUNNING_MINOR=$(echo "$RUNNING" | awk -F. '{print $1"."$2}')
                 echo "Running version (oldest kubelet): v$RUNNING (minor $RUNNING_MINOR)"

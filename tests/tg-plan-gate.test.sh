@@ -14,6 +14,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/terragrunt" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$FAKE_LOG"
+echo "output of $1"
 case " $* " in
   *" plan "*) exit "${FAKE_PLAN_RC:-0}" ;;
   *" apply "*) exit "${FAKE_APPLY_RC:-0}" ;;
@@ -67,6 +68,20 @@ run plan
 check "plan: passes through with the lock wait" '[ "$(calls)" = 1 ] && grep -q "^plan -lock-timeout=5m$" "$T/log"'
 run init -upgrade
 check "init: passes through without the lock wait" '[ "$(calls)" = 1 ] && grep -q "^init -upgrade$" "$T/log"'
+
+# TG_APPLY_LOG: scripts/tg-after-apply reads what the apply changed from it.
+ENVS=(FAKE_PLAN_RC=2 TG_APPLY_LOG="$T/apply.log")
+rm -f "$T/apply.log"; run apply --non-interactive
+check "TG_APPLY_LOG: holds the apply's output, not the gate's plan" 'grep -qx "output of apply" "$T/apply.log" && ! grep -q "output of plan" "$T/apply.log"'
+check "TG_APPLY_LOG: the output still reaches stdout" 'grep -qx "output of apply" "$T/out"'
+ENVS=(FAKE_PLAN_RC=2 FAKE_APPLY_RC=1 TG_APPLY_LOG="$T/apply.log")
+rm -f "$T/apply.log"; run apply --non-interactive
+check "TG_APPLY_LOG: a failed apply's exit code survives the copy" '[ "$(cat "$T/rc")" = 1 ] && [ -s "$T/apply.log" ]'
+ENVS=(TG_APPLY_LOG="$T/apply.log")
+rm -f "$T/apply.log"; run destroy
+check "TG_APPLY_LOG: an interactive destroy is copied too" 'grep -qx "output of destroy" "$T/apply.log"'
+rm -f "$T/apply.log"; run plan
+check "TG_APPLY_LOG: a plan is not copied" '[ ! -s "$T/apply.log" ]'
 
 ENVS=(FAKE_PLAN_RC=0 TG_PLAN_GATE=0)
 run apply --non-interactive

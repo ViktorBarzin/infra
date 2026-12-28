@@ -27,6 +27,14 @@
 # version after the chain finishes (docs/runbooks/physical-node.md).
 # test_upgrade_step_opportunistic.py fails if a new `get nodes` misses it.
 #
+# Flatcar workers (stacks/k8s-flatcar-workers, told apart by the osImage their
+# kubelet reports) have no apt. The worker phase runs update_k8s_flatcar.sh on
+# them instead of update_k8s.sh: it swaps the kubelet's system extension in
+# place and reboots the node. The apt-only steps (the containerd skew probe,
+# the apt repo rewrite) skip them, and preflight holds while the target's
+# extension is not published yet. test_upgrade_step_flatcar.py checks the
+# selections.
+#
 # Required env vars (set on the Job pod by job-template.yaml):
 #   PHASE              preflight | master | worker | postflight
 #   TARGET_NODE        k8s-master | k8s-nodeN  (empty for preflight/postflight)
@@ -107,6 +115,10 @@ UPGRADE_GATE_ALERTS='AuthentikDown|CSIDriverCrashLoop|CalicoNodeNotReady|Contain
 KUBECTL=kubectl
 JOB_TEMPLATE=/template/job-template.yaml
 UPDATE_K8S_SH=/scripts/update_k8s.sh
+UPDATE_K8S_FLATCAR_SH=/scripts/update_k8s_flatcar.sh
+# The Flatcar sysext bakery's checksums for the kubernetes extension: a version
+# Flatcar workers can move to is one listed here.
+SYSEXT_SUMS_URL=${SYSEXT_SUMS_URL:-https://extensions.flatcar.org/extensions/kubernetes/SHA256SUMS}
 
 # kured's node lock (scripts/kured-lock.sh, mounted from the scripts
 # ConfigMap). Each master and worker phase holds it as "k8s-upgrade-chain"
@@ -495,20 +507,31 @@ drain_node() {
 # Self-preemption invariant preserved: a phase Job never runs on the node it
 # drains. The master-drain Job runs on a worker (the "runner"); every
 # worker-drain Job runs on the (already-upgraded) master.
-#
-# Flatcar workers (stacks/k8s-flatcar-workers) are left out of the worker
-# sequence and the postflight version check too: they have no apt, take their
-# kubelet from a pinned sysext, and move to a new version when that stack's
-# kubernetes_version is bumped and they are rebuilt
-# (docs/runbooks/flatcar-workers.md). They are matched by the osImage the
-# kubelet reports, so there is no label to forget. They still count in the
-# readiness gates, and K8sVersionSkew fires while they lag.
-# test_upgrade_step_flatcar.py checks both functions.
 worker_nodes() { $KUBECTL get nodes -l '!node-role.kubernetes.io/control-plane,!node-role.viktorbarzin.me/opportunistic' \
-  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar") | not) | .metadata.name' | sort; }
-apt_kubelet_versions() { $KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' \
-  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar") | not) | "\(.metadata.name):\(.status.nodeInfo.kubeletVersion)"'; }
+  -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
 all_nodes() { { echo k8s-master; worker_nodes; } | sed '/^$/d'; }
+# Flatcar workers: matched by the osImage the kubelet reports, so there is no
+# label to forget.
+is_flatcar() { $KUBECTL get node "$1" -o jsonpath='{.status.nodeInfo.osImage}' | grep -q '^Flatcar'; }
+flatcar_nodes() { $KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' \
+  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name' | sort; }
+# Nodes that take Kubernetes and containerd from apt.
+apt_nodes() { all_nodes | while read -r n; do is_flatcar "$n" || echo "$n"; done; }
+apt_worker_nodes() { apt_nodes | grep -vx k8s-master || true; }
+# The per-node upgrade body for $1.
+node_update_script() { if is_flatcar "$1"; then echo "$UPDATE_K8S_FLATCAR_SH"; else echo "$UPDATE_K8S_SH"; fi; }
+flatcar_sysext_published() {
+  curl -fsSL "$SYSEXT_SUMS_URL" | awk -v f="kubernetes-v$1-x86-64.raw" '$2 == f {found=1} END {exit !found}'
+}
+# Waits up to 10 min for $1 to report a boot ID other than $2.
+wait_for_new_boot() {
+  local node="$1" old="$2" deadline=$(( $(date +%s) + 600 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ "$($KUBECTL get node "$node" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null || true)" != "$old" ] && return 0
+    sleep 10
+  done
+  return 1
+}
 # SSH target = the node's IPv4 InternalIP (avoids any DNS dependency).
 # Since the dual-stack rollout (docs/plans/2026-11-02-cluster-dual-stack.md)
 # every node carries TWO InternalIPs, v4 and v6. The old jsonpath returned
@@ -671,6 +694,18 @@ phase_preflight() {
       return 0
       ;;
   esac
+
+  # 0b. Flatcar workers move to the target through the Flatcar sysext bakery's
+  #     kubernetes extension. The bakery builds each release within about a
+  #     day, and has skipped some (1.35.7 never appeared). Hold until the
+  #     target is published, so the chain never upgrades the control plane and
+  #     then stops at a Flatcar worker.
+  local flatcar
+  flatcar=$(flatcar_nodes | tr '\n' ' ')
+  if [ -n "${flatcar// /}" ] && ! flatcar_sysext_published "$TARGET_VERSION"; then
+    record_held "kubernetes-v$TARGET_VERSION-x86-64.raw is not in $SYSEXT_SUMS_URL yet; Flatcar workers waiting for it: $flatcar"
+    return 0
+  fi
 
   # 1. All nodes Ready + no pressure (Opportunistic workers excepted)
   local bad_nodes
@@ -841,7 +876,9 @@ phase_preflight() {
     local v
     v=$(ssh "${SSH_OPTS[@]}" "$(ssh_target "$n")" "containerd --version | awk '{print \$3}' | tr -d v")
     [ "$(printf '%s\n%s' "$v" "$worker_max" | sort -V | tail -1)" = "$v" ] && worker_max="$v"
-  done < <(worker_nodes)
+  # Not Flatcar workers: their containerd comes with the OS release, and
+  # apt has no containerd.io build matching it.
+  done < <(apt_worker_nodes)
   if [ "$(printf '%s\n%s' "$master_ctr" "$worker_max" | sort -V | head -1)" = "$master_ctr" ] \
      && [ "$master_ctr" != "$worker_max" ]; then
     log "Master containerd $master_ctr < workers $worker_max — bumping"
@@ -863,8 +900,8 @@ phase_preflight() {
          && curl -fsSL 'https://pkgs.k8s.io/core:/stable:/v$target_minor/deb/Release.key' \
               | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg --batch --yes \
          && sudo apt-get update"
-    done < <(all_nodes)
-    log "Apt repo rewritten to v$target_minor/deb on all nodes"
+    done < <(apt_nodes)
+    log "Apt repo rewritten to v$target_minor/deb on the apt nodes"
   fi
 
   log "Preflight clean. Snapshot at nfs://...$snap_file ($size bytes). Dispatching master Job."
@@ -1004,9 +1041,25 @@ phase_worker() {
   take_node_lock "$TARGET_NODE"
   drain_node "$TARGET_NODE"
 
-  log "Running update_k8s.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  local script boot_id
+  script=$(node_update_script "$TARGET_NODE")
+  boot_id=$($KUBECTL get node "$TARGET_NODE" -o jsonpath='{.status.nodeInfo.bootID}')
+  # Literal lines: Loki searches match on this text.
+  if [ "$script" = "$UPDATE_K8S_FLATCAR_SH" ]; then
+    log "Running update_k8s_flatcar.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  else
+    log "Running update_k8s.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  fi
   ssh "${SSH_OPTS[@]}" "$(ssh_target "$TARGET_NODE")" 'bash -s' \
-    < "$UPDATE_K8S_SH" -- --role worker --release "$TARGET_VERSION"
+    < "$script" -- --role worker --release "$TARGET_VERSION"
+
+  # A Flatcar worker reboots into the new kubelet 5 s after the script
+  # returns; uncordon only once the new boot is up, so nothing lands on it
+  # just before it goes down.
+  if [ "$script" = "$UPDATE_K8S_FLATCAR_SH" ]; then
+    wait_for_new_boot "$TARGET_NODE" "$boot_id" \
+      || { slack "ABORT — $TARGET_NODE did not reboot after the sysext swap"; exit 1; }
+  fi
 
   $KUBECTL uncordon "$TARGET_NODE"
 
@@ -1044,10 +1097,9 @@ phase_postflight() {
   $KUBECTL -n tigera-operator scale deploy tigera-operator --replicas=1 >/dev/null 2>&1 || true
 
   # All nodes at target. Opportunistic workers are left out: the physical-node
-  # playbook moves them to the new version after this chain. Flatcar workers
-  # too: their stack's version bump moves them (see apt_kubelet_versions).
+  # playbook moves them to the new version after this chain.
   local versions wrong
-  versions=$(apt_kubelet_versions)
+  versions=$($KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' -o jsonpath='{range .items[*]}{.metadata.name}:{.status.nodeInfo.kubeletVersion}{"\n"}{end}')
   # `grep -v` returns 1 when all nodes are on target (the happy path —
   # exactly when postflight SHOULD succeed); under `set -o pipefail` that
   # would abort the script right at the moment of victory.

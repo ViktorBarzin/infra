@@ -12,7 +12,7 @@ Cloudflare zone). Design: [ADR-0047](../adr/0047-internal-view-is-derived-from-p
 
 | You want | Do this |
 |---|---|
-| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` starts a run. A proxied app needs no record on either side. |
+| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` starts a run when the apply created, changed or removed a record (`scripts/tg-after-apply`), and the run reads 120 s later. A proxied app needs no record on either side. |
 | A different LAN address for a name | Add an Override to `local.internal_view_overrides` and apply `technitium`. |
 | A name only the LAN can resolve | Use `viktorbarzin.lan`, not `viktorbarzin.me`. |
 
@@ -71,7 +71,7 @@ minutes: `attempt N failed` lines before it are the retries. Causes:
 |---|---|---|
 | `401` or `403` from `api.cloudflare.com` | The read-only token is gone or lost a permission | Taint `cloudflare_api_token.internal_view` in `stacks/technitium`, bump `data_json_wo_version`, apply |
 | `429` | Cloudflare rate limit | Wait for the next run; the job retries every 30s for 15 min, then gives up |
-| `NOTAUTH` or `REFUSED` from the primary | The `internal-view` TSIG key or the zone policy is missing on the primary | Run `technitium-dynamic-updates` by hand (`kubectl -n technitium create job --from=cronjob/technitium-dynamic-updates du-now`) |
-| `The DNS zone has no NS RRset at its origin` | The apex NS records on the primary are disabled or gone; AXFR then carries none | `technitium-dynamic-updates` re-enables them; run it by hand as above |
+| `NOTAUTH` or `REFUSED` from the primary | The `internal-view` TSIG key or the zone policy is missing on the primary | Run the `technitium-config` Job again (`docs/runbooks/technitium-apply.md`, "The technitium-config Job") |
+| `The DNS zone has no NS RRset at its origin` | The apex NS records on the primary are disabled or gone; AXFR then carries none | The `technitium-config` Job re-enables them; run it again as above |
 | `no public A answer for off-cluster name` | A Worker route or another-tunnel name does not resolve publicly | Fix or remove the route or record in Cloudflare |
 | `the apex is not a proxied CNAME to a tunnel` | The public apex changed shape | The Address rule finds the cluster tunnel through the apex; update `internal_view.py` |

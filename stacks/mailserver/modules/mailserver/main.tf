@@ -278,7 +278,7 @@ resource "kubernetes_config_map" "mailserver_config" {
     # +10 takes a fully authenticated mail (about -3) past add_header (6),
     # so it is filed in Junk. force_actions.conf caps it there: a wrong hit
     # is recoverable from Junk, a reject is not.
-    "composites.conf"   = <<-EOF
+    "composites.conf" = <<-EOF
     BRAND_DISPLAY_SPOOF {
       expression = "BRAND_IN_FROM_NAME & !BRAND_OWN_DOMAIN";
       score = 10.0;
@@ -286,8 +286,19 @@ resource "kubernetes_config_map" "mailserver_config" {
       description = "Display name names a brand, From domain is not the brand's";
     }
     EOF
-    "brand_names.map"   = file("${path.module}/extra/rspamd/brand_names.map")
-    "brand_domains.map" = file("${path.module}/extra/rspamd/brand_domains.map")
+    # Authentication-Results header with the DKIM, SPF and DMARC verdicts
+    # rspamd already computes, so mail clients (Thunderbird's DKIM Verifier)
+    # read the result instead of doing their own DNS lookups (2026-12-28).
+    # rspamd strips any Authentication-Results header that arrived with the
+    # message first (remove = 0, the default), so a sender cannot forge one.
+    # extended_spam_headers repeats DMS's local.d setting: override.d
+    # replaces the whole module section.
+    "milter_headers.conf" = <<-EOF
+    extended_spam_headers = true;
+    use = ["authentication-results"];
+    EOF
+    "brand_names.map"     = file("${path.module}/extra/rspamd/brand_names.map")
+    "brand_domains.map"   = file("${path.module}/extra/rspamd/brand_domains.map")
     # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
     # a listed domain). Mounted straight into /etc/rspamd/local.d/maps.d:
     # docker-mailserver copies only override.d, and an override.d
@@ -774,7 +785,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           dynamic "volume_mount" {
-            for_each = ["multimap.conf", "composites.conf", "settings.conf", "brand_names.map", "brand_domains.map"]
+            for_each = ["multimap.conf", "composites.conf", "settings.conf", "milter_headers.conf", "brand_names.map", "brand_domains.map"]
             content {
               name       = "config"
               mount_path = "/tmp/docker-mailserver/rspamd/override.d/${volume_mount.value}"
@@ -1876,8 +1887,8 @@ resource "kubernetes_cron_job_v1" "roundcube-backup" {
 #
 # Implementation: kubectl exec into the mailserver pod because the
 # Maildir lives on a RWO encrypted PVC; a sibling CronJob would fail to
-# attach the volume while the mailserver pod holds it. Pattern mirrors
-# the `nextcloud-watchdog` in stacks/nextcloud/main.tf.
+# attach the volume while the mailserver pod holds it. Pattern: a
+# ServiceAccount whose Role allows pods/exec, used by a kubectl CronJob.
 # =============================================================================
 resource "kubernetes_service_account" "spam_retention" {
   metadata {

@@ -157,18 +157,24 @@ groups:
         # all: Traefik answers its 503 before any service request, so only
         # traefik_router_requests_total sees it, and IngressRouteNoBackend
         # reports it.
+        # Nextcloud counts like any other service. In maintenance mode it
+        # answers 503 to every request while status.php still answers 200,
+        # so the pod stays Ready: this alert is what reports a maintenance
+        # flag left on: 22 h on 2026-05-26 and 20.5 h on 2026-08-15 went
+        # unreported while nextcloud was left out of it. Over the 90 days to
+        # 2026-12-28 nextcloud's 5xx rate never held above 5% for 10 minutes.
         expr: |
           (
             (
-              sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              sum(rate(traefik_service_requests_total{code=~"5..", service!~".*-load-test-.*"}[5m])) by (service)
             )
             / (
-              sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              sum(rate(traefik_service_requests_total{service!~".*-load-test-.*"}[5m])) by (service)
             )
             * 100
           ) > 10
           and (
-            sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+            sum(rate(traefik_service_requests_total{service!~".*-load-test-.*"}[5m])) by (service)
           ) > 0.1
           and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
         for: 10m

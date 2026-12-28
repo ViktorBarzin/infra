@@ -1,6 +1,8 @@
-# promtool unit tests for the device registry's tailnet alerts (stacks/monitoring
-# alert_rules/device-registry-tailnet.yaml and tailscale-subnet-router.yaml).
-# tests/device-registry-tailnet-alerts.test.sh joins both groups into
+# promtool unit tests for the device registry's tailnet, role request mail
+# and network read alerts (stacks/monitoring alert_rules/
+# device-registry-tailnet.yaml, tailscale-subnet-router.yaml and
+# device-registry-requests.yaml).
+# tests/device-registry-tailnet-alerts.test.sh joins the groups into
 # tailnet.rules.yml and runs these with promtool. promtool starts
 # time() at 0. The wifi gauges are the registry's (wifi
 # specs/001-device-registry, contracts/consumers.md "Headscale policy push").
@@ -116,3 +118,88 @@ tests:
             exp_annotations:
               summary: "A role-less tailnet node reached the k8s API server"
               description: "The tailscale-subnet-router-probe node (tag:probe, no Device role) got an answer from 10.0.20.100:6443 through the tailnet. Either a Device role grant reaches nodes without that role, or the base policy opened the API server to tag:probe. Turn the registry push off (TAILNET_PUSH=off in stacks/wifi), load the base from Vault, then compare the live policy with the base and the role table. Runbook: docs/runbooks/headscale-policy.md."
+
+  # Role request mail (wifi US9, request.email-admins). The series start at 0
+  # (the app sets them), so one failed admin mail at 30m fires at once and
+  # holds for the hour it stays in the window.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_mail_total{instance="wifi-pod",kind="request_made",outcome="failed"}'
+        values: '0x30 1x120'
+      - series: 'wifi_mail_total{instance="wifi-pod",kind="request_made",outcome="sent"}'
+        values: '0+1x150'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: RoleRequestMailFailing
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RoleRequestMailFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: mail}
+            exp_annotations:
+              summary: "The device registry could not send a role request email in the last hour"
+              description: "Admins may not hear of new role requests, or a requester of the decision. Open requests still show on devices.viktorbarzin.me/admin/requests. The app log says why: homelab logs query '{namespace=\"wifi\"} |~ \"(?i)mail\"'. An auth error means the noreply@viktorbarzin.me entry of Vault secret/platform mailserver_accounts changed or is gone (ExternalSecret wifi-smtp); \"no mail server\" or \"mail settings are broken\" means SMTP_HOST, SMTP_PASSWORD or ADMIN_EMAILS in stacks/wifi is wrong."
+      - eval_time: 95m
+        alertname: RoleRequestMailFailing
+        exp_alerts: []
+
+  # No mail server or no ADMIN_EMAILS: the admins' mail is skipped, which
+  # fires too. A requester with no email (request_decided skipped) and mail
+  # that went out stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_mail_total{instance="wifi-pod",kind="request_decided",outcome="skipped"}'
+        values: '0x10 1x10 2x100'
+      - series: 'wifi_mail_total{instance="wifi-pod",kind="request_made",outcome="sent"}'
+        values: '0+1x120'
+      - series: 'wifi_mail_total{instance="wifi-pod",kind="request_made",outcome="skipped"}'
+        values: '0x60 1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: RoleRequestMailFailing
+        exp_alerts: []
+      - eval_time: 61m
+        alertname: RoleRequestMailFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: mail}
+            exp_annotations:
+              summary: "The device registry could not send a role request email in the last hour"
+              description: "Admins may not hear of new role requests, or a requester of the decision. Open requests still show on devices.viktorbarzin.me/admin/requests. The app log says why: homelab logs query '{namespace=\"wifi\"} |~ \"(?i)mail\"'. An auth error means the noreply@viktorbarzin.me entry of Vault secret/platform mailserver_accounts changed or is gone (ExternalSecret wifi-smtp); \"no mail server\" or \"mail settings are broken\" means SMTP_HOST, SMTP_PASSWORD or ADMIN_EMAILS in stacks/wifi is wrong."
+
+  # access.networks-from-inventory backstop. A registry that never read
+  # (for example PHPIPAM_API_CODE missing since the pod started) exports 0;
+  # promtool's time() starts at 0 too, so it fires two hours and 10
+  # minutes after the start.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_network_read_last_success_timestamp_seconds{instance="wifi-pod"}'
+        values: '0x180'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: DeviceRegistryNetworkReadStale
+        exp_alerts: []
+      - eval_time: 2h11m
+        alertname: DeviceRegistryNetworkReadStale
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: device-registry}
+            exp_annotations:
+              summary: "The device registry has not read the networks from phpIPAM for over two hours"
+              description: "The roles and networks page at devices.viktorbarzin.me/access shows the last networks read, which may be out of date, with the read error. The app log says why: homelab logs query '{namespace=\"wifi\"} |= \"network read\"'. \"not configured\" means PHPIPAM_API_CODE is missing: the Secret wifi-phpipam (Vault secret/generated/phpipam/api-wifi, written by stacks/phpipam) did not exist when the pod started, and Reloader does not restart a pod when a Secret is first created, so restart it once: homelab k8s restart wifi -n wifi. HTTP 401 or 403 means the code differs from phpIPAM's API app wifi, which phpipam-import sets on each run (PhpipamImportStale)."
+
+  # A read every 30 minutes stays quiet; one that stops at 60m fires two
+  # hours and 10 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'wifi_network_read_last_success_timestamp_seconds{instance="wifi-pod"}'
+        values: '0x29 1800x30 3600x300'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: DeviceRegistryNetworkReadStale
+        exp_alerts: []
+      - eval_time: 3h15m
+        alertname: DeviceRegistryNetworkReadStale
+        exp_alerts:
+          - exp_labels: {instance: wifi-pod, severity: warning, subsystem: device-registry}
+            exp_annotations:
+              summary: "The device registry has not read the networks from phpIPAM for over two hours"
+              description: "The roles and networks page at devices.viktorbarzin.me/access shows the last networks read, which may be out of date, with the read error. The app log says why: homelab logs query '{namespace=\"wifi\"} |= \"network read\"'. \"not configured\" means PHPIPAM_API_CODE is missing: the Secret wifi-phpipam (Vault secret/generated/phpipam/api-wifi, written by stacks/phpipam) did not exist when the pod started, and Reloader does not restart a pod when a Secret is first created, so restart it once: homelab k8s restart wifi -n wifi. HTTP 401 or 403 means the code differs from phpIPAM's API app wifi, which phpipam-import sets on each run (PhpipamImportStale)."

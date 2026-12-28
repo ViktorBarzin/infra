@@ -84,6 +84,11 @@ terraform {
       # renovate: datasource=terraform-provider depName=poseidon/ct
       version = "0.14.0"
     }
+    http = {
+      source = "hashicorp/http"
+      # renovate: datasource=terraform-provider depName=hashicorp/http
+      version = "3.6.3"
+    }
     random = {
       source = "hashicorp/random"
       # renovate: datasource=terraform-provider depName=hashicorp/random

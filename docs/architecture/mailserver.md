@@ -1,6 +1,6 @@
 # Mail Server Architecture
 
-Last updated: 2026-12-25 (me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
+Last updated: 2026-12-28 (send later for me@; Authentication-Results header for mail clients; 2026-12-25: me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
 
 ## Overview
 
@@ -106,7 +106,7 @@ sequenceDiagram
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
 | docker-mailserver | 18 (exact tag in `main.tf`, bumped by Renovate) | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
-| Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
+| Roundcubemail | 1.7.7-apache | `mailserver` namespace | Webmail UI (Postgres-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
 | Brevo EU (ex-Sendinblue) | SaaS | — | Outbound SMTP relay (300/day free) |
@@ -181,7 +181,7 @@ Postfix → relayhost [smtp-relay.brevo.com]:587 (SASL auth + TLS required)
 https://mail.viktorbarzin.me → Traefik → Roundcubemail
   IMAP: ssl://mailserver:993 (internal K8s service)
   SMTP: tls://mailserver:587 (internal K8s service)
-  DB: MySQL (mysql.dbaas.svc.cluster.local)
+  DB: Postgres (pg-cluster-rw.dbaas.svc.cluster.local, database roundcubemail)
 ```
 
 ### Paperless ingest mailbox (docs@)
@@ -230,6 +230,30 @@ at pod start, so a change needs the pod restart that Reloader does on a
 ConfigMap change. How this file interacts with filters made in Roundcube's
 filter editor for me@ has not been tested; keep me@'s rules in this file.
 
+### Send later (me@)
+
+Viktor schedules a mail from any client (Thunderbird, Apple Mail, Roundcube) by putting the send time at the start of its subject, saving it as a draft and moving the draft into the `Send Later` folder of `me@`. The mail goes out at that time with his Mac and phone off.
+
+Time forms (matched without regard to case; a zone is an IANA name, the last part of exactly one IANA name such as `London`, or an offset such as `+02:00`):
+
+| Form | Example | Means |
+|---|---|---|
+| Date, time, zone | `2026-12-29 09:00 Europe/Sofia Hello` | that local time in that zone |
+| Day word, time, zone | `tomorrow 09:00 London Hello` | `today`, `tomorrow`, or the next `mon`..`sun` after today |
+| Relative | `in 2h Hello` | `in <N>m`, `in <N>h` or `in <N>d` after the service first sees it; no zone |
+
+Within seconds the service rewrites the subject to the exact time, for example `tomorrow 09:00 London Hello` becomes `2026-12-29 09:00 Europe/London Hello`, so Viktor can see how it was read. At that time it sends the mail through submission (`mail.viktorbarzin.me:587`, STARTTLS) as `me@` with its own From, To, Cc, Bcc, body and attachments, removes the time from the subject, files a copy in Sent and deletes the draft from `Send Later`. The Bcc header is removed from what goes out and kept on the Sent copy, as mail clients do. Headers that Thunderbird and Apple Mail write on a draft for their own use (`DRAFT_HEADERS` in `send_later.py`, for example `X-Mozilla-Draft-Info`) and `X-Send-Later-Error` are removed from both. Any `@viktorbarzin.me` From works because of the `me@` send-as rule above.
+
+What the service does: Deployment `send-later` in namespace `mailserver`, one pod, image `ghcr.io/viktorbarzin/job-runtime`, Python standard library only. It logs in to `mail.viktorbarzin.me:993` as `me@`, a name the pod's `hostAliases` maps to the in-cluster `mailserver` Service (stock ports, no PROXY), so the certificate check passes and the connection skips OPNsense HAProxy, whose frontends cut an idle connection after 30 seconds; waits on the folder with IMAP IDLE (re-issued every 25 minutes, the RFC 2177 keepalive) and sleeps until the next due message; it does not poll. Where the server lists UIDPLUS and MOVE (Dovecot does after LOGIN), it deletes with UID EXPUNGE and moves with UID MOVE, so it never purges a message another client marked deleted. It keeps no state of its own: everything is in the mailbox. The rewritten copy carries the IMAP keyword `$SendLaterSeen`, so `in 2h` keeps its first reading, and `$SendLaterSending` is set just before the SMTP send. After a restart it reads the folder again and applies the same rules. It creates `Send Later` and `Send Later/Failed` if they are missing. It uses the public name, not the `mailserver` Service, because the certificate names `mail.viktorbarzin.me`; in-cluster that name resolves to OPNsense HAProxy (`10.0.20.1`).
+
+Failures: a message with no time, an unreadable time, a missing, unknown or ambiguous zone (a word after the time that is no zone and has no `/` gives "missing or unknown zone"), a send time more than 60 minutes ago, a send the server refused (including "refused: no recipients"), or a send cut off by a restart (`$SendLaterSending` already set: "interrupted send, check Sent") moves unchanged to `Send Later/Failed`, with the reason in an `X-Send-Later-Error` header. A message over 25 MiB is never loaded, because sending one peaks near 195 MiB (about 7 times its size, with the copy filed in Sent) in the pod's 256 MiB: the server moves it to Failed unchanged with the keyword `$SendLaterTooLarge` in place of the header, reason "too large, over 25 MiB". It is never retried. A message no more than 60 minutes late is sent at once. To retry, fix the subject and move the message back into `Send Later`; it is then handled as a new message. For an interrupted send, check Sent first: the mail may already have gone out. Two reasons mean the mail already went out: "sent, but filing in Sent failed" and "sent, but refused for: <server reply>" (some recipients refused, the rest received it). Delete those; moving one back sends it again to every recipient.
+
+Alerts (group `Send Later`, `stacks/monitoring/modules/monitoring/alert_rules/send-later.yaml`): `SendLaterFailed` (info) fires once for each subject and reason in `Send Later/Failed` and names its subject and reason. The service rereads that folder on each pass, at least every 25 minutes, so the alert can stay up to 25 minutes after the message is moved out or deleted; it also clears while the service is down or restarting, which `SendLaterDown` covers. `SendLaterDown` (warning) fires when the heartbeat has been absent for 10 minutes, or older than 5 minutes for 10 minutes. The heartbeat moves on every pass and on every response the server sends during IDLE (Dovecot's "* OK Still here", every 2 minutes), so it is normally under 2 minutes old. The pod serves Prometheus metrics on `:9100/metrics` (`send_later_heartbeat_timestamp_seconds`, `send_later_sent_total`, `send_later_queue_messages`, `send_later_failed_message`) and `/healthz`, which fails once the heartbeat is 5 minutes old (readiness then takes the pod out of the Service and liveness restarts it); Service `send-later` carries the scrape annotations, and `send_later_.+` is on the `kubernetes-service-endpoints` keep allowlist. Both alerts reach Viktor's Slack #alerts once the group is switched on at notify.viktorbarzin.me.
+
+Code and spec: `stacks/mailserver/modules/mailserver/send-later/send_later.py` (shipped to the pod as ConfigMap `send-later-code`, so a code change is one apply of `stacks/mailserver`; a checksum annotation rolls the pod), its tests beside it, Terraform in `send_later.tf`, spec `specs/011-send-later/`. The `me@` password comes from `secret/platform` `mailserver_accounts` through ExternalSecret `send-later-credentials`; Reloader restarts the pod when it changes.
+
+Check it: `kubectl -n mailserver logs deploy/send-later`, and `kubectl -n mailserver get pods -l app=send-later`. The end-to-end test is `specs/011-send-later/quickstart.md`.
+
 ## DNS Records
 
 All managed in Terraform at `stacks/cloudflared/modules/cloudflared/cloudflare.tf`.
@@ -272,6 +296,7 @@ docker-mailserver ships Fail2ban, but it is explicitly disabled here: `ENABLE_FA
 - Spam filtering with phishing detection and Oletools
 - DKIM signing (selector `mail2026b`, RSA-3072, since 2026-12-06; selector `mail`, RSA-2048, before that, and `mail2026` for a few hours on 2026-12-06). Brevo relays all outbound mail and, with its tracking on, rewrites every body to HTML, so Gmail reports this signature as `body hash did not verify`. DMARC passes on Brevo's own `brevo1`/`brevo2` signatures (RSA-2048, keys held by Brevo). Check the signature on a local copy instead: `rspamc symbols < <message file>` shows `R_DKIM_ALLOW (viktorbarzin.me:s=mail2026b)`. To test signing without sending mail, run in the `docker-mailserver` container: `rspamc --mime -u me@viktorbarzin.me < test.eml > signed.eml`, then `rspamc symbols < signed.eml`
 - DMARC verification on inbound mail
+- `Authentication-Results` header on inbound mail (since 2026-12-28, `override.d/milter_headers.conf`): the DKIM, SPF and DMARC results rspamd computed, for mail clients to show. Thunderbird's DKIM Verifier reads it instead of looking up DNS itself. rspamd removes any `Authentication-Results` header the message arrived with first, so a sender cannot plant one. Mail sent by our own logged-in users gets no such header.
 - DMARC aggregate reports to other domains (`RSPAMD_DMARC_REPORTS=1`, since 2026-12-25): rspamd records the DMARC result of inbound mail in Redis, and a cron job at 00:30 sends the previous day's report to every sending domain whose record has an `rua`. Reports go from `postmaster@viktorbarzin.me` through a loopback-only Postfix service (`127.0.0.1:10026`) and out via Brevo. Bounces from report addresses reach `me@` through the `postmaster@` alias. Preview without sending: `su -s /bin/bash _rspamd -c 'rspamadm dmarc_report -n -v <YYYYMMDD>'` in the `docker-mailserver` container. This sends reports only; our own `_dmarc` record still asks for none
 - Auto-learns from Junk folder movements (`RSPAMD_LEARN=1`)
 - DNS through an `unbound` sidecar (loopback `127.0.0.1:5335`, cluster DNS as fallback), set in `override.d/options.inc`. DNS blocklists (Spamhaus, URIBL, DNSWL, SURBL) refuse queries forwarded through public resolvers, and both CoreDNS and OPNsense forward to public resolvers (CoreDNS to 8.8.8.8/1.1.1.1, OPNsense's Unbound to Cloudflare over DNS-over-TLS). Before 2026-10-31 Spamhaus answered `127.255.255.254` and rspamd switched those lists off. Check: `rspamc stat` scans should show `RBL_*`/`URIBL_*` hits and no `*_BLOCKED*` symbols.
@@ -335,6 +360,8 @@ Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from External
 | EmailRoundtripNeverRun | Metric absent for 40m | warning |
 | BackupMxDown | mx2:25 blackbox TCP probe down 15m | warning |
 | BackupMxQueueStuck | mx2 deferred queue >0 for 2h WHILE primary up (drain broken; outage backlog deliberately doesn't fire) | warning |
+| SendLaterFailed | A message is in me@'s `Send Later/Failed` (one alert per message) | info |
+| SendLaterDown | send-later heartbeat absent for 10m, or older than 5 min for 10m | warning |
 
 Backup-MX scrape jobs (2026-07-08): `backup-mx-smtp` (blackbox `tcp_connect` →
 `92.5.132.215:25`) and `backup-mx-node` (node_exporter + `postfix_queue_size`
@@ -356,7 +383,7 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 
 | Stack | Path | Resources |
 |-------|------|-----------|
-| Mailserver | `stacks/mailserver/` | Namespace, deployment, service, CronJob, PVCs |
+| Mailserver | `stacks/mailserver/` | Namespace, deployment, service, CronJob, PVCs, send-later (`send_later.tf`) |
 | DNS | `stacks/cloudflared/modules/cloudflared/cloudflare.tf` | MX, SPF, DKIM, DMARC, MTA-STS records |
 | MTA-STS policy | `stacks/cloudflared/modules/cloudflared/mta_sts.tf` | `mta-sts` Worker + route serving the policy file |
 | Monitoring | `stacks/monitoring/` | Prometheus alert rules |
@@ -365,7 +392,7 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 ### Secrets (Vault)
 | Path | Key | Purpose |
 |------|-----|---------|
-| `secret/platform` | `mailserver_accounts` | User credentials (JSON) |
+| `secret/platform` | `mailserver_accounts` | User credentials (JSON); send-later reads `me@`'s entry |
 | `secret/platform` | `mailserver_aliases` | Postfix virtual aliases |
 | `secret/platform` | `mailserver_dkim_key_2026b` | DKIM private key for selector `mail2026b` (RSA-3072, plain PEM) |
 | `secret/platform` | `mailserver_dkim_key_2026` | Private key of the retired selector `mail2026`. Nothing reads it; delete it on 2026-12-13 |
@@ -380,7 +407,7 @@ The stack reads none of these into Terraform (ADR-0046). ExternalSecrets in the 
 
 ### Changing a mailbox password
 1. Write the new value into `secret/platform#mailserver_accounts` with `vault kv patch -cas=<version>`.
-2. Update the copies. `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
+2. Update the copies. `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). The send-later service reads `me@` from `mailserver_accounts` itself and picks up a change within an hour (ExternalSecret `send-later-credentials`, then a Reloader restart). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
 3. Raise `local.mailserver_accounts_version` in `stacks/mailserver/modules/mailserver/main.tf` by one and apply `stacks/mailserver`. ESO renders `postfix-accounts.cf` again into Secret `mailserver-accounts`, and Reloader restarts the mailserver.
 4. Check: SMTP AUTH on `mail.viktorbarzin.me:587` with the new password succeeds and the old one gets `535`.
 
