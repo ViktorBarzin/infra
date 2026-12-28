@@ -245,13 +245,14 @@ groups:
           severity: critical
         annotations:
           summary: "etcd backup CronJob has never completed successfully"
+      # Weekly since 2026-12-28 (Sunday nights UTC): 8 days allows one late run.
       - alert: PostgreSQLBackupStale
-        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"}) > 129600
+        expr: (time() - kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"}) > 691200
         for: 30m
         labels:
           severity: critical
         annotations:
-          summary: "PostgreSQL backup is {{ $value | humanizeDuration }} old (threshold: 36h)"
+          summary: "PostgreSQL backup is {{ $value | humanizeDuration }} old (threshold: 8d, runs weekly)"
       - alert: PostgreSQLBackupNeverSucceeded
         expr: kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"} == 0
         for: 1h
@@ -563,15 +564,16 @@ groups:
       # into it) and the Immich dump. Each job pushes
       # backup_last_success_timestamp only after every database dumped. The
       # kube_cronjob-based PostgreSQLBackupStale above fires on a Job exiting
-      # 0, so this adds Immich and reads the job's own success signal. Same 36h threshold
-      # as ClickHouse/Dolt; all three run daily around 00:00.
+      # 0, so this adds Immich and reads the job's own success signal. Both
+      # dumps run weekly, Sunday nights UTC, since 2026-12-28; the WAL archives
+      # cover the days between. 8 days allows one late run.
       - alert: PostgresBackupPushStale
-        expr: (time() - backup_last_success_timestamp{job=~"postgresql-backup|immich-postgresql-backup"}) > 129600
+        expr: (time() - backup_last_success_timestamp{job=~"postgresql-backup|immich-postgresql-backup"}) > 691200
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "{{ $labels.job }} has not pushed a successful backup for {{ $value | humanizeDuration }} (threshold: 36h, runs daily)"
+          summary: "{{ $labels.job }} has not pushed a successful backup for {{ $value | humanizeDuration }} (threshold: 8d, runs weekly)"
           description: "Read the last run of the {{ $labels.job }} CronJob (namespace dbaas, or immich for immich-postgresql-backup). Restore steps: docs/runbooks/restore-postgresql.md."
       - alert: PostgresBackupNeverPushed
         expr: |
