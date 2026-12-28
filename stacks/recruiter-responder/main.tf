@@ -39,8 +39,9 @@ resource "kubernetes_namespace" "recruiter_responder" {
 
 # App secrets — seed these in Vault before applying:
 #   secret/recruiter-responder
-#     webhook_bearer_token   — bearer for all /api/* endpoints (consumed by
-#                              the OpenClaw recruiter-api plugin)
+#     webhook_bearer_token   — bearer for all /api/* endpoints (its consumer,
+#                              OpenClaw's recruiter-api plugin, was retired
+#                              on 2026-12-28)
 #     imap_me_user           — IMAP for me@viktorbarzin.me (full address)
 #     imap_me_pass           — IMAP password for me@
 #     imap_spam_user         — IMAP for spam@viktorbarzin.me
@@ -169,11 +170,8 @@ resource "kubernetes_deployment" "recruiter_responder" {
     #
     # Everything else is intentionally left standing so this is a one-line
     # revert: the pg-recruiter-responder database and its Vault static role,
-    # the ingress and hostname, the ExternalSecrets, and openclaw's
-    # recruiter-api plugin (openclaw installs that from the
-    # ghcr.io/viktorbarzin/recruiter-responder image in an init container, so
-    # it keeps working; anything in that plugin which calls THIS Service will
-    # now get a Service with no endpoints).
+    # the ingress and hostname, and the ExternalSecrets. OpenClaw, which ran
+    # the recruiter-api plugin from this image, was retired on 2026-12-28.
     #
     # Consequences while it is 0: no IMAP IDLE watcher, so recruiter mail is
     # simply left unread in the mailbox rather than triaged, and the
@@ -368,7 +366,7 @@ resource "kubernetes_service" "recruiter_responder" {
 
 # Public ingress for the /cb/* callback endpoints driven by Telegram URL
 # buttons. /api/* and /healthz stay internal — they're routed via cluster
-# DNS from the OpenClaw plugin / kubelet probes respectively.
+# DNS from API clients / kubelet probes respectively.
 #
 # auth = "none": the /cb endpoints are gated by HMAC-signed query params
 # (sig + exp) generated from WEBHOOK_BEARER_TOKEN. Authentik would force

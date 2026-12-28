@@ -47,8 +47,8 @@ never runs. wizard's also carries his name, email and signing key.
 
 Only an admin token. `secret/data/workstation/+/files/*` and
 `secret/data/workstation/+/loose/*` and `secret/data/workstation/+/mcp`, with their metadata paths, are denied in
-the four policies that otherwise read all of `secret/data/*`:
-`terraform-state` (the shared claude-agent pod), `openclaw-k8s`, `eso-reader`
+the three policies that otherwise read all of `secret/data/*`:
+`terraform-state` (the shared claude-agent pod), `eso-reader`
 (the `vault-kv` ClusterSecretStore, which serves any namespace) and `ci`
 (`stacks/vault/main.tf`, 2026-11-11). Those readers can still reach
 `secret/viktor`, `secret/infra` and the other shared paths, as before.

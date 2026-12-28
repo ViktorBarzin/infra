@@ -258,7 +258,8 @@ module "prometheus-otlp-ingress" {
 # monitoring/prometheus-server. ClusterRole oidc-power-user-readonly grants
 # get/list/watch on configmaps cluster-wide and has no `secrets` rule at all,
 # so every power-user could read Viktor's full-access HA token — walking
-# straight through the least-privilege carve-out stacks/openclaw/ha_tokens.tf
+# straight through the least-privilege carve-out
+# stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf
 # exists to provide. Prometheus reads it from Secret haos-scrape-token via
 # `bearer_token_file` instead (infra#80, 2026-09-02). Since ADR-0046 an
 # ExternalSecret writes that Secret (secrets.tf).

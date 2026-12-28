@@ -1260,8 +1260,8 @@ reach it. The owner sees the same `sourceError` in `cloud grants <project>`.
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is
 encrypted with AES-GCM. The key comes from one passphrase in Vault
 `secret/cloud/state-key`, field `passphrase`. Of the workload policies only
-`cloud-reconciler` reads it: the four broad `secret/data/*` readers in
-`stacks/vault/main.tf` (`ci`, `eso-reader`, `openclaw-k8s`,
+`cloud-reconciler` reads it: the three broad `secret/data/*` readers in
+`stacks/vault/main.tf` (`ci`, `eso-reader`,
 `terraform-state`) deny it and its metadata, and no workload writes it.
 `tests/cloud-state-key.test.sh` checks this against a dev Vault in
 seconds, and fails when a new `secret/data/*` reader appears without the

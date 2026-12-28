@@ -277,7 +277,7 @@ Levers (in order of leverage-per-effort):
    moved 5 more (tandoor, speedtest, hackmd, changedetection, send — see
    History "2026-06-05"). Pre-flighted-and-rejected (stay on block): plotting-book
    (SQLite+WAL), stirling-pdf (H2), navidrome/ntfy/uptime-kuma/vaultwarden/
-   freshrss/actualbudget/openclaw (SQLite), rybbit (ClickHouse). **This is the
+   freshrss/actualbudget (SQLite), rybbit (ClickHouse). **This is the
    chosen long-term strategy (option ①)** — keep proxmox-csi's mobility, shrink
    the block footprint, prevent the ghost loop (`code-dfjn`); not TopoLVM/Longhorn.
 2. **Add another K8s worker VM** — each new worker brings up to 29 fresh

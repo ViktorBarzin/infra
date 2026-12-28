@@ -41,7 +41,7 @@ resource "kubernetes_namespace" "nextcloud_todos" {
 # App secrets — seed these in Vault before applying:
 #   secret/nextcloud-todos
 #     webhook_bearer_token          — bearer for Nextcloud -> /nextcloud/hook and
-#                                      the OpenClaw nextcloud-todos-api plugin
+#                                      /api/*
 #     hmac_secret                   — signs the /cb approval links (sig + exp)
 #     caldav_app_password           — Nextcloud `admin` app-password for CalDAV
 #                                      (PROPFIND list resolution + note append)
@@ -49,9 +49,8 @@ resource "kubernetes_namespace" "nextcloud_todos" {
 #                                      webhook-register null_resource below (may
 #                                      reuse the CalDAV one)
 #     claude_agent_token            — Bearer for claude-agent-service (Tier-2)
-#     telegram_bot_token            — consumed by the OpenClaw plugin (see
-#                                      stacks/openclaw), NOT by this service
-#     viktor_chat_id                — consumed by the OpenClaw plugin
+#     telegram_bot_token            — read by nothing since OpenClaw (its
+#     viktor_chat_id                  Telegram plugin) was retired on 2026-12-28
 #
 # Schema in CNPG: `nextcloud_todos` (alembic creates tables on first migrate).
 # DB user: created in dbaas (null_resource.pg_nextcloud_todos_db); password
@@ -355,8 +354,8 @@ resource "kubernetes_service" "nextcloud_todos" {
 
 # Public ingress for the /cb/* callback endpoints driven by Telegram URL
 # buttons. /nextcloud/hook, /api/* and /healthz stay internal — they're
-# reached via cluster DNS by Nextcloud's webhook, the OpenClaw plugin, and
-# kubelet probes respectively.
+# reached via cluster DNS by Nextcloud's webhook, API clients, and kubelet
+# probes respectively.
 #
 # auth = "none": the /cb endpoints are gated by HMAC-signed query params
 # (sig + exp) generated from HMAC_SECRET. Authentik would force a login flow
