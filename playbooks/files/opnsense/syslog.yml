@@ -12,6 +12,12 @@ local:
   maxpreserve: 7
   maxfilesize: 1024
 log_rule_descriptions: '1'
+# Log the automatic pass rules ("let out anything from firewall host itself", the
+# IPv6 ICMP rules, Kea and DNS). Off since 2026-12-28: they wrote 1.29 million of
+# the 1.56 million filter log lines a day (198 MiB/day in Loki), and nothing read
+# them. Alerts, CrowdSec and every past investigation use block lines only;
+# NetFlow in netsec.flows records allowed connections for a year.
+log_default_pass: false
 # Extra destinations beside Alloy (tasks/opnsense/syslog.yml adds Alloy itself).
 # pfSense also sent the filter log to the cluster CrowdSec NodePort 10.0.20.200:30514.
 # No agent ever read a line from it, and the port went with the per-node CrowdSec

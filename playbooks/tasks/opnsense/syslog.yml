@@ -22,6 +22,18 @@
   when: opn_syslog_retention is changed and not ansible_check_mode
   changed_when: true
 
+- name: Logging of the automatic pass rules
+  ansible.builtin.script:
+    cmd: >-
+      default_pass_log.php
+      {{ 'on' if opn_syslog.log_default_pass else 'off' }}
+      {{ 'check' if ansible_check_mode else 'apply' }}
+    executable: /usr/local/bin/php
+  check_mode: false
+  register: opn_default_pass_log
+  changed_when: opn_default_pass_log.stdout is search('^changed', multiline=true)
+  failed_when: opn_default_pass_log.rc != 0 or opn_default_pass_log.stdout is search('^error', multiline=true)
+
 - name: Syslog destinations
   opnsense_mvc:
     controller: syslog/settings
