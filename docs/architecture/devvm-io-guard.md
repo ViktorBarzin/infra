@@ -57,9 +57,21 @@ The kernel's auto model for this disk is `rrandiops=370 wrandiops=378`. With the
 
 Weights compare siblings at one level. The two jobs at 10 yield to other busy units in `system.slice`, but against the user slices they get what `system.slice` gets.
 
-iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights.
+iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights. While the guard clamps a user's slice, every cgroup in that slice waits in the cap's one queue, so weights inside the slice stop deciding who goes first: in a replay with all jobs in wizard's slice and the guard clamping it to 50-100 read IOPS, the light reader's p95 was 1,680 ms with iocost on and off alike.
 
 An A/B on 2026-12-27 used ten heavy fio jobs and one light reader in separate cgroups, with `rlat=50ms min=25`. The light reader's p95 went from 597 ms to 219 ms and its max from 1,780 ms to 376 ms, and the heavy jobs fell from 426 to 44 IOPS. The box's IO full stall stayed at 72-77%: iocost decides who waits, but cannot cut the total wait when too much heavy work runs at once. The build gate ([devvm-build-gate.md](devvm-build-gate.md)) limits how many heavy jobs run.
+
+A replay with the shipped settings on 2026-12-28, host disk quiet, ten heavy fio jobs at weight 50 and one light reader at weight 100 in a system-level slice the guard does not clamp, ran on, off, on, off, on:
+
+| iocost | light p50 | light p95 | light max | heavy IOPS |
+|---|---|---|---|---|
+| on | 26 ms | 436 ms | 937 ms | 344 |
+| off | 430 ms | 1,220 ms | 4,950 ms | 348 |
+| on | 47 ms | 256 ms | 1,530 ms | 218 |
+| off | 247 ms | 745 ms | 1,850 ms | 669 |
+| on | 22 ms | 319 ms | 883 ms | 288 |
+
+With iocost off, the devvm alone drove the host's `sdc` to 91-95% busy; with it on, 36-47%.
 
 iocost acts on the devvm's own queue. When other VMs saturate the host's `sdc`, requests wait in the host's queue, which guest weights do not reach, and iocost's latency target is never met, so it holds the devvm at its 50% floor. Measured the same evening with the host busy: the light reader's p95 was 910 ms off and 719 ms and 1,800 ms on.
 
