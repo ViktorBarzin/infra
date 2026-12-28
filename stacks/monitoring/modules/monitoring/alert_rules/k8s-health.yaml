@@ -54,9 +54,11 @@ groups:
       # namespaces (kube-system, kyverno, metallb-system, calico-system)
       # need it set explicitly in their charts. On 2026-10-20 nineteen pods
       # ran this way and kyverno-admission-controller was preempted.
-      # post-boot-reconcile recycles covered pods that miss a class every
-      # 10 minutes, so 30m means that did not happen or cannot (excluded
-      # namespace). Job pods are left out: they are short-lived.
+      # post-boot-reconcile recycles covered pods that miss a class as soon
+      # as Kyverno is back (it runs on each Kyverno or node Ready edge), so
+      # 30m means that did not happen or cannot (excluded namespace, or a
+      # miss with no Kyverno restart behind it). Job pods are left out: they
+      # are short-lived.
       - alert: PodWithoutPriorityClass
         expr: |
           count by (namespace, pod) (
