@@ -92,6 +92,11 @@ locals {
       # No IMMICH_API_KEY: a value set by env cannot be saved from the UI.
       IMMICH_URL                         = "http://immich-server.immich.svc.cluster.local:2283"
       IMMICH_MEMORIES_IMMICH__PUBLIC_URL = "https://immich.viktorbarzin.me"
+      # The app's "auto" policy only accepts Immich majors 2 and 3 and fails
+      # every run on Immich v4 (infra#363). The v3 routes work against v4
+      # (preflight, library reads and candidate discovery checked 2026-12-28),
+      # so pin them until the fork learns v4. Drop this after that rebase.
+      IMMICH_MEMORIES_IMMICH__API_VERSION = "v3"
       IMMICH_MEMORIES_OUTPUT__DIRECTORY  = "/app/output"
       TZ                                 = "Europe/London"
 
