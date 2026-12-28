@@ -21,8 +21,7 @@
 # pod admission, the same way repo-accounts.tf sets the ServiceAccount. The
 # work folder keeps its default path: moving it broke actions/checkout and
 # actions/cache restores on 2026-12-26 (docs/architecture/ci-cd.md). Only
-# pods of Woodpecker repo 1 (infra's GitHub mirror) whose step is one of
-# these match; the repo-id and step labels are set by Woodpecker and a
+# pods of the repos in gha_runner_repo_ids whose step is one of these match; the repo-id and step labels are set by Woodpecker and a
 # pipeline cannot override them. Both step names exist only in gha-runner.yml.
 #
 # A memory emptyDir counts toward its container's memory limit, so
@@ -32,6 +31,10 @@
 # again and Docker-in-Docker on the image's /var/lib/docker volume, both on
 # node4's root disk, and builds still pass.
 locals {
+  # Woodpecker repos that run gha-runner.yml: 1 (infra's GitHub mirror) until
+  # the ci-route cut-over, and 621 (viktor/gha-runner), which the ci-route
+  # service starts. Repo 1 leaves this list with infra's copy of the file.
+  gha_runner_repo_ids = ["1", "621"]
   gha_runner_scratch = {
     # 4.7x the 858 MB measured (cache included, as hardlinks); the folder
     # starts empty for every job.
@@ -61,7 +64,11 @@ resource "kubectl_manifest" "gha_runner_scratch" {
           matchLabels = { "kubernetes.io/metadata.name" = kubernetes_namespace.woodpecker.metadata[0].name }
         }
         objectSelector = {
-          matchLabels = { "woodpecker-ci.org/repo-id" = "1" }
+          matchExpressions = [{
+            key      = "woodpecker-ci.org/repo-id"
+            operator = "In"
+            values   = local.gha_runner_repo_ids
+          }]
         }
         resourceRules = [{
           apiGroups   = [""]

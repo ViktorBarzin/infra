@@ -343,6 +343,13 @@ class Backstop(Harness):
         self.assertEqual(svc.backstop_once(), 0)
         self.assertIn('ci_route_mirror_behind{branch="master",repo="viktor/jobs"} 1', svc.metrics.render())
 
+    def test_a_skip_ci_tip_still_builds_an_unbuilt_change_under_it(self):
+        self.only_jobs()
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Add a file [skip ci]")
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
+        self.fj.messages[("viktor/jobs", B, C)] = ["Real change", "Add a file [skip ci]"]
+        self.assertEqual(self.make().backstop_once(), 1)
+
     def test_a_workflow_github_does_not_have_is_skipped_not_an_error(self):
         self.only_jobs()
         self.gh.missing_workflows = {"build.yml"}
@@ -406,6 +413,7 @@ class HTTP(Harness):
         self.svc.handle_push(push())
         with urllib.request.urlopen(f"{self.base}/routes?repo=viktor/jobs&sha={B[:8]}", timeout=10) as r:
             out = json.loads(r.read())
+        self.assertEqual((out["listed"], out["dry_run"]), (True, False))
         self.assertEqual(out["pushes"][0]["decisions"][0]["start"], True)
         self.assertEqual((out["routes"][0]["result"], out["routes"][0]["run"]["id"]), ("hosted", 9))
 

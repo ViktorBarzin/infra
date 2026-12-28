@@ -16,7 +16,7 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 | Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | on: the relay pipelines still build |
 | Repos that build | `stacks/ci-route/repos.txt` | the 52 repos that had a relay with a GitHub mirror |
 | GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | empty; the dry run reads with `secret/ci/global` `github_ci_token` |
-| Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token`, repo id in `local.runner_woodpecker_repo` | empty |
+| Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | see "Woodpecker token" below |
 
 ## What happened to a commit
 
@@ -68,3 +68,7 @@ Put a new value with `vault kv patch secret/ci-route github_token_<owner>=<token
 ## Restart
 
 `kubectl -n ci-route rollout restart deploy/ci-route` is safe. Routes waiting for a mirror are dropped; the backstop pass one minute after start builds every listed tip GitHub has no run for.
+
+## Woodpecker token
+
+ci-route starts the gha-runner pipeline (Forgejo `viktor/gha-runner`, Woodpecker repo 621) as `ci-route-bot`, a restricted Forgejo account with Write on that repo only. Woodpecker mints no token for another user, so a new token comes from signing in as the bot: open `https://ci.viktorbarzin.me` in a private window, sign in with Forgejo as `ci-route-bot` (password: `vault kv get -field=bot_password secret/ci-route`), open `/user/cli-and-api`, copy the token, then `vault kv patch secret/ci-route woodpecker_token=<token>`. Check it: `curl -s -H "Authorization: Bearer <token>" https://ci.viktorbarzin.me/api/user | jq .login` prints `ci-route-bot`, and `POST /api/repos/1/pipelines` with it answers 403.

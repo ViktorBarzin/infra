@@ -76,15 +76,24 @@ func ciWatch(args []string) error {
 	if commit == "" && flagValue(args, "--repo") == "" {
 		return fmt.Errorf("no commit given and not in a git repo (pass a commit, or --repo <owner/name> to watch another repo's latest)")
 	}
+	policy, err := parseCIWaitFlags(args)
+	if err != nil {
+		return err
+	}
+	// A repo that ci-route builds has no Woodpecker pipeline per push: follow
+	// ci-route's record of the commit and its GitHub runs instead.
+	if commit != "" {
+		if repo, rerr := forgejoRepoName(flagValue(args, "--repo")); rerr == nil {
+			if handled, werr := ciRouteWatch(repo, commit, policy); handled {
+				return werr
+			}
+		}
+	}
 	c, err := newWPClient()
 	if err != nil {
 		return err
 	}
 	id, err := c.repoID(flagValue(args, "--repo"))
-	if err != nil {
-		return err
-	}
-	policy, err := parseCIWaitFlags(args)
 	if err != nil {
 		return err
 	}

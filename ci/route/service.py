@@ -518,7 +518,10 @@ class Service:
         for r in routes:
             if r.state == "done" and r.result in ("hosted", "homelab", "already-building") and not (r.run or {}).get("conclusion"):
                 self._resolve_run(r)
-        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "pushes": pushes, "routes": [r.view() for r in routes]}
+        # listed: ci-route builds this repo's pushes, so a caller waits for its
+        # record rather than for a Woodpecker pipeline (homelab ci watch).
+        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "listed": repo in self.listed(),
+                "pushes": pushes, "routes": [r.view() for r in routes]}
 
     def _resolve_run(self, route):
         """The GitHub run that builds a route's commit, looked up when asked for."""
@@ -589,7 +592,7 @@ class Service:
                 mirrored = False
             # A mirror that stays behind for two passes raises CIRouteMirrorBehind.
             self.metrics.set("ci_route_mirror_behind", 0 if mirrored else 1, repo=repo, branch=branch)
-            if not mirrored or rules.skip_ci(tip["message"]):
+            if not mirrored:
                 continue
             for rule in rule_list:
                 if not rules.ref_matches(rule, "branch", branch, default):

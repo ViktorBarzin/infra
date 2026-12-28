@@ -903,7 +903,18 @@ runbook `docs/runbooks/ci-route.md`.
 - **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes
   synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
   and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
-  only) and the Service.
+  only) and the Service. `homelab ci watch`, and so `homelab work land`,
+  follows that record for a listed repo once the dry run ends.
+- **Homelab runner.** The gha-runner pipeline has its own repo, Forgejo
+  `viktor/gha-runner` (private, Woodpecker repo 621, trusted, no pull
+  request pipelines). ci-route starts it with the token of `ci-route-bot`, a
+  restricted Forgejo account that is a Write collaborator of that repo only
+  (`stacks/forgejo-acl`), so the token cannot start an infra pipeline.
+  Woodpecker 3.19 has no start-only permission; Write on one private repo is
+  the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
+  (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
+  matches its pods. Infra's own copy (`.woodpecker/gha-runner.yml`, repo 1)
+  serves the relays until the cut-over.
 - **Dry run.** While `local.dry_run` is on the service decides and logs every
   route (`would-hosted`, `would-homelab`, `would-already-building`) and the
   relays still build. It reads GitHub with `github_ci_token` until the
