@@ -64,7 +64,7 @@ Gate: passes. Re-checked after Phase 1: still passes.
             submission :587 as me@ (STARTTLS)      metrics :9100
 ```
 
-- **Connection**: IMAPS and submission go to `mail.viktorbarzin.me`, which resolves in-cluster to `10.0.20.1` (OPNsense HAProxy, PROXY to the pod) and matches the `*.viktorbarzin.me` certificate, the same path Forgejo uses. Using the Service name would fail certificate checks.
+- **Connection**: IMAPS and submission go to `mail.viktorbarzin.me`, mapped by the pod's `hostAliases` to the in-cluster `mailserver` Service (stock ports 993 and 587, no PROXY). The name matches the `*.viktorbarzin.me` certificate; the Service name would not. The first build used the default in-cluster answer, `10.0.20.1` (OPNsense HAProxy), and its frontend cut every IDLE connection after 30 seconds (default client timeout), found live on 2026-12-28.
 - **Rewrite**: IMAP cannot change a header in place. The service APPENDs the message with the new subject (same flags, `$SendLaterSeen` keyword) and deletes the old one. A message carrying `$SendLaterSeen` is never rewritten again, so `in 2h` keeps its first resolution.
 - **At most once**: before sending, the service sets `$SendLaterSending` on the message. On start, any message already carrying that keyword is moved to Failed with "may have been sent before a restart; check Sent" instead of being sent again (`send.at-most-once`).
 - **Failed**: the message is APPENDed to `Send Later/Failed` with an added `X-Send-Later-Error: <reason>` header and its original subject, then deleted from `Send Later`. Moving it back without that keyword re-arms it (`fail.rearm`); the service strips `X-Send-Later-Error` when it rewrites.

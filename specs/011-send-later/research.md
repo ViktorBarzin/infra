@@ -21,8 +21,8 @@ Background research with sources: `~/code/dot_files/thunderbird/send-later-resea
 - **Rationale**: the repo already runs scripts this way (the E2E mail probe uses job-runtime), and it avoids a new image and registry pipeline for about 400 lines. ADR-0002 puts the tests on GitHub Actions.
 
 ## TLS name
-- **Decision**: connect to `mail.viktorbarzin.me` (in-cluster it resolves to `10.0.20.1`).
-- **Rationale**: the mail server serves the `*.viktorbarzin.me` certificate, which does not cover `mailserver.mailserver.svc`; Forgejo's mailer uses the same host for the same reason (`docs/runbooks/forgejo-open-signups.md`).
+- **Decision**: connect to `mail.viktorbarzin.me`, mapped by `hostAliases` to the in-cluster `mailserver` Service.
+- **Rationale**: the mail server serves the `*.viktorbarzin.me` certificate, which does not cover `mailserver.mailserver.svc`; Forgejo's mailer uses the same host for the same reason (`docs/runbooks/forgejo-open-signups.md`). Without the alias the name resolves to `10.0.20.1`, OPNsense HAProxy, whose frontends have no client timeout set and so cut an IDLE session after 30 seconds (seen live 2026-12-28: Dovecot logged "IDLE running ... waiting input for 30.006 secs").
 
 ## Alerting path
 - **Decision**: Prometheus metrics scraped from the pod; one rules file; the group switched on for Viktor's Slack on the notify app.

@@ -90,6 +90,15 @@ resource "kubernetes_deployment_v1" "send_later" {
         }
       }
       spec {
+        # mail.viktorbarzin.me points at the in-cluster mailserver Service, so
+        # IMAP and submission reach Dovecot and Postfix directly on their stock
+        # ports and the certificate check still passes. Through OPNsense
+        # HAProxy (what the name resolves to otherwise) an IDLE connection was
+        # cut after 30 seconds by the frontend's default client timeout.
+        host_aliases {
+          ip        = kubernetes_service.mailserver.spec[0].cluster_ip
+          hostnames = ["mail.viktorbarzin.me"]
+        }
         # 65534 is nobody in the Alpine-based job-runtime image.
         security_context {
           run_as_non_root = true
@@ -101,8 +110,7 @@ resource "kubernetes_deployment_v1" "send_later" {
           image   = "ghcr.io/viktorbarzin/job-runtime:latest"
           command = ["python3", "/app/send_later.py"]
           env {
-            # The in-cluster name resolves to OPNsense HAProxy and matches the
-            # certificate; the Service name would fail the certificate check.
+            # The certificate's name; host_aliases above maps it to the Service.
             name  = "SEND_LATER_HOST"
             value = "mail.viktorbarzin.me"
           }
