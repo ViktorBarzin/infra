@@ -174,7 +174,8 @@ workflows the push starts, where each route went, and each GitHub run to its
 conclusion. A push whose rules start nothing, or a `[skip ci]` commit, ends at
 once with a note; a route that failed, a `hosted-only` workflow that was not
 routed, or a red GitHub run fails it. `HOMELAB_CI_ROUTE_URL` overrides
-`https://ci-route.viktorbarzin.me`.
+`https://ci-route.viktorbarzin.me`, and `HOMELAB_CI_ROUTE_TOKEN` the API
+token `deploy tv` reads from Vault `secret/ci-route` `api_token`.
 
 In infra, `ci watch` polls that marker until the commit is applied (default
 bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
@@ -641,10 +642,12 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   revert on tv master instead). Otherwise the target's build is every
   commit after the tag with the same server files, and the newest of them
   with an image on ghcr is released. With none yet, and master's tip in the
-  target's build, it starts infra's `ci-route` pipeline for
-  `server-image.yml` (GitHub's runners under the minutes gate, the
-  homelab's past it), waits up to 8 minutes for the route and up to 45 for
-  the image. With none and master's tip outside the build (`--sha` of an
+  target's build, it asks the ci-route service for `server-image.yml`
+  (`POST /route` with no force: GitHub's runners under the minutes gate,
+  the homelab's past it; since v0.89, before through infra's `ci-route`
+  pipeline). The route's result `hosted`, `homelab` or `already-building`
+  goes on; any other result stops the release with ci-route's detail. It
+  waits up to 15 minutes for the route and up to 45 for the image. With none and master's tip outside the build (`--sha` of an
   older commit) it refuses, since a dispatched workflow builds only the tip. The release lands one commit on infra
   master that moves only `ts_image_tag` (plumbing, no checkout, so no
   git-crypt file is touched), pushed with the caller's own infra remote,
@@ -668,13 +671,15 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   a count no first-parent commit has, and two commits can share a count, so
   an app change since any of them counts. When none has the count, the plan
   line says so and the app is rebuilt. Since v0.49 the build runs on GitHub
-  first: the command starts infra pipeline `ci-route` with
-  `ROUTE_FORCE=hosted-only` for tv's `android.yml`, and when that pipeline
-  succeeds it waits up to 45 minutes for `/api/app/latest` to offer the
+  first: the command asks the ci-route service for tv's `android.yml`
+  (`POST /route`, force `hosted-only`; since v0.89, before through infra's
+  `ci-route` pipeline), and when the route's result is `hosted` or
+  `already-building` it waits up to 45 minutes for `/api/app/latest` to offer the
   planned code or a newer one (the workflow builds master's tip when it
   starts), then confirms it as below against the ghcr manifest's APK digest.
-  When ci-route dispatches nothing (minutes at the gate, a billing refusal),
-  or with `--sha` (not master's tip) or `--local`, it builds on the devvm:
+  When ci-route dispatches nothing (`not-routed`: minutes at the gate, a
+  billing refusal) or cannot be asked (unreachable, no token), or with
+  `--sha` (not master's tip) or `--local`, it builds on the devvm:
   `android/scripts/build-apk.sh testDebugUnitTest assembleRelease` (which
   takes the shared APK build lock), with `SENTRY_DSN` and
   `TELEMETRY_WRITE_KEY` set from `android_sentry_dsn` and
@@ -697,8 +702,9 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   another session holds it.
 - Credentials: Vault `secret/ci/tv-release` (`ghcr_username`,
   `ghcr_token`, `woodpecker_token`), readable by admins and by emo through
-  `projects-emo` (`stacks/vault/main.tf`). The docker login goes into a
-  throwaway config with the token on stdin.
+  `projects-emo` (`stacks/vault/main.tf`), and ci-route's API token,
+  `secret/ci-route` `api_token`, readable by admins only. The docker login
+  goes into a throwaway config with the token on stdin.
 
 ### v0.34 verbs — claude-sessions (every Claude session, queryable)
 
