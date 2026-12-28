@@ -7,12 +7,20 @@
 # a worker here boots a read-only Flatcar OS from the ssd VG and keeps the
 # bulk data on a second disk on local-lvm:
 #
-#   ssd VG (scsi0)        OS, /etc, kubelet state, containerd metadata and
-#                         content store
-#   local-lvm (scsi1)     ext4 "kube-data" at /var/mnt/data, bind-mounted at
-#                         the containerd snapshotter root (image layers and
-#                         container writable layers), /var/lib/kubelet/pods
-#                         (emptyDirs) and /var/log/pods
+#   ssd VG (scsi0)        what a boot reads in many small pieces: OS, /etc,
+#                         the kubernetes sysext, kubelet state, the runtime's
+#                         per-container records
+#   local-lvm (scsi1)     ext4 "kube-data" at /var/mnt/data, bind-mounted
+#                         wherever the node writes (local.data_binds): image
+#                         layers, container writes, pulled layers before
+#                         unpack, containerd's database (read ahead whole at
+#                         start), emptyDirs, /var/log, CNI binaries and state,
+#                         Calico's and Alloy's paths
+#
+# So the SSD takes writes only when containers start and stop: the runtime's
+# container records, the kubelet's state and the journal commits their
+# fsyncs force, ~14 KiB/s on a busy node (docs/runbooks/flatcar-workers.md,
+# "SSD writes"). FlatcarWorkerSSDWrites alerts when a new writer lands there.
 #
 # The snapshotter ROOT is on the HDD, not only its snapshots/ directory: the
 # kubelet sizes imagefs from the filesystem that holds the snapshotter root,
@@ -120,18 +128,42 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 3
+      generation = 6
     }
   }
 
   data_mount = "/var/mnt/data"
-  # HDD directory => where it is bind-mounted. Unit names are
-  # `systemd-escape --path --suffix=mount <target>`.
+  # HDD directory => where it is bind-mounted, and its mode. Everything the
+  # node writes goes here unless a boot reads it in many small pieces; a new
+  # host path that writes belongs here too. Targets hold only [a-z0-9./] so the mount unit
+  # name is the path with "/" turned into "-" (systemd-escape --path); the
+  # ct_config precondition enforces it.
   data_binds = {
-    "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", unit = "var-lib-containerd-io.containerd.snapshotter.v1.overlayfs.mount", mode = 448 }
-    "kubelet-pods"         = { target = "/var/lib/kubelet/pods", unit = "var-lib-kubelet-pods.mount", mode = 488 }
-    "pod-logs"             = { target = "/var/log/pods", unit = "var-log-pods.mount", mode = 493 }
+    # Image layers and container writes. The snapshotter ROOT, not only its
+    # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
+    "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
+    # containerd's database. It takes about 38 KB of writes per transaction
+    # (bbolt rewrites each changed page's path to the root), several per
+    # container start, stop and layer pulled: most of what was left on the
+    # SSD. containerd reads it at start; containerd-prefetch reads it first in
+    # large requests.
+    "containerd-metadata" = { target = "/var/lib/containerd/io.containerd.metadata.v1.bolt", mode = 457 }
+    # Pulled layers, written whole before unpack and deleted after it.
+    # Not containerd's tmpmounts: containerd unmounts everything under it at
+    # start, the bind included, and systemd then removes the mount point, so
+    # every unpack fails (generation 4 of the pilot).
+    "containerd-content" = { target = "/var/lib/containerd/io.containerd.content.v1.content", mode = 493 }
+    "kubelet-pods"         = { target = "/var/lib/kubelet/pods", mode = 488 }
+    # Pod logs, Calico's own log files, login records.
+    "log" = { target = "/var/log", mode = 493 }
+    # The kubelet copies the CNI plugins here at every start, Calico its own
+    # at every calico-node start.
+    "cni-bin"   = { target = "/opt/cni/bin", mode = 493 }
+    "cni-state" = { target = "/var/lib/cni", mode = 448 }
+    "calico"    = { target = "/var/lib/calico", mode = 493 }
+    "alloy"     = { target = "/var/lib/alloy", mode = 493 }
   }
+  bind_unit = { for dir, b in local.data_binds : dir => "${replace(trimprefix(b.target, "/"), "/", "-")}.mount" }
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
 
@@ -361,6 +393,11 @@ locals {
             contents = { inline = "[Journal]\nStorage=volatile\nRuntimeMaxUse=200M\nCompress=yes\n" }
           },
           {
+            path     = "/opt/bin/containerd-prefetch"
+            mode     = 493
+            contents = { inline = file("${path.module}/files/containerd-prefetch") }
+          },
+          {
             # A whole file: Flatcar's containerd takes no conf.d drop-ins. The
             # values match playbooks/k8s-node-tuning.yml.
             path = "/etc/containerd/config.toml"
@@ -495,8 +532,13 @@ locals {
                 contents = "[Service]\nExecStart=\nExecStart=/usr/bin/containerd --config /etc/containerd/config.toml\n"
               },
               {
+                # "-": a failed read only costs time, never the start.
+                name     = "30-prefetch.conf"
+                contents = "[Service]\nExecStartPre=-/opt/bin/containerd-prefetch\n"
+              },
+              {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${local.data_binds["containerd-overlayfs"].target}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
               },
             ]
           },
@@ -512,7 +554,7 @@ locals {
               },
               {
                 name     = "40-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${local.data_binds["kubelet-pods"].target} ${local.data_binds["pod-logs"].target}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log", "cni-bin"] : local.data_binds[d].target])}\n"
               },
               {
                 # Longer than the graceful node shutdown it runs.
@@ -545,9 +587,31 @@ locals {
           },
           # kured reboots the node, after the kured-sentinel-gate checks.
           { name = "locksmithd.service", mask = true },
+          {
+            # As on the Ubuntu nodes (playbooks/k8s-node-tuning.yml): one
+            # journal commit a minute for writes nobody fsyncs, and no atime
+            # updates for files that are only read.
+            name    = "root-remount.service"
+            enabled = true
+            contents = <<-EOT
+              [Unit]
+              Description=Root filesystem: noatime, journal commit every 60 s
+              DefaultDependencies=no
+              After=systemd-remount-fs.service
+              Before=local-fs.target
+
+              [Service]
+              Type=oneshot
+              RemainAfterExit=true
+              ExecStart=/usr/bin/mount -o remount,noatime,commit=60 /
+
+              [Install]
+              WantedBy=local-fs.target
+            EOT
+          },
         ],
         [for dir, b in local.data_binds : {
-          name     = b.unit
+          name     = local.bind_unit[dir]
           enabled  = true
           contents = <<-EOT
             [Unit]
@@ -575,6 +639,13 @@ data "ct_config" "worker" {
   content      = yamlencode(local.butane[each.key])
   strict       = true
   pretty_print = false
+
+  lifecycle {
+    precondition {
+      condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./]+$", b.target))])
+      error_message = "data_binds targets may hold only [a-z0-9./], so the mount unit name needs no systemd escaping."
+    }
+  }
 }
 
 resource "proxmox_virtual_environment_file" "ignition" {
