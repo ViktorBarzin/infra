@@ -129,6 +129,14 @@ backends:
     check_port: 30145
     check_interval_ms: 5000
     enabled: true
+  - name: k8s-node6
+    address: 10.0.20.106
+    port: 30125
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30145
+    check_interval_ms: 5000
+    enabled: true
 - name: mailserver_nodes_smtps
   balance: roundrobin
   check_type: TCP
@@ -171,6 +179,14 @@ backends:
     enabled: true
   - name: k8s-node5
     address: 10.0.20.105
+    port: 30126
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30146
+    check_interval_ms: 5000
+    enabled: true
+  - name: k8s-node6
+    address: 10.0.20.106
     port: 30126
     weight: 10
     send_proxy_v2: true
@@ -225,6 +241,14 @@ backends:
     check_port: 30147
     check_interval_ms: 5000
     enabled: true
+  - name: k8s-node6
+    address: 10.0.20.106
+    port: 30127
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30147
+    check_interval_ms: 5000
+    enabled: true
 - name: mailserver_nodes_imaps
   balance: roundrobin
   check_type: TCP
@@ -267,6 +291,14 @@ backends:
     enabled: true
   - name: k8s-node5
     address: 10.0.20.105
+    port: 30128
+    weight: 10
+    send_proxy_v2: true
+    check_port: null
+    check_interval_ms: 5000
+    enabled: true
+  - name: k8s-node6
+    address: 10.0.20.106
     port: 30128
     weight: 10
     send_proxy_v2: true
