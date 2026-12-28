@@ -4,39 +4,39 @@
 # Claude Code hands the wrapper one argument: the command string, for Bash tool
 # calls, hooks, the status line and stdio MCP server startups alike. Only a Bash
 # tool call starts by sourcing a shell snapshot, and only those go into their
-# own systemd scope, so a test run or dev server is charged to its own 6G cap
-# instead of the pane claude lives in.
+# conversation's systemd scope (agent-scope), so a test run or dev server is
+# charged to that scope's 6G cap instead of the pane claude lives in.
 set -uo pipefail
 SUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/playbooks/files/devvm/claude-command-scope"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fails=0 runs=0
 check() { runs=$((runs+1)); if [[ "$1" == "$2" ]]; then echo "  ok   $3"; else echo "  FAIL $3"; echo "       want: $2"; echo "       got:  $1"; fails=$((fails+1)); fi; }
 
-# A systemd-run that records how it was called and then runs the command, and a
-# "user shell" that says which shell ran the string.
+# An agent-scope that records how it was called and then runs the command, and
+# a "user shell" that says which shell ran the string.
 mkdir -p "$T/bin" "$T/run"
-cat > "$T/bin/systemd-run" <<'SR'
+cat > "$T/bin/agent-scope" <<'SR'
 #!/usr/bin/env bash
 echo "$*" > "$SR_LOG"
-while [[ "$1" != "--" ]]; do shift; done; shift
+shift 2
 exec "$@"
 SR
 cat > "$T/usershell" <<'US'
 #!/usr/bin/env bash
 [[ "$1" == "-c" ]] && { echo "usershell"; exec bash -c "$2"; }
 US
-chmod +x "$T/bin/systemd-run" "$T/usershell"
+chmod +x "$T/bin/agent-scope" "$T/usershell"
 : > "$T/run/bus"   # stands in for the socket; the wrapper tests with -e
 export SR_LOG="$T/sr.log" PATH="$T/bin:$PATH" SHELL="$T/usershell"
 
 # A snapshot named for neither bash nor zsh falls back to the user's $SHELL.
 snap="source /home/x/.claude/shell-snapshots/snapshot-other-1-a.sh 2>/dev/null || true && eval 'echo hi'"
 
-echo "== a Bash tool call runs in its own scope, under the user's shell =="
+echo "== a Bash tool call runs in its conversation's scope, under the user's shell =="
 rm -f "$SR_LOG"
-out="$(XDG_RUNTIME_DIR="$T/run" "$SUT" "$snap")"
+out="$(XDG_RUNTIME_DIR="$T/run" CLAUDE_CODE_SESSION_ID=s1 "$SUT" "$snap")"
 check "$out" $'usershell\nhi' "the command ran under the user's shell"
-check "$(cat "$SR_LOG" 2>/dev/null)" "--user --scope --quiet --collect -p IOWeight=50 -- $T/usershell -c $snap" "through systemd-run --user --scope"
+check "$(cat "$SR_LOG" 2>/dev/null)" "claude-s1 $$ $T/usershell -c $snap" "through agent-scope, named for the session, held by the caller"
 
 echo "== the snapshot's shell runs it, whatever \$SHELL says =="
 # CLAUDE_CODE_SHELL=/bin/bash (managed-settings.json) makes Claude write a
@@ -57,20 +57,20 @@ echo "== a hook is not scoped and runs under bash =="
 rm -f "$SR_LOG"
 out="$(XDG_RUNTIME_DIR="$T/run" "$SUT" 'echo "$0"')"
 check "$out" "bash" "a hook runs under bash -c"
-check "$(cat "$SR_LOG" 2>/dev/null || echo none)" "none" "and never touches systemd-run"
+check "$(cat "$SR_LOG" 2>/dev/null || echo none)" "none" "and never touches agent-scope"
 
 echo "== with no user bus, a Bash tool call still runs =="
 rm -f "$SR_LOG"
 out="$(XDG_RUNTIME_DIR="$T/nothere" "$SUT" "$snap")"
 check "$out" $'usershell\nhi' "it runs under the user's shell without a scope"
-check "$(cat "$SR_LOG" 2>/dev/null || echo none)" "none" "and does not try systemd-run"
+check "$(cat "$SR_LOG" 2>/dev/null || echo none)" "none" "and does not try agent-scope"
 
 echo "== with XDG_RUNTIME_DIR unset, the user's own runtime dir is used =="
 if [[ -e "/run/user/$(id -u)/bus" ]]; then
   rm -f "$SR_LOG"
   out="$(env -u XDG_RUNTIME_DIR "$SUT" "source /x/.claude/shell-snapshots/snapshot-other-1-a.sh 2>/dev/null || true && eval 'echo \$XDG_RUNTIME_DIR'")"
   check "$out" $'usershell\n'"/run/user/$(id -u)" "the scoped command sees the defaulted runtime dir"
-  check "$(test -s "$SR_LOG" && echo scoped || echo none)" "scoped" "and went through systemd-run"
+  check "$(test -s "$SR_LOG" && echo scoped || echo none)" "scoped" "and went through agent-scope"
 else
   echo "  skip no user manager for this uid"
 fi

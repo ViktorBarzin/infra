@@ -50,7 +50,7 @@ The kernel's auto model for this disk is `rrandiops=370 wrandiops=378`. With the
 |---|---|---|
 | `system.slice` | 200 | `50-devvm-priority.conf` |
 | a person's tmux pane, other user processes | 100 | systemd default |
-| an agent's command scope | 50 | `claude-command-scope`, `agent-shell` (`-p IOWeight=50`) |
+| an agent's conversation scope (`claude-<session>.scope`, `pi-<session>.scope`) | 50 | `agent-scope`, which `claude-command-scope` and `agent-shell` call (`-p IOWeight=50`) |
 | `docker.slice` | 50 | `docker.slice.j2` |
 
 iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights.
@@ -110,16 +110,9 @@ Only read-only scanners are eligible: a process in `user.slice` or in a T3 unit 
 
 Builds, test runs, Python, git, docker and the claude process itself are never stopped. They get the clamp. A scan can be repeated or narrowed at no cost; an interrupted build loses work, and 17% of Bash calls run longer than 10 s as normal work.
 
-How much is stopped depends on where the scanner runs:
+What is stopped: the scanner, plus its `xargs` parent if it has one in the same cgroup, so an `xargs` cannot start its next batch. A cgroup is never stopped whole. An agent's Bash commands share one scope per conversation (`agent-scope`; `multi-tenancy.md`, "Conversation scopes") with that conversation's other commands, a pane scope holds claude and tmux, and a T3 unit holds the T3 server and all of that user's agents.
 
-| Where | What is stopped |
-|---|---|
-| A Bash tool scope (`app.slice/run-u<N>.scope`) holding only shells, scanners and text tools | The whole scope, so an `xargs` cannot start its next batch |
-| A Bash tool scope that also holds something else (make, npm, python) | The scanner, plus its `xargs` parent if it has one |
-| Anywhere else, such as the built-in Grep tool's `ugrep` in the pane scope | The scanner alone; the pane scope also holds claude and tmux |
-| A T3 unit | The scanner, plus its `xargs` parent if it has one. The unit also holds the T3 server and all of that user's agents, so it is never stopped whole |
-
-SIGTERM first, then SIGKILL 2 s later: through `cgroup.kill` for a whole scope, or per pid after checking the pid has not been reused.
+SIGTERM first, then SIGKILL 2 s later, per pid, after checking the pid has not been reused.
 
 ### Stopping a T3 thread
 
@@ -151,7 +144,7 @@ Before the signal, the guard appends a note to the command's output: for a Bash 
 Every decision is one journald line from `devvm-io-guard.service`, as `key=value` pairs. The lines do not contain the service name, so filter on Loki's `unit` label rather than with `|=`:
 
 ```
-action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=scope:run-u5001.scope read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
+action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=pids:123 read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
 ```
 
 `action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `stop-session-requested`/`would-stop-session`, `stop-session`, `stop-session-failed` (with `err=timeout` when the stopper wrote nothing in 120 s), `no-session`, `release`/`would-release` (with `reason=latency`, `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. The stopper logs as `devvm-session-stop`. Across the cluster:

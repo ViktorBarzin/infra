@@ -1801,6 +1801,21 @@
     # pytest -q scripts/workstation/agent-hooks; node --test
     # scripts/workstation/agent-hooks/test_pi_extension.mjs. The set is listed
     # with find on the controller: a fileglob lookup can come back empty.
+    # agent-scope puts every Bash command of one agent conversation in one
+    # systemd scope (claude-<session>.scope, pi-<session>.scope), so the page
+    # cache those commands read stays in a live cgroup and a re-read counts as
+    # working set (docs/research/2026-12-27-devvm-disk/reads.md, section 3).
+    # claude-command-scope and agent-shell call it, so it goes in first.
+    # Tests: bash playbooks/files/devvm/agent-scope-test.sh
+    - name: Install agent-scope
+      ansible.builtin.copy:
+        src: files/devvm/agent-scope
+        dest: /usr/local/bin/agent-scope
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [agent-hooks, claude-command-scope]
+
     - name: List the agent hook files the repo carries
       ansible.builtin.find:
         paths: "{{ workstation_dir }}/agent-hooks"
@@ -2322,10 +2337,12 @@
       notify: reload systemd
 
     # The CLAUDE_CODE_SHELL_PREFIX that managed-settings.json sets for every
-    # user: each Bash command Claude runs gets its own systemd scope and 6G cap,
-    # so a test run that fills memory loses its own processes, not the
-    # conversation. It must be on the box before the setting that names it, or
-    # every Bash command would fail to start.
+    # user: the Bash commands Claude runs go into their conversation's systemd
+    # scope (agent-scope) and its 6G cap, so a test run that fills memory loses
+    # its own processes, not the conversation. It must be on the box before the
+    # setting that names it, or every Bash command would fail to start.
+    # Tests: bash playbooks/files/devvm/claude-command-scope-test.sh;
+    # bash tests/claude-command-scope/test.sh
     - name: Install claude-command-scope
       ansible.builtin.copy:
         src: files/devvm/claude-command-scope
@@ -2333,6 +2350,7 @@
         mode: "0755"
         owner: root
         group: root
+      tags: [claude-command-scope]
 
     # devpg starts a throwaway test Postgres with its data in RAM and fsync
     # off. A plain `docker run postgres` writes to an anonymous volume on the
@@ -4485,8 +4503,8 @@
 
     # iocost makes cgroup io.weight real under any scheduler: when the disk is
     # saturated, each cgroup gets a share in proportion to its weight. Weights:
-    # system.slice 200, a person's tmux pane 100, an agent's command scope 50
-    # (claude-command-scope and agent-shell pass -p IOWeight=50), docker.slice
+    # system.slice 200, a person's tmux pane 100, an agent's conversation scope
+    # 50 (agent-scope passes -p IOWeight=50), docker.slice
     # 50. Added after the 2026-12-27 agent IO stall; an A/B on this disk cut a
     # light reader's p95 from 597 ms to 219 ms with ten heavy jobs running.
     # Rollback: systemctl stop devvm-iocost (writes enable=0).

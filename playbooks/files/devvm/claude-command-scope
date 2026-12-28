@@ -7,10 +7,15 @@
 # test workers each sat under claude's ~0.5 GB, the largest was claude: seven
 # conversations between 2026-08-30 and 2026-09-25.
 #
-# So each command Claude runs gets its own systemd scope. The user scope drop-in
-# (/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives it its own 6G cap,
-# memory the command allocates or writes to tmpfs is charged there, and a
-# command that fills its scope loses its own processes, not the conversation.
+# So the commands Claude runs go into a systemd scope of their own, one per
+# conversation: agent-scope names it claude-<CLAUDE_CODE_SESSION_ID>.scope, the
+# first command creates it and later ones join it. The user scope drop-in
+# (/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives it a 6G cap, memory
+# the commands allocate or write to tmpfs is charged there, and a command that
+# fills the scope loses its own processes, not the conversation. One scope per
+# command, as until 2026-12-28, left the page cache those commands read charged
+# to cgroups that were already gone, where the kernel never treats a re-read as
+# working set; agent-scope explains it.
 #
 # Claude Code passes one argument, the command string, for Bash tool calls,
 # hooks, the status line and stdio MCP server startups alike. Only a Bash tool
@@ -77,12 +82,12 @@ case "$1" in
     # The user bus is in $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's
     # service starts claude without XDG_RUNTIME_DIR, and its commands went
     # uncapped until 2026-12-19. No user bus (no user manager) means no scope,
-    # but the command still runs.
+    # but the command still runs. $PPID is the claude process: the scope lives
+    # as long as it does. agent-scope also sets IOWeight=50, so iocost
+    # (devvm-iocost) serves a person's tmux pane (default 100) first.
     run_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-    if [ -e "$run_dir/bus" ] && command -v systemd-run >/dev/null 2>&1; then
-      # IOWeight=50: iocost (devvm-iocost) serves a person's tmux pane (default
-      # 100) before an agent's command when both want the disk.
-      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -p IOWeight=50 -- "$shell" -c "$1"
+    if [ -e "$run_dir/bus" ] && command -v agent-scope >/dev/null 2>&1; then
+      XDG_RUNTIME_DIR="$run_dir" exec agent-scope "${CLAUDE_CODE_SESSION_ID:+claude-$CLAUDE_CODE_SESSION_ID}" "$PPID" "$shell" -c "$1"
     fi
     exec "$shell" -c "$1"
     ;;
