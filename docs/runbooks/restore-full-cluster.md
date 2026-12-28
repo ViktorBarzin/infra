@@ -163,7 +163,10 @@ rsync -avP --delete /mnt/backup/pvc-data/$WEEK/$NAMESPACE/$PVC_NAME/ /mnt/restor
 umount /mnt/restore-temp
 lvchange -an pve/$LV_NAME
 
-# 8c. Repeat for all critical PVCs (prioritize: vaultwarden, vault, redis, nextcloud)
+# 8c. Repeat for all critical PVCs (prioritize: vaultwarden, vault, redis, nextcloud).
+#     Volumes daily-backup skips have no pvc-data copy (vault's audit volumes and
+#     Raft followers among them): restore-pvc-from-backup.md, "Not here", says
+#     where each one restores from.
 ```
 
 **Note on edge firewall restore**: the firewall is OPNsense (VM 100) since 2026-11-10. Its configuration is code in `playbooks/files/opnsense/`; rebuild it with `docs/runbooks/opnsense.md` (Rebuild from nothing). The daily `config.xml` copy is `/mnt/backup/opnsense/config-YYYYMMDD.xml`. There is no pfSense fallback: VM 101 was destroyed on 2026-12-15.

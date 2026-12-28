@@ -14,12 +14,13 @@
 #      nfs-mirror saturated the host's IO and leaked Proxmox CSI slots). If the
 #      lock is still busy after the wait, the night runs anyway and reports it:
 #      backups matter more than the overlap.
-#   0. Wait for the cluster API: /readyz every POLL seconds, API_TRIES times
-#      (20 min). Still not ready: skip the dumps, run the host steps.
+#   0. Wait for the cluster API: /readyz every API_POLL seconds, API_TRIES
+#      times (20 min). Still not ready: skip the dumps, run the host steps.
 #   1. DB and app dumps: every CronJob annotated
 #      backup.viktorbarzin.me/nightly-chain=daily (and =sunday on Sundays),
 #      started with `kubectl create job --from=cronjob/...`, at most
-#      DUMP_PARALLEL at a time, longest runs first. The CronJobs themselves are suspended; a Job
+#      DUMP_PARALLEL at a time, longest runs first, each Job checked every
+#      DUMP_POLL seconds. The CronJobs themselves are suspended; a Job
 #      created from a CronJob still updates its lastSuccessfulTime
 #      (kubernetes pkg/controller/cronjob/cronjob_controllerv2.go, checked for
 #      v1.35), so the *BackupStale alerts keep working. Most dumps land on
@@ -64,8 +65,12 @@ LOCK_TTL=${NIGHTLY_CHAIN_LOCK_TTL:-28800}      # 8 h, longer than a slow night
 LOCK_WAIT=${NIGHTLY_CHAIN_LOCK_WAIT:-7200}     # 2 h
 DUMP_PARALLEL=${NIGHTLY_CHAIN_DUMP_PARALLEL:-3}
 DUMP_TIMEOUT=${NIGHTLY_CHAIN_DUMP_TIMEOUT:-7200}
-POLL=${NIGHTLY_CHAIN_POLL:-30}
-API_TRIES=${NIGHTLY_CHAIN_API_TRIES:-41}       # 41 checks POLL apart: 20 min
+API_POLL=${NIGHTLY_CHAIN_API_POLL:-30}
+API_TRIES=${NIGHTLY_CHAIN_API_TRIES:-41}       # 41 checks API_POLL apart: 20 min
+# At 30 s a finished dump waited up to 30 s to be seen and its slot to free
+# (2026-12-28: the etcd dump ended 00:07:38 and was seen 00:08:25). A pass
+# reads at most DUMP_PARALLEL Jobs, so 5 s is under 1 request a second.
+DUMP_POLL=${NIGHTLY_CHAIN_DUMP_POLL:-5}
 START_TRIES=${NIGHTLY_CHAIN_START_TRIES:-5}
 RETRY_DELAY=${NIGHTLY_CHAIN_RETRY_DELAY:-180}   # 5 tries cover ~12 min of no API
 ANNOTATION=backup.viktorbarzin.me/nightly-chain
@@ -216,7 +221,7 @@ start_dump() {
 # be writing) or unstarted; only complete output is safe to copy. With no
 # dump list, DUMP_LIST_OK is 0 and every dump is unknown.
 # Each pass first settles the dumps that ended, then fills the freed slots
-# from the queue, longest first, and only then waits POLL seconds.
+# from the queue, longest first, and only then waits DUMP_POLL seconds.
 declare -A DUMP_RESULT=()
 DUMP_LIST_OK=0
 run_dumps() {
@@ -304,7 +309,7 @@ run_dumps() {
     done
     queue=("${next[@]}")
     if [ "${#running[@]}" -gt 0 ] || [ "${#queue[@]}" -gt 0 ]; then
-      sleep "$POLL"
+      sleep "$DUMP_POLL"
     fi
   done
   metric "nightly_chain_dumps_seconds $(($(date +%s) - t0))"
@@ -367,7 +372,8 @@ run_host_steps() {
   return "$rc"
 }
 
-# api_ready -> true once /readyz answers, checked API_TRIES times POLL apart.
+# api_ready -> true once /readyz answers, checked API_TRIES times API_POLL
+# apart. It keeps its own, longer poll so a down API is not asked every 5 s.
 # etcd shares the HDD with bulk IO and stays there by choice (2026-10-19,
 # docs/architecture/storage.md): its clients wait out slow spells. On
 # 2026-12-27 etcd timed out from 00:00:01 to 00:00:08, the one check at 00:00
@@ -379,7 +385,7 @@ api_ready() {
       [ "$try" -gt 1 ] && log "cluster API ready after $((try - 1)) failed checks"
       return 0
     fi
-    [ "$try" -lt "$API_TRIES" ] && sleep "$POLL"
+    [ "$try" -lt "$API_TRIES" ] && sleep "$API_POLL"
   done
   return 1
 }
@@ -414,7 +420,7 @@ main() {
     fi
     run_dumps || rc=1
   else
-    log "cluster API not ready after $API_TRIES checks ${POLL}s apart: skipping the dumps, running the host steps"
+    log "cluster API not ready after $API_TRIES checks ${API_POLL}s apart: skipping the dumps, running the host steps"
     metric "nightly_chain_api_up 0"
     rc=1
   fi

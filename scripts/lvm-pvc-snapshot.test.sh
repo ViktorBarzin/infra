@@ -31,7 +31,11 @@ echo "lvs \$*" >>"\$CALLS"
 case "\$*" in
   "pve/data"|"pve/$PVC"|"pve/$SNAP") exit 0 ;;
   "sas/data") exit 5 ;;
-  *"-o data_percent pve/data") echo "  \${DATA_PCT:-50.00}" ;;
+  # PRUNE_FREES=1: the pool is at DATA_PCT until a snapshot is removed, then
+  # at 50%, as the sas pool went from 9.93% free to about 19% on 2026-12-28.
+  *"-o data_percent pve/data")
+    if [ "\${PRUNE_FREES:-0}" = 1 ] && grep -q '^lvremove' "\$CALLS"; then echo "  50.00"
+    else echo "  \${DATA_PCT:-50.00}"; fi ;;
   *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" "$CACHE" "$WS" "$RENO" "$MEM" ;;
   *"-o lv_active pve/$PVC") echo "  \${LV_ACTIVE:-}" ;;
   # The node's VM holds the LV open for the first OPEN_POLLS polls, as it did
@@ -110,7 +114,7 @@ line() { grep -n -E "$1" "$CALLS" | head -1 | cut -d: -f1; }
 out=$(run snapshot </dev/null)
 grep -q "^lvcreate -s -kn -n ${PVC}_snap_[0-9_]* pve/$PVC$" "$CALLS" \
   && ok "the snapshot is created as before" || bad "lvcreate: $(grep lvcreate "$CALLS") $out"
-snap_new=$(grep -o "${PVC}_snap_[0-9_]*" "$CALLS" | head -1)
+snap_new=$(grep "^lvcreate" "$CALLS" | grep -o "${PVC}_snap_[0-9_]*" | head -1)
 made=$(line "^lvcreate -s -kn -n $snap_new ")
 off=$(line "^lvchange --setautoactivation n pve/$snap_new$")
 [ -n "$off" ] && [ -n "$made" ] && [ "$made" -lt "$off" ] \
@@ -144,6 +148,19 @@ grep -q -P "^failed\tpve\t$PVC\t-$" "$INV" && ok "inventory: a failed snapshot i
 out=$(DATA_PCT=95.00 run snapshot </dev/null)
 grep -q -P "^nospace\tpve\t$PVC\t-$" "$INV" && ok "inventory: a full pool lists its volumes as nospace" || bad "inventory with full pool: $(cat "$INV") $out"
 [ "$(tail -1 <<<"$out")" = "rc=1" ] && ok "a full pool still fails the run" || bad "full pool rc: $out"
+
+# Prune first: on 2026-12-28 the sas pool had 9.93% free, the run skipped
+# the VG (6 volumes without a snapshot) and only then pruned, which freed
+# about 9 points. The expired snapshot goes before the space check, so the
+# freed space counts.
+out=$(DATA_PCT=90.07 PRUNE_FREES=1 run snapshot </dev/null)
+grep -q -P "^snap\tpve\t$PVC\t" "$INV" && ok "space freed by the prune counts: the VG is snapshotted" \
+  || bad "VG skipped though the prune freed space: $(cat "$INV") $out"
+gone=$(line "^lvremove -f pve/$SNAP$")
+made=$(line "^lvcreate -s ")
+[ -n "$gone" ] && [ -n "$made" ] && [ "$gone" -lt "$made" ] \
+  && ok "expired snapshots are pruned before new ones are made" || bad "prune order: $(grep -E 'lvremove|lvcreate' "$CALLS")"
+[ "$(tail -1 <<<"$out")" = "rc=0" ] && ok "a pool the prune freed is a clean run" || bad "prune-freed rc: $out"
 
 # A run that dies before it finishes leaves no inventory, so daily-backup
 # cannot mistake the previous run's for this one's.

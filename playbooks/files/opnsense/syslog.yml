@@ -12,9 +12,8 @@ local:
   maxpreserve: 7
   maxfilesize: 1024
 log_rule_descriptions: '1'
-targets:
-- address: 10.0.20.200
-  port: 30514
-  transport: udp4
-  log_types:
-  - filter
+# Extra destinations beside Alloy (tasks/opnsense/syslog.yml adds Alloy itself).
+# pfSense also sent the filter log to the cluster CrowdSec NodePort 10.0.20.200:30514.
+# No agent ever read a line from it, and the port went with the per-node CrowdSec
+# agents on 2026-12-28; the box's own CrowdSec agent reads its filter log.
+targets: []

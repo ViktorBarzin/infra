@@ -122,6 +122,13 @@ scripts/opnsense-verify --host 10.0.10.1 --profile production
 The tasks prune objects that are not in the YAML, so a run resets the pools
 and frontends to the declared state. `--check --diff` lists what would change.
 
+Timeouts: each mail frontend sets `client_timeout_ms: 3600000` (OPNsense field
+`tuning_timeoutClient`) and each backend `server_timeout_ms: 3600000`, so an
+idle IMAP session (IDLE) lives up to an hour. A frontend without
+`client_timeout_ms` gets HAProxy's default `timeout client 30s`, which cut every
+IMAP IDLE session after 30 seconds until 2026-12-28. Postfix ends idle SMTP
+sessions itself after 300 seconds.
+
 ## Validation
 
 ```sh

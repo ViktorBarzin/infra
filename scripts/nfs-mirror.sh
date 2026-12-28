@@ -194,6 +194,15 @@ EXCLUDES=(
     # once. Viktor's call: do not back these up. Covers the Synology leg too.
     --exclude='/servarr/downloads/stremio/'
 
+    # ---- Lidarr music library and soulseek downloads: never backed up (2026-12-28) ----
+    # Re-downloadable through Lidarr. Viktor's call: do not back them up
+    # (5,374 MiB and 1,653 MiB on sda that day). Lidarr's database, config and
+    # Backups/ in /servarr/lidarr/ are still mirrored. Covers the Synology leg
+    # too. The copies already on sda and the Synology stay until deleted by
+    # hand: see the correction above.
+    --exclude='/servarr/lidarr/music/'
+    --exclude='/servarr/lidarr/soulseek/'
+
     # ---- bite-to-watch camera video: live-only, never backed up (2026-12-13) ----
     # Every frame of the Child's meals for 90 days, deleted by the app's nightly
     # sweep (stacks/bite-to-watch). Viktor's call: no backup. The landmark files

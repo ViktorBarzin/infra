@@ -59,6 +59,7 @@ EOF
   cat > "$bin/date" <<EOF
 #!/bin/bash
 [ "\${1:-}" = "+%d" ] && { echo "\$FAKE_DAY"; exit 0; }
+[ "\${1:-}" = "+%Y-%m" ] && { echo "\$FAKE_MONTH"; exit 0; }
 exec "$REAL_DATE" "\$@"
 EOF
   cat > "$bin/nfs-changes-take" <<'EOF'
@@ -69,7 +70,8 @@ EOF
 }
 
 # fixture <dir>: sda, NFS, NFS-SSD and a Synology that already holds last
-# night's state. New tonight: two manifest files on sda (300 + 500 bytes), a
+# night's state, including this week's pvc-data/2026-52/ and this month's
+# (2026-12) full passes. New tonight: two manifest files on sda (300 + 500 bytes), a
 # dated cloud-buckets directory with one moved object (already on the Synology
 # under current/) and one new 100-byte object, and Immich files on both NFS
 # roots (700 bytes, 1100 bytes).
@@ -78,8 +80,10 @@ fixture() {
   mkbin "$t"
   s="$t/remote/volume1/Backup/Viki"
   mkdir -p "$t/sda/pvc-data/2026-52/ns/pvc" "$t/sda/cloud-buckets/current" "$t/sda/cloud-buckets/2026-12-26" \
-           "$t/nfs/immich/upload" "$t/nfs-ssd/immich/thumbs" "$t/state" \
-           "$s/pve-backup/cloud-buckets/current" "$s/nfs" "$s/nfs-ssd"
+           "$t/nfs/immich/upload" "$t/nfs-ssd/immich/thumbs" "$t/state" "$t/offsite-state" \
+           "$s/pve-backup/cloud-buckets/current" "$s/pve-backup/pvc-data/2026-52" "$s/nfs" "$s/nfs-ssd"
+  echo 2026-12 > "$t/offsite-state/full-month.sda"
+  echo 2026-12 > "$t/offsite-state/full-month.nfs"
   head -c 300 /dev/urandom > "$t/sda/pvc-data/2026-52/ns/pvc/a"
   head -c 500 /dev/urandom > "$t/sda/pvc-data/2026-52/ns/pvc/b"
   printf 'pvc-data/2026-52/ns/pvc/a\npvc-data/2026-52/ns/pvc/b\n' > "$t/sda/.changed-files"
@@ -92,10 +96,13 @@ fixture() {
     "$t/nfs/immich/upload/gone.jpg" "$t/nfs/other/x" > "$t/sda/.nfs-changes.log"
 }
 
-# run <dir> <day> [VAR=value ...]: run the script once; rc in <dir>/rc.
+# run <dir> <day> [VAR=value ...]: run the script once; rc in <dir>/rc, the
+# metrics it pushed in <dir>/push.
 run() {
   local t="$1" day="$2"; shift 2
-  env PATH="$t/bin:$PATH" FAKE_REMOTE="$t/remote" FAKE_PUSH="$t/push" FAKE_DAY="$day" \
+  rm -f "$t/push" "$t/push.args"
+  env PATH="$t/bin:$PATH" FAKE_REMOTE="$t/remote" FAKE_PUSH="$t/push" FAKE_DAY="$day" FAKE_MONTH=2026-12 \
+    OFFSITE_STATE_DIR="$t/offsite-state" \
     OFFSITE_BACKUP_ROOT="$t/sda" OFFSITE_NFS_ROOT="$t/nfs" OFFSITE_NFS_SSD_ROOT="$t/nfs-ssd" \
     NFS_MIRROR_STATE="$t/state" NFS_MIRROR_LOCKFILE="$t/state/mirror.lock" OFFSITE_LOCKFILE="$t/state/lock" OFFSITE_NFS_PENDING="$t/state/pending" \
     NFS_CHANGES_TAKE="$t/bin/nfs-changes-take" "$@" \
@@ -151,13 +158,98 @@ T="$WORK/preseed"; fixture "$T"; run "$T" 15 FAKE_RSYNC_FAIL=cloud-buckets/2026-
 check "preseed fail: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
 check "preseed fail: leg marked failed" '[ "$(leg "$T" failed preseed)" = 1 ] && [ "$(metric "$T/push" offsite_sync_failed_legs)" = 1 ]'
 
-# 4. Full mode (days 1-7) covers the three full legs.
-T="$WORK/full"; fixture "$T"; run "$T" 03
+# 4. Full mode (no full pass yet this month) covers the three full legs.
+T="$WORK/full"; fixture "$T"; echo 2026-11 > "$T/offsite-state/full-month.sda"; echo 2026-11 > "$T/offsite-state/full-month.nfs"
+run "$T" 03
 check "full: exits 0" '[ "$(cat "$T/rc")" = 0 ]'
 check "full: sda full sent manifest and bucket files" '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(leg "$T" files_transferred sda_full)" -ge 2 ]'
 check "full: Immich full legs sent 700 and 1100 bytes" \
   '[ "$(leg "$T" literal_bytes nfs_full)" = 700 ] && [ "$(leg "$T" literal_bytes nfs_ssd_full)" = 1100 ]'
 check "full: incremental legs did not run" '[ "$(leg "$T" ran sda_incremental)" = 0 ]'
+
+check "full: both month markers moved to 2026-12" \
+  '[ "$(cat "$T/offsite-state/full-month.sda")" = 2026-12 ] && [ "$(cat "$T/offsite-state/full-month.nfs")" = 2026-12 ]'
+# Until 2026-12-28 every night of days 1-7 walked everything (42-51 min).
+# Once a pass succeeded this month, the next night is incremental.
+run "$T" 04
+check "full: the night after a successful full pass is incremental" \
+  '[ "$(leg "$T" ran sda_full)" = 0 ] && [ "$(leg "$T" ran nfs_full)" = 0 ] && [ "$(cat "$T/rc")" = 0 ]'
+
+# 4b. A failed full pass keeps its month marker, so the next night tries
+# again, also after day 7.
+T="$WORK/full-fail"; fixture "$T"; echo 2026-11 > "$T/offsite-state/full-month.sda"
+run "$T" 01 FAKE_RSYNC_FAIL=--delete
+check "full fail: exits 1, sda marker not moved" \
+  '[ "$(cat "$T/rc")" = 1 ] && [ "$(cat "$T/offsite-state/full-month.sda")" = 2026-11 ]'
+run "$T" 09
+check "full fail: retried on day 9, marker moved" \
+  '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && [ "$(cat "$T/offsite-state/full-month.sda")" = 2026-12 ]'
+check "full fail: the Immich legs keep their own marker and did not rerun" '[ "$(leg "$T" ran nfs_full)" = 0 ]'
+
+# 4c. No marker (first night after this change): the full pass is due.
+T="$WORK/no-marker"; fixture "$T"; rm "$T/offsite-state/full-month.sda"
+run "$T" 20
+check "no marker: full pass, marker written" \
+  '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(cat "$T/offsite-state/full-month.sda")" = 2026-12 ]'
+
+# New week. daily-backup's first run of a week starts pvc-data/<week>/ as
+# hard links into last week's (rsync --link-dest) and lists only what it
+# wrote. Until 2026-12-28 that night walked all of /mnt/backup with -H
+# (2,205 s, 3.12M entries) to rebuild those links on the Synology.
+# week_fixture <dir>: sda holds 2026-51 and the new 2026-52 (file "same" a
+# link into 2026-51, "chg" rewritten this week, a, b and chg listed); the
+# Synology holds 2026-51.
+week_fixture() {
+  local t="$1" s="$1/remote/volume1/Backup/Viki/pve-backup/pvc-data"
+  fixture "$t"
+  rmdir "$s/2026-52"
+  mkdir -p "$t/sda/pvc-data/2026-51/ns/pvc" "$s/2026-51/ns/pvc"
+  head -c 6000 /dev/urandom > "$t/sda/pvc-data/2026-51/ns/pvc/same"
+  ln "$t/sda/pvc-data/2026-51/ns/pvc/same" "$t/sda/pvc-data/2026-52/ns/pvc/same"
+  cp -p "$t/sda/pvc-data/2026-51/ns/pvc/same" "$s/2026-51/ns/pvc/same"
+  echo last-week > "$t/sda/pvc-data/2026-51/ns/pvc/chg"
+  cp -p "$t/sda/pvc-data/2026-51/ns/pvc/chg" "$s/2026-51/ns/pvc/chg"
+  echo this-week-new > "$t/sda/pvc-data/2026-52/ns/pvc/chg"
+  echo pvc-data/2026-52/ns/pvc/chg >> "$t/sda/.changed-files"
+}
+syn() { echo "$1/remote/volume1/Backup/Viki/pve-backup/pvc-data/$2"; }
+
+T="$WORK/week"; week_fixture "$T"
+mkdir -p "$(syn "$T" 2026-52.prelink)/junk"   # left by a killed run
+run "$T" 28
+check "week: exits 0, no full walk, incremental sent only a, b and chg" \
+  '[ "$(cat "$T/rc")" = 0 ] && [ "$(leg "$T" ran sda_full)" = 0 ] && [ "$(leg "$T" literal_bytes sda_incremental)" = 814 ]'
+check "week: a file rewritten this week leaves last week's linked copy alone" \
+  '[ "$(cat "$(syn "$T" 2026-52)/ns/pvc/chg")" = this-week-new ] && [ "$(cat "$(syn "$T" 2026-51)/ns/pvc/chg")" = last-week ]'
+check "week: the new week on the Synology links last week's file" \
+  '[ "$(syn "$T" 2026-52)/ns/pvc/same" -ef "$(syn "$T" 2026-51)/ns/pvc/same" ]'
+check "week: the new files are there, no temp folder left" \
+  '[ -f "$(syn "$T" 2026-52)/ns/pvc/b" ] && [ ! -e "$(syn "$T" 2026-52.prelink)" ] && [ ! -e "$(syn "$T" 2026-52)/junk" ]'
+check "week: no full walk requested" '[ ! -e "$T/sda/.force-full-sync" ]'
+run "$T" 29
+check "week: the next night does not link again" '! grep -q "linking pvc-data" "$T/out" && [ "$(cat "$T/rc")" = 0 ]'
+
+# Last week missing on the Synology: linking is impossible, walk everything.
+T="$WORK/week-noprev"; week_fixture "$T"; rm -rf "$(syn "$T" 2026-51)"
+run "$T" 28
+check "week, no previous on the Synology: full walk rebuilds the link" \
+  '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(syn "$T" 2026-52)/ns/pvc/same" -ef "$(syn "$T" 2026-51)/ns/pvc/same" ] && [ ! -e "$T/sda/.force-full-sync" ]'
+
+# Last week still has queued changes (a failed night): its Synology copy is
+# stale, so a link would carry the stale version. Walk everything.
+T="$WORK/week-queued"; week_fixture "$T"; echo pvc-data/2026-51/ns/pvc/same >> "$T/sda/.changed-files"
+run "$T" 28
+check "week, last week still queued: full walk" '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(cat "$T/rc")" = 0 ]'
+
+# A failed link falls back to a full walk, which keeps its flag until it
+# succeeds.
+T="$WORK/week-cpfail"; week_fixture "$T"; printf '#!/bin/bash\n[[ "$*" == *.prelink* ]] && exit 1\nexec %s "$@"\n' "$(command -v cp)" > "$T/bin/cp"; chmod +x "$T/bin/cp"
+run "$T" 28 FAKE_RSYNC_FAIL=--delete
+check "week, failed link and failed walk: flag kept for the next night" \
+  '[ "$(cat "$T/rc")" = 1 ] && [ "$(leg "$T" failed prelink)" = 1 ] && [ -e "$T/sda/.force-full-sync" ]'
+run "$T" 29
+check "week, failed link: the next night walks everything and clears the flag" \
+  '[ "$(leg "$T" ran sda_full)" = 1 ] && [ "$(cat "$T/rc")" = 0 ] && [ ! -e "$T/sda/.force-full-sync" ]'
 
 # 5. Synology unreachable: no timestamp, not even 0; status 1.
 T="$WORK/ssh"; fixture "$T"; run "$T" 15 FAKE_SSH_RC=255
@@ -199,7 +291,7 @@ T="$WORK/batch"; batch_fixture "$T"
 run "$T" 15 OFFSITE_MIRROR_BATCH=1 FAKE_APPEND="$T/sda/.changed-files"
 s="$T/remote/volume1/Backup/Viki/pve-backup"
 check "batch preserves donor and link" '[ "$s/claude-sessions-backup/a" -ef "$s/claude-sessions-backup/b" ]'
-check "batch leaves volume copies alone" '[ ! -e "$s/pvc-data" ] && grep -q "^pvc-data/" "$T/sda/.changed-files"'
+check "batch leaves volume copies alone" '[ ! -e "$s/pvc-data/2026-52/ns" ] && grep -q "^pvc-data/" "$T/sda/.changed-files"'
 check "batch leaves concurrent appends pending" 'grep -q "^t3-state/arrived" "$T/sda/.changed-files"'
 check "batch never clears Immich or reports a complete night" '[ -s "$T/sda/.nfs-changes.log" ] && [ ! -f "$T/sda/.last-offsite-sync" ] && [ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
 check "batch only removes confirmed paths" '! grep -q "^claude-sessions-backup/" "$T/sda/.changed-files"'
@@ -220,7 +312,7 @@ run "$T" 15
 check "reconstruction restores links and clears flag" '[ "$(leg "$T" ran sda_full)" = 1 ] && [ ! -e "$T/sda/.force-full-sync" ]'
 T="$WORK/batch-full"; batch_fixture "$T"; touch "$T/sda/.force-full-sync"
 run "$T" 15 OFFSITE_MIRROR_BATCH=1
-check "batch cannot start a full pass or remove the flag" '[ -f "$T/sda/.force-full-sync" ] && [ -s "$T/sda/.changed-files" ] && [ ! -e "$T/remote/volume1/Backup/Viki/pve-backup/pvc-data" ]'
+check "batch cannot start a full pass or remove the flag" '[ -f "$T/sda/.force-full-sync" ] && [ -s "$T/sda/.changed-files" ] && [ ! -e "$T/remote/volume1/Backup/Viki/pve-backup/pvc-data/2026-52/ns" ]'
 
 # A writer that rewrites the queue instead of appending makes the
 # acknowledgement refuse. The night must still report its failure.

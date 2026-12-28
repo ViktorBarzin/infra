@@ -184,7 +184,7 @@ flowchart LR
     subgraph "claude-agent-service (K8s)"
         B --> C["POST /hooks/forgejo<br/>HMAC-verified + gated"]
         C -->|repo free| G[Dispatch fixer run]
-        C -->|repo busy| T["fixer-tick CronJob<br/>drains the queue"]
+        C -->|repo busy| T["fixer tick in the service<br/>drains the queue when the run ends"]
         T --> G
         G --> H[issue-responder agent]
         H --> I[Investigate / Implement]
@@ -216,7 +216,7 @@ flowchart LR
 | Component | Location | Purpose |
 |-----------|----------|---------|
 | Forgejo webhook | `viktor/infra` -> `POST /hooks/forgejo` | Fires on the `broken` label; signature-verified, gated, dispatches a fixer run |
-| fixer-tick CronJob | `stacks/claude-agent-service` | Drains queued `broken` issues and follows pushed commits through CI |
+| Fixer ticks | `stacks/claude-agent-service` (`app/fixer/loop.py`, `FIXER_LOOP_ENABLED=1`) | Drains queued `broken` issues and follows pushed commits through CI. A tick runs in the service when a fixer run ends, when the webhook dispatches and when ConfigMap `woodpecker/infra-last-applied` changes (an infra apply), plus a sweep every 10 min while a run is in flight and every 60 min otherwise. `FixerLoopStale` fires after 3 h without a tick that worked. The `fixer-tick` CronJob did this every 10 min until 2026-12-28 |
 | Issue Responder | `.claude/agents/issue-responder.md` | Reads issue, classifies, investigates, fixes or escalates |
 | tv Watcher | `stacks/tv/watcher.tf` | `ROLE=watcher` pod (tv ADR-0044). Watches every Feed of the Tier 1 TV Channels through the Edges: the hand-picked ones, the curated F1-group Channels all the time, and F1 Live from 60 minutes before an F1 session to 30 minutes after it (a calendar gate, tv plan 2026-11-01-f1-channels-build). When one has had no smooth Feed for 10 minutes it posts one line to `#alerts` and files `broken` + `channel-source`, one open issue per Channel (`[channel-source: <slug>]`); F1 Live with no Feed 30 minutes before a session gets the same. When one has had fewer than 2 clean Feeds for 24 hours (thin) it files a `thin:` issue on the same labels with no Slack line, asking for more sources. Health card at `https://tv.viktorbarzin.me/admin/channels` |
 | tv daily source probe | `stacks/tv/main.tf` (Worker env) | Worker job `source_probe`, 06:00 UTC. Asks each switched-off extractor's upstream whether it answers in the shape the extractor reads, and files `broken` + `channel-source` titled `<site> answers again [source-site: <site>]` when one starts to; one open issue per site, none again within 7 days of a close. Replaced, with the Watcher's calendar gate, the hourly tv source guard CronJob (retired 2026-11) |
