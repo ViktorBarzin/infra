@@ -278,7 +278,7 @@ resource "kubernetes_config_map" "mailserver_config" {
     # +10 takes a fully authenticated mail (about -3) past add_header (6),
     # so it is filed in Junk. force_actions.conf caps it there: a wrong hit
     # is recoverable from Junk, a reject is not.
-    "composites.conf"   = <<-EOF
+    "composites.conf" = <<-EOF
     BRAND_DISPLAY_SPOOF {
       expression = "BRAND_IN_FROM_NAME & !BRAND_OWN_DOMAIN";
       score = 10.0;
@@ -297,8 +297,8 @@ resource "kubernetes_config_map" "mailserver_config" {
     extended_spam_headers = true;
     use = ["authentication-results"];
     EOF
-    "brand_names.map"   = file("${path.module}/extra/rspamd/brand_names.map")
-    "brand_domains.map" = file("${path.module}/extra/rspamd/brand_domains.map")
+    "brand_names.map"     = file("${path.module}/extra/rspamd/brand_names.map")
+    "brand_domains.map"   = file("${path.module}/extra/rspamd/brand_domains.map")
     # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
     # a listed domain). Mounted straight into /etc/rspamd/local.d/maps.d:
     # docker-mailserver copies only override.d, and an override.d
