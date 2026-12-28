@@ -130,7 +130,7 @@ class Route(unittest.TestCase):
 
     def test_a_public_repo_always_goes_to_github(self):
         gh = FakeGitHub(private=set())
-        self.assertEqual(self.route(gh, "app-kit", minutes=5000), "hosted")
+        self.assertEqual(self.route(gh, "app-stack", minutes=5000), "hosted")
         self.assertEqual(gh.dispatched, [("build.yml", "master", "ubuntu-latest")])
         self.assertEqual(self.started, [])
 

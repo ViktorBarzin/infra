@@ -1,4 +1,4 @@
-# Telemetry for jobs (infra ADR-0041, app-kit ADR-0002,
+# Telemetry for jobs (infra ADR-0041, app-stack ADR-0002,
 # docs/runbooks/product-analytics.md). The server sends Product events to the
 # Event pipeline in rybbit; the module reads the Write key through secret_env
 # (main.tf). The GlitchTip DSNs come from the module itself (error_reports,

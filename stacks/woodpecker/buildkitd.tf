@@ -9,7 +9,7 @@
 # push. A workflow uses it when GitHub dispatched it with runner=homelab:
 # setup-buildx-action with driver remote and endpoint
 # tcp://buildkitd.woodpecker.svc.cluster.local:1234, and no cache-from or
-# cache-to (app-kit's template/.github/workflows/build.yml). Runs on GitHub's
+# cache-to (app-stack's template/.github/workflows/build.yml). Runs on GitHub's
 # runners keep type=gha. When this daemon is down those builds fail and
 # BuildkitdDown fires; there is no fallback to Docker-in-Docker by design.
 #

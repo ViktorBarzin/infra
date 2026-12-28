@@ -1,6 +1,6 @@
 // Renovate self-hosted (global) config for the stacks/renovate "renovate-apps"
 // CronJob: dependency updates for first-party app repos on the default app
-// stack (docs/adr/0001-default-app-stack.md in app-kit, "Delivery" row).
+// stack (docs/adr/0001-default-app-stack.md in app-stack, "Delivery" row).
 // Written 2026-10-16 against Renovate 44.115.9 source. The infra job's config
 // is config.js next to this file; the two jobs share the renovate-bot account
 // and the wrapper, and nothing else.
@@ -142,7 +142,7 @@ module.exports = {
   packageRules: [
     {
       description:
-        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-kit ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
+        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-stack ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
       registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],
