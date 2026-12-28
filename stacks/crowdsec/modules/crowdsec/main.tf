@@ -2371,6 +2371,16 @@ resource "kubernetes_role_binding" "blocklist_import" {
 
 # Custom ResourceQuota for CrowdSec — needs more than default 1-cluster quota
 # because it runs DaemonSet agents (1 per worker node) + 3 LAPI replicas + web UI
+#
+# limits.memory sizing (2026-12-28, KubeQuotaAlmostFull at 98%): steady state is
+# 15808Mi = 6 agents x 1Gi + 4 appsec x 1Gi + 3 LAPI x 1Gi + crowdsec-agent-logs
+# 1Gi + 6 firewall bouncers x 128Mi + journals 256Mi + mirrors, reconciler, web.
+# The 14-day max was 14528Mi until k8s-node6 (+1Gi agent, +128Mi bouncer) and
+# crowdsec-agent-logs (+1Gi) arrived the same day. 16Gi then left 576Mi: too
+# little for a LAPI rolling-update surge pod (1Gi) or a seventh node. 20Gi keeps
+# steady state near 77% with room for one LAPI surge, the 04:00 blocklist-import
+# Job (256Mi LimitRange default) and one more node. Revisit (lower it) once the
+# per-node DaemonSet is folded into crowdsec-agent-logs, which frees ~6Gi.
 resource "kubernetes_resource_quota" "crowdsec" {
   metadata {
     name      = "crowdsec-quota"
@@ -2380,7 +2390,7 @@ resource "kubernetes_resource_quota" "crowdsec" {
     hard = {
       "requests.cpu"    = "4"
       "requests.memory" = "8Gi"
-      "limits.memory"   = "16Gi"
+      "limits.memory"   = "20Gi"
       pods              = "30"
     }
   }
