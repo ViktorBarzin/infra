@@ -1887,8 +1887,8 @@ resource "kubernetes_cron_job_v1" "roundcube-backup" {
 #
 # Implementation: kubectl exec into the mailserver pod because the
 # Maildir lives on a RWO encrypted PVC; a sibling CronJob would fail to
-# attach the volume while the mailserver pod holds it. Pattern mirrors
-# the `nextcloud-watchdog` in stacks/nextcloud/main.tf.
+# attach the volume while the mailserver pod holds it. Pattern: a
+# ServiceAccount whose Role allows pods/exec, used by a kubectl CronJob.
 # =============================================================================
 resource "kubernetes_service_account" "spam_retention" {
   metadata {

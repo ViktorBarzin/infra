@@ -150,7 +150,7 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | metrics-server | chart | APIService Available; node metrics for every Ready node; pod metrics served |
 | monitoring | chart | Prometheus ready, rules healthy, over 95% of targets up, 25-week-old sample queryable; Alertmanager cluster ready; Grafana database ok; Loki ready, ingesting, recent logs queryable, ruler loaded; Alloy on every node, configs loaded, no dropped entries. Read-only: nothing restarts prometheus-server |
 | myprotein-watch | app | full only: the `myprotein-watch` price check Job completes (CronJobs only; it posts only deals not announced before) |
-| nextcloud | chart | `status.php` installed, not in maintenance, no pending DB upgrade; login page 200; WebDAV 401; watchdog succeeded within the hour |
+| nextcloud | chart | `status.php` installed, not in maintenance, no pending DB upgrade; login page 200; WebDAV 401 |
 | nfs-csi | chart | controller and node plugin converged; every node registers the driver; kubelet volume stats flow; full only: provision, write, read on a second pod, delete a 1Gi volume on `verify-nfs` |
 | nvidia | gpu | `nvidia.com/gpu` allocatable 100; ClusterPolicy ready with the time-slicing config; driver, device plugin, DCGM converged; validator init containers passed; test pod runs `nvidia-smi` and CUDA vectorAdd; every GPU pod running; one inference each on llama-swap (chat completion, using the loaded model), Immich ML (`/predict`) and Frigate (detector inference speed); DCGM metrics fresh; exporters up |
 | payslip-ingest | app | full only: `payslip-freshness-export` Job completes (its alpine image runs nowhere else) and its push reaches Prometheus |
