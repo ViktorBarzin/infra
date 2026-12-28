@@ -14,6 +14,10 @@
 
 locals {
   ghcr_private_namespaces = [
+    # ci-route: PRIVATE ghcr.io/viktorbarzin/ci-route, built from infra by
+    # GHA (infra's packages are private by default) and rolled by
+    # first-party-deploy. The namespace runs only the ci-route pod.
+    "ci-route",
     # browser-bridge: PRIVATE ghcr.io/viktorbarzin/browser-bridge, built by
     # GHA and rolled by Woodpecker (ADR-0002). A private package cannot use
     # the node-side pull-through cache, which cannot authenticate, so the

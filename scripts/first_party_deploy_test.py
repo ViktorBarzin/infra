@@ -62,6 +62,7 @@ def run(env_vars):
 
 class SingleContainerApps(unittest.TestCase):
     CASES = {
+        "ci-route": ("ci-route", "ci-route", "ci-route", "ci-route"),
         "excalidraw": ("excalidraw", "excalidraw", "excalidraw", "excalidraw-library"),
         "k8s-portal": ("k8s-portal", "k8s-portal", "portal", "k8s-portal"),
         "pages-publish": ("pages-publish", "pages-publish", "pages-publish", "pages-publish"),

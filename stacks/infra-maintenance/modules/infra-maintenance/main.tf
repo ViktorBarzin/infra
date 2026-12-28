@@ -82,13 +82,13 @@ module "nfs_etcd_backup_host" {
 # per week.
 #
 # docs/runbooks/restore-etcd.md already describes this job as daily, so the
-# schedule now matches the runbook. Retention was and stays 30 days, set by the
-# find -mtime +30 in the backup-manage container below.
+# schedule now matches the runbook. Retention was 30 days until 2026-12-28 and
+# is 7 days since (Viktor): 30 days had grown to 74 files and 25 GB, and a
+# restore uses the newest snapshot. Set by the find -mtime +6 in the
+# backup-manage container below.
 #
-# Cost of the change: ~30 snapshots retained instead of ~5, at 540-580 MB each,
-# so /srv/nfs/etcd-backup grows from ~2.8 GB to ~17 GB. It had 861 GB free when
-# this was measured. The extra write is ~570 MB/day against the ~24 GB/day that
-# VM 200's disk already writes, so it does not move the IOPS picture.
+# The extra write of a daily snapshot (~150 MB gzip+age since 2026-12-26) is
+# small against the ~24 GB/day that VM 200's disk already writes.
 #
 # Encrypted with age since 2026-12-26. The API server has no encryption
 # provider, so every Secret, the Vault unseal key included, is plain text
@@ -99,7 +99,7 @@ module "nfs_etcd_backup_host" {
 # The plaintext lives only in a memory-backed emptyDir: it never reaches NFS,
 # and writing it to k8s-master's disk would compete with etcd's own WAL.
 # The plaintext etcd-snapshot-*.db files written before that day age out
-# with the same 30-day rule.
+# with the same 7-day rule.
 #
 # Compressed with gzip before age since the evening of 2026-12-26
 # (etcd-snapshot-*.db.gz.age). Encrypted data does not compress, and the
@@ -260,10 +260,11 @@ resource "kubernetes_cron_job_v1" "backup-etcd" {
                 mv "$part" "/backup/$name"
                 echo "Backup done: $name ($_snap_bytes bytes)"
 
-                # 30-day retention: the gzip+age snapshots, the age-only ones
-                # of 2026-12-26, the plaintext ones written before that day,
-                # and temp files a killed run left.
-                find /backup -type f -mtime +30 \( -name 'etcd-snapshot-*.db' -o -name 'etcd-snapshot-*.db.age' -o -name 'etcd-snapshot-*.db.gz.age' -o -name '.etcd-snapshot-*.part' \) -exec rm -- '{}' \;
+                # 7-day retention (-mtime +6 is 7 days old or more): the
+                # gzip+age snapshots, the age-only ones of 2026-12-26, the
+                # plaintext ones written before that day, and temp files a
+                # killed run left.
+                find /backup -type f -mtime +6 \( -name 'etcd-snapshot-*.db' -o -name 'etcd-snapshot-*.db.age' -o -name 'etcd-snapshot-*.db.gz.age' -o -name '.etcd-snapshot-*.part' \) -exec rm -- '{}' \;
 
                 # Push metrics to Pushgateway
                 wget -qO- --post-data "backup_output_bytes $_out_bytes

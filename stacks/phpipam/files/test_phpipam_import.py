@@ -1048,6 +1048,13 @@ class RegistryFetchFailedTests(unittest.TestCase):
         pi.sync_ptrs(tech, {"1.168.192.in-addr.arpa"}, "1.168.192.in-addr.arpa", {}, add_only=True)
         self.assertEqual(tech.calls, [])
 
+    def test_a_new_reverse_zone_joins_the_catalog(self):
+        """Only catalog members reach the replicas, so a zone created outside it is served by the primary alone."""
+        tech = FakeTech()
+        pi.sync_ptrs(tech, set(), "8.168.192.in-addr.arpa", {})
+        self.assertEqual(tech.calls[0], ("/api/zones/create", {
+            "zone": "8.168.192.in-addr.arpa", "type": "Primary", "catalog": "catalog.invalid"}))
+
     def test_ptr_pass_deletes_when_the_fetch_worked(self):
         tech = FakeTech({"57.1.168.192.in-addr.arpa": {"emil-laptop.viktorbarzin.lan"}})
         pi.sync_ptrs(tech, {"1.168.192.in-addr.arpa"}, "1.168.192.in-addr.arpa", {})
