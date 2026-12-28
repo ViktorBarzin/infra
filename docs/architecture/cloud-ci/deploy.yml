@@ -17,18 +17,18 @@
 when:
   - event: manual
 
-steps:
-  - name: check-vars
-    image: alpine:3.22@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8
-    commands:
-      - "[ -n \"$IMAGE_TAG\" ] || (echo 'IMAGE_TAG not set — refusing to deploy'; exit 1)"
+# No clone: the deploy step only runs kubectl against the cluster, so the
+# repo checkout (one pod per deploy) is never read.
+skip_clone: true
 
+steps:
   - name: deploy
     # Pinned by digest: this step runs as ci-deploy-cloud, which can patch
     # Deployments in the cloud namespace (stacks/woodpecker/repo-accounts.tf).
     # bitnami publishes only `latest`; Renovate bumps the digest.
     image: bitnami/kubectl:latest@sha256:26837860fa038ce221416ee0fd211a0ee300f67e24e88faecca0423088400b99
     commands:
+      - "[ -n \"$IMAGE_TAG\" ] || (echo 'IMAGE_TAG not set — refusing to deploy'; exit 1)"
       # A block scalar: Woodpecker substitutes ${IMAGE_TAG} before parsing,
       # and on a push it is empty, which would break a plain scalar's YAML.
       - |

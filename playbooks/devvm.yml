@@ -1175,8 +1175,25 @@
         mode: "0755"
       check_mode: false
 
+    # The download runs only while the unpacked binary is missing, which is a
+    # fresh box or a new version (a new folder). With the archive already on
+    # disk, get_url would hash the whole file on every run to compare it with
+    # the checksum, and the devvm's small page cache made that a read from the
+    # shared disk each time (docs/research/2026-12-27-devvm-disk/reads.md).
+    # A real download is still checked against the pinned checksum. The stat
+    # skips its own checksum for the same reason. The other pinned tools
+    # below follow this pattern.
+    - name: Look for the unpacked bun
+      tags: [bun]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/bun/{{ devvm_bun_version }}/bun-linux-x64/bun"
+        get_checksum: false
+        get_mime: false
+      register: devvm_bun_unpacked
+
     - name: Download bun
       tags: [bun]
+      when: not devvm_bun_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ devvm_bun_version }}/bun-linux-x64.zip"
         dest: "/usr/local/lib/bun/{{ devvm_bun_version }}/bun-linux-x64.zip"
@@ -1230,8 +1247,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked bd
+      tags: [bd]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/bd/{{ devvm_bd_version }}/bd"
+        get_checksum: false
+        get_mime: false
+      register: devvm_bd_unpacked
+
     - name: Download bd
       tags: [bd]
+      when: not devvm_bd_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/gastownhall/beads/releases/download/v{{ devvm_bd_version }}/beads_{{ devvm_bd_version }}_linux_amd64.tar.gz"
         dest: "/usr/local/lib/bd/{{ devvm_bd_version }}/beads_linux_amd64.tar.gz"
@@ -1308,8 +1334,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked helm
+      tags: [helm]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/helm/{{ devvm_helm_version }}/linux-amd64/helm"
+        get_checksum: false
+        get_mime: false
+      register: devvm_helm_unpacked
+
     - name: Download helm
       tags: [helm]
+      when: not devvm_helm_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://get.helm.sh/helm-v{{ devvm_helm_version }}-linux-amd64.tar.gz"
         dest: "/usr/local/lib/helm/{{ devvm_helm_version }}/helm-linux-amd64.tar.gz"
@@ -1353,6 +1388,9 @@
     - name: Look for the tooling already installed
       ansible.builtin.stat:
         path: "/usr/local/bin/{{ item }}"
+        # stat hashes the whole file by default: 120 MB for these two.
+        get_checksum: false
+        get_mime: false
       loop: [kubelogin, terragrunt]
       register: tooling_stat
       check_mode: false
@@ -1416,8 +1454,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked age
+      tags: [age]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/age/{{ devvm_age_version }}/age/age-keygen"
+        get_checksum: false
+        get_mime: false
+      register: devvm_age_unpacked
+
     - name: Download age
       tags: [age]
+      when: not devvm_age_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/FiloSottile/age/releases/download/v{{ devvm_age_version }}/age-v{{ devvm_age_version }}-linux-amd64.tar.gz"
         dest: "/usr/local/lib/age/{{ devvm_age_version }}/age-linux-amd64.tar.gz"
@@ -1454,8 +1501,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked fj
+      tags: [fj]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+        get_checksum: false
+        get_mime: false
+      register: devvm_fj_unpacked
+
     - name: Download fj
       tags: [fj]
+      when: not devvm_fj_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
         dest: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
@@ -1494,8 +1550,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked OpenTofu
+      tags: [tofu]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu"
+        get_checksum: false
+        get_mime: false
+      register: devvm_tofu_unpacked
+
     - name: Download OpenTofu
       tags: [tofu]
+      when: not devvm_tofu_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/opentofu/opentofu/releases/download/v{{ devvm_tofu_version }}/tofu_{{ devvm_tofu_version }}_linux_amd64.zip"
         dest: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu_linux_amd64.zip"
@@ -1642,6 +1707,18 @@
       # In check mode the directories above are only pretended into existence.
       when: not ansible_check_mode
 
+    # The two downloads below are only inputs to tasks guarded by `creates`, so
+    # they run only while that task would (see "Look for the unpacked bun").
+    - name: Look for rcodesign and the Rust toolchain
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        get_checksum: false
+        get_mime: false
+      loop:
+        - /opt/ios-rig/bin/rcodesign
+        - /opt/ios-rig/rust/cargo/bin/cargo
+      register: ios_rig_built
+
     - name: Download rcodesign
       ansible.builtin.get_url:
         url: "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F{{ ios_rig_rcodesign_version }}/apple-codesign-{{ ios_rig_rcodesign_version }}-x86_64-unknown-linux-musl.tar.gz"
@@ -1649,7 +1726,9 @@
         checksum: "sha256:{{ ios_rig_rcodesign_sha256 }}"
         mode: "0644"
       # In check mode the directories above are only pretended into existence.
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - not ios_rig_built.results[0].stat.exists
 
     - name: Install rcodesign
       ansible.builtin.unarchive:
@@ -1667,7 +1746,9 @@
         checksum: "sha256:{{ ios_rig_rustup_sha256 }}"
         mode: "0755"
       # In check mode the directories above are only pretended into existence.
-      when: not ansible_check_mode
+      when:
+        - not ansible_check_mode
+        - not ios_rig_built.results[1].stat.exists
 
     - name: Install the Rust toolchain for wdasign
       ansible.builtin.command:
@@ -3171,8 +3252,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked uv
+      tags: [session-viewer]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv"
+        get_checksum: false
+        get_mime: false
+      register: devvm_uv_unpacked
+
     - name: Download uv
       tags: [session-viewer]
+      when: not devvm_uv_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/astral-sh/uv/releases/download/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
         dest: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
@@ -3291,8 +3381,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked Langfuse Codex plugin
+      tags: [session-viewer]
+      ansible.builtin.stat:
+        path: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}/dist/index.mjs"
+        get_checksum: false
+        get_mime: false
+      register: devvm_langfuse_codex_plugin_unpacked
+
     - name: Download the Langfuse Codex plugin
       tags: [session-viewer]
+      when: not devvm_langfuse_codex_plugin_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://registry.npmjs.org/@langfuse/codex-observability-plugin/-/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
         dest: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
@@ -4362,9 +4461,13 @@
       changed_when: false
       check_mode: false
 
+    # get_checksum: false here and below: stat hashes the whole file by
+    # default, which for a swap file means reading all of it.
     - name: Check the target swap file
       ansible.builtin.stat:
         path: "{{ devvm_swap_target.path }}"
+        get_checksum: false
+        get_mime: false
       register: devvm_swap_target_stat
 
     # One task, not four: a swap file is usable only once allocated AND
@@ -4426,6 +4529,8 @@
     - name: Re-check the target swap file
       ansible.builtin.stat:
         path: "{{ devvm_swap_target.path }}"
+        get_checksum: false
+        get_mime: false
       register: devvm_swap_target_now
 
     # Retire superseded areas, only when they hold nothing AND the target has
@@ -5307,8 +5412,17 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked promtail
+      tags: [promtail]
+      ansible.builtin.stat:
+        path: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64"
+        get_checksum: false
+        get_mime: false
+      register: devvm_promtail_unpacked
+
     - name: Download promtail
       tags: [promtail]
+      when: not devvm_promtail_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/grafana/loki/releases/download/v{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
         dest: "/usr/local/lib/promtail/{{ devvm_promtail_version }}/promtail-linux-amd64.zip"
@@ -6731,7 +6845,15 @@
         mode: "0755"
       check_mode: false
 
+    - name: Look for the unpacked agentmd
+      ansible.builtin.stat:
+        path: "/usr/local/lib/agentmd/{{ devvm_agentmd_version }}/agentmd"
+        get_checksum: false
+        get_mime: false
+      register: devvm_agentmd_unpacked
+
     - name: Download agentmd
+      when: not devvm_agentmd_unpacked.stat.exists
       ansible.builtin.get_url:
         url: "https://github.com/ViktorBarzin/agentmd/releases/download/{{ devvm_agentmd_version }}/agentmd_{{ devvm_agentmd_version | regex_replace('^v', '') }}_linux_amd64.tar.gz"
         dest: "/usr/local/lib/agentmd/{{ devvm_agentmd_version }}/agentmd.tar.gz"
