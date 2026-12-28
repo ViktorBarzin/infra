@@ -156,7 +156,7 @@ locals {
 
   # One entry per worker. `generation` is bumped to rebuild a worker (new VM,
   # new bootstrap token); see the runbook first. `roles` are the role labels
-  # below. k8s-node2..5 keep the VMID, addresses and MAC of the Ubuntu VMs they
+  # below. Each worker keeps the VMID, addresses and MAC of the Ubuntu VM it
   # replaced, so every list keyed on them still holds.
   workers = {
     "k8s-node2" = {
@@ -179,6 +179,16 @@ locals {
       roles      = ["gateway"]
       generation = 1
     }
+    "k8s-node4" = {
+      vmid       = 204
+      ipv4       = "10.0.20.104"
+      ipv6       = "2001:470:5a7f:20::104"
+      mac        = "BC:24:11:61:66:27"
+      cores      = 8
+      memory_mb  = 32768
+      roles      = ["gateway", "ci", "image"]
+      generation = 1
+    }
     "k8s-node5" = {
       vmid       = 205
       ipv4       = "10.0.20.105"
@@ -188,16 +198,6 @@ locals {
       memory_mb  = 32768
       roles      = ["gateway", "ci"]
       generation = 1
-    }
-    "k8s-node6" = {
-      vmid       = 206
-      ipv4       = "10.0.20.106"
-      ipv6       = "2001:470:5a7f:20::106"
-      mac        = "BC:24:11:F1:A7:06"
-      cores      = 8
-      memory_mb  = 16384
-      roles      = []
-      generation = 7
     }
   }
 
@@ -766,7 +766,7 @@ resource "proxmox_virtual_environment_vm" "worker" {
   # /vms/<id> ACLs when it destroys the VM, so a rebuild would lose them.
   # No `tags`: create_vm checks tag rights on /vms/<id> without looking at the
   # pool (PVE::GuestHelpers::assert_tag_permissions), so a tagged create gets
-  # 403 (/vms/206, VM.Config.Options) from a pool-scoped token.
+  # 403 (/vms/<id>, VM.Config.Options) from a pool-scoped token.
   pool_id = "k8s-flatcar-workers"
 
   on_boot = true

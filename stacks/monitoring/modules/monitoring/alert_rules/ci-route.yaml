@@ -4,9 +4,9 @@ groups:
     # repo's GitHub workflows when the Forgejo system webhook reports a push.
     # Its /metrics is scraped through the Service (job
     # kubernetes-service-endpoints). Every counter starts at zero when the
-    # pod starts, so the rules use increase() over a window. While
-    # ci_route_dry_run is 1 the service dispatches nothing and the relay
-    # pipelines build, so a failure here costs no build yet.
+    # pod starts, so the rules use increase() over a window. Since the
+    # cut-over of 2026-12-28 no relay pipeline is left, so a failure here
+    # is a push that builds nothing.
     # Runbook: docs/runbooks/ci-route.md
     rules:
       - alert: CIRouteDown

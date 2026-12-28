@@ -18,25 +18,23 @@ completion (GHA run → Woodpecker deploy → `rollout status`) and fix failures
 verify via live state, not the checkmark.
 
 **The fleet pattern (every owned app):** Forgejo `viktor/<repo>` (canonical)
-push-mirrors (`sync_on_commit`) → GitHub `ViktorBarzin/<repo>` → the repo's
-`.woodpecker/build.yml` (push to master) runs `ci-route --request build.yml`,
-which starts infra's `.woodpecker/ci-route.yml` → it dispatches GHA
+push-mirrors (`sync_on_commit`) → GitHub `ViktorBarzin/<repo>`, and Forgejo's
+system webhook tells the ci-route service (`stacks/ci-route`,
+`docs/runbooks/ci-route.md`) → once the mirror has the commit it dispatches GHA
 `.github/workflows/build.yml` (committed on Forgejo, mirrors over; no `on.push`,
 only `workflow_dispatch` with input `runner`) on GitHub's runners, or on
 one-shot homelab runners when the private minutes are used up
-(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). The
-ci-route service (`stacks/ci-route`, `docs/runbooks/ci-route.md`) is replacing
-the relay: one Forgejo webhook, opt-in `stacks/ci-route/repos.txt`, per-repo
-`.ci-route.yml`. It runs as a dry run beside the relays until its cut-over,
-so keep the relay step for now and also add a new repo to `repos.txt`. On a
+(`docs/architecture/ci-cd.md`, "ci-route"). Only repos listed in
+`stacks/ci-route/repos.txt` build: a new repo joins with one line there. A
+listed repo builds `build.yml` on each push to its default branch; anything
+else (another workflow, tags, path filters, other branches) goes in the
+repo's `.ci-route.yml`, never in an `on.push`. On a
 homelab runner the work folder and Docker-in-Docker's data sit in memory
 emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
 4Gi each), so a step name change in `.woodpecker/gha-runner.yml` (`run-jobs`,
 `docker`) must change that policy too. Feature
-branches mirror but build/deploy nothing — the safety valve. A new workflow
-gets a route step in `.woodpecker/build.yml`, never an `on.push`, and a new
-repo's Woodpecker id goes into `woodpecker_api_token` in
-`stacks/woodpecker/main.tf`. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to
+branches mirror but build/deploy nothing unless `.ci-route.yml` names them,
+the safety valve. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to
 CANONICAL Forgejo (GHA secret `FORGEJO_GIT_TOKEN` = write:repository PAT) + bakes
 `VERSION` → `buildx` `linux/amd64` `provenance:false` (single-manifest, dodges
 the orphaned-index-children class) → push `ghcr.io/viktorbarzin/<name>:<sha8>` +

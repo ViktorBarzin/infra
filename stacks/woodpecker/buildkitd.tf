@@ -193,8 +193,9 @@ resource "kubernetes_service_v1" "buildkitd" {
   }
 }
 
-# Only the run-jobs step of infra's GitHub-mirror registration (Woodpecker
-# repo 1), which is the gha-runner pipeline's runner, reaches buildkitd.
+# Only the run-jobs step of the Woodpecker repos that run the gha-runner
+# pipeline (local.gha_runner_repo_ids in gha_runner_scratch.tf) reaches
+# buildkitd.
 # Every repo's pipelines run in this namespace, contributors' included, and
 # none of them should get a privileged builder or write into the shared cache.
 resource "kubernetes_network_policy_v1" "buildkitd" {
@@ -211,8 +212,12 @@ resource "kubernetes_network_policy_v1" "buildkitd" {
       from {
         pod_selector {
           match_labels = {
-            "woodpecker-ci.org/repo-id" = "1"
-            "woodpecker-ci.org/step"    = "run-jobs"
+            "woodpecker-ci.org/step" = "run-jobs"
+          }
+          match_expressions {
+            key      = "woodpecker-ci.org/repo-id"
+            operator = "In"
+            values   = local.gha_runner_repo_ids
           }
         }
       }

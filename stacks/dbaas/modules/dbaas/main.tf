@@ -1385,7 +1385,7 @@ variable "pg_active_cluster" {
 # 1 while data was copied in, 3 (one primary, two replicas) from the cutover on.
 # 2 since 2026-11-03 (was 3). On one physical host and one disk array a third
 # copy adds a full set of WAL and checkpoint writes but no protection against a
-# host or array failure; the nightly dumps cover that. Two keeps second-scale
+# host or array failure; the dumps and the WAL archive cover that. Two keeps second-scale
 # switchovers during node reboots and drains. The third instance had also been
 # silently broken since ~2026-11-02 (stuck on an old timeline, see the
 # CNPGReplicaWalReceiverDown alert), so the cluster was effectively two already.
@@ -2437,9 +2437,13 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
     name      = "postgresql-backup"
     namespace = kubernetes_namespace.dbaas.metadata[0].name
     # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
+    # this schedule: "sunday" means every night that is a Sunday (UTC). Weekly
+    # since 2026-12-28 (plan docs/plans/2026-12-26-postgres-wal-archive.md,
+    # step 8): the WAL archive and the Wednesday base backup (wal_archive.tf)
+    # cover the days between, and the weekly pg-restore-test checks them.
+    # Viktor switched before the planned 3 passing tests, after 1.
     annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
+      "backup.viktorbarzin.me/nightly-chain" = "sunday"
     }
   }
   spec {
@@ -2591,14 +2595,10 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out.part"
                   fi
                 done
-                # Rotate. Every dump keeps retention_days. wrongmove keeps
-                # wrongmove_retention_days instead: its dump is about 4 GB a night
-                # (57.6 GB of the 82 GB at 14 days), and the pg-cluster-v18 WAL
-                # archive gives 14 days of point-in-time restore (Viktor, 2026-12-26).
-                # Top-level dump_*.sql.gz are the old full dumps, which stop being
-                # written on 2026-11-03 and age out.
-                retention_days=14
-                wrongmove_retention_days=7
+                # Rotate. Every dump keeps retention_days: 28 days, four weekly
+                # dumps. Top-level dump_*.sql.gz are the old full dumps, which
+                # stop being written on 2026-11-03 and age out.
+                retention_days=28
                 cd /backup
                 find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +$retention_days -delete
                 find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +$retention_days -delete
@@ -2606,7 +2606,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 # A database's dumps are pruned only on a night it dumped, so a
                 # failed or empty dump never costs its last good one. A directory
                 # whose database is gone is pruned as before, unless the list came
-                # back empty. Same retention_days for Cloud's nightly dumps.
+                # back empty. Same retention_days for Cloud's weekly dumps.
                 for dir in /backup/per-db/* /backup/cloud-per-db/*; do
                   [ -d "$dir" ] || continue
                   db=$${dir##*/}
@@ -2616,9 +2616,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                          echo "  $db: no good dump tonight, older dumps kept"; continue
                        fi ;;
                   esac
-                  days=$retention_days
-                  [ "$dir" = /backup/per-db/wrongmove ] && days=$wrongmove_retention_days
-                  find "$dir" -name "dump_*.dump*" -type f -mtime +$days -delete
+                  find "$dir" -name "dump_*.dump*" -type f -mtime +$retention_days -delete
                 done
                 # Cloud's on-demand dumps expire by age alone.
                 find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete

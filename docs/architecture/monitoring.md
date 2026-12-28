@@ -926,14 +926,14 @@ chosen so the ambiguous case is rare, and the alert description asks the reader
 to settle it with one query.
 
 #### Backup Alerts
-- **PostgreSQLBackupStale**: >36h since last backup
+- **PostgreSQLBackupStale**: >8d since last backup (weekly since 2026-12-28)
 - **MySQLBackupStale**: >36h since last backup
 - **EtcdBackupStale**: >8d since last backup
 - **VaultBackupStale**: >8d since last backup
 - **VaultwardenBackupStale**: >8d since last backup
 - **RedisBackupStale**: >8d since last backup
 - **ClickHouseBackupStale** / **DoltBackupStale**: >36h since the last verified backup (`backup_last_success_timestamp` from Pushgateway, pushed only after the job's restore check passes); `...NeverRun` fires if the series has been absent for 48h
-- **PostgresBackupPushStale**: >36h since `postgresql-backup` (which absorbed the per-db job on 2026-11-03) or `immich-postgresql-backup` last pushed `backup_last_success_timestamp` (one alert per job, warning); **PostgresBackupNeverPushed** fires if one of the two series has been absent for 48h
+- **PostgresBackupPushStale**: >8d (both dumps weekly since 2026-12-28) since `postgresql-backup` (which absorbed the per-db job on 2026-11-03) or `immich-postgresql-backup` last pushed `backup_last_success_timestamp` (one alert per job, warning); **PostgresBackupNeverPushed** fires if one of the two series has been absent for 48h
 - **PrometheusBackupStale**: >32d since last backup
 - **VaultwardenIntegrityFail**: Backup integrity check failed
 

@@ -389,18 +389,17 @@ locals {
     "slack_webhook"     = ["1", "82", "621"]     # ViktorBarzin/infra, viktor/infra, viktor/gha-runner
     "slack-webhook-url" = ["2", "6", "87", "88"] # Website, webhook-handler, audiobook-search, insta2spotify
     "dockerhub-token"   = ["77"]                 # viktor/claude-memory
-    # CI routing (docs/architecture/ci-cd.md, "Routing builds through
-    # Woodpecker"). github_ci_token is a copy of secret/viktor github_pat,
-    # read only by infra's ci-route and gha-runner pipelines. Each migrated
-    # repo gets woodpecker_api_token, to ask infra to route its pushes.
-    # viktor/gha-runner (621) holds it too: the ci-route service starts the
-    # gha-runner pipeline there, never in infra (docs/architecture/ci-cd.md,
-    # "ci-route").
+    # CI routing (docs/architecture/ci-cd.md, "ci-route"). github_ci_token
+    # is a copy of secret/viktor github_pat, read only by infra's ci-route
+    # and gha-runner pipelines. The ci-route service starts the gha-runner
+    # pipeline in viktor/gha-runner (621), never in infra.
     "github_ci_token" = ["1", "621"] # ViktorBarzin/infra, viktor/gha-runner
-    # infra, and every repo moved by ci/route/migrate.py (Woodpecker ids;
-    # names: GET /api/repos/<id>). 7 is immovika/realestate-crawler, whose
-    # .woodpecker/build.yml routes its web/ builds.
-    "woodpecker_api_token" = ["1", "2", "4", "6", "7", "9", "10", "78", "79", "87", "88", "121", "165", "167", "200", "201", "202", "203", "204", "205", "206", "207", "209", "210", "211", "212", "245", "278", "279", "312", "345", "378", "444", "445", "478", "511", "512", "545", "546", "547", "580", "581", "582", "583", "584", "585", "586", "587", "588", "589", "590", "591", "592", "614", "615", "616", "617", "618", "619", "620", "622"]
+    # infra's .woodpecker/ci-route.yml pipeline (repo 1) and the two
+    # GitHub-only repos whose relay .woodpecker/build.yml still starts it,
+    # ViktorBarzin/infra-onboarding (79) and ViktorBarzin/council-complaints
+    # (585). Every other repo builds through the ci-route service since
+    # 2026-12-28 and holds no copy.
+    "woodpecker_api_token" = ["1", "79", "585"]
   }
   # The trailing newline matters: the sync's `while read` drops a last line
   # without one, which kept the last pair (slack_webhook for repo 82) from

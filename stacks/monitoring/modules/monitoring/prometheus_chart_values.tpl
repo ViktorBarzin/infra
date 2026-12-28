@@ -1094,7 +1094,8 @@ serverFiles:
           # send_later_.+ is the send-later service's (stacks/mailserver send_later.tf):
           # heartbeat, queue size and failed messages, read by the Send Later alert group.
           # chess_coach_.+ is Chess Coach's (stacks/chess-coach): chess.com requests from
-          # its jobs pod and its queue series.
+          # its jobs pod, its queue series and its reminder pushes, read by the Chess
+          # Coach alert group.
           # NB the realtime_* and tasks_ops_total names are the tasks app's (TypeScript
           # build); listed by full name because realtime_ is a generic prefix.
           # NB kube_cronjob_spec_suspend is required by RenovateNotSucceeding (quiet

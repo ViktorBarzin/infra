@@ -2,7 +2,7 @@
 
 A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
 
-Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. The general workers move to it one at a time; each keeps the VMID, addresses and MAC of the Ubuntu VM it replaces. `k8s-node6` (VMID 206) is the pilot. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
+Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
 | Disk | Storage | Holds |
 |---|---|---|
@@ -101,7 +101,7 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 - **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
 - **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
 
-## Measured on k8s-node6 (2026-12-28)
+## Measured on the pilot k8s-node6 (2026-12-28)
 
 | Event | Time |
 |---|---|

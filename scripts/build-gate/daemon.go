@@ -385,7 +385,7 @@ func releaseAll(pinDir string, log func(string)) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	n, err := freezer{root: cgroupRoot}.ThawAll()
+	n, err := newFreezer(cgroupRoot).ThawAll()
 	log(fmt.Sprintf("build-gate: event=fail-open thawed=%d", n))
 	return err
 }

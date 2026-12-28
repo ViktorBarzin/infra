@@ -255,6 +255,9 @@ locals {
 
   max_volume_attachments = "20"
 
+  # A node listed here must exist: the labels below and the ghost-reconcile
+  # NODES map, which 500'd on a missing 206.conf after the first k8s-node6 was
+  # destroyed 2026-07-18, both read it.
   k8s_nodes = {
     "k8s-master" = { vmid = 200, proxmox_node = "pve" }
     "k8s-node1"  = { vmid = 201, proxmox_node = "pve" }
@@ -262,12 +265,6 @@ locals {
     "k8s-node3"  = { vmid = 203, proxmox_node = "pve" }
     "k8s-node4"  = { vmid = 204, proxmox_node = "pve" }
     "k8s-node5"  = { vmid = 205, proxmox_node = "pve" }
-    # The Flatcar pilot (stacks/k8s-flatcar-workers), a new VM on VMID 206.
-    # The earlier k8s-node6 on 206 was destroyed 2026-07-18 (post-mortem
-    # 2026-07-18-sofia-power-outage-unclean-shutdown.md). A node listed here
-    # must exist: the labels below and the ghost-reconcile NODES map, which
-    # 500'd on a missing 206.conf back then, both read it.
-    "k8s-node6" = { vmid = 206, proxmox_node = "pve" }
   }
 }
 

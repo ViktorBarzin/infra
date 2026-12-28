@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -37,11 +38,17 @@ const (
 
 // freezer holds and thaws processes under a cgroup v2 mount.
 type freezer struct {
-	root string // /sys/fs/cgroup
+	root  string // /sys/fs/cgroup
+	mu    sync.Mutex
+	holds map[int]string // waiter pid -> its hold directory
+}
+
+func newFreezer(root string) *freezer {
+	return &freezer{root: root, holds: map[int]string{}}
 }
 
 // cgroupOf is the cgroup v2 path of pid, relative to the mount.
-func (f freezer) cgroupOf(pid int) (string, error) {
+func (f *freezer) cgroupOf(pid int) (string, error) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
 	if err != nil {
 		return "", err
@@ -86,14 +93,16 @@ func write(path, value string) error {
 }
 
 // Hold freezes pid and the processes it started that share its cgroup.
-func (f freezer) Hold(pid int) error {
+func (f *freezer) Hold(pid int) error {
 	cg, err := f.cgroupOf(pid)
 	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(filepath.Base(cg), holdPrefix) {
+	if f.frozen(cg) {
 		return nil // already held
 	}
+	// A thawed hold that could not be removed is an ordinary cgroup now: a
+	// process born in it is held in a new hold below it.
 	dir := filepath.Join(f.root, cg, holdPrefix+strconv.Itoa(pid))
 	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
@@ -106,6 +115,9 @@ func (f freezer) Hold(pid int) error {
 		_ = os.Remove(dir)
 		return err
 	}
+	f.mu.Lock()
+	f.holds[pid] = dir
+	f.mu.Unlock()
 	// pid is frozen now and forks nothing more. Children it started before
 	// the move follow; a few rounds catch the ones they started meanwhile.
 	for round := 0; round < 4; round++ {
@@ -125,9 +137,14 @@ func (f freezer) Hold(pid int) error {
 }
 
 // Held is true while pid sits in a frozen hold.
-func (f freezer) Held(pid int) bool {
+func (f *freezer) Held(pid int) bool {
 	cg, err := f.cgroupOf(pid)
-	if err != nil || !strings.HasPrefix(filepath.Base(cg), holdPrefix) {
+	return err == nil && f.frozen(cg)
+}
+
+// frozen is true for a hold cgroup whose freeze is on.
+func (f *freezer) frozen(cg string) bool {
+	if !strings.HasPrefix(filepath.Base(cg), holdPrefix) {
 		return false
 	}
 	b, err := os.ReadFile(filepath.Join(f.root, cg, "cgroup.freeze"))
@@ -135,29 +152,51 @@ func (f freezer) Held(pid int) bool {
 }
 
 // Resume thaws pid's hold, if it has one, and removes it.
-func (f freezer) Resume(pid int) error {
+func (f *freezer) Resume(pid int) error {
 	cg, err := f.cgroupOf(pid)
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(filepath.Base(cg), holdPrefix) {
+	f.mu.Lock()
+	delete(f.holds, pid)
+	f.mu.Unlock()
+	if !f.frozen(cg) {
 		return nil // never held
 	}
 	return f.thaw(filepath.Join(f.root, cg))
 }
 
-// thaw unfreezes a hold, moves its processes back to the parent and removes
-// it. A process that cannot move back stays in the thawed hold, which is
-// still inside its scope.
-func (f freezer) thaw(dir string) error {
-	if err := write(filepath.Join(dir, "cgroup.freeze"), "0"); err != nil {
-		return err
+// Drop removes the hold of a waiter that ended while frozen. It is empty by
+// then; a hold that still has processes is left alone.
+func (f *freezer) Drop(pid int) {
+	f.mu.Lock()
+	dir, ok := f.holds[pid]
+	delete(f.holds, pid)
+	f.mu.Unlock()
+	if ok {
+		_ = os.Remove(dir)
 	}
+}
+
+// thaw moves a hold's processes back to the parent and removes it. They move
+// while the hold is still frozen, so none can fork in between: a child born
+// after an unfreeze and before the move would stay in the hold, and every
+// build its descendants start would run unheld (fixed 2026-12-28). A frozen
+// task moved into the unfrozen parent thaws. Then the hold itself is unfrozen,
+// in case a process could not move, and removed.
+func (f *freezer) thaw(dir string) error {
 	parent := filepath.Join(filepath.Dir(dir), "cgroup.procs")
-	if b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs")); err == nil {
+	for round := 0; round < 8; round++ {
+		b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+		if err != nil || len(strings.Fields(string(b))) == 0 {
+			break
+		}
 		for _, p := range strings.Fields(string(b)) {
 			_ = write(parent, p) // ESRCH: it exited meanwhile
 		}
+	}
+	if err := write(filepath.Join(dir, "cgroup.freeze"), "0"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	// EBUSY: a process that ended as it was thawed is still exiting. The
 	// empty, thawed directory is harmless, and systemd removes it with the
@@ -169,7 +208,7 @@ func (f freezer) thaw(dir string) error {
 }
 
 // ThawAll thaws every hold under the mount: release-all's fail-open.
-func (f freezer) ThawAll() (int, error) {
+func (f *freezer) ThawAll() (int, error) {
 	var holds []string
 	err := filepath.WalkDir(f.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {

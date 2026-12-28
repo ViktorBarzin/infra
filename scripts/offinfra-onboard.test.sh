@@ -97,19 +97,51 @@ grep -q "kubectl -n demo set image deployment/demo" "$clone/.woodpecker/deploy.y
   && pass "default run renders deploy.yml" || fail "default run did not render deploy.yml"
 grep -qx "gh variable set WOODPECKER_REPO_ID -R ViktorBarzin/demo --body 77" "$CALLS" \
   && pass "default run sets WOODPECKER_REPO_ID" || fail "default run did not set WOODPECKER_REPO_ID"
-# Every build starts from Woodpecker (docs/architecture/ci-cd.md, "Routing
-# builds through Woodpecker"): no GitHub push trigger, a ci-route step instead.
+# ci-route starts every build from the Forgejo push (docs/architecture/ci-cd.md,
+# "ci-route"): no GitHub push trigger, no Woodpecker relay, and the repo joins
+# through one line in stacks/ci-route/repos.txt. The rendered build.yml on
+# master is ci-route's default, so it needs no .ci-route.yml.
 python3 -c "import yaml,sys;w=yaml.safe_load(open(sys.argv[1]));sys.exit('push' in w[True])" "$clone/.github/workflows/build.yml" \
   && pass "default run drops the GitHub push trigger" || fail "default run kept the GitHub push trigger"
-grep -q "ci-route --request build.yml" "$clone/.woodpecker/build.yml" 2>/dev/null \
-  && pass "default run writes the Woodpecker route step" || fail "default run wrote no route step"
-git -C "$clone" ls-files --error-unmatch .woodpecker/build.yml >/dev/null 2>&1 \
-  && pass "default run commits the route step" || fail "default run did not commit the route step"
+[ ! -e "$clone/.woodpecker/build.yml" ] \
+  && pass "default run writes no Woodpecker relay" || fail "default run wrote .woodpecker/build.yml"
+[ ! -e "$clone/.ci-route.yml" ] \
+  && pass "default run needs no .ci-route.yml" || fail "default run wrote .ci-route.yml for the default build"
+git -C "$clone" diff --quiet HEAD -- .github/workflows/build.yml \
+  && pass "default run commits the migrated build.yml" || fail "default run left build.yml uncommitted"
+echo "$OUT" | grep -q "stacks/ci-route/repos.txt" \
+  && pass "default run names the repos.txt step" || fail "default run does not name the repos.txt step"
 echo "$OUT" | grep -q "woodpecker_api_token" \
-  && pass "default run names the token mapping step" || fail "default run does not name the token mapping step"
+  && fail "default run still asks for woodpecker_api_token" || pass "default run asks for no Woodpecker token"
 run_onboard "$clone" --deploy "demo=demo"
-[ -f "$clone/.woodpecker/build.yml" ] \
-  && pass "a second run keeps the route step" || fail "a second run deleted the route step"
+[ "$RC" = 0 ] && [ ! -e "$clone/.woodpecker/build.yml" ] \
+  && pass "a second run changes nothing" || { fail "a second run exits $RC or wrote a relay"; echo "$OUT"; }
+
+# A workflow with path rules gets them in .ci-route.yml, which is committed.
+clone=$(new_clone rules)
+cat >"$clone/.github/workflows/build.yml" <<'WF'
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["docs/**"]
+  workflow_dispatch: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+WF
+git -C "$clone" commit -qam "a build with a path rule" && git -C "$clone" push -q forgejo master
+run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+python3 - "$ROOT/ci/route" "$clone/.ci-route.yml" <<'PY' && pass "path rules go to .ci-route.yml" || fail "no .ci-route.yml with the path rule"
+import sys
+sys.path.insert(0, sys.argv[1])
+import rules
+(rule,) = rules.parse_rules(open(sys.argv[2]).read())
+assert rule == rules.Rule("build.yml", branches=("master",), paths_ignore=("docs/**",)), rule
+PY
+git -C "$clone" ls-files --error-unmatch .ci-route.yml >/dev/null 2>&1 \
+  && pass "the rules file is committed" || fail "the rules file is not committed"
 
 # --no-deploy registers nothing in Woodpecker, so there is no id to set.
 clone=$(new_clone nodeploy)
