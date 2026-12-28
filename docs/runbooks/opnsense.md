@@ -28,7 +28,7 @@ Each area is tagged (aliases, gateways, routes, filter, nat, interfaces, unbound
 
 Monitoring: Prometheus job `opnsense-node` (10.0.20.1:9100, `ScrapeTargetDown`; `EdgeFirewallVMDown` on qemu/100), Loki `{job="syslog", host="opnsense"}` (filter log, Suricata EVE, system), daily `config.xml` copy by `scripts/daily-backup.sh` to `/mnt/backup/opnsense/`.
 
-Local logs: the box keeps 7 files per log, and rotates a file that grows past 1 GB (`syslog.yml` `local`, area `syslog`; the hourly `syslog archive` cron job prunes). The filter log grows by about 350 MB a day, so `/var/log/filter` stays near 2.5 GB; with the default 31 files it reached 15 GB and the disk 83% (2026-12-15). Loki holds the longer copy. Check: `ssh root@10.0.10.1 'df -h /; du -sh /var/log/filter'`.
+Local logs: the box keeps 7 files per log, and rotates a file that grows past 1 GB (`syslog.yml` `local`, area `syslog`; the hourly `syslog archive` cron job prunes). The filter log holds block lines and the few user rules that log a pass: the automatic pass rules stopped logging on 2026-12-28 (`syslog.yml` `log_default_pass: false`, set by `tasks/opnsense/default_pass_log.php`), which cut it from about 1.56 million to about 0.27 million lines a day. Allowed connections are in NetFlow (`netsec.flows`, 365 days) instead. With the default 31 files the log once reached 15 GB and the disk 83% (2026-12-15). Loki holds the longer copy. Check: `ssh root@10.0.10.1 'df -h /; du -sh /var/log/filter'`.
 
 ## Transit link, routes and NAT (ADR-0049)
 
