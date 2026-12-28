@@ -126,13 +126,11 @@ Vault DB engine provides automatic 7 days credential rotation for:
 **PostgreSQL databases** (12):
 - health
 - linkwarden
-- affine
 - woodpecker
 - claude_memory
 - speedtest (`pg-speedtest`)
 - roundcubemail (`pg-roundcubemail`)
 - shlink (`pg-shlink`)
-- freshrss (`pg-freshrss`)
 - grafana (`pg-grafana`, Tuesday 10:02)
 - nextcloud (`pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 - forgejo (`pg-forgejo`, Tuesday 10:09; Reloader restarts Forgejo, about 80 s of git and CI outage each week)

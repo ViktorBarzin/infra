@@ -1150,7 +1150,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
 
                 # 2. Stub zone for emrsn.org corporate domains
                 # Returns NXDOMAIN immediately instead of forwarding to Cloudflare upstream
-                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary" || true
+                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary&catalog=${local.catalog_zone}" || true
                 curl -sf "http://technitium-web:5380/api/zones/options/set?token=$$TOKEN&zone=emrsn.org&zoneTransfer=Allow" || true
                 echo "emrsn.org stub zone configured"
 

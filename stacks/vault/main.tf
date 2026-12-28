@@ -1656,7 +1656,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
   allowed_roles = distinct(concat([
     "pg-trading",
     "pg-health", "pg-linkwarden",
-    "pg-affine", "pg-woodpecker", "pg-claude-memory",
+    "pg-woodpecker", "pg-claude-memory",
     "pg-terraform-state", "pg-payslip-ingest", "pg-job-hunter",
     "pg-wealthfolio-sync",
     "pg-instagram-poster",
@@ -1701,11 +1701,9 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:02 Grafana and its sources 10:22 pg-roundcubemail (app_db_roles.tf)
 #         (pg-grafana,            10:24 pg-shlink              10:37 pg-nextcloud-todos
 #         pg-wealth-grafana,      10:26 pg-tripit              10:38 pg-recruiter-responder
-#         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
+#         pg-wealthfolio-sync,                                 10:39 pg-tasks (app_db_roles.tf)
 #         pg-goldmane-edges,      10:30 pg-claude-memory       10:40 pg-trading
-#                                                              10:41 pg-alexa-assistant (app_db_roles.tf)
 #                                                              10:42 pg-glitchtip (app_db_roles.tf)
-#                                                              10:43 pg-learning (app_db_roles.tf)
 #                                                              10:44 pg-ntfy (app_db_roles.tf)
 #         pg-job-hunter,          10:32 pg-goodreads-sync      10:45 pg-terraform-state, away
 #         pg-payslip-ingest,      10:34 pg-health                    from the CI-heavy slots
@@ -1717,7 +1715,6 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:05 pg-basket (app_db_roles.tf; the app and its worker)
 #   10:06 pg-woodpecker   10:07 pg-langfuse (app_db_roles.tf; web and worker)
 #   10:08 pg-paperless-ngx   10:09 pg-forgejo (app_db_roles.tf)   10:10 pg-linkwarden
-#   10:11 pg-freshrss (app_db_roles.tf)
 #   10:12 mysql-uptimekuma   10:13 pg-prowlarr (app_db_roles.tf; owns prowlarr and prowlarr_log)
 #   10:14 pg-nextcloud (app_db_roles.tf)   10:15 pg-reels (app_db_roles.tf)
 #   10:16 pg-speedtest (app_db_roles.tf)
@@ -1822,15 +1819,6 @@ resource "vault_database_secret_backend_static_role" "pg_linkwarden" {
   name              = "pg-linkwarden"
   username          = "linkwarden"
   rotation_schedule = "10 10 * * TUE"
-  rotation_window   = 3600
-}
-
-resource "vault_database_secret_backend_static_role" "pg_affine" {
-  backend           = vault_mount.database.path
-  db_name           = vault_database_secret_backend_connection.postgresql.name
-  name              = "pg-affine"
-  username          = "affine"
-  rotation_schedule = "28 10 * * TUE"
   rotation_window   = 3600
 }
 

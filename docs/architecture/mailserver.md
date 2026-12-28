@@ -407,7 +407,7 @@ The stack reads none of these into Terraform (ADR-0046). ExternalSecrets in the 
 
 ### Changing a mailbox password
 1. Write the new value into `secret/platform#mailserver_accounts` with `vault kv patch -cas=<version>`.
-2. Update the copies. `secret/affine`, `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). The send-later service reads `me@` from `mailserver_accounts` itself and picks up a change within an hour (ExternalSecret `send-later-credentials`, then a Reloader restart). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
+2. Update the copies. `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). The send-later service reads `me@` from `mailserver_accounts` itself and picks up a change within an hour (ExternalSecret `send-later-credentials`, then a Reloader restart). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
 3. Raise `local.mailserver_accounts_version` in `stacks/mailserver/modules/mailserver/main.tf` by one and apply `stacks/mailserver`. ESO renders `postfix-accounts.cf` again into Secret `mailserver-accounts`, and Reloader restarts the mailserver.
 4. Check: SMTP AUTH on `mail.viktorbarzin.me:587` with the new password succeeds and the old one gets `535`.
 
@@ -421,9 +421,8 @@ Device mailboxes: `alarm-valchedrym@` is for the Paradox IP150 module at Valched
 | `roundcubemail-html-encrypted` | 1Gi | `proxmox-lvm-encrypted` | Roundcube PHP code + user session data |
 | `roundcubemail-enigma-encrypted` | 1Gi | `proxmox-lvm-encrypted` | Roundcube Enigma (PGP) user keys |
 | `mailserver-backup-host` (RWX) | 10Gi | `nfs-truenas` (historical SC name, Proxmox host NFS) — still to move to `nfs-pve`; held back because the share is ~51G | `mailserver-backup` CronJob destination (`/srv/nfs/mailserver-backup/<YYYY-WW>/`) |
-| `roundcube-backup-host` (RWX) | 10Gi | `nfs-pve` (Proxmox host NFS; moved from `nfs-truenas` on 2026-09-01) | `roundcube-backup` CronJob destination |
 
-**Backup**: daily `mailserver-backup` + `roundcube-backup` CronJobs rsync data PVCs to NFS. NFS directory is picked up by the PVE host's inotify-driven `/usr/local/bin/offsite-sync-backup` (a legacy name for the On-site copy job) which pushes to Synology (weekly). See [Storage & Backup Architecture](storage.md) for the 3-2-1 flow.
+**Backup**: the nightly `mailserver-backup` CronJob rsyncs the mail data PVC to NFS. The two Roundcube PVCs have no CronJob of their own since 2026-12-28: the host's `daily-backup` copies them every night from an LVM snapshot (4 weekly versions on sda, then the Synology), which is what the removed `roundcube-backup` job duplicated. NFS directory is picked up by the PVE host's inotify-driven `/usr/local/bin/offsite-sync-backup` (a legacy name for the On-site copy job) which pushes to Synology (weekly). See [Storage & Backup Architecture](storage.md) for the 3-2-1 flow.
 
 ## Decisions & Rationale
 

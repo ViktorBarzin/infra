@@ -14,21 +14,20 @@
 
 locals {
   ghcr_private_namespaces = [
+    # ci-route: PRIVATE ghcr.io/viktorbarzin/ci-route, built from infra by
+    # GHA (infra's packages are private by default) and rolled by
+    # first-party-deploy. The namespace runs only the ci-route pod.
+    "ci-route",
     # browser-bridge: PRIVATE ghcr.io/viktorbarzin/browser-bridge, built by
     # GHA and rolled by Woodpecker (ADR-0002). A private package cannot use
     # the node-side pull-through cache, which cannot authenticate, so the
     # Deployment references the cloned secret.
     "browser-bridge",
     "tripit",
-    # wa-bot: PRIVATE ghcr.io/viktorbarzin/wa-bot (WhatsApp bot, 2026-10-21).
-    "wa-bot",
     # tuya-bridge runs a PUBLIC-decision image, but new ghcr packages default
     # PRIVATE until their visibility is flipped (UI) — safety net so pulls
     # work from the first deploy; prune once the package is public.
     "tuya-bridge",
-    # alexa-assistant: PRIVATE ghcr.io/viktorbarzin/alexa-assistant (the London
-    # Echo skill, 2026-11-01); its docs name the household.
-    "alexa-assistant",
     # bite-to-watch: PRIVATE ghcr.io/viktorbarzin/bite-to-watch (Meal mode, 2026-12-13).
     "bite-to-watch",
     # tatkovagradina: PRIVATE ghcr.io/viktorbarzin/tatkovagradina (shop demo, 2026-12-15).
@@ -91,12 +90,6 @@ locals {
     # reference the cloned ghcr-credentials secret). The gluetun + noVNC images
     # are public. Design: docs/plans/2026-07-24-geo-browser-nordvpn-design.md
     "proxy",
-    # interview-prep-app: PRIVATE ghcr.io/viktorbarzin/interview-prep-app
-    # (static SvelteKit interview-prep PWA). Deployment references the cloned secret.
-    "interview-prep-app",
-    # learning: PRIVATE ghcr.io/viktorbarzin/learning (Learn PWA — the /teach
-    # skill's app; the image bakes personal content, so it stays private).
-    "learning",
     # pages-publish: PRIVATE ghcr.io/viktorbarzin/pages-publish (markdown →
     # pages.viktorbarzin.me publish service). Deployment references the cloned secret.
     "pages-publish",
@@ -184,5 +177,3 @@ resource "kubectl_manifest" "sync_ghcr_credentials" {
   ]
 }
 
-# re-fire 2026-07-25: ensure the interview-prep-app allowlist entry is applied
-# (prior pipeline superseded before apply).

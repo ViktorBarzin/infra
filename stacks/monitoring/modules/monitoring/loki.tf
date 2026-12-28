@@ -973,6 +973,26 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
+          # Nextcloud's office start hook (stacks/nextcloud/office-hooks.sh)
+          # never stops the container, so Nextcloud keeps serving sync and
+          # calendars when it fails. It prints this line instead, and this rule
+          # is what notices it: until the next good start, Authentik sign-in or
+          # the Documents folders on the office hosts may be missing.
+          name = "Nextcloud office hosts"
+          rules = [
+            {
+              alert  = "NextcloudOfficeHooksFailed"
+              expr   = "sum(count_over_time({namespace=\"nextcloud\"} |= \"office-hooks: FAILED\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "Nextcloud office start hook failed"
+                description = "The Nextcloud container started without its office settings (user_oidc provider, Documents folders). The error is on the lines before 'office-hooks: FAILED' in the nextcloud pod log. The hook runs again on the next start. See docs/agents/service-notes.md, Nextcloud."
+              }
+            },
+          ]
+        },
+        {
           # Crawls that REACH the Forgejo backend (2026-11-09). Forgejo is where
           # crawlers land, and the ones worth knowing about are the ones the
           # Turnstile gate and Anubis let through. Both rules count only
@@ -1109,33 +1129,6 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "Postgres user {{ $labels.user }} has been failing password authentication for 3+ minutes"
                 description = "An app is logging in to pg-cluster with a password Postgres no longer accepts, most likely a Vault static-role rotation its pod has not picked up. Compare `vault read database/static-roles/pg-<role>` (last_vault_rotation) with the ExternalSecret's status.refreshTime, and check the db-rotation-watcher Job logs in the vault namespace. Runbook: docs/runbooks/db-credential-rotation.md."
-              }
-            },
-          ]
-        },
-        {
-          # wa-bot (stacks/wa-bot, docs/runbooks/wa-bot.md). The bot used to post
-          # these to #alerts itself; since its egress lock (2026-10-21) it cannot
-          # reach Slack, so it logs each one as a line containing
-          # {"audit":true,"event":"alert","text":"wa-bot: ..."} and these rules
-          # carry the text to Alertmanager -> #alerts. The text holds the type
-          # and the numbers, and becomes the alert's `text` label.
-          #   quota:   "wa-bot: 800 of 1000 free-tier conversations used this
-          #            month." / "wa-bot: free-tier cap of 1000 ... reached ..."
-          # Approved by Viktor 2026-10-21. Any container in the namespace counts,
-          # which is how the route was tested (a TEST line pushed into Loki).
-          # WaBotPinLockout was removed the same day: Viktor dropped the bot's
-          # PIN, so its "wrong PINs" lockout line can no longer be logged.
-          name = "wa-bot"
-          rules = [
-            {
-              alert  = "WaBotFreeTierQuota"
-              expr   = "sum by (text) (count_over_time({namespace=\"wa-bot\"} |= `\"event\":\"alert\"` |= `free-tier` | regexp `\"text\":\"(?P<text>[^\"]*)\"` [15m])) > 0"
-              for    = "0m"
-              labels = { severity = "warning", lane = "event" }
-              annotations = {
-                summary     = "{{ $labels.text }}"
-                description = "wa-bot counts 24-hour conversation windows against Meta's free tier (1,000 a month, no payment method on the app). At 80% it warns; at the cap it stops replying until the next month. Runbook: docs/runbooks/wa-bot.md."
               }
             },
           ]

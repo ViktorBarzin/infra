@@ -35,7 +35,6 @@ locals {
     hc_calibre         = { key = "calibre", property = "homepage_credentials" }
     hc_audiobookshelf  = { key = "audiobookshelf", property = "homepage_credentials" }
     hc_navidrome       = { key = "navidrome", property = "homepage_credentials" }
-    hc_freshrss        = { key = "freshrss", property = "homepage_credentials" }
     hc_changedetection = { key = "changedetection", property = "homepage_credentials" }
     hc_servarr         = { key = "servarr", property = "homepage_credentials" }
     shlink_api_key     = { key = "url", property = "api_key" }
@@ -60,8 +59,6 @@ locals {
     NAVIDROME_USER       = ["hc_navidrome", "navidrome", "user"]                # navidrome
     NAVIDROME_TOKEN      = ["hc_navidrome", "navidrome", "token"]               # navidrome
     NAVIDROME_SALT       = ["hc_navidrome", "navidrome", "salt"]                # navidrome
-    FRESHRSS_USERNAME    = ["hc_freshrss", "freshrss", "username"]              # freshrss
-    FRESHRSS_PASSWORD    = ["hc_freshrss", "freshrss", "password"]              # freshrss
     CHANGEDETECTION_KEY  = ["hc_changedetection", "changedetection", "api_key"] # changedetection
     PROWLARR_KEY         = ["hc_servarr", "prowlarr", "api_key"]                # servarr
     QBITTORRENT_USERNAME = ["hc_servarr", "qbittorrent", "username"]            # servarr

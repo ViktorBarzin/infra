@@ -30,9 +30,12 @@
 #
 # Lifecycle: Ignition runs once, at a VM's first boot. A change to the Butane
 # config below reaches a worker only when the worker is rebuilt: drain it,
-# delete its Node, bump its `generation`, apply (runbook). Flatcar updates its
-# OS itself (update-engine, A/B /usr partitions); kured reboots the node once
-# /run/reboot-required appears, through the kured-sentinel-gate checks.
+# delete its Node, bump its `generation`, apply (runbook, "When to rebuild").
+# Neither upgrade needs one. Flatcar updates its OS itself (update-engine,
+# A/B /usr partitions) and kured reboots the node once /run/reboot-required
+# appears. The k8s-version-upgrade chain moves the kubelet in place: it swaps
+# the kubernetes system extension and reboots the node
+# (scripts/update_k8s_flatcar.sh).
 #
 # The token (Vault secret/k8s-flatcar-workers pve_api_token, user
 # terraform-workers@pve) has the TFWorkers role on the pool
@@ -71,6 +74,36 @@ provider "proxmoxbpg" {
 
 # Viktor's SSH public key alone: a whole-path read would save every
 # personal secret under secret/viktor in this state.
+# The k8s-version-upgrade chain logs in as wizard with its own key.
+module "k8s_upgrade_ssh_public_key" {
+  source = "../../modules/vault/kv_field"
+  path   = "k8s-upgrade"
+  field  = "ssh_key_pub"
+}
+
+# A worker built now joins at the cluster's version, read here rather than
+# pinned, so a rebuild after an upgrade needs no edit.
+data "kubernetes_config_map_v1" "kubeadm_config" {
+  metadata {
+    name      = "kubeadm-config"
+    namespace = "kube-system"
+  }
+}
+
+# The Flatcar sysext bakery's checksums for the kubernetes extension, the
+# list the upgrade chain checks too. Unsigned; fetched over HTTPS from the
+# bakery's GitHub releases.
+data "http" "kubernetes_sysext_sums" {
+  url = "https://extensions.flatcar.org/extensions/kubernetes/SHA256SUMS"
+
+  lifecycle {
+    postcondition {
+      condition     = self.status_code == 200
+      error_message = "Could not read the kubernetes sysext checksums (HTTP ${self.status_code})."
+    }
+  }
+}
+
 module "viktor_ssh_public_key" {
   source = "../../modules/vault/kv_field"
   path   = "viktor"
@@ -94,12 +127,15 @@ locals {
   flatcar_image_volid  = "local:import/flatcar-${local.flatcar_version}-proxmoxve.qcow2"
 
   # The kubelet, kubeadm and kubectl come from the Flatcar sysext bakery's
-  # kubernetes extension, pinned to the cluster's version (kubeadm-config
-  # kubernetesVersion). No systemd-sysupdate: a Kubernetes upgrade is a bump
-  # here and a worker rebuild, never an in-place change.
-  kubernetes_version       = "v1.35.12"
-  kubernetes_sysext        = "kubernetes-${local.kubernetes_version}-x86-64.raw"
-  kubernetes_sysext_sha256 = "8f02abd9860885fd3017ff4a1680ee164b8d57854a1d1a0818fc8e01ae09bbf1"
+  # kubernetes extension, at the cluster's version. No systemd-sysupdate: it
+  # would take each patch as it appears, before the control plane has it, and
+  # a kubelet must never be newer than the API server.
+  kubernetes_version = yamldecode(data.kubernetes_config_map_v1.kubeadm_config.data["ClusterConfiguration"]).kubernetesVersion
+  kubernetes_sysext  = "kubernetes-${local.kubernetes_version}-x86-64.raw"
+  kubernetes_sysext_sha256 = one(compact([
+    for line in split("\n", data.http.kubernetes_sysext_sums.response_body) :
+    split("  ", line)[0] if length(split("  ", line)) == 2 && endswith(line, "  ${local.kubernetes_sysext}")
+  ]))
 
   api_server = "https://10.0.20.100:6443"
 
@@ -128,7 +164,7 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 6
+      generation = 7
     }
   }
 
@@ -166,6 +202,8 @@ locals {
   bind_unit = { for dir, b in local.data_binds : dir => "${replace(trimprefix(b.target, "/"), "/", "-")}.mount" }
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
+  # wizard also takes the upgrade chain's key.
+  wizard_ssh_keys = concat(local.ssh_keys, [trimspace(module.k8s_upgrade_ssh_public_key.value)])
 
   # Labels the kubelet sets when it registers the Node, so a rebuilt worker
   # comes back with them before Proxmox CSI's node plugin starts. The same
@@ -272,7 +310,7 @@ locals {
       users = [
         { name = "core", ssh_authorized_keys = local.ssh_keys },
         # The fleet's scripts and runbooks reach nodes as wizard@<node IP>.
-        { name = "wizard", ssh_authorized_keys = local.ssh_keys, groups = ["sudo"] },
+        { name = "wizard", ssh_authorized_keys = local.wizard_ssh_keys, groups = ["sudo"] },
       ]
     }
 
@@ -642,6 +680,10 @@ data "ct_config" "worker" {
 
   lifecycle {
     precondition {
+      condition     = local.kubernetes_sysext_sha256 != null
+      error_message = "${local.kubernetes_sysext} is not in the Flatcar sysext bakery's SHA256SUMS yet: a worker cannot be built at the cluster's version. Wait for the bakery (it builds daily)."
+    }
+    precondition {
       condition     = alltrue([for b in local.data_binds : can(regex("^/[a-z0-9./]+$", b.target))])
       error_message = "data_binds targets may hold only [a-z0-9./], so the mount unit name needs no systemd escaping."
     }
@@ -774,5 +816,14 @@ resource "proxmox_virtual_environment_vm" "worker" {
     # initialization: Ignition runs only at first boot, so a new rendering
     # waits for the next rebuild. The image likewise: Flatcar updates itself.
     ignore_changes = [disk, initialization, startup]
+  }
+}
+
+# What a worker built now would run: the cluster's version and the bakery's
+# checksum for its kubernetes extension.
+output "kubernetes_sysext" {
+  value = {
+    file   = local.kubernetes_sysext
+    sha256 = local.kubernetes_sysext_sha256
   }
 }

@@ -42,23 +42,44 @@ The SSD holds every Flatcar worker's OS, so a worker writes there only what a bo
 3. `homelab tf apply k8s-flatcar-workers`. The first boot runs Ignition, downloads the sysext, reboots once (to remove `flatcar.autologin`) and joins: about 90 s from VM creation to Ready.
 4. Check: the node is Ready, `kubectl get csinode <node>` reports `csi.proxmox.sinextra.dev` count 20, and `kubectl get pods -A --field-selector spec.nodeName=<node>` shows every DaemonSet pod Running.
 
+## When to rebuild
+
+Ignition runs once, at a worker's first boot, so whatever it sets changes only with a rebuild. Upgrades do not need one.
+
+| Change | How it reaches a worker |
+|---|---|
+| Kubernetes patch or minor version | In place: the k8s-version-upgrade chain swaps the kubernetes sysext and reboots the node |
+| Flatcar OS release | In place: `update-engine` writes the passive `/usr` partition, kured reboots the node |
+| kubelet configuration (`kubelet-config` ConfigMap) | At the next Kubernetes upgrade (`kubeadm upgrade node`), or a rebuild |
+| CPU or memory | Terraform updates the VM; it takes effect at the next reboot |
+| Anything in the Butane config: network, sysctls, containerd config and mirrors, journald, `data_binds`, units, SSH keys, kubelet flags and labels, kernel arguments | Rebuild |
+| Disk size or storage (the VM ignores disk changes) | Rebuild |
+| A failed SSD or data disk, a broken filesystem, a failed join | Rebuild |
+| `flatcar_version` | Only new builds; running workers keep updating themselves |
+
+A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its zeros too, then the first boot) and re-pulls every image the worker runs.
+
 ## Rebuild a worker
 
-For a Butane change, a Kubernetes version, a new Flatcar image or a broken node.
+For a row above that says rebuild.
 
 1. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
 2. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
-3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again. About 2.5 min from apply to Ready.
+3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
 4. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
 
 The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
 
 ## Upgrade Kubernetes
 
-The k8s-version-upgrade chain leaves Flatcar workers out (they have no apt), so after the chain finishes, `K8sVersionSkew` fires for the Flatcar workers. Then:
+Automatic. The k8s-version-upgrade chain upgrades Flatcar workers with the Ubuntu ones, one node at a time, and tells them apart by the `osImage` the kubelet reports. On a Flatcar worker it runs `scripts/update_k8s_flatcar.sh` over SSH instead of `update_k8s.sh`:
 
-1. Set `kubernetes_version` and `kubernetes_sysext_sha256` from https://extensions.flatcar.org/extensions/kubernetes/SHA256SUMS.
-2. Rebuild each Flatcar worker in turn (above).
+1. download `kubernetes-v<version>-x86-64.raw` into `/opt/extensions/kubernetes` and check it against the bakery's `SHA256SUMS`;
+2. run that version's `kubeadm upgrade node` from the image, mounted read-only;
+3. point `/etc/extensions/kubernetes.raw` at it, keep the previous image, delete older ones;
+4. reboot 5 s later. The boot merges the new kubelet; the chain uncordons the node once the new boot is Ready at the target version, 79 s after the script started on k8s-node6.
+
+No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with an empty overlay, hiding `/opt/extensions` and `/opt/bin` until the next boot. Preflight holds the whole upgrade while the target's extension is not in the bakery's `SHA256SUMS`: the bakery builds daily and has skipped releases (1.35.7). Rollback: run the script with the previous version, which is still on the disk. The chain logs in as `wizard` with its own key (Vault `secret/k8s-upgrade` `ssh_key_pub`), which Ignition installs.
 
 ## OS updates
 
@@ -90,4 +111,5 @@ The k8s-version-upgrade chain leaves Flatcar workers out (they have no apt), so 
 | Rebuild, apply to Ready | 139 s |
 | Ubuntu worker on the HDD, for comparison | the kernel starts 72 s after power-on (a clone of k8s-node5, 2026-12-28) |
 | Cold power-on to Ready with containerd's database on the HDD | 35 s, 1,064 HDD reads before Ready (34 s and 1,412 with it on the SSD) |
+| Kubernetes upgrade in place (sysext swap and reboot), drained node | 79 s to Ready and 165 MiB of SSD writes with the download; 43 s and 18 MiB for a rollback to the image still on disk |
 | SSD writes, freshly built node, 30 min | 14 KiB/s with containerd's database on the HDD (2,318 transactions); 50 KiB/s with it on the SSD (1,817 transactions); before any bind, 30 KiB/s plus 1.6 times every pulled byte |

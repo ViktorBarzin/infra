@@ -25,8 +25,7 @@ flowchart TD
 | AWS credentials | IAM user `alexa-ha-london`, policy `scripts/london-alexa/iam-policy.json` | Reaches only this function, its role and its log group, plus two read-only lookups |
 | HA side | `alexa:` block at the end of `/config/configuration.yaml` on ha-london | Exposes only the entities listed in its filter |
 | Alexa events | `endpoint`, `client_id`, `client_secret` in the `alexa:` block (2026-11-03) | The skill has the `alexa::async_event:write` permission, so HA reports sensor state to Alexa and a sensor can trigger a Routine. Credentials are the skill's messaging credentials (`ask.sh smapi get-skill-credentials`), in `secrets.yaml` and Vault |
-| Assistant delivery | `packages/alexa_assistant.yaml` on ha-london | The alexa-assistant app POSTs `{"action":"speak","text":...}` to its webhook when an answer is ready, and the automation reads the text aloud on Milea's Echo Dot through `notify.milea_s_echo_dot` (never 22:00 to 08:00). The older open/close contact sensor is still there but unused, because a Routine cannot open a development skill (alexa-assistant ADR-0003) |
-| Alexa Devices | HA integration, logged in as Anca (2026-11-04) | Gives HA Speak and Announce entities for each Echo; the alexa-assistant app speaks through `notify.milea_s_echo_dot` (the Speak entity, unique_id `G090VC0783955B4A-speak`). Login: Anca's Amazon password (Vaultwarden "amazon.com") and a TOTP from a second authenticator app on her 2-step verification, secret in Vault `secret/viktor` `amazon_anca_totp_secret`. Since Core 2026.11.0 (2026-11-05) the built-in integration is used (aioamazondevices 17.2.4). The temporary 2026.10.4 copy that ran before it was deleted on 2026-11-06. The first end-to-end delivery through it played at 08:00:13 on 2026-11-06 |
+| Alexa Devices | HA integration, logged in as Anca (2026-11-04) | Gives HA Speak and Announce entities for each Echo, such as `notify.milea_s_echo_dot` (the Speak entity, unique_id `G090VC0783955B4A-speak`). Login: Anca's Amazon password (Vaultwarden "amazon.com") and a TOTP from a second authenticator app on her 2-step verification, secret in Vault `secret/viktor` `amazon_anca_totp_secret`. Since Core 2026.11.0 (2026-11-05) the built-in integration is used (aioamazondevices 17.2.4). The temporary 2026.10.4 copy that ran before it was deleted on 2026-11-06. |
 | HA login | non-admin HA user `alexa` | Alexa holds this user's refresh token. Changes made by voice show this user in the logbook |
 | Cost | $0 | Lambda and CloudWatch stay inside the always-free allowance; the Alexa developer account is free |
 
@@ -37,7 +36,6 @@ Secrets, all in Vault `secret/viktor`:
 | `aws_alexa_access_key_id`, `aws_alexa_secret_access_key` | the `alexa-ha-london` IAM user |
 | `ask_cli_refresh_token` | Login with Amazon token for Anca's developer account, used by `ask.sh` |
 | `ha_london_alexa_events_client_id`, `ha_london_alexa_events_client_secret` | the skill's messaging credentials for Alexa events |
-| `ha_london_alexa_assistant_webhook_id` | the Assistant delivery webhook id (`secret/alexa-assistant` `ha_webhook_url` holds the full URL) |
 | `home_assistant_london_alexa_password` | the HA `alexa` user; also in Viktor's Vaultwarden as "ha-london alexa (Alexa skill login)" |
 
 ## Add another device

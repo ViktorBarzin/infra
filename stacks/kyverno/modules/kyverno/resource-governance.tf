@@ -34,7 +34,6 @@ locals {
   #               qwen3-8b is loaded, idle almost always. A seat would either
   #               strand that memory or make it Pending.
   #   stremio   — NVENC transcode server, measured zero VRAM.
-  #   ytdlp     — yt-highlights, Sablier-parked at 0 replicas, measured zero VRAM.
   #   verify    — the GPU verify probe (stacks/nvidia/verify.sh): one pod runs
   #               nvidia-smi and the CUDA vectorAdd sample for a few seconds,
   #               then exits. A seat would make it Pending whenever the card is
@@ -45,7 +44,7 @@ locals {
   # These are the three the bead names as deliberate, plus the exporter and the
   # verify probe. Adding a GPU workload to one of these namespaces escapes the
   # check, same caveat as the base excluded set.
-  gpumem_excluded_namespaces = concat(local.excluded_namespaces, ["nvidia", "llama-cpp", "stremio", "ytdlp", "verify"])
+  gpumem_excluded_namespaces = concat(local.excluded_namespaces, ["nvidia", "llama-cpp", "stremio", "verify"])
 
   # restart-group label values per priority group. Any other value, and no
   # label, gives critical (ADR-0066).
@@ -376,7 +375,7 @@ resource "kubectl_manifest" "mutate_strip_cpu_limits" {
 # so they pass. See
 # docs/plans/2026-08-31-gpu-vram-admission-and-oom-observability.md.
 #
-# The deliberately seatless tenants (llama-swap, stremio, yt-highlights) are
+# The deliberately seatless tenants (llama-swap, stremio) are
 # excluded by namespace rather than given seats, which is the disposition the
 # bead asked for. Their reasons are on local.gpumem_excluded_namespaces.
 resource "kubectl_manifest" "validate_gpumem_declared" {

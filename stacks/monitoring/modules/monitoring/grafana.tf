@@ -198,7 +198,6 @@ locals {
     "terminal-lobby-usage.json" = "Applications"
     "claude-usage.json"         = "Applications"
     "agent-pool-limits.json"    = "Applications"
-    "alexa-assistant.json"      = "Applications"
     # tv streaming phases and the Cloudflare cache profile (tv repo,
     # tv/cf_cache.py; stacks/tv/cloudflare-analytics.tf).
     "tv-streaming.json" = "Applications"

@@ -21,23 +21,21 @@ variable "pg_app_roles" {
   }))
   default = {
     # Slot table: "Static role rotation slots" in main.tf.
-    tasks           = { username = "tasks", rotation_schedule = "39 10 * * TUE", rotation_window = 3600 }
-    alexa-assistant = { username = "alexa_assistant", rotation_schedule = "41 10 * * TUE", rotation_window = 3600 }
-    cloud           = { username = "cloud", rotation_schedule = "17 10 * * TUE", rotation_window = 3600 }
-    glitchtip       = { username = "glitchtip", rotation_schedule = "42 10 * * TUE", rotation_window = 3600 }
-    learning        = { username = "learning", rotation_schedule = "43 10 * * TUE", rotation_window = 3600 }
-    ntfy            = { username = "ntfy", rotation_schedule = "44 10 * * TUE", rotation_window = 3600 }
-    prowlarr        = { username = "prowlarr", rotation_schedule = "13 10 * * TUE", rotation_window = 3600 }
-    reels           = { username = "reels", rotation_schedule = "15 10 * * TUE", rotation_window = 3600 }
-    bite-to-watch   = { username = "bite_to_watch", rotation_schedule = "1 10 * * TUE", rotation_window = 3600 }
-    vermont-access  = { username = "vermont_access", rotation_schedule = "19 10 * * TUE", rotation_window = 3600 }
-    infra-map       = { username = "infra_map", rotation_schedule = "21 10 * * TUE", rotation_window = 3600 }
-    datenight       = { username = "datenight", rotation_schedule = "23 10 * * TUE", rotation_window = 3600 }
-    bambuddy        = { username = "bambuddy", rotation_schedule = "25 10 * * TUE", rotation_window = 3600 }
-    wifi            = { username = "wifi", rotation_schedule = "27 10 * * TUE", rotation_window = 3600 }
-    wealth          = { username = "wealth", rotation_schedule = "29 10 * * TUE", rotation_window = 3600 }
-    homebox         = { username = "homebox", rotation_schedule = "31 10 * * TUE", rotation_window = 3600 }
-    ha-fleet        = { username = "ha_fleet", rotation_schedule = "33 10 * * TUE", rotation_window = 3600 }
+    tasks          = { username = "tasks", rotation_schedule = "39 10 * * TUE", rotation_window = 3600 }
+    cloud          = { username = "cloud", rotation_schedule = "17 10 * * TUE", rotation_window = 3600 }
+    glitchtip      = { username = "glitchtip", rotation_schedule = "42 10 * * TUE", rotation_window = 3600 }
+    ntfy           = { username = "ntfy", rotation_schedule = "44 10 * * TUE", rotation_window = 3600 }
+    prowlarr       = { username = "prowlarr", rotation_schedule = "13 10 * * TUE", rotation_window = 3600 }
+    reels          = { username = "reels", rotation_schedule = "15 10 * * TUE", rotation_window = 3600 }
+    bite-to-watch  = { username = "bite_to_watch", rotation_schedule = "1 10 * * TUE", rotation_window = 3600 }
+    vermont-access = { username = "vermont_access", rotation_schedule = "19 10 * * TUE", rotation_window = 3600 }
+    infra-map      = { username = "infra_map", rotation_schedule = "21 10 * * TUE", rotation_window = 3600 }
+    datenight      = { username = "datenight", rotation_schedule = "23 10 * * TUE", rotation_window = 3600 }
+    bambuddy       = { username = "bambuddy", rotation_schedule = "25 10 * * TUE", rotation_window = 3600 }
+    wifi           = { username = "wifi", rotation_schedule = "27 10 * * TUE", rotation_window = 3600 }
+    wealth         = { username = "wealth", rotation_schedule = "29 10 * * TUE", rotation_window = 3600 }
+    homebox        = { username = "homebox", rotation_schedule = "31 10 * * TUE", rotation_window = 3600 }
+    ha-fleet       = { username = "ha_fleet", rotation_schedule = "33 10 * * TUE", rotation_window = 3600 }
     # The shop and its Listmonk share one slot: one namespace, one restart.
     tatkovagradina          = { username = "tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
     listmonk-tatkovagradina = { username = "listmonk_tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
@@ -47,12 +45,11 @@ variable "pg_app_roles" {
     # The app and its worker (stacks/jobs): one slot, one restart.
     jobs = { username = "jobs", rotation_schedule = "36 10 * * TUE", rotation_window = 3600 }
     # Apps moving from MySQL (plan 2026-12-26). Each takes its old mysql-<app>
-    # slot, so the app restarts once; Forgejo, FreshRSS and Roundcube had no
-    # MySQL role and take free slots.
+    # slot, so the app restarts once; Forgejo and Roundcube had no MySQL role
+    # and take free slots.
     roundcubemail = { username = "roundcubemail", rotation_schedule = "22 10 * * TUE", rotation_window = 3600 }
     speedtest     = { username = "speedtest", rotation_schedule = "16 10 * * TUE", rotation_window = 3600 }
     shlink        = { username = "shlink", rotation_schedule = "24 10 * * TUE", rotation_window = 3600 }
-    freshrss      = { username = "freshrss", rotation_schedule = "11 10 * * TUE", rotation_window = 3600 }
     grafana       = { username = "grafana", rotation_schedule = "2 10 * * TUE", rotation_window = 3600 }
     forgejo       = { username = "forgejo", rotation_schedule = "9 10 * * TUE", rotation_window = 3600 }
     nextcloud     = { username = "nextcloud", rotation_schedule = "14 10 * * TUE", rotation_window = 3600 }

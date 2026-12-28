@@ -62,10 +62,9 @@ def run(env_vars):
 
 class SingleContainerApps(unittest.TestCase):
     CASES = {
+        "ci-route": ("ci-route", "ci-route", "ci-route", "ci-route"),
         "excalidraw": ("excalidraw", "excalidraw", "excalidraw", "excalidraw-library"),
-        "interview-prep-app": ("interview-prep-app", "interview-prep-app", "interview-prep-app", "interview-prep-app"),
         "k8s-portal": ("k8s-portal", "k8s-portal", "portal", "k8s-portal"),
-        "learning": ("learning", "learning", "learning", "learning"),
         "pages-publish": ("pages-publish", "pages-publish", "pages-publish", "pages-publish"),
     }
 
@@ -102,7 +101,7 @@ class MaintenanceGate(unittest.TestCase):
 
     def test_refused_while_window_open(self):
         """gate.window-wide (US4 scenario 3): a gate refusal stops every app before kubectl."""
-        for app in ("learning", "k8s-portal", "trading-bot"):
+        for app in ("excalidraw", "k8s-portal", "trading-bot"):
             with self.subTest(app=app):
                 rc, calls, out, gate = run_with_gate({"APP": app, "IMAGE_TAG": "abc", "FAKE_GATE_RC": "3"})
                 self.assertNotEqual(rc, 0, out)
@@ -125,7 +124,7 @@ class MaintenanceGate(unittest.TestCase):
 
     def test_bad_input_never_reaches_the_gate(self):
         """gate.window-wide: input is validated before the gate makes any outside call."""
-        for env in ({"APP": "keel", "IMAGE_TAG": "abc"}, {"APP": "learning", "IMAGE_TAG": "$(id)"}):
+        for env in ({"APP": "keel", "IMAGE_TAG": "abc"}, {"APP": "excalidraw", "IMAGE_TAG": "$(id)"}):
             with self.subTest(env=env):
                 rc, calls, out, gate = run_with_gate(env)
                 self.assertNotEqual(rc, 0, out)
@@ -134,7 +133,7 @@ class MaintenanceGate(unittest.TestCase):
 
     def test_missing_gate_refuses(self):
         """gate.window-wide: without the gate the deploy cannot tell a window is open, so it refuses."""
-        rc, calls, out, _ = run_with_gate({"APP": "learning", "IMAGE_TAG": "abc"}, gate=False)
+        rc, calls, out, _ = run_with_gate({"APP": "excalidraw", "IMAGE_TAG": "abc"}, gate=False)
         self.assertNotEqual(rc, 0, out)
         self.assertEqual(calls, [])
         self.assertIn("refused by the maintenance gate", out)
@@ -153,22 +152,22 @@ class Refusals(unittest.TestCase):
         self.assertRefused({"IMAGE_TAG": "abc"})
 
     def test_missing_tag(self):
-        self.assertRefused({"APP": "learning"})
+        self.assertRefused({"APP": "excalidraw"})
 
     def test_bad_tags(self):
         for tag in ["a b", "x;rm -rf /", "../evil", "-flag", "t" * 129, "a@b", "$(id)"]:
             with self.subTest(tag=tag):
-                self.assertRefused({"APP": "learning", "IMAGE_TAG": tag})
+                self.assertRefused({"APP": "excalidraw", "IMAGE_TAG": tag})
 
     def test_bad_digest(self):
         for digest in ["sha256:short", "md5:" + "a" * 64, DIGEST + ";id"]:
             with self.subTest(digest=digest):
-                self.assertRefused({"APP": "learning", "IMAGE_TAG": "v1", "IMAGE_DIGEST": digest})
+                self.assertRefused({"APP": "excalidraw", "IMAGE_TAG": "v1", "IMAGE_DIGEST": digest})
 
     def test_accepts_semver_and_full_sha_tags(self):
         for tag in ["v0.1.2", "0.1.109", "4f3bd20f79015b7daa6dbc9230b1512110167990", "latest"]:
             with self.subTest(tag=tag):
-                rc, calls, out = run({"APP": "learning", "IMAGE_TAG": tag})
+                rc, calls, out = run({"APP": "excalidraw", "IMAGE_TAG": tag})
                 self.assertEqual(rc, 0, out)
 
 

@@ -35,11 +35,12 @@ reference form exists.
 
 | Stack | Address | Why it stays | What would remove it |
 |---|---|---|---|
-| cloud, tv, alexa-assistant, datenight, infra-map, real-estate-crawler, reels, tasks, wealth, wifi | `module.*.authentik_provider_oauth2.this` (`module.console` in cloud) | authentik provider 2026.8.0 keeps `client_secret` in state and has no write-only form | a `client_secret_wo` in the authentik provider |
+| cloud, tv, datenight, infra-map, real-estate-crawler, reels, tasks, wealth, wifi | `module.*.authentik_provider_oauth2.this` (`module.console` in cloud) | authentik provider 2026.8.0 keeps `client_secret` in state and has no write-only form | a `client_secret_wo` in the authentik provider |
 | authentik | `authentik_provider_oauth2.cloud_apps` | same | same |
 | glitchtip | `authentik_provider_oauth2.glitchtip`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/glitchtip/oidc` | same |
 | langfuse | `authentik_provider_oauth2.langfuse`, `data.vault_kv_secret_v2.oidc` | same; the read is the one-key path `generated/langfuse/oidc` | same |
 | bambuddy | `authentik_provider_oauth2.bambuddy`, `data.vault_kv_secret_v2.oidc_client_secret` | same; the path holds only this key | same |
+| nextcloud | `authentik_provider_oauth2.nextcloud`, `data.vault_kv_secret_v2.oidc_client_secret` | same; the read is the one-key path `generated/nextcloud/oidc` | same |
 | homebox | `authentik_provider_oauth2.homebox`, `data.vault_kv_secret_v2.homebox` | same; the whole-path read also brings `api_key_pepper` | an admin moves `oidc_client_secret` to its own Vault path |
 | k8s-dashboard | `authentik_provider_oauth2.k8s_dashboard`, `data.vault_kv_secret_v2.k8s_dashboard` | same; the path holds only the 3 oauth2-proxy keys | same as the first row |
 | tripit | `authentik_provider_oauth2.tripit_app` | public PKCE client, but Authentik still returns a computed `client_secret` | same as the first row |
@@ -52,9 +53,9 @@ reference form exists.
 | technitium | `cloudflare_api_token.internal_view` | same; the read-only token of internal-view-sync | same |
 | ha-fleet | `random_bytes.tunnel_secret`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.site`, `cloudflare_zero_trust_tunnel_cloudflared.site`, `tls_private_key.deploy` | each tunnel's secret and token, and the box's deploy key, which the site secret carries | none while the box gets them from the site secret |
 | turnstile-gate | `cloudflare_turnstile_widget.forgejo_gate`, `kubernetes_secret.gate` | Cloudflare returns the widget secret; the Secret holds only that key | none while the widget is in Terraform |
-| turnstile-lab | `cloudflare_turnstile_widget.lab`, `kubernetes_secret.lab` | same | same |
 | forgejo | `cloudflare_turnstile_widget.forgejo_signup`, `kubernetes_secret.forgejo_turnstile` | same | same |
-| forgejo-acl | `forgejo_repository_webhook.fixer[*]` (12), `data.vault_kv_secret_v2.claude_agent_service` | svalabs/forgejo 1.7.0 `config` is a plain map; the read saves all 12 keys of the path | move `fixer_webhook_secret` to its own path (needs a ci policy grant or an admin write) and point the claude-agent-service ExternalSecret at it |
+| forgejo-acl | `forgejo_repository_webhook.fixer[*]` (11), `data.vault_kv_secret_v2.claude_agent_service` | svalabs/forgejo 1.7.0 `config` is a plain map; the read saves all 12 keys of the path | move `fixer_webhook_secret` to its own path (needs a ci policy grant or an admin write) and point the claude-agent-service ExternalSecret at it |
+| ci-route | `restapi_object.forgejo_push_hook`, `module.webhook_secret` | the Forgejo system webhook's HMAC secret: restapi keeps the object's whole body in the state, so the secret is there however it is read; `kv_field` reads only that field of `secret/ci-route` | a Forgejo provider with a system-webhook resource and a write-only secret argument |
 | backup-mx | `oci_core_instance.mx2` user_data, `module.vault_field[*]` (10) | OCI returns the 12.9 KB cloud-init with WireGuard, headscale, xray, reality and dnstt secrets on every read | none while cloud-init carries them; `kv_field` keeps the reads to these fields |
 
 ## Values that must be literal in a resource argument
@@ -146,6 +147,7 @@ stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard
 stacks/k8s-dashboard:kubernetes_secret.dashboard_injector_conf
 stacks/k8s-flatcar-workers:random_password.token_secret
 stacks/langfuse:data.vault_kv_secret_v2.oidc
+stacks/nextcloud:data.vault_kv_secret_v2.oidc_client_secret
 stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
 stacks/servarr/aiostreams:kubernetes_secret.catalog_marks
@@ -155,7 +157,6 @@ stacks/tatkovagradina:data.vault_kv_secret_v2.payout_email
 stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_tsig
 stacks/terminal:data.vault_kv_secret_v2.terminal_lobby
 stacks/turnstile-gate:kubernetes_secret.gate
-stacks/turnstile-lab:kubernetes_secret.lab
 stacks/tv:kubernetes_secret.ingress_proof
 stacks/tv:random_password.ingress_proof
 stacks/woodpecker:kubernetes_secret.git_crypt_key
