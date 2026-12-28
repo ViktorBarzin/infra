@@ -897,13 +897,28 @@ runbook `docs/runbooks/ci-route.md`.
 - **Backstop.** At start and every 20 minutes the service compares each listed
   repo's branch tips with the `head_sha` of GitHub's runs. A tip with no run
   whose changes since the last run match the rules is routed and counted in
-  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Pending
+  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Files of
+  commits marked `[skip ci]` do not count; a workflow with no run yet builds
+  unless it has path rules; a tip whose last route failed is looked at
+  again. A failure while reading a push counts as a failed route and posts
+  to Slack. Pending
   routes live in memory; this pass is what makes a restart lose nothing. Tag
   builds are not covered.
 - **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes
   synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
   and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
-  only) and the Service.
+  only) and the Service. `homelab ci watch`, and so `homelab work land`,
+  follows that record for a listed repo once the dry run ends.
+- **Homelab runner.** The gha-runner pipeline has its own repo, Forgejo
+  `viktor/gha-runner` (private, Woodpecker repo 621, trusted, no pull
+  request pipelines). ci-route starts it with the token of `ci-route-bot`, a
+  restricted Forgejo account that is a Write collaborator of that repo only
+  (`stacks/forgejo-acl`), so the token cannot start an infra pipeline.
+  Woodpecker 3.19 has no start-only permission; Write on one private repo is
+  the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
+  (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
+  matches its pods. Infra's own copy (`.woodpecker/gha-runner.yml`, repo 1)
+  serves the relays until the cut-over.
 - **Dry run.** While `local.dry_run` is on the service decides and logs every
   route (`would-hosted`, `would-homelab`, `would-already-building`) and the
   relays still build. It reads GitHub with `github_ci_token` until the

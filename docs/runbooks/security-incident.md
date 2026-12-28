@@ -132,7 +132,7 @@ The rule watches writes to the `kube-system/kubeadm-config` ConfigMap. Writes by
 ### V1 — Root token created
 
 ```logql
-{job="vault-audit"} | json | request_path = "auth/token/create" | response_auth_policies = "root"
+{job="vault/audit-tail"} | json | request_path = "auth/token/create" | response_auth_policies = "root"
 ```
 
 **Action:** Verify against Terraform / planned operation. Root tokens should ONLY be created during initial Vault setup or break-glass.

@@ -85,6 +85,11 @@ class Glob(unittest.TestCase):
         self.assertTrue(rules.glob_match("{a,b}/*.ts", "b/x.ts"))
         self.assertTrue(rules.glob_match("file[0-9].txt", "file3.txt"))
 
+    def test_braces_may_hold_a_slash(self):
+        self.assertTrue(rules.glob_match("{src/**,package.json}", "src/a/b.py"))
+        self.assertTrue(rules.glob_match("{src/**,package.json}", "package.json"))
+        self.assertFalse(rules.glob_match("{src/**,package.json}", "docs/x"))
+
     def test_a_leading_bang_is_a_literal(self):
         # tv's relay listed "!**.md" in an include list; Woodpecker read it as
         # a pattern that matches nothing, so the converted rules drop it.

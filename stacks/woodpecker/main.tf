@@ -386,14 +386,17 @@ locals {
   # Vault key -> Woodpecker repo ids that may read it (from_secret uses in
   # every repo's .woodpecker, counted 2026-11-15).
   ci_repo_secrets = {
-    "slack_webhook"     = ["1", "82"]            # ViktorBarzin/infra, viktor/infra
+    "slack_webhook"     = ["1", "82", "621"]     # ViktorBarzin/infra, viktor/infra, viktor/gha-runner
     "slack-webhook-url" = ["2", "6", "87", "88"] # Website, webhook-handler, audiobook-search, insta2spotify
     "dockerhub-token"   = ["77"]                 # viktor/claude-memory
     # CI routing (docs/architecture/ci-cd.md, "Routing builds through
     # Woodpecker"). github_ci_token is a copy of secret/viktor github_pat,
     # read only by infra's ci-route and gha-runner pipelines. Each migrated
     # repo gets woodpecker_api_token, to ask infra to route its pushes.
-    "github_ci_token" = ["1"] # ViktorBarzin/infra
+    # viktor/gha-runner (621) holds it too: the ci-route service starts the
+    # gha-runner pipeline there, never in infra (docs/architecture/ci-cd.md,
+    # "ci-route").
+    "github_ci_token" = ["1", "621"] # ViktorBarzin/infra, viktor/gha-runner
     # infra, and every repo moved by ci/route/migrate.py (Woodpecker ids;
     # names: GET /api/repos/<id>). 7 is immovika/realestate-crawler, whose
     # .woodpecker/build.yml routes its web/ builds.

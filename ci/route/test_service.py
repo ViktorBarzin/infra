@@ -32,6 +32,7 @@ class FakeForgejo:
         self.rules = {}  # repo -> .ci-route.yml text
         self.files = {}  # (repo, base, head) -> files
         self.messages = {}
+        self.commits = {}  # (repo, base, head) -> [(message, files)]
         self.tips = {}  # (repo, branch) -> (sha, message)
         self.tags = {}
 
@@ -47,7 +48,10 @@ class FakeForgejo:
 
     def compare(self, full, base, head):
         files = self.files.get((full, base, head))
-        return None if files is None else (files, self.messages.get((full, base, head), ["change"]))
+        if files is None:
+            return None
+        commits = self.commits.get((full, base, head)) or [(m, None) for m in self.messages.get((full, base, head), ["change"])]
+        return files, commits
 
     def branch(self, full, name):
         t = self.tips.get((full, name))
@@ -65,6 +69,7 @@ class FakeGitHub:
         self.private = set(private)
         self.minutes = minutes
         self.mirror = {}  # ref -> [compare status | 404, ...]
+        self.mirror_sha = {}  # sha -> [compare status | 404 | "oserror", ...], before the per-ref answers
         self.tip = {}  # ref -> sha GitHub's ref points at
         self.runs = []  # dicts: head_sha, head_branch, status, created_at, workflow
         self.dispatched = []
@@ -85,17 +90,21 @@ class FakeGitHub:
         if len(parts) == 4:  # /repos/o/n
             return {"private": f"{parts[2]}/{parts[3]}" in self.private}
         if parts[4] == "compare":
-            ref = u.path.split("...", 1)[1]
-            answers = self.mirror.get(ref, ["identical"])
+            sha, ref = u.path.split("/compare/", 1)[1].split("...", 1)
+            answers = self.mirror_sha.get(sha) or self.mirror.get(ref, ["identical"])
             a = answers.pop(0) if len(answers) > 1 else answers[0]
             if a == 404:
                 raise http_error(404)
+            if a == "oserror":
+                raise urllib.error.URLError("connection reset")
             return {"status": a}
         if parts[4] == "commits":
             ref = parts[5]
             if ref not in self.tip:
                 return None
             return {"sha": self.tip[ref]}
+        if parts[4] == "actions" and parts[5] == "runs" and "head_sha" in q:
+            return {"workflow_runs": [r for r in self.runs if r["head_sha"] == q["head_sha"][0]]}
         if parts[4] == "actions" and parts[7] == "runs":
             wf = parts[6]
             if wf in self.missing_workflows:
@@ -151,6 +160,14 @@ class Harness(unittest.TestCase):
                                github_factory=lambda token: self.gh, spawn=spawn, sleep=sleep,
                                clock=lambda: self.now[0], slack=self.slacked.append,
                                start_runner=self.runners.append, watch=lambda *a: False)
+
+
+class AlertCounters(Harness):
+    def test_the_counters_alerts_watch_exist_at_zero_from_the_start(self):
+        out = self.make().metrics.render()
+        for line in ('ci_route_routes_total{result="failed"} 0', "ci_route_backstop_missed_total 0",
+                     "ci_route_mirror_timeouts_total 0"):
+            self.assertIn(line, out)
 
 
 class OptInAndMapping(Harness):
@@ -247,7 +264,7 @@ class MirrorWait(Harness):
         route = list(svc.routes.values())[0]
         self.assertEqual((route.state, route.result), ("failed", "mirror-timeout"))
         self.assertIn("Permission denied", self.slacked[0])
-        self.assertIn('ci_route_mirror_timeouts_total{repo="viktor/jobs"} 1', svc.metrics.render())
+        self.assertIn('ci_route_mirror_timeouts_total 1', svc.metrics.render())
 
 
 class Coalescing(Harness):
@@ -260,6 +277,95 @@ class Coalescing(Harness):
         self.assertEqual(len(self.gh.dispatched), 1)
         route = list(svc.routes.values())[0]
         self.assertEqual((route.sha, route.shas), (C, [B, C]))
+
+
+class JoinDuringTheLastCheck(Harness):
+    def test_a_push_that_joins_while_the_mirror_is_checked_is_checked_too(self):
+        svc = self.make(run_now=False)
+        svc.handle_push(push(after=B))
+        asked, real_get = [], self.gh.get
+
+        def get(path):
+            if "/compare/" in path:
+                asked.append(path.split("/compare/")[1].split("...")[0])
+                if len(asked) == 1:
+                    svc.handle_push(push(before=B, after=C))  # arrives mid-check, joins
+            return real_get(path)
+
+        self.gh.get = get
+        self.queue.pop()()
+        self.assertEqual(asked, [B, C])
+        self.assertEqual(len(self.gh.dispatched), 1)
+
+
+class ReviewFindings(Harness):
+    def test_a_joined_older_push_does_not_let_the_newer_one_skip_the_wait(self):
+        # B (child of A) is read first, then A joins: GitHub has A but not B yet.
+        svc = self.make(run_now=False)
+        svc.handle_push(push(before=A, after=C))  # C is the newer push
+        svc.handle_push(push(before=D, after=B))  # B is older and joins second
+        self.gh.mirror_sha = {C: ["behind", "behind", "ahead"], B: ["identical"]}
+        self.queue.pop()()
+        self.assertEqual(len(self.gh.dispatched), 1)
+        self.assertEqual(self.now[0], 1010.0)  # waited two polls for C
+
+    def test_a_tag_push_of_the_tip_does_not_hide_a_lost_branch_push(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Change")
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
+        self.gh.runs = [{"head_sha": B, "head_branch": "master", "status": "completed", "created_at": "2026-12-28T10:00:00Z"}]
+        svc = self.make()
+        svc.handle_push(push(ref="refs/tags/v1", before=ZERO, after=C))  # build.yml: skip (tag)
+        self.assertEqual(svc.backstop_once(), 1)
+
+    def test_a_failed_route_is_retried_even_when_a_later_push_was_skipped(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.gh.runs = [{"head_sha": A, "head_branch": "master", "status": "completed", "created_at": "2026-12-28T10:00:00Z"}]
+        self.fj.files[("viktor/jobs", A, B)] = ["src/a.py"]
+        self.fj.files[("viktor/jobs", B, C)] = ["README"]
+        self.fj.files[("viktor/jobs", A, C)] = ["src/a.py", "README"]
+        self.gh.mirror["master"] = ["behind"]
+        svc = self.make()
+        svc.handle_push(push(before=A, after=B))  # route times out on the mirror
+        svc.handle_push(push(before=B, after=C))  # docs only: skipped by the rules
+        self.gh.mirror["master"] = ["ahead"]
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Docs")
+        self.assertEqual(svc.backstop_once(), 1)
+        self.assertEqual(len(self.gh.dispatched), 1)
+
+    def test_a_push_never_joins_a_queued_api_route(self):
+        svc = self.make(run_now=False)
+        api = svc.enqueue(service.Route("viktorbarzin/jobs", "ViktorBarzin/jobs", "build.yml", "branch", "master", "", "api"))
+        svc.handle_push(push())
+        self.assertEqual(len(self.queue), 2)
+        self.assertEqual(api.shas, [])
+
+    def test_a_push_that_cannot_be_read_is_alerted_and_posted(self):
+        def broken(*a):
+            raise urllib.error.URLError("forgejo down")
+
+        self.fj.rules_text = broken
+        svc = self.make()
+        self.assertIsNone(svc.handle_push(push()))
+        self.assertIn('ci_route_routes_total{result="failed"} 1', svc.metrics.render())
+        self.assertIn("could not read the push", self.slacked[0])
+
+    def test_a_workflow_that_never_ran_builds_unless_path_rules_apply(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.tips[("viktor/jobs", "master")] = (C, "First")
+        self.gh.runs = []
+        self.assertEqual(self.make().backstop_once(), 1)
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.assertEqual(self.make().backstop_once(), 0)
+
+    def test_a_network_error_during_the_mirror_wait_is_retried(self):
+        self.gh.mirror_sha = {B: ["oserror", "ahead"]}
+        self.make().handle_push(push())
+        self.assertEqual(len(self.gh.dispatched), 1)
 
 
 class Routing(Harness):
@@ -313,7 +419,7 @@ class Backstop(Harness):
         svc = self.make()
         self.assertEqual(svc.backstop_once(), 1)
         self.assertEqual(self.gh.dispatched, [("ViktorBarzin/jobs", "build.yml", "master", "ubuntu-latest")])
-        self.assertIn('ci_route_backstop_missed_total{repo="viktor/jobs",workflow="build.yml"} 1', svc.metrics.render())
+        self.assertIn('ci_route_backstop_missed_total 1', svc.metrics.render())
 
     def test_a_tip_that_has_a_run_is_left_alone(self):
         self.only_jobs()
@@ -342,6 +448,27 @@ class Backstop(Harness):
         svc = self.make()
         self.assertEqual(svc.backstop_once(), 0)
         self.assertIn('ci_route_mirror_behind{branch="master",repo="viktor/jobs"} 1', svc.metrics.render())
+
+    def test_a_skip_ci_tip_still_builds_an_unbuilt_change_under_it(self):
+        self.only_jobs()
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Add a file [skip ci]")
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
+        self.fj.messages[("viktor/jobs", B, C)] = ["Real change", "Add a file [skip ci]"]
+        self.assertEqual(self.make().backstop_once(), 1)
+
+    def test_files_of_a_commit_marked_skip_ci_do_not_count(self):
+        # offline-reader 080df589 changed build-capture.yml with [ci skip] on
+        # purpose; the docs commit after it must not build it.
+        self.only_jobs()
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py", "README.md"]
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak [ci skip]", ["src/a.py"])]
+        svc = self.make()
+        self.assertEqual(svc.backstop_once(), 0)
+        self.assertNotIn("ci_route_backstop_errors_total", svc.metrics.render())
+        # Without the skip-ci commit's exclusion, the same range builds.
+        self.fj.commits[("viktor/jobs", B, C)] = [("Docs", ["README.md"]), ("Build tweak", ["src/a.py"])]
+        self.assertEqual(self.make().backstop_once(), 1)
 
     def test_a_workflow_github_does_not_have_is_skipped_not_an_error(self):
         self.only_jobs()
@@ -406,8 +533,19 @@ class HTTP(Harness):
         self.svc.handle_push(push())
         with urllib.request.urlopen(f"{self.base}/routes?repo=viktor/jobs&sha={B[:8]}", timeout=10) as r:
             out = json.loads(r.read())
+        self.assertEqual((out["listed"], out["dry_run"]), (True, False))
         self.assertEqual(out["pushes"][0]["decisions"][0]["start"], True)
         self.assertEqual((out["routes"][0]["result"], out["routes"][0]["run"]["id"]), ("hosted", 9))
+
+
+class RecordAfterRestart(Harness):
+    def test_a_commit_this_process_never_saw_is_answered_from_githubs_runs(self):
+        self.gh.runs = [{"id": 4, "head_sha": B, "head_branch": "master", "status": "completed", "conclusion": "success",
+                         "event": "workflow_dispatch", "path": ".github/workflows/build.yml", "html_url": "u"},
+                        {"id": 5, "head_sha": B, "head_branch": "master", "status": "completed", "conclusion": "success",
+                         "event": "push", "path": ".github/workflows/other.yml"}]
+        out = self.make().find("viktor/jobs", B)
+        self.assertEqual([(r["workflow"], r["run"]["id"]) for r in out["routes"]], [("build.yml", 4)])
 
 
 if __name__ == "__main__":

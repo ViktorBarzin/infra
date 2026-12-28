@@ -282,8 +282,9 @@ dnsmasq 2.85 does not start with two reservations of one address
 (`sync.never-breaks-dhcp`). The agent records a version only once its
 reservations applied, so a refused or failed apply is fetched and tried
 again on the next poll. phpipam-import then publishes
-`<name>.viktorbarzin.lan` as the registry holds it within 30 minutes (it runs
-every 30; `docs/architecture/dns.md`, "London devices"). A new fixed address
+`<name>.viktorbarzin.lan` as the registry holds it within minutes (the
+registry starts it when a name or an address changes;
+`docs/architecture/dns.md`, "London devices"). A new fixed address
 takes effect when the device next renews its lease. Fixed addresses are for
 devices that something else reaches by address: the plugs (Home Assistant),
 the projector, dell-worker (its Kubernetes node address) and the iOS rig

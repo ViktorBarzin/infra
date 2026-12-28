@@ -13,6 +13,10 @@ frontends:
   binds:
   - address: '{{ fw.opt1 }}'
     port: 25
+  # Idle limit on the client side. Without it HAProxy's default of 30 s cut
+  # every idle IMAP IDLE session (2026-12-28); one hour matches the backends'
+  # server_timeout_ms. Postfix closes an idle SMTP session itself after 300 s.
+  client_timeout_ms: 3600000
   default_backend: mailserver_nodes_smtp
   acls: []
   actions: []
@@ -27,6 +31,7 @@ frontends:
   binds:
   - address: '{{ fw.opt1 }}'
     port: 465
+  client_timeout_ms: 3600000
   default_backend: mailserver_nodes_smtps
   acls: []
   actions: []
@@ -38,6 +43,7 @@ frontends:
   binds:
   - address: '{{ fw.opt1 }}'
     port: 587
+  client_timeout_ms: 3600000
   default_backend: mailserver_nodes_sub
   acls: []
   actions: []
@@ -49,6 +55,7 @@ frontends:
   binds:
   - address: '{{ fw.opt1 }}'
     port: 993
+  client_timeout_ms: 3600000
   default_backend: mailserver_nodes_imaps
   acls: []
   actions: []

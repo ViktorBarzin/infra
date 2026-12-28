@@ -16,7 +16,7 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 | Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | on: the relay pipelines still build |
 | Repos that build | `stacks/ci-route/repos.txt` | the 52 repos that had a relay with a GitHub mirror |
 | GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | empty; the dry run reads with `secret/ci/global` `github_ci_token` |
-| Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token`, repo id in `local.runner_woodpecker_repo` | empty |
+| Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | set; starts repo 621 and gets 404 on repos 1 and 82 |
 
 ## What happened to a commit
 
@@ -68,3 +68,20 @@ Put a new value with `vault kv patch secret/ci-route github_token_<owner>=<token
 ## Restart
 
 `kubectl -n ci-route rollout restart deploy/ci-route` is safe. Routes waiting for a mirror are dropped; the backstop pass one minute after start builds every listed tip GitHub has no run for.
+
+## Woodpecker token
+
+ci-route starts the gha-runner pipeline (Forgejo `viktor/gha-runner`, Woodpecker repo 621) as `ci-route-bot`, a restricted Forgejo account with Write on that repo only. Woodpecker mints no token for another user, so a new token comes from signing in as the bot: open `https://ci.viktorbarzin.me` in a private window, sign in with Forgejo as `ci-route-bot` (password: `vault kv get -field=bot_password secret/ci-route`), open `/user/cli-and-api`, copy the token, then `vault kv patch secret/ci-route woodpecker_token=<token>`. Check it: `curl -s -H "Authorization: Bearer <token>" https://ci.viktorbarzin.me/api/user | jq .login` prints `ci-route-bot`, and `POST /api/repos/1/pipelines` with it answers 403.
+
+## Cut-over from the dry run
+
+Each step ends in a check; the relays keep building until step 4.
+
+0. Gate: `python3 ci/route/dry_run_report.py <since>` (dry run started 2026-12-28T16:37Z) lists every push to a listed repo with the workflows ci-route would start next to the relay's, and where each would build. It must show at least 20 pushes and no `DIFF`.
+1. Viktor makes the fine-grained token for each owner whose repos build (Tokens, above; today only `ViktorBarzin`) and puts it in `secret/ci-route`.
+2. In `stacks/ci-route/main.tf` set `local.dry_run = false` and `local.runner_woodpecker_repo = "621"`, and drop the `GITHUB_TOKEN_FALLBACK` entry. Land and apply. Check: `/healthz` says `"dry_run": false`, and a `POST /route` for a public repo dispatches.
+3. Turn `.woodpecker/ci-route.yml` into a thin client: one step that sends its `ROUTE_*` variables to `POST http://ci-route.ci-route.svc.cluster.local:8080/route` with the API token and exits 3 when the result is `not-routed` (`homelab deploy tv` reads that code). Check with `homelab deploy tv --check`.
+4. Move repos over in small groups: delete each repo's `.woodpecker/build.yml` in a commit whose subject carries `[ci-route]`, then follow its next push with `homelab ci watch`. The double route while both run is stopped by the "run already building the tip" check.
+5. When every relay is gone: drop `woodpecker_api_token` from `ci_repo_secrets` (`stacks/woodpecker/main.tf`) and delete the copies, drop tripit's second registration (Woodpecker repo 165), and make app-template, app-kit's template, `ci/route/migrate.py` and `scripts/offinfra-onboard` add a repo to `repos.txt` instead of writing a relay.
+6. realestate-crawler (GitHub only, no Forgejo repo): give `build-web.yml` and `build-openrent.yml` `on: push` with `paths: [web/**, '!web/floorplan-ocr/**']` and `build-floorplan-ocr.yml` `paths: [web/floorplan-ocr/**]`, delete its `.woodpecker/build.yml`, `web-catchup.yml` and `web_catchup.py`, then delete Woodpecker cron 71 (`web-catchup`, `40 * * * *`, repo 7).
+7. Point `homelab deploy tv` at `POST /route`, then delete `.woodpecker/ci-route.yml`, `ci/route/dry_run_report.py` and infra's `.woodpecker/gha-runner.yml`, and drop repo 1 from `gha_runner_repo_ids` (`stacks/woodpecker/gha_runner_scratch.tf`).

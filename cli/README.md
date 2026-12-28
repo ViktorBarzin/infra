@@ -167,6 +167,15 @@ name neither knows fails at once with both names it tried (infra#285).
 | `ci run [infra] [--wait]` | write | start an infra Run now on Woodpecker repo 1 (manual pipeline, `PIPELINE=ci-run`): the same apply as the hourly Scheduled run. It waits up to an hour for the apply lock. `--wait` follows the run to its end |
 | `deploy wait <ns>/<deploy> [--sha SHA]` | read | wait for the deployment image to match the sha, *then* rollout status (rollout status alone lies on the old ReplicaSet) |
 
+For an app repo that the ci-route service builds (infra `stacks/ci-route`:
+listed in its `repos.txt`, and out of its dry run), `ci watch` follows
+ci-route's record of the commit instead of a Woodpecker pipeline: which
+workflows the push starts, where each route went, and each GitHub run to its
+conclusion. A push whose rules start nothing, or a `[skip ci]` commit, ends at
+once with a note; a route that failed, a `hosted-only` workflow that was not
+routed, or a red GitHub run fails it. `HOMELAB_CI_ROUTE_URL` overrides
+`https://ci-route.viktorbarzin.me`.
+
 In infra, `ci watch` polls that marker until the commit is applied (default
 bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
 its stacks failed to apply. For a merge, the commit's stacks are those changed

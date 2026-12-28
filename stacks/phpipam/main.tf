@@ -417,6 +417,31 @@ module "ingress" {
   }
 }
 
+# The REST API for machine clients on the LAN and VPN: the agents' phpIPAM MCP
+# on the devvm (playbooks/devvm.yml pins PHPIPAM_URL to this host). On the
+# main host /api sits behind Authentik, which answers a 302 to its login page
+# and broke every MCP call (infra#366). Path /api only, internal DNS, the
+# local-only allowlist; Traefik sets X-Forwarded-Proto https, which phpIPAM
+# trusts (IPAM_TRUST_X_FORWARDED) for its ssl_code apps. Same pattern as
+# stacks/langfuse ingress_ingest.
+module "ingress_api" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": phpIPAM's API gates every request itself: an app in ssl_code mode answers 401 without its code in the token header (apps claude and wifi); allow_local_access_only keeps the host on the LAN and VPN.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.phpipam.metadata[0].name
+  name                    = "phpipam-api"
+  service_name            = kubernetes_service.phpipam.metadata[0].name
+  ingress_path            = ["/api"]
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
+  dns_type                = "internal"
+  external_monitor        = false
+  # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
+  anti_ai_scraping        = false
+  skip_default_rate_limit = true
+  homepage_enabled        = false
+}
+
 # The address inventory (ADR-0032, docs/plans/2026-10-13-phpipam-inventory.md).
 # One CronJob reads every Source (site routers and pfSense over the pfSense SSH
 # hop, the Sofia Flint directly, the Kubernetes API, Headscale, Technitium),
@@ -475,6 +500,46 @@ resource "kubernetes_cluster_role_binding" "phpipam_import" {
   }
 }
 
+# The device registry (stacks/wifi, ADR-0059) starts phpipam-import when what
+# it serves changed: a name, a MAC, a sighting or a reservation (wifi
+# specs/001-device-registry inventory.import-on-change). Its pod's service
+# account copies this CronJob's job template into a new Job, after checking
+# that no phpipam-import Job is still running.
+resource "kubernetes_role" "phpipam_import_trigger" {
+  metadata {
+    name      = "phpipam-import-trigger"
+    namespace = kubernetes_namespace.phpipam.metadata[0].name
+  }
+  rule {
+    api_groups     = ["batch"]
+    resources      = ["cronjobs"]
+    resource_names = ["phpipam-import"]
+    verbs          = ["get"]
+  }
+  rule {
+    api_groups = ["batch"]
+    resources  = ["jobs"]
+    verbs      = ["list", "create"]
+  }
+}
+
+resource "kubernetes_role_binding" "phpipam_import_trigger" {
+  metadata {
+    name      = "phpipam-import-trigger"
+    namespace = kubernetes_namespace.phpipam.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.phpipam_import_trigger.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = "wifi"
+    namespace = "wifi"
+  }
+}
+
 # The live network topology page (files/topology/, design in
 # docs/plans/2026-10-13-phpipam-inventory.md). index.html polls data.php every
 # 30 s; data.php reads phpIPAM's database and pings each network device through
@@ -495,15 +560,27 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
     namespace = kubernetes_namespace.phpipam.metadata[0].name
   }
   spec {
-    # */30 since 2026-10-15 (was */5, ADR-0032): most runs found 0 new
-    # addresses, and each pod start costs node-disk writes on sdc. A new
-    # device's name now reaches Technitium within 30 minutes instead of 5.
-    schedule                      = "*/30 * * * *"
+    # Daily since 2026-12-28 (was */30 from 2026-10-15, */5 before, ADR-0032).
+    # The device registry starts a run within a minute of a change to a name,
+    # a MAC, a sighting or a reservation (kubernetes_role.phpipam_import_trigger
+    # above), which is what made new names wait. This run covers the sources
+    # the registry does not see: Kubernetes, Headscale, the Valchedrym and
+    # Mladost 3 routers, OPNsense and the enrichment. Each pod start costs about
+    # 40 etcd writes and hundreds of node-disk writes on the R730's HDDs.
+    schedule                      = "41 4 * * *"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
-    concurrency_policy            = "Forbid"
+    # Forbid covers only this CronJob's Jobs; the registry's runs wait on the
+    # script's MySQL lock (RUN_LOCK in files/phpipam_import.py).
+    concurrency_policy = "Forbid"
     job_template {
-      metadata {}
+      metadata {
+        # The registry lists Jobs by this label to see whether a run is going,
+        # and copies it onto the Jobs it starts.
+        labels = {
+          app = "phpipam-import"
+        }
+      }
       spec {
         backoff_limit = 0
         # A normal run takes about 15 s. With Forbid, one hung run (an apk
@@ -516,8 +593,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
         # CronJob starting at :00/:30. On 2026-12-10 06:30 the script ran 11 s
         # but the pod waited 3m07s for its pull and finished at 233 s; the
         # 01:00 run and two on 2026-12-06 hit the 240 s line the same way and
-        # raised CronJobFailingRepeatedly. 15 minutes still ends a hung run
-        # well before the next */30 slot.
+        # raised CronJobFailingRepeatedly. 15 minutes ends a hung run, and
+        # leaves a run that waits on the lock (up to 600 s) time to finish.
         active_deadline_seconds = 900
         template {
           metadata {

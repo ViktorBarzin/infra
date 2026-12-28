@@ -47,6 +47,34 @@ groups:
           severity: warning
         annotations:
           summary: "The alert fixer has not polled alerts successfully for over 15m: check `kubectl -n claude-agent logs deploy/claude-agent-service | grep alert_fixer` and docs/architecture/alert-fixer.md"
+      - alert: FixerLoopStale
+        # The issue fixer's ticks run in claude-agent-service
+        # (app/fixer/loop.py): on a fixer run's end, a dispatch, an infra
+        # apply, and a sweep at least hourly. 3 h without a tick that worked
+        # is three missed sweeps: queued `broken` issues stop starting and
+        # pushed fixes stop being followed through CI. Replaced the
+        # fixer-tick CronJob's CronJobFailingRepeatedly cover on 2026-12-28.
+        expr: |
+          (time() - max(fixer_loop_last_success_timestamp_seconds)) > 3 * 3600
+          and on() max(kube_deployment_status_replicas_available{namespace="claude-agent", deployment="claude-agent-service"}) >= 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The issue fixer has not completed a tick for over 3h: check `kubectl -n claude-agent logs deploy/claude-agent-service | grep -E 'fixer.loop|fixer.tick'` and claude-agent-service app/fixer/loop.py"
+      - alert: TripitWorkerStale
+        # TripIt's sweeps run inside its pods since 2026-12-28 (tripit
+        # ADR-0081): run-reminders, poll-flights, watcher-sync and
+        # sound-autofill in the API, ingest-plans in tripit-mail-listener.
+        # Each passes at least every hour and retries a failed pass after
+        # 5 minutes, so 2 h without a good pass is a sweep that keeps failing
+        # or has stopped. Replaced CronJobFailingRepeatedly for these sweeps.
+        expr: (time() - tripit_worker_last_success_timestamp_seconds) > 2 * 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TripIt's {{ $labels.worker }} sweep has not completed a pass for over 2h: check `kubectl -n tripit logs deploy/tripit | grep -i {{ $labels.worker }}` (deploy/tripit-mail-listener for ingest-plans) and tripit docs/adr/0081"
       - alert: AlertFixerBacklogStuck
         # Alerts are ready for a run (queued and past any backoff) and no agent run
         # has started for 4 hours.

@@ -1094,11 +1094,37 @@ def desc(text: str) -> str:
     return f"-- {text} --"[:64]
 
 
+# Runs start from the CronJob (daily) and from the device registry when what it
+# serves changed. Forbid covers only the CronJob's own Jobs, so each run waits
+# here for the one before it; a run takes about 30 s, the Job deadline is 900 s.
+RUN_LOCK = "phpipam-import"
+RUN_LOCK_WAIT = 600
+
+
+def take_run_lock(cur) -> bool:
+    """Wait for any other run to finish; False when it took longer than RUN_LOCK_WAIT."""
+    cur.execute("SELECT GET_LOCK(%s, %s)", (RUN_LOCK, RUN_LOCK_WAIT))
+    row = cur.fetchone()
+    return bool(row) and row[0] == 1
+
+
 def main() -> int:
     import pymysql  # in the job image only; the tests never need it
 
     dry_run = os.environ.get("DRY_RUN") == "1"
     src_dir = os.environ["SOURCE_DIR"]
+    db = pymysql.connect(
+        host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
+        password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
+        # TLS without verification: dbaas serves a self-signed certificate, and
+        # MySQL 8.4's caching_sha2_password needs TLS for a full login.
+        ssl={"check_hostname": False}, autocommit=False,
+    )
+    cur = db.cursor()
+    # Before every read, so a run that waited reads what changed meanwhile.
+    if not take_run_lock(cur):
+        print(f"another run held the {RUN_LOCK} lock for {RUN_LOCK_WAIT} s; not starting")
+        return 1
     now = dt.datetime.now().replace(microsecond=0)
     failed: set[str] = set()
     offline: set[str] = set()  # failed sites whose router is offline; their <Site>TunnelDown alert reports it
@@ -1222,14 +1248,6 @@ def main() -> int:
     elif os.environ.get("REGISTRY_URL"):
         print(f"source registry: {len(registry_entries)} names")
 
-    db = pymysql.connect(
-        host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
-        password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
-        # TLS without verification: dbaas serves a self-signed certificate, and
-        # MySQL 8.4's caching_sha2_password needs TLS for a full login.
-        ssl={"check_hostname": False}, autocommit=False,
-    )
-    cur = db.cursor()
     subnet_ids = ensure_layout(cur, db, dry_run)
 
     def load_rows() -> list[Row]:
@@ -1534,9 +1552,41 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
                             (section, loc or 0, vlan or 0, max(master, 0), n.registry_kind, sid))
     ensure_access(cur, sections, dry_run)
     ensure_api_apps(cur, os.environ.get("WIFI_API_CODE"), dry_run)
+    ensure_agent_app(cur, dry_run)
     if not dry_run:
         db.commit()
     return ids
+
+
+# The agents' app: the devvm phpIPAM MCP (phpipam-mcp-server) sends its code
+# in the token header, which phpIPAM accepts only with ssl_code; ssl_token
+# wants a user login first and failed every MCP call (infra#366). It reads and
+# writes, so permission 3. Its code lives in the owner's MCP settings
+# (~/.config/agents/mcp/phpipam.env, Vault secret/workstation/wizard/files),
+# not here, so this only puts the mode back and never creates the row or
+# touches the code.
+AGENT_APP = ("claude", 3, "ssl_code", 0, "Agents' phpIPAM MCP on the devvm, read-write (phpipam-import keeps the mode)")
+
+
+def ensure_agent_app(cur, dry_run: bool) -> None:
+    """The agents' API app back in ssl_code mode with its permission; the code is left as it is."""
+    app_id, perms, security, nest, comment = AGENT_APP
+    cur.execute("SELECT id, app_permissions, app_security, app_nest_custom_fields, app_comment"
+                " FROM api WHERE app_id=%s", (app_id,))
+    hit = cur.fetchone()
+    if not hit:
+        print(f"  API app {app_id}: absent, not created (its code is the MCP's)")
+        return
+    have = {"permissions": int(hit[1] or 0), "security": hit[2] or "",
+            "nest_custom_fields": int(hit[3] or 0), "comment": hit[4] or ""}
+    want = {"permissions": perms, "security": security, "nest_custom_fields": nest, "comment": comment}
+    changed = [k for k in want if have[k] != want[k]]
+    if not changed:
+        return
+    print(f"  API app {app_id}: {', '.join(changed)} changed")
+    if not dry_run:
+        cur.execute("UPDATE api SET app_permissions=%s, app_security=%s, app_nest_custom_fields=%s, app_comment=%s"
+                    " WHERE id=%s", (perms, security, nest, comment, int(hit[0])))
 
 
 def ensure_custom_fields(cur, dry_run: bool) -> bool:

@@ -24,10 +24,13 @@ NFS_DEST="${SYNOLOGY}:/volume1/Backup/Viki/nfs"
 NFS_SSD_DEST="${SYNOLOGY}:/volume1/Backup/Viki/nfs-ssd"
 MANIFEST="${BACKUP_ROOT}/.changed-files"
 NFS_CHANGE_LOG="${BACKUP_ROOT}/.nfs-changes.log"
+# Local state, outside /mnt/backup so nfs-mirror's --delete and Step 1 never
+# see it: full-month.sda and full-month.nfs hold the month (YYYY-MM) of the
+# last successful full pass of Step 1 and Step 2.
+STATE_DIR="${OFFSITE_STATE_DIR:-/var/lib/offsite-sync-backup}"
 # Change-log entries taken out of NFS_CHANGE_LOG and not yet synced (Step 2).
-# Outside /mnt/backup so nfs-mirror's --delete and Step 1 never see it.
 # nfs-changes-take writes it; keep its OFFSITE_NFS_PENDING default the same.
-NFS_PENDING="${OFFSITE_NFS_PENDING:-/var/lib/offsite-sync-backup/nfs-changes.pending}"
+NFS_PENDING="${OFFSITE_NFS_PENDING:-${STATE_DIR}/nfs-changes.pending}"
 PUSHGATEWAY="${OFFSITE_SYNC_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="offsite-backup-sync"
 LOCKFILE="${OFFSITE_LOCKFILE:-/run/offsite-sync-backup.lock}"
@@ -55,7 +58,7 @@ RUN_START=${EPOCHREALTIME}
 # A leg that runs more than once (preseed, one call per new dated
 # directory) adds up. All legs are pushed every night, ran=0 for those that
 # did not run, so a leg's numbers never linger from an earlier night.
-LEGS=(preseed sda_full sda_incremental nfs_full nfs_ssd_full nfs_incremental nfs_ssd_incremental immich_pg_archive)
+LEGS=(preseed prelink sda_full sda_incremental nfs_full nfs_ssd_full nfs_incremental nfs_ssd_incremental immich_pg_archive)
 declare -A LEG_RAN=() LEG_SECONDS=() LEG_FILES=() LEG_BYTES=() LEG_RC=()
 for l in "${LEGS[@]}"; do
     LEG_RAN[$l]=0; LEG_SECONDS[$l]=0; LEG_FILES[$l]=0; LEG_BYTES[$l]=0; LEG_RC[$l]=0
@@ -153,7 +156,17 @@ if [ -e "${NFS_MIRROR_STATE:-/var/lib/nfs-mirror}/manifest-pending" ]; then
     exit 1
 fi
 
-DAY_OF_MONTH=$(date +%d)
+# One full pass with --delete per calendar month and step: due until one
+# succeeds this month, so a failed pass is tried again the next night, on any
+# day. Until 2026-12-28 every night of days 1-7 walked everything (42-51 min
+# each for Step 1), and a month whose days 1-7 all failed got none.
+MONTH=$(date +%Y-%m)
+full_due() { [ "$(cat "${STATE_DIR}/full-month.$1" 2>/dev/null)" != "${MONTH}" ]; }
+# A marker that cannot be written only repeats the pass the next night.
+full_done() {
+    { mkdir -p "${STATE_DIR}" && echo "${MONTH}" > "${STATE_DIR}/full-month.$1"; } \
+        || warn "could not record the $1 full pass; it runs again next night"
+}
 
 # A mirror batch owns only completed mirror trees. The mirror lock pins
 # those files and their link donors. PVC, config and T3 writers continue
@@ -169,7 +182,7 @@ MANIFEST="$WORKDIR/selected"
 PREFIX="$WORKDIR/prefix"
 KEEP="$WORKDIR/keep"
 FORCE_FULL_FLAG="${BACKUP_ROOT}/.force-full-sync"
-if (( BATCH )) && { [ "$DAY_OF_MONTH" -le 7 ] || [ -e "$FORCE_FULL_FLAG" ]; }; then
+if (( BATCH )) && { full_due sda || [ -e "$FORCE_FULL_FLAG" ]; }; then
     log "Full pass required, leaving all work for the serial sync"
     exit 0
 fi
@@ -241,15 +254,71 @@ if [ -d "${GB_LOCAL}/current" ]; then
     fi
 fi
 
-# Trigger: monthly cleanup window (days 1-7) OR daily-backup set the flag. It
-# does so on the first run of each week, whose new pvc-data/<week>/ is mostly
-# hard links that only a full -H walk rebuilds on the Synology (the weekly
-# full walk), and when the manifest grows past its cap (Synology unreachable
-# for days).
-FORCE_FULL=""
-[ -f "${FORCE_FULL_FLAG}" ] && FORCE_FULL=1
-if (( !BATCH )) && { [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; }; then
-    [ -n "${FORCE_FULL}" ] && log "Forced full sync (.force-full-sync set by daily-backup)..." || log "Monthly full sync (days 1-7)..."
+# A full walk runs when this month has had no successful one (full_due), or
+# when .force-full-sync is set: by daily-backup when the manifest grows past
+# its cap (Synology unreachable for days), by nfs-mirror after an interrupted
+# run, by a mirror batch whose link donor expired, and by the new-week step
+# below when it cannot link. The flag is removed only by a successful walk.
+SDA_FULL=""
+if (( !BATCH )); then
+    if full_due sda; then SDA_FULL="Monthly full sync (none succeeded yet in ${MONTH})"
+    elif [ -f "${FORCE_FULL_FLAG}" ]; then SDA_FULL="Forced full sync (.force-full-sync is set)"
+    fi
+fi
+
+# New week. daily-backup's first run of a week starts pvc-data/<week>/ with
+# rsync --link-dest, so its unchanged files are hard links into last week's
+# folder, and only what it wrote is in the manifest. Until 2026-12-28 that
+# night walked all of /mnt/backup with -H to rebuild the links on the
+# Synology (2,205 s over 3.12M entries, for 28k files sent). Now the Synology
+# links the new week to its own copy of last week first (cp -al, all on the
+# Synology), and the pass below sends what changed. The link is made under a
+# temporary name and renamed, so a killed run leaves no half-linked week. A
+# file deleted during the week stays in the Synology's week folder, and a
+# week that daily-backup prunes stays on the Synology, until the monthly
+# full pass. Linking needs last week's Synology copy complete: when it is
+# missing, or the manifest still lists last week's files (a failed night),
+# the night walks everything instead, as before.
+week_fallback() {
+    warn "$1; walking everything instead"
+    touch "${FORCE_FULL_FLAG}"
+    SDA_FULL="Forced full sync (new week not linked)"
+}
+if (( !BATCH )) && [ -z "${SDA_FULL}" ]; then
+    WEEKS=()
+    for d in "${BACKUP_ROOT}"/pvc-data/????-??/; do
+        [ -d "${d}" ] || continue
+        WEEKS+=("$(basename "${d}")")
+    done
+    if (( ${#WEEKS[@]} )); then
+        NEW_WEEK=${WEEKS[-1]}
+        PREV_WEEK=""
+        (( ${#WEEKS[@]} < 2 )) || PREV_WEEK=${WEEKS[-2]}
+        PVC_REMOTE="${PVE_BACKUP_PATH}/pvc-data"
+        if ! SYNO_WEEKS=$(ssh -o BatchMode=yes "${SYNOLOGY}" "if [ -e '${PVC_REMOTE}' ]; then ls -1 '${PVC_REMOTE}'; fi"); then
+            week_fallback "could not list the Synology's pvc-data"
+        elif ! printf '%s\n' "${SYNO_WEEKS}" | grep -qxF "${NEW_WEEK}"; then
+            if [ -z "${PREV_WEEK}" ] || ! printf '%s\n' "${SYNO_WEEKS}" | grep -qxF "${PREV_WEEK}"; then
+                week_fallback "pvc-data/${NEW_WEEK} is new and the Synology has no ${PREV_WEEK:-earlier week} to link it to"
+            elif grep -q "^pvc-data/${PREV_WEEK}/" "${MANIFEST}"; then
+                week_fallback "pvc-data/${NEW_WEEK} is new but pvc-data/${PREV_WEEK} still has queued changes"
+            else
+                log "pvc-data/${NEW_WEEK} is new on the Synology: linking pvc-data/${PREV_WEEK} to it first"
+                start=${EPOCHREALTIME}
+                rc=0
+                ssh -o BatchMode=yes "${SYNOLOGY}" "cd '${PVC_REMOTE}' && rm -rf '${NEW_WEEK}.prelink' && cp -al '${PREV_WEEK}' '${NEW_WEEK}.prelink' && mv -T '${NEW_WEEK}.prelink' '${NEW_WEEK}'" || rc=$?
+                LEG_RAN[prelink]=1
+                LEG_SECONDS[prelink]=$(awk -v s="${start}" -v e="${EPOCHREALTIME}" 'BEGIN { printf "%.3f", e - s }')
+                LEG_RC[prelink]=${rc}
+                log "leg prelink: rc=${rc} elapsed=${LEG_SECONDS[prelink]}s"
+                [ "${rc}" -eq 0 ] || week_fallback "linking pvc-data/${NEW_WEEK} failed (rc=${rc})"
+            fi
+        fi
+    fi
+fi
+
+if [ -n "${SDA_FULL}" ]; then
+    log "${SDA_FULL}..."
     # No -z on LAN: gigabit hop to 192.168.1.13 doesn't benefit from compression
     # and burns CPU on the PVE host that's already busy with cluster IO.
     #
@@ -278,6 +347,7 @@ if (( !BATCH )) && { [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; }; t
         "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" || FULL_RC=$?
     if [ "${FULL_RC}" -eq 0 ]; then
         rm -f "${FORCE_FULL_FLAG}"
+        full_done sda
     else
         warn "full sync failed (rc=${FULL_RC}); .force-full-sync kept for the next run"
         STATUS=1
@@ -413,17 +483,20 @@ NFS_FULL_INCLUDES=(
     --exclude='*'
 )
 
-if [ "${DAY_OF_MONTH}" -le 7 ]; then
-    # Monthly: full sync with --delete for cleanup, restricted to bypass-list.
+if full_due nfs; then
+    # Monthly: full sync with --delete for cleanup, restricted to bypass-list,
+    # until both legs succeed once this month (full_due).
     # --delete here will reap legacy dirs on Synology (frigate, ollama,
     # audiblez, ebook2audiobook, *-backup, prometheus, loki, temp,
     # alertmanager) since they're no longer in NFS_FULL_INCLUDES.
     log "Monthly full NFS sync (immich-only — reaps legacy bypass dirs)..."
+    NFS_FULL_OK=1
     run_leg nfs_full -rlt --delete "${NFS_FULL_INCLUDES[@]}" "${NFS_ROOT}/" "${NFS_DEST}/" \
-        && log "  OK: nfs/ full sync (immich-only)" || { warn "nfs/ full sync failed"; STEP2_STATUS=1; }
+        && log "  OK: nfs/ full sync (immich-only)" || { warn "nfs/ full sync failed"; STEP2_STATUS=1; NFS_FULL_OK=0; }
     # nfs-ssd: immich-only (2026-06-01) — --delete reaps legacy ollama/llamacpp.
     run_leg nfs_ssd_full -rlt --delete "${NFS_FULL_INCLUDES[@]}" "${NFS_SSD_ROOT}/" "${NFS_SSD_DEST}/" \
-        && log "  OK: nfs-ssd/ full sync (immich-only)" || { warn "nfs-ssd/ full sync failed"; STEP2_STATUS=1; }
+        && log "  OK: nfs-ssd/ full sync (immich-only)" || { warn "nfs-ssd/ full sync failed"; STEP2_STATUS=1; NFS_FULL_OK=0; }
+    (( !NFS_FULL_OK )) || full_done nfs
 elif [ -s "${NFS_PENDING}" ]; then
     # Incremental: only sync changed files matching the bypass leg (immich).
     DEDUPED="${WORKDIR}/nfs-changes-deduped"

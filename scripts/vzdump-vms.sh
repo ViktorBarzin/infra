@@ -9,7 +9,7 @@
 # + work in git repos that was never pushed (local branches, worktrees,
 # uncommitted edits). This takes a live
 # `vzdump --mode snapshot` of each configured VMID to /mnt/backup/vzdump (sda =
-# Copy 2). The monthly offsite-sync full pass (days 1-7) mirrors /mnt/backup —
+# Copy 2). The monthly offsite-sync full pass mirrors /mnt/backup —
 # including this dir — to Synology with --delete (Copy 3), bounded to local
 # retention. We deliberately do NOT append to the incremental manifest: it never
 # deletes, so multi-GB images would accumulate unbounded on Synology.

@@ -198,3 +198,21 @@ resource "forgejo_collaborator" "ha_fleet_bot_fleet_boot" {
   user          = "ha-fleet-bot"
   permission    = "admin"
 }
+
+# ci-route-bot: the Woodpecker user whose token the ci-route service holds
+# (stacks/ci-route, docs/architecture/ci-cd.md "ci-route"). Woodpecker lets a
+# user start a pipeline only in a repo the user can push to, so Write here,
+# and nowhere else, lets ci-route start the gha-runner pipeline and no infra
+# pipeline. A restricted account made with the in-pod CLI; its password is in
+# Vault secret/ci-route bot_password, used only to sign in to Woodpecker for a
+# new token.
+data "forgejo_repository" "gha_runner" {
+  owner = "viktor"
+  name  = "gha-runner"
+}
+
+resource "forgejo_collaborator" "gha_runner_ci_route_bot" {
+  repository_id = data.forgejo_repository.gha_runner.id
+  user          = "ci-route-bot"
+  permission    = "write"
+}

@@ -10,11 +10,11 @@ locals {
     app = "claude-agent-service"
   }
   # Every pod that runs the claude-agent-service image (the three Deployments
-  # and the fixer-tick and error-bridge CronJobs) lands on these nodes only.
+  # and the error-bridge CronJob) lands on these nodes only.
   # The image is ~800 MB compressed, and each new build is unpacked once per
-  # node that runs it, onto node root disks on the shared HDD pool. fixer-tick
-  # alone runs every 10 minutes and used to visit every worker, so one build
-  # was unpacked up to five times. Two nodes, so a drain of one leaves the
+  # node that runs it, onto node root disks on the shared HDD pool. The
+  # fixer-tick CronJob (every 10 minutes until 2026-12-28) used to visit every
+  # worker, so one build was unpacked up to five times. Two nodes, so a drain of one leaves the
   # other. node2 and node4 had the most memory request headroom of the
   # workers once the CI pods (stacks/woodpecker, same two nodes) are counted;
   # node1 is the GPU node and its memory requests sit above 90%.
@@ -873,6 +873,18 @@ resource "kubernetes_deployment" "claude_agent" {
             name  = "AFK_KILL_SWITCH"
             value = "false"
           }
+          # The fixer's follow-through runs in this pod (app/fixer/loop.py):
+          # a tick when a fixer run ends, when the webhook dispatches, when
+          # ConfigMap woodpecker/infra-last-applied changes (watched with this
+          # pod's service account), and a sweep every 10 min while a run is in
+          # flight, every 60 min otherwise. It drains `broken` issues queued
+          # behind the per-repo lock and follows pushed fixes through CI. The
+          # fixer-tick CronJob did this every 10 min, 144 pods a day, until
+          # 2026-12-28. FixerLoopStale fires when no tick has worked for 3 h.
+          env {
+            name  = "FIXER_LOOP_ENABLED"
+            value = "1"
+          }
           env {
             name  = "AFK_ALLOWLIST"
             value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud"
@@ -1425,182 +1437,3 @@ resource "kubernetes_cron_job_v1" "claude_oauth_expiry_monitor" {
   }
 }
 
-# -----------------------------------------------------------------------------
-# fixer-tick — the half of the fixer loop a webhook cannot do
-# -----------------------------------------------------------------------------
-# The webhook dispatches immediately when the repo is free. This tick covers the
-# two things it cannot: DRAINING a `broken` issue that arrived while a run held
-# the per-repo lock, and FOLLOWING a pushed commit through CI — turning a red
-# pipeline into a corrective turn (fix forward, never revert).
-#
-# It holds no state. What is in flight is the `agent-in-progress` label on the
-# issue, and where each run got to is a hidden footer on its own comment, so a
-# tick in a fresh pod resumes exactly where the last one stopped.
-#
-# Design: claude-agent-service/docs/2026-08-25-forgejo-fixer-design.md
-#
-# concurrency_policy Forbid: two ticks would race on the same lock and could
-# double-dispatch. A skipped tick costs at most one interval of latency.
-resource "kubernetes_cron_job_v1" "fixer_tick" {
-  metadata {
-    name      = "fixer-tick"
-    namespace = kubernetes_namespace.claude_agent.metadata[0].name
-    labels    = local.labels
-  }
-
-  spec {
-    # OVERNIGHT FREEZE, 2026-09-13 (Viktor). Set back to false to resume.
-    # Committed so an unattended Woodpecker apply cannot re-arm the fixer while
-    # the authentik cleanup is outstanding. During the outage the embedded
-    # outpost Deployment took 11 pod-template writes between 23:59:10 and
-    # 00:57:10, and NINE of them came from
-    # system:serviceaccount:claude-agent:claude-agent (apiserver audit log) —
-    # each one opening another window where a pod was in Service Endpoints
-    # before its proxy bound :9000. This tick is the dispatcher for that
-    # identity's autonomous repair runs. Narrowing its RBAC is bead code-7u62
-    # and needs Viktor's call on scope; this is the reversible hold until then.
-    # Plan: https://pages.viktorbarzin.me/2026-09-13-authentik-outage-recovery.html
-    suspend                       = false
-    schedule                      = "*/10 * * * *" # was */2 until 2026-11-03: 723 pods/day on the IOPS-bound sdc. Queued-issue draining and CI follow-up now wait up to 10 min; webhook dispatch is unaffected.
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    starting_deadline_seconds     = 60
-
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 0
-        ttl_seconds_after_finished = 600
-        template {
-          metadata {
-            # NOT local.labels. Those are the Service's selector, and a tick pod
-            # has no readiness probe, so while it runs it is a Ready endpoint of
-            # the very Service it calls: about half its requests went to itself,
-            # where nothing listens on 8080, and came back "Connection refused"
-            # (309 of 713 watch ticks read turn=unknown over 2026-09-22/23).
-            # Anything else calling the Service in those seconds could be
-            # refused the same way.
-            labels = {
-              app = "fixer-tick"
-            }
-          }
-          spec {
-            restart_policy       = "Never"
-            service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
-            node_selector        = local.image_node_selector
-            container {
-              name  = "tick"
-              image = "${local.image}:${local.image_tag}"
-              # The app is baked at /srv (the server runs uvicorn --app-dir /srv),
-              # so a bare `python3 -m app.fixer.tick` from / cannot import it.
-              working_dir = "/srv"
-              command     = ["python3", "-m", "app.fixer.tick"]
-
-              # Every FIXER_*/AFK_* value and both secrets come from the same
-              # places the service itself reads them, so the tick and the
-              # webhook can never disagree about the trigger label, the bot
-              # identity, or whether the loop is armed.
-              env_from {
-                secret_ref {
-                  name = "claude-agent-secrets"
-                }
-              }
-              env {
-                name  = "FIXER_SERVICE_URL"
-                value = "http://claude-agent-service.${local.namespace}.svc.cluster.local:8080"
-              }
-              env {
-                name  = "AFK_KILL_SWITCH"
-                value = "false"
-              }
-              env {
-                name  = "AFK_ALLOWLIST"
-                value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud"
-              }
-              env {
-                name  = "AFK_READY_LABEL"
-                value = "broken"
-              }
-              env {
-                name  = "FIXER_ERROR_RUNNER_URL"
-                value = "http://claude-agent-error-runner.${local.namespace}.svc.cluster.local:8080"
-              }
-              env {
-                name  = "GLITCHTIP_URL"
-                value = local.glitchtip_internal_url
-              }
-              env {
-                name  = "FIXER_FORGEJO_API"
-                value = "https://forgejo.viktorbarzin.me/api/v1"
-              }
-              env {
-                name  = "FIXER_FORGEJO_WEB"
-                value = "https://forgejo.viktorbarzin.me"
-              }
-              env {
-                name  = "FIXER_FORGEJO_OWNER"
-                value = "viktor"
-              }
-              env {
-                name  = "FIXER_BOT_ACTOR"
-                value = "infra-agent"
-              }
-              env {
-                name  = "FIXER_AGENT"
-                value = "issue-responder"
-              }
-              env {
-                name  = "FIXER_NTFY_URL"
-                value = "https://ntfy.viktorbarzin.me"
-              }
-              env {
-                name  = "FIXER_NTFY_TOPIC"
-                value = "fixer"
-              }
-              env {
-                name  = "FIXER_WOODPECKER_URL"
-                value = "http://woodpecker-server.woodpecker.svc.cluster.local"
-              }
-              env {
-                name  = "FIXER_WOODPECKER_REPO_ID"
-                value = "1"
-              }
-              env {
-                name = "FIXER_WOODPECKER_TOKEN"
-                value_from {
-                  secret_key_ref {
-                    name = "claude-agent-secrets"
-                    key  = "WOODPECKER_API_TOKEN"
-                  }
-                }
-              }
-
-              resources {
-                requests = { cpu = "20m", memory = "64Mi" }
-                limits   = { memory = "192Mi" }
-              }
-
-              # The tick reads and writes the same run state the service does:
-              # run logs under /persistent/fixer-runs, and any cross-tick marker
-              # a watch needs. Each tick is a fresh pod, so a path that is not
-              # on this volume does not survive to the next tick. The claim is
-              # RWX, so mounting it here alongside the Deployment is fine.
-              volume_mount {
-                name       = "persistent"
-                mount_path = "/persistent"
-              }
-            }
-
-            volume {
-              name = "persistent"
-              persistent_volume_claim {
-                claim_name = module.persistent.claim_name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}

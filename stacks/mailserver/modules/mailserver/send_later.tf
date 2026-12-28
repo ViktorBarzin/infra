@@ -94,7 +94,8 @@ resource "kubernetes_deployment_v1" "send_later" {
         # IMAP and submission reach Dovecot and Postfix directly on their stock
         # ports and the certificate check still passes. Through OPNsense
         # HAProxy (what the name resolves to otherwise) an IDLE connection was
-        # cut after 30 seconds by the frontend's default client timeout.
+        # cut after 30 seconds by the frontend's default client timeout (the
+        # frontends allow an hour since 2026-12-28; the direct path stays).
         host_aliases {
           ip        = kubernetes_service.mailserver.spec[0].cluster_ip
           hostnames = ["mail.viktorbarzin.me"]

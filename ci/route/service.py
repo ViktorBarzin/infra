@@ -138,7 +138,8 @@ class Forgejo:
         return self.http.call("GET", f"/repos/{full}/raw/{RULES_FILE}?ref={q}", raw=True)
 
     def compare(self, full, base, head):
-        """(changed file names, commit messages) of base...head, or None."""
+        """(changed file names, commits) of base...head, or None. Each commit is
+        (message, its own file names, or None when Forgejo sent none)."""
         try:
             c = self.http.call("GET", f"/repos/{full}/compare/{base}...{head}")
         except (OSError, ValueError) as e:
@@ -147,8 +148,10 @@ class Forgejo:
         if not c:
             return None
         files = [f["filename"] for f in c.get("files") or []]
-        messages = [(x.get("commit") or {}).get("message", "") for x in c.get("commits") or []]
-        return files, messages
+        commits = [((x.get("commit") or {}).get("message", ""),
+                    None if x.get("files") is None else [f["filename"] for f in x["files"]])
+                   for x in c.get("commits") or []]
+        return files, commits
 
     def branch(self, full, name):
         b = self.http.call("GET", f"/repos/{full}/branches/{urllib.parse.quote(name, safe='')}")
@@ -244,6 +247,12 @@ class Service:
         self.mirror_cache = {}
         self.opt_in, self.opt_in_mtime = set(), None
         self.metrics.set("ci_route_dry_run", 1 if cfg.dry_run else 0)
+        # Counters the alerts watch start at 0: Prometheus sees no increase in
+        # a series whose first sample is already 1.
+        for result in ("failed", "rules-error", "mirror-timeout"):
+            self.metrics.inc("ci_route_routes_total", 0, result=result)
+        self.metrics.inc("ci_route_backstop_missed_total", 0)
+        self.metrics.inc("ci_route_mirror_timeouts_total", 0)
 
     # ---- inputs ---------------------------------------------------------
 
@@ -295,6 +304,19 @@ class Service:
 
     def handle_push(self, payload, delivery=""):
         """Decide which workflows a push starts and queue their routes. Returns the push record."""
+        try:
+            return self._handle_push(payload, delivery)
+        except Exception as e:  # noqa: BLE001 - Forgejo or GitHub failed while the push was read
+            repo = (payload.get("repository") or {}).get("full_name")
+            self.metrics.inc("ci_route_routes_total", result="failed")
+            log("push-error", repo=repo, ref=payload.get("ref"), after=payload.get("after"),
+                error=f"{type(e).__name__}: {e}", trace=traceback.format_exc()[-800:])
+            self.slack(f"ci-route could not read the push of {repo} {payload.get('ref')} at "
+                       f"{(payload.get('after') or '')[:8]} ({type(e).__name__}: {e}); nothing was started. "
+                       "A branch push is built by the next backstop pass; a tag push needs POST /route.")
+            return None
+
+    def _handle_push(self, payload, delivery):
         push = rules.parse_push(payload)
         name = ((payload.get("repository") or {}).get("full_name") or "").lower()
         record = {"delivery": delivery, "repo": name, "ref": payload.get("ref"), "after": payload.get("after"),
@@ -353,15 +375,13 @@ class Service:
         """Start the route, or fold it into the same key's route that has not dispatched yet."""
         with self.lock:
             cur = self.active.get(route.key)
-            if cur is not None and cur.state in ("pending", "waiting-mirror"):
+            if cur is not None and cur.state in ("pending", "waiting-mirror") and "api" not in (cur.origin, route.origin):
                 if route.sha and route.sha not in cur.shas:
                     cur.shas.append(route.sha)
                     cur.sha = route.sha
                 log("route-joined", id=cur.id, sha=route.sha, origin=route.origin)
                 return cur
-            if cur is not None:
-                # One is dispatching now; this one runs after it.
-                pass
+            # Otherwise a route of the same key runs after the current one.
             self.active[route.key] = route
             self.routes[route.id] = route
             while len(self.routes) > RECORDS_KEPT:
@@ -397,28 +417,42 @@ class Service:
             log("route", **route.view(), dry_run=self.cfg.dry_run)
             route.done.set()
 
-    def _mirror_has(self, gh, route):
+    def _mirror_has(self, gh, route, sha=None):
+        sha = sha or route.sha
         if route.kind == "tag":
             c = gh.get(f"/repos/{route.github}/commits/{urllib.parse.quote(route.ref, safe='')}")
-            return bool(c) and c.get("sha") == route.sha
-        c = gh.get(f"/repos/{route.github}/compare/{route.sha}...{urllib.parse.quote(route.ref, safe='')}")
+            return bool(c) and c.get("sha") == sha
+        c = gh.get(f"/repos/{route.github}/compare/{sha}...{urllib.parse.quote(route.ref, safe='')}")
         return bool(c) and c.get("status") in ("identical", "ahead")
 
     def _wait_for_mirror(self, gh, route):
-        """Wait until GitHub's ref contains route.sha (which a joining push may move)."""
+        """Wait until GitHub's ref contains every commit of the route: joined
+        pushes arrive in any order, so the newest sha is not always the last."""
         route.state = "waiting-mirror"
         start = self.clock()
         deadline = start + self.cfg.mirror_wait
+        confirmed = set()
         while True:
             try:
-                if self._mirror_has(gh, route):
+                for sha in list(route.shas):
+                    if sha not in confirmed and self._mirror_has(gh, route, sha):
+                        confirmed.add(sha)
+                with self.lock:
+                    # Stop taking joins only once every sha, including one that
+                    # joined during the checks, is on GitHub.
+                    if set(route.shas) <= confirmed:
+                        route.state = "routing"
+                if route.state == "routing":
                     waited = self.clock() - start
                     self.metrics.inc("ci_route_mirror_wait_seconds_sum", waited)
                     self.metrics.inc("ci_route_mirror_wait_seconds_count")
                     return True
             except urllib.error.HTTPError as e:
-                if e.code != 404:  # 404: GitHub does not have the commit yet
+                # 404: GitHub does not have the commit yet; 5xx: try again.
+                if e.code != 404 and e.code < 500:
                     raise
+            except OSError as e:  # timeouts and connection errors: try again
+                log("mirror-check-failed", id=route.id, error=str(e))
             if self.clock() >= deadline:
                 break
             self.sleep(self.cfg.mirror_poll)
@@ -428,8 +462,8 @@ class Service:
         except (OSError, ValueError) as e:
             mirror_error = f"(could not read the push mirror: {e})"
         route.state, route.result = "failed", "mirror-timeout"
-        route.detail = f"GitHub's {route.ref} did not contain {route.sha[:8]} after {self.cfg.mirror_wait}s; mirror error: {mirror_error or 'none'}"
-        self.metrics.inc("ci_route_mirror_timeouts_total", repo=route.repo)
+        route.detail = f"GitHub's {route.ref} did not contain {', '.join(x[:8] for x in route.shas if x not in confirmed)} after {self.cfg.mirror_wait}s; mirror error: {mirror_error or 'none'}"
+        self.metrics.inc("ci_route_mirror_timeouts_total")
         self.slack(f"ci-route: the GitHub mirror of {route.repo} did not get {route.sha[:8]} on {route.ref} within "
                    f"{self.cfg.mirror_wait // 60} min, so {route.workflow} was not started. Mirror error: "
                    f"{mirror_error or 'none recorded'}. Fix the mirror, then push again or POST /route.")
@@ -518,7 +552,33 @@ class Service:
         for r in routes:
             if r.state == "done" and r.result in ("hosted", "homelab", "already-building") and not (r.run or {}).get("conclusion"):
                 self._resolve_run(r)
-        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "pushes": pushes, "routes": [r.view() for r in routes]}
+        views = [r.view() for r in routes]
+        listed = repo in self.listed()
+        if not pushes and not routes and listed and len(sha) == 40:
+            # Records live in memory, so after a restart GitHub's runs of the
+            # commit are the record.
+            views = self._runs_of(repo, sha)
+        # listed: ci-route builds this repo's pushes, so a caller waits for its
+        # record rather than for a Woodpecker pipeline (homelab ci watch).
+        return {"repo": repo, "sha": sha, "dry_run": self.cfg.dry_run, "listed": listed,
+                "pushes": pushes, "routes": views}
+
+    def _runs_of(self, repo, sha):
+        """GitHub's runs of a commit, shaped as routes, for a commit this process never saw."""
+        try:
+            github = self.github_repo_of(repo)
+            if not github:
+                return []
+            gh = self.github_for(github)
+            runs = (gh.get(f"/repos/{github}/actions/runs?head_sha={sha}&per_page=20") or {}).get("workflow_runs") or []
+        except (OSError, ValueError, KeyError, LookupError) as e:
+            log("run-lookup-failed", repo=repo, sha=sha, error=str(e))
+            return []
+        return [{"workflow": (r.get("path") or "").rsplit("/", 1)[-1] or r.get("name"), "github": github, "sha": sha,
+                 "origin": "github", "state": "done", "result": "found", "detail": "from GitHub's runs of the commit",
+                 "run": {"id": r["id"], "url": r.get("html_url"), "status": r.get("status"),
+                         "conclusion": r.get("conclusion"), "head_sha": r.get("head_sha")}}
+                for r in runs if r.get("event") == "workflow_dispatch"]
 
     def _resolve_run(self, route):
         """The GitHub run that builds a route's commit, looked up when asked for."""
@@ -589,7 +649,7 @@ class Service:
                 mirrored = False
             # A mirror that stays behind for two passes raises CIRouteMirrorBehind.
             self.metrics.set("ci_route_mirror_behind", 0 if mirrored else 1, repo=repo, branch=branch)
-            if not mirrored or rules.skip_ci(tip["message"]):
+            if not mirrored:
                 continue
             for rule in rule_list:
                 if not rules.ref_matches(rule, "branch", branch, default):
@@ -598,24 +658,30 @@ class Service:
                     missed += 1
         return missed
 
-    def _seen(self, repo, sha, workflow):
-        """True when this service already decided this commit for this workflow:
-        the rules skipped it, or a route took it and did not fail. A failed
-        route (an error, or a mirror that did not catch up) is tried again."""
+    def _seen(self, repo, branch, sha, workflow):
+        """True when this service already decided this branch tip for this
+        workflow: a route took it and did not fail, or the rules skipped its
+        push. After a failed route (an error, or a mirror that did not catch
+        up) the tip is not taken as decided, so the changes since the last
+        run decide."""
         with self.lock:
-            for p in self.pushes:
-                if p["repo"] == repo and p.get("after") == sha:
-                    if any(d["workflow"] == workflow and not d["start"] for d in p["decisions"]):
-                        return True
-            return any(r.repo == repo and r.workflow == workflow and sha in r.shas and r.state != "failed"
-                       for r in self.routes.values())
+            mine = [r for r in self.routes.values()
+                    if r.repo == repo and r.workflow == workflow and r.kind == "branch" and r.ref == branch]
+            if any(sha in r.shas and r.state != "failed" for r in mine):
+                return True
+            if mine and mine[-1].state == "failed":
+                return False
+            ref = "refs/heads/" + branch
+            return any(p["repo"] == repo and p.get("after") == sha and p.get("ref") == ref
+                       and any(d["workflow"] == workflow and not d["start"] for d in p["decisions"])
+                       for p in self.pushes)
 
     def _backstop_missed(self, repo, github, gh, rule, branch, tip):
         key = (github.lower(), rule.workflow, branch, "hosted-only" if rule.hosted_only else "")
         with self.lock:
             if key in self.active:
                 return False
-        if self._seen(repo, tip["sha"], rule.workflow):
+        if self._seen(repo, branch, tip["sha"], rule.workflow):
             return False
         try:
             runs = (gh.get(f"/repos/{github}/actions/workflows/{rule.workflow}/runs?branch={urllib.parse.quote(branch)}&per_page=10") or {}).get("workflow_runs")
@@ -628,19 +694,25 @@ class Service:
             return False
         if any(r.get("head_sha") == tip["sha"] for r in runs):
             return False
-        if not runs:
-            return False  # never built: nothing to compare against
-        last = max(runs, key=lambda r: r.get("created_at", ""))["head_sha"]
-        cmp = self.forgejo.compare(repo, last, tip["sha"])
+        last = max(runs, key=lambda r: r.get("created_at", ""))["head_sha"] if runs else None
+        if last is None and (rule.paths or rule.paths_ignore):
+            # Never built and path rules: nothing says this tip changed a path.
+            return False
+        cmp = None if last is None else self.forgejo.compare(repo, last, tip["sha"])
         if cmp is not None:
-            files, messages = cmp
-            if messages and all(rules.skip_ci(m) for m in messages):
+            files, commits = cmp
+            built = [c for c in commits if not rules.skip_ci(c[0])]
+            if commits and not built:
                 return False
+            # A commit marked [skip ci] was left unbuilt on purpose: only the
+            # files of the other commits count, when Forgejo lists them.
+            if built and all(c[1] is not None for c in built):
+                files = sorted({f for c in built for f in c[1]})
             if not rules.paths_match(rule, files):
                 return False
         log("backstop-missed", repo=repo, github=github, workflow=rule.workflow, branch=branch, sha=tip["sha"],
             last_built=last, dry_run=self.cfg.dry_run)
-        self.metrics.inc("ci_route_backstop_missed_total", repo=repo, workflow=rule.workflow)
+        self.metrics.inc("ci_route_backstop_missed_total")
         self.enqueue(Route(repo, github, rule.workflow, "branch", branch, tip["sha"], "backstop",
                            hosted_only=rule.hosted_only))
         return True
