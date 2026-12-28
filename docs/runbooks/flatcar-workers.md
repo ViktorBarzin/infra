@@ -19,12 +19,12 @@ The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB).
 
 ## SSD writes
 
-The SSD holds every Flatcar worker's OS, so a worker writes there only what a boot reads back in many small pieces: the runtime's per-container records and the kubelet's state. They change only when a container starts or stops, and with the ext4 journal commits their fsyncs force they come to ~14 KiB/s on a busy node and ~1 KiB/s on a quiet one. Everything else goes to the HDD through `local.data_binds`.
+The SSD holds every Flatcar worker's OS, so a worker writes there only what a boot reads back in many small pieces: the runtime's per-container records and the kubelet's state. They change only when a container starts or stops, and with the ext4 journal commits their fsyncs force they come to ~1 KiB/s on a quiet node and 14-40 KiB/s, over 30 minutes, on one taking many pods (most of it ext4 journal commits). Everything else goes to the HDD through `local.data_binds`.
 
 - **containerd's database is on the HDD.** It took about 38 KB of writes per transaction (bbolt rewrites each changed page's path to the root), most of what reached the SSD. containerd reads it at start, so `containerd-prefetch` (an `ExecStartPre`) reads it and the snapshotter's database whole first: a few large HDD reads instead of thousands of 4 KiB ones, which is what slowed the Ubuntu nodes' containerd to minutes at a host restart.
 - **The content store is on the HDD too.** Pulled layers land there before unpack. Its ~100 small manifests and configs cost containerd a few hundred small HDD reads at start; reading them first saves nothing. To trade those reads for SSD writes again, drop `containerd-content` from `data_binds`.
 
-- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 32 KiB/s for 3 h.
+- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would.
 - **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
 - **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./]`, so the mount unit name needs no escaping.
 - **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.

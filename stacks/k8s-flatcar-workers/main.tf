@@ -19,7 +19,7 @@
 #
 # So the SSD takes writes only when containers start and stop: the runtime's
 # container records, the kubelet's state and the journal commits their
-# fsyncs force, ~14 KiB/s on a busy node (docs/runbooks/flatcar-workers.md,
+# fsyncs force, 1-40 KiB/s with container churn (docs/runbooks/flatcar-workers.md,
 # "SSD writes"). FlatcarWorkerSSDWrites alerts when a new writer lands there.
 #
 # The snapshotter ROOT is on the HDD, not only its snapshots/ directory: the
