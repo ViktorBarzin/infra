@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+    <id>office_hosts</id>
+    <name>Office hosts</name>
+    <summary>New-file entry point of docs.viktorbarzin.me and sheets.viktorbarzin.me</summary>
+    <description>Opens the newest untouched blank document or spreadsheet in Documents, or creates one with Euro-Office. Source: viktor/infra stacks/nextcloud/office_hosts_app, specs/012-office-hosts.</description>
+    <version>1.0.0</version>
+    <licence>agpl</licence>
+    <author>Viktor Barzin</author>
+    <namespace>OfficeHosts</namespace>
+    <category>office</category>
+    <bugs>https://forgejo.viktorbarzin.me/viktor/infra/issues</bugs>
+    <dependencies>
+        <nextcloud min-version="35" max-version="35"/>
+    </dependencies>
+</info>

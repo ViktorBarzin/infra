@@ -10,6 +10,90 @@ locals {
   tier0_stacks = ["infra", "platform", "cnpg", "vault", "dbaas", "external-secrets"]
   stack_name   = replace(path_relative_to_include(), "stacks/", "")
   is_tier0     = contains(local.tier0_stacks, local.stack_name)
+
+  # Providers: see generate "k8s_providers" below.
+  # Every version is pinned exactly, and Renovate owns the pin (the
+  # "# renovate:" line above each one; renovate.json5 holds the majors that
+  # need a supervised migration). Lockfiles are gitignored, so the pin is
+  # what CI resolves: each version is what an unpinned CI init resolved on
+  # 2026-10-12, so pinning changed nothing that runs. scripts/tg re-inits a
+  # workstation whose local lockfile predates a bump.
+  provider_pins = {
+    # hashicorp/kubernetes 3.0.x-3.1.x ship a provider-side resource-identity
+    # bug ("Missing Resource Identity After Update") that failed redis/dbaas
+    # on every CI apply that touched a resource (issue #68); fixed upstream
+    # in 3.2.1. Never pin below 3.2.1.
+    kubernetes = {
+      source = "hashicorp/kubernetes"
+      # renovate: datasource=terraform-provider depName=hashicorp/kubernetes
+      version = "3.3.0"
+    }
+    helm = {
+      source = "hashicorp/helm"
+      # renovate: datasource=terraform-provider depName=hashicorp/helm
+      version = "3.3.0"
+    }
+    vault = {
+      source = "hashicorp/vault"
+      # renovate: datasource=terraform-provider depName=hashicorp/vault
+      version = "5.13.0"
+    }
+    # v5 since 2026-10-16 (rewrite: cloudflare_record became
+    # cloudflare_dns_record, worker_* became workers_*, zone_settings_override
+    # became per-setting zone_setting). The renames were carried by moved
+    # blocks, applied to every stack holding Cloudflare objects and then
+    # removed the same day.
+    cloudflare = {
+      source = "cloudflare/cloudflare"
+      # renovate: datasource=terraform-provider depName=cloudflare/cloudflare
+      version = "5.30.0"
+    }
+    # 2026.x since 2026-10-16, matching the server's year line (server
+    # 2026.8.4). Measured before landing: all five consumer stacks
+    # (authentik, rbac, k8s-dashboard, f1-stream, tripit) planned on 2026.8.0
+    # with no destroy or replace. The one difference: 2026.5 reads back
+    # `redirect_uri_type` on each allowed_redirect_uris entry, so every entry
+    # now sets it to "authorization" (the server default) to keep plans at
+    # zero. 2026.x also manages `grant_types`, which replaced the f1-stream
+    # API workaround and fixed the empty list on kubernetes-agent.
+    #
+    # Earlier history: the floor was raised from ~> 2024.10 on 2026-09-02
+    # because 2024.12.1 sent email-stage token_expiry as a number, which the
+    # 2026.8 server rejects with a 400.
+    authentik = {
+      source = "goauthentik/authentik"
+      # renovate: datasource=terraform-provider depName=goauthentik/authentik
+      version = "2026.8.0"
+    }
+    # kubectl (gavinbunney): workaround for hashicorp/kubernetes
+    # `kubernetes_manifest` panics on Kyverno CRDs. See beads code-e2dp.
+    kubectl = {
+      source = "gavinbunney/kubectl"
+      # renovate: datasource=terraform-provider depName=gavinbunney/kubectl
+      version = "1.19.0"
+    }
+    # Configured by stacks/infra's own generate "proxmox_provider".
+    proxmox = {
+      source = "telmate/proxmox"
+      # renovate: datasource=terraform-provider depName=telmate/proxmox
+      version = "3.0.2-rc10"
+    }
+    # Forgejo's own objects: push lists, collaborators and teams. The stacks
+    # that use it configure it themselves (stacks/forgejo-acl).
+    forgejo = {
+      source = "svalabs/forgejo"
+      # renovate: datasource=terraform-provider depName=svalabs/forgejo
+      version = "1.7.0"
+    }
+  }
+
+  code_providers = compact(split(",", run_cmd("--terragrunt-quiet", "python3", "${get_repo_root()}/scripts/stack-providers", get_terragrunt_dir())))
+  # The Cloudflare provider block reads its key from Vault (cloudflare_provider
+  # below), so a stack that uses Cloudflare needs vault too.
+  stack_providers = [
+    for name in sort(keys(local.provider_pins)) : name
+    if contains(local.code_providers, name) || (name == "vault" && contains(local.code_providers, "cloudflare"))
+  ]
 }
 
 remote_state {
@@ -51,101 +135,38 @@ terraform {
   }
 }
 
-# Generate kubernetes + helm + cloudflare + proxmox providers for all stacks.
-# (Stacks that don't use proxmox simply omit any `provider "proxmox" {}` block;
-# the required_providers entry is harmless. The pre-2026-05-26 trick of the
-# infra stack overriding this block to add proxmox stopped working under
-# Terragrunt v0.77 — same-name generate blocks are now forbidden — so proxmox
-# is declared globally instead. The `provider "proxmox" {}` config lives in
-# stacks/infra/terragrunt.hcl, generated under a different filename so it
-# doesn't collide with this providers.tf.)
+# Providers. A stack declares and configures only the shared providers its
+# code uses: scripts/stack-providers reads the stack's .tf files, the
+# generate blocks in its terragrunt.hcl and every local module it calls, and
+# prints the provider names. Until 2026-12-28 every stack declared all eight
+# and started each of them on every plan, used or not.
+#
+# A stack adds a provider outside this list (oracle/oci, go-gitea/gitea,
+# tailscale) through an *_override.tf generate block, as stacks/backup-mx
+# does: OpenTofu merges it into the one required_providers block below.
+# The pins and the per-stack list are in locals at the top of this file.
 generate "k8s_providers" {
   path      = "providers.tf"
   if_exists = "overwrite_terragrunt"
   contents  = <<EOF
 terraform {
   required_providers {
-    # Every provider is pinned to one exact version, and Renovate owns the
-    # pin (the "# renovate:" line above each one; renovate.json5 holds the
-    # majors that need a supervised migration). Lockfiles are gitignored, so
-    # the pin is what CI resolves: each version below is what an unpinned CI
-    # init resolved on 2026-10-12, so pinning changed nothing that runs.
-    # scripts/tg re-inits a workstation whose local lockfile predates a bump.
-    #
-    # hashicorp/kubernetes 3.0.x-3.1.x ship a provider-side resource-identity
-    # bug ("Missing Resource Identity After Update") that failed redis/dbaas
-    # on every CI apply that touched a resource (issue #68); fixed upstream
-    # in 3.2.1. Never pin below 3.2.1.
-    kubernetes = {
-      source = "hashicorp/kubernetes"
-      # renovate: datasource=terraform-provider depName=hashicorp/kubernetes
-      version = "3.3.0"
+%{for name in local.stack_providers~}
+    ${name} = {
+      source  = "${local.provider_pins[name].source}"
+      version = "${local.provider_pins[name].version}"
     }
-    helm = {
-      source = "hashicorp/helm"
-      # renovate: datasource=terraform-provider depName=hashicorp/helm
-      version = "3.3.0"
-    }
-    vault = {
-      source = "hashicorp/vault"
-      # renovate: datasource=terraform-provider depName=hashicorp/vault
-      version = "5.13.0"
-    }
-    cloudflare = {
-      source = "cloudflare/cloudflare"
-      # v5 since 2026-10-16 (rewrite: cloudflare_record became
-      # cloudflare_dns_record, worker_* became workers_*, zone_settings_override
-      # became per-setting zone_setting). The renames were carried by moved
-      # blocks, applied to every stack holding Cloudflare objects and then
-      # removed the same day.
-      # renovate: datasource=terraform-provider depName=cloudflare/cloudflare
-      version = "5.30.0"
-    }
-    authentik = {
-      source = "goauthentik/authentik"
-      # 2026.x since 2026-10-16, matching the server's year line (server
-      # 2026.8.4). Measured before landing: all five consumer stacks
-      # (authentik, rbac, k8s-dashboard, f1-stream, tripit) planned on 2026.8.0
-      # with no destroy or replace. The one difference: 2026.5 reads back
-      # `redirect_uri_type` on each allowed_redirect_uris entry, so every entry
-      # now sets it to "authorization" (the server default) to keep plans at
-      # zero. 2026.x also manages `grant_types`, which replaced the f1-stream
-      # API workaround and fixed the empty list on kubernetes-agent.
-      #
-      # Earlier history: the floor was raised from ~> 2024.10 on 2026-09-02
-      # because 2024.12.1 sent email-stage token_expiry as a number, which the
-      # 2026.8 server rejects with a 400.
-      # renovate: datasource=terraform-provider depName=goauthentik/authentik
-      version = "2026.8.0"
-    }
-    # kubectl (gavinbunney) — workaround for hashicorp/kubernetes
-    # `kubernetes_manifest` panics on Kyverno CRDs. See beads code-e2dp.
-    # Declared for all stacks but only used where opted-in.
-    kubectl = {
-      source = "gavinbunney/kubectl"
-      # renovate: datasource=terraform-provider depName=gavinbunney/kubectl
-      version = "1.19.0"
-    }
-    proxmox = {
-      source = "telmate/proxmox"
-      # renovate: datasource=terraform-provider depName=telmate/proxmox
-      version = "3.0.2-rc10"
-    }
-    # Forgejo's own objects: push lists, collaborators and teams
-    # (stacks/forgejo-acl). Declared for all stacks like proxmox; only
-    # forgejo-acl configures it.
-    forgejo = {
-      source = "svalabs/forgejo"
-      # renovate: datasource=terraform-provider depName=svalabs/forgejo
-      version = "1.7.0"
-    }
+%{endfor~}
   }
 }
 
+# Declared in every stack: the kube_config extra argument passes it to every
+# command, and an undeclared -var is an error.
 variable "kube_config_path" {
   type    = string
   default = "~/.kube/config"
 }
+%{if contains(local.stack_providers, "kubernetes")~}
 
 provider "kubernetes" {
   config_path = var.kube_config_path
@@ -154,12 +175,16 @@ provider "kubernetes" {
   # hold would remove the replica records and the apps would not come back.
   ignore_annotations = ["^downscaler/"]
 }
+%{endif~}
+%{if contains(local.stack_providers, "helm")~}
 
 provider "helm" {
   kubernetes = {
     config_path = var.kube_config_path
   }
 }
+%{endif~}
+%{if contains(local.stack_providers, "vault")~}
 
 provider "vault" {
   # VAULT_ADDR when set: CI sets the in-cluster http://vault-active.vault.svc.cluster.local:8200,
@@ -167,11 +192,14 @@ provider "vault" {
   address          = "${get_env("VAULT_ADDR", "https://vault.viktorbarzin.me")}"
   skip_child_token = true
 }
+%{endif~}
+%{if contains(local.stack_providers, "kubectl")~}
 
 provider "kubectl" {
   config_path      = var.kube_config_path
   load_config_file = true
 }
+%{endif~}
 EOF
 }
 
@@ -184,8 +212,10 @@ EOF
 # write-only arguments, so a stack that needs another secret/platform key in a
 # resource reads it with its own data source.
 generate "cloudflare_provider" {
-  path      = "cloudflare_provider.tf"
-  if_exists = "overwrite_terragrunt"
+  path        = "cloudflare_provider.tf"
+  if_exists   = "overwrite_terragrunt"
+  disable     = !contains(local.stack_providers, "cloudflare")
+  if_disabled = "remove_terragrunt"
   contents  = <<EOF
 ephemeral "vault_kv_secret_v2" "cf_platform" {
   mount = "secret"
