@@ -822,6 +822,10 @@ the homelab's at run time:
   gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
   can register a runner for the same job; a runner that gets no job in 60
   seconds is stopped and deregistered.
+- the step log holds the runner's console lines and its WARN and ERR trace
+  lines. The base image prints the runner's whole trace to stdout, and its INFO
+  lines (99% of a job's log, about 10,000 lines) are dropped by
+  `gha_runner.py` since 2026-12-28. A job's step output is on GitHub.
 - the build scratch of a gha-runner pipeline is in memory, since
   2026-12-27. The Kyverno MutatingPolicy `woodpecker-gha-runner-memory-scratch`
   (`stacks/woodpecker/gha_runner_scratch.tf`) mounts a memory emptyDir at the

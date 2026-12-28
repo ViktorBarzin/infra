@@ -1,5 +1,7 @@
 """Run: python3 -m unittest discover -s images/gha-runner"""
 
+import contextlib
+import io
 import os
 import stat
 import tempfile
@@ -107,6 +109,39 @@ class NoJobAssigned(unittest.TestCase):
         ran, _, calls = self.run_with("echo 'Running job: build'; sleep 2; echo done")
         self.assertTrue(ran)
         self.assertNotIn("DELETE", [m for m, _ in calls])
+
+
+class RunnerLog(unittest.TestCase):
+    """The base image prints the runner's whole trace to stdout. Its INFO lines
+    were 10,272 of the 10,586 log lines of one tatkovagradina job (pipeline
+    8922), stored by Woodpecker for every job. WARN and ERR trace lines and the
+    runner's own console lines stay."""
+
+    LOG = "\n".join(
+        [
+            "echo '[RUNNER 2026-12-27 23:33:24Z INFO Listener] Listening'",
+            "echo '2026-12-27 23:33:26Z: Running job: build'",
+            "echo '[WORKER 2026-12-27 23:33:33Z INFO ActionManifestManagerLegacy]   \"type\": 2,'",
+            "echo '[WORKER 2026-12-27 23:33:33Z ERR  GitHubActionsService] GET request failed'",
+            "echo '[RUNNER 2026-12-27 23:36:25Z WARN GitHubActionsService] slow broker'",
+            "echo '2026-12-27 23:36:25Z: Job build completed with result: Succeeded'",
+        ]
+    )
+
+    def test_info_trace_is_dropped_and_the_rest_is_shown(self):
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(gha_runner, "api", FakeGitHub()),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, self.LOG)),
+            contextlib.redirect_stdout(out),
+        ):
+            ran = gha_runner.run_one_job("infra-map", "t")
+        self.assertTrue(ran)
+        shown = out.getvalue()
+        self.assertNotIn(" INFO ", shown)
+        for kept in ("Running job: build", "ERR  GitHubActionsService", "WARN GitHubActionsService", "result: Succeeded"):
+            self.assertIn(kept, shown)
 
 
 class WorkFolder(unittest.TestCase):
