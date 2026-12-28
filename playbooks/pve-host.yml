@@ -1574,8 +1574,12 @@
     # "Flatcar workers"). Its privilege-separated token terraform-workers@pve!tf
     # (Vault secret/k8s-flatcar-workers pve_api_token) has the role TFWorkers on
     # the worker VMIDs in pve_workers_tf_vmids, the storages the workers use,
-    # the node and the bridge zone. Its SSH key (same Vault path) uploads the
-    # Ignition snippet, which the API cannot. Rotate the token:
+    # the node and the bridge zone, plus TFWorkersStorageConfig on
+    # /storage/local: bpg reads that storage's config (GET /storage/local) to
+    # check it takes snippets, and PVE gates the read behind Datastore.Allocate.
+    # That adds no reach: the stack's SSH key (same Vault path) is root on this
+    # host, because it uploads the Ignition snippet, which the API cannot.
+    # Rotate the token:
     # `pveum user token remove terraform-workers@pve tf`, then rerun with
     # --tags workers-tf.
     - name: Read the PVE roles, users and ACLs for the worker token
@@ -1586,16 +1590,21 @@
       check_mode: false
       tags: workers-tf
 
-    - name: Declare the TFWorkers role
+    - name: Declare the TFWorkers roles
       ansible.builtin.command: >-
-        pveum role {{ 'modify' if 'TFWorkers' in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid')) else 'add' }}
-        TFWorkers --privs {{ pve_workers_tf_privs | join(',') }}
+        pveum role {{ 'modify' if item.key in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid')) else 'add' }}
+        {{ item.key }} --privs {{ item.value | join(',') }}
+      loop: "{{ pve_workers_tf_roles | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
       when: >-
-        'TFWorkers' not in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid'))
-        or ((pve_workers_access.results[0].stdout | from_json | selectattr('roleid', 'equalto', 'TFWorkers') | first).privs.split(',') | sort)
-           != (pve_workers_tf_privs | sort)
+        item.key not in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid'))
+        or ((pve_workers_access.results[0].stdout | from_json | selectattr('roleid', 'equalto', item.key) | first).privs.split(',') | sort)
+           != (item.value | sort)
       vars:
-        pve_workers_tf_privs:
+        pve_workers_tf_roles:
+          TFWorkersStorageConfig: [Datastore.Allocate]
+          TFWorkers:
           - Datastore.AllocateSpace
           - Datastore.AllocateTemplate
           - Datastore.Audit
@@ -1656,19 +1665,23 @@
       no_log: true
       tags: workers-tf
 
-    - name: Grant TFWorkers where it is missing
+    - name: Grant the TFWorkers roles where they are missing
       ansible.builtin.command: >-
-        pveum acl modify {{ item.0 }} --roles TFWorkers
+        pveum acl modify {{ item.0.path }} --roles {{ item.0.role }}
         {{ '--tokens' if '!' in item.1 else '--users' }} '{{ item.1 }}' --propagate 1
       loop: >-
-        {{ (pve_workers_tf_vmids | map('regex_replace', '^', '/vms/') | list
-            + ['/storage/local', '/storage/local-lvm', '/storage/ssd', '/nodes/pve', '/sdn/zones/localnetwork'])
+        {{ ((pve_workers_tf_vmids | map('regex_replace', '^', '/vms/') | list
+             + ['/storage/local', '/storage/local-lvm', '/storage/ssd', '/nodes/pve', '/sdn/zones/localnetwork'])
+            | map('community.general.dict_kv', 'path') | map('combine', {'role': 'TFWorkers'}) | list
+            + [{'path': '/storage/local', 'role': 'TFWorkersStorageConfig'}])
            | product(['terraform-workers@pve', 'terraform-workers@pve!tf']) | list }}
+      loop_control:
+        label: "{{ item.0.role }} {{ item.0.path }} {{ item.1 }}"
       when: >-
         (pve_workers_access.results[2].stdout | from_json
-         | selectattr('path', 'equalto', item.0)
+         | selectattr('path', 'equalto', item.0.path)
          | selectattr('ugid', 'equalto', item.1)
-         | selectattr('roleid', 'equalto', 'TFWorkers') | list | length) == 0
+         | selectattr('roleid', 'equalto', item.0.role) | list | length) == 0
       tags: workers-tf
 
     # cicustom user data must sit on a storage with the snippets content type;
