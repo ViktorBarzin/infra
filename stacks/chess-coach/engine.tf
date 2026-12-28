@@ -94,10 +94,13 @@ resource "kubernetes_deployment_v1" "engine" {
             read_only  = true
           }
 
-          # One core per Stockfish process. The request is the guaranteed
-          # share; there is no CPU limit on this cluster.
+          # Four Stockfish processes, one core each when busy. The request is
+          # 1 CPU, not 4: the aux tier quota allows 2 CPU of requests for the
+          # namespace, and the engine sits idle between imports. With no CPU
+          # limit on this cluster the processes use spare cores, and as
+          # background work they give way to user-facing pods.
           resources {
-            requests = { cpu = "4", memory = "1Gi" }
+            requests = { cpu = "1", memory = "1Gi" }
             limits   = { memory = "2Gi" }
           }
         }
