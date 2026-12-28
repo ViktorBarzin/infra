@@ -91,7 +91,7 @@ docs/runbooks/nfs-prerequisites.md            # known consumers += wardrobe (uid
 .claude/reference/service-catalog.md          # wardrobe row, Active Use
 ```
 
-**Structure Decision**: one stack, shaped like `stacks/bambuddy` (FastAPI and asyncpg, NFS, Authentik OIDC, generated client secret). Apply order: `redis`, `vault`, `dbaas`, then `wardrobe`.
+**Structure Decision**: one stack, shaped like `stacks/bambuddy` (FastAPI and asyncpg, NFS, Authentik OIDC, generated client secret). Apply order: `redis`, `dbaas`, `vault`, then `wardrobe`. `vault` must follow `dbaas`: the static role `pg-wardrobe` fails with a 500 until the database user exists.
 
 ## Complexity Tracking
 

@@ -1,6 +1,6 @@
 # Wardrobe
 
-Wardrobe is the household's digital wardrobe at `https://wardrobe.viktorbarzin.me`. A person photographs a garment, the app cuts out the background and tags its type, colours, pattern and season, and it suggests outfits for the day's weather and an occasion. It runs the unmodified Wardrowbe images, signs people in through Authentik, and sends tagging and suggestions to claude-agent-restricted. Stack: `stacks/wardrobe`. Spec: `specs/013-wardrobe/`. Upstream: [Anyesh/wardrowbe](https://github.com/Anyesh/wardrowbe).
+Wardrobe is the household's digital wardrobe at `https://wardrobe.viktorbarzin.me`. A person photographs a garment and the app tags its type, colours, pattern and season. A Remove background button, per item or in bulk, cuts out the garment; upload does not do it. It suggests outfits for the day's weather and an occasion. It runs the unmodified Wardrowbe images, signs people in through Authentik, and sends tagging and suggestions to claude-agent-restricted. Stack: `stacks/wardrobe`. Spec: `specs/013-wardrobe/`. Upstream: [Anyesh/wardrowbe](https://github.com/Anyesh/wardrowbe).
 
 ## Shape
 
@@ -111,7 +111,7 @@ After the last arq try the worker sets the item to `status = error` with `ai_fai
 
 The homelab creates no tables and sets no app state through the API; a restore of the database and the photo tree brings everything back.
 
-Rebuild from nothing: create `/srv/nfs/wardrobe` owned by uid 1000 (`docs/runbooks/nfs-prerequisites.md`), apply `redis`, `vault` and `dbaas`, then `wardrobe`, and run `stacks/wardrobe/verify.sh`.
+Rebuild from nothing: create `/srv/nfs/wardrobe` owned by uid 1000 (`docs/runbooks/nfs-prerequisites.md`), apply `redis`, `dbaas`, then `vault` (its static role needs the database user that `dbaas` creates), then `wardrobe`, and run `stacks/wardrobe/verify.sh`.
 
 ## Troubleshooting
 

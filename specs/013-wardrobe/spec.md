@@ -12,7 +12,7 @@
 
 ### User Story 1 - Catalogue clothes from photos (Priority: P1)
 
-Viktor photographs a garment with his phone. The wardrobe stores the photo with the background removed and fills in the garment's type, colours, pattern and season. Viktor corrects any tag he disagrees with.
+Viktor photographs a garment with his phone. The wardrobe stores the photo and fills in the garment's type, colours, pattern and season. With one tap, or for many items at once, it removes the photo's background. Viktor corrects any tag he disagrees with.
 
 **Why this priority**: Every other feature works only on clothes already in the wardrobe.
 
@@ -20,9 +20,10 @@ Viktor photographs a garment with his phone. The wardrobe stores the photo with 
 
 **Acceptance Scenarios**:
 
-1. **Given** Viktor is signed in, **When** he adds a photo of a garment, **Then** the item appears with its background removed and with type, colours, pattern and season filled in.
-2. **Given** an item has a wrong tag, **When** Viktor edits it, **Then** the item keeps his value.
-3. **Given** the tagging service fails for a photo, **When** Viktor opens the item, **Then** he sees that tagging failed and can retry it.
+1. **Given** Viktor is signed in, **When** he adds a photo of a garment, **Then** the item appears with type, colours, pattern and season filled in.
+2. **Given** an item with a photo, **When** Viktor asks to remove its background, **Then** the photo shows only the garment.
+3. **Given** an item has a wrong tag, **When** Viktor edits it, **Then** the item keeps his value.
+4. **Given** the tagging service fails for a photo, **When** Viktor opens the item, **Then** he sees that tagging failed and can retry it.
 
 ---
 
@@ -102,7 +103,8 @@ Viktor invites a household member, who then keeps a wardrobe of their own.
 - **access.household-only**: The wardrobe MUST be reachable at `wardrobe.viktorbarzin.me` and MUST show wardrobe data only to people signed in with a household account.
 - **access.phone-app-sign-in**: The native iPhone app MUST be able to sign in with the same household account from any network.
 - **access.invite-household**: Viktor MUST be able to invite a household member, who then gets a separate wardrobe.
-- **item.add-from-photo**: A user MUST be able to add an item from a photo, and the stored image MUST have its background removed.
+- **item.create-from-photo**: A user MUST be able to add an item from a photo.
+- **item.remove-background**: A user MUST be able to remove the background of one item's photo, or of many items at once. Wardrowbe does not do it on upload.
 - **item.auto-tags**: The wardrobe MUST fill in type, colours, pattern and season for each new item without manual input.
 - **item.edit-tags**: A user MUST be able to change any tag, and the user's value MUST stay.
 - **item.tag-failure-visible**: When tagging fails, the item MUST show the failure and offer a retry. A missing tag MUST never look like a finished item.

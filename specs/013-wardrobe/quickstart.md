@@ -1,6 +1,6 @@
 # Quickstart: validate Wardrobe
 
-Prerequisites: `vault login -method=oidc`; `redis`, `vault`, `dbaas` and `wardrobe` applied; `stacks/wardrobe/verify.sh` passed. Budget: about 40 AI calls, about $2 (Constitution V). Use a test set of 15 garment photos taken on the iPhone. Signed-in browser steps use `homelab browser as wizard --reason wardrobe-quickstart --format playwright` in the Playwright MCP; save screenshots under `~/.local/share/chat-images/<date>/`.
+Prerequisites: `vault login -method=oidc`; `redis`, `dbaas`, `vault` and `wardrobe` applied, in that order; `stacks/wardrobe/verify.sh` passed. Budget: about 40 AI calls, about $2 (Constitution V). Use a test set of 15 garment photos taken on the iPhone. Signed-in browser steps use `homelab browser as wizard --reason wardrobe-quickstart --format playwright` in the Playwright MCP; save screenshots under `~/.local/share/chat-images/<date>/`.
 
 ## Service
 
@@ -16,7 +16,7 @@ Prerequisites: `vault login -method=oidc`; `redis`, `vault`, `dbaas` and `wardro
 
 ## Catalogue (US1)
 
-7. Add 3 photos through the web upload. Each item shows a cut-out image and type, colours, pattern and season within 30 s of upload; time it from the upload request to the tags appearing (`item.add-from-photo`, `item.auto-tags`, US1 scenario 1). `kubectl -n wardrobe logs deploy/wardrobe-backend -c worker` shows `POST .../chat/completions` to claude-agent-restricted and no other AI host (`ai.single-provider`).
+7. Add 3 photos through the web upload. Each item shows type, colours, pattern and season within 30 s of upload; then press Remove background on one item and Bulk remove on the rest, and each photo shows only the garment (`item.remove-background`); time it from the upload request to the tags appearing (`item.create-from-photo`, `item.auto-tags`, US1 scenario 1). `kubectl -n wardrobe logs deploy/wardrobe-backend -c worker` shows `POST .../chat/completions` to claude-agent-restricted and no other AI host (`ai.single-provider`).
 8. Change one item's type and colour, reload, and trigger "re-analyze": the edited values stay (`item.edit-tags`, US1 scenario 2).
 9. Read the client IP in the api container's access log for step 7's requests: it must be the devvm's public address, not a 10.x pod address. If not, `TRUSTED_PROXY_COUNT` is wrong.
 10. Tag failure (`item.tag-failure-visible`, US1 scenario 3): upload a JPEG truncated to its first 4 KB. If the upload is refused before tagging, run instead `kubectl -n wardrobe set env deploy/wardrobe-backend -c worker AI_VISION_MODEL=nonexistent`, upload one photo, then `homelab tf apply wardrobe` to put the model back. The item shows a failed state with a reason, never as a finished item, and its retry button works after 120 s.
