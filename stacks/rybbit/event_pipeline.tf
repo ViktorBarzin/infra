@@ -14,7 +14,6 @@ locals {
     "health"          = "health.viktorbarzin.me"
     "jobs"            = "jobs.viktorbarzin.me"
     "kms"             = "kms.viktorbarzin.me"
-    "learning"        = "learn.viktorbarzin.me"
     "nextcloud-todos" = "nextcloud-todos.viktorbarzin.me"
     "offline-reader"  = "offline-reader.viktorbarzin.me"
     "pages"           = "pages.viktorbarzin.me"

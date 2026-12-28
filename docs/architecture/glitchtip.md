@@ -78,7 +78,7 @@ It files an unresolved production Error with 3 or more events in the last 24 hou
 
 The fixer runs the error playbook on the Deployment `claude-agent-error-runner` (`stacks/claude-agent-service/error_runner.tf`), never on the main pod: no Vault, no cluster rights, and the only pod holding `error-fixer`'s push token. At most 2 fixer runs go at once, each with a 2-hour limit. The run reproduces the fault, adds a failing test, pushes the fix, waits for the deploy, checks the Error has stopped, resolves it and closes the issue. Brakes: the `paused` label on one issue, or removing a repo from `AFK_ALLOWLIST`.
 
-Apps outside the bridge: wrongmove, plotting-book and learning keep their code on GitHub; blog, kms, pages and terminal-lobby send no server Errors.
+Apps outside the bridge: wrongmove and plotting-book keep their code on GitHub; blog, kms, pages and terminal-lobby send no server Errors.
 
 ## Sign-in and access
 

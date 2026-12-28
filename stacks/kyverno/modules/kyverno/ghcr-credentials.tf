@@ -91,9 +91,6 @@ locals {
     # reference the cloned ghcr-credentials secret). The gluetun + noVNC images
     # are public. Design: docs/plans/2026-07-24-geo-browser-nordvpn-design.md
     "proxy",
-    # learning: PRIVATE ghcr.io/viktorbarzin/learning (Learn PWA — the /teach
-    # skill's app; the image bakes personal content, so it stays private).
-    "learning",
     # pages-publish: PRIVATE ghcr.io/viktorbarzin/pages-publish (markdown →
     # pages.viktorbarzin.me publish service). Deployment references the cloned secret.
     "pages-publish",

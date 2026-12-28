@@ -50,8 +50,7 @@ its step runs as `default`, which has no rights. Deployment image is `ignore_cha
 sticks vs `terragrunt apply`; CronJobs track `:latest` + `imagePullPolicy:
 Always`. (Keel was a redundant net here until it was retired on
 2026-10-11.) Apps without a Woodpecker repo of their own (the infra-built
-k8s-portal, excalidraw and pages-publish, plus learning and
-trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
+k8s-portal, excalidraw and pages-publish, plus trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
 on Woodpecker repo 1 instead, with `PIPELINE=first-party-deploy`, `APP` and
 `IMAGE_TAG`. While a Maintenance window is open, or its marker cannot be read,
 `scripts/maintenance-gate.py` makes that pipeline refuse every deploy and
