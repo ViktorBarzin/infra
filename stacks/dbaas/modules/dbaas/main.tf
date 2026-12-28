@@ -2550,6 +2550,9 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     *) dir="/backup/per-db/$db" ;;
                   esac
                   mkdir -p "$dir"
+                  # Every dump is zstd level 1 (since 2026-12-28), not -Fc's
+                  # default gzip: dawarich took 81 s instead of 119 s and came
+                  # out 312 MB instead of 413 MB. pg_restore 16+ reads it.
                   # terraform_state goes through age (see the locals above the
                   # CronJob): restore with age -d -i <offline identity>.
                   out="$dir/dump_$now.dump"
@@ -2558,7 +2561,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     # age can emit a header even for zero input. Verify the
                     # archive signature in the pipe without staging plaintext.
                     dump() {
-                      pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | {
+                      pg_dump -Fc --compress=zstd:1 -h postgresql.dbaas -U postgres "$db" | {
                         IFS= read -r -N5 magic && [ "$magic" = PGDMP ] && printf '%s' "$magic" && cat
                       } | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"
                     }
@@ -2567,9 +2570,9 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     # Technitium's query log of the last day, an UNLOGGED
                     # table, and ClickHouse netsec.technitium holds every row
                     # (ADR-0062). Reading it was most of technitium's dump.
-                    dump() { pg_dump -Fc --exclude-table-data=public.dns_logs -h postgresql.dbaas -U postgres "$db"; }
+                    dump() { pg_dump -Fc --compress=zstd:1 --exclude-table-data=public.dns_logs -h postgresql.dbaas -U postgres "$db"; }
                   else
-                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
+                    dump() { pg_dump -Fc --compress=zstd:1 -h postgresql.dbaas -U postgres "$db"; }
                   fi
                   # An empty file with exit 0 counts as a failure.
                   if dump > "$out.part" && [ -s "$out.part" ] && mv "$out.part" "$out"; then

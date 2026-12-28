@@ -188,7 +188,7 @@ the data disappeared.
 
 Since 2026-11-03 the nightly `postgresql-backup` job no longer writes a single
 `pg_dumpall` file. It writes `globals_<ts>.sql.gz` (roles, tablespaces) and one
-`pg_dump -Fc` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
+`pg_dump -Fc --compress=zstd:1` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
 Project databases (`p_*`) go to `cloud-per-db/<db>/dump_<ts>.dump` instead,
 apart from the homelab's, because Cloud's backup Jobs read that directory
 ([cloud.md](cloud.md), "Restore a Project database"). To restore everything
@@ -294,7 +294,7 @@ kubectl rollout restart deployment -n linkwarden
 
 ## Restore Single Database (from per-db backup)
 
-Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
+Per-database backups use `pg_dump -Fc --compress=zstd:1` (custom format, zstd since 2026-12-28; `pg_restore` 16 or newer reads them, older gzip dumps read as before) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
 
 ### 1. List available per-db backups
 ```bash
