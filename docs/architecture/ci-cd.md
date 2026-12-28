@@ -910,7 +910,9 @@ runbook `docs/runbooks/ci-route.md`.
   synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
   and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
   only) and the Service. `homelab ci watch`, and so `homelab work land`,
-  follows that record for a listed repo once the dry run ends.
+  follows that record for a listed repo once the dry run ends. `homelab
+  deploy tv` (v0.89) calls `POST /route` for tv's `android.yml` (force
+  `hosted-only`) and `server-image.yml`.
 - **Homelab runner.** The gha-runner pipeline has its own repo, Forgejo
   `viktor/gha-runner` (private, Woodpecker repo 621, trusted, no pull
   request pipelines). ci-route starts it with the token of `ci-route-bot`, a
@@ -1055,12 +1057,14 @@ Its caller then builds it another way. tv's `android.yml` is the one user
 (since 2026-11-29): the homelab runner has no Android SDK and its job
 container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
 builds on the devvm when ci-route says no (tv ADR
-2026-11-29-tv-builds-on-github-first).
+2026-11-29-tv-builds-on-github-first). Since homelab v0.89 it asks the
+ci-route service's `POST /route` directly, and `not-routed` is the no.
 
 Not every route request comes from a push. tv's `server-image.yml` has no
 step in tv's `.woodpecker/build.yml` since 2026-12-27: `homelab deploy tv
---server` starts the infra `ci-route` pipeline for it (no force, so the
-minutes gate applies) when a release needs an image, then waits for the
+--server` asks the ci-route service's `POST /route` for it (no force, so
+the minutes gate applies; before homelab v0.89, through the infra
+`ci-route` pipeline) when a release needs an image, then waits for the
 image on ghcr. In December 2026 the push step built 115 server images for
 37 releases (tv ADR 2026-12-27-the-server-image-builds-on-release).
 

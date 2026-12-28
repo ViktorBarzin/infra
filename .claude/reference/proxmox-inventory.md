@@ -99,7 +99,7 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 | 105 | pbs | stopped | 16 | 8GB | vmbr1:vlan10 | 32G | Proxmox Backup (unused) |
 | 200 | k8s-master | running | 8 | 16GB | vmbr1:vlan20 | 64G | Control plane (10.0.20.100). **Right-sized 32->16GB 2026-09-15** and NOT Terraform-managed, so a rebuild must set it again: the guest's working set is 7.2GB (kube-apiserver 4.3GB of it, driven by 10,968 etcd objects and 1,442 open watches), and `balloon: 0` means the host never gets freed pages back, so the 32GB allocation pinned ~12GB of host RAM the guest had already released. The resize took host page cache from 9.1GiB to 25.5GiB. Do NOT move this VM's disk to the `ssd` VG: sdb is a single unmirrored 850 EVO while sdc is RAID1, and etcd here is a single-member static pod. |
 | 201 | k8s-node1 | running | 16 | 48GB | vmbr1:vlan20 | 256G | GPU node, Tesla T4 |
-| 202 | k8s-node2 | running | 8 | 32GB | vmbr1:vlan20 | 256G | Worker |
+| 202 | k8s-node2 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.102) since 2026-12-29, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 203 | k8s-node3 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.103) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |
 | 204 | k8s-node4 | running | 8 | 32GB | vmbr1:vlan20 | 256G | Worker |
 | 205 | k8s-node5 | running | 8 | 32GB | vmbr1:vlan20 | 30G (ssd) + 256G | Flatcar worker (10.0.20.105) since 2026-12-28, `stacks/k8s-flatcar-workers`; the Ubuntu VM it replaced kept its VMID, addresses and MAC |

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -20,6 +22,48 @@ func serveCIRoute(t *testing.T, body string) {
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("HOMELAB_CI_ROUTE_URL", srv.URL)
+}
+
+// fakeCIRouteAPI answers POST /route with one status and body, and records
+// each ask and its Authorization header.
+type fakeCIRouteAPI struct {
+	mu   sync.Mutex
+	asks []map[string]string
+	auth []string
+}
+
+func serveCIRouteAPI(t *testing.T, status int, reply string) *fakeCIRouteAPI {
+	t.Helper()
+	f := &fakeCIRouteAPI{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/route" {
+			http.NotFound(w, r)
+			return
+		}
+		var ask map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&ask)
+		f.mu.Lock()
+		f.asks = append(f.asks, ask)
+		f.auth = append(f.auth, r.Header.Get("Authorization"))
+		f.mu.Unlock()
+		w.WriteHeader(status)
+		fmt.Fprint(w, reply)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOMELAB_CI_ROUTE_URL", srv.URL)
+	t.Setenv("HOMELAB_CI_ROUTE_TOKEN", "route-token")
+	return f
+}
+
+// only returns the one ask the fake got, with its Authorization header.
+func (f *fakeCIRouteAPI) only(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.asks) != 1 {
+		t.Fatalf("ci-route got %d asks, want 1: %v", len(f.asks), f.asks)
+	}
+	return f.asks[0], f.auth[0]
 }
 
 func TestCIRouteWatchLeavesADryRunToWoodpecker(t *testing.T) {
@@ -101,5 +145,13 @@ func TestCIRouteWatchGivesUpWhenThePushNeverArrives(t *testing.T) {
 	handled, err := ciRouteWatch("viktor/jobs", "abcdef1234", ciWaitPolicy{appearGrace: 0})
 	if !handled || !errors.Is(err, errNoCIPipeline) {
 		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+}
+
+func TestCIRouteRequestReportsARefusedToken(t *testing.T) {
+	serveCIRouteAPI(t, http.StatusUnauthorized, `{"error": "bad token"}`)
+	_, err := ciRouteRequest(ciRouteAsk{Repo: "ViktorBarzin/tv", Workflow: "server-image.yml", Ref: "master"})
+	if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "bad token") {
+		t.Fatalf("a refused token names the HTTP status and ci-route's answer: %v", err)
 	}
 }
