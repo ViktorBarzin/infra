@@ -57,6 +57,11 @@
 
   vars:
     workstation_dir: "{{ playbook_dir }}/../scripts/workstation"
+    # The build gate is off until it holds a command without SIGSTOP: agent
+    # shells run with job control on (Claude Code's bash snapshot sets
+    # `set -o monitor`), so bash saw every held python, node, go or bun step
+    # as a stopped job and moved on without it (infra#359, 2026-12-28).
+    devvm_build_gate_enabled: false
     node_major: 22
     # kubectl's apt repo is per minor (pkgs.k8s.io/core:/stable:/v<minor>).
     # The key checksum is of that path's Release.key.
@@ -4919,12 +4924,12 @@
 
     # In --check the unit file is not written, so systemd cannot find a unit
     # that this run would install.
-    - name: Enable the build gate
+    - name: Enable or disable the build gate (devvm_build_gate_enabled)
       tags: [build-gate]
       ansible.builtin.systemd_service:
         name: build-gate.service
-        enabled: true
-        state: started
+        enabled: "{{ devvm_build_gate_enabled }}"
+        state: "{{ 'started' if devvm_build_gate_enabled else 'stopped' }}"
         daemon_reload: true
       when: not (ansible_check_mode and devvm_build_gate_unit.changed)
 
@@ -7053,7 +7058,7 @@
         name: build-gate
         state: restarted
         daemon_reload: true
-      when: not (ansible_check_mode and devvm_build_gate_unit.changed)
+      when: devvm_build_gate_enabled and not (ansible_check_mode and devvm_build_gate_unit.changed)
 
     # DefaultIOAccounting is a manager-level setting, so a reload is not
     # enough: systemd has to re-execute to pick it up. It is a re-exec of PID 1
