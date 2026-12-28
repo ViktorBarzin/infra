@@ -76,7 +76,6 @@ These stayed on their previous strings during the cutover, each with its ignore 
 - Floating tags whose pods run digests that match no version tag (`# FLOATING_TAG_DEFERRED`): crowdsec firewall-bouncer, immich-frame, immich-postgresql, kured-sentinel-gate, lean-proxy, tor-proxy, auth-proxy, bot-block-proxy. authfix (`python:3.13-alpine`) and sysctl-inotify (`busybox:1.37`) are Terraform-owned with no ignore and the same multi-digest situation, so Renovate may propose bumps for them through the rails.
 - Digest-only pins: anisette, llama-swap, gluetun, and headscale-ui (`# DIGEST_PIN_DEFERRED`).
 - changedetection, whose two images run in each other's containers (`# IMAGE_SWAP_DEFERRED`).
-- Nextcloud, whose tag comes from a live-tag lookup that Renovate cannot read.
 
 ## First-party Dockerfiles
 
