@@ -61,9 +61,12 @@ provider "proxmoxbpg" {
   }
 }
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
+# Viktor's SSH public key alone: a whole-path read would save every
+# personal secret under secret/viktor in this state.
+module "viktor_ssh_public_key" {
+  source = "../../modules/vault/kv_field"
+  path   = "viktor"
+  field  = "ssh_public_key"
 }
 
 # The cluster CA, for the join's discovery kubeconfig.
@@ -130,7 +133,7 @@ locals {
     "pod-logs"             = { target = "/var/log/pods", unit = "var-log-pods.mount", mode = 493 }
   }
 
-  ssh_keys = [trimspace(data.vault_kv_secret_v2.viktor.data["ssh_public_key"])]
+  ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
 
   # Labels the kubelet sets when it registers the Node, so a rebuilt worker
   # comes back with them before Proxmox CSI's node plugin starts. The same
@@ -163,7 +166,8 @@ resource "terraform_data" "generation" {
 # A kubeadm bootstrap token per worker build. The Secret is created once, when
 # the build starts, and expires after 24 h; the TokenCleaner then deletes it.
 # That is why it is a local-exec and not a kubernetes_secret_v1, which would
-# plan to recreate it after every expiry.
+# plan to recreate it after every expiry. The token is a Residual secret
+# (docs/agents/residual-secrets.md): the Ignition user-data must carry it.
 resource "random_string" "token_id" {
   for_each = local.workers
   length   = 6

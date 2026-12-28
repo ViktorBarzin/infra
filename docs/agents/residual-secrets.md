@@ -80,6 +80,7 @@ reference form exists.
 | ha-fleet | `data.vault_kv_secret_v2.backups` | `master` derives each Site's store password, which goes into the same two secrets as a normal argument. The read also saves `url` and `admin_password` of `secret/ha-fleet-backups`. The fleet manager worker applies this stack as `ha-fleet-ops`, which may not write `secret/generated/`, so the one-key copy of `stacks/authentik/terraform-inputs.tf` does not fit without a policy change | the row above; the store password then comes from an ephemeral read |
 | tatkovagradina | `cloudflare_workers_script.payout_email`, `data.vault_kv_secret_v2.payout_email` | the Worker's `secret_text` bindings are normal arguments. The read is the two-key copy `secret/generated/tatkovagradina/payout-email`, made from `secret/ivanpetrov/tatkovagradina/app` | a write-only binding argument in the cloudflare provider |
 | dbaas | `module.dbaas.module.ingress-pgadmin.kubectl_manifest.sablier` | the kubectl provider marks every `yaml_body` sensitive; the Middleware holds no secret | none needed |
+| k8s-flatcar-workers | `random_password.token_secret`, `terraform_data.bootstrap_token`, `data.ct_config.worker`, `proxmox_virtual_environment_file.ignition` | the kubeadm bootstrap token of each worker build goes into the Ignition user-data, a normal argument of the snippet file. It expires 24 h after the build | a join that does not carry its credential in the user-data, such as the node fetching a one-time token at first boot |
 
 ## Values that Kubernetes or an app writes
 
@@ -143,6 +144,7 @@ stacks/health:kubernetes_secret_v1.whoop_cycle_to_ha_session
 stacks/homebox:data.vault_kv_secret_v2.homebox
 stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard
 stacks/k8s-dashboard:kubernetes_secret.dashboard_injector_conf
+stacks/k8s-flatcar-workers:random_password.token_secret
 stacks/langfuse:data.vault_kv_secret_v2.oidc
 stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
