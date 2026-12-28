@@ -596,7 +596,9 @@ The site routers' configuration is not applied from CI. Until 2026-12-28 the
 `scripts/london-flint/provision.sh` every hour; in its last week it repaired
 something once. An admin now runs them from the devvm with
 `homelab router apply <sofia|london|all>` (Router apply, GLOSSARY.md), and
-CI holds no router SSH key.
+CI holds no router SSH key: its old key, `router-provision@ci`, is off both
+routers, and its Vault path `secret/woodpecker/router_provision_ssh_key` was
+deleted on 2026-12-28.
 
 Slack names a failed stack once, in the run where it first failed
 (`ci-run notify`); later runs that apply it again stay quiet. drift-detection
