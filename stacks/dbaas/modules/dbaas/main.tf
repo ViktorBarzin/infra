@@ -954,13 +954,18 @@ resource "kubernetes_deployment" "phpmyadmin" {
       # namespace alone can't attribute Goldmane flows. Value = the fronting
       # Service name (kubernetes_service.phpmyadmin is named "pma").
       "service-identity" = "pma"
+      # Scale-to-zero enrollment (ADR-0022): browser-only admin tool, parked
+      # when idle and woken by visiting its ingress (2026-12-28 usage audit).
+      "sablier.enable"      = "true"
+      "sablier.group"       = "phpmyadmin"
+      "sablier.ready-after" = "5s"
     }
     annotations = {
       "reloader.stakater.com/search" = "true"
     }
   }
   spec {
-    replicas = "1"
+    replicas = 0
     selector {
       match_labels = {
         "app" = "phpmyadmin"
@@ -1044,6 +1049,7 @@ resource "kubernetes_deployment" "phpmyadmin" {
     ignore_changes = [
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].replicas,                                                                        # SABLIER_MANAGED_REPLICAS — sablier scales replicas (ADR-0022)
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
   }
@@ -1065,7 +1071,11 @@ resource "kubernetes_service" "phpmyadmin" {
   }
 }
 module "ingress" {
-  source          = "../../../../modules/kubernetes/ingress_factory"
+  source = "../../../../modules/kubernetes/ingress_factory"
+  # Scale-to-zero (ADR-0022): loading-page wake, 3h idle park.
+  sablier = {
+    group = "phpmyadmin"
+  }
   dns_type        = "proxied"
   namespace       = kubernetes_namespace.dbaas.metadata[0].name
   name            = "pma"
