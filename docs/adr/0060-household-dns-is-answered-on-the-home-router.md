@@ -25,3 +25,7 @@ On 2026-12-26 the R730 was off for five hours. The home router's dnsmasq sent ev
 
 - Technitium's household volume dropped to about 60% of its old level. Its volume alerts now measure Technitium's own load.
 - The filter lists (about 7.5 MB) sit on the router flash and are rewritten at most once a day. The query log and statistics stay in RAM.
+
+## Amendment, 2026-12-28
+
+Nothing runs `provision.sh` on a schedule any more (Router apply, GLOSSARY.md). A change in AdGuard Home's web UI is reverted on the next `homelab router apply sofia`, not within the hour.
