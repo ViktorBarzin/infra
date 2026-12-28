@@ -42,7 +42,6 @@ TARGETS=(
   "200:scsi0:100:60"     # k8s-master (alloy storm origin — firmest clip)
   "201:scsi1:60:60"      # k8s-node1 (GPU + many CSI disks; boots from scsi1)
   "202:scsi0:60:60"      # k8s-node2
-  "203:scsi0:60:60"      # k8s-node3
   "204:scsi0:60:60"      # k8s-node4
   "205:scsi0:60:60"      # k8s-node5 (built after this list; uncapped until 2026-08-16)
   "220:scsi0:40:40"      # docker-registry

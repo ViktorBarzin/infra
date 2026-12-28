@@ -2,12 +2,12 @@
 
 A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
 
-Stack: `stacks/k8s-flatcar-workers`. Pilot: `k8s-node6` (VMID 206, 10.0.20.106), since 2026-12-28. The other workers are Ubuntu nodes (`docs/agents/nodes.md`).
+Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. The general workers move to it one at a time; each keeps the VMID, addresses and MAC of the Ubuntu VM it replaces. `k8s-node6` (VMID 206) is the pilot. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
 | Disk | Storage | Holds |
 |---|---|---|
 | `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads in many small pieces: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, the runtime's per-container records |
-| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths, local-path volumes and CI workspaces |
 
 The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
 
@@ -26,12 +26,12 @@ The SSD holds every Flatcar worker's OS, so a worker writes there only what a bo
 
 - **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would.
 - **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
-- **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./]`, so the mount unit name needs no escaping.
+- **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./-]`; `bind_unit` escapes `-` as systemd does.
 - **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
 
 ## Build a worker
 
-1. Pick a free VMID, IP and MAC, and add an entry to `local.workers` in `stacks/k8s-flatcar-workers/main.tf`.
+1. Pick a free VMID, IP and MAC, and add an entry to `local.workers` in `stacks/k8s-flatcar-workers/main.tf`. Its `roles` give the kubelet the role labels at registration (`local.role_labels`); keep them equal to the owning stacks' lists (`stacks/proxy`, `stacks/woodpecker`, `stacks/claude-agent-service`).
 2. Add the node to the lists that name every worker:
    - `stacks/proxmox-csi/modules/proxmox-csi/main.tf` (`k8s_nodes`) and `stacks/proxmox-csi/ghost-reconcile.tf` (`NODES`);
    - `playbooks/reboot-boot-order.yml` (order 20; the last worker by VMID carries `up: 60`);
