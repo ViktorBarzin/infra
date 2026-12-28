@@ -117,7 +117,7 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 2
+      generation = 3
     }
   }
 
@@ -131,6 +131,18 @@ locals {
   }
 
   ssh_keys = [trimspace(data.vault_kv_secret_v2.viktor.data["ssh_public_key"])]
+
+  # Labels the kubelet sets when it registers the Node, so a rebuilt worker
+  # comes back with them before Proxmox CSI's node plugin starts. The same
+  # labels as stacks/proxmox-csi (node_labels), whose apply sets them only
+  # once per node; keep max-volume-attachments equal to its
+  # local.max_volume_attachments.
+  node_labels = { for name, w in local.workers : name => join(",", [
+    "topology.kubernetes.io/region=pve",
+    "topology.kubernetes.io/zone=pve",
+    "node.csi.proxmox.sinextra.dev/name=${name}",
+    "csi.proxmox.sinextra.dev/max-volume-attachments=20",
+  ]) }
 }
 
 # The Flatcar image as import content on `local` (scripts/flatcar-image-upload).
@@ -215,6 +227,11 @@ locals {
     variant = "flatcar"
     version = "1.0.0"
 
+    # The Proxmox image appends flatcar.autologin, which leaves a logged-in
+    # shell with passwordless sudo on the serial console. Ignition removes it
+    # from /oem/grub.cfg at first boot and reboots once to apply it.
+    kernel_arguments = { should_not_exist = ["flatcar.autologin"] }
+
     passwd = {
       users = [
         { name = "core", ssh_authorized_keys = local.ssh_keys },
@@ -233,7 +250,10 @@ locals {
         # the disk's 60 MB/s write cap, so mkfs's default discard of 256 GB
         # took over 40 min and stalled udev until /usr timed out (first
         # pilot boot, 2026-12-28). A new thin volume holds no data to discard.
-        options = ["-E", "nodiscard"]
+        # assume_storage_prezeroed: a new thin volume reads as zeros, so
+        # mkfs need not zero the journal and the kernel need not zero the
+        # inode tables; that was 1.8 GB of writes to the HDD at first boot.
+        options = ["-E", "nodiscard,assume_storage_prezeroed=1"]
         # Ignition mounts it here only to create the directories below; the
         # running system mounts it with var-mnt-data.mount.
         path = local.data_mount
@@ -244,11 +264,15 @@ locals {
         mode = b.mode
       }]
 
-      links = [{
-        path   = "/etc/extensions/kubernetes.raw"
-        target = "/opt/extensions/kubernetes/${local.kubernetes_sysext}"
-        hard   = false
-      }]
+      links = [
+        {
+          path   = "/etc/extensions/kubernetes.raw"
+          target = "/opt/extensions/kubernetes/${local.kubernetes_sysext}"
+          hard   = false
+        },
+        # Docker is unused: the kubelet runs on containerd.
+        { path = "/etc/extensions/docker-flatcar.raw", target = "/dev/null", hard = false, overwrite = true },
+      ]
 
       files = concat(
         [
@@ -392,6 +416,7 @@ locals {
                 criSocket = "unix:///run/containerd/containerd.sock"
                 kubeletExtraArgs = [
                   { name = "node-ip", value = "${w.ipv4},${w.ipv6}" },
+                  { name = "node-labels", value = local.node_labels[name] },
                 ]
               }
             }) }
