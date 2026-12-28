@@ -81,7 +81,6 @@ Widget-capable matches (candidate): **26**
 | `rybbit` | `rybbit` | `https://rybbit.viktorbarzin.me` | `link-only` |
 | `send` | `send` | `https://send.viktorbarzin.me` | `link-only` |
 | `servarr` | `flaresolverr` | `https://flaresolverr.viktorbarzin.me` | `link-only` |
-| `servarr` | `listenarr` | `https://listenarr.viktorbarzin.me` | `link-only` |
 | `servarr` | `prowlarr` | `https://prowlarr.viktorbarzin.me` | `prowlarr` |
 | `servarr` | `qbittorrent` | `https://qbittorrent.viktorbarzin.me` | `qbittorrent` |
 | `speedtest` | `speedtest` | `https://speedtest.viktorbarzin.me` | `speedtest-tracker` |
