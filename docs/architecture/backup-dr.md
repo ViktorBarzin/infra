@@ -1,6 +1,6 @@
 # Backup & Disaster Recovery Architecture
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 
 > **Names.** The Synology (192.168.1.13) is in Sofia with the R730, so it holds
 > an On-site copy: it survives the loss of one machine, not the loss of the
@@ -39,7 +39,8 @@ Last updated: 2026-12-26
 >    the 500k cap every night, so Step 1 never used it. On the first run of a
 >    week, daily-backup sets `.force-full-sync`, so Step 1 walks everything
 >    with `-H` once a week and rebuilds that week's hard links on the
->    Synology. A failed full walk now keeps the flag.
+>    Synology. A failed full walk now keeps the flag. (Replaced on
+>    2026-12-28 by the new-week link in Step 1, below.)
 > 3. `nfs-mirror` and offsite-sync Step 1 fill a new
 >    `cloud-buckets/<YYYY-MM-DD>/` with hard links to their own `current/`
 >    copies before they sync it (`rsync --link-dest=../current`). That is
@@ -148,8 +149,8 @@ Last updated: 2026-12-26
 >   off. Metrics `nightly_chain_mirror_batch_ran` and
 >   `nightly_chain_step_ok{step="mirror-batch"}`.
 > - **Target.** An ordinary night, through the Synology, under 13 minutes.
->   The weekly full walk (first run of the week, Sundays, days 1-7) is
->   counted on its own. No measured night is claimed here; check the step
+>   The monthly full walk and the first night of a week (Monday) are
+>   counted on their own. No measured night is claimed here; check the step
 >   metrics. PostgreSQL dump schedules stay as they are until three restore
 >   tests in a row pass (`docs/runbooks/restore-postgresql.md`).
 > - **Mirror handoff.** nfs-mirror writes
@@ -582,7 +583,7 @@ The hand-managed Linux VMs are **intentionally not in Terraform** (telmate/bpg p
 **It happened again.** `devvm-home-backup` landed 2026-08-16 without a matching exclude, so `nfs-mirror` reaped its generations nightly for the next 19 days. Measured 2026-09-04: generations `2026-08-31` through `2026-09-03` held **0 entries under `wizard/`** against 87 in `2026-09-04`, and their mtimes (02:05-02:11) sat just after this job's 02:00 slot. Only the current night's generation ever survived, so retention was **1 day, not 14**. Fixed the same day by adding `/devvm-home/`. **Anything new written under `/mnt/backup/` needs its own exclude line here on the same commit** — that is the whole lesson from both incidents.
 
 A third case on 2026-10-15: the autonomous upgrade run wrote its pre-upgrade dumps to `/mnt/backup/manual-upgrade-20261015/<item>/`, and the mirror run that finished at 23:28 UTC the same night deleted the whole directory. `scripts/nfs-mirror.sh` now excludes `/manual-upgrade-*/`, so any `manual-upgrade-<date>/` directory is left alone. Those directories are not pruned by any job; delete them by hand once the upgrade they guard is settled. The MySQL 8.4.8 dumps were re-taken from the read-only 8.4.8 server on 2026-10-16 after the exclude was deployed.
-**Synology**: deliberately **NOT** appended to the incremental sync manifest — it never deletes, so daily multi-GB images would accumulate unbounded on Synology. Instead the **monthly offsite-sync full pass (days 1-7)** mirrors all of `/mnt/backup` (including `vzdump/`) to Synology with `--delete`, bounded to local retention. So Copy 2 (sda) refreshes **weekly**; Copy 3 (Synology) refreshes **monthly**.
+**Synology**: deliberately **NOT** appended to the incremental sync manifest — it never deletes, so daily multi-GB images would accumulate unbounded on Synology. Instead the **monthly offsite-sync full pass** mirrors all of `/mnt/backup` (including `vzdump/`) to Synology with `--delete`, bounded to local retention. So Copy 2 (sda) refreshes **weekly**; Copy 3 (Synology) refreshes **monthly**.
 **Monitoring**: pushes `vzdump_last_run_timestamp` / `vzdump_last_status` / `vzdump_last_success_timestamp` to Pushgateway job `vzdump-backup`. The alerts `VzdumpBackupStale`, `VzdumpBackupNeverRun` and `VzdumpBackupFailing` were **removed on 2026-09-23**: with the job retired they could only report the retirement, and `VzdumpBackupStale` had started firing once the last image passed 8 days old.
 **Restore**: on the PVE host, `qmrestore /mnt/backup/vzdump/vzdump-qemu-<vmid>-<ts>.vma.zst <vmid>` — restore to a spare VMID first if the original still exists, then swap disks; or use the PVE UI (add `/mnt/backup` as a dir storage with content=backup → Restore).
 
@@ -843,7 +844,8 @@ Two-step sync to the Synology:
 
 **Modes**:
 - **Incremental** (default): `rsync -rltH --force --files-from=/mnt/backup/.changed-files`. The list is what nfs-mirror, daily-backup, t3-state-pull and router-config-backup wrote since the last successful run; it is emptied only after a successful run. It does not carry deletions. `-H` links two paths only when both are in the list, so for each new hard link nfs-mirror lists the first path of its group too (Layer 3a). Before the pass, under the manifest lock, the list is cleaned: a line whose path is not on sda (a week pruned while a failed night kept the list) is dropped, because rsync fails the whole run (code 23) on it and the kept list would fail every night after. `--force` lets rsync remove a Synology directory that sda has replaced with a symlink or file; without it rsync refuses a non-empty directory ("could not make way for new symlink"), exits 23, and the kept list fails every night until the monthly `--delete` walk (seen 2026-12-20).
-- **Full** `rsync -rltH --delete` of all of `/mnt/backup`: on days 1-7 of each month, and on any night that finds `/mnt/backup/.force-full-sync`. daily-backup sets that flag on the first run of each week (the weekly full walk) and when the list passes 500k lines. The flag is removed only after a successful full walk.
+- **Full** `rsync -rltH --delete` of all of `/mnt/backup`: once per calendar month, and on any night that finds `/mnt/backup/.force-full-sync`. The monthly walk is due until one succeeds that month: `/var/lib/offsite-sync-backup/full-month.sda` holds the month (`YYYY-MM`) of the last successful full walk, and is written only after one, so a failed walk runs again the next night, on any day of the month (a missing file means due). The flag is set by daily-backup when the list passes 500k lines, by nfs-mirror after an interrupted run, by a mirror batch whose link donor expired, and by the new-week step below when it cannot link; it is removed only after a successful full walk. Until 2026-12-28 every night of days 1-7 walked everything (42-51 min each), and so did the first night of every week.
+- **New week** (since 2026-12-28): daily-backup's first run of a week starts `pvc-data/<YYYY-WW>/` with `rsync --link-dest`, so the unchanged files are hard links into last week's folder and only what it wrote is in the list. When the newest `pvc-data` week on sda is missing on the Synology, offsite-sync first links it there to the Synology's own copy of last week: `cp -al <last> <new>.prelink && mv -T <new>.prelink <new>` over SSH, all on the Synology (GNU coreutils 8.30, DSM). The temporary name means a killed run leaves no half-linked week; the next night removes it and links again. The incremental pass then sends what changed. Before this, that night walked everything with `-H` to rebuild the links (2,205 s over 3.12M entries on 2026-12-28, for 28k files sent). The link is skipped, and the night walks everything instead, when the Synology has no copy of last week, when the list still names files of last week (a failed night left the Synology's copy stale), when the Synology's `pvc-data` cannot be listed, or when `cp` fails. The time is the `prelink` leg in the `offsite_sync_leg_*` metrics. **Scope**: a file deleted from a volume during the week, and a week that daily-backup prunes from sda, stay on the Synology until the next monthly full walk. That holds up to about four extra weeks of changed files there at the end of a month; `offsite_dest_available_bytes` and its alerts watch the space.
 - **Cloud bucket dated directories** (since 2026-12-05): before either mode, each `cloud-buckets/<YYYY-MM-DD>/` that the Synology does not have yet is filled with hard links to the Synology's `current/` copies (`rsync --link-dest=../current`). `garage-backup` moves the objects it overwrites or deletes into that directory, so without this step rsync sent every one of them again. nfs-mirror does the same on sda.
 
 **Destination**: `Synology/Backup/Viki/pve-backup/`:
@@ -861,7 +863,7 @@ Two-step sync to the Synology:
 
 **Change tracking**: `nfs-change-tracker.service` (systemd, inotifywait) on PVE host watches `/srv/nfs` and `/srv/nfs-ssd` continuously. Changed file paths are logged to `/mnt/backup/.nfs-changes.log`. The log has two readers, nfs-mirror and Step 2, and one taker: `/usr/local/bin/nfs-changes-take` (`scripts/nfs-changes-take.sh`, since 2026-12-26). Under a lock it moves the log's lines out, appends every line to `/var/lib/offsite-sync-backup/nfs-changes.pending`, and adds each changed top-level `/srv/nfs` tree to `/var/lib/nfs-mirror/changed-trees`. Both scripts run it, so the first one to run cannot take lines the other still needs. Step 2 then transfers only the changed files matching the bypass regex. The pending file is deleted only after Step 2 succeeds, so a failed night's entries are tried again the next night (before 2026-12-05 they were dropped). Incremental syncs complete in seconds.
 
-**Monthly full sync**: On days 1-7 of each month, runs `rsync --delete` with the immich-only include list. The `--delete` pass also reaps any stale Synology `/Viki/nfs/<dir>/` from the broader pre-2026-05-26 bypass list (ollama, audiblez, ebook2audiobook, *-backup, frigate, prometheus, loki, temp, alertmanager).
+**Monthly full sync**: once per calendar month, runs `rsync --delete` with the immich-only include list on both legs. It is due until both legs succeed in the same night that month (`/var/lib/offsite-sync-backup/full-month.nfs`, as for Step 1); until 2026-12-28 it ran every night of days 1-7. The `--delete` pass also reaps any stale Synology `/Viki/nfs/<dir>/` from the broader pre-2026-05-26 bypass list (ollama, audiblez, ebook2audiobook, *-backup, frigate, prometheus, loki, temp, alertmanager).
 
 **`/srv/nfs/anca-elements/` history**: had its own dedicated Synology exclusion line earlier in 2026-05-24 because the original Synology source (`/volume1/Backup/Anca/Elements`) was being preserved while we moved canonical to PVE. After the original was deleted (same day), anca-elements joined the broader "NOT bypassing sda" category and is covered by Step 1 via `nfs-mirror`.
 
@@ -1164,7 +1166,8 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
 | `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also by `.woodpecker/pve-scripts-sync.yml` when an infra apply run sees them change) |
 | `/usr/local/bin/immich-synology-pull` | PVE host: first Friday of a month, 12:00 UTC, pulls the Synology's copy of `immich/postgresql-{wal,base}` over SSH into `/srv/nfs/immich-synology-copy/` for the Immich restore test (source `infra/scripts/immich-synology-pull.{sh,service,timer}`; nfs-mirror excludes that folder) |
-| `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite-sync Step 1 walks everything |
+| `/mnt/backup/.force-full-sync` | set by daily-backup (manifest over 500k lines), nfs-mirror (interrupted run), a mirror batch (expired link donor) or offsite-sync (new week it could not link): the next offsite-sync Step 1 walks everything |
+| `/var/lib/offsite-sync-backup/full-month.sda`, `full-month.nfs` | month (`YYYY-MM`) of the last successful full `--delete` pass of offsite-sync Step 1 and Step 2; a pass is due while it is not this month |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
 | `/etc/systemd/system/nightly-chain.timer` | 00:00 UTC daily, the only nightly backup timer |
