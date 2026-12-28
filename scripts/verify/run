@@ -202,8 +202,8 @@ metadata:
 spec:
   suspend: true
   backoffLimit: 0
-  # A pod evicted from its node (or preempted, which the renovate priority
-  # class below makes unlikely) is restarted instead of failing the Job; the
+  # A pod evicted from its node, or preempted (it runs at nice-to-have, see
+  # below), is restarted instead of failing the Job; the
   # new pod runs every check again. Seen on the first full run: a verify pod
   # preempted mid alert-watch failed a healthy stack.
   podFailurePolicy:

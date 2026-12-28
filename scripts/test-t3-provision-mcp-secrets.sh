@@ -122,5 +122,28 @@ FAKE_RUNUSER=ok; rm -f "$CLAUDE_SESSIONS_RESTORED_DIR/emo"; : > "$CALLS"; instal
 eq "not restored yet: nothing installed" "" "$(cat "$CALLS")"
 grep -q 'install_mcp_tools "$u"' "$SCRIPT"; eq "the tools step runs for every roster user" 0 "$?"
 
+# The shared servers (agent-mcp-<server>@USER): the harness configs name only
+# a URL, so the user's settings files are what call for the programs, and
+# the units are started once the restore has put those files back.
+systemctl() { echo "systemctl $*" >> "$CALLS"; [[ "$1" != is-enabled ]] || [[ "${FAKE_ENABLED:-yes}" == yes ]]; }
+touch "$CLAUDE_SESSIONS_RESTORED_DIR/emo"; rm -rf "$H/.local" "$H/.cache"; mkdir -p "$H/.config/agents/mcp"
+echo '{"mcpServers":{"google_workspace":{"type":"http","url":"http://127.0.0.1:8720/mcp"}}}' > "$H/.claude.json"
+: > "$H/.codex/config.toml"
+touch "$H/.config/agents/mcp/google_workspace.env" "$H/.config/agents/mcp/phpipam.env"
+: > "$CALLS"; : > "$tmp/log"; install_mcp_tools emo
+eq "settings files of shared servers: uv, workspace-mcp, then the phpipam venv" 3 "$(grep -c "^runuser -u emo -- env -i " "$CALLS")"
+mkdir -p "$H/.cache/uv/archive-v0/abc/lib/python3.14/site-packages/workspace_mcp-2.4.2.dist-info"
+: > "$CALLS"; install_mcp_tools emo
+eq "the shared server needs the uv tool even when uvx's cache has workspace-mcp" 1 "$(grep -c "tool install" "$CALLS")"
+rm -rf "$H/.cache"
+grep -q "^systemctl start agent-mcp-google-workspace@emo.service agent-mcp-phpipam@emo.service$" "$CALLS"; eq "enabled shared servers are started after the install" 0 "$?"
+FAKE_ENABLED=no; : > "$CALLS"; install_mcp_tools emo
+eq "a shared server the playbook did not enable is not started" 0 "$(grep -c '^systemctl start' "$CALLS")"
+FAKE_ENABLED=yes; rm "$H/.config/agents/mcp/phpipam.env"; : > "$CALLS"; install_mcp_tools emo
+grep -q "^systemctl start agent-mcp-google-workspace@emo.service$" "$CALLS"; eq "a server without its settings file is not started" 0 "$?"
+DRY_RUN=1; : > "$CALLS"; install_mcp_tools emo >/dev/null
+eq "a dry run starts nothing" 0 "$(grep -c '^systemctl start' "$CALLS")"
+DRY_RUN=0
+
 echo "mcp-secrets: $pass passed, $fail failed"
 [[ "$fail" == 0 ]]

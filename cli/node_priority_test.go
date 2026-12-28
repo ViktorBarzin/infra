@@ -192,10 +192,10 @@ func TestPlanDrainRecordedClusterInvariants(t *testing.T) {
 	}
 }
 
-// Pods still running at a pre-ADR-0066 class (tier-4-aux, preemption Never)
-// come back at their group's class when the drain re-creates them, if their
-// template names no class: Kyverno fills it from the restart group. A
-// template that names a class keeps it.
+// Pods running at another class than their group's (here nice-to-have,
+// preemption Never) come back at their group's class when the drain
+// re-creates them, if their template names no class: Kyverno fills it from
+// the restart group. A template that names a class keeps it.
 func TestPlanDrainUsesTheClassARecreatedPodGets(t *testing.T) {
 	yes := true
 	owned := func(p corev1.Pod, rs string) corev1.Pod {
@@ -206,16 +206,15 @@ func TestPlanDrainUsesTheClassARecreatedPodGets(t *testing.T) {
 	in := ndInput{
 		Nodes: []corev1.Node{tNode("node4", 32), tNode("node2", 4)},
 		Pods: []corev1.Pod{
-			owned(tPrio(tPod("pvc-autoresizer", "ctrl-x", "node4", "ReplicaSet", 2048), 200000, true), "ctrl"),
-			owned(tPrio(tPod("pinned", "old-x", "node4", "ReplicaSet", 3000), 200000, true), "old"),
+			owned(tPrio(tPod("pvc-autoresizer", "ctrl-x", "node4", "ReplicaSet", 2048), 100000, true), "ctrl"),
+			owned(tPrio(tPod("pinned", "old-x", "node4", "ReplicaSet", 3000), 100000, true), "old"),
 			tPrio(tPod("trading", "bot", "node2", "ReplicaSet", 3072), 100000, true),
 		},
 		Groups:        map[string]string{"pvc-autoresizer": "1-critical", "pinned": "1-critical", "trading": "3-nice-to-have"},
-		TemplateClass: map[string]string{"ReplicaSet/pvc-autoresizer/ctrl": "", "ReplicaSet/pinned/old": "tier-4-aux"},
+		TemplateClass: map[string]string{"ReplicaSet/pvc-autoresizer/ctrl": "", "ReplicaSet/pinned/old": "nice-to-have"},
 		Classes: map[string]ndClass{
 			"critical":     {Value: 1000000},
 			"nice-to-have": {Value: 100000, Never: true},
-			"tier-4-aux":   {Value: 200000, Never: true},
 		},
 	}
 	plan := ndPlanDrain("node4", in)
@@ -230,7 +229,7 @@ func TestPlanDrainUsesTheClassARecreatedPodGets(t *testing.T) {
 	}
 	for _, m := range plan.Pending {
 		if m.Pod == "pinned/old-x" && !strings.Contains(m.Why, "preemptionPolicy Never") {
-			t.Errorf("a template that names tier-4-aux keeps preemption Never: %+v", m)
+			t.Errorf("a template that names nice-to-have keeps preemption Never: %+v", m)
 		}
 	}
 }

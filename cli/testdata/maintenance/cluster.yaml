@@ -20,7 +20,7 @@ items:
   metadata:
     name: orders
     labels:
-      restart-group: 3-user-facing
+      restart-group: 2-user-facing
 - apiVersion: v1
   kind: Namespace
   metadata:

@@ -88,4 +88,4 @@ One Forgejo webhook reaches ci-route. It builds only listed repos, waits for the
 | Kyverno leases | renew every 30 s |
 | proxmox-csi leases | lease 120 s, renew deadline 90 s, renew every 30 s |
 | node heartbeat lease | 80 s; node grace period 100 s, set first |
-| External Secrets refresh | slower only where no runbook depends on it |
+| External Secrets refresh | dropped (Viktor 2026-12-28: under 1% of etcd writes for 120 stack edits) |

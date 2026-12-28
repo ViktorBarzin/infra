@@ -1,0 +1,77 @@
+#!/bin/sh
+# agent-scope: run an agent's command in its conversation's systemd scope.
+#
+#   agent-scope <name> <agent pid> <command> [args...]
+#
+# claude-command-scope (Claude Code) and agent-shell (Pi) call it for every
+# Bash tool command, with name claude-<session id> or pi-<session id> and the
+# pid of the claude or pi process.
+#
+# Why one scope per conversation and not one per command: the kernel charges a
+# file's page cache to the cgroup of the process that first read it, and keeps
+# it there after that cgroup is gone. When a page charged to a dead cgroup is
+# evicted and read again from another cgroup, the kernel does not count it as a
+# refault, so the files every build reads (go-build, node_modules, toolchains)
+# never get promoted as a working set. Measured on the devvm on 2026-12-28
+# (kernel 6.8, MGLRU), 25,600 evicted pages read again: from a new scope, 0
+# counted as refaults; from the same scope, all of them, and all activated. With
+# one scope per command, 46% of the page cache sat in 1,943 dead cgroups. See
+# docs/research/2026-12-27-devvm-disk/reads.md, section 3.
+#
+# How: the first command of a conversation creates <name>.scope with itself in
+# it, and starts a holder (tail --pid=<agent pid>) that keeps the scope alive
+# between commands and exits with the agent. Later commands join the scope
+# through the user manager (AttachProcessesToUnit, which needs Delegate=yes and
+# also works for a T3 agent in system.slice). systemd stops the scope when the
+# agent and its last command are gone. A lock serialises join-or-create, so two
+# parallel first commands cannot both try to create it.
+#
+# The scope keeps what the per-command scope had: IOWeight=50 (iocost serves a
+# person's pane, weight 100, first), and from
+# /etc/systemd/user/scope.d/50-devvm-pane-cap.conf MemoryMax=6G and
+# OOMPolicy=continue. The agent process itself stays outside, so a command
+# that fills the cap loses its largest process, never the conversation. The cap
+# is now shared by the conversation's commands, background ones included.
+#
+# An empty or unusable name, or a scope that exists but cannot be joined, gives
+# the command an anonymous scope of its own, as before 2026-12-28.
+#
+# Installed by playbooks/devvm.yml as /usr/local/bin/agent-scope.
+# Tests: bash playbooks/files/devvm/agent-scope-test.sh
+set -u
+name=$1 agent=$2
+shift 2
+
+own_scope() {
+  exec systemd-run --user --scope --quiet --collect -p IOWeight=50 -- "$@"
+}
+
+case "$name" in
+  ''|-*|*[!0-9A-Za-z-]*) own_scope "$@" ;;
+esac
+[ "${#name}" -le 100 ] || own_scope "$@"
+unit="$name.scope"
+
+lock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/agent-scope.lock"
+if ! { command exec 9>>"$lock"; } 2>/dev/null || ! flock -w 10 9; then
+  own_scope "$@"
+fi
+
+if busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+     org.freedesktop.systemd1.Manager AttachProcessesToUnit ssau \
+     "$unit" "" 1 "$$" >/dev/null 2>&1; then
+  exec 9>&-
+  exec "$@"
+fi
+
+if [ "$(systemctl --user show -P LoadState "$unit" 2>/dev/null)" = not-found ]; then
+  # The lock stays held until the scope exists and the payload closes it.
+  exec systemd-run --user --scope --quiet --collect --unit="$unit" \
+    --description="Agent conversation $name" -p IOWeight=50 -p Delegate=yes -- \
+    /bin/sh -c 'exec 9>&-
+setsid -f tail --pid="$0" -s 60 -f /dev/null </dev/null >/dev/null 2>&1
+exec "$@"' "$agent" "$@"
+fi
+
+exec 9>&-
+own_scope "$@"

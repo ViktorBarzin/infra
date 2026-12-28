@@ -19,12 +19,13 @@ homelab logs query '{job="devvm-journal", identifier="t3-update"}' --since 6h   
 Run at a quiet hour; each user's restart stops their running turns, and T3 continues the threads afterwards.
 
 1. Apply the playbook first, so the drop-ins exist. The script refuses without them.
-2. Dry run, then the move:
+2. Dry run, then the move. Run the move as a transient system unit, never from a shell inside a T3 thread: moving wizard restarts wizard's T3, which ends every shell and agent in it, and the build gate holds `t3 install` started from an agent's tree.
 
    ```sh
    presence claim devvm:t3 --purpose "T3 cutover to the user service"
    sudo t3-cutover-user-service --dry-run wizard emo ivanpetrov
-   sudo t3-cutover-user-service wizard emo ivanpetrov
+   sudo systemd-run --unit=t3-cutover --collect -p TimeoutStartSec=3h t3-cutover-user-service wizard emo ivanpetrov
+   journalctl -u t3-cutover -f -o cat
    ```
 
    Per user: preflight, a fresh `t3-backup-state <user>`, stop and disable `t3-serve@<user>`, move `~/.t3/userdata` (if it is not on `/srv/t3-data` yet) and `~/.t3/runtime` onto the T3 data volume with their fstab lines, write the port drop-in, `t3 install`, `t3 service install`, wait for the port and pair through t3-dispatch. The release installed is the one `/usr/bin/t3` runs, so the move changes no database schema; `t3-update` brings newer releases afterwards. A run cut short is finished by running it again. It records each database's newest migration in `/var/lib/t3-cutover/<user>.schema` for the rollback check.
@@ -37,7 +38,7 @@ Run at a quiet hour; each user's restart stops their running turns, and T3 conti
 
 ```sh
 sudo t3-cutover-user-service --rollback --dry-run <user>
-sudo t3-cutover-user-service --rollback <user>
+sudo systemd-run --unit=t3-cutover --collect t3-cutover-user-service --rollback <user>
 ```
 
 It refuses while the launcher is mid-update, and once the user's database has a migration newer than at cutover: the old server cannot read it. Then either stay on the user service, or restore the cutover backup with `t3-restore-state --snapshot <file> <user>` (threads since the cutover are lost) and roll back. Otherwise it runs `t3 service uninstall` as the user, removes the port drop-in, enables `t3-serve@<user>` and checks the port and pairing. The data stays on the T3 data volume. With any user back on `t3-serve@`, the script starts `t3-migrate-idle.timer` again and writes `system` to `service-mode`; set `devvm_t3_service: system` to match.

@@ -286,7 +286,7 @@ POD_RULES = [
     ("affinity", lambda s: s.update({"affinity": {"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["k8s-node1"]}]}]}}}}), "may not set affinity"),
     ("toleration", lambda s: s.update({"tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]}), "default not-ready and unreachable tolerations"),
     ("hostnetwork", lambda s: s.update({"hostNetwork": True}), "host network|violates PodSecurity"),
-    ("priority", lambda s: s.update({"priorityClassName": "tier-0-core"}), "only priority class guest"),
+    ("priority", lambda s: s.update({"priorityClassName": "critical"}), "only priority class guest"),
     # A GPU limit alone: the GPU Grant's shape (runtime class, node
     # selector, one container, its memory) is missing.
     ("gpu", lambda s: s["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}), GPU_SHAPE),
@@ -309,7 +309,7 @@ POD_RULES = [
     ("gpu-memory-over", gpu(mem="8192"), GPU_SHAPE),
     ("gpu-no-memory", gpu_and(lambda s: app_c(s)["resources"]["limits"].pop("viktorbarzin.me/gpumem")), GPU_SHAPE),
     ("gpu-other-toleration", gpu_and(lambda s: s["tolerations"].append({"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"})), "default not-ready and unreachable tolerations"),
-    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "tier-0-core"})), "only priority class guest"),
+    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "critical"})), "only priority class guest"),
     ("gpu-toleration-alone", lambda s: s.update({"tolerations": copy.deepcopy(GPU_POD["tolerations"])}), "default not-ready and unreachable tolerations"),
     ("gpu-priority-gpu-class", gpu_and(lambda s: s.update({"priorityClassName": "nice-to-have-gpu"})), "only priority class guest"),
     # nfs Grants (I6): only a claim nfs-<name>.
@@ -962,10 +962,10 @@ SCOPABLE = {"pods", "cpu", "memory", "requests.cpu", "requests.memory", "limits.
 def scoped(o):
     for k in [k for k in o["spec"]["hard"] if k not in SCOPABLE]:
         o["spec"]["hard"].pop(k)
-    o["spec"]["scopeSelector"] = {"matchExpressions": [{"scopeName": "PriorityClass", "operator": "In", "values": ["tier-0-core"]}]}
+    o["spec"]["scopeSelector"] = {"matchExpressions": [{"scopeName": "PriorityClass", "operator": "In", "values": ["critical"]}]}
 
 
-case("quota-scoped", "kr", "must have no scopes", "quota that counts only tier-0-core pods", variant(quota, scoped))
+case("quota-scoped", "kr", "must have no scopes", "quota that counts only critical pods", variant(quota, scoped))
 for key in ["limits.cpu", "pods", "requests.ephemeral-storage", "limits.ephemeral-storage"]:
     case(f"quota-no-{key}", "kr", "must have no scopes", f"quota without {key}", variant(quota, lambda o, k=key: o["spec"]["hard"].pop(k)))
 # Grants (the cloud repo's spec 001-grants, I7): an nfs Grant's claims and a

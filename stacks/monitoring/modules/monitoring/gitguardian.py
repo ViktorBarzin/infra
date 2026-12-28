@@ -12,7 +12,7 @@ status TRIGGERED or ASSIGNED and PUTs them to the Pushgateway:
 The PUT replaces the whole group, so an incident that was resolved or ignored
 drops out at the next run. GitGuardianIncidentOpen fires per incident and the
 alert fixer works it; GitGuardianPollStale fires when no run has succeeded for
-an hour.
+3 hours.
 
 One attempt per run: a 401, 403 or 429 stops the run and pushes nothing.
 A free-plan personal access token allows 50 requests a minute; a run makes

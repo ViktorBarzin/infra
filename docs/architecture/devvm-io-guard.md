@@ -51,8 +51,11 @@ The kernel's auto model for this disk is `rrandiops=370 wrandiops=378`. With the
 |---|---|---|
 | `system.slice` | 200 | `50-devvm-priority.conf` |
 | a person's tmux pane, other user processes | 100 | systemd default |
-| an agent's command scope | 50 | `claude-command-scope`, `agent-shell` (`-p IOWeight=50`) |
+| an agent's conversation scope (`claude-<session>.scope`, `pi-<session>.scope`) | 50 | `agent-scope`, which `claude-command-scope` and `agent-shell` call (`-p IOWeight=50`) |
 | `docker.slice` | 50 | `docker.slice.j2` |
+| `devvm-cleanup.service`, `t3-provision-users.service`, inside `system.slice` | 10 | their unit files |
+
+Weights compare siblings at one level. The two jobs at 10 yield to other busy units in `system.slice`, but against the user slices they get what `system.slice` gets.
 
 iocost is work-conserving: a cgroup alone on the disk gets all of it, so a lone build is not slowed. `devvm-io-fairshare` and `devvm-io-guard` keep their `io.max` caps; those apply on top of the weights.
 
@@ -65,6 +68,22 @@ Rollback: `sudo systemctl stop devvm-iocost` writes `enable=0`. Tests: `bash pla
 ## No weekly fstrim
 
 Ubuntu's `fstrim.timer` is disabled on the devvm (`playbooks/devvm.yml`, tag `fstrim`), as on k8s-master (`docs/agents/nodes.md`). QEMU charges discards to the disk's `mbps_wr=60` cap, so the weekly trim of the root disk's free space kept the devvm stalled 74-86% for 25 minutes on 2026-12-21 while the host disk was idle. The host HDDs cannot discard (`discard_max_bytes=0`); a trim only returns thin-pool space, and the devvm's share is at most about 67 GB of a pool with 2 TiB free. A one-off `sudo fstrim -v /` in a quiet hour returns that space when the pool needs it.
+
+The Proxmox host's own weekly fstrim runs on Sunday at 05:30 UTC (`playbooks/pve-host.yml`, tag `fstrim`; `docs/runbooks/proxmox-host.md`), out of the devvm's busy hours.
+
+## Fewer disk operations from settings and timers
+
+Added on 2026-12-28 from `docs/research/2026-12-27-devvm-disk/`. Each line is in `playbooks/devvm.yml` under its tag; the reasons are in the files.
+
+| Setting | Tag | Effect |
+|---|---|---|
+| promtail `positions.sync_period: 60s` (`scripts/devvm-promtail.yaml`) | `promtail` | promtail's fsync of its positions file forced an ext4 journal commit every 10 s, so the root mount's `commit=60` never applied. Check: the "requested" share of transactions in `/proc/fs/jbd2/dm-0-8/info` |
+| zswap on: zstd, zsmalloc, pool up to 20% of RAM (`devvm-zswap.service`) | `zswap` | Swapped pages stay compressed in RAM; the swap file on the HDD gets only what the pool cannot hold. Check: `grep . /sys/module/zswap/parameters/*`, `sudo grep . /sys/kernel/debug/zswap/*` |
+| `MemorySwapMax=0` on `systemd-journald.service` (`journald-noswap.conf`) | `journald-noswap` | The RAM journal's pages are charged to journald's cgroup, so they stay in RAM (at most 512M) instead of going to the HDD swap file |
+| `/tmp` entries age out after 25 hours (`tmpfiles-tmp.conf`) | `tmp-age` | Frees RAM for the page cache. Listening sockets, flock()ed files and the tmux, X11 and PrivateTmp trees are kept |
+| `/tmp` swept hourly by `tmpfiles-clean-tmp.timer`; the stock `systemd-tmpfiles-clean.timer` daily | `tmpfiles-hourly` | The hourly sweep no longer walks `/var/tmp/claude-*` on disk; dead session folders there live 24-48 h |
+| plocate at 05:00 UTC, skipping `node_modules`, `.cache`, `.npm`, `.bun`, `.venv` and `~/go/pkg/mod` | `plocate` | A shorter nightly walk, in the quietest hour |
+| `IOWeight=10` on `devvm-cleanup` and `t3-provision-users` | `io-weight` | See the iocost table above |
 
 ## devvm-io-guard
 
@@ -111,16 +130,9 @@ Only read-only scanners are eligible: a process in `user.slice` or in a T3 unit 
 
 Builds, test runs, Python, git, docker and the claude process itself are never stopped. They get the clamp. A scan can be repeated or narrowed at no cost; an interrupted build loses work, and 17% of Bash calls run longer than 10 s as normal work.
 
-How much is stopped depends on where the scanner runs:
+What is stopped: the scanner, plus its `xargs` parent if it has one in the same cgroup, so an `xargs` cannot start its next batch. A cgroup is never stopped whole. An agent's Bash commands share one scope per conversation (`agent-scope`; `multi-tenancy.md`, "Conversation scopes") with that conversation's other commands, a pane scope holds claude and tmux, and a T3 unit holds the T3 server and all of that user's agents.
 
-| Where | What is stopped |
-|---|---|
-| A Bash tool scope (`app.slice/run-u<N>.scope`) holding only shells, scanners and text tools | The whole scope, so an `xargs` cannot start its next batch |
-| A Bash tool scope that also holds something else (make, npm, python) | The scanner, plus its `xargs` parent if it has one |
-| Anywhere else, such as the built-in Grep tool's `ugrep` in the pane scope | The scanner alone; the pane scope also holds claude and tmux |
-| A T3 unit | The scanner, plus its `xargs` parent if it has one. The unit also holds the T3 server and all of that user's agents, so it is never stopped whole |
-
-SIGTERM first, then SIGKILL 2 s later: through `cgroup.kill` for a whole scope, or per pid after checking the pid has not been reused.
+SIGTERM first, then SIGKILL 2 s later, per pid, after checking the pid has not been reused.
 
 ### Stopping a T3 thread
 
@@ -152,7 +164,7 @@ Before the signal, the guard appends a note to the command's output: for a Bash 
 Every decision is one journald line from `devvm-io-guard.service`, as `key=value` pairs. The lines do not contain the service name, so filter on Loki's `unit` label rather than with `|=`:
 
 ```
-action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=scope:run-u5001.scope read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
+action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=pids:123 read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
 ```
 
 `action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `stop-session-requested`/`would-stop-session`, `stop-session`, `stop-session-failed` (with `err=timeout` when the stopper wrote nothing in 120 s), `no-session`, `release`/`would-release` (with `reason=latency`, `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. The stopper logs as `devvm-session-stop`. Across the cluster:
@@ -199,7 +211,7 @@ It reads a script a command runs and checks its text the same way, up to three l
 
 It works on shell tokens, so the same words inside a quoted pattern, a commit message or a heredoc body do not trigger it. There is no override: the guard daemon already leaves scans alone while the disk is quiet, and a transcript question has an indexed source (`homelab claude-sessions sql`, ClickHouse). Every message names the indexed source for its question: ClickHouse for agent sessions, Loki for logs, Prometheus for disk use. Replayed against 2,854 real Bash commands from 14 recent sessions, it blocked 14 (0.5%): 8 `find /` or `find ~` searches for a screenshot, 5 walks or greps of `~/.claude/projects`, and 1 `find` of the home directory at depth 4. With the variable and `~/.claude` rules, a replay of 3,431 commands from the same sessions blocks the same 14. With the loop, home, breadth and script rules, a replay of 20,000 Bash commands from the 7 days to 2026-12-26 (`homelab claude-sessions`) blocks 28 instead of 26: the run of `scan.sh` and a `sudo du` over 9 system trees. None of the repo's 334 `*.sh` files is blocked when run. With the T3 log rule, a replay of another 20,000 commands from the 7 days to 2026-12-26 blocks 65 instead of 59: two greps over the T3 logs, and four `docker run` or `podman run` of a Postgres server that the hook had missed. It had read `2>&1` as a stray argument `1`, which after an image name looked like a client command and inside a `cd`'d folder looked like a path; every redirection's target is now dropped.
 
-A `find /` usually hunts one file by a known name: 265 of 526 blocks in the 30 days to 2026-12-27, 70 of them subagents looking for `promtool`. So the whole-disk message first names `plocate NAME` and `command -v NAME`. plocate's index is rebuilt once a night at 01:30 UTC by `plocate-updatedb.service` with the devvm drop-in: idle IO class, at most 100 reads/s, skipping container storage, `/var/tmp`, T3's data, each home's `~/.claude/projects` and `~/.t3/userdata`, and network filesystems (`playbooks/files/devvm/updatedb.conf`, `devvm-updatedb`).
+A `find /` usually hunts one file by a known name: 265 of 526 blocks in the 30 days to 2026-12-27, 70 of them subagents looking for `promtool`. So the whole-disk message first names `plocate NAME` and `command -v NAME`. plocate's index is rebuilt once a night at 05:00 UTC, the devvm's quietest hour, by `plocate-updatedb.service` with the devvm drop-in: idle IO class, at most 100 reads/s, skipping container storage, `/var/tmp`, T3's data, each home's `~/.claude/projects`, `~/.t3/userdata` and `~/go/pkg/mod`, every `node_modules`, `.cache`, `.npm`, `.bun` and `.venv` directory, and network filesystems. A file inside those is not in the index (`playbooks/files/devvm/updatedb.conf`, `devvm-updatedb`).
 
 Tests: `python3 -m pytest -q scripts/workstation/agent-hooks/test_scan_guard.py`.
 

@@ -404,6 +404,50 @@
         state: "{{ 'restarted' if pve_ksmtuned_conf is changed else 'started' }}"
       tags: ksm
 
+    # ---- weekly fstrim at 05:30 UTC --------------------------------------------
+    # Debian's fstrim.timer runs weekly at Mon 00:00 host time plus up to 100
+    # minutes, so Sun 22:17 UTC on 2026-12-27: the start of the devvm's busy
+    # evening. After the 2026-12-26 reboot it trimmed all 484 GiB of free space
+    # on nfs-data in 46 minutes; thin-pool metadata writes rose to 200-300/s and
+    # the devvm's reads took 15-37 ms longer than sdc's own
+    # (docs/research/2026-12-27-devvm-disk/stack-and-schedule.md). Sunday 05:30
+    # UTC is in the quietest window (05:00-08:00) and after the nightly chain.
+    # UTC is written out because the host clock is EET. No delay, so the run
+    # stays in that window.
+    - name: Make room for the fstrim timer drop-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/fstrim.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: fstrim
+
+    - name: Run the weekly fstrim on Sunday at 05:30 UTC
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/fstrim.timer.d/50-quiet-hour.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/pve-host.yml (tag fstrim). Why: there.
+          [Timer]
+          OnCalendar=
+          OnCalendar=Sun *-*-* 05:30:00 UTC
+          RandomizedDelaySec=0
+          AccuracySec=1min
+      register: pve_fstrim_timer
+      tags: fstrim
+
+    # Restarting a timer only recomputes its next run; fstrim does not start.
+    - name: Reschedule the fstrim timer
+      ansible.builtin.systemd_service:
+        name: fstrim.timer
+        state: restarted
+        daemon_reload: true
+      when: pve_fstrim_timer is changed and not ansible_check_mode
+      tags: fstrim
+
     # ---- journald on disk, capped ---------------------------------------------
     # From 2026-09-13 to 2026-12-26 the journal lived in RAM, to stop 4.5 GB a
     # day of writes to pve-root on sdc. Then the 2026-12-26 boot hung for 5 h,

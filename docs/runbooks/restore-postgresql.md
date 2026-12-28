@@ -208,6 +208,14 @@ age -d -i age/offline-identity.txt /backup/per-db/terraform_state/dump_<ts>.dump
 
 The identity is in the emergency kit (`age/offline-identity.txt`) and in Vaultwarden ("sops age offline recovery key"). The states inside stay OpenTofu-encrypted, so a Tier-1 stack still needs Vault's transit key `tofu-state` to plan.
 
+`technitium` is restored without the rows of `dns_logs`: since 2026-12-28 its
+dump holds the table's definition, indexes, primary key and id sequence, not
+its rows (`--exclude-table-data=public.dns_logs`). The table is Technitium's
+query log of the last day, and it is UNLOGGED, so the WAL archive and the base
+backups do not hold its rows either. ClickHouse `netsec.technitium` holds
+every lookup (ADR-0062; `restore-clickhouse.md`). After a restore the table
+starts empty and Technitium fills it again.
+
 The full-dump procedure below still applies to the older `dump_*.sql.gz` files,
 which age out of the 14-day retention by 2026-11-17.
 

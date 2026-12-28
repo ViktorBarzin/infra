@@ -28,8 +28,9 @@ import unittest
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "devvm-io-guard")
 
+# An agent's Bash commands share one scope per conversation (agent-scope).
 BASH_SCOPE = ("/user.slice/user-1000.slice/user@1000.service/app.slice/"
-              "run-u5001.scope")
+              "claude-7616dbe4-71d0-431b-9d52-782b195609d3.scope")
 PANE_SCOPE = ("/user.slice/user-1000.slice/user@1000.service/app.slice/"
               "tmux-spawn-abc.scope")
 EMO_SCOPE = ("/user.slice/user-1002.slice/user@1002.service/app.slice/"
@@ -514,32 +515,30 @@ class Stages(unittest.TestCase):
 
     def test_scanner_is_killed_after_the_clamp_fails_to_help(self):
         self.box.proc_add(400, ["zsh", "-c", "source snap; grep -r x ~"],
-                          BASH_SCOPE, ppid=1, start=10, stderr=self.out)
+                          BASH_SCOPE, ppid=1, start=10, stderr="/dev/null")
         self.box.proc_add(401, ["ugrep", "-r", "x", "/home"], BASH_SCOPE,
-                          ppid=400, start=11, stderr="/dev/null")
+                          ppid=400, start=11, stderr=self.out)
         g = self.box.guard()
         self.box.pressure(0.9, 0.9)
         # 20 s to clamp, then 30 s clamped before a kill is allowed.
         self.run_until(g, 0, 48, before=self.grow(401, 4 * MB, 50))
         self.assertEqual(self.box.signals, [])
         self.run_until(g, 50, 50, before=self.grow(401, 4 * MB, 50))
-        # The scope holds nothing but the shell and the scanner, so the whole
-        # command goes, which is what stops an xargs batch from carrying on.
-        self.assertEqual(sorted(self.box.signals),
-                         [(400, signal.SIGTERM), (401, signal.SIGTERM)])
+        # Only the scanner goes: the conversation's scope also holds its
+        # other commands, so it is never killed whole.
+        self.assertEqual(self.box.signals, [(401, signal.SIGTERM)])
         self.assertEqual(len(self.box.logged("kill")), 1)
-        # The message lands where Claude reads the command's output: the
-        # scope's shell, because the scanner's own stderr went to /dev/null.
+        # The message lands where Claude reads the command's output.
         with open(self.out) as fh:
             note = fh.read()
         self.assertIn("devvm-io-guard", note)
         self.assertIn("homelab claude-sessions sql", note)
-        # Two seconds later anything left in the scope is SIGKILLed.
+        # Two seconds later the scanner, if still there, is SIGKILLed.
         g.step(52)
+        self.assertEqual(self.box.signals[-1], (401, signal.SIGKILL))
         kill_file = os.path.join(self.box.cg, BASH_SCOPE.lstrip("/"),
                                  "cgroup.kill")
-        with open(kill_file) as fh:
-            self.assertEqual(fh.read().strip(), "1")
+        self.assertFalse(os.path.exists(kill_file))
 
     def test_kill_needs_pressure_still_high(self):
         self.box.proc_add(401, ["ugrep", "x"], PANE_SCOPE, start=11)

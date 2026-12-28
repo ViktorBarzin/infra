@@ -289,6 +289,24 @@ for vdir in /root/.t3/runtime/versions /home/*/.t3/runtime/versions; do
       done
 done
 
+# ------------------------------------------------ langfuse session state ----
+# The Langfuse Claude Code hook keeps each session's plugin state in its own
+# folder, ~/.claude/state/langfuse/<session id>/
+# (scripts/session-viewer/claude_hook_runner.py). Every hook firing rewrites
+# the state file in it, so the folder's mtime is the session's last firing.
+# The plugin forgets a session 30 days after that; the folders go on the same
+# clock. find runs as the user, so a symlink in a home cannot aim it elsewhere.
+LANGFUSE_STATE_MAX_AGE_DAYS="${LANGFUSE_STATE_MAX_AGE_DAYS:-30}"
+step "langfuse session state"
+for home in /home/*; do
+  u=$(basename "$home")
+  id "$u" >/dev/null 2>&1 || continue
+  [ -d "$home/.claude/state/langfuse" ] || continue
+  n=$(runuser -u "$u" -- find "$home/.claude/state/langfuse" -mindepth 1 -maxdepth 1 -type d \
+        -mtime +"$LANGFUSE_STATE_MAX_AGE_DAYS" -print -exec rm -rf {} + 2>/dev/null | wc -l)
+  echo "    ${u}: removed ${n} session folders"
+done
+
 after=$(avail_kb)
 echo "  after:  $(df -h / | awk 'NR==2 {print $3" used, "$4" free, "$5}')"
 echo "  freed:  $(gib $((after - before))) GiB"
