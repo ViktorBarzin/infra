@@ -2,8 +2,15 @@
 # image, as stacks/jobs worker.tf. It runs the chess.com import and Backfill
 # (one `chesscom` queue with localConcurrency 1, so chess.com requests never
 # overlap: spec 001 import.serial-requests), derive after each Analysis, the
-# weekly Focus cron and account cleanup. It takes no HTTP traffic; /metrics on
-# 9090 is its only port.
+# weekly Focus cron and account cleanup. Since spec 002 it also runs the
+# monthly lichess puzzle import (streamed, so the 512Mi limit stays) and the
+# every-minute reminder cron, which sends web pushes with the VAPID keys
+# (push.tf). It takes no HTTP traffic; /metrics on 9090 is its only port.
+#
+# Egress to database.lichess.org and the browser push services needs nothing
+# here: the jobs and web NetworkPolicies are Ingress-only, and the namespace's
+# tier (4-aux) falls through to the Allow in stacks/calico
+# wave1-egress-observe-tier34.
 #
 # Postgres connections (role chess_coach, connection_limit 20, stacks/dbaas):
 #   web pod 5 (pool 4 + 1 LISTEN), migrate init container 1   = 6
@@ -32,7 +39,7 @@ resource "kubernetes_deployment_v1" "jobs" {
     annotations = {
       # Not chess-coach-db-creds: the password file is read on every new
       # connection, so a Vault rotation needs no restart.
-      "secret.reloader.stakater.com/reload" = local.errors_secret
+      "secret.reloader.stakater.com/reload" = join(",", [local.errors_secret, local.push_secret])
     }
   }
 
@@ -96,6 +103,22 @@ resource "kubernetes_deployment_v1" "jobs" {
                 name     = local.errors_secret
                 key      = "SENTRY_DSN"
                 optional = true
+              }
+            }
+          }
+
+          # Web push for reminders (push.tf). Not optional: the reminder
+          # cron cannot send without them.
+          dynamic "env" {
+            for_each = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"]
+            content {
+              name = env.value
+              value_from {
+                secret_key_ref {
+                  name     = local.push_secret
+                  key      = env.value
+                  optional = false
+                }
               }
             }
           }

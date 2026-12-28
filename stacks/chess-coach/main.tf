@@ -24,7 +24,8 @@ variable "tls_secret_name" {
 # - chess-coach (module "app" below): the web app, with the `migrate` init
 #   container;
 # - chess-coach-jobs (jobs.tf): the same image, pg-boss jobs and crons
-#   (chess.com import, Backfill, derive, weekly Focus);
+#   (chess.com import, Backfill, derive, weekly Focus, monthly lichess puzzle
+#   import, reminder pushes);
 # - chess-coach-engine (engine.tf): the Python Stockfish worker, which claims
 #   engine_job rows from the same database.
 #
@@ -33,8 +34,10 @@ variable "tls_secret_name" {
 #   app_databases) and the Vault static role pg-chess-coach (stacks/vault
 #   pg_app_roles, Tuesday 10:11).
 # - Vault KV secret/chess-coach, seeded by hand: better_auth_secret and
-#   oidc_client_id (= chess-coach). The OIDC client secret is Authentik's,
-#   copied by the module to secret/generated/chess-coach/oidc.
+#   oidc_client_id (= chess-coach), and the reminder VAPID keys
+#   vapid_public_key, vapid_private_key and vapid_subject (push.tf). The OIDC
+#   client secret is Authentik's, copied by the module to
+#   secret/generated/chess-coach/oidc.
 # - The chess-coach@viktorbarzin.me alias (stacks/mailserver aliases.txt), the
 #   contact address in the app's chess.com User-Agent.
 locals {
@@ -65,9 +68,12 @@ module "app" {
   # Coach Users at once (spec 001, signup.open).
   signup_mode = "open"
   # TELEMETRY_WRITE_KEY (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come
-  # from the module (error_reports).
-  extra_env        = local.telemetry_env
-  secret_env       = local.telemetry_secret_env
+  # from the module (error_reports). VAPID_PUBLIC_KEY (push.tf): the web pod
+  # serves only the public key to browsers; the jobs pod sends the pushes.
+  extra_env = local.telemetry_env
+  secret_env = concat(local.telemetry_secret_env, [
+    { name = "VAPID_PUBLIC_KEY", secret = local.push_secret, key = "VAPID_PUBLIC_KEY" },
+  ])
   initial_user_pks = [data.authentik_user.viktor.id]
   admin_user_pks   = [data.authentik_user.viktor.id]
 
