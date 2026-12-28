@@ -672,7 +672,10 @@ steps:
       # the commit just pushed. The marker moves, and a manual-event pipeline
       # (.woodpecker/renovate-verify.yml) starts on that pinned commit; pushes
       # do not cancel it. Older hand-offs with no verify pipeline running get
-      # one too (the hourly redispatch cron does the same).
+      # one too, and the open hand-offs go to the Pushgateway for
+      # RenovateRailsHandoffStuck and RenovateRailsRedispatchStale. This is
+      # the only redispatch: the hourly cron that repeated it was retired on
+      # 2026-12-28.
       - |
         CI_COMMIT_SHA=$(cat .run_sha) bash scripts/renovate-rails handoff
 

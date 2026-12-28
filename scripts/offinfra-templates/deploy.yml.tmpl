@@ -8,13 +8,13 @@
 when:
   - event: manual
 
-steps:
-  - name: check-vars
-    image: alpine
-    commands:
-      - '[ -n "$IMAGE_TAG" ] || (echo ''IMAGE_TAG not set — refusing to deploy''; exit 1)'
+# No clone: the deploy step only runs kubectl against the cluster, so the
+# repo checkout (one pod per deploy) is never read.
+skip_clone: true
 
+steps:
   - name: deploy
     image: bitnami/kubectl:latest
     commands:
+      - '[ -n "$IMAGE_TAG" ] || (echo ''IMAGE_TAG not set — refusing to deploy''; exit 1)'
 {{DEPLOY_CMDS}}
