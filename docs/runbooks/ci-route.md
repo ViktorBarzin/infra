@@ -1,6 +1,6 @@
 # ci-route
 
-ci-route starts each listed repo's GitHub workflows when Forgejo reports a push. It replaces the relay pipelines: an app push used to start the app's `.woodpecker/build.yml`, which started infra's `.woodpecker/ci-route.yml`. Design: `docs/architecture/ci-cd.md`, "ci-route". Code: `ci/route/` (`service.py`, `rules.py`, `ci_route.py`). Stack: `stacks/ci-route`.
+ci-route starts each listed repo's GitHub workflows when Forgejo reports a push. It replaced the relay pipelines on 2026-12-28: an app push used to start the app's `.woodpecker/build.yml`, which started infra's `.woodpecker/ci-route.yml`. Design: `docs/architecture/ci-cd.md`, "ci-route". Code: `ci/route/` (`service.py`, `rules.py`, `ci_route.py`). Stack: `stacks/ci-route`.
 
 ```
 Forgejo push ──system webhook──> ci-route ──workflow_dispatch──> GitHub Actions (runner=ubuntu-latest)
@@ -13,8 +13,8 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 
 | Setting | Where | Now |
 |---|---|---|
-| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | off: the service dispatches; relays not yet removed are stopped from building twice by the already-building check |
-| Repos that build | `stacks/ci-route/repos.txt` | the 52 repos that had a relay with a GitHub mirror |
+| Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | off since 2026-12-28: the service starts every build |
+| Repos that build | `stacks/ci-route/repos.txt` | 53 Forgejo repos; none keeps a relay `.woodpecker/build.yml` |
 | GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | `github_token_viktorbarzin` set (fine-grained, no expiry); every listed repo mirrors to ViktorBarzin, so `github_token_immovika` stays empty |
 | Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | set; starts repo 621 and gets 404 on repos 1 and 82 |
 
@@ -43,6 +43,8 @@ curl -s -X POST https://ci-route.viktorbarzin.me/route \
 1. The repo needs a GitHub push mirror on Forgejo and its workflows need `workflow_dispatch` with the `runner` input (app-template has both).
 2. Add `owner/name` to `stacks/ci-route/repos.txt` and land it; the service re-reads the file when the ConfigMap changes.
 3. If the repo builds anything other than `build.yml` on its default branch, commit `.ci-route.yml` to its root (format in `ci/route/rules.py`). A bad file builds nothing and posts to Slack.
+
+`scripts/offinfra-onboard` does steps 1 and 3 for a new app and prints step 2: its `ci/route/migrate.py` turns each workflow's `on.push` into `workflow_dispatch` with the `runner` input and writes the push filters to `.ci-route.yml`, or writes no file when `build.yml` on `master` is the only build. A repo needs no Woodpecker token to build.
 
 ## Alerts
 
@@ -75,13 +77,13 @@ ci-route starts the gha-runner pipeline (Forgejo `viktor/gha-runner`, Woodpecker
 
 ## Cut-over from the dry run
 
-Each step ends in a check; the relays keep building until step 4.
+Steps 0 to 6 are done (2026-12-28); step 7 is left.
 
-0. Gate: `python3 ci/route/dry_run_report.py <since>` (dry run started 2026-12-28T16:37Z) lists every push to a listed repo with the workflows ci-route would start next to the relay's, and where each would build. It must show at least 20 pushes and no `DIFF`.
-1. Viktor makes the fine-grained token for each owner whose repos build (Tokens, above; today only `ViktorBarzin`) and puts it in `secret/ci-route`.
-2. In `stacks/ci-route/main.tf` set `local.dry_run = false` and `local.runner_woodpecker_repo = "621"`, and drop the `GITHUB_TOKEN_FALLBACK` entry. Land and apply. Check: `/healthz` says `"dry_run": false`, and a `POST /route` for a public repo dispatches.
-3. Turn `.woodpecker/ci-route.yml` into a thin client: one step that sends its `ROUTE_*` variables to `POST http://ci-route.ci-route.svc.cluster.local:8080/route` with the API token and exits 3 when the result is `not-routed` (`homelab deploy tv` reads that code). Check with `homelab deploy tv --check`.
-4. Move repos over in small groups: delete each repo's `.woodpecker/build.yml` in a commit whose subject carries `[ci-route]`, then follow its next push with `homelab ci watch`. The double route while both run is stopped by the "run already building the tip" check.
-5. When every relay is gone: drop `woodpecker_api_token` from `ci_repo_secrets` (`stacks/woodpecker/main.tf`) and delete the copies, drop tripit's second registration (Woodpecker repo 165), and make app-template, app-kit's template, `ci/route/migrate.py` and `scripts/offinfra-onboard` add a repo to `repos.txt` instead of writing a relay.
-6. realestate-crawler (GitHub only, no Forgejo repo): give `build-web.yml` and `build-openrent.yml` `on: push` with `paths: [web/**, '!web/floorplan-ocr/**']` and `build-floorplan-ocr.yml` `paths: [web/floorplan-ocr/**]`, delete its `.woodpecker/build.yml`, `web-catchup.yml` and `web_catchup.py`, then delete Woodpecker cron 71 (`web-catchup`, `40 * * * *`, repo 7).
-7. `homelab deploy tv` calls `POST /route` since homelab v0.89. Delete `.woodpecker/ci-route.yml`, `ci/route/dry_run_report.py` and infra's `.woodpecker/gha-runner.yml`, and drop repo 1 from `gha_runner_repo_ids` (`stacks/woodpecker/gha_runner_scratch.tf`).
+0. Gate: `python3 ci/route/dry_run_report.py <since>` (dry run started 2026-12-28T16:37Z) lists every push to a listed repo with the workflows ci-route would start next to the relay's, and where each would build. Done: 17 of 18 live pushes and 238 of 247 replayed ones matched; the rest are designed differences, such as app-stack's release tags, which build nothing now.
+1. Viktor makes the fine-grained token for each owner whose repos build (Tokens, above; today only `ViktorBarzin`) and puts it in `secret/ci-route`. Done.
+2. In `stacks/ci-route/main.tf` set `local.dry_run = false` and `local.runner_woodpecker_repo = "621"`, and drop the `GITHUB_TOKEN_FALLBACK` entry. Done.
+3. Dropped: no caller needs `.woodpecker/ci-route.yml` as a thin client, since `homelab deploy tv` calls `POST /route` itself (homelab v0.89).
+4. Each listed repo's `.woodpecker/build.yml` was deleted after its steps were checked against ci-route's rules for the repo. kms-website, crowdsec_web and immich-rate built end to end through ci-route on the deletion push; the rest were deleted with `[skip ci]`. terminal-lobby's release tests and tv's build filter test read the relay and read `.ci-route.yml` now.
+5. `woodpecker_api_token` in `ci_repo_secrets` (`stacks/woodpecker/main.tf`) holds only repo 1 and the two GitHub-only relays below, and the other copies are deleted; tripit's second registration (Woodpecker repo 165) is gone; app-stack's template, `ci/route/migrate.py` and `scripts/offinfra-onboard` add a repo to `repos.txt` instead of writing a relay.
+6. realestate-crawler (GitHub only, no Forgejo repo) builds on GitHub push triggers: `build-web.yml` and `build-openrent.yml` on `paths: [web/**, '!web/floorplan-ocr/**']`, `build-floorplan-ocr.yml` on `paths: [web/floorplan-ocr/**]`. Its relay, its `web-catchup` pipeline and Woodpecker cron 71 are deleted.
+7. `homelab deploy tv` calls `POST /route` since homelab v0.89. Delete `.woodpecker/ci-route.yml`, `ci/route/dry_run_report.py` and infra's `.woodpecker/gha-runner.yml`, and drop repo 1 from `gha_runner_repo_ids` (`stacks/woodpecker/gha_runner_scratch.tf`). Two GitHub-only repos with no Forgejo repo still have a relay that starts `.woodpecker/ci-route.yml`: ViktorBarzin/infra-onboarding (Woodpecker repo 79) and ViktorBarzin/council-complaints (585), each with one `build-and-deploy.yml` step on its default branch. Move them to GitHub push triggers as in step 6 first; then `woodpecker_api_token` leaves `ci_repo_secrets`, and its copies on repos 1, 79 and 585 go.

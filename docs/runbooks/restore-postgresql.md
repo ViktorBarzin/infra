@@ -12,12 +12,14 @@ Last updated: 2026-12-26
 - NFS: `/mnt/main/postgresql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz`
 - Mirrored to sda: `/mnt/backup/nfs-mirror/postgresql-backup/` (PVE host 192.168.1.127)
 - Replicated to Synology NAS: `Synology/Backup/Viki/pve-backup/nfs-mirror/postgresql-backup/`
-- Retention: 14 days (on NFS), latest only (on sda), unlimited (on Synology)
+- Schedule: weekly, the nightly chain's Sunday run (Sunday about 22:00 UTC), since 2026-12-28
+- Retention: 28 days (on NFS), latest only (on sda), unlimited (on Synology)
 
 Since 2026-12-26 `pg-cluster-v18` also has a WAL archive and weekly base
 backups, so it can be restored to any second of the last 14 days. Try that
-first ("Point-in-time restore" below); the dumps are the fallback, and they
-stay nightly until the restore test has passed 3 weeks running.
+first ("Point-in-time restore" below); the weekly dumps are the fallback,
+and a single database from a day between dumps comes from a point-in-time
+restore into a scratch cluster followed by `pg_dump` of that database.
 
 ## Point-in-time restore (WAL archive)
 

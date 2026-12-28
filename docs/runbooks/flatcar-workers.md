@@ -2,7 +2,7 @@
 
 A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
 
-Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. The general workers move to it one at a time; each keeps the VMID, addresses and MAC of the Ubuntu VM it replaces. `k8s-node6` (VMID 206) is the pilot. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
+Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
 | Disk | Storage | Holds |
 |---|---|---|
@@ -63,10 +63,11 @@ A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its 
 
 For a row above that says rebuild.
 
-1. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
-2. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
-3. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
-4. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+1. `homelab node drain <node> --dry-run` names the nodes that take the pods. A node that takes many pulls their images one at a time (the kubelet's `serializeImagePulls`), so pull them there first: `ssh core@<ip> sudo crictl pull <image>` for each image the drained node's pods use, a few at a time. Do not `kubectl cordon` the node by hand first: on the node holding a CNPG primary, a cordon makes CNPG switch over at once, before the drain's own switchover.
+2. `homelab node drain <node>`. The drain moves the pods off, so Proxmox CSI detaches their volumes.
+3. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
+4. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
+5. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
 
 The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
 
@@ -101,7 +102,7 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 - **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
 - **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
 
-## Measured on k8s-node6 (2026-12-28)
+## Measured on the pilot k8s-node6 (2026-12-28)
 
 | Event | Time |
 |---|---|

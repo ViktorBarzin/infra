@@ -1,3 +1,9 @@
+locals {
+  # One place for the image, so its tag also names the editor's cache tag
+  # (env HASH below). Named `image` so Renovate's image-string manager bumps it.
+  image = "ghcr.io/euro-office/documentserver:v9.3.9"
+}
+
 variable "tls_secret_name" {
   type      = string
   sensitive = true
@@ -104,7 +110,7 @@ resource "kubernetes_deployment" "eurooffice" {
       spec {
         container {
           name  = "eurooffice"
-          image = "ghcr.io/euro-office/documentserver:v9.3.9"
+          image = local.image
           # Docservice, converter, nginx and the bundled Postgres, Redis and
           # RabbitMQ share this one container. OnlyOffice with an external
           # database fitted in 1.5Gi; the limit leaves room for converting
@@ -139,6 +145,17 @@ resource "kubernetes_deployment" "eurooffice" {
           env {
             name  = "ALLOW_PRIVATE_IP_ADDRESS"
             value = "true"
+          }
+          # A cache tag fixed per image version. On every start the entrypoint
+          # regenerates AllFonts.js (the image does not ship one) and then
+          # documentserver-flush-cache.sh, which takes its tag from $HASH and
+          # otherwise from the clock. A clock tag changed every versioned
+          # editor asset URL on each pod start, so browsers re-downloaded
+          # ~4 MB gzip and Cloudflare missed until it refilled. The tag
+          # allows letters, digits and '_' only.
+          env {
+            name  = "HASH"
+            value = replace(split(":", local.image)[1], ".", "_")
           }
           # First boot initialises the bundled Postgres and RabbitMQ, which
           # takes a minute or two.

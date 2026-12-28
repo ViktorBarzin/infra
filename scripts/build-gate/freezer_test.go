@@ -16,7 +16,7 @@ import (
 // went on; under the freezer it waits for the thaw. Needs a cgroup this user
 // may write (the devvm's agent scopes are delegated); skipped elsewhere.
 func TestFreezeHoldsJobControlShell(t *testing.T) {
-	f := freezer{root: cgroupRoot}
+	f := newFreezer(cgroupRoot)
 	self, err := f.cgroupOf(os.Getpid())
 	if err != nil {
 		t.Skip("no cgroup v2:", err)
@@ -76,7 +76,7 @@ func TestFreezeHoldsJobControlShell(t *testing.T) {
 // ThawAll lets every held process go, as release-all does when the daemon
 // stops.
 func TestThawAll(t *testing.T) {
-	f := freezer{root: cgroupRoot}
+	f := newFreezer(cgroupRoot)
 	self, err := f.cgroupOf(os.Getpid())
 	if err != nil {
 		t.Skip("no cgroup v2:", err)
@@ -95,7 +95,7 @@ func TestThawAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	// ThawAll walks the whole mount; point it at this test's cgroup only.
-	n, err := freezer{root: filepath.Join(cgroupRoot, self)}.ThawAll()
+	n, err := newFreezer(filepath.Join(cgroupRoot, self)).ThawAll()
 	if err != nil || n < 1 {
 		t.Fatalf("ThawAll: n=%d err=%v", n, err)
 	}
@@ -109,4 +109,81 @@ func TestThawAll(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("a thawed process finishes")
 	}
+}
+
+// A process born inside a hold that was thawed but not removed must still be
+// frozen. Until 2026-12-28 Hold took any build-gate-hold-* cgroup as "already
+// held" and froze nothing: thaw unfroze a hold before moving its processes
+// out, so a child forked in between stayed in the thawed hold, and every
+// build its descendants started later ran without waiting.
+func TestHoldInsideAThawedHold(t *testing.T) {
+	f := newFreezer(cgroupRoot)
+	self, err := f.cgroupOf(os.Getpid())
+	if err != nil {
+		t.Skip("no cgroup v2:", err)
+	}
+	stale := filepath.Join(cgroupRoot, self, holdPrefix+"stale")
+	if err := os.Mkdir(stale, 0o755); err != nil {
+		t.Skip("cgroup not writable here:", err)
+	}
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = os.Remove(stale)
+	}()
+	if err := os.WriteFile(filepath.Join(stale, "cgroup.procs"), []byte(strconv.Itoa(pid)), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Hold(pid); err != nil {
+		t.Fatal("hold:", err)
+	}
+	if !f.Held(pid) {
+		t.Fatal("a process in a thawed leftover hold is frozen like any other")
+	}
+	if err := f.Resume(pid); err != nil {
+		t.Fatal("resume:", err)
+	}
+	if f.Held(pid) {
+		t.Fatal("resume thaws it")
+	}
+}
+
+// The hold of a waiter that died while frozen is removed when the gate
+// forgets it, instead of staying behind as an empty frozen cgroup.
+func TestDropRemovesADeadWaitersHold(t *testing.T) {
+	f := newFreezer(cgroupRoot)
+	self, err := f.cgroupOf(os.Getpid())
+	if err != nil {
+		t.Skip("no cgroup v2:", err)
+	}
+	probe := filepath.Join(cgroupRoot, self, holdPrefix+"probe")
+	if err := os.Mkdir(probe, 0o755); err != nil {
+		t.Skip("cgroup not writable here:", err)
+	}
+	_ = os.Remove(probe)
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if err := f.Hold(pid); err != nil {
+		t.Fatal(err)
+	}
+	hold := filepath.Join(cgroupRoot, self, holdPrefix+strconv.Itoa(pid))
+	_ = cmd.Process.Kill() // SIGKILL ends a frozen task
+	_ = cmd.Wait()
+	f.Drop(pid)
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(hold); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+		f.Drop(pid)
+	}
+	t.Fatal("the dead waiter's hold is removed")
 }

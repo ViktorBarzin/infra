@@ -236,7 +236,7 @@ resource "kubernetes_config_map" "apache_tuning" {
   }
   data = {
     "mpm_prefork.conf" = <<-EOF
-      # Tuned for Nextcloud on MySQL
+      # Tuned for Nextcloud
       # Capped MaxRequestWorkers to prevent runaway Apache consuming all node CPU
       <IfModule mpm_prefork_module>
         StartServers            5

@@ -8,11 +8,10 @@ Use when block-PVC pressure, memory pressure, or planned workload growth require
 |------|------|--------|------|---------|
 | k8s-master | 200 | 16 GiB | 64G | Control plane, no worker workloads. Right-sized 32->16 GiB on 2026-09-15; guest working set is 7.2 GiB |
 | k8s-node1 | 201 | 40 GiB | 256G | GPU host (NVIDIA Tesla T4 passthrough), DNS primary |
-| k8s-node2 | 202 | 32 GiB | 256G | |
-| k8s-node3 | 203 | 32 GiB | 256G | |
-| k8s-node4 | 204 | 32 GiB | 256G | |
-| k8s-node5 | 205 | 32 GiB | 256G | Added 2026-05-26 (LUN-cap incident) |
-| k8s-node6 | 206 | 16 GiB | 30G SSD + 256G | Flatcar worker pilot since 2026-12-28 (`stacks/k8s-flatcar-workers`). Built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md`. The earlier Ubuntu k8s-node6 on VMID 206 was destroyed 2026-07-18 (post-mortem `2026-07-18-sofia-power-outage-unclean-shutdown.md`) |
+| k8s-node2 | 202 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node3 | 203 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node4 | 204 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node5 | 205 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md`. Added 2026-05-26 (LUN-cap incident) |
 
 Capacity envelope (5 workers): **~145 block-PVC slots**, ~160 GiB memory, ~80 vCPU, GPU on node1 only. Pod cap is kubelet-default 110/node.
 

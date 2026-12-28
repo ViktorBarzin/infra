@@ -3,8 +3,9 @@
 # (stacks/dbaas/modules/dbaas/main.tf): a database whose dump failed or came
 # out empty keeps its last good dump however old it is, a run that found no
 # databases prunes no per-database dump, and a failed or empty globals dump
-# prunes nothing. Healthy runs still expire dumps past retention_days (7 for
-# wrongmove), dropped databases' dumps, and Cloud's manual dumps. Also that
+# prunes nothing. Healthy runs still expire dumps past retention_days (28
+# days for every database, wrongmove too, since the dumps went weekly),
+# dropped databases' dumps, and Cloud's manual dumps. Also that
 # technitium's dump leaves out the rows of dns_logs, and no other dump leaves
 # out any table's rows.
 #
@@ -58,9 +59,10 @@ printf '#!/bin/bash\nmkdir -p "${!#}"\n' >"$TMP/bin/install"
 printf '#!/bin/bash\ncat >/dev/null\n' >"$TMP/bin/perl"
 chmod +x "$TMP/bin/"*
 
-OLD="20 days ago"
+OLD="35 days ago"
 # Seeds a backup tree: one dump past retention for each database, plus
-# Cloud's manual dumps and a dropped database.
+# Cloud's manual dumps and a dropped database, and a wrongmove dump 20 days
+# old that is still inside retention.
 seed() {
   B="$TMP/run/backup"
   rm -rf "$TMP/run"; mkdir -p "$B/per-db/app" "$B/per-db/wrongmove" "$B/per-db/terraform_state" \
@@ -71,8 +73,8 @@ seed() {
     cloud-per-db/p_proj/dump_2026_12_01_00_00.dump cloud-manual/manual_2026_12_01_00_00.dump; do
     echo old >"$B/$f"; touch -d "$OLD" "$B/$f"
   done
-  echo old >"$B/per-db/wrongmove/dump_2026_12_17_00_00.dump"
-  touch -d "10 days ago" "$B/per-db/wrongmove/dump_2026_12_17_00_00.dump"
+  echo old >"$B/per-db/wrongmove/dump_2026_12_08_00_00.dump"
+  touch -d "20 days ago" "$B/per-db/wrongmove/dump_2026_12_08_00_00.dump"
 }
 
 # Runs the script with /backup and /tools pointed at the seeded tree.
@@ -85,8 +87,8 @@ run() {
 present() { [ -e "$TMP/run/backup/$1" ] || { echo "FAIL [$CASE]: $1 was pruned"; FAILS=$((FAILS + 1)); }; }
 absent() { [ ! -e "$TMP/run/backup/$1" ] || { echo "FAIL [$CASE]: $1 was kept"; FAILS=$((FAILS + 1)); }; }
 status() { [ "$1" = "$2" ] || { echo "FAIL [$CASE]: exit $1, want $2"; sed 's/^/    /' "$TMP/run/log"; FAILS=$((FAILS + 1)); }; }
-# Counts files matching a glob that are not the seeded 2026_12_01 ones.
-newer() { n=0; for f in "$TMP/run/backup/"$1; do [ -e "$f" ] && [[ $f != *2026_12_01* ]] && n=$((n + 1)); done; echo "$n"; }
+# Counts files matching a glob that are not the seeded 2026_12_01 and 2026_12_08 ones.
+newer() { n=0; for f in "$TMP/run/backup/"$1; do [ -e "$f" ] && [[ $f != *2026_12_01* && $f != *2026_12_08* ]] && n=$((n + 1)); done; echo "$n"; }
 fresh() { newer "$1/dump_*"; }
 ALL="app p_proj terraform_state wrongmove"
 
@@ -95,7 +97,7 @@ status "$(run DB_LIST="$ALL")" 0
 absent globals_2026_12_01_00_00.sql.gz
 absent per-db/app/dump_2026_12_01_00_00.dump
 absent per-db/terraform_state/dump_2026_12_01_00_00.dump.age
-absent per-db/wrongmove/dump_2026_12_17_00_00.dump
+present per-db/wrongmove/dump_2026_12_08_00_00.dump
 absent per-db/dropped/dump_2026_12_01_00_00.dump
 absent cloud-per-db/p_proj/dump_2026_12_01_00_00.dump
 absent cloud-manual/manual_2026_12_01_00_00.dump
@@ -106,7 +108,7 @@ done
 CASE="one database fails"; seed
 status "$(run DB_LIST="$ALL" FAIL_DBS="app wrongmove")" 1
 present per-db/app/dump_2026_12_01_00_00.dump
-present per-db/wrongmove/dump_2026_12_17_00_00.dump
+present per-db/wrongmove/dump_2026_12_08_00_00.dump
 [ "$(fresh per-db/app)" = 0 ] || { echo "FAIL [$CASE]: a failed dump was left in per-db/app"; FAILS=$((FAILS + 1)); }
 absent per-db/terraform_state/dump_2026_12_01_00_00.dump.age
 absent cloud-per-db/p_proj/dump_2026_12_01_00_00.dump
@@ -131,7 +133,7 @@ CASE="no databases listed"; seed
 status "$(run DB_LIST="")" 1
 present per-db/app/dump_2026_12_01_00_00.dump
 present per-db/dropped/dump_2026_12_01_00_00.dump
-present per-db/wrongmove/dump_2026_12_17_00_00.dump
+present per-db/wrongmove/dump_2026_12_08_00_00.dump
 present cloud-per-db/p_proj/dump_2026_12_01_00_00.dump
 
 CASE="technitium dns_logs rows"; seed

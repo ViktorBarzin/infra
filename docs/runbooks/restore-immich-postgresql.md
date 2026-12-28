@@ -5,18 +5,18 @@ Last updated: 2026-12-27 (WAL archive, weekly base and restore test added)
 Immich keeps its metadata (assets, albums, people, faces, CLIP embeddings) in
 its own Postgres, Deployment `immich-postgresql` in namespace `immich`, not in
 the shared CNPG cluster. Photos and videos live on NFS and are not in this
-database. This runbook restores the database from the nightly `pg_dumpall`,
+database. This runbook restores the database from the weekly `pg_dumpall`,
 or to a point in time from the WAL archive and a weekly base backup.
 
 ## What is backed up
 
 | Item | Value |
 |---|---|
-| CronJob | `immich/postgresql-backup`, daily 00:00 UTC (`stacks/immich/main.tf`) |
+| CronJob | `immich/postgresql-backup`, weekly: the nightly chain's Sunday run (`stacks/immich/main.tf`) |
 | Output | `/srv/nfs/immich/postgresql/dump_YYYY_MM_DD_HH_MM.sql.gz` on 192.168.1.127, PVC `immich-postgresql-data-host` in the cluster |
 | Format | `pg_dumpall` piped through `gzip -6`, written as `.partial` and renamed when complete. Dumps before 2026-10-20 are plain `.sql` |
 | Size (2026-10-20) | 1.44 GB compressed, 3.66 GB uncompressed, database 3.8 GB on disk |
-| Retention | 14 days; stale `.partial` files are removed after a day |
+| Retention | 28 days; stale `.partial` files are removed after a day |
 | On-site copy | Synology `Backup/Viki/nfs/immich/` (step 2 of `offsite-sync-backup`, a legacy name for the On-site copy job) |
 | WAL archive | Since 2026-12-27 each finished WAL segment is also archived to `/srv/nfs/immich/postgresql-wal/<segment>.zst` (`stacks/immich/files/archive-wal.sh`). Weekly base backups (CronJob `postgresql-base`, Thursday 13:00 UTC) go to `/srv/nfs/immich/postgresql-base/<UTC stamp>/` as `base.tar.gz`, `pg_wal.tar.gz`, `backup_manifest` and `meta` (image digest, extension versions). A base restores only on the image in its `meta`. Until the point-in-time steps are tested (plan `docs/plans/2026-12-27-mysql-immich-delta-backups.md`, step 5), restore from the dump |
 | Server image | `ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0` (PG 15.14) |

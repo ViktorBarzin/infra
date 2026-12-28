@@ -2511,14 +2511,14 @@ check_backup_per_db() {
     section 34 "Backup Freshness — Per-DB Dumps"
     local detail="" had_issue=false status="PASS"
 
-    # Freshness threshold: 25 hours
-    local now_epoch max_age_sec
+    # Freshness threshold in hours, per CronJob: 25 for a nightly dump, 192
+    # (8 days) for the weekly Postgres dump.
+    local now_epoch
     now_epoch=$(date -u +%s)
-    max_age_sec=$((25 * 3600))
 
     _check_cronjob_fresh() {
-        local ns="$1" cj="$2" label="$3"
-        local ts age_sec
+        local ns="$1" cj="$2" label="$3" max_h="$4"
+        local ts age_sec max_age_sec=$(($4 * 3600))
         ts=$($KUBECTL get cronjob -n "$ns" "$cj" -o jsonpath='{.status.lastSuccessfulTime}' 2>/dev/null || true)
         if [[ -z "$ts" ]]; then
             [[ "$had_issue" == false && "$QUIET" == true ]] && section_always 34 "Backup Freshness — Per-DB Dumps"
@@ -2534,7 +2534,7 @@ check_backup_per_db() {
         if [[ "$age_sec" -gt "$max_age_sec" ]]; then
             [[ "$had_issue" == false && "$QUIET" == true ]] && section_always 34 "Backup Freshness — Per-DB Dumps"
             local age_h=$((age_sec / 3600))
-            fail "$label: last success ${age_h}h ago (>25h)"
+            fail "$label: last success ${age_h}h ago (>${max_h}h)"
             detail+="${label}=${age_h}h; "
             had_issue=true
             status="FAIL"
@@ -2544,8 +2544,8 @@ check_backup_per_db() {
         fi
     }
 
-    _check_cronjob_fresh dbaas mysql-backup mysql
-    _check_cronjob_fresh dbaas postgresql-backup pg
+    _check_cronjob_fresh dbaas mysql-backup mysql 25
+    _check_cronjob_fresh dbaas postgresql-backup pg 192
 
     [[ "$had_issue" == false ]] && pass "Per-DB dumps fresh — $detail"
     json_add "backup_per_db" "$status" "$detail"

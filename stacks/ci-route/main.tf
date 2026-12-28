@@ -1,8 +1,9 @@
 # ci-route: starts each listed repo's GitHub workflows when Forgejo reports a
 # push (docs/architecture/ci-cd.md, "ci-route"; plan
-# docs/plans/2026-12-27-iops-ci-programme.md, unit 4). It replaces the two
-# relay pipelines every app push used to start in Woodpecker: the app's
-# .woodpecker/build.yml, then infra's ci-route pipeline. One instance-wide
+# docs/plans/2026-12-27-iops-ci-programme.md, unit 4). It replaced, on
+# 2026-12-28, the two relay pipelines every app push used to start in
+# Woodpecker: the app's .woodpecker/build.yml, then infra's ci-route
+# pipeline. One instance-wide
 # Forgejo webhook posts every push to the Service; the code is ci/route
 # (service.py, rules.py, ci_route.py) and the image is built by
 # .github/workflows/build-ci-route.yml, which rolls it out through

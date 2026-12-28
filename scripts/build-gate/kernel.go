@@ -368,7 +368,7 @@ func monotonicNow() uint64 {
 // procKernel is the Kernel the daemon runs with.
 type procKernel struct {
 	held, holders, marks, alive *ebpf.Map
-	fz                          freezer
+	fz                          *freezer
 
 	mu    sync.Mutex
 	fds   map[int]int // pid -> pidfd
@@ -382,7 +382,7 @@ func newProcKernel(objs *gateObjects) (*procKernel, error) {
 		return nil, err
 	}
 	k := &procKernel{held: objs.Held, holders: objs.Holders, marks: objs.Marks, alive: objs.Alive,
-		fds: map[int]int{}, epfd: epfd, exits: make(chan int, 256), fz: freezer{root: cgroupRoot}}
+		fds: map[int]int{}, epfd: epfd, exits: make(chan int, 256), fz: newFreezer(cgroupRoot)}
 	go k.watchExits()
 	return k, nil
 }
@@ -439,6 +439,7 @@ func (k *procKernel) Exited(pid int) bool {
 }
 
 func (k *procKernel) Forget(pid int) {
+	k.fz.Drop(pid)
 	k.mu.Lock()
 	fd, ok := k.fds[pid]
 	delete(k.fds, pid)

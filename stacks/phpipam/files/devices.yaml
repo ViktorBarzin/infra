@@ -106,12 +106,6 @@
   description: Kubernetes worker
   addresses: [10.0.20.105]
 
-- name: k8s-node6
-  type: Virtual machine
-  location: Sofia
-  description: Kubernetes worker (Flatcar)
-  addresses: [10.0.20.106]
-
 # --- London -------------------------------------------------------------------
 - name: flint-london
   type: Router
