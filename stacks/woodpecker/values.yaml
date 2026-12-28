@@ -131,12 +131,17 @@ agent:
     WOODPECKER_BACKEND: "kubernetes"
     # Chart 3.6.1 (woodpecker-ci/helm#480) made boolean defaults render, so 3.7.5
     # sets this to "true" unless overridden (3.5.1 rendered it empty, i.e. RWO).
-    # Step volumes land on local-path, whose nodePathMap provisioner refuses
-    # ReadWriteMany; with "true" every pipeline PVC would stay Pending.
+    # Step volumes are node-local folders that cannot be ReadWriteMany; with
+    # "true" every pipeline PVC would stay Pending.
     WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
+    # The workspace of every workflow: a folder on the CI node that the node's
+    # provisioner pod makes and deletes itself (stacks/openebs-hostpath). Unset,
+    # the claim took the default class, local-path, which starts a helper pod
+    # to make each folder and another to delete it.
+    WOODPECKER_BACKEND_K8S_STORAGE_CLASS: "ci-scratch"
     WOODPECKER_BACKEND_K8S_NAMESPACE: "woodpecker"
     WOODPECKER_BACKEND_K8S_PULL_SECRET_NAMES: "registry-credentials"
-    # Step pods go to the two CI nodes only (main.tf local.ci_nodes).
+    # Step pods go to the CI nodes only (main.tf local.ci_nodes).
     WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR: '${ci_node_selector}'
     WOODPECKER_MAX_WORKFLOWS: "2"
     WOODPECKER_AGENT_SECRET:

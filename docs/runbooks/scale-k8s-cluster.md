@@ -111,9 +111,9 @@ NODE=k8s-node5
 kubectl get pods -A -o wide --field-selector spec.nodeName=$NODE \
   | awk 'NR>1 {print $1}' | sort | uniq -c   # pods per namespace
 
-# 2. List drain blockers (local-path PVCs in use, GPU pods, single-replica services)
+# 2. List drain blockers (node-local PVCs in use, GPU pods, single-replica services)
 kubectl get pvc -A -o json | jq -r --arg n "$NODE" '.items[]
-  | select(.spec.storageClassName == "local-path")
+  | select(.spec.storageClassName == "local-path" or .spec.storageClassName == "ci-scratch")
   | select(.status.phase == "Bound")
   | "\(.metadata.namespace)/\(.metadata.name)"'
 

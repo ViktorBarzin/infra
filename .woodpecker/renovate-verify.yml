@@ -38,7 +38,7 @@ when:
     evaluate: 'PIPELINE == "renovate-verify" && RAILS_HANDOFF != ""'
 
 # Same as default.yml: the clone asks for the verify step's memory so the
-# local-path workspace PVC binds on a node where that step fits (a rollback
+# ci-scratch workspace PVC binds on a node where that step fits (a rollback
 # apply runs terragrunt). The verify step checks out the pinned commit itself.
 clone:
   git:

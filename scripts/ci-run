@@ -226,7 +226,7 @@ stage_status() { # green|red
 }
 
 # ── Woodpecker workspace claims (ci-run reap) ──
-# Woodpecker's Kubernetes backend makes one local-path claim per workflow,
+# Woodpecker's Kubernetes backend makes one ci-scratch claim per workflow,
 # named wp-<ulid>-<n>-<volume>, with no owner or label, and deletes it when the
 # workflow ends. It leaks one when the agent dies or a pod delete fails first
 # (stacks/woodpecker/main.tf has the details), and a leaked claim keeps

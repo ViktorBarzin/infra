@@ -644,16 +644,20 @@ workflow ends. A PVC is the only kind it can make; the agent settings choose
 only its size, class and access mode (`VOLUME_SIZE`, `STORAGE_CLASS`,
 `STORAGE_RWX`), in v3.19 to v3.21 and on main.
 
-The builder agent uses the class `ci-scratch` (`stacks/openebs-hostpath`):
+All three agents use the class `ci-scratch` (`stacks/openebs-hostpath`):
 OpenEBS LocalPV Hostpath in node-deployment mode, one provisioner pod per CI
 node. The pod on the node where the first step was scheduled makes
 `/opt/ci-scratch/pvc-<uid>` with `mkdir` in its own container and removes it
 with `rm -rf` when the claim goes; no helper pod starts, and a claim binds in
 under a second. The PV is a `local` volume pinned to that node, so every later
 step follows the first one there (hence the clone step's memory request,
-below). The class is schedulable on CI nodes only. The chart agents still use
-`local-path`, which starts one helper pod in `local-path-storage` to make each
-folder and another to delete it.
+below). The class is schedulable on CI nodes only. Until 2026-12-28 the
+workspaces were on `local-path`, the cluster's default class, which starts one
+helper pod in `local-path-storage` to make each folder and another to delete
+it: two extra pod starts per workflow, each about 25-50 etcd writes and
+hundreds of writes on the CI node's root disk. local-path has no mode without
+them. Each claim still writes three `Provisioning` events, one from each
+provisioner pod, because every pod sees the claim before it checks the node.
 
 A claim that leaks (the agent dies, or a pod delete fails first) is deleted by
 `scripts/ci-run reap` in the next infra run, whatever its class, and the
@@ -1030,9 +1034,10 @@ steps:
 
 The deploy reads nothing from the repo, so it clones nothing, and the
 `IMAGE_TAG` check is the deploy step's first command, not a step of its own. A
-deploy runs three pods: the deploy step and the two local-path helpers of the
-workspace volume. With a clone and a separate check it ran five, each costing
-about 1,000 disk writes on a CI node. The templates (`app-kit`'s
+deploy runs one pod, the deploy step; the workspace volume starts no helper
+pod (see "Workspace volumes"). With a clone, a separate check and local-path's
+two helper pods it ran five, each costing about 1,000 disk writes on a CI
+node. The templates (`app-kit`'s
 `template/.woodpecker/deploy.yml`, exported to `app-template`, and
 `scripts/offinfra-templates/deploy.yml.tmpl`) generate this shape.
 
@@ -1061,7 +1066,7 @@ Step pods run only on the nodes labelled `woodpecker.viktorbarzin.me/ci-node=tru
 k8s-node2, k8s-node4 and k8s-node5 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
 on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
 that runs a step unpacks that step's image onto its root disk, and the
-workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
+workspace folder (`ci-scratch`) is on the same disk, so fewer nodes means fewer
 unpacks on the shared HDD pool. Three nodes, because two (node2 and node4) both
 sat at 98-99% memory requests and left every step Pending. When all three are
 full on memory requests, a step pod waits Pending. Every pod in the

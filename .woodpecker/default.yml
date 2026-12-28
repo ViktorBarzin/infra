@@ -37,7 +37,7 @@ when:
     evaluate: 'PIPELINE == "" || PIPELINE == "ci-run"'
 
 # The clone step asks for the apply step's memory. Its pod is the first
-# consumer of the workspace PVC, which is local-path (WaitForFirstConsumer),
+# consumer of the workspace PVC, a ci-scratch node folder (WaitForFirstConsumer),
 # so the node it lands on is the node every later step must run on. With the
 # plugin-git default request (50Mi), the scheduler picked a CI node that had
 # room for the clone but not for apply's 3Gi, and apply sat Pending with

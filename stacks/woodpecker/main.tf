@@ -23,7 +23,7 @@ locals {
   # Pipeline step pods run on these nodes only (WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
-  # disk, and the workspace PVC is local-path on the same disk; spread over
+  # disk, and the workspace folder (ci-scratch) is on the same disk; spread over
   # five workers, every new image was unpacked five times. Three nodes, not
   # all five: with only node2 and node4, both sat at 98-99% memory requests
   # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
@@ -206,9 +206,8 @@ resource "kubernetes_secret" "git_crypt_key" {
 # The job used -U root which doesn't work with CNPG (superuser is 'postgres').
 # Vault DB engine manages the woodpecker credentials via rotation.
 
-# Woodpecker server data is on local-path (node-local storage), NOT NFS.
-# The old NFS PV was unused — PVC was already bound to local-path PV.
-# No PV management needed here.
+# The server keeps no data on disk: its database is the shared Postgres and the
+# chart's server volume is off (persistentVolume.enabled = false in values.yaml).
 
 # Helm release for Woodpecker CI
 # Database datasource is now injected from ExternalSecret via envFrom
@@ -675,7 +674,7 @@ module "ingress" {
 #
 # WHAT IT ACTUALLY COSTS. Not much disk: measured with du on each node the seven
 # orphans held ~130 MB total (node2 66M, node5 34M, node4 27M, node3 28K),
-# because local-path enforces no quota and the 10G VOLUME_SIZE is a claim figure
+# because the workspace class enforces no quota and the 10G VOLUME_SIZE is a claim figure
 # only. The real cost is that a leaked PVC on the WaitForFirstConsumer binding
 # mode stays Pending forever with no consumer ever arriving, which fires
 # PVCStuckPending permanently — two of them had been firing for 10 days.
