@@ -127,7 +127,7 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 4
+      generation = 5
     }
   }
 
@@ -142,9 +142,10 @@ locals {
     # snapshots/: the kubelet sizes imagefs from the filesystem holding it.
     "containerd-overlayfs" = { target = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs", mode = 448 }
     # Pulled layers, written whole before unpack and deleted after it.
+    # Not containerd's tmpmounts: containerd unmounts everything under it at
+    # start, the bind included, and systemd then removes the mount point, so
+    # every unpack fails (generation 4 of the pilot).
     "containerd-content" = { target = "/var/lib/containerd/io.containerd.content.v1.content", mode = 493 }
-    # Mount points made and removed for each layer unpacked.
-    "containerd-tmpmounts" = { target = "/var/lib/containerd/tmpmounts", mode = 448 }
     "kubelet-pods"         = { target = "/var/lib/kubelet/pods", mode = 488 }
     # Pod logs, Calico's own log files, login records.
     "log" = { target = "/var/log", mode = 493 }
@@ -520,7 +521,7 @@ locals {
               },
               {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-tmpmounts", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
               },
             ]
           },
