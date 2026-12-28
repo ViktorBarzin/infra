@@ -897,7 +897,11 @@ runbook `docs/runbooks/ci-route.md`.
 - **Backstop.** At start and every 20 minutes the service compares each listed
   repo's branch tips with the `head_sha` of GitHub's runs. A tip with no run
   whose changes since the last run match the rules is routed and counted in
-  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Pending
+  `ci_route_backstop_missed_total` (alert `CIRouteMissedBuild`). Files of
+  commits marked `[skip ci]` do not count; a workflow with no run yet builds
+  unless it has path rules; a tip whose last route failed is looked at
+  again. A failure while reading a push counts as a failed route and posts
+  to Slack. Pending
   routes live in memory; this pass is what makes a restart lose nothing. Tag
   builds are not covered.
 - **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes

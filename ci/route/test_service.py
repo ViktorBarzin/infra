@@ -69,6 +69,7 @@ class FakeGitHub:
         self.private = set(private)
         self.minutes = minutes
         self.mirror = {}  # ref -> [compare status | 404, ...]
+        self.mirror_sha = {}  # sha -> [compare status | 404 | "oserror", ...], before the per-ref answers
         self.tip = {}  # ref -> sha GitHub's ref points at
         self.runs = []  # dicts: head_sha, head_branch, status, created_at, workflow
         self.dispatched = []
@@ -89,11 +90,13 @@ class FakeGitHub:
         if len(parts) == 4:  # /repos/o/n
             return {"private": f"{parts[2]}/{parts[3]}" in self.private}
         if parts[4] == "compare":
-            ref = u.path.split("...", 1)[1]
-            answers = self.mirror.get(ref, ["identical"])
+            sha, ref = u.path.split("/compare/", 1)[1].split("...", 1)
+            answers = self.mirror_sha.get(sha) or self.mirror.get(ref, ["identical"])
             a = answers.pop(0) if len(answers) > 1 else answers[0]
             if a == 404:
                 raise http_error(404)
+            if a == "oserror":
+                raise urllib.error.URLError("connection reset")
             return {"status": a}
         if parts[4] == "commits":
             ref = parts[5]
@@ -292,6 +295,76 @@ class JoinDuringTheLastCheck(Harness):
         self.gh.get = get
         self.queue.pop()()
         self.assertEqual(asked, [B, C])
+        self.assertEqual(len(self.gh.dispatched), 1)
+
+
+class ReviewFindings(Harness):
+    def test_a_joined_older_push_does_not_let_the_newer_one_skip_the_wait(self):
+        # B (child of A) is read first, then A joins: GitHub has A but not B yet.
+        svc = self.make(run_now=False)
+        svc.handle_push(push(before=A, after=C))  # C is the newer push
+        svc.handle_push(push(before=D, after=B))  # B is older and joins second
+        self.gh.mirror_sha = {C: ["behind", "behind", "ahead"], B: ["identical"]}
+        self.queue.pop()()
+        self.assertEqual(len(self.gh.dispatched), 1)
+        self.assertEqual(self.now[0], 1010.0)  # waited two polls for C
+
+    def test_a_tag_push_of_the_tip_does_not_hide_a_lost_branch_push(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Change")
+        self.fj.files[("viktor/jobs", B, C)] = ["src/a.py"]
+        self.gh.runs = [{"head_sha": B, "head_branch": "master", "status": "completed", "created_at": "2026-12-28T10:00:00Z"}]
+        svc = self.make()
+        svc.handle_push(push(ref="refs/tags/v1", before=ZERO, after=C))  # build.yml: skip (tag)
+        self.assertEqual(svc.backstop_once(), 1)
+
+    def test_a_failed_route_is_retried_even_when_a_later_push_was_skipped(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.gh.runs = [{"head_sha": A, "head_branch": "master", "status": "completed", "created_at": "2026-12-28T10:00:00Z"}]
+        self.fj.files[("viktor/jobs", A, B)] = ["src/a.py"]
+        self.fj.files[("viktor/jobs", B, C)] = ["README"]
+        self.fj.files[("viktor/jobs", A, C)] = ["src/a.py", "README"]
+        self.gh.mirror["master"] = ["behind"]
+        svc = self.make()
+        svc.handle_push(push(before=A, after=B))  # route times out on the mirror
+        svc.handle_push(push(before=B, after=C))  # docs only: skipped by the rules
+        self.gh.mirror["master"] = ["ahead"]
+        self.fj.tips[("viktor/jobs", "master")] = (C, "Docs")
+        self.assertEqual(svc.backstop_once(), 1)
+        self.assertEqual(len(self.gh.dispatched), 1)
+
+    def test_a_push_never_joins_a_queued_api_route(self):
+        svc = self.make(run_now=False)
+        api = svc.enqueue(service.Route("viktorbarzin/jobs", "ViktorBarzin/jobs", "build.yml", "branch", "master", "", "api"))
+        svc.handle_push(push())
+        self.assertEqual(len(self.queue), 2)
+        self.assertEqual(api.shas, [])
+
+    def test_a_push_that_cannot_be_read_is_alerted_and_posted(self):
+        def broken(*a):
+            raise urllib.error.URLError("forgejo down")
+
+        self.fj.rules_text = broken
+        svc = self.make()
+        self.assertIsNone(svc.handle_push(push()))
+        self.assertIn('ci_route_routes_total{result="failed"} 1', svc.metrics.render())
+        self.assertIn("could not read the push", self.slacked[0])
+
+    def test_a_workflow_that_never_ran_builds_unless_path_rules_apply(self):
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.fj.tips[("viktor/jobs", "master")] = (C, "First")
+        self.gh.runs = []
+        self.assertEqual(self.make().backstop_once(), 1)
+        self.fj.rules["viktor/jobs"] = "workflows:\n  build.yml:\n    paths: [src/**]\n"
+        self.assertEqual(self.make().backstop_once(), 0)
+
+    def test_a_network_error_during_the_mirror_wait_is_retried(self):
+        self.gh.mirror_sha = {B: ["oserror", "ahead"]}
+        self.make().handle_push(push())
         self.assertEqual(len(self.gh.dispatched), 1)
 
 
