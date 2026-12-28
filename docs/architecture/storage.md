@@ -149,6 +149,8 @@ graph TB
 | StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. 8 PVs on 2026-09-03, down from 59 on 09-01, migrating to `nfs-pve` per stack. (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
 | StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
+| openebs-hostpath | Helm chart `localpv-provisioner` 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes, unprivileged, analytics off | Namespace: openebs-hostpath, `stacks/openebs-hostpath` | Makes and deletes `ci-scratch` folders in its own container through the host's `/` mounted at `/host`, so no helper pod starts. local-path starts two per claim. |
+| StorageClass `ci-scratch` | RWO, WaitForFirstConsumer, reclaim Delete, no quota | CI nodes only (`allowedTopologies` on `woodpecker.viktorbarzin.me/ci-node=true`) | Woodpecker workspace volumes, nothing else. Folders under `/opt/ci-scratch` on the node's root disk; a `local` PV pinned to the node the first step ran on. |
 | ~~TrueNAS VM~~ | **DECOMMISSIONED 2026-04-13** | Was VM 9000 at 10.0.10.15 | Replaced by Proxmox NFS. VM still in stopped state pending deletion. |
 | ~~democratic-csi-iscsi~~ | **REMOVED** | Was namespace: iscsi-csi | Replaced by Proxmox CSI (2026-04-02) |
 | ~~StorageClass `iscsi-truenas`~~ | **REMOVED** | Was cluster-wide | Replaced by `proxmox-lvm` |
@@ -298,6 +300,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 | `stacks/proxmox-csi/` | Terraform stack for Proxmox CSI plugin + StorageClass |
 | `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`, legacy `nfs-truenas`) |
 | `stacks/local-path/` | local-path provisioner, StorageClass `local-path` and its `nodePathMap` in ConfigMap `local-path-config` |
+| `stacks/openebs-hostpath/` | OpenEBS LocalPV Hostpath DaemonSet and StorageClass `ci-scratch`, for Woodpecker workspaces |
 | `modules/kubernetes/nfs_volume/` | Reusable module for static NFS PV/PVC creation |
 | `config.tfvars` | Variable `nfs_server = "192.168.1.127"` shared by all stacks |
 

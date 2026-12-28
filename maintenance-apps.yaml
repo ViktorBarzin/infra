@@ -79,6 +79,7 @@ exclude:
   - {namespace: reloader, reason: platform}
   - {namespace: cloudflared, reason: platform}
   - {namespace: local-path-storage, reason: platform}
+  - {namespace: openebs-hostpath, reason: platform}
   - {namespace: nvidia, reason: platform}
   - {namespace: technitium, reason: platform}
   - {namespace: woodpecker, reason: platform}
