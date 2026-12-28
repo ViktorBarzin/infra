@@ -134,6 +134,8 @@ way on 2026-07-13 via kured.
 config. A half-attach has both the VolumeAttachment *and* the config entry, so
 it looks reconciled and the job reports `ghosts=0`.
 
+Each run pushes `csi_ghost_reconcile_last_run` to the Pushgateway. `CsiGhostReconcileStale` (warning, group "Storage Drivers") fires when no run has reported for 13 hours, two missed runs: read the latest job log with `kubectl -n proxmox-csi logs job/<latest csi-ghost-reconcile job>`, and start one with `kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now`.
+
 The check that does see it compares VM config against the live qemu runtime.
 That is detection only — extending the CronJob to remediate wedges is a known
 gap, deliberately not taken on as of 2026-09-02 because automatically detaching

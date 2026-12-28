@@ -1,6 +1,6 @@
 groups:
   - name: GitGuardian
-    # Metrics pushed every 15 minutes by the gitguardian CronJob
+    # Metrics pushed hourly by the gitguardian CronJob
     # (gitguardian.tf). GitGuardian scans Viktor's GitHub repos for
     # committed secrets. The alert fixer works each open incident: it
     # ignores a false positive or resolves a revoked secret through the
@@ -18,12 +18,13 @@ groups:
         annotations:
           summary: "GitGuardian incident {{ $labels.incident_id }} ({{ $labels.detector }}, validity {{ $labels.validity }}) is open. https://dashboard.gitguardian.com, API token in Vault secret/gitguardian api_token; runbook docs/runbooks/gitguardian.md"
       - alert: GitGuardianPollStale
-        # The gitguardian CronJob has not pushed for an hour, so new
-        # incidents raise no alert. A 401 or 403 means the token in Vault
-        # secret/gitguardian expired or lost a scope.
-        expr: (time() - gitguardian_last_success_timestamp_seconds) > 3600 or absent(gitguardian_last_success_timestamp_seconds)
+        # The gitguardian CronJob (hourly) has not pushed for 3 hours, two
+        # missed runs, so new incidents reach the alert fixer late
+        # (GitGuardian still e-mails Viktor). A 401 or 403 means the token in
+        # Vault secret/gitguardian expired or lost a scope.
+        expr: (time() - gitguardian_last_success_timestamp_seconds) > 10800 or absent(gitguardian_last_success_timestamp_seconds)
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "GitGuardian incidents have not refreshed for an hour. kubectl -n monitoring logs job/<latest gitguardian job>; runbook docs/runbooks/gitguardian.md"
+          summary: "GitGuardian incidents have not refreshed for 3 hours. kubectl -n monitoring logs job/<latest gitguardian job>; runbook docs/runbooks/gitguardian.md"

@@ -1,17 +1,22 @@
 # =============================================================================
 # GitGuardian open secret incidents -> Pushgateway (2026-12-10)
 # =============================================================================
-# Every 15 minutes, lists GitGuardian's open secret incidents for Viktor's
+# Every hour, lists GitGuardian's open secret incidents for Viktor's
 # GitHub repos and PUTs one gitguardian_incident_open{incident_id} series per
 # incident. GitGuardianIncidentOpen (alert_rules/gitguardian.yaml) hands each
 # one to the alert fixer, which ignores, resolves or escalates it through the
-# GitGuardian API. GitGuardianPollStale fires when no run has pushed for an
-# hour.
+# GitGuardian API. GitGuardianPollStale fires when no run has pushed for 3
+# hours.
+#
+# Hourly since 2026-12-28 (was every 15 minutes, 96 pods a day; Viktor's
+# etcd and disk write cut, docs/plans/2026-12-27-iops-ci-programme.md).
+# GitGuardian e-mails Viktor about a new incident itself, so the poll only
+# feeds the alert fixer, and an hour's delay there costs nothing.
 #
 # The token is a free-plan personal access token (incidents:read,
 # incidents:write), Vault secret/gitguardian property api_token. One attempt
 # per run, no retries: a 401, 403 or 429 fails the job and the next run tries
-# again in 15 minutes. Runbook: docs/runbooks/gitguardian.md.
+# again in an hour. Runbook: docs/runbooks/gitguardian.md.
 #
 # job-runtime has python3 baked in; the script is ConfigMap-mounted
 # (tests: python3 gitguardian_test.py).
@@ -40,7 +45,7 @@ resource "kubernetes_cron_job_v1" "gitguardian" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "*/15 * * * *"
+    schedule                      = "23 * * * *"
     timezone                      = "Etc/UTC"
     starting_deadline_seconds     = 300
     job_template {

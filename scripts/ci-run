@@ -38,6 +38,14 @@
 #                     B..H by an author who is not an admin, Renovate or CI,
 #                     the audit feed of the contribution model
 #                     (docs/agents/contributor-onboarding.md)
+#   ci-run status green|red  a Scheduled run's outcome to the Pushgateway
+#                     (job infra-ci-status) for InfraCIRed and
+#                     InfraCIScheduledRunMissing: green at the end of the
+#                     apply step or when it skips, red from notify-failure; a
+#                     Run now reports nothing; never fails the run
+#   ci-run reap       delete Woodpecker workspace claims that leaked: no pod
+#                     uses them, 30 minutes old, and created before every
+#                     workflow still queued or running was queued
 #
 # Unit tests: scripts/ci-run.test.sh.
 
@@ -156,6 +164,119 @@ $lines
 ${CI_PIPELINE_URL:-}"
 }
 
+# ── A Scheduled run's outcome (ci-run status) ──
+# InfraCIRed and InfraCIScheduledRunMissing read these (alert group "Infra
+# CI"). Until 2026-12-28 a CronJob read them from the Woodpecker API every 30
+# minutes; now each Scheduled run reports itself: green at the end of the
+# apply step or when it skips, red from notify-failure. A run killed (timeout,
+# server restart) or failing at lint time reports nothing, so its last finish
+# ages and InfraCIScheduledRunMissing fires after 2 h.
+STATUS_JOB=infra-ci-status
+
+# The red streak the newest report left, 0 when there is none.
+status_streak() {
+  curl -sf --max-time 20 "$PGW/metrics" |
+    awk '/^infra_ci_red_streak[{]/ && /job="infra-ci-status"/ { printf "%d\n", $2 + 0; found = 1; exit } END { if (!found) print 0 }'
+}
+
+status_body() { # name value ... (pairs)
+  local help
+  while [ $# -ge 2 ]; do
+    case "$1" in
+      infra_ci_red_streak) help="Infra Scheduled runs in a row that ended red." ;;
+      infra_ci_newest_red_pipeline) help="Number of the newest red Scheduled run (Woodpecker repo 1), 0 after a green one." ;;
+      infra_ci_last_success_timestamp_seconds) help="When the newest green Scheduled run finished." ;;
+      infra_ci_last_finished_timestamp_seconds) help="When the newest Scheduled run reported, green or red." ;;
+    esac
+    printf '# HELP %s %s\n# TYPE %s gauge\n%s %s\n' "$1" "$help" "$1" "$1" "$2"
+    shift 2
+  done
+}
+
+stage_status() { # green|red
+  local now streak rc
+  if [ "${CI_PIPELINE_EVENT:-}" != cron ]; then
+    log "status: a Run now is not a Scheduled run; nothing reported"
+    return 0
+  fi
+  now=$(date +%s)
+  case "${1:-}" in
+    green)
+      # PUT replaces the whole group: the streak ends.
+      status_body infra_ci_red_streak 0 infra_ci_newest_red_pipeline 0 \
+        infra_ci_last_success_timestamp_seconds "$now" infra_ci_last_finished_timestamp_seconds "$now" |
+        curl -sf --max-time 20 -X PUT --data-binary @- "$PGW/metrics/job/$STATUS_JOB" >/dev/null
+      rc=$? ;;
+    red)
+      streak=$(status_streak)
+      streak=$((${streak:-0} + 1))
+      # POST replaces only these series, so the last success stays.
+      status_body infra_ci_red_streak "$streak" infra_ci_newest_red_pipeline "${CI_PIPELINE_NUMBER:-0}" \
+        infra_ci_last_finished_timestamp_seconds "$now" |
+        curl -sf --max-time 20 -X POST --data-binary @- "$PGW/metrics/job/$STATUS_JOB" >/dev/null
+      rc=$? ;;
+    *) echo "usage: ci-run status green|red" >&2; return 2 ;;
+  esac
+  if [ "$rc" != 0 ]; then
+    log "WARN: could not report this run to the Pushgateway; InfraCIScheduledRunMissing fires if no run reports for 2 h"
+  else
+    log "status: $1${streak:+, red streak $streak}"
+  fi
+  return 0
+}
+
+# ── Woodpecker workspace claims (ci-run reap) ──
+# Woodpecker's Kubernetes backend makes one local-path claim per workflow,
+# named wp-<ulid>-<n>-<volume>, with no owner or label, and deletes it when the
+# workflow ends. It leaks one when the agent dies or a pod delete fails first
+# (stacks/woodpecker/main.tf has the details), and a leaked claim keeps
+# PVCStuckPending firing. Every run deletes a wp-* claim that:
+#   - no pod in the namespace references, in any phase;
+#   - is older than REAP_MIN_AGE (30 min);
+#   - was created before every running, pending or waiting workflow of every
+#     repo was queued (GET /api/queue/info, minus 60 s for clock skew). An
+#     agent creates a workflow's claim only after the server queued it, so
+#     such a claim belongs to no workflow that still runs, even one between
+#     steps with no pod.
+# The queue cannot be read: nothing is deleted. A failure only warns: the
+# next run tries again. Was a CronJob with a 6-hour age gate until
+# 2026-12-28; the longest pipeline in the 30 days to then took 1h55m.
+REAP_MIN_AGE=${CI_RUN_REAP_MIN_AGE:-1800}
+REAP_SKEW=60
+
+stage_reap() {
+  local queue oldest_queued now inuse claims name created age n=0
+  if ! queue=$(wp_api GET /queue/info) || ! jq -e '.stats' <<<"$queue" >/dev/null 2>&1; then
+    log "reap: WARN: cannot read the Woodpecker queue; no claim deleted"
+    return 0
+  fi
+  now=$(date +%s)
+  # 0 when nothing is queued or running.
+  oldest_queued=$(jq '[(.running // [])[], (.pending // [])[], (.waiting_on_deps // [])[] | .created // 0] | min // 0' <<<"$queue")
+  inuse=$(kc -n "$MARKER_NS" get pods -o json | jq -r '.items[].spec.volumes[]?.persistentVolumeClaim.claimName // empty' | sort -u) ||
+    { log "reap: WARN: cannot list the pods; no claim deleted"; return 0; }
+  claims=$(kc -n "$MARKER_NS" get pvc -o json | jq -r '.items[] | select(.metadata.name | startswith("wp-")) | "\(.metadata.name) \(.metadata.creationTimestamp | fromdateiso8601)"') ||
+    { log "reap: WARN: cannot list the claims; no claim deleted"; return 0; }
+  while read -r name created; do
+    [ -n "$name" ] || continue
+    grep -qxF "$name" <<<"$inuse" && continue
+    age=$((now - created))
+    [ "$age" -ge "$REAP_MIN_AGE" ] || continue
+    if [ "$oldest_queued" != 0 ] && [ "$created" -ge $((oldest_queued - REAP_SKEW)) ]; then
+      log "reap: $name (${age}s old) may belong to a workflow still queued or running; kept"
+      continue
+    fi
+    if kc -n "$MARKER_NS" delete pvc "$name" --ignore-not-found >/dev/null; then
+      log "reap: deleted orphaned workspace claim $name (${age}s old)"
+      n=$((n + 1))
+    else
+      log "reap: WARN: could not delete $name"
+    fi
+  done <<<"$claims"
+  log "reap: $n orphaned workspace claim(s) deleted"
+  return 0
+}
+
 ci_run_main() {
   set -uo pipefail
   if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
@@ -165,7 +286,9 @@ ci_run_main() {
     metrics) stage_metrics ;;
     newer) stage_newer "${2:-}" ;;
     audit) stage_audit "${2:?base}" "${3:?head}" ;;
-    *) echo "usage: ci-run start <cron|manual>|notify|metrics|newer <stack>|audit <base> <head>" >&2; return 2 ;;
+    status) stage_status "${2:-}" ;;
+    reap) stage_reap ;;
+    *) echo "usage: ci-run start <cron|manual>|notify|metrics|newer <stack>|audit <base> <head>|status <green|red>|reap" >&2; return 2 ;;
   esac
 }
 
