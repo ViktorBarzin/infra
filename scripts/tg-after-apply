@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Start the sync jobs an apply made necessary, and no others.
+
+scripts/tg runs this after an apply or destroy, with a copy of its output.
+OpenTofu prints one "<address>: Creation|Modifications|Destruction complete"
+line for each resource it changed, so that output says exactly what changed.
+A sync job runs only when the apply changed something the job copies:
+
+  technitium/internal-view-sync      a Cloudflare record or Worker route
+                                     (the Public view of viktorbarzin.me), or
+                                     the job's own resources (internal_view*)
+
+Each CronJob keeps its schedule as the safety net for what no apply changes.
+
+Debounce: a run starts with an init container that sleeps
+TG_AFTER_APPLY_DEBOUNCE seconds (default 120) before the job reads anything.
+A run created less than that long ago has therefore not read the cluster yet
+and will see this apply's changes, so no second run is started. A CI run that
+applies 100 stacks after a module change starts a few runs, not 100, and two
+runs of one job do not overlap.
+
+Best effort, like the internal-view-sync start it replaces: without access to
+the namespace it warns, and the CronJob's schedule catches up. Exit 0 always.
+
+Usage:
+    tg-after-apply <apply output file>
+    tg-after-apply --list <apply output file>   print the jobs, start nothing
+
+Tests: tests/tg-after-apply.test.sh. Stdlib only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+# (namespace, cronjob, resource types whose change it copies, own resource-name prefix)
+RULES = [
+    ("technitium", "internal-view-sync",
+     {"cloudflare_dns_record", "cloudflare_record", "cloudflare_workers_route"}, "internal_view"),
+]
+
+LABEL = "tg.viktorbarzin.me/after-apply"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+CHANGED = re.compile(r"^(.*): (?:Creation|Modifications|Destruction) complete after ")
+# The last "type.name[key]" of an address; a key may hold dots and spaces.
+RESOURCE = re.compile(r'([a-z0-9_]+)\.([A-Za-z0-9_-]+)(?:\["[^"]*"\]|\[[0-9]+\])?$')
+
+
+def changed_resources(lines: list[str]) -> list[tuple[str, str]]:
+    """(type, name) of each resource the apply created, changed or destroyed."""
+    out = []
+    for raw in lines:
+        match = CHANGED.match(ANSI.sub("", raw).rstrip("\n"))
+        if not match:
+            continue
+        res = RESOURCE.search(match.group(1))
+        if res:
+            out.append((res.group(1), res.group(2)))
+    return out
+
+
+def triggered(lines: list[str]) -> list[tuple[str, str]]:
+    """(namespace, cronjob) to run, in RULES order, each once."""
+    changed = changed_resources(lines)
+    return [
+        (ns, cronjob)
+        for ns, cronjob, types, prefix in RULES
+        if any(t in types or n.startswith(prefix) for t, n in changed)
+    ]
+
+
+def kubectl(*args: str, stdin: str | None = None) -> str:
+    return subprocess.run(
+        ["kubectl", *args], input=stdin, capture_output=True, text=True, check=True, timeout=60
+    ).stdout
+
+
+def newest_run_age(ns: str, cronjob: str) -> float | None:
+    """Seconds since the newest run this script started for cronjob, or None."""
+    doc = json.loads(kubectl("-n", ns, "get", "jobs", "-l", f"{LABEL}={cronjob}", "-o", "json"))
+    stamps = [
+        datetime.strptime(j["metadata"]["creationTimestamp"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        for j in doc.get("items", [])
+    ]
+    if not stamps:
+        return None
+    return time.time() - max(stamps).timestamp()
+
+
+def start(ns: str, cronjob: str, debounce: int) -> None:
+    age = newest_run_age(ns, cronjob)
+    # 10 s of margin for clock skew between this host and the API server.
+    if age is not None and age < debounce - 10:
+        print(f"[tg] {cronjob}: the run started {age:.0f}s ago has not read the cluster yet; it covers this apply",
+              file=sys.stderr)
+        return
+    name = f"{cronjob}-apply-{int(time.time())}"
+    job = json.loads(kubectl("-n", ns, "create", "job", f"--from=cronjob/{cronjob}", name,
+                             "--dry-run=client", "-o", "json"))
+    job.setdefault("metadata", {}).setdefault("labels", {})[LABEL] = cronjob
+    pod = job["spec"]["template"]["spec"]
+    pod["initContainers"] = [{
+        "name": "debounce",
+        "image": pod["containers"][0]["image"],
+        "command": ["sleep", str(debounce)],
+        "resources": {"requests": {"cpu": "1m", "memory": "8Mi"}, "limits": {"memory": "16Mi"}},
+    }] + pod.get("initContainers", [])
+    kubectl("-n", ns, "create", "-f", "-", stdin=json.dumps(job))
+    print(f"[tg] started {ns}/{name}: this apply changed what {cronjob} copies (it reads in {debounce}s)",
+          file=sys.stderr)
+
+
+def main(argv: list[str]) -> int:
+    list_only = argv[:1] == ["--list"]
+    if list_only:
+        argv = argv[1:]
+    if len(argv) != 1:
+        print(__doc__, file=sys.stderr)
+        return 0
+    try:
+        with open(argv[0], errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return 0
+    jobs = triggered(lines)
+    if list_only:
+        for ns, cronjob in jobs:
+            print(f"{ns}/{cronjob}")
+        return 0
+    debounce = int(os.environ.get("TG_AFTER_APPLY_DEBOUNCE", "120"))
+    for ns, cronjob in jobs:
+        try:
+            start(ns, cronjob, debounce)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
+            detail = getattr(exc, "stderr", "") or exc
+            print(f"[tg] WARN: could not start {ns}/{cronjob} ({str(detail).strip()[:200]}); "
+                  "its schedule will catch up", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
