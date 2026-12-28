@@ -117,7 +117,7 @@ locals {
       mac        = "BC:24:11:F1:A7:06"
       cores      = 8
       memory_mb  = 16384
-      generation = 1
+      generation = 2
     }
   }
 
@@ -229,6 +229,11 @@ locals {
         format          = "ext4"
         label           = "kube-data"
         wipe_filesystem = false
+        # No discard pass over the new volume: QEMU counts discards against
+        # the disk's 60 MB/s write cap, so mkfs's default discard of 256 GB
+        # took over 40 min and stalled udev until /usr timed out (first
+        # pilot boot, 2026-12-28). A new thin volume holds no data to discard.
+        options = ["-E", "nodiscard"]
         # Ignition mounts it here only to create the directories below; the
         # running system mounts it with var-mnt-data.mount.
         path = local.data_mount
@@ -511,7 +516,6 @@ locals {
           },
           # kured reboots the node, after the kured-sentinel-gate checks.
           { name = "locksmithd.service", mask = true },
-          { name = "fstrim.timer", enabled = true },
         ],
         [for dir, b in local.data_binds : {
           name     = b.unit
@@ -614,12 +618,16 @@ resource "proxmox_virtual_environment_vm" "worker" {
     ssd          = true
   }
 
-  # Data disk: image layers, emptyDirs, pod logs.
+  # Data disk: image layers, emptyDirs, pod logs. No discard: QEMU counts
+  # discards against the 60 MB/s write cap below, and ext4 forgets which free
+  # space it trimmed at every mount, so each fstrim after a reboot would spend
+  # over an hour of the disk's write budget on 250 GB of free space. The thin
+  # volume keeps its high-water mark instead, at most 256 GB per worker.
   disk {
     interface    = "scsi1"
     datastore_id = "local-lvm"
     size         = 256
-    discard      = "on"
+    discard      = "ignore"
     iothread     = true
     # The same per-VM cap as the Ubuntu nodes' disks on the HDD mirror, so one
     # node's pulls cannot starve every other guest's I/O.
