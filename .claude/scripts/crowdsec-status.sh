@@ -119,33 +119,24 @@ check_decisions() {
 }
 
 check_agent_daemonset() {
+  # One agent Deployment reads the Traefik and mailserver pod logs (since
+  # 2026-12-28; it was a DaemonSet).
   if $DRY_RUN; then
-    add_check "crowdsec-agents" "ok" "dry-run: would check CrowdSec agent DaemonSet"
+    add_check "crowdsec-agents" "ok" "dry-run: would check the CrowdSec log agent Deployment"
     return
   fi
 
-  local ns
+  local ns ready
   ns=$(find_crowdsec_namespace)
-
-  local ds_json
-  ds_json=$($KUBECTL get daemonset -n "$ns" -l app.kubernetes.io/name=crowdsec -o json 2>/dev/null) || {
-    # Fallback: search by name
-    ds_json=$($KUBECTL get daemonset -n "$ns" -o json 2>/dev/null | jq '{items: [.items[] | select(.metadata.name | test("crowdsec"))]}') || {
-      add_check "crowdsec-agents" "warn" "No CrowdSec DaemonSet found"
-      return
-    }
+  ready=$($KUBECTL get deployment crowdsec-agent-logs -n "$ns" -o jsonpath='{.status.readyReplicas}' 2>/dev/null) || {
+    add_check "crowdsec-agents" "warn" "No CrowdSec log agent Deployment found"
+    return
   }
 
-  local desired ready
-  desired=$(echo "$ds_json" | jq '[.items[].status.desiredNumberScheduled] | add // 0' 2>/dev/null || echo "0")
-  ready=$(echo "$ds_json" | jq '[.items[].status.numberReady] | add // 0' 2>/dev/null || echo "0")
-
-  if [ "$ready" -lt "$desired" ]; then
-    add_check "crowdsec-agents" "warn" "CrowdSec agents: ${ready}/${desired} ready"
-  elif [ "$desired" -eq 0 ]; then
-    add_check "crowdsec-agents" "warn" "No CrowdSec agent DaemonSet pods scheduled"
+  if [ "${ready:-0}" -ge 1 ]; then
+    add_check "crowdsec-agents" "ok" "CrowdSec log agent ready"
   else
-    add_check "crowdsec-agents" "ok" "CrowdSec agents: ${ready}/${desired} ready"
+    add_check "crowdsec-agents" "warn" "CrowdSec log agent not ready"
   fi
 }
 

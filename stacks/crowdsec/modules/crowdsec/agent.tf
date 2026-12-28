@@ -27,11 +27,12 @@
 #
 # The machine "pods" is registered by the crowdsec-reconciler Deployment with
 # the password from Vault secret/platform crowdsec_pods_agent_password, as for
-# the journals agent.
+# the journals agent. The pod carries the label type=agent: the Prometheus job
+# crowdsec-agent, the reconciler's IPv6 ban widener and the blocklist import
+# select it by that label.
 #
-# Rollout: it runs in simulation beside the DaemonSet first, with the label
-# type=agent-logs so the Prometheus job crowdsec-agent and the reconciler's
-# IPv6 ban widener keep using the DaemonSet, until its detections match.
+# It is the only reader of these logs, so while it restarts (Recreate) no HTTP
+# or mail detection runs, and the lines written meanwhile are not read.
 
 locals {
   agent_pod_log_sources = {
@@ -52,7 +53,7 @@ locals {
     selector  = s.selector
     labels    = { type = s.type }
   })])
-  agent_simulation = "simulation: true\nexclusions: []\n"
+  agent_simulation = "simulation: false\nexclusions: []\n"
 }
 
 resource "kubernetes_config_map" "crowdsec_agent" {
@@ -166,7 +167,7 @@ resource "kubernetes_deployment" "crowdsec_agent" {
         labels = {
           "app.kubernetes.io/name" = "crowdsec-agent-logs"
           "k8s-app"                = "crowdsec"
-          type                     = "agent-logs"
+          type                     = "agent"
           tier                     = var.tier
         }
         # subPath mounts never hot-update, so a change to any mounted file
