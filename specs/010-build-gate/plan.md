@@ -4,7 +4,7 @@
 
 ## Summary
 
-One root daemon, `build-gate`, loads two BPF programs and owns 3 slots. The kernel stops a candidate in an agent's process tree with SIGSTOP before its first instruction; the daemon classifies it from its full argv and either resumes it at once (light or nested), admits it to a slot (job mark, 4 CPUs, then SIGCONT), or queues it with a notice on its stderr. A kernel task mark, inherited at fork, marks agent trees and slot holders' trees, so terminals pass and nested work never waits. One agent tool call (one process group) is one job. A Claude Code PreToolUse hook moves a heavy Bash call to the background only when the daemon says no usable slot is free.
+One root daemon, `build-gate`, loads two BPF programs and owns 3 slots. The kernel reports a candidate in an agent's process tree at exec and lets it run; the daemon classifies it from its full argv and either leaves it alone (light or nested), admits it to a slot (job mark, 4 CPUs), or freezes it with the cgroup v2 freezer and queues it with a notice on its stderr. Until 2026-12-28 the kernel held every candidate with SIGSTOP, which a job-control shell reports as a stopped job (infra#359, `safety.job-control`). A kernel task mark, inherited at fork, marks agent trees and slot holders' trees, so terminals pass and nested work never waits. One agent tool call (one process group) is one job. A Claude Code PreToolUse hook moves a heavy Bash call to the background only when the daemon says no usable slot is free.
 
 ```text
 exec ─► tp_btf/sched_process_exec (BPF, never blocks)
@@ -14,12 +14,12 @@ exec ─► tp_btf/sched_process_exec (BPF, never blocks)
          ├─ job mark ─► pass                              (nested, Gradle daemon, setsid)
          ├─ comm not in candidate map ─► pass
          ├─ dead-man stamp older than 5 s ─► pass
-         └─ reserve ringbuf, insert held map, SIGSTOP     (any failure: pass, count a drop)
+         └─ reserve ringbuf, insert held map              (any failure: pass, count a drop)
                 └─► daemon: classify full argv
-                       light ─► SIGCONT
-                       same pgid as a holder, or a holder is an ancestor ─► job mark, holder's CPUs, SIGCONT
+                       light ─► nothing
+                       same pgid as a holder, or a holder is an ancestor ─► job mark, holder's CPUs
                        heavy ─► no holders, or a slot usable and PSI full avg10 < 40% ?
-                                  job mark, 4 CPUs, SIGCONT : queue + notice
+                                  job mark, 4 CPUs : freeze + queue + notice; thaw at admission
 ```
 
 ## Technical Context
@@ -30,7 +30,7 @@ exec ─► tp_btf/sched_process_exec (BPF, never blocks)
 
 **Storage**: none on disk. Slot state lives in the daemon and in two maps pinned under `/sys/fs/bpf/build-gate/` (memory), so a restarted daemon finds its holders and the held.
 
-**Testing**: `go test` for classification, slot accounting, FIFO and the per-user rule, timeouts and kill -CONT detection, against a fake kernel interface. pytest for the hook. A root-only integration script runs the go-live tests on the devvm (quickstart.md). GitHub Actions runs `go vet`, `go test` and regenerates the `bpf2go` output, failing on any diff (ADR-0002).
+**Testing**: `go test` for classification, slot accounting, FIFO and the per-user rule, timeouts and detection of a thaw by others, against a fake kernel interface. pytest for the hook. A root-only integration script runs the go-live tests on the devvm (quickstart.md). GitHub Actions runs `go vet`, `go test` and regenerates the `bpf2go` output, failing on any diff (ADR-0002).
 
 **Target Platform**: the devvm, Ubuntu 24.04, kernel 6.8 with BTF, lockdown none, systemd 255, cgroup v2.
 
@@ -38,7 +38,7 @@ exec ─► tp_btf/sched_process_exec (BPF, never blocks)
 
 **Performance Goals**: an agent's light command at most 5 ms slower (`outcome.light-commands-unaffected`). Measured at build: 1.6-1.7 µs per exec outside agent trees, 2.2 µs inside, about 21 µs per candidate exec; a light candidate about 1 ms end to end.
 
-**Constraints**: never hold an exec that is not a candidate (`safety.never-blocks-exec`); fail open on death, hang and core dump (`safety.*`); no disk reads in the event loop after start; no bypass beyond a logged `kill -CONT`.
+**Constraints**: never hold an exec that is not a candidate (`safety.never-blocks-exec`); fail open on death, hang and core dump (`safety.*`); no disk reads in the event loop after start; no bypass beyond a logged thaw by hand.
 
 **Scale/Scope**: 3 users with agents, about 40 agent sessions at peak, 3 slots, 32 CPUs.
 
@@ -57,7 +57,7 @@ exec ─► tp_btf/sched_process_exec (BPF, never blocks)
 ### BPF (`bpf/gate.bpf.c`)
 
 - `tp_btf/sched_process_fork`: copy the parent's task storage (`agent`, `job`) to the child before it runs.
-- `tp_btf/sched_process_exec`: apply the decision tree above. A candidate is a marked task whose comm is in the candidate map (classification.md): no argv test in the kernel, so leading flags and interpreter words cannot hide a heavy command. It gets a ring buffer record (pid, start time, uid, pgid, comm, first 512 bytes of argv), an entry in the pinned `held` map (cap 64), then `bpf_send_signal(SIGSTOP)`. A failed task storage read, reserve or insert holds nothing and counts a drop. The kernel never sets the job mark; the daemon does, at admission.
+- `tp_btf/sched_process_exec`: apply the decision tree above. A candidate is a marked task whose comm is in the candidate map (classification.md): no argv test in the kernel, so leading flags and interpreter words cannot hide a heavy command. It gets a ring buffer record (pid, start time, uid, pgid, comm, first 512 bytes of argv), and an entry in the pinned `held` map (cap 64). It sends no signal. A failed task storage read, reserve or insert holds nothing and counts a drop. The kernel never sets the job mark; the daemon does, at admission.
 - No job-control test: terminals carry no agent mark, Claude's tool shell has job control off, and a PTY-spawned Codex command leads its own group with a tty, which such a test would have let through.
 - Dead-man: the daemon writes `bpf_ktime_get_ns()` to `alive` every second; the exec program holds nothing when it is older than 5 s. The fork program keeps copying marks while the daemon is down.
 - Links and every map are pinned under `/sys/fs/bpf/build-gate/`, so a daemon restart keeps the programs and the marks. `build-gate detach` unpins them for removal.
@@ -70,18 +70,19 @@ exec ─► tp_btf/sched_process_exec (BPF, never blocks)
 - Memory: `mlockall(MCL_CURRENT|MCL_FUTURE)` after start (`LimitMEMLOCK=infinity`), so its pages are never read back from the slow disk.
 - Event loop: ring buffer events, pidfd exits, a 1 s tick (dead-man stamp, PSI read, admission retry, waiter state check, timeouts), socket requests. Every `held` entry is deleted when it is resolved: light, nested, admitted, timed out or gone.
 - Nested: a candidate whose pgid equals a holder's, or that has a holder among its ancestors (`/proc/<pid>/stat` ppid chain), gets the job mark and the holder's CPUs and is resumed without a slot (`slots.one-call-one-job`, `slots.nested-reuse`).
-- Admit, on every event and every tick: with no holders, the first waiter at once; otherwise the first waiter in FIFO order whose user is under the cap (`slots.user-limit`), only while PSI `full avg10` < 40 (`slots.pressure-admit-floor`). Admission writes the job mark through a pidfd-keyed task storage update (the process is stopped and single-threaded, `exec.c:1278`), sets CPU affinity to the slot's 4 CPUs (slot 0: 20-23, 1: 24-27, 2: 28-31, away from the low CPUs most services start on), then sends SIGCONT through the pidfd.
+- Admit, on every event and every tick: with no holders, the first waiter at once; otherwise the first waiter in FIFO order whose user is under the cap (`slots.user-limit`), only while PSI `full avg10` < 40 (`slots.pressure-admit-floor`). Admission writes the job mark through a pidfd-keyed task storage update, sets CPU affinity of every thread in the command's tree to the slot's 4 CPUs (slot 0: 20-23, 1: 24-27, 2: 28-31, away from the low CPUs most services start on), then thaws it if it waited. Threads and children the command started before the job mark get it through the nested path.
 - Notice: one line written to `/proc/<pid>/fd/2` from a separate goroutine with no wait, because Claude's fd 2 is a file on the slow disk and the write can block; the event loop never waits on it.
 - Timeout: after 2 h a waiter gets a stderr message and SIGTERM, then SIGKILL 10 s later.
-- Signals: the kernel does not deliver SIGTERM or SIGINT to a stopped task (`wants_signal()` in `complete_signal()`, v6.8; found at build). Every tick the daemon checks each waiter for a pending signal that would end it and is neither blocked nor ignored, resumes it, and the signal ends it before its first instruction (`event=signalled`). SIGKILL needs no help.
-- kill -CONT: a waiter whose `/proc/<pid>/stat` state is no longer `T` becomes a holder and is logged `resumed-by-other`.
+- Hold: a waiter's own cgroup gets a child `build-gate-hold-<pid>`; the daemon freezes it and moves the waiter and the processes it has started into it. A frozen task is not reported to its parent, so a job-control shell keeps waiting. Thaw: unfreeze, move back, remove. A waiter that cannot be frozen runs and counts as a holder (`event=hold-failed`).
+- Signals: a frozen task takes no signal but SIGKILL until it is thawed (`get_signal()` traps it in `do_freezer_trap()`, v6.8). Every tick the daemon checks each waiter for a pending signal that would end it and is neither blocked nor ignored, thaws it, and the signal ends it (`event=signalled`). SIGKILL needs no help.
+- Thaw by others: a waiter that is no longer in a frozen hold becomes a holder and is logged `resumed-by-other`.
 - Release: a readable pidfd means exit; the slot frees and the next waiter is admitted.
 - Socket `/run/build-gate/sock` (mode 0666, `SO_PEERCRED`): `status` and `would-wait <command>` (contracts/protocol.md).
 - Log: one journald line per event (`ops.observable`).
 
 ### `build-gate release-all`
 
-Zeroes the dead-man stamp, sends SIGCONT through a pidfd to every `held` entry whose start time still matches, moves each heavy one into `holders` without a slot and with a job mark, so the next daemon counts it, and clears `held`. Runs from `ExecStopPost`, so a dead daemon leaves nothing stopped.
+Zeroes the dead-man stamp, moves each heavy `held` entry whose start time still matches into `holders` without a slot and with a job mark, so the next daemon counts it, clears `held`, and thaws every `build-gate-hold-*` cgroup. Runs from `ExecStopPost`, so a dead daemon leaves nothing frozen.
 
 ### Claude hook (`scripts/workstation/agent-hooks/build-gate-hook.py`)
 
@@ -132,6 +133,7 @@ docs/post-mortems/2026-12-27-devvm-agent-io-stall.md
 
 | Choice | Why needed | Simpler option rejected because |
 |---|---|---|
-| BPF exec tracing with a SIGSTOP hold | Sees every agent exec, nested and by path, with no race and no way to block a non-candidate | fanotify perm events could freeze every exec on the box; PATH shims are overwritten by Claude's shell snapshot (research docs) |
+| BPF exec tracing, daemon holds with the cgroup freezer | Sees every agent exec, nested and by path, with no race and no way to block a non-candidate | fanotify perm events could freeze every exec on the box; PATH shims are overwritten by Claude's shell snapshot (research docs) |
+| SIGSTOP from the BPF program (built first, retired 2026-12-28) | Holds before the first instruction | A job-control shell reports the stop: Claude Code's shell snapshot sets `set -o monitor`, so held steps were skipped (infra#359) |
 | Kernel task mark for agent trees and nesting | cgroups do not separate a person's tmux pane from the claude in it, and a Gradle daemon keeps the cgroup of its first client | Cgroup keys and parent chains miss `setsid`, daemons and panes (BPF research, part 3) |
 | CPU affinity as the worker cap | One mechanism caps go, gradle, vitest and jest, which all size pools from available CPUs (checked 2026-12-27) | Per-tool env or flags need a wrapper per harness, and Codex has none |

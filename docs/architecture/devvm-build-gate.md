@@ -2,15 +2,13 @@
 
 The devvm's disk is one slow spindle shared with the Kubernetes cluster. On 2026-12-27 about 10 agents ran builds and tests at once and stalled it for everyone ([post-mortem](../post-mortems/2026-12-27-devvm-agent-io-stall.md)). The build gate runs at most 3 heavy builds and tests from agents' process trees at once and queues the rest. Spec: `specs/010-build-gate/spec.md`; design and contracts: `specs/010-build-gate/`.
 
-**Status: off since 2026-12-28** (`devvm_build_gate_enabled: false` in `playbooks/devvm.yml`, infra#359). Agent shells run with job control on: Claude Code's bash snapshot sets `set -o monitor`. Under job control, bash's wait reports the gate's SIGSTOP as a stopped job, so a command like `python3 edit.py && next` printed `Stopped` and went on without the held step, 10 times out of 10. The gate comes back once it holds a command in a way the parent shell's wait does not see.
-
 ```text
-exec in an agent's tree ─► BPF (sched_process_exec) ─► SIGSTOP before the first instruction
+exec in an agent's tree ─► BPF (sched_process_exec) ─► event to the daemon; the command keeps running
                                                           │
                      build-gate daemon classifies the full argv
-                       light ─► resume
-                       nested (same process group as a holder, or below one) ─► resume in the holder's slot
-                       heavy ─► slot free ? job mark, 4 CPUs, resume : queue, notice on stderr
+                       light ─► nothing
+                       nested (same process group as a holder, or below one) ─► runs in the holder's slot
+                       heavy ─► slot free ? job mark, 4 CPUs : freeze, queue, notice on stderr; thaw on admission
 ```
 
 ## What it gates
@@ -37,23 +35,31 @@ exec in an agent's tree ─► BPF (sched_process_exec) ─► SIGSTOP before th
 
 ```sh
 build-gate status | jq .            # holders, waiters, PSI, light results counted
-journalctl -t build-gate -f         # admit, wait, nested, release, timeout, resumed-by-other, signalled, fail-open
-sudo systemctl stop build-gate      # rollback: every held command resumes at once
+journalctl -t build-gate -f         # admit, wait, nested, release, timeout, resumed-by-other, hold-failed, signalled, fail-open
+sudo systemctl stop build-gate      # rollback: every held command is thawed at once
 ```
 
-`kill -CONT <pid>` on a waiting command lets it run; the gate logs `resumed-by-other` and counts it as a holder.
+## How a command waits
+
+The gate holds a waiting command with the cgroup v2 freezer, not a signal. It makes `build-gate-hold-<pid>`, a child of the command's own cgroup, freezes it, and moves the command and the processes it has started into it. On admission it thaws the child, moves them back and removes it. A child of the command's own cgroup keeps its scope's memory cap and IO weight.
+
+Why not SIGSTOP, which the gate used until 2026-12-28: a stopped child is reported to its parent. Claude Code's shell snapshot turns job control on (`set -o monitor`), so bash saw a held build as a stopped job, ran the next step without it and killed it on exit (infra#359). A frozen task is not reported to its parent; the shell waits until the thaw. `scripts/build-gate/freezer_test.go` checks this on the box.
+
+A command runs for the few milliseconds between its exec and the freeze. Light commands are never paused.
+
+`echo 0 > /sys/fs/cgroup/<its cgroup>/cgroup.freeze` on a waiting command lets it run; the gate logs `resumed-by-other` and counts it as a holder. A command the gate cannot freeze runs, is logged `hold-failed`, and is counted the same way.
 
 ## Failure behaviour
 
 | Failure | Effect |
 |---|---|
-| Daemon killed or stopped | `ExecStopPost=build-gate release-all` resumes every held command and zeroes the dead-man stamp; the kernel holds nothing new |
-| Daemon hung | It stops writing the dead-man stamp; 5 s later the kernel holds nothing new; at 10 s the watchdog kills it (SIGKILL, no core) and systemd restarts it |
-| Daemon restarted | Links and maps are pinned in `/sys/fs/bpf/build-gate/`, so marks survive; held heavy commands are resumed and counted as holders, so the count can exceed 3 for a while |
-| SIGTERM or SIGINT to a held command | The kernel does not deliver them to a stopped task (`complete_signal`, v6.8); the daemon sees the pending signal on its next tick, resumes the command, and the signal ends it before its first instruction |
+| Daemon killed or stopped | `ExecStopPost=build-gate release-all` thaws every `build-gate-hold-*` cgroup and zeroes the dead-man stamp; the kernel reports nothing new |
+| Daemon hung | It stops writing the dead-man stamp; 5 s later the kernel reports nothing new, so nothing new is held; at 10 s the watchdog kills it (SIGKILL, no core) and systemd restarts it |
+| Daemon restarted | Links and maps are pinned in `/sys/fs/bpf/build-gate/`, so marks survive; held heavy commands are thawed and counted as holders, so the count can exceed 3 for a while |
+| SIGTERM or SIGINT to a held command | A frozen task takes no signal but SIGKILL until it is thawed (`get_signal` traps it first, v6.8); the daemon sees the pending signal on its next tick, thaws the command, and the signal ends it |
 | Kernel struct change after an upgrade | The program fails to load, the unit fails, and nothing is gated |
 
-Cost, measured on 2026-12-27 with `kernel.bpf_stats_enabled`: 1.6-1.7 µs per exec outside agent trees, 2.2 µs inside, 0.6-2.6 µs per fork, about 21 µs per candidate exec. Every `node` and `python` exec in an agent tree is stopped and resumed once for classification, about 1 ms.
+Cost, measured on 2026-12-27 with `kernel.bpf_stats_enabled`: 1.6-1.7 µs per exec outside agent trees, 2.2 µs inside, 0.6-2.6 µs per fork, about 21 µs per candidate exec.
 
 ## Scope
 

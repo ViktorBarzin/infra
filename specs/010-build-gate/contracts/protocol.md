@@ -13,4 +13,4 @@ A client that cannot connect within 200 ms treats the gate as down and does noth
 
 ## Journald lines
 
-`build-gate: event=<admit|wait|nested|release|gone|timeout|signalled|resumed-by-other|fail-open|drop> user=<u> pid=<p> wait_s=<n> slot=<n> argv="<first 120 chars>"`. Light results write no line: agents run `node` and `python` constantly, and each line is a write to the slow disk.
+`build-gate: event=<admit|wait|nested|release|gone|timeout|signalled|resumed-by-other|hold-failed|fail-open|drop> user=<u> pid=<p> wait_s=<n> slot=<n> argv="<first 120 chars>"`. Light results write no line: agents run `node` and `python` constantly, and each line is a write to the slow disk.

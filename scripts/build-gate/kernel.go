@@ -368,6 +368,7 @@ func monotonicNow() uint64 {
 // procKernel is the Kernel the daemon runs with.
 type procKernel struct {
 	held, holders, marks, alive *ebpf.Map
+	fz                          freezer
 
 	mu    sync.Mutex
 	fds   map[int]int // pid -> pidfd
@@ -381,7 +382,7 @@ func newProcKernel(objs *gateObjects) (*procKernel, error) {
 		return nil, err
 	}
 	k := &procKernel{held: objs.Held, holders: objs.Holders, marks: objs.Marks, alive: objs.Alive,
-		fds: map[int]int{}, epfd: epfd, exits: make(chan int, 256)}
+		fds: map[int]int{}, epfd: epfd, exits: make(chan int, 256), fz: freezer{root: cgroupRoot}}
 	go k.watchExits()
 	return k, nil
 }
@@ -456,7 +457,9 @@ func (k *procKernel) signal(pid int, sig syscall.Signal) error {
 	return unix.PidfdSendSignal(fd, sig, nil, 0)
 }
 
-func (k *procKernel) Resume(pid int) error                   { return k.signal(pid, unix.SIGCONT) }
+func (k *procKernel) Hold(pid int) error                     { return k.fz.Hold(pid) }
+func (k *procKernel) Held(pid int) bool                      { return k.fz.Held(pid) }
+func (k *procKernel) Resume(pid int) error                   { return k.fz.Resume(pid) }
 func (k *procKernel) Kill(pid int, sig syscall.Signal) error { return k.signal(pid, sig) }
 
 func (k *procKernel) SetJob(pid int, job uint32) error {
@@ -474,6 +477,17 @@ func (k *procKernel) SetCPUs(pid int, cpus []int) error {
 	}
 	if err := unix.SchedSetaffinity(pid, &set); err != nil {
 		return err
+	}
+	// The command ran for a few milliseconds before the daemon saw it, so
+	// it may have threads and children already; sched_setaffinity sets one
+	// thread. Pin every thread below it too.
+	for _, p := range tree(pid) {
+		tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", p))
+		for _, t := range tasks {
+			if tid, err := strconv.Atoi(t.Name()); err == nil && tid != pid {
+				_ = unix.SchedSetaffinity(tid, &set)
+			}
+		}
 	}
 	if k.Exited(pid) {
 		return ErrGone // the pid may have been reused between the check and the call

@@ -72,7 +72,7 @@ No stack imports, recreates or "fixes" these, and no new homelab namespace is na
 - **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
 - **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
 - **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.
-- **`build-gate: waiting, ...`** on a command's stderr (the gate is off since 2026-12-28, infra#359): the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
+- **`build-gate: waiting, ...`** on a command's stderr: the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
 - **`[devvm-io-guard] Stopped ...`** or **`BLOCKED by scan-guard`**: the guard protected etcd's disk. Narrow the path or use the tool the note names; never re-run as is. `docs/architecture/devvm-io-guard.md`.
 
 ## Owner and users

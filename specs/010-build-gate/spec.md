@@ -109,7 +109,7 @@ If the gate's daemon crashes, hangs or dumps core, commands still run. A gate bu
 - The daemon restarts while commands hold slots or wait: the kernel keeps the marks; the waiters are resumed when the old daemon stops and the new one counts them as holders, so for a short time the count may exceed 3.
 - A Gradle daemon keeps the CPUs of the slot whose `./gradlew` started it, so a later `./gradlew` in another slot runs its work on the first slot's CPUs.
 - Known ways out of the gate, all outside an agent's tree by the time the work runs: `ssh localhost`, `systemd-run --user` without `--scope`, a tmux session an agent starts, and `docker run` of a test inside a container.
-- A held job resumed on purpose with `kill -CONT`: it runs, the daemon logs it and counts it as a holder.
+- A held job thawed on purpose (`0` written to its hold's `cgroup.freeze`): it runs, the daemon logs it and counts it as a holder.
 - A person's terminal job is not held and not counted, so the box can briefly run more than 3 heavy jobs; the pressure rule then holds new agent jobs back.
 
 ## Requirements *(mandatory)*
@@ -119,7 +119,7 @@ If the gate's daemon crashes, hangs or dumps core, commands still run. A gate bu
 - **slots.box-limit**: The gate MUST allow at most 3 heavy agent commands to run at once on the devvm, across all users.
 - **slots.user-limit**: While another user has a command waiting, the gate MUST NOT admit a new heavy command for a user who already runs 2; the next free slot goes to the waiting user. While no other user waits, one user MAY use all 3 slots.
 - **slots.no-bypass**: The gate MUST offer no bypass, override variable or priority lane.
-- **slots.cont-counted**: A held command resumed by something other than the gate (`kill -CONT`) MUST be logged with its user and command and counted as a holder until it exits.
+- **slots.cont-counted**: A held command resumed by something other than the gate (a thaw of its hold) MUST be logged with its user and command and counted as a holder until it exits.
 - **slots.pressure-admit-floor**: When no heavy command runs, the gate MUST admit the next one whatever the IO stall. When at least one runs, it MUST admit another only while devvm IO full stall over the last 10 seconds is under 40%, checked at least every second. Running heavy commands are never paused or slowed by this rule.
 - **slots.worker-caps**: The gate MUST cap per-job parallelism for tools that fan out: go at 4 packages at once, vitest and jest at 4 workers, gradle at 4 workers.
 - **slots.free-on-exit**: A slot MUST be freed when its holder exits for any reason, including `kill -9`, within 5 seconds, even if a daemon it started lives on.
@@ -143,10 +143,11 @@ If the gate's daemon crashes, hangs or dumps core, commands still run. A gate bu
 - **safety.fail-open**: If the daemon dies, every command it holds MUST be resumed, and new commands MUST run without waiting.
 - **safety.dead-man**: If the daemon stops answering, new commands MUST stop being held within 5 seconds, and systemd MUST restart it within 30 seconds and resume what it held.
 - **safety.never-blocks-exec**: The gate MUST never hold a program that is not a heavy candidate in an agent's tree, and MUST never hold any program while the daemon dumps core.
+- **safety.job-control**: A held command MUST NOT be seen as stopped by its parent shell, including a shell with job control on: the next step of a command line runs only after the held one ends (infra#359).
 - **safety.signals-work**: A held command MUST end on SIGTERM and SIGKILL within 2 seconds, and on SIGINT unless its parent set SIGINT to be ignored (as a non-interactive shell does for `&` children).
 - **safety.no-disk-stall**: The daemon MUST not stall on disk reads while commands wait on it.
 - **ops.declared**: Every file and unit of the gate MUST be installed by `playbooks/devvm.yml`.
-- **ops.observable**: The gate MUST log each admit, wait, release, timeout, `kill -CONT` resume and fail-open event with user, command and wait time, where the box's existing log shipping picks it up.
+- **ops.observable**: The gate MUST log each admit, wait, release, timeout, resume by others and fail-open event with user, command and wait time, where the box's existing log shipping picks it up.
 
 ### Key Entities
 
@@ -166,7 +167,7 @@ If the gate's daemon crashes, hangs or dumps core, commands still run. A gate bu
 
 ## Assumptions
 
-- All users on the devvm are friends or family and consent; the gate does not defend against a user who sets out to hold slots on purpose, and `kill -CONT` is logged rather than prevented.
+- All users on the devvm are friends or family and consent; the gate does not defend against a user who sets out to hold slots on purpose, and a thaw by hand is logged rather than prevented.
 - The SEV's load shape is representative: heavy commands are the disk load that matters; agents' own startup reads are left to the existing devvm IO guard.
 - iocost, the devvm IO guard and IO fair-share stay as they are; the gate adds admission in front of them and does not replace their emergency actions.
 - 3 slots, the 40% admission threshold and the worker caps of 4 are starting values; each lives in one config value so it can be tuned from measurements. The pressure rule exists because two reviewers showed a fixed count alone cannot hold the stall down when other VMs load the shared host disk; the floor of one job exists because those VMs alone kept the stall at 61% on 2026-12-27 with no agent load, which would have held every agent build.

@@ -3,10 +3,11 @@
 // build-gate's kernel side (specs/010-build-gate/plan.md, "BPF").
 //
 // sched_process_fork copies a task's marks to its child before the child
-// runs. sched_process_exec stops a candidate in an agent tree with SIGSTOP
-// before its first instruction and tells the daemon through the ring buffer.
-// Every failure path holds nothing: a tracing program cannot block exec, and
-// a program it does not stop runs as if the gate were not there.
+// runs. sched_process_exec reports a candidate in an agent tree to the daemon
+// through the ring buffer and records it in the held map until the daemon
+// decides. It stops nothing: the daemon freezes a command that must wait
+// (freezer.go). Until 2026-12-28 this program sent SIGSTOP, which a job-control
+// shell reported as a stopped job (infra#359).
 
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
@@ -19,7 +20,6 @@ char LICENSE[] SEC("license") = "GPL";
 #define NEEDLE_LEN 48
 #define NEEDLES 2
 #define COMM_LEN 16
-#define SIGSTOP 19
 #define DEADMAN_NS (5ULL * 1000000000ULL)
 
 enum root_action {
@@ -294,12 +294,6 @@ int BPF_PROG(gate_exec, struct task_struct *p, pid_t old_pid, struct linux_binpr
 	struct held h = { .start = e->start };
 
 	if (bpf_map_update_elem(&held, &pid, &h, BPF_ANY)) {
-		bpf_ringbuf_discard(e, 0);
-		drop();
-		return 0;
-	}
-	if (bpf_send_signal(SIGSTOP)) {
-		bpf_map_delete_elem(&held, &pid);
 		bpf_ringbuf_discard(e, 0);
 		drop();
 		return 0;

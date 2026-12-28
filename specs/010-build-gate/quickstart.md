@@ -10,7 +10,7 @@ Run on the devvm after the playbook's `--check --diff` and apply. `build-gate st
 6. **Containers** (`gate.containers-skipped`, BPF test 8): an agent's `docker build` with `RUN npm install` and `RUN pytest` takes one slot.
 7. **Free on kill** (`slots.free-on-exit`, BPF test 9): `kill -9` a holder whose Gradle daemon lives on; the slot frees within 5 s.
 8. **Terminals** (`gate.terminals-ungated`): with slots full, `docker build .` typed in a tmux pane, in a T3 terminal, and in a pane of a tmux server an agent started, runs at once and is not in status. `npm --prefix x ci` and `go -C d test` from an agent are held.
-9. **kill -CONT** (`slots.cont-counted`): `kill -CONT` a waiter; it runs, status shows it `resumed-by-other`, journald has the line.
+9. **Thaw by hand** (`slots.cont-counted`): write `0` to a waiter's `build-gate-hold-<pid>/cgroup.freeze`; it runs, status shows it `resumed-by-other`, journald has the line.
 10. **Fail open** (`safety.fail-open`, `safety.dead-man`, BPF tests 1-3, 11): with 5 held, `systemctl kill -s KILL build-gate`: all 5 run, new candidates are not held. `kill -STOP` the daemon: new candidates pass within 5 s, the watchdog restarts it within 30 s. `kill -ABRT` a test instance with cores on: execs everywhere keep working. `release-all` skips a pid whose start time changed.
 11. **Classification parity** (BPF test 10): `build-gate classify` and the hook's `would-wait` agree on every row of classification.md, light rows included.
 12. **Worker caps** (`slots.worker-caps`): an admitted `go test`, vitest, jest and gradle run each use 4 workers: `/proc/<pid>/status` `Cpus_allowed_list` is the slot's 4 CPUs, a Go test prints `runtime.GOMAXPROCS(0)` 4, and the vitest, jest and gradle worker process counts stay at or under 4.

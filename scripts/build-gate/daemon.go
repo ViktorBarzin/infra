@@ -360,8 +360,8 @@ func answer(g *Gate, r request) string {
 }
 
 // releaseAll is `build-gate release-all`, run from ExecStopPost: zero the
-// dead-man stamp so the exec program holds nothing more, then resume every
-// held process whose start time still matches. A heavy one gets a job mark
+// dead-man stamp so the exec program holds nothing more, then thaw every
+// hold (freezer.go). A heavy one gets a job mark
 // and a slotless holders entry, so the next daemon counts it; the held map
 // ends empty (safety.fail-open).
 func releaseAll(pinDir string, log func(string)) error {
@@ -385,7 +385,9 @@ func releaseAll(pinDir string, log func(string)) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	return nil
+	n, err := freezer{root: cgroupRoot}.ThawAll()
+	log(fmt.Sprintf("build-gate: event=fail-open thawed=%d", n))
+	return err
 }
 
 func releaseOne(p *pinnedMaps, e HeldEntry, users userNames, log func(string)) {
@@ -403,7 +405,6 @@ func releaseOne(p *pinnedMaps, e HeldEntry, users userNames, log func(string)) {
 		_ = p.marks.Update(uint32(fd), gateMark{Agent: 1, Job: uint32(e.PID)}, ebpf.UpdateAny)
 		_ = p.holders.Put(uint32(e.PID), holderValue(HolderRecord{Start: e.Start, UID: uid, PGID: st.PGID, Slot: NoSlot}))
 	}
-	_ = unix.PidfdSendSignal(fd, unix.SIGCONT, nil, 0)
 	log(fmt.Sprintf("build-gate: event=fail-open user=%s pid=%d wait_s=0 slot=-1 argv=%q",
 		users.name(uid), e.PID, shortArgv(argv)))
 }

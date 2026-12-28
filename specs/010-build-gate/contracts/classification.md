@@ -28,7 +28,7 @@ Argv rules before matching a row:
 | gradle, gradlew | always | heavy.compilers |
 | everything else | never | heavy.light-passes |
 
-BPF candidates: every comm in the first column, plus `env`. The kernel tests comm only; the daemon's full check decides, and a light result costs one stop and one SIGCONT.
+BPF candidates: every comm in the first column, plus `env`. The kernel tests comm only; the daemon's full check decides, and a light result costs one ring buffer event; the command is never paused.
 
 ## Agent roots
 
