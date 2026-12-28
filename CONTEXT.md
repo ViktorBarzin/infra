@@ -37,7 +37,7 @@ _Avoid_: "workspace" (collides with **Workstation** and with `~/code` as a works
 ### Cluster
 
 **Node**:
-A K8s cluster VM — `k8s-master` (control plane) plus `k8s-node1..5` (workers); `k8s-node6` was decommissioned 2026-07-01. Default reading of the bare word "node" in this repo.
+A K8s cluster VM — `k8s-master` (control plane) plus `k8s-node1..5` (workers); `k8s-node6` no longer exists (last removed 2026-12-28). Default reading of the bare word "node" in this repo.
 _Avoid_: "k8s node" (redundant), "host" (ambiguous).
 
 **PVE node** / **PVE host**:

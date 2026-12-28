@@ -19,11 +19,10 @@ graph TB
         direction TB
         MASTER["VM 200: k8s-master<br/>8c / 16GB<br/>10.0.20.100"]
         NODE1["VM 201: k8s-node1<br/>16c / 40GB<br/>GPU Passthrough<br/>no taint"]
-        NODE2["VM 202: k8s-node2<br/>8c / 32GB"]
-        NODE3["VM 203: k8s-node3<br/>8c / 32GB"]
-        NODE4["VM 204: k8s-node4<br/>8c / 32GB"]
-        NODE5["VM 205: k8s-node5<br/>8c / 32GB"]
-        NODE6["VM 206: k8s-node6<br/>8c / 16GB<br/>Flatcar, OS on SSD"]
+        NODE2["VM 202: k8s-node2<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE3["VM 203: k8s-node3<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE4["VM 204: k8s-node4<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE5["VM 205: k8s-node5<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
     end
 
     subgraph K8s["Kubernetes Cluster v1.34.8"]
@@ -75,13 +74,14 @@ graph TB
 |----|------|-------|-----|---------|------|--------|
 | k8s-master | 200 | 8 | 16GB | vmbr1:vlan20 (10.0.20.100) | Control Plane | `node-role.kubernetes.io/control-plane:NoSchedule` |
 | k8s-node1 | 201 | 16 | 40GB | vmbr1:vlan20 | GPU Worker | none since 2026-12-10 (`null_resource.gpu_node_config` removes any `nvidia.com/gpu` taint from the GPU node) |
-| k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Worker (joined 2026-05-26) | None |
-| k8s-node6 | 206 | 8 | 16GB | vmbr1:vlan20 (10.0.20.106) | Flatcar worker pilot since 2026-12-28: OS on the `ssd` VG, data on `local-lvm` (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`) | None |
+| k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 (10.0.20.102) | Flatcar worker | None |
+| k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 (10.0.20.103) | Flatcar worker | None |
+| k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 (10.0.20.104) | Flatcar worker | None |
+| k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Flatcar worker (joined 2026-05-26) | None |
 
-**Total Cluster Resources**: 64 vCPUs, ~200GB RAM (k8s-node1 16c/40GB, master 16GB, 4 workers at 8c/32GB each, the Flatcar pilot k8s-node6 at 8c/16GB)
+The Flatcar workers keep the OS on the `ssd` VG and image layers and pod data on `local-lvm` (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`).
+
+**Total Cluster Resources**: 56 vCPUs, 184GB RAM (k8s-node1 16c/40GB, master 8c/16GB, 4 workers at 8c/32GB each)
 
 > **All Linux VMs are hand-managed in Proxmox, NOT in Terraform**
 > (decided 2026-05-26, commit 44c3770a). The telmate/proxmox v3.0.2
@@ -149,8 +149,11 @@ graph TB
 > cloud-init template above already captures the bootstrap-
 > reproducibility goal.
 >
-> **Two bpg/proxmox stacks now create VMs, each with a token scoped so it
+> **bpg/proxmox stacks create VMs, each with a token scoped so it
 > cannot reach another VM.** `stacks/opnsense` owns VM 100 (ADR-0038).
+> `stacks/k8s-flatcar-workers` owns the general workers 202-205 through the
+> pool `k8s-flatcar-workers`, so the hand-managed rule above covers the
+> master and the GPU node only.
 > `stacks/devvm` (2026-11-11, `modules/proxmox-devvm`) builds devvm-shaped
 > VMs from the Ubuntu cloud image for drills: cloud-init runs
 > `playbooks/devvm.yml` and the roster provisioner on first boot. Its token
