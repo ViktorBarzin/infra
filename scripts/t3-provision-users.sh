@@ -2813,17 +2813,27 @@ install_mcp_tools() {  # install_mcp_tools USER
   [[ -n "$home" && -d "$home" ]] || return 0
   agent_state_restored "$user" || return 0
   for f in "$home/.claude.json" "$home/.codex/config.toml"; do [[ -f "$f" && ! -L "$f" ]] && cfgs+=("$f"); done
-  (( ${#cfgs[@]} )) || return 0
+  # The shared servers (agent-mcp-<server>@USER, playbooks/devvm.yml) run the
+  # same programs, and the harness configs name only their URL: the user's
+  # settings file for a server (a restored credential file) calls for it.
+  local shared="$home/.config/agents/mcp" ws_env=0 ipam_env=0
+  [[ -f "$shared/google_workspace.env" ]] && ws_env=1
+  [[ -f "$shared/phpipam.env" ]] && ipam_env=1
+  (( ${#cfgs[@]} || ws_env || ipam_env )) || return 0
+  (( ${#cfgs[@]} )) || cfgs=(/dev/null)
   uv="$home/.local/bin/uvx" ipam="$home/.local/share/phpipam-mcp/bin/phpipam-mcp-server"
   local sane=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" LANG=C.UTF-8)
-  local need_uv=0
+  local need_uv=0 need_ipam=0
   [[ ! -x "$uv" ]] && grep -qF '.local/bin/uv' "${cfgs[@]}" 2>/dev/null && need_uv=1
+  [[ ! -x "$ipam" ]] && { (( ipam_env )) || grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; } && need_ipam=1
   # The phpipam venv is made with uv.
-  [[ ! -x "$ipam" && ! -x "$home/.local/bin/uv" ]] && grep -qF '.local/share/phpipam-mcp/' "${cfgs[@]}" 2>/dev/null && need_uv=1
-  # google_workspace: a pinned uv tool, unless uvx already ran it here.
+  (( need_ipam )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
+  # google_workspace: a pinned uv tool, unless uvx already ran it here. The
+  # shared server runs the tool's ~/.local/bin/workspace-mcp, which uvx's
+  # cache does not provide.
   local need_ws=0
-  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
-    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null && need_ws=1
+  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && { (( ws_env )) || { grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
+    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null; }; } && need_ws=1
   (( need_ws )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
   if (( need_uv )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install uv $MCP_UV_VERSION -> $user ~/.local/bin"
@@ -2849,7 +2859,7 @@ install_mcp_tools() {  # install_mcp_tools USER
       log "WARN: could not install workspace-mcp for $user (google_workspace will resolve the newest release on its first start)"
     fi
   fi
-  if [[ ! -x "$ipam" ]] && grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; then
+  if (( need_ipam )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install phpipam-mcp-server $MCP_PHPIPAM_VERSION -> $user ~/.local/share/phpipam-mcp"
     elif runuser -u "$user" -- "${sane[@]}" sh -c 'set -e; v="$HOME/.local/share/phpipam-mcp"
         "$HOME/.local/bin/uv" venv --quiet --allow-existing --python /usr/bin/python3 "$v"
@@ -2857,8 +2867,21 @@ install_mcp_tools() {  # install_mcp_tools USER
         </dev/null >/dev/null 2>&1; then
       log "$user: installed phpipam-mcp-server $MCP_PHPIPAM_VERSION into ~/.local/share/phpipam-mcp for the restored MCP config"
     else
-      log "WARN: could not install phpipam-mcp-server for $user (the Codex phpipam MCP server will not start)"
+      log "WARN: could not install phpipam-mcp-server for $user (the phpipam MCP server will not start)"
     fi
+  fi
+  # The playbook enables the shared servers; on a box whose credentials were
+  # restored after boot their settings files were absent at boot, so start
+  # them now. `start` leaves a running server alone.
+  local units=() s u
+  for s in google_workspace phpipam; do
+    [[ -f "$shared/$s.env" ]] || continue
+    u="agent-mcp-${s//_/-}@$user.service"
+    systemctl is-enabled --quiet "$u" 2>/dev/null && units+=("$u")
+  done
+  if (( ${#units[@]} )); then
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] start ${units[*]}"
+    else systemctl start "${units[@]}" >/dev/null 2>&1 || log "WARN: could not start ${units[*]}"; fi
   fi
   return 0
 }

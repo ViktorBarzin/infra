@@ -14,7 +14,9 @@
 # script through claude_hook_runner.py (scripts/session-viewer, mounted from
 # this ConfigMap), which keeps each recorded LLM call to what is new since the
 # previous step: the plugin as shipped puts the whole conversation so far into
-# every call (store.shared-server). uv fetches the langfuse release the
+# every call (store.shared-server). The runner also keeps each session's
+# plugin state in a folder of its own under ~/.claude/state/langfuse/; here
+# that is the claude-home emptyDir, so it goes with the pod. uv fetches the langfuse release the
 # plugin's `langfuse>=4.7,<5` resolved to at that commit, once per pod into
 # ~/.cache/uv, with UV_EXCLUDE_NEWER as a second fence, so a new or hijacked
 # OpenTelemetry release never reaches these pods. Bump the commit, its sha256,

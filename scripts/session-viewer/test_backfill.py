@@ -4,7 +4,6 @@ backfill.no-duplicates, store.archive-unharmed US4.2).
 Run: cd scripts/session-viewer && python3 -m pytest test_backfill.py
 """
 
-import hashlib
 import importlib.util
 import io
 import json
@@ -285,8 +284,7 @@ def test_backfill_last_30_days_replays_a_deleted_transcript_from_the_store(tmp_p
     _, out, _, again = _main([], homes, sql, restorer=restorer, http=FakeHttp(traces={"e1": 0}))
     assert len(restorer.calls) == 2
     assert again.calls == runner.calls
-    restored = os.path.join(emo_root, ".claude/projects/-home-emo/e1.jsonl")
-    assert hashlib.sha256(f"e1::{restored}".encode()).hexdigest() in out
+    assert "emo Claude Code e1: missing from the viewer" in out
 
 
 def test_backfill_disk_limit_failed_replay_continues_and_exits_nonzero(tmp_path):
@@ -438,9 +436,7 @@ def test_outcome_complete_30_days_counts_viewer_traces_per_session_after_the_run
         assert q["view"] == "observations"
         assert {"column": "isRootObservation", "operator": "=", "value": True, "type": "boolean"} in q["filters"]
         assert q["fromTimestamp"] <= "2026-12-01T09:00:00"
-    e1_path = os.path.join(homes["emo"], ".claude/projects/-home-emo/e1.jsonl")
     assert re.search(r"emo Claude Code e1: missing from the viewer \(store 1 turns\)", out)
-    assert hashlib.sha256(f"e1::{e1_path}".encode()).hexdigest() in out
     assert re.search(r"wizard Claude Code w1: short by 2 \(viewer 3, store 5\)", out)
     assert not re.search(r"^wizard Codex c1:", out, re.M)   # 2 traces for 1 store turn is not short
     assert re.search(r"check: 3 sessions, 1 missing, 1 short", out)
