@@ -19,6 +19,7 @@ A failed job is the workflow's own business: its notify step reports it.
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -42,6 +43,15 @@ POLL_SECONDS = 10
 ASSIGN_SECONDS = 60
 # The runner prints this line when GitHub hands it a job.
 ASSIGNED_MARK = "Running job:"
+# The base image sets ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1, so the runner and
+# its worker write their trace to stdout rather than to _diag files on disk.
+# Woodpecker stores every line we echo, and the INFO trace was 10,272 of the
+# 10,586 lines of one tatkovagradina job (pipeline 8922), most of them
+# ActionManifestManagerLegacy dumps. So INFO (and VERB) trace lines are read
+# but not echoed; WARN and ERR trace lines and the runner's console lines
+# (job assigned, job result) still are. The job's own step output is on
+# GitHub, as for any runner.
+QUIET_TRACE = re.compile(r"^\[(RUNNER|WORKER) \S+ \S+ (INFO|VERB) ")
 # Woodpecker kills this pipeline, and the job its runner is running, at the
 # infra repo's timeout: 60 minutes on repo 1, a repo setting outside
 # Terraform. A job may run for JOB_SECONDS, the timeout-minutes of the build
@@ -143,7 +153,8 @@ def run_one_job(repo, token):
 
     def pump():
         for line in proc.stdout:
-            print(line, end="", flush=True)
+            if not QUIET_TRACE.match(line):
+                print(line, end="", flush=True)
             lines.put(line)
 
     reader = threading.Thread(target=pump, daemon=True)
