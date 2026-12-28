@@ -935,8 +935,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # upstreams, and it logs "failover: ...". Household DNS keeps
               # working without ad blocking or the per-device query log; the
               # watchdog logs "failback: ..." once AGH answers again. While the
-              # failover lasts, provision.sh's hourly run also prints a WARNING
-              # (RouterProvisionWarnings). Tested 2026-12-26 by stopping AGH.
+              # failover lasts, a router apply also prints a WARNING. Tested
+              # 2026-12-26 by stopping AGH.
               alert  = "FlintDnsFailover"
               expr   = "sum by (host) (count_over_time({job=\"syslog\", host=\"flint-sofia\", app=\"sofia-agh-watchdog\"} |~ \"^failover: \" [15m])) > 0"
               for    = "0s"

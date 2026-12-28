@@ -955,6 +955,26 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// 2026-12-28 (Router apply, GLOSSARY.md): router config reaches the
+			// routers only by hand; the hourly pipeline is gone.
+			Intent:  "apply the repo's router configuration to the Sofia or London router (provision.sh, site-agent release)",
+			Use:     "homelab router apply <sofia|london|all>",
+			Instead: "running scripts/sofia-flint/provision.sh or scripts/london-flint/provision.sh from a worktree, or waiting for CI (nothing applies router config on a schedule)",
+			Synonyms: []string{"router", "flint", "flint 4", "flint 2", "gl.inet", "openwrt", "provision", "provision.sh",
+				"router config", "router configuration", "site-agent", "home router", "sofia router", "london router",
+				"192.168.1.1", "10.3.2.6", "firmware upgrade"},
+			Unless: []string{"reboot", "wifi password"},
+			Detail: []string{
+				"Claims host:flint-sofia / host:flint-london, clones infra master into a temp dir and runs the site's",
+				"        provision.sh with your Vault token and SSH key (admins only: it reads secret/viktor), then lists",
+				"        every changed: and WARNING line. A failed site does not stop the next; any failure exits non-zero.",
+				"No --check: the scripts have no dry-run mode. Read the diff of scripts/sofia-flint, scripts/london-flint",
+				"        and scripts/site-agent since the last apply to know what a run will change.",
+				"Run it after landing a change to those scripts and after a router firmware upgrade or reset.",
+				"Docs: docs/architecture/networking.md (Sofia), docs/architecture/london-site.md, docs/runbooks/site-agent.md.",
+			},
+		},
+		{
 			// Spec 009 (docs.how): the service graph answers "what depends on X"
 			// across config edges and observed traffic in one call.
 			Intent:  "see what depends on a service: its dependents and blast radius",

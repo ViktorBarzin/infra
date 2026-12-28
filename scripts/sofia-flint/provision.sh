@@ -9,20 +9,22 @@
 # watchdog, the IPv4 port forwards (ADR-0049), the break-glass WireGuard
 # (docs/runbooks/breakglass-ssh.md), the router on the tailscale.com tailnet
 # (sofia-tailscale, docs/runbooks/breakglass-host.md), the backup WAN through
-# rpi-sofia (secondwan on VLAN 40) and the SSH keys of CI, the break-glass
-# host and four restricted readers.
+# rpi-sofia (secondwan on VLAN 40) and the SSH keys of the break-glass host
+# and four restricted readers.
 #
-# CI runs it every hour and after every push that changes a file it installs
-# (.woodpecker/router-provision.yml), so a GL firmware upgrade or a reset is
-# repaired within the hour. It is idempotent: a run with nothing to repair
+# Nothing runs it on a schedule (Router apply, GLOSSARY.md): an admin runs it
+# from the devvm after landing a change to a file it installs, and after a GL
+# firmware upgrade or a reset, with
+#
+#   homelab router apply sofia
+#
+# which runs this file from a fresh clone of infra master with the caller's
+# Vault token and SSH key. It is idempotent: a run with nothing to repair
 # changes nothing and prints its checks. Each line that reports a repair
-# starts with "changed:"; on an hourly run such a line means something on the
-# router had moved, and CI raises RouterProvisionReverted. An upgrade drops
-# opkg packages and /etc/rc.d boot links; sysupgrade.conf keeps the files
-# listed here, and sofia-ipv6 reinstalls kmod-sit by itself, so the tunnel
-# comes back even before this runs again. By hand, from the devvm:
-#
-#   scripts/sofia-flint/provision.sh
+# starts with "changed:". An upgrade drops opkg packages and /etc/rc.d boot
+# links; sysupgrade.conf keeps the files listed here, and sofia-ipv6
+# reinstalls kmod-sit by itself, so the tunnel comes back before anyone runs
+# this again.
 #
 # A setting that a web UI can hold lives in that UI, and this script only
 # checks it (docs/plans/2026-12-18-sofia-flint-settings-in-ui.md):
@@ -51,11 +53,17 @@ ROUTER=${ROUTER:-root@192.168.1.1}
 # The transit link (ADR-0049): a second subnet on the untagged home LAN segment.
 TRANSIT_OPNSENSE=172.31.255.2
 
-# One run at a time: CI's hourly run, a run after a push and one by hand would
-# otherwise share the files in the router's /tmp. A lock older than 15
-# minutes is left over from a run that died.
-ssh -o BatchMode=yes "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' ||
-	{ echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0; }
+# One run at a time: two runs would otherwise share the files in the router's
+# /tmp. A lock older than 15 minutes is left over from a run that died. mkdir
+# exits 1 on a held lock; ssh exits 255 when it cannot reach the router, which
+# is a failure, not a skip.
+rc=0
+ssh -o BatchMode=yes "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' || rc=$?
+case $rc in
+0) ;;
+1) echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0 ;;
+*) echo "ERROR: cannot reach $ROUTER over SSH (exit $rc)" >&2; exit "$rc" ;;
+esac
 trap 'ssh -o BatchMode=yes "$ROUTER" rmdir /tmp/provision.lock' EXIT
 
 # The weekly config backup (scripts/router-config-backup.sh on the PVE host)
@@ -106,12 +114,6 @@ printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no
 breakglass_pub=$(vault kv get -field=router_root_ssh_public_key secret/breakglass | cut -d' ' -f1,2)
 printf '%s breakglass-host->sofia-router-root\n' "$breakglass_pub" |
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-breakglass"
-
-# CI's hourly run of this script (.woodpecker/router-provision.yml) logs in
-# as root with its own key. The private half lives in Vault
-# secret/woodpecker/router_provision_ssh_key; the public half comes from there.
-vault kv get -field=public_key secret/woodpecker/router_provision_ssh_key |
-	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-ci"
 
 # Break-glass WireGuard (docs/runbooks/breakglass-ssh.md, "Break-glass
 # WireGuard on the Flint"): the Flint's private key and each peer's public key
@@ -196,8 +198,13 @@ pin_key 'netsec-agh@k8s' "$(cat /tmp/sofia-key-netsec)"
 rm -f /tmp/sofia-key-netsec
 pin_key 'breakglass-host->sofia-router-root' "$(cat /tmp/sofia-key-breakglass)"
 rm -f /tmp/sofia-key-breakglass
-pin_key 'router-provision@ci' "$(cat /tmp/sofia-key-ci)"
-rm -f /tmp/sofia-key-ci
+# CI's key, router-provision@ci, went with the hourly CI run of this script
+# on 2026-12-28; nothing logs in with it any more.
+if grep -qF 'router-provision@ci' "$keys"; then
+	grep -vF 'router-provision@ci' "$keys" >"$keys.new" || true
+	chmod 600 "$keys.new" && mv "$keys.new" "$keys"
+	echo "changed: key router-provision@ci removed"
+fi
 
 # install SRC DEST [MODE]: move SRC into place if it differs, keep DEST over
 # upgrades. MODE defaults to 755. installed lists what changed, so only those

@@ -38,7 +38,7 @@ Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10
 | LuCI | GL UI → SYSTEM → Advanced Settings → Go To LuCI, which opens `https://192.168.8.1:8443/cgi-bin/luci` (uhttpd). On the GL server, port 443, LuCI pages load but stay at "Loading view…": GL redirects `/ubus` |
 | admin password | Vaultwarden item `london.viktorbarzin.me` (user `root`) |
 | APIs | GL JSON-RPC `POST /rpc` (challenge, login, call); OpenWrt ubus at `http://10.3.2.6:8080/ubus` (session.login as root) |
-| SSH | `ssh root@10.3.2.6`, read-only diagnostics only. With the tunnel down: `ssh -o HostKeyAlias=10.3.2.6 root@2a01:4b00:ab23:1200::1` from the devvm (IPv6), same host key. Keys only: the list is in LuCI → System → Administration → SSH-Keys, and a machine missing from it cannot log in. `provision.sh` and the hourly pfSense check need the `devvm` and `pfsense` keys, and CI's hourly provision run needs `router-provision@ci` (private half in Vault `secret/woodpecker/router_provision_ssh_key`, added 2026-12-19) |
+| SSH | `ssh root@10.3.2.6`, read-only diagnostics only. With the tunnel down: `ssh -o HostKeyAlias=10.3.2.6 root@2a01:4b00:ab23:1200::1` from the devvm (IPv6), same host key. Keys only: the list is in LuCI → System → Administration → SSH-Keys, and a machine missing from it cannot log in. `provision.sh` (run as `homelab router apply london`) and the hourly pfSense check need the `devvm` and `pfsense` keys. CI holds no key to this router |
 
 Settings are made in the GL UI or LuCI, and the "UI" column of [Intended
 settings](#intended-settings) names the page for each. `scripts/london-flint/provision.sh`
@@ -47,10 +47,11 @@ does not set them (since 2026-12-05, Viktor): it installs our own code over SSH
 upgrade](#after-a-firmware-upgrade)) and sets only the two settings with no page
 in either UI, marked "`provision.sh`" below. For the UI settings it prints a
 `WARNING` line when one differs from this table, and carries on.
-CI runs it every hour and after each change to its files
-(`.woodpecker/router-provision.yml`, since 2026-12-19). A repair prints a
-`changed:` line; on an hourly run that raises `RouterProvisionReverted`, and a
-warning that lasts two hours raises `RouterProvisionWarnings`.
+Nothing runs it on a schedule (Router apply, GLOSSARY.md): an admin runs
+`homelab router apply london` from the devvm after landing a change to its
+files and after a firmware upgrade. The verb runs it from a fresh clone of
+infra master and ends with every repair (`changed:`) and `WARNING` line; a
+run that stops part-way raises `RouterProvisionFailing` after an hour.
 
 Firmware 4.11 answers 403 on the admin page to any request whose Host header is
 not `localhost` or one of the router's own addresses (DNS-rebinding protection,
@@ -493,13 +494,11 @@ TCP); earlier router lines in Loki are a sample.
 A GL firmware upgrade keeps most UCI settings (everything in the Intended
 settings table survived 4.9.1 → 4.11.0; 4.11.3 turned the tunnel masquerade
 back on) but removes every package installed with opkg.
-On 2026-10-02 that took out the node exporter and the drop probe. CI's hourly
-run (`.woodpecker/router-provision.yml`) reinstalls everything within the hour
-and raises `RouterProvisionReverted` with what it put back. To do it at once,
-run it from the devvm:
+On 2026-10-02 that took out the node exporter and the drop probe. Nothing
+puts them back until someone runs, from the devvm:
 
 ```sh
-scripts/london-flint/provision.sh
+homelab router apply london
 ```
 
 It builds the probe package, installs whatever is missing, sets the exporter to
