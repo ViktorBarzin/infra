@@ -136,7 +136,7 @@ Viktor invites a household member, who then keeps a wardrobe of their own.
 
 ## Assumptions
 
-- claude-agent-service is metered at about $0.05 per call on the agent pool's seat. Tagging one item makes 2 calls, the tags and then a description, so about $0.10 per item or about $19 to catalogue 200 items; a suggestion is one call. A failing item costs at most 9 calls. Viktor first accepted about $10 for 200 items, which assumed one call per item; the 2-call figure needs his confirmation before the first apply.
+- claude-agent-service is metered at about $0.05 per call on the agent pool's seat. Tagging one item makes 2 calls, the tags and then a description, so about $0.10 per item or about $19 to catalogue 200 items; a suggestion is one call. A failing item costs at most 9 calls. Viktor accepted this 2-call cost on 2026-12-28.
 - The wardrobe is the unmodified open-source Wardrowbe app. Features it lacks, such as virtual try-on, are out of scope.
 - Household accounts are the existing Authentik accounts. No separate sign-up exists.
 - Weather comes from a free public weather service that needs no key.
