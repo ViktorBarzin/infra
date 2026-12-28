@@ -55,6 +55,7 @@ ssh root@192.168.1.127 'mkdir -p /srv/nfs/<app> && chown 10001:10001 /srv/nfs/<a
 | `reels-data` (renders, audio)  | `/srv/nfs/reels` (10001:10001, 750) | `stacks/reels/`     |
 | `listmonk-uploads` (newsletter media) | `/srv/nfs/listmonk-tatkovagradina` (root, 755) | `stacks/tatkovagradina/` |
 | `<name>-data` per immich-memories instance (films, models) | `/srv/nfs/<name>` with `output/`, `models/` (1000:1000, 750) | `stacks/immich-memories/` |
+| `wardrobe-uploads` (photos, cut-outs, thumbnails) | `/srv/nfs/wardrobe` (1000:1000, 750) | `stacks/wardrobe/` |
 
 Use `grep -rn 'nfs_volume' infra/stacks/` to find all active consumers.
 

@@ -136,6 +136,10 @@ locals {
     # runs the Prisma migrations at start. Session data lives in ClickHouse,
     # not here.
     langfuse = {}
+    # Wardrobe (stacks/wardrobe, specs/013-wardrobe): Wardrowbe's items,
+    # outfits and families. The backend pod's `migrate` init container runs
+    # alembic upgrade head before the new code starts.
+    wardrobe = {}
   }
 
   # Per-database parameter defaults: ALTER DATABASE <db> SET <parameter> =

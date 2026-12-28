@@ -342,6 +342,13 @@
       groupName: "vault",
       groupSlug: "vault",
     },
+    {
+      description: "Wardrowbe backend and frontend (stacks/wardrobe) are one image name with <version>-backend and <version>-frontend tags; Docker versioning reads the suffix as the compatibility, and the group lands both as one commit so the two never run different releases",
+      matchPackageNames: ["ghcr.io/anyesh/wardrowbe"],
+      matchDatasources: ["docker"],
+      groupName: "wardrowbe",
+      groupSlug: "wardrowbe",
+    },
 
     // ---- Stepping: one hop per major/minor where upstream requires it ----
     {

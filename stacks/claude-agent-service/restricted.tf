@@ -17,7 +17,7 @@
 # takes admin_api_token, which only its own callers hold.
 #
 # Callers here: beads, ebooks, payslip-ingest, recruiter-responder, reels,
-# tripit. The main pod keeps the fixer, its
+# tripit, wardrobe (photo tagging and outfit suggestions). The main pod keeps the fixer, its
 # webhook receiver, tv's intake and fixers, and nextcloud-todos-exec.
 
 locals {

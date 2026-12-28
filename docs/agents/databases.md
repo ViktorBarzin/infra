@@ -142,16 +142,13 @@ One MySQL server serves every MySQL tenant: two live schemas (uptimekuma and php
 
 There is no rollback copy: the 8.4.8 StatefulSet `mysql-standalone` and its PVC were deleted on 2026-12-26, so going back means restoring the nightly per-database dumps. Restores: `docs/runbooks/restore-mysql.md`. Major upgrades: `docs/runbooks/mysql-major-upgrade.md`.
 
-## Redis Service Naming (read before wiring a new consumer)
+## Redis endpoints (read before wiring a new consumer)
 
-The Redis stack (`stacks/redis/`) exposes three distinct entry points. Pick the one that matches the client's connection pattern — the wrong one causes READONLY errors or silent connection drops.
+The Redis stack (`stacks/redis/`) runs one standalone pod, `redis-v2-0` (StatefulSet `redis-v2`), with no Sentinel, HAProxy or replicas (`docs/architecture/databases.md`, "Why standalone").
 
-| Endpoint | Port(s) | Use for | Backed by |
-|----------|---------|---------|-----------|
-| `redis-master.redis.svc.cluster.local` | 6379 (redis), 26379 (sentinel) | **Default for new services.** Write-safe — HAProxy health-checks nodes and routes only to the current master. Matches `var.redis_host`. | `kubernetes_service.redis_master` → HAProxy → Bitnami StatefulSet |
-| `redis-node-{0,1,2}.redis-headless.redis.svc.cluster.local` | 26379 | **Long-lived connections (PUBSUB, BLPOP, MONITOR, Sidekiq).** Use a sentinel-aware client with master name `mymaster`. Example: `stacks/nextcloud/chart_values.yaml:32-54`. | Bitnami-created headless service → pod DNS |
-| `redis.redis.svc.cluster.local` | 6379 | **Do NOT use.** Helm chart's default service — selector patched by `null_resource.patch_redis_service` to match `redis-haproxy`, so today it behaves like `redis-master`. This patch is load-bearing but temporary; consumers hard-coded on this name are tracked in a beads follow-up (T0). | Bitnami chart (patched) |
+| Endpoint | Port(s) | Use for |
+|----------|---------|---------|
+| `redis-master.redis.svc.cluster.local` | 6379 | **Every client.** Selects the one pod (`app=redis-v2`). Matches `var.redis_host`. Long-lived connections (pub/sub, blocking pops, Sidekiq) work on it too: no proxy sits in between to close idle connections |
+| `redis-v2-headless.redis.svc.cluster.local` | 6379, 9121 | The StatefulSet's headless Service; not for clients |
 
-**HAProxy's `timeout client 30s` closes idle raw Redis connections** — any client that holds a connection open for pub/sub, blocking commands, or replication streams MUST use the sentinel path. Uptime Kuma's Redis monitor hit this limit and had to be re-pointed at the sentinel endpoint (see memory id=748).
-
-**When onboarding a new service:** start from `redis-master.redis.svc.cluster.local:6379` via `var.redis_host`. Only reach for sentinel discovery if the client library supports it natively (ioredis, redis-py Sentinel, go-redis FailoverClient, Sidekiq `sentinels` array) AND the workload uses long-lived connections.
+**When onboarding a new service:** use `var.redis_host` on port 6379 with a named ACL user and a db of its own (`docs/runbooks/redis-acl.md`; the db table in `docs/architecture/databases.md`), and add the namespace to `local.redis_client_namespaces` in `stacks/redis/modules/redis/main.tf`.

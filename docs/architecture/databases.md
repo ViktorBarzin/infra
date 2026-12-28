@@ -29,7 +29,7 @@ graph TB
     end
 
     subgraph Redis
-        A1 --> RED[Redis<br/>redis.redis.svc.cluster.local]
+        A1 --> RED[Redis<br/>redis-master.redis.svc.cluster.local]
     end
 
     subgraph Vault
@@ -59,7 +59,7 @@ graph TB
 |---------|----------|-------|
 | PostgreSQL (primary) | `pg-cluster-rw.dbaas.svc.cluster.local` | `postgresql_host` in `config.tfvars`. CoreDNS answers it with the primary of `var.pg_active_cluster` |
 | MySQL | `mysql.dbaas.svc.cluster.local` | Selects the pod named by `local.mysql_active` (`mysql-v26` since 2026-10-15) |
-| Redis | `redis.redis.svc.cluster.local` | Shared instance |
+| Redis | `redis-master.redis.svc.cluster.local` | `redis_host` in `config.tfvars`. Selects the one pod `redis-v2-0` |
 | PostgreSQL (compat) | `postgresql.dbaas.svc.cluster.local` | Compatibility service, selects the primary of `var.pg_active_cluster` |
 
 ## How It Works
@@ -128,25 +128,45 @@ Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, f
 
 ### Redis
 
-Single **standalone** instance shared by all consumers. Live client census (2026-08-16, `CLIENT LIST` peer IPs resolved against the cluster): Immich (`immich_bull:*` BullMQ job hashes on db0), Dawarich Sidekiq (db1) + ActionCable (db2), paperless-ngx and realestate-crawler (Celery brokers on db0 — both carry in-flight unacked tasks), AFFiNE (`affine_job:*` on db4), trading-bot (Redis Streams consumer groups on db4), Nextcloud (distributed cache + file locking), postiz, and the 7 Anubis PoW deployments (challenge state on db5–12, all TTL'd). **This is not a pure cache** — db0/db1/db4 carry TTL-less queue and stream state, so persistence must stay on. Clients talk to `redis-master.redis.svc.cluster.local:6379`, which now selects the single redis pod directly. **No Sentinel, no HAProxy, no replicas** — reverted from 3-node HA on 2026-05-30 (see "Why standalone" below).
+Single **standalone** instance shared by all consumers. Clients talk to `redis-master.redis.svc.cluster.local:6379` (`var.redis_host`), which selects the single redis pod directly. **No Sentinel, no HAProxy, no replicas**: reverted from 3-node HA on 2026-05-30 (see "Why standalone" below). **This is not a pure cache**: db 0, 1, 4 and 5 carry TTL-less queue, stream and Bayes state, so persistence must stay on.
+
+Each consumer logs in as its own ACL user (`acl_users.json`) and its namespace is on the NetworkPolicy allow-list (`local.redis_client_namespaces`). The instance has 16 dbs. Allocation, from each stack's connection string:
+
+| db | Consumers | State |
+|---|---|---|
+| 0 | Immich (BullMQ `immich_bull:*`), paperless-ngx (Celery broker), Nextcloud (distributed cache and file locking), Dawarich (cache), Rybbit (sessions and counters, on `default`), browser-bridge (`bb:*`), uptime-kuma (monitor) | queues: no TTL |
+| 1 | Dawarich (Sidekiq) | queue: no TTL |
+| 2 | Dawarich (Action Cable), grampsweb (Celery broker and results) | |
+| 3 | Dawarich (Rack::Attack), grampsweb (rate limiter) | |
+| 4 | trading-bot (Redis Streams consumer groups); old `affine_job:*` keys from the removed AFFiNE | streams: no TTL |
+| 5 | mailserver (rspamd Bayes, history, replies) | Bayes tokens: no TTL |
+| 6 | wardrobe (arq queues `arq:tagging`, `arq:images`, caches) | queues |
+| 7-10 | free | |
+| 11 | tv (share registry) | |
+| 12 | tv (channels) | |
+| 13 | turnstile-gate (the shared Anubis challenge store) | TTL'd |
+| 14 | free | |
+| 15 | verify (the redis verify Job's scratch key) | |
+
+A new consumer takes a free db and adds its row here.
 
 **Architecture**:
 
-1 pod in StatefulSet `redis-v2` (`replicas=1`, `podManagementPolicy=Parallel` retained for STS-field immutability), running `redis` + `redis_exporter` containers on `docker.io/library/redis:8.10.2-alpine` (pinned to an immutable tag since 2026-08-16 so a reschedule can never downgrade the binary below the RDB format on the PVC; moved from 8.10.0 to 8.10.2 on 2026-10-10 for the 8.10.1/8.10.2 security fixes). Data on a `proxmox-lvm-encrypted` PVC (`data-redis-v2-0`, 5Gi→20Gi autoresize).
+1 pod in StatefulSet `redis-v2` (`replicas=1`, `podManagementPolicy=Parallel` retained for STS-field immutability), running `redis` + `redis_exporter` containers on an exact `docker.io/library/redis:<version>-alpine` tag (8.12.1 on 2026-12-28; pinned to an immutable tag since 2026-08-16 so a reschedule can never downgrade the binary below the RDB format on the PVC). Data on a `proxmox-lvm-encrypted` PVC (`data-redis-v2-0`, 5Gi→20Gi autoresize).
 
 - `maxmemory=640mb` (83% of the 768Mi pod limit), **`maxmemory-policy=volatile-lru`**. The instance is shared by two workload classes: CACHES (want LRU eviction of disposable keys) and QUEUES (Immich BullMQ `bull:*`, Celery `_kombu:*` — must never be evicted or jobs vanish). `volatile-lru` evicts only keys carrying a TTL (caches set them) and never touches TTL-less keys (queue jobs), serving both correctly in one instance. Backstop: alert `RedisMemoryPressure` at 80% — if it ever fills with non-volatile keys, writes error like `noeviction`.
 - Not every queue user is here: Langfuse (the Session viewer) requires `noeviction` for all its keys, because an evicted key is a lost queue job, so it runs its own Valkey, Deployment `langfuse-valkey` in namespace `langfuse` (`maxmemory 256mb`, `noeviction`, no persistence; `stacks/langfuse`), rather than change this instance's policy for everyone.
 - Persistence: **AOF is the recovery path** (`appendonly=yes`, `appendfsync=everysec`); RDB snapshots are down to a single lazy save point, `save 3600 1` (2026-08-16, was `save 900 1 / 300 100 / 60 10000`). Redis loads from `appendonlydir/` whenever AOF is on and never reads `dump.rdb`, so the old cadence wrote a full dataset copy every ~4 min that nothing read back — measured at ~14.7 GB/day of the 18.3 GB/day (30d avg) this PVC put on the IOPS-bound sdc RAID1. The recovery window is ~1 s (AOF everysec) rather than the ~4 min the RDB cadence delivered. The one save point that remains is deliberate: it keeps `dump.rdb` ≤1 h stale as a fallback for the case where the AOF will not load (see `aof-load-corrupt-tail-max-size` below), and Redis only performs a final blocking SAVE on clean SIGTERM when at least one save point is configured, so each pod roll leaves a fresh dump behind. Explicit `BGSAVE` is unaffected by save points, so the weekly RDB backup below still works. `aof-load-corrupt-tail-max-size=1024` tolerates ≤1KB of AOF tail garbage from an unclean reboot instead of crashlooping; past that the operator boots from `dump.rdb`.
   - The old disk-wear note here (sdb Samsung 850 EVO, <1 GB/day) described the wrong device: this PVC is an LV in VG `pve` on the **sdc HDD RAID1**, and it was writing 18–22 GB/day, not <1 GB/day.
 - Memory `requests=limits=768Mi`. BGSAVE + AOF-rewrite fork can double RSS via COW; `auto-aof-rewrite-percentage=200` + `auto-aof-rewrite-min-size=1gb` (128mb until 2026-12-10, which rewrote the ~43 MB base 64 times a day) keep rewrites to a few a day. The tv app sends ~98% of the AOF bytes, so the AOF grows to ~1 GB between rewrites and a restart replays up to that much.
-- Service `redis-master` (name/DNS unchanged across the HA teardown so no consumer needed editing). It sets `publishNotReadyAddresses: true` (2026-12-14): pod readiness waits for the exporter sidecar too, and on a reschedule its image pull once kept the only endpoint unpublished for 13 min while redis itself was serving. Pinned to an exact version (`docker.io/library/redis:8.10.2-alpine`) that Renovate bumps through the CI rails. Under Keel it was opted out (`keel.sh/policy=never`) after a patch bump to `:8.0.6-alpine` rejected the AOF config and crashed it; the Keel cutover (batch B11, 2026-10-10) removed the opt-out.
+- Service `redis-master` (name/DNS unchanged across the HA teardown so no consumer needed editing). It sets `publishNotReadyAddresses: true` (2026-12-14): pod readiness waits for the exporter sidecar too, and on a reschedule its image pull once kept the only endpoint unpublished for 13 min while redis itself was serving. The image is pinned to an exact version that Renovate bumps through the CI rails. Under Keel it was opted out (`keel.sh/policy=never`) after a patch bump to `:8.0.6-alpine` rejected the AOF config and crashed it; the Keel cutover (batch B11, 2026-10-10) removed the opt-out.
 - Weekly RDB backup to NFS (`/srv/nfs/redis-backup/`, Sunday 03:00, 28-day retention, Pushgateway metrics).
 - Auth disabled — NetworkPolicy is the isolation layer. `requirepass` + creds rollout to all clients remains a planned follow-up.
 - **Downtime model**: a single instance means a pod restart (image bump, node drain, OOM) is a few-seconds cluster-wide Redis blip. Explicitly accepted (Viktor, 2026-05-30) as the price of eliminating the HA failure modes below. There is no PDB (a single-replica PDB would only block node drains).
 
 **Access control (B40, phase R1)**: one named ACL user per consumer namespace, plus `acl-admin`, `exporter`, `backup`, `probe` and `verify` (`stacks/redis/modules/redis/acl_users.json`). Passwords are generated by Terraform into Vault `secret/redis/users`; the aclfile `/data/acl/users.acl` on the PVC holds only `#<sha256>` hashes. The `redis-acl-sync` Job applies the users as `acl-admin` over the network (`ACL SETUSER` in one `MULTI`, then `ACL SAVE`), so no second pod mounts the ReadWriteOnce volume, and it fails closed on any broken input. The `redis` apply runs it only when the users, their rules or the Vault password version change; a new or restored volume gets every user from the seed aclfile. The hourly `redis-r3-counter` CronJob counts clients per user for the R4 gate. The `default` user keeps `on nopass ~* &* +@all` until R4, so clients are unchanged; the NetworkPolicy allow-list stays the fence until then. Runbook: `docs/runbooks/redis-acl.md`.
 
-**Observability**: `oliver006/redis_exporter:v1.93.0` sidecar on port 9121, auto-scraped. Alerts: `RedisDown`, `RedisMemoryPressure` (>80%), `RedisEvictions`, `RedisForkLatencyHigh` (`redis_latest_fork_seconds > 0.5`; until 2026-10-10 it queried a metric name the exporter does not publish and could not fire), `RedisAOFRewriteLong`, `RedisBackupStale`, `RedisBackupNeverSucceeded`, `RedisAclSyncFailed`, `RedisAclSyncNeverSucceeded`. (`RedisReplicationLagHigh` + `RedisReplicasMissing` removed with the replicas.)
+**Observability**: `oliver006/redis_exporter` sidecar (v1.100.0 on 2026-12-28) on port 9121, auto-scraped. Alerts: `RedisDown`, `RedisMemoryPressure` (>80%), `RedisEvictions`, `RedisForkLatencyHigh` (`redis_latest_fork_seconds > 0.5`; until 2026-10-10 it queried a metric name the exporter does not publish and could not fire), `RedisAOFRewriteLong`, `RedisBackupStale`, `RedisBackupNeverSucceeded`, `RedisAclSyncFailed`, `RedisAclSyncNeverSucceeded`. (`RedisReplicationLagHigh` + `RedisReplicasMissing` removed with the replicas.)
 
 **Why standalone** — HA Redis caused more outages than it prevented in this homelab. Five incidents: (a) 2026-04-04 service selector routed writes to a replica → `READONLY`; (b) 2026-04-19 AM master OOMKilled during BGSAVE+PSYNC (256Mi too tight); (c) 2026-04-19 PM sentinel quorum drift (2 sentinels, no majority) routed writes to a slave; (d) 2026-04-22 five-factor flap cascade (soft anti-affinity co-located pods + aggressive sentinel/probe timing + HAProxy polling race); (e) **2026-05-30 split-brain** — `redis-v2-0` booted during a network partition, hit the init script's deterministic "pod-0 is bootstrap master" fallback, and became a SECOND master alongside the sentinel-elected `redis-v2-2`; HAProxy's `expect rstring role:master` matched both and round-robined client connections across them, so Immich enqueued BullMQ jobs on one master while its workers blocked-popped on the other → every queue wedged, new-upload thumbnails 404'd cluster-wide. The 3-sentinel design (beads `code-v2b`) was built specifically to prevent split-brain after incident (c), yet the bootstrap fallback manufactured one anyway. Conclusion: for a homelab cache/broker, a single instance with a few-seconds restart blip is strictly simpler and more reliable than chasing Sentinel correctness. Mirrors the MySQL InnoDB-Cluster → standalone reversion (2026-04-16). Post-mortem: `docs/post-mortems/2026-05-30-redis-split-brain.md`.
 
@@ -232,7 +252,7 @@ variable "mysql_host" {
 }
 
 variable "redis_host" {
-  default = "redis.redis.svc.cluster.local"
+  default = "redis-master.redis.svc.cluster.local"
 }
 ```
 
@@ -461,18 +481,11 @@ vault read database/rotate-root/postgres
 
 ### Redis: Out of Memory
 
-**Cause**: No eviction policy configured
+**Cause**: the instance is full of keys without a TTL. `maxmemory-policy volatile-lru` evicts only keys with a TTL, so writes then fail like `noeviction` (alert `RedisMemoryPressure` fires first at 80%).
 
-**Fix**:
+**Fix**: find the db that grew, then raise `maxmemory` and the pod's memory limit together in `stacks/redis/modules/redis/main.tf` and apply `redis`. Never switch to `allkeys-lru`: it evicts queue jobs.
 ```bash
-# Connect to Redis
-kubectl exec -it redis-0 -n redis -- redis-cli
-
-# Set eviction policy
-CONFIG SET maxmemory-policy allkeys-lru
-
-# Persist config
-CONFIG REWRITE
+kubectl -n redis exec redis-v2-0 -c redis -- redis-cli INFO keyspace
 ```
 
 ### App Can't Connect: "Connection refused"

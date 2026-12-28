@@ -26,6 +26,12 @@
       "evidence": "Commit 01002abdc (2026-11-04): after 2026.8.5 migrated the database, the rails revert was undone and the version rolled forward by hand."
     },
     {
+      "app": "wardrowbe",
+      "packages": ["ghcr.io/anyesh/wardrowbe"],
+      "why": "The backend's init container runs 'alembic upgrade head' on every start; the old image then fails with alembic's \"Can't locate revision identified by '<new revision>'\" and wardrobe-backend stays in Init:CrashLoopBackOff.",
+      "evidence": "Alembic refuses a database stamped with a revision missing from its script directory, and upstream's README says to replace the code before migrating so that old code never runs against the migrated database (specs/013-wardrobe/research.md R2). Not yet seen live: added with the stack on 2026-12-28, before its first deploy."
+    },
+    {
       "app": "redis",
       "packages": ["redis", "docker.io/library/redis"],
       "why": "An older Redis cannot read RDB files a newer one wrote, and restarts in a loop.",
