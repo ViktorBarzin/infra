@@ -201,17 +201,32 @@ resource "helm_release" "nextcloud" {
   version         = "9.4.6"
 
   values = [
-    templatefile("${path.module}/chart_values.yaml", { tls_secret_name = var.tls_secret_name, postgresql_host = var.postgresql_host, image_tag = var.nextcloud_image_tag }),
+    templatefile("${path.module}/chart_values.yaml", {
+      tls_secret_name = var.tls_secret_name
+      postgresql_host = var.postgresql_host
+      image_tag       = var.nextcloud_image_tag
+      trusted_domains = concat(["localhost", "nextcloud.viktorbarzin.me"], [for k in keys(local.office_hosts) : "${k}.viktorbarzin.me"])
+      linked_uids     = join(" ", local.office_linked_uids)
+      oidc_client_id     = local.oidc_client_id
+      oidc_discovery_url = local.oidc_discovery_url
+    }),
     # One script as three entrypoint hooks: an image upgrade that stops halfway
     # (probe kill, rollout, node drain, failed migration) is finished on the
     # next container start, and the maintenance flag goes back to what it was
     # before the upgrade. Why and how: the header of files/upgrade-hook.sh.
-    yamlencode({ nextcloud = { hooks = {
-      for hook in ["pre-upgrade", "post-upgrade", "before-starting"] : hook => file("${path.module}/files/upgrade-hook.sh")
-    } } }),
+    # The chart mounts one script per hook, so before-starting is the upgrade
+    # hook followed by office-hooks.sh (the office hosts' Nextcloud settings),
+    # which needs an upgrade that has finished. The entrypoint runs it as
+    # www-data on every start, before Apache; a non-zero exit stops the
+    # container. A change to either file restarts the pod (the chart's
+    # hooks-hash annotation).
+    yamlencode({ nextcloud = { hooks = merge(
+      { for hook in ["pre-upgrade", "post-upgrade"] : hook => file("${path.module}/files/upgrade-hook.sh") },
+      { "before-starting" = "${file("${path.module}/files/upgrade-hook.sh")}\n${file("${path.module}/office-hooks.sh")}" },
+    ) } }),
   ]
   timeout    = 6000
-  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret]
+  depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, kubernetes_secret_v1.oidc]
 }
 
 resource "kubernetes_config_map" "apache_tuning" {
@@ -400,6 +415,184 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
         permanent   = true
       }
     }
+  }
+}
+
+# Office hosts (specs/012-office-hosts): docs.viktorbarzin.me and
+# sheets.viktorbarzin.me are two more names for this same Nextcloud. The bare
+# name creates a blank file and opens it in Euro-Office, /home opens the
+# Nextcloud Office list of that kind, and every other path is plain Nextcloud
+# on that host. nextcloud.viktorbarzin.me keeps module.ingress unchanged, since
+# sync apps, calendars and contacts use it.
+locals {
+  office_hosts = {
+    docs   = { new_name = "Untitled document.docx", list = "documents" }
+    sheets = { new_name = "Untitled spreadsheet.xlsx", list = "spreadsheets" }
+  }
+  # The Authentik application slug and OAuth2 client id, both "nextcloud".
+  # authentik.tf and the start hook (through the env) read them from here.
+  oidc_client_id     = "nextcloud"
+  oidc_discovery_url = "https://authentik.viktorbarzin.me/application/o/${local.oidc_client_id}/.well-known/openid-configuration"
+
+  # Authentik username -> Nextcloud uid for each person who may sign in with
+  # Authentik. In Vault, not here, so the public repo holds nothing about
+  # the people other than Viktor. Drives the Authentik group and uid claim in
+  # authentik.tf and the Documents folders the start hook makes.
+  linked_accounts = jsondecode(data.vault_kv_secret_v2.nextcloud.data["linked_accounts"])
+  # The uids are Nextcloud account names, not secret; nonsensitive keeps the
+  # Helm values diff readable in a plan.
+  office_linked_uids = nonsensitive(sort(values(local.linked_accounts)))
+}
+
+data "vault_kv_secret_v2" "nextcloud" {
+  mount = "secret"
+  name  = "nextcloud"
+}
+
+module "office_ingress" {
+  source   = "../../modules/kubernetes/ingress_factory"
+  for_each = local.office_hosts
+  # auth = "app": the same Nextcloud as module.ingress; Nextcloud signs people in itself (password or "Log in with Authentik").
+  auth            = "app"
+  dns_type        = "proxied"
+  namespace       = kubernetes_namespace.nextcloud.metadata[0].name
+  name            = "nextcloud-${each.key}"
+  full_host       = "${each.key}.viktorbarzin.me"
+  turnstile       = false
+  tls_secret_name = var.tls_secret_name
+  port            = 8080
+  service_name    = "nextcloud"
+  # The two middlewares of module.ingress, then the /home redirect of
+  # kubernetes_manifest.office_home below. The bare host's redirect is its own
+  # route, kubernetes_manifest.office_new_route.
+  extra_middlewares = [
+    "nextcloud-wellknown-dav@kubernetescrd",
+    "traefik-nextcloud-rate-limit@kubernetescrd",
+    "nextcloud-office-home-${each.key}@kubernetescrd",
+  ]
+  skip_default_rate_limit = true
+  # module.ingress has the one Nextcloud tile.
+  homepage_enabled = false
+}
+
+# Share links on the office hosts get the same Turnstile gate as on the main
+# host (module.ingress_shares). A link made on docs. carries docs.
+module "office_ingress_shares" {
+  source   = "../../modules/kubernetes/ingress_factory"
+  for_each = local.office_hosts
+  # auth = "app": Nextcloud checks the share token itself
+  auth                    = "app"
+  dns_type                = "none" # module.office_ingress owns the record
+  namespace               = kubernetes_namespace.nextcloud.metadata[0].name
+  name                    = "nextcloud-${each.key}-shares"
+  full_host               = "${each.key}.viktorbarzin.me"
+  ingress_path            = ["/s/", "/index.php/s/"]
+  turnstile               = true
+  service_name            = "nextcloud"
+  tls_secret_name         = var.tls_secret_name
+  port                    = 8080
+  extra_middlewares       = ["traefik-nextcloud-rate-limit@kubernetescrd"]
+  skip_default_rate_limit = true
+  homepage_enabled        = false
+  external_monitor        = false
+}
+
+# The bare office host creates a blank file: eurooffice's /new endpoint picks a
+# free name (" (2)", ...) in /Documents and redirects to the editor. Signed
+# out, Nextcloud sends the visitor to its login page first. 302, not 301, so
+# a browser never caches a target that may change.
+resource "kubernetes_manifest" "office_new" {
+  for_each = local.office_hosts
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "office-new-${each.key}"
+      namespace = kubernetes_namespace.nextcloud.metadata[0].name
+    }
+    spec = {
+      redirectRegex = {
+        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/$"
+        replacement = "https://${each.key}.viktorbarzin.me/apps/eurooffice/new?name=${replace(urlencode(each.value.new_name), "+", "%20")}&dir=/Documents"
+        permanent   = false
+      }
+    }
+  }
+}
+
+# Only a navigation from outside Nextcloud (typed, bookmarked, or a link on
+# another site) takes the new-file redirect. Nextcloud's own header logo and
+# the "Back to Nextcloud" button on its error pages link to "/", and a click on
+# them sends `Sec-Fetch-Site: same-origin`; those requests miss this route and
+# reach module.office_ingress, where Nextcloud sends "/" to its start page.
+# A browser that sends no Sec-Fetch-Site still gets the redirect. Traefik
+# ranks routers by rule length, so this rule outranks the ingress's
+# Host && PathPrefix(`/`).
+resource "kubernetes_manifest" "office_new_route" {
+  for_each = local.office_hosts
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "nextcloud-${each.key}-new"
+      namespace = kubernetes_namespace.nextcloud.metadata[0].name
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        match = "Host(`${each.key}.viktorbarzin.me`) && Path(`/`) && !Header(`Sec-Fetch-Site`, `same-origin`)"
+        kind  = "Rule"
+        middlewares = [{
+          name      = "office-new-${each.key}"
+          namespace = kubernetes_namespace.nextcloud.metadata[0].name
+        }]
+        services = [{
+          kind = "TraefikService"
+          name = "noop@internal"
+        }]
+      }]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
+  depends_on = [kubernetes_manifest.office_new]
+}
+
+# /home opens the Nextcloud Office list of that kind of file.
+resource "kubernetes_manifest" "office_home" {
+  for_each = local.office_hosts
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "office-home-${each.key}"
+      namespace = kubernetes_namespace.nextcloud.metadata[0].name
+    }
+    spec = {
+      redirectRegex = {
+        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/home/?$"
+        replacement = "https://${each.key}.viktorbarzin.me/apps/office/${each.value.list}"
+        permanent   = false
+      }
+    }
+  }
+}
+
+# Client secret of the Authentik OAuth2 provider "nextcloud" (authentik.tf).
+# The start hook (office-hooks.sh) writes it into user_oidc from the env.
+resource "random_password" "oidc_client_secret" {
+  length  = 64
+  special = false
+}
+
+resource "kubernetes_secret_v1" "oidc" {
+  metadata {
+    name      = "nextcloud-oidc"
+    namespace = kubernetes_namespace.nextcloud.metadata[0].name
+  }
+  data = {
+    client_secret = random_password.oidc_client_secret.result
   }
 }
 
