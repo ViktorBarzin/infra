@@ -1,6 +1,6 @@
 # Mail Server Architecture
 
-Last updated: 2026-12-28 (send later for me@; Authentication-Results header for mail clients; 2026-12-25: me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
+Last updated: 2026-12-29 (mail failing a domain's DMARC reject or quarantine policy goes to Junk; 2026-12-28: send later for me@; Authentication-Results header for mail clients; 2026-12-25: me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
 
 ## Overview
 
@@ -295,7 +295,7 @@ docker-mailserver ships Fail2ban, but it is explicitly disabled here: `ENABLE_FA
 ### Rspamd
 - Spam filtering with phishing detection and Oletools
 - DKIM signing (selector `mail2026b`, RSA-3072, since 2026-12-06; selector `mail`, RSA-2048, before that, and `mail2026` for a few hours on 2026-12-06). Brevo relays all outbound mail and, with its tracking on, rewrites every body to HTML, so Gmail reports this signature as `body hash did not verify`. DMARC passes on Brevo's own `brevo1`/`brevo2` signatures (RSA-2048, keys held by Brevo). Check the signature on a local copy instead: `rspamc symbols < <message file>` shows `R_DKIM_ALLOW (viktorbarzin.me:s=mail2026b)`. To test signing without sending mail, run in the `docker-mailserver` container: `rspamc --mime -u me@viktorbarzin.me < test.eml > signed.eml`, then `rspamc symbols < signed.eml`
-- DMARC verification on inbound mail
+- DMARC verification on inbound mail. Since 2026-12-29 rspamd follows the sender domain's policy (`override.d/dmarc.conf`, `actions {}`): mail that fails DMARC for a domain publishing `p=reject` or `p=quarantine` gets the `add header` action and Sieve files it into Junk. It is never rejected, because forwarders can break DKIM on real mail. That file repeats DMS's `reporting {}` block, since an override.d file replaces the whole module section; check both with `rspamadm configdump dmarc`
 - `Authentication-Results` header on inbound mail (since 2026-12-28, `override.d/milter_headers.conf`): the DKIM, SPF and DMARC results rspamd computed, for mail clients to show. Thunderbird's DKIM Verifier reads it instead of looking up DNS itself. rspamd removes any `Authentication-Results` header the message arrived with first, so a sender cannot plant one. Mail sent by our own logged-in users gets no such header.
 - DMARC aggregate reports to other domains (`RSPAMD_DMARC_REPORTS=1`, since 2026-12-25): rspamd records the DMARC result of inbound mail in Redis, and a cron job at 00:30 sends the previous day's report to every sending domain whose record has an `rua`. Reports go from `postmaster@viktorbarzin.me` through a loopback-only Postfix service (`127.0.0.1:10026`) and out via Brevo. Bounces from report addresses reach `me@` through the `postmaster@` alias. Preview without sending: `su -s /bin/bash _rspamd -c 'rspamadm dmarc_report -n -v <YYYYMMDD>'` in the `docker-mailserver` container. This sends reports only; our own `_dmarc` record still asks for none
 - Auto-learns from Junk folder movements (`RSPAMD_LEARN=1`)
