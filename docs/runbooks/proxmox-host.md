@@ -201,6 +201,9 @@ Alerts (group "R730 Drives", plus two in "Server Health"):
 | `DiskSmartDriveMissing` | warning | fewer drives answer smartctl than the iDRAC reports |
 | `DiskSmartCollectorStale` | warning | the collector has not run for 2 hours |
 | `DiskSSDWearPace` | warning | at the SSD's 7-day write pace, its remaining rated writes (150 TB total) would run out within 10 years: about 29 GB/day on 2026-11-09 |
+| `DiskSSDVolumeWrites` | warning | one volume on the SSD (VG `ssd`) writes over 20 GB/day (2 h rate) for 6 hours; names the LV |
+| `DiskSSDWearLevelingPace` | warning | at the last 30 days' climb of `Wear_Leveling_Count`, the flash's cycle budget (raw / (1 - normalized/100), 1600 on 2026-12-29) would run out within 10 years |
+| `DiskSSDWearMetricsMissing` | warning | a series the SSD wear rules read is gone for 2 hours, so they cannot fire |
 | `DiskHDDWorkloadAboveRating` | warning | a hard-disk pair's 7-day load per drive (writes + reads/2) is above the 550 TB/yr workload rating |
 | `DiskWorkloadJump` | warning | a hard-disk pair doing over 200 GB/day per drive ran 1.5x its previous 4-week average this week. Backtested over 90 days it would have fired once, for sdc on 2026-10-13..19 |
 | `iDRACStorageUnhealthy` | critical | the iDRAC storage roll-up is not OK: a degraded virtual disk, the PERC or its battery |
@@ -214,7 +217,7 @@ an hour, and a temperature rise within about an hour plus the alert's
 `for`; `FanFailure` and `HighCPUTemperature` react faster to the
 cooling faults that would cause it.
 
-The last three are the wear-pace alerts Viktor asked for on 2026-11-09:
+`DiskSSDWearPace`, `DiskHDDWorkloadAboveRating` and `DiskWorkloadJump` are the wear-pace alerts Viktor asked for on 2026-11-09:
 they catch a workload, possibly one started by accident, that wears a
 drive faster than intended. Hard disks have no write budget the way
 flash does; their wear follows mechanical duty, which Seagate states as
@@ -223,6 +226,38 @@ both the Exos and the 10K drives comes from reseller listings of
 Seagate's spec, not a Seagate datasheet. They read host-side disk
 counters, so they have history from day one, and the SSD rule reads
 the drive's own `Total_LBAs_Written`.
+
+The SSD has three views of its wear, each on its own time scale:
+
+- **Per volume, within about 8 hours**: `DiskSSDVolumeWrites` joins the
+  host's `dm-N` write counters to their LV names
+  (`node_disk_device_mapper_info`). Over the 30 days to 2026-12-29 HA
+  Sofia (`vm-103-disk-0`) wrote a median 10.8 GB/day and never held 20
+  for more than 2.5 hours, and the backtest fires only for the devvm disk
+  that sat on the SSD on 2026-12-17..18 (up to 172 GB/day). A host boot
+  or a VM build renumbers the `dm-N` devices, so a 2-hour window can
+  charge one volume's writes to another; the 6-hour hold rides over it.
+  Flatcar worker OS disks also have the finer `FlatcarWorkerSSDWrites`
+  (`docs/runbooks/flatcar-workers.md`).
+- **Whole drive, over a week**: `DiskSSDWearPace` against the 150 TB
+  rating. A worker build writes about 15 GB, so a rollout of several
+  workers fires it until those days leave the 7-day window.
+- **The flash itself, over a month**: `DiskSSDWearLevelingPace` reads the
+  drive's average erase count, which also counts write amplification.
+  No TRIM reaches the SSD through the PERC, so amplification can grow as
+  the drive fills with blocks it cannot know are free.
+
+`DiskSSDWearMetricsMissing` and `FlatcarWorkerSSDWritesBlind` fire when
+the series these rules read go missing, so a silent rule shows up as an
+alert. A rule reaches a person only after they switch it on at
+https://notify.viktorbarzin.me (`docs/runbooks/notify-pipe.md`).
+
+Writes per SSD volume now:
+
+```promql
+sum by (lv_name) (rate(node_disk_written_bytes_total{job="proxmox-host",device=~"dm-.*"}[6h])
+  * on(device, instance) group_left(lv_name) node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"}) * 86400
+```
 
 No SMART self-tests are scheduled. The drives run their own background
 media scans, the PERC runs patrol reads, and a long test on an Exos
