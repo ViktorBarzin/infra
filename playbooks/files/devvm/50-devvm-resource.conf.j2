@@ -16,7 +16,7 @@
 #
 # MemoryHigh stays infinity even now. A hog plateauing in a high..max band
 # livelocks the entire slice (every ssh/tmux session of that user) instead of
-# dying, and a 4G swap ceiling does not change that: past the ceiling the band
+# dying, and a swap ceiling does not change that: past the ceiling the band
 # is unreclaimable again. Straight-to-OOM at MemoryMax remains the containment
 # (see post-mortem addendum 2026-07-02).
 # MemoryLow is the fairness knob, added 2026-09-12. It is a protected floor:

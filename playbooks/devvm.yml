@@ -177,7 +177,12 @@
     # smaller machine sane, and reproduces 24/6/8 exactly on the real box.
     devvm_user_memory_max: "{{ [24, (ansible_memtotal_mb / 1024 * 0.9) | round | int] | min }}G"
     devvm_pane_memory_max: "{{ [6, (ansible_memtotal_mb / 1024 * 0.2) | round | int] | min }}G"
-    devvm_docker_memory_max: "{{ [8, (ansible_memtotal_mb / 1024 * 0.3) | round | int] | min }}G"
+    # Half the RAM (16G on the 31G box) since 2026-12-29. At min(8G, 30%) the
+    # cap was hit 275,400 times with 3 OOM kills while the box had memory free:
+    # containers evicted each other's files, and idle test databases re-read
+    # their own binaries at 1,000+ pages a second. Half still contains a
+    # runaway container.
+    devvm_docker_memory_max: "{{ (ansible_memtotal_mb / 1024 * 0.5) | round | int }}G"
     # Per-user swap, BOUNDED rather than off (2026-09-02). It was 0 from
     # 2026-06-22, when a user runaway swap-thrashed the throttled virtual disk
     # into an I/O storm and the box had to be hard-killed. Unlimited is what did
@@ -186,7 +191,11 @@
     # from /tmp are charged to a pane and are otherwise unswappable — while
     # capping what one user can push at a disk that is seek-bound and shared
     # (bead code-oflt is still open). The 6G pane cap remains the containment.
-    devvm_user_swap_max: "{{ [4, (ansible_memtotal_mb / 1024 * 0.13) | round | int] | min }}G"
+    # 8G since 2026-12-29 (4G before). wizard's slice sat at 4,087 of 4,096 MB,
+    # so reclaim could not page out idle processes or idle /tmp scratch and
+    # evicted the file cache instead. Most of it lands in zswap (compressed in
+    # RAM, pool up to 20%), not on the disk.
+    devvm_user_swap_max: "{{ [8, (ansible_memtotal_mb / 1024 * 0.26) | round | int] | min }}G"
     # Protected memory floor per user slice (2026-09-12). This is the fairness
     # knob: reclaim leaves a user alone up to here and takes from whoever is
     # above their own floor instead.
@@ -2876,12 +2885,10 @@
         state: stopped
       tags: vm-hardware
 
-    # Claude Code leaves one scratch directory per session under /tmp and never
-    # reaps them. /tmp is a RAM-backed tmpfs here, so that is a slow memory leak:
-    # it reached 8.0G of 8.0G on 2026-09-06 and background commands began failing
-    # with ENOSPC. The reasoning, the measurements and why the age check is
-    # pinned to mtime are in the file itself.
-    - name: Bound the Claude Code scratch retention under /tmp
+    # Claude Code leaves one scratch directory per session under /var/tmp
+    # (CLAUDE_CODE_TMPDIR) and never reaps them. The reasoning and the
+    # measurements are in the file itself.
+    - name: Bound the Claude Code scratch retention under /var/tmp
       ansible.builtin.copy:
         src: files/devvm/claude-scratch.conf
         dest: /etc/tmpfiles.d/claude-scratch.conf
@@ -2889,9 +2896,9 @@
         owner: root
         group: root
 
-    # Bun and Vite fill the /tmp tmpfs with compile caches that tmp.conf's
-    # 10-day rule never ages out, because reading an entry counts as use.
-    # Cloud's round-9 test hit ENOSPC there; the numbers are in the file.
+    # Vite's compile cache grows about 120 MB an hour and its entries are read,
+    # so tmp.conf's 25h rule, which counts reads as use, would keep up to a
+    # day of it. It is the one /tmp path with its own, shorter rule.
     - name: Age build caches under /tmp by modification time
       ansible.builtin.copy:
         src: files/devvm/tmpfiles-build-caches.conf
@@ -2900,39 +2907,28 @@
         owner: root
         group: root
 
-    # Test scratch dirs (mkdtempSync in the tv server tests and others) that
-    # are never removed. About 199,000 of them filled /tmp to 8.0G of 8.0G on
-    # 2026-12-08 and broke every tv land (infra#270). The script says why
-    # this is a script and not a tmpfiles.d rule.
-    - name: Install the /tmp test scratch reaper
-      ansible.builtin.copy:
-        src: files/devvm/tmp-scratch-reaper
-        dest: /usr/local/bin/tmp-scratch-reaper
-        mode: "0755"
-        owner: root
-        group: root
-
-    - name: Install the /tmp test scratch reaper units
-      ansible.builtin.copy:
-        src: "files/devvm/{{ item }}"
-        dest: "/etc/systemd/system/{{ item }}"
-        mode: "0644"
-        owner: root
-        group: root
-      loop:
-        - tmp-scratch-reaper.service
-        - tmp-scratch-reaper.timer
-      notify: reload systemd
-
-    # Skipped under --check for the same reason as the playwright reaper: the
-    # unit does not exist yet on a box this has never been applied to.
-    - name: Enable the /tmp test scratch reaper timer
+    # tmp-scratch-reaper removed 2026-12-29: it aged a hand-kept list of test
+    # scratch prefixes at 6h, and tmp.conf now ages everything in /tmp at 25h,
+    # so every new test's prefix no longer needs its own entry. Idle scratch
+    # younger than that is pushed to zswap (swappiness 100, below). These tasks
+    # remove what it installed; drop them once the box has run them.
+    - name: Stop the retired /tmp test scratch reaper
       ansible.builtin.systemd_service:
         name: tmp-scratch-reaper.timer
-        enabled: true
-        state: started
-        daemon_reload: true
+        enabled: false
+        state: stopped
+      failed_when: false
       when: not ansible_check_mode
+
+    - name: Remove the retired /tmp test scratch reaper
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/tmp-scratch-reaper
+        - /etc/systemd/system/tmp-scratch-reaper.service
+        - /etc/systemd/system/tmp-scratch-reaper.timer
+      notify: reload systemd
 
     # /tmp is swept hourly and everything else daily (2026-12-28). /tmp is
     # RAM, so its sweep costs no disk reads; the drop-in that made the stock

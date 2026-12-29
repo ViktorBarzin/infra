@@ -9,7 +9,7 @@
 # cache cannot use. On 2026-12-29 /tmp/node-compile-cache had grown to 3.2 GB
 # in a day while the devvm's disk sat at 96% IO pressure, and nothing said so.
 # A new cache like it gets an aging rule in tmpfiles-build-caches.conf or
-# tmp-scratch-reaper; this is what tells a person one is needed.
+# a shorter tmpfiles rule; this is what tells a person one is needed.
 #
 # Only entries of DEVVM_TMP_MIN_BYTES (100 MB) or more are written, so the
 # number of series stays small however many entries /tmp holds. du -x stays
