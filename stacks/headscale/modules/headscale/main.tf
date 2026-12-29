@@ -53,11 +53,12 @@ resource "kubernetes_namespace" "headscale" {
 }
 
 module "nfs_data_host" {
-  source     = "../../../../modules/kubernetes/nfs_volume"
-  name       = "headscale-data-host"
-  namespace  = kubernetes_namespace.headscale.metadata[0].name
-  nfs_server = "192.168.1.127"
-  nfs_path   = "/srv/nfs/headscale"
+  source             = "../../../../modules/kubernetes/nfs_volume"
+  name               = "headscale-data-host"
+  namespace          = kubernetes_namespace.headscale.metadata[0].name
+  nfs_server         = "192.168.1.127"
+  nfs_path           = "/srv/nfs/headscale"
+  storage_class_name = "nfs-pve"
 }
 
 resource "kubernetes_persistent_volume_claim" "data_encrypted" {
