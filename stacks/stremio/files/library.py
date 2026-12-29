@@ -169,10 +169,12 @@ def make_handler(root: str, token: str, public_url: str, saves: Saves | None = N
         def log_message(self, fmt: str, *args: object) -> None:  # one line per request, token hidden
             sys.stderr.write("%s %s\n" % (self.command, self.path.replace(token, "<token>")[:200]))
 
-        def send_json(self, data: dict) -> None:
+        def send_json(self, data: dict, no_store: bool = False) -> None:
             body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            if no_store:
+                self.send_header("Cache-Control", "no-store")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -227,7 +229,7 @@ def make_handler(root: str, token: str, public_url: str, saves: Saves | None = N
                 if rest == "end/manifest.json":
                     self.send_json(saves_module.save_manifest(saves.accounts[account]))
                 elif m and STREAM_ID.match(vid):
-                    self.send_json({"streams": saves.rows(account, m.group(1), vid)[1]})
+                    self.send_json({"streams": saves.rows(account, m.group(1), vid, status=False)[1]})
                 else:
                     self.not_found()
                 return
@@ -257,9 +259,10 @@ def make_handler(root: str, token: str, public_url: str, saves: Saves | None = N
                         return
                     imdb = media_id.split(":")[0]
                     found = saves.rows(account, kind, media_id)[0] + rows(root, file_base, kind, media_id, saves.saved_paths(account, imdb))
-                else:
-                    found = rows(root, file_base, kind, media_id)
-                self.send_json({"streams": found})
+                    # The status row tells the state now (rows.state-fresh): Stremio must ask again on each opening.
+                    self.send_json({"streams": found, "cacheMaxAge": 0}, no_store=True)
+                    return
+                self.send_json({"streams": rows(root, file_base, kind, media_id)})
                 return
             m = re.match(r"^file/(tt\d+)/(.+)$", rest)
             if m:

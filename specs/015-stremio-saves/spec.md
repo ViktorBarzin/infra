@@ -107,10 +107,10 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 ### Functional Requirements
 
 - **rows.every-title**: Every film and episode in any Stremio catalog MUST show the save rows on the shared account and on emo's account (emo's through the home-network host).
-- **rows.one-url**: The save row and its later states ("Saving 45%", "Saved") MUST share one URL per account and video, so Continue Watching replays it.
+- **rows.one-url**: The save row and the status row it becomes, while saving and once saved, MUST share one URL per account and video, so Continue Watching replays it.
 - **rows.state-fresh**: The status row MUST be built from the copies' state at the moment Stremio asks for the rows, so each opening of the page shows the current state.
 - **rows.state-playable**: The status row's first line MUST say whether a tap plays now, plays while still saving, or must wait, and for a wait when play can start if that is known.
-- **rows.state-download**: For each copy still downloading, the status row MUST show one line: on our server the downloaded and total size, percent, speed, time left, and connected seeds and peers out of those in the swarm; on Real-Debrid its percent and speed.
+- **rows.state-download**: For each copy still downloading, the status row MUST show its download state: on our server the downloaded and total size, percent, speed, time left, and connected seeds and peers out of those in the swarm; on Real-Debrid its percent and speed.
 - **rows.state-in-order-ready**: For an AlaBala or Internet Archive copy downloading in order, the status row MUST show how many minutes from the start are ready to watch.
 - **rows.state-where**: For a ready copy, the status row MUST say where it plays from and its source; an AlaBala copy still owing seeding MUST also show hours seeded of 72 and its ratio. Other copies show no seeding detail.
 - **rows.state-emo-short**: emo's status row MUST keep two short lines (quality, language and size; then one coloured line) with the state in Bulgarian on the coloured line.
