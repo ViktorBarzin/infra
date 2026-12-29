@@ -46,6 +46,7 @@ viktor/portal-immich-frame
 viktor/priority-pass
 viktor/recruiter-responder
 viktor/stremio-nvenc
+viktor/tasks
 viktor/tatkovagradina
 viktor/telemetry
 viktor/terminal-lobby
