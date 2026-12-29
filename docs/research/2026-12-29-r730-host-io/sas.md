@@ -179,6 +179,8 @@ The 5-minute profile by minute of the hour has a flat median (62-98 ops/s). The 
 - 2: Renovate every 3 hours, `47 */3 * * *` (`stacks/renovate`), not the long-lived pod.
 - 3: Postgres `synchronous_commit=off` cluster-wide, every database, and `wal_writer_delay=1s` (`stacks/dbaas`).
 - 4: Wrongmove image retention once a day at 06:17 UTC instead of hourly, still 1,200 deletes a run (realestate-crawler 0be2eb85, ADR-0009 there). The December backfills' images now take months to age out instead of days.
+- 5: ClickHouse: netsec Vector sinks send every 5 minutes, `netsec.eve` keeps parts under 128 MiB compact (`min_bytes_for_wide_part`), and the Pool usage collector inserts once a minute (infra 31816ff45). Parts written fell from 2,358 to 746 an hour.
+- 6 and 8: Wrongmove night and daily reads (realestate-crawler 3cd6b008, c996c0da, 28fa2833): the card builder no longer rebuilds every live property at 04:20, advert-text reads a stored flag, and sweeps skip unchanged cards. The area_crime "4x" finding was counters from different periods, not a heap path.
 - 7: Redis `appendfsync no` (`stacks/redis`).
 
 Savings are physical sdd ops/s, a day average, unless marked as volume. The shares are of 220.
