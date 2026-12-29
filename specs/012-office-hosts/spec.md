@@ -10,6 +10,8 @@
 
 **Amended**: 2026-12-29, the bare address opens the list of files, as docs.google.com does, and the new-file address moves to /new, as Google's docs.new (Viktor: "let's make it follow google's behavior - docs opens the list of documents, not a new doc"). /home stays a second name for the list.
 
+**Amended**: 2026-12-29, the bare address opens the person's Documents folder in Nextcloud Files instead of the Office list, so each file has the usual menu: rename, move, copy, delete, share, download (Viktor: "can i also have a menu per file so i can do the same things i normally would with files - rename, move, delete etc"; the Office list has no per-file menu).
+
 **Input**: User description: "docs.viktorbarzin.me and sheets.viktorbarzin.me that work like the Google versions, on the household Nextcloud and its office editor."
 
 ## User Scenarios & Testing *(mandatory)*
@@ -34,20 +36,20 @@ A household member types docs.viktorbarzin.me/new (or sheets.viktorbarzin.me/new
 
 ---
 
-### User Story 2 - Find existing documents and spreadsheets (Priority: P1)
+### User Story 2 - Find and manage existing documents and spreadsheets (Priority: P1)
 
-A household member opens docs.viktorbarzin.me (or sheets.viktorbarzin.me) and sees their recent documents (or spreadsheets), with filters for their own files and files shared with them, and opens one to edit.
+A household member opens docs.viktorbarzin.me (or sheets.viktorbarzin.me) and sees the files in their Documents folder, where new documents and spreadsheets go. They open one to edit, or use its menu to rename, move, copy, delete, share or download it.
 
 **Why this priority**: It is what the bare address shows, as on docs.google.com; without a way back to old files the new-file address alone is not usable.
 
-**Independent Test**: Open each bare address signed in; the list shows files of that kind only, and a click opens one in the editor.
+**Independent Test**: Open each bare address signed in; the Documents folder shows, a click opens a file in the editor, and each file's menu offers rename, move or copy, delete, share and download.
 
 **Acceptance Scenarios**:
 
-1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me, **Then** they see the list of their documents with "Create new", "Mine" and "Shared with me".
-2. **Given** a signed-in household member, **When** they open sheets.viktorbarzin.me, **Then** they see the list of their spreadsheets.
-5. **Given** an old bookmark, **When** they open docs.viktorbarzin.me/home, **Then** they see the same list.
-3. **Given** the list, **When** they click a file, **Then** it opens in the editor and the address bar stays on the same office host.
+1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me or sheets.viktorbarzin.me, **Then** they see their Documents folder in Files, with a "New" button that makes a document or spreadsheet.
+2. **Given** a file in the folder, **When** they open its menu, **Then** they can rename, move or copy, delete, share and download it.
+5. **Given** an old bookmark, **When** they open docs.viktorbarzin.me/home, **Then** they see the same folder.
+3. **Given** the folder, **When** they click a file, **Then** it opens in the editor and the address bar stays on the same office host.
 4. **Given** any page of the household Nextcloud on an office host, **When** they click its logo or menu entries, **Then** no new file is created.
 
 ---
@@ -111,8 +113,8 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 - **new.signin-first**: A signed-out visitor to /new on an office host MUST be asked to sign in, and the new file MUST be created only after sign-in.
 - **new.documents-folder**: Each linked account MUST have a Documents folder.
 - **new.no-stray-links**: Following a link inside Nextcloud on an office host, such as the logo or a menu entry, MUST NOT create a file.
-- **list.bare-host**: The bare docs.viktorbarzin.me MUST open the list of documents and the bare sheets.viktorbarzin.me the list of spreadsheets, and MUST NOT create a file.
-- **list.home**: docs.viktorbarzin.me/home MUST open the list of documents and sheets.viktorbarzin.me/home the list of spreadsheets.
+- **list.documents-folder**: The bare docs.viktorbarzin.me and sheets.viktorbarzin.me, and their /home, MUST open the person's Documents folder in Nextcloud Files, and MUST NOT create a file.
+- **list.file-menu**: Each file in that view MUST have a menu with rename, move or copy, delete, share and download.
 - **share.link-carries-host**: A share link made on an office host MUST use that host.
 - **share.edit-without-account**: An edit link MUST let a person without an account open and edit the file on a computer and a phone.
 - **share.bot-check**: Share links on the office hosts MUST have the same bot check as share links on nextcloud.viktorbarzin.me.
