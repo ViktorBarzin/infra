@@ -94,7 +94,7 @@ For a row above that says rebuild.
 6. `ansible-playbook -i playbooks/inventory.ini playbooks/reboot-boot-order.yml`: the new VM has no `startup` order (PVE needs `Sys.Modify` on `/` to set it, which the stack's token lacks). `--check` does not show this: the step that sets it is a command, which check mode skips.
 7. After 10 min, `boot-images-sync` has copied the boot-critical layers (`journalctl -u boot-images-sync`); the next boot starts them from the SSD.
 
-The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
+The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the scheduler places PVC pods on the rebuilt node at once. They cannot start yet. Until `proxmox-csi-plugin-node` runs there, which took about 4 min after registration on k8s-node4, their volumes fail with `FailedAttachVolume ... CSINode <node> does not contain driver csi.proxmox.sinextra.dev`, and the attach retries back off for up to 10 min. After that, the node's empty image cache pulls images one at a time. On the k8s-node4 rebuild (2026-12-29), PVC pods stayed Pending for 20-25 min and fired `PodStuckPending` and `PodsStuckContainerCreating`. Both recovered without action. For 30-40 min after a rebuild, these two alerts on the rebuilt node are expected: check that its `Pulled` events still advance before treating them as broken.
 
 ## Upgrade Kubernetes
 
