@@ -1,13 +1,13 @@
 # Flatcar workers
 
-A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in 30 to 50 s. Ready does not yet mean it takes pods: the node keeps the `node.kubernetes.io/network-unavailable` taint until calico-node is up, and Calico's init containers read their image from the HDD data disk. On a loaded worker with the HDD busy that took 3 min 44 s (k8s-node4, below).
+A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in 30 to 50 s. The node takes pods once calico-node clears the `node.kubernetes.io/network-unavailable` taint. The images a worker needs before that (Calico, kube-proxy, node-local-dns, pause, the CSI node plugins) start from SSD copies of their layers, so the taint cleared 69 s after power-on, against 3 min 44 s with those layers read from the busy HDD (k8s-node4, below).
 
 Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
 | Disk | Storage | Holds |
 |---|---|---|
-| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads in many small pieces: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, the runtime's per-container records |
-| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI binaries and state, Calico's and Alloy's host paths, local-path volumes and CI workspaces |
+| `scsi0`, 30 GB | `ssd` VG (one unmirrored SSD) | What a boot reads in many small pieces: Flatcar (A/B `/usr`), `/etc`, the kubernetes sysext, kubelet state, the runtime's per-container records, `/opt/cni/bin`, and copies of the boot-critical images' layers (`/var/lib/boot-images`) |
+| `scsi1`, 256 GB | `local-lvm` (HDD mirror), 60 MB/s cap | ext4 `kube-data` at `/var/mnt/data`, bind-mounted wherever the node writes (`local.data_binds`): image layers, pulled layers before unpack, containerd's database, emptyDirs, `/var/log`, CNI state, Calico's and Alloy's host paths, local-path volumes and CI workspaces |
 
 The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB). Nothing on the SSD is the only copy of anything: a worker whose SSD fails is rebuilt.
 
@@ -24,10 +24,25 @@ The SSD holds every Flatcar worker's OS, so a worker writes there only what a bo
 - **containerd's database is on the HDD.** It took about 38 KB of writes per transaction (bbolt rewrites each changed page's path to the root), most of what reached the SSD. containerd reads it at start, so `containerd-prefetch` (an `ExecStartPre`) reads it and the snapshotter's database whole first: a few large HDD reads instead of thousands of 4 KiB ones, which is what slowed the Ubuntu nodes' containerd to minutes at a host restart.
 - **The content store is on the HDD too.** Pulled layers land there before unpack. Its ~100 small manifests and configs cost containerd a few hundred small HDD reads at start; reading them first saves nothing. To trade those reads for SSD writes again, drop `containerd-content` from `data_binds`.
 
+- **Boot-critical images** (next section): their layers are copied once per image version, ~1.2 GB for the whole list on 2026-12-29. Calico's images change a few times a year, kube-proxy's (~30 MB) with each Kubernetes patch: about 3-5 GB a year per worker.
+- **`/opt/cni/bin`**: a boot rewrites about 140 MB there. The kubelet's start copies the sysext's CNI plugins in, then calico-node's `install-cni` copies its own over four of them.
 - **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would. `FlatcarWorkerSSDWritesBlind` fires when that rule watches fewer workers than there are Flatcar nodes, for example after a label change in its joins.
 - **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
 - **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./-]`; `bind_unit` escapes `-` as systemd does.
 - **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
+
+## Boot-critical images on the SSD
+
+containerd keeps every image's layers under one snapshotter root on the HDD, and a cold-booted node waits for those it needs first: calico-node's init containers read its image in small pieces at 29-63 ms each on a busy HDD, and the node keeps the `network-unavailable` taint until calico-node runs. Two units copy those layers to the SSD and put them in place before containerd starts:
+
+- **`boot-images-sync`** (timer: 10 min after boot, then hourly). For each image whose reference starts with a prefix in `/etc/boot-images.list` (`local.boot_images`), it asks containerd which overlay directories make up the image (a temporary view snapshot of its chain ID), copies each one not yet copied to `/var/lib/boot-images/layers/<id>`, drops copies no listed image uses, and writes the IDs to `/var/lib/boot-images/layers.list`. If any lookup fails it changes nothing.
+- **`boot-images-bind`** (before `containerd.service`). For each ID in `layers.list` it bind-mounts the copy read-only over `snapshots/<id>/fs`. An overlay mount resolves its lower directories by path, so containers read these layers from the SSD; containerd does not see the difference. A copy whose HDD layer is gone is skipped. It never fails the boot: containerd then reads from the HDD.
+
+A layer stays bound until the next boot. If containerd collects an image whose layer is bound, its removal of that directory fails with a warning in its log; `boot-images-sync` unmounts and drops the copy within the hour, and containerd removes the directory at its next collection.
+
+- **Check**: `systemctl status boot-images-bind` ("N layers mounted from the SSD"), `findmnt -rn -o TARGET | grep -c 'snapshots/.*/fs$'`, `journalctl -u boot-images-sync`.
+- **Add an image**: add its reference prefix to `local.boot_images`. It takes effect at the worker's next rebuild (Ignition).
+- **Turn it off on one node**: `sudo systemctl disable boot-images-bind` and reboot; the layers are read from the HDD again.
 
 ## Build a worker
 
@@ -104,7 +119,7 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 
 ## Measured on k8s-node4, a loaded worker (2026-12-29)
 
-A clean `qm shutdown` and `qm start` with its 83 running pods left on it, as a host restart does.
+A clean `qm shutdown` and `qm start` with its 83 running pods left on it, as a host restart does, before the boot-critical images had SSD copies.
 
 | Event | Time from `qm start` |
 |---|---|
@@ -118,6 +133,18 @@ A clean `qm shutdown` and `qm start` with its 83 running pods left on it, as a h
 | Cluster down to 3 Pending pods, all slow app starts | 5 min 33 s |
 
 The data disk read 4 to 7 MB/s at 29 to 63 ms per read, far under its 60 MB/s cap: seeks on the shared HDD were the limit, with the host's HDD 72 to 79% busy while the cluster restarted the displaced pods. The pods that moved stay where they went (k8s-node2 reached its 110-pod limit, node4 came back with 28); the hourly descheduler spreads them again. The test fires `KubeletRunningContainersDrop` (critical) and `RecentNodeReboot` (info).
+
+The same test with the boot-critical layers on the SSD (a hand-built prototype of `boot-images-sync` and `boot-images-bind`, 37 pods on the node, host HDD 51% busy against 72-79% in the first run):
+
+| Event | Time from `qm start` |
+|---|---|
+| OS booted (kernel 4.9 s, initrd 5.8 s, userspace 11.6 s) | about 22 s after the VM started |
+| Node Ready | 40 s |
+| calico-node init containers (`ebpf-bootstrap` 1 s, `cni-plugins` under 1 s, `install-cni` 2 s) | done at 45 s |
+| `network-unavailable` taint gone, node takes pods | 69 s |
+| Cluster down to 1 Pending pod, a slow app start | 131 s |
+
+In the first 85 s the SSD served 1.24 GB at 0.7 ms per read and the HDD data disk 0.68 GB at 24 ms.
 
 ## Measured on the pilot k8s-node6 (2026-12-28)
 

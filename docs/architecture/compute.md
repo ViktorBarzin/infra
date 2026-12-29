@@ -79,7 +79,7 @@ graph TB
 | k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 (10.0.20.104) | Flatcar worker | None |
 | k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Flatcar worker (joined 2026-05-26) | None |
 
-The Flatcar workers keep the OS on the `ssd` VG and image layers and pod data on `local-lvm` (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`).
+The Flatcar workers keep the OS on the `ssd` VG and image layers and pod data on `local-lvm`, with SSD copies of the layers a worker needs before it takes pods (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`).
 
 **Total Cluster Resources**: 56 vCPUs, 184GB RAM (k8s-node1 16c/40GB, master 8c/16GB, 4 workers at 8c/32GB each)
 

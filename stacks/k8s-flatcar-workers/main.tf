@@ -14,7 +14,7 @@
 #                         wherever the node writes (local.data_binds): image
 #                         layers, container writes, pulled layers before
 #                         unpack, containerd's database (read ahead whole at
-#                         start), emptyDirs, /var/log, CNI binaries and state,
+#                         start), emptyDirs, /var/log, CNI state,
 #                         Calico's and Alloy's paths
 #
 # So the SSD takes writes only when containers start and stop: the runtime's
@@ -238,9 +238,11 @@ locals {
     "kubelet-pods"         = { target = "/var/lib/kubelet/pods", mode = 488 }
     # Pod logs, Calico's own log files, login records.
     "log" = { target = "/var/log", mode = 493 }
-    # The kubelet copies the CNI plugins here at every start, Calico its own
-    # at every calico-node start.
-    "cni-bin"   = { target = "/opt/cni/bin", mode = 493 }
+    # Not /opt/cni/bin: it stays on the SSD. calico-node's install-cni
+    # compares every binary there with its own before calico-node can start,
+    # and the node takes no pods until then. A boot rewrites about 140 MB
+    # there (the kubelet copies the sysext's plugins, Calico its own over
+    # them).
     "cni-state" = { target = "/var/lib/cni", mode = 448 }
     "calico"    = { target = "/var/lib/calico", mode = 493 }
     "alloy"     = { target = "/var/lib/alloy", mode = 493 }
@@ -251,6 +253,23 @@ locals {
     "ci-scratch" = { target = "/opt/ci-scratch", mode = 493 }
   }
   bind_unit = { for dir, b in local.data_binds : dir => "${replace(replace(trimprefix(b.target, "/"), "-", "\\x2d"), "/", "-")}.mount" }
+
+  # Images a worker needs before it takes pods, by reference prefix (tag or
+  # digest). boot-images-sync keeps an SSD copy of their layers and
+  # boot-images-bind mounts it over the HDD paths before containerd starts
+  # (runbook, "Boot-critical images on the SSD"). Calico gates the node: it
+  # keeps the network-unavailable taint until calico-node runs. A copy costs
+  # SSD writes once per image version: ~1.2 GB for this list on 2026-12-29.
+  boot_images = [
+    "quay.io/calico/",
+    "registry.k8s.io/kube-proxy:",
+    "registry.k8s.io/dns/k8s-dns-node-cache:",
+    "registry.k8s.io/pause:",
+    "registry.k8s.io/sig-storage/nfsplugin",
+    "registry.k8s.io/sig-storage/csi-node-driver-registrar",
+    "registry.k8s.io/sig-storage/livenessprobe",
+    "ghcr.io/sergelogvinov/proxmox-csi-node",
+  ]
 
   ssh_keys = [trimspace(module.viktor_ssh_public_key.value)]
   # wizard also takes the upgrade chain's key.
@@ -487,6 +506,21 @@ locals {
             contents = { inline = file("${path.module}/files/containerd-prefetch") }
           },
           {
+            path     = "/opt/bin/boot-images-sync"
+            mode     = 493
+            contents = { inline = file("${path.module}/files/boot-images-sync") }
+          },
+          {
+            path     = "/opt/bin/boot-images-bind"
+            mode     = 493
+            contents = { inline = file("${path.module}/files/boot-images-bind") }
+          },
+          {
+            path     = "/etc/boot-images.list"
+            mode     = 420
+            contents = { inline = "${join("\n", local.boot_images)}\n" }
+          },
+          {
             # A whole file: Flatcar's containerd takes no conf.d drop-ins. The
             # values match playbooks/k8s-node-tuning.yml.
             path = "/etc/containerd/config.toml"
@@ -627,7 +661,7 @@ locals {
               },
               {
                 name     = "20-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-bin", "cni-state"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["containerd-overlayfs", "containerd-content", "containerd-metadata", "cni-state"] : local.data_binds[d].target])}\n"
               },
             ]
           },
@@ -643,7 +677,7 @@ locals {
               },
               {
                 name     = "40-data-disk.conf"
-                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log", "cni-bin"] : local.data_binds[d].target])}\n"
+                contents = "[Unit]\nRequiresMountsFor=${join(" ", [for d in ["kubelet-pods", "log"] : local.data_binds[d].target])}\n"
               },
               {
                 # Longer than the graceful node shutdown it runs.
@@ -672,6 +706,57 @@ locals {
 
               [Install]
               WantedBy=multi-user.target
+            EOT
+          },
+          {
+            # Before containerd, after the snapshotter root is mounted:
+            # containerd then mounts the boot-critical layers from the SSD.
+            name    = "boot-images-bind.service"
+            enabled = true
+            contents = <<-EOT
+              [Unit]
+              Description=Mount SSD copies of boot-critical image layers
+              RequiresMountsFor=${local.data_binds["containerd-overlayfs"].target}
+              Before=containerd.service
+
+              [Service]
+              Type=oneshot
+              RemainAfterExit=true
+              ExecStart=/opt/bin/boot-images-bind
+
+              [Install]
+              WantedBy=containerd.service
+            EOT
+          },
+          {
+            name = "boot-images-sync.service"
+            contents = <<-EOT
+              [Unit]
+              Description=Keep SSD copies of boot-critical image layers
+              Wants=containerd.service
+              After=containerd.service
+
+              [Service]
+              Type=oneshot
+              Nice=10
+              IOSchedulingClass=idle
+              ExecStart=/opt/bin/boot-images-sync
+            EOT
+          },
+          {
+            # Hourly is enough: these images change a few times a year.
+            name    = "boot-images-sync.timer"
+            enabled = true
+            contents = <<-EOT
+              [Unit]
+              Description=Keep SSD copies of boot-critical image layers
+
+              [Timer]
+              OnBootSec=10min
+              OnUnitActiveSec=1h
+
+              [Install]
+              WantedBy=timers.target
             EOT
           },
           # kured reboots the node, after the kured-sentinel-gate checks.
