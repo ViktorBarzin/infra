@@ -324,24 +324,31 @@ const infraRunNowWait = 2 * time.Hour
 // against the marker it left. A red run can still have applied this commit's
 // stacks (another stack failed), and a run that found the lock busy or a
 // Maintenance window open leaves the commit waiting, so the verdict comes from
-// the marker, not from the run's colour.
+// the marker, not from the run's colour. A run that gave way to a newer Run
+// now leaves the commit waiting too: then the newer run is followed.
 func infraRunNowAndJudge(c *wpClient, commit, base string, out io.Writer) error {
-	n, err := startInfraRunNow(c)
+	n, err := startInfraRunNow(c, out)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "homelab: Run now started: infra pipeline #%d %s\n", n, infraRunURL(n))
-	p, err := c.waitPipeline(infraRunRepo, n, infraRunNowWait, out)
-	if err != nil {
-		return err
-	}
 	g, cleanup, full, base, err := infraTarget(commit, base)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	v, line, err := infraCommitStatus(g, base, full)
+	var v infraVerdict
+	var line string
+	judge := func() (bool, error) {
+		var err error
+		v, line, err = infraCommitStatus(g, base, full)
+		return v != infraWaiting, err
+	}
+	n, p, err := followRunNow(c, n, infraRunNowWait, out, judge)
 	if err != nil {
+		return err
+	}
+	if _, err := judge(); err != nil {
 		return err
 	}
 	switch v {
@@ -354,12 +361,94 @@ func infraRunNowAndJudge(c *wpClient, commit, base string, out io.Writer) error 
 	return fmt.Errorf("Run now #%d %s (failed steps: %s) and %s", n, p.Status, strings.Join(p.failedSteps(), ", "), line)
 }
 
-// startInfraRunNow starts a Run now and returns its pipeline number.
-func startInfraRunNow(c *wpClient) (int, error) {
+// isRunNow is a manual pipeline that runs default.yml: PIPELINE empty or
+// ci-run (the `when` evaluate there, and scripts/ci-run superseded).
+func isRunNow(p wpPipeline) bool {
+	pl := p.Variables["PIPELINE"]
+	return p.Event == "manual" && p.Branch == "master" && (pl == "" || pl == "ci-run")
+}
+
+// newerRunNow is the newest pending or running Run now created after
+// `created`, 0 when there is none.
+func newerRunNow(ps []wpPipeline, created int64) int {
+	newest := 0
+	for _, p := range ps {
+		if isRunNow(p) && !isTerminalStatus(p.Status) && p.Created > created && p.Number > newest {
+			newest = p.Number
+		}
+	}
+	return newest
+}
+
+// liveRunNows are the pending or running Run nows other than `except`,
+// newest first.
+func liveRunNows(ps []wpPipeline, except int) []int {
+	var out []int
+	for _, p := range ps {
+		if isRunNow(p) && !isTerminalStatus(p.Status) && p.Number != except {
+			out = append(out, p.Number)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
+}
+
+// followRunNow waits for Run now n to end. A Run now still waiting for the
+// apply lock gives way to a newer one (scripts/ci-run superseded, infra#368),
+// which applies everything n would have, so when settled is nil or says the
+// work is not done yet and a newer Run now is live, that one is waited for
+// instead. Returns the run it ended on.
+func followRunNow(c *wpClient, n int, timeout time.Duration, out io.Writer, settled func() (bool, error)) (int, wpPipelineDetail, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		p, err := c.waitPipeline(infraRunRepo, n, time.Until(deadline), out)
+		if err != nil {
+			return n, p, err
+		}
+		if settled != nil {
+			done, err := settled()
+			if err != nil || done {
+				return n, p, err
+			}
+		}
+		ps, err := c.recentPipelines(infraRunRepo, 50)
+		if err != nil {
+			return n, p, err
+		}
+		m := newerRunNow(ps, p.Created)
+		if m == 0 {
+			return n, p, nil
+		}
+		fmt.Fprintf(out, "homelab: Run now #%d started after #%d and applies a newer master; #%d gave way to it if it was still waiting for the apply lock; following #%d %s\n", m, n, n, m, infraRunURL(m))
+		n = m
+	}
+}
+
+// startInfraRunNow starts a Run now and returns its pipeline number. It names
+// the Run nows already live: any of them still waiting for the apply lock
+// stops within a poll and leaves the apply to the new one (scripts/ci-run
+// superseded), so Run nows started close together hold one agent slot, not
+// one each (infra#368).
+func startInfraRunNow(c *wpClient, out io.Writer) (int, error) {
 	n, err := c.startManualPipeline(infraRunRepo, infraRunNowVars)
 	if err != nil {
 		return 0, fmt.Errorf("starting a Run now: %w", err)
 	}
+	ps, err := c.recentPipelines(infraRunRepo, 50)
+	if err != nil {
+		fmt.Fprintf(out, "homelab: could not list the other Run nows: %v\n", err)
+		return n, nil
+	}
+	live := liveRunNows(ps, n)
+	if len(live) == 0 {
+		fmt.Fprintln(out, "homelab: no other Run now is pending or running")
+		return n, nil
+	}
+	nums := make([]string, len(live))
+	for i, m := range live {
+		nums[i] = fmt.Sprintf("#%d", m)
+	}
+	fmt.Fprintf(out, "homelab: earlier Run nows still live: %s; any still waiting for the apply lock stops and leaves the apply to #%d, one holding it finishes its apply\n", strings.Join(nums, ", "), n)
 	return n, nil
 }
 
@@ -397,7 +486,7 @@ func ciRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := startInfraRunNow(c)
+	n, err := startInfraRunNow(c, os.Stdout)
 	if err != nil {
 		return err
 	}
@@ -405,7 +494,7 @@ func ciRun(args []string) error {
 	if !wait {
 		return nil
 	}
-	p, err := c.waitPipeline(infraRunRepo, n, 2*time.Hour, os.Stderr)
+	n, p, err := followRunNow(c, n, infraRunNowWait, os.Stderr, nil)
 	if err != nil {
 		return err
 	}

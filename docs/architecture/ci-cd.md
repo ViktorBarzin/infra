@@ -622,6 +622,15 @@ hour later, or a Run now at once. How a run goes (`scripts/ci-run`):
 2. It takes the CI apply lock `woodpecker/infra-apply-lock` before anything
    else and holds it to the state push. A Scheduled run that finds a live
    pipeline holding it ends green as skipped; a Run now waits up to an hour.
+   A waiting pipeline holds a Woodpecker agent slot, so a Run now that sees
+   a newer Run now pending or running on repo 1 stops waiting and ends green
+   as skipped (`superseded` in `scripts/ci-run`, polled with the lock): the
+   newer run checks out master later and applies everything the older one
+   would. At most one Run now waits behind the holder, however many were
+   started (infra#368: six waiting Run nows once filled every slot and held
+   app builds and deploys for an hour). A Run now holding the lock is never
+   stopped. `homelab ci run --wait` and `work land --now` follow the newer
+   run.
 3. It checks out Forgejo master, since the GitHub mirror it cloned can lag,
    and diffs from the marker (above).
 4. Before each stack's apply, `ci-run newer <stack>` fetches master and skips

@@ -69,14 +69,39 @@ window_closed() {
   python3 "$CI_RUN_HOME/maintenance-gate.py" stack infra >/dev/null 2>&1
 }
 
+# A Run now waiting for the apply lock gives way to a newer Run now (infra#368).
+# Every waiting run holds a Woodpecker agent slot, so several Run nows started
+# close together once filled every slot and held app builds and deploys for
+# an hour. The newer run checks out Forgejo master after it takes the lock,
+# later than this one would, so it applies everything this one would. True
+# (and logs the newer run) when a Run now created after this pipeline is
+# pending or running on repo 1. A newer run that already ended does not count,
+# and so does nothing when Woodpecker cannot be read: this run keeps waiting.
+# Run nows on repo 1 count: `homelab ci run`, `work land --now`, the fixer.
+superseded() {
+  local me=${CI_PIPELINE_CREATED:-} ps newer
+  [ -n "$me" ] || return 1
+  ps=$(wp_api GET "/repos/$WP_REPO/pipelines?perPage=50") || return 1
+  newer=$(jq -r --argjson me "$me" '
+    [.[]? | select(.event == "manual" and .branch == "master"
+      and ((.variables.PIPELINE // "") as $p | $p == "" or $p == "ci-run")
+      and (.status == "pending" or .status == "running")
+      and .created > $me) | .number] | max // empty' <<<"$ps" 2>/dev/null)
+  [ -n "$newer" ] || return 1
+  log "Run now #$newer started after this one and applies a newer master; this run stops waiting for the apply lock and applies nothing"
+}
+
 # The apply lock. A Scheduled run that finds it held by a live pipeline skips:
 # that pipeline applies, and the next hour picks up the rest. Waiting could
-# time out (apply_lock) and turn the run red. A Run now waits.
+# time out (apply_lock) and turn the run red. A Run now waits, unless a newer
+# Run now takes over (superseded): then it skips.
 take_lock() { # cron|manual
   local cur holder rc
   if [ "$1" != cron ]; then
-    apply_lock
-    return
+    apply_lock superseded
+    rc=$?
+    [ "$rc" = 3 ] && return "$SKIP"
+    return "$rc"
   fi
   try_lock
   rc=$?

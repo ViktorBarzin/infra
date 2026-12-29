@@ -801,9 +801,12 @@ try_lock() {
   return 1
 }
 
-# Wait for the lock, up to RAILS_APPLY_LOCK_WAIT seconds.
-apply_lock() {
-  local deadline
+# Wait for the lock, up to RAILS_APPLY_LOCK_WAIT seconds. An optional command
+# is asked after each failed attempt: when it succeeds, stop waiting and
+# return 3 (scripts/ci-run: a newer Run now takes over).
+# shellcheck disable=SC2120 # scripts/ci-run passes the give-up command
+apply_lock() { # [give-up command]
+  local deadline give_up=${1:-}
   deadline=$(($(date +%s) + ${RAILS_APPLY_LOCK_WAIT:-1800}))
   while :; do
     try_lock
@@ -811,6 +814,9 @@ apply_lock() {
       0) return 0 ;;
       2) return 1 ;;
     esac
+    if [ -n "$give_up" ] && "$give_up"; then
+      return 3
+    fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       log "ERROR: the apply lock is still held by $LOCK_HELD_BY after ${RAILS_APPLY_LOCK_WAIT:-1800}s"
       return 1

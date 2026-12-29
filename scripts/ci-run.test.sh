@@ -80,6 +80,41 @@ eq "start: a Run now waits for the lock, here until its 0 s wait ends" "1" "$(HO
 HOSTNAME=wp-s PODS="wp-s" stage_start cron >/dev/null 2>&1
 eq "start: a lock whose holder's pod is gone is taken over" "woodpecker/wp-s" "$(holder)"
 
+# A Run now waiting for the lock gives way to a newer Run now (infra#368):
+# the newer one checks out master later, so it applies everything this one
+# would, and this one stops holding an agent slot.
+reset_ws
+echo '{"metadata":{"name":"infra-apply-lock"},"data":{"holder":"woodpecker/wp-push","pipeline":"https://ci/1/9000"}}' >"$CMS/infra-apply-lock"
+runs() { # number:status:PIPELINE:created ... -> a /pipelines answer
+  local r n s p c out=""
+  for r in "$@"; do
+    IFS=: read -r n s p c <<<"$r"
+    out+="{\"number\":$n,\"status\":\"$s\",\"event\":\"manual\",\"branch\":\"master\",\"variables\":{\"PIPELINE\":\"$p\"},\"created\":$c},"
+  done
+  echo "[${out%,}]"
+}
+wait_rc() { HOSTNAME=wp-n PODS="wp-n wp-push" CI_PIPELINE_CREATED=1000 RAILS_APPLY_LOCK_WAIT=0 stage_start manual >/dev/null 2>&1; echo $?; }
+wp_api() { runs 9002:running:ci-run:1010 9001:running:ci-run:1000 9000:running:ci-run:900; }
+eq "start: a waiting Run now gives way (10) to a newer live Run now" "10" "$(wait_rc)"
+eq "start: says which Run now took over" "yes" "$(echo "$(HOSTNAME=wp-n PODS="wp-n wp-push" CI_PIPELINE_CREATED=1000 RAILS_APPLY_LOCK_WAIT=0 stage_start manual 2>&1; true)" | grep -q 'Run now #9002 started after this one' && echo yes)"
+eq "start: the lock stays with its holder when a Run now gives way" "woodpecker/wp-push" "$(holder)"
+wp_api() { runs 9002:pending:ci-run:1010; }
+eq "start: a newer Run now still pending (no agent yet) also takes over" "10" "$(wait_rc)"
+wp_api() { runs 9002:success:ci-run:1010 9000:running:ci-run:900; }
+eq "start: a newer Run now that already ended does not take over; this one waits" "1" "$(wait_rc)"
+wp_api() { runs 9002:running:registry-config-sync:1010; }
+eq "start: another manual pipeline does not take over" "1" "$(wait_rc)"
+wp_api() { runs 9002:running::1010; }
+eq "start: a bare manual run (a Run now too) takes over" "10" "$(wait_rc)"
+wp_api() { false; }
+eq "start: Woodpecker unreadable -> keeps waiting" "1" "$(wait_rc)"
+wp_api() { runs 9002:running:ci-run:1010; }
+eq "start: no CI_PIPELINE_CREATED -> keeps waiting" "1" "$(HOSTNAME=wp-n PODS="wp-n wp-push" CI_PIPELINE_CREATED='' RAILS_APPLY_LOCK_WAIT=0 stage_start manual >/dev/null 2>&1; echo $?)"
+rm -f "$CMS/infra-apply-lock"
+HOSTNAME=wp-n PODS="wp-n" CI_PIPELINE_CREATED=1000 stage_start manual >/dev/null 2>&1
+eq "start: a free lock is taken even when a newer Run now is live" "woodpecker/wp-n" "$(holder)"
+unset -f wp_api runs wait_rc
+
 reset_ws
 WINDOW=open
 eq "start: a Maintenance window skips (10)" "10" "$(HOSTNAME=wp-s PODS=wp-s stage_start manual >/dev/null 2>&1; echo $?)"
