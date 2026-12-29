@@ -63,6 +63,9 @@ while a Compact part has 6-9. With ClickHouse's default
 wrote a new Wide part, and `eve` made most of the files this ClickHouse
 created. `eve` has `min_bytes_for_wide_part = 134217728` (128 MiB
 uncompressed, about 3 hours of EVE), so only the day's large parts are Wide.
+A merge that takes in a Wide part writes a Wide part whatever its size
+(26.11, tested), so a day that already holds Wide parts keeps writing them;
+a new day's partition starts Compact.
 Reading one path from a Compact part takes more small reads, which matters
 only for scans over many days; the `*_hourly` rollups answer those.
 
