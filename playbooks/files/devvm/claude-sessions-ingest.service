@@ -3,6 +3,10 @@ Description=Ship new Claude Code transcript lines to the claude-sessions ClickHo
 Documentation=file:///home/wizard/code/infra/docs/architecture/claude-session-store.md
 After=network-online.target
 Wants=network-online.target
+# Then store any MCP server secret a user added or changed in Vault
+# (claude-sessions-mcp-capture.service), so the ingest's uncaptured count
+# goes back to 0 without an admin.
+OnSuccess=claude-sessions-mcp-capture.service
 
 [Service]
 Type=oneshot

@@ -1155,6 +1155,10 @@ resource "vault_policy" "ci_vault_admin" {
     path "auth/token/roles/devvm-bootstrap" {
       capabilities = ["create", "read", "update", "delete"]
     }
+    # vault_token_auth_backend_role.devvm_mcp_capture
+    path "auth/token/roles/devvm-mcp-capture" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
     # vault_transit_secret_backend_key (sops-state-<namespace>, incl. /config)
     path "transit/keys/sops-state-*" {
       capabilities = ["create", "read", "update", "delete"]
@@ -1285,6 +1289,38 @@ resource "vault_token_auth_backend_role" "devvm_bootstrap" {
 
   # CI applies this stack with ci-vault-admin, which gains the role path in
   # the same apply.
+  depends_on = [vault_policy.ci_vault_admin]
+}
+
+# The devvm's MCP secrets capture (claude-sessions-mcp-capture.service,
+# docs/architecture/claude-session-store.md): after each ingest it stores the
+# MCP server entries a user added or changed in secret/workstation/<user>/mcp,
+# which only admins could write before, so every deliberate MCP config change
+# waited for an admin's hand capture. Reads and writes that one secret per
+# user and nothing else. t3-provision-users mints the token through the role
+# below on an admin pass and keeps it root-only on the devvm; the capture job
+# renews it every hour.
+resource "vault_policy" "devvm_mcp_capture" {
+  name   = "devvm-mcp-capture"
+  policy = <<-EOT
+    path "secret/data/workstation/+/mcp" {
+      capabilities = ["create", "read", "update"]
+    }
+  EOT
+}
+
+resource "vault_token_auth_backend_role" "devvm_mcp_capture" {
+  role_name              = "devvm-mcp-capture"
+  allowed_policies       = [vault_policy.devvm_mcp_capture.name]
+  orphan                 = true
+  renewable              = true
+  token_type             = "service"
+  token_period           = 2764800 # 32 days; renewed hourly by the capture job
+  token_explicit_max_ttl = 0
+  # default stays: the vault CLI's KV commands read the mount through
+  # sys/internal/ui/mounts, and the token renews itself through it.
+  token_no_default_policy = false
+
   depends_on = [vault_policy.ci_vault_admin]
 }
 

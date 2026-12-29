@@ -376,15 +376,23 @@ the step starts each shared server the playbook enabled. A Google
 re-consent opens the OAuth page with the redirect on the server's own port:
 tunnel it with `ssh -L 8720:localhost:8720 wizard@10.0.10.10`.
 
-Capture again after adding an MCP server with a secret or rotating one. It
-merges, and refuses a file that still holds `<redacted>`. It also writes a
-SHA-256 of each entry it stored to `~/.claude/mcp-captured.json`. The
-ingest compares the live entries with that file every hour and logs
+Capture runs by itself after adding an MCP server with a secret or rotating
+one. It merges, and refuses a file that still holds `<redacted>`. It also
+writes a SHA-256 of each entry it stored to `~/.claude/mcp-captured.json`.
+The ingest compares the live entries with that file every hour and logs
 `claude-sessions-ingest WARN user=<u>: N MCP server entries ...` naming the
-new or changed ones. The count is the metric
-`claude_sessions_ingest_mcp_entries_uncaptured`, and the alert
-`ClaudeSessionsMCPSecretsUncaptured` fires once it has stayed above 0 for
-6 hours. The other direction is counted too: an entry `mcp-captured.json`
+new or changed ones, and when it succeeds it starts
+`claude-sessions-mcp-capture.service`, which runs `mcp-secrets auto-capture`:
+a capture of each such user whose home is settled (the live box, or a rebuilt
+home after its fill), with the devvm's own token in
+`/var/lib/claude-sessions-ingest/mcp-capture.vault-token` (policy
+`devvm-mcp-capture`, only `secret/workstation/+/mcp`; renewed by each run).
+Step 4a4 of an admin provisioning pass mints that token through the Vault
+token role `devvm-mcp-capture` when the file is missing or its token is dead.
+The count is the metric `claude_sessions_ingest_mcp_entries_uncaptured`, and
+the alert `ClaudeSessionsMCPSecretsUncaptured` fires once it has stayed above
+0 for 6 hours, which now means the auto-capture is failing:
+`journalctl -u claude-sessions-mcp-capture` names the cause. The other direction is counted too: an entry `mcp-captured.json`
 names that the live files lack, or hold without its secret, is
 `claude_sessions_ingest_mcp_entries_unfilled`, and
 `ClaudeSessionsMCPSecretsUnfilled` fires after 6 hours above 0. After a
@@ -392,7 +400,8 @@ rebuild that means fill never ran (no admin provisioning pass) or named the
 entry in a `WARN` line: run `mcp-secrets fill --user <u>` with an admin
 token, or put the entry back by hand. On the live box it means a server was
 removed since the capture; capture again and the record forgets it. The
-ingest has no Vault access, so it can only point at a capture or a fill:
+auto-capture leaves a removal alone, since on a rebuilt box a failed fill
+looks the same. By hand:
 
 ```bash
 homelab claude-sessions mcp-secrets capture --user wizard     # your own files, your ~/.vault-token

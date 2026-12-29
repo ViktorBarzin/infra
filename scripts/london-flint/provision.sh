@@ -268,6 +268,60 @@ fi
 
 EOF
 
+# London egress proxy: tinyproxy on 8888, so a cluster workload can send a
+# request from London's residential address (137.220.71.46, Hyperoptic)
+# instead of Sofia's. Basket's worker uses it for Sources set to egress london
+# (stacks/basket worker.tf, LONDON_PROXY_URL). It answers only the Kubernetes
+# VLAN, which is the address pod traffic arrives from over the tunnel (Calico
+# masquerades it to the node), and tunnels HTTPS (CONNECT) to port 443 only.
+# The WAN zone drops 8888; the LAN and Tailscale zones reach it but the Allow
+# list refuses them. No Via header, so the far side sees an ordinary client.
+# The router's own traffic to the internet leaves by eth1, so the proxy works
+# with the tunnel up; with the tunnel down nothing in Sofia can reach it.
+# docs/architecture/london-site.md, "Egress proxy".
+# shellcheck disable=SC2086
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'sh -s' <<'EOF'
+set -eu
+if ! opkg list-installed tinyproxy | grep -q '^tinyproxy '; then
+	echo "changed: installing tinyproxy"
+	opkg update >/dev/null
+	opkg install tinyproxy
+fi
+cat >/tmp/tinyproxy.new <<'CONF'
+
+config tinyproxy
+	option enabled '1'
+	option User 'nobody'
+	option Group 'nogroup'
+	option Port '8888'
+	option Timeout '60'
+	option DefaultErrorFile '/usr/share/tinyproxy/default.html'
+	option StatFile '/usr/share/tinyproxy/stats.html'
+	option Syslog 'On'
+	option LogLevel 'Connect'
+	option MaxClients '10'
+	list Allow '10.0.20.0/24'
+	list ConnectPort '443'
+	option DisableViaHeader 'Yes'
+	option XTinyproxy '0'
+CONF
+proxy_changed=0
+if ! cmp -s /tmp/tinyproxy.new /etc/config/tinyproxy; then
+	mv /tmp/tinyproxy.new /etc/config/tinyproxy
+	proxy_changed=1
+	echo "changed: tinyproxy wrote /etc/config/tinyproxy"
+else
+	rm -f /tmp/tinyproxy.new
+fi
+/etc/init.d/tinyproxy enabled || { /etc/init.d/tinyproxy enable; proxy_changed=1; }
+if [ "$proxy_changed" = 1 ] || ! /etc/init.d/tinyproxy running; then
+	/etc/init.d/tinyproxy restart
+	echo "changed: tinyproxy restarted"
+else
+	echo "tinyproxy: running on 8888"
+fi
+EOF
+
 # Device roles, reservations and presence: site-agent (scripts/site-agent/,
 # infra ADR-0059; docs/architecture/london-site.md, "Device roles"). It
 # replaced london-roles on the same router; the cutover is below, in this
