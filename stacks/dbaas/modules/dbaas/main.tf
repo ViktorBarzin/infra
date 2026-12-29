@@ -1494,7 +1494,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v9-sb3072-conn400-archive5min-keepalive60-pgss-iotiming"
+    pg_params      = "v10-sb3072-conn400-archive5min-keepalive60-pgss-iotiming-async-wwd1s"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1678,6 +1678,25 @@ resource "null_resource" "pg_cluster_v18" {
             # so a point-in-time restore loses at most about 5 min. Cost: up
             # to 288 segment switches a day. Reload only (sighup).
             archive_timeout: "5min"
+            # off for every database, 2026-12-29 (Viktor: "we can rely more
+            # on daily backups. I am not worried about power loss losing some
+            # chunks of data"). Until then only wrongmove, technitium,
+            # aiostreams and glitchtip were off, per database (2026-12-10).
+            # Each synchronous commit fsyncs the WAL, and the replica's WAL
+            # receiver fsyncs each chunk the primary flushes: about 11.5
+            # write+fsync pairs a second on each instance's SAS volume
+            # (docs/research/2026-12-29-r730-host-io/sas.md). Off, the WAL
+            # writer flushes every wal_writer_delay instead. Cost: a Postgres
+            # or node crash loses up to 3 x wal_writer_delay (3 s) of commits
+            # the apps were told succeeded. No corruption. A session can still
+            # SET synchronous_commit = on. commit_delay below applies only to
+            # such a session. Reload only (user context).
+            synchronous_commit: "off"
+            # 1s (was the 200ms default), 2026-12-29, with synchronous_commit
+            # off: the WAL writer flushes at most once a second, or sooner
+            # when wal_writer_flush_after (1MB) of WAL is waiting. Reload only
+            # (sighup).
+            wal_writer_delay: "1s"
             commit_delay: "2500"
             # Server-side TCP keepalives, 2026-12-26 (audit phase 4,
             # docs/plans/2026-12-26-infra-audit-followups.md). At 0 the kernel
