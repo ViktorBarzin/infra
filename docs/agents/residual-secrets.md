@@ -58,6 +58,7 @@ reference form exists.
 | forgejo-acl | `forgejo_repository_webhook.fixer[*]` (11), `data.vault_kv_secret_v2.claude_agent_service` | svalabs/forgejo 1.7.0 `config` is a plain map; the read saves all 12 keys of the path | move `fixer_webhook_secret` to its own path (needs a ci policy grant or an admin write) and point the claude-agent-service ExternalSecret at it |
 | ci-route | `restapi_object.forgejo_push_hook`, `module.webhook_secret` | the Forgejo system webhook's HMAC secret: restapi keeps the object's whole body in the state, so the secret is there however it is read; `kv_field` reads only that field of `secret/ci-route` | a Forgejo provider with a system-webhook resource and a write-only secret argument |
 | backup-mx | `oci_core_instance.mx2` user_data, `module.vault_field[*]` (10) | OCI returns the 12.9 KB cloud-init with WireGuard, headscale, xray, reality and dnstt secrets on every read | none while cloud-init carries them; `kv_field` keeps the reads to these fields |
+| cold-start-controller | `proxmox_user_token.controller`, `kubernetes_secret_v1.proxmox` | bpg returns the PVE API token value only when it creates the token and keeps it in state; the Secret `cold-start-proxmox` copies it for the controller | none while the token is a Terraform resource; a token minted outside Terraform into Vault, then an ExternalSecret |
 
 ## Values that must be literal in a resource argument
 
@@ -127,6 +128,7 @@ stacks/authentik:random_password.wrongmove_persona
 stacks/bambuddy:data.vault_kv_secret_v2.oidc_client_secret
 stacks/browser-bridge:data.vault_kv_secret_v2.browser_bridge
 stacks/claude-agent-service:kubernetes_secret.git_crypt_key
+stacks/cold-start-controller:kubernetes_secret_v1.proxmox
 stacks/cnpg/modules/cnpg:kubernetes_secret_v1.barman_cloud_tls
 stacks/devvm:data.vault_kv_secret_v2.authorized_keys
 stacks/forgejo-acl:data.vault_kv_secret_v2.claude_agent_service
