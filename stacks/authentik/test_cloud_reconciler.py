@@ -86,6 +86,20 @@ class GlobalRights(unittest.TestCase):
         # core/api/users.py service_account checks both, globally.
         self.assertLessEqual({"authentik_core.add_user", "authentik_core.add_token"}, global_permissions())
 
+    def test_assign_rights_on_the_inviter_role_only(self):
+        # Authentik 2026.11.1's assign (POST) and unassign (PATCH) also check
+        # add_role and change_role on the role (rbac/decorators.py,
+        # ObjectPermissions.allows_object); without them every assign is 403.
+        text = pathlib.Path(TF).read_text(encoding="utf-8")
+        start = text.index("cloud_reconciler_role_assign_permissions = toset([")
+        body = re.sub(r"#[^\n]*", "", text[start : text.index("])", start)])
+        self.assertEqual(
+            set(re.findall(r'"([a-z_]+)"', body)),
+            {"assign_role_permissions", "unassign_role_permissions", "add_role", "change_role"},
+        )
+        resource = block(code_of(TF), 'resource "authentik_rbac_permission_role" "cloud_reconciler_assign_to_inviter"')
+        self.assertRegex(resource, r"object_id\s*=\s*authentik_rbac_role\.cloud_inviter\.id")
+
     def test_no_initial_permissions_for_roles_it_cannot_make(self):
         text = pathlib.Path(TF).read_text(encoding="utf-8")
         self.assertNotIn('resource "authentik_rbac_initial_permissions"', text)

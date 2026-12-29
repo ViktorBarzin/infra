@@ -29,11 +29,13 @@
 #
 # Not held, since Cloud makes no call that needs them (review round 2):
 # view_token_key, view_token and change_token (agents get their key in the
-# answer of POST /core/users/service_account/), and add_role and change_role
-# (Cloud makes no role: request mode stops before any call, see
-# docs/build/sign-in-infra.md in the cloud repo). Without them a leaked key
-# reads no token's key, Terraform's admin token (secret/authentik
-# tf_api_token) included, and cannot add itself to an RBAC role.
+# answer of POST /core/users/service_account/), and global add_role and
+# change_role (Cloud makes no role: request mode stops before any call, see
+# docs/build/sign-in-infra.md in the cloud repo; it holds both only on
+# cloud-inviter's role, which Authentik's assign endpoint needs, below).
+# Without them a leaked key reads no token's key, Terraform's admin token
+# (secret/authentik tf_api_token) included, and cannot add itself to any
+# RBAC role but cloud-inviter's.
 #
 # What a leaked key can do (the risk D33 accepts, read from the 2026.11.1
 # source on 2026-12-23):
@@ -135,9 +137,22 @@ locals {
   # .../unassign/). Authentik checks them on the role object
   # (rbac/api/rbac_assigned_by_roles.py, rbac/decorators.py), so they can be
   # held on one role.
+  #
+  # add_role and change_role: in 2026.11.1 permission_required
+  # (rbac/decorators.py ActionRequirements.authorize) also runs the view's
+  # ObjectPermissions.allows_object (rbac/permissions.py), which maps the
+  # method to a model right on the same role: POST (assign) needs add_role,
+  # PATCH (unassign) change_role, globally or on the object. Without them
+  # every assign answered 403 (alert CloudAuthentikCallsRefused,
+  # op=permissions.assign, 2026-12-29). Held on cloud-inviter's role only:
+  # change_role there also lets a leaked key rename that role or add a user
+  # to it (rbac/api/roles.py add_user), which is no more than the assign
+  # right below already gives (see the header).
   cloud_reconciler_role_assign_permissions = toset([
     "assign_role_permissions",
     "unassign_role_permissions",
+    "add_role",
+    "change_role",
   ])
 }
 
