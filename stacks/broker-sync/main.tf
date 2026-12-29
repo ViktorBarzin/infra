@@ -1,9 +1,13 @@
 variable "nfs_server" { type = string }
 
+# The tag Terraform creates the CronJobs with. After that the broker-sync
+# deploy (its .woodpecker/deploy.yml, which each build triggers) sets the new
+# 8-char commit tag on every CronJob here and on wealthfolio's
+# wealthfolio-sync (CI_SETS_IMAGE), so they run a pinned image.
 variable "image_tag" {
   type        = string
   default     = "latest"
-  description = "broker-sync image tag. Use 8-char git SHA in CI; :latest only for local trials."
+  description = "broker-sync image tag that Terraform creates the CronJobs with; CI sets the 8-char git SHA after that."
 }
 
 resource "kubernetes_namespace" "broker_sync" {
@@ -147,8 +151,10 @@ resource "kubernetes_cron_job_v1" "version_probe" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -263,8 +269,10 @@ resource "kubernetes_cron_job_v1" "trading212" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -396,8 +404,10 @@ resource "kubernetes_cron_job_v1" "ibkr" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -577,8 +587,10 @@ resource "kubernetes_cron_job_v1" "imap" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -678,8 +690,10 @@ resource "kubernetes_cron_job_v1" "csv_drop" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -779,8 +793,10 @@ resource "kubernetes_cron_job_v1" "fx_reconcile" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -1029,6 +1045,9 @@ resource "kubernetes_cron_job_v1" "fidelity" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }

@@ -4,13 +4,15 @@ groups:
       # stacks/renovate pushes renovate_last_success_timestamp_seconds to
       # Pushgateway after every run that exits 0 (job="renovate",
       # instance="infra"; hand-started test runs use another instance).
-      # Quiet while the CronJob is suspended (the kill switch), and for 13h
-      # after it is unsuspended, so a resume gets one full window to
-      # produce a success before this fires (2026-10-19; it fired right
-      # after every unsuspend before). max_over_time rather than changes()
-      # because a kube-state-metrics restart starts a new series, which
-      # changes() would not see as a transition. Needs
-      # kube_cronjob_spec_suspend in the KSM keep regex above.
+      # Quiet while the kill switch holds the renovate Deployment at 0
+      # replicas, and for 13h after it is back at 1, so a resume gets one
+      # full window to produce a success before this fires (2026-10-19; it
+      # fired right after every unsuspend before). min_over_time rather
+      # than changes() because a kube-state-metrics restart starts a new
+      # series, which changes() would not see as a transition. Needs
+      # kube_deployment_spec_replicas in the KSM keep regex
+      # (prometheus_chart_values.tpl). The infra job was a CronJob until
+      # 2026-12-29, read through kube_cronjob_spec_suspend.
       # Window 13h since the CronJob moved from every 10 minutes to every
       # 6 hours (2026-10-15): it tolerates one skipped run (etcd slow or a
       # Woodpecker pipeline running) and fires when two in a row fail.
@@ -22,13 +24,13 @@ groups:
             or
             absent(renovate_last_success_timestamp_seconds{job="renovate", instance="infra"})
           )
-          unless on() (max(max_over_time(kube_cronjob_spec_suspend{namespace="renovate", cronjob="renovate"}[13h])) == 1)
+          unless on() (min(min_over_time(kube_deployment_spec_replicas{namespace="renovate", deployment="renovate"}[13h])) == 0)
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its CronJob has not been suspended in that time"
-          description: "renovate_last_run_exit_code shows the last outcome (75 = skipped because a Woodpecker pipeline was running, 1 = Renovate exited non-zero or a repository aborted with external-host-error). kubectl -n renovate get jobs; kubectl -n renovate logs job/<latest>. Runbook: docs/runbooks/renovate.md"
+          summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its kill switch has not been on in that time"
+          description: "renovate_last_run_exit_code shows the last outcome (75 = skipped by a gate: the last bump not handled by the rails, control plane not calm, or a rails hold; 1 = Renovate exited non-zero or a repository aborted with external-host-error; 143 or 137 = stopped at the 25-minute deadline). kubectl -n renovate get pods -l app=renovate; kubectl -n renovate logs deploy/renovate. Runbook: docs/runbooks/renovate.md"
       # Renovate rails hand-offs (2026-12-26): a push pipeline hands a
       # bump's verify to a manual-event pipeline through a ConfigMap
       # woodpecker/renovate-rails-<n>, which the verify deletes after its

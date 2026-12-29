@@ -1,0 +1,73 @@
+# promtool unit tests for RenovateNotSucceeding (stacks/monitoring
+# alert_rules/renovate.yaml). tests/renovate-alerts.test.sh copies the rule
+# file to renovate.rules.yml and runs these. promtool starts time() at 0, so
+# a success timestamp of 0 is 13 hours old at 13h.
+# Samples are 5 minutes apart, the lookback window; sparser samples go
+# stale between points and absent() flips the alert's labels.
+rule_files:
+  - renovate.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # No success for 13 hours while the Deployment runs: fires after for: 10m.
+  - interval: 5m
+    input_series:
+      - series: 'renovate_last_success_timestamp_seconds{job="renovate", instance="infra"}'
+        values: '0x300'
+      - series: 'kube_deployment_spec_replicas{namespace="renovate", deployment="renovate"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 13h
+        alertname: RenovateNotSucceeding
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: RenovateNotSucceeding
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its kill switch has not been on in that time"
+              description: "renovate_last_run_exit_code shows the last outcome (75 = skipped by a gate: the last bump not handled by the rails, control plane not calm, or a rails hold; 1 = Renovate exited non-zero or a repository aborted with external-host-error; 143 or 137 = stopped at the 25-minute deadline). kubectl -n renovate get pods -l app=renovate; kubectl -n renovate logs deploy/renovate. Runbook: docs/runbooks/renovate.md"
+
+  # Kill switch on (0 replicas): quiet however old the last success is.
+  - interval: 5m
+    input_series:
+      - series: 'renovate_last_success_timestamp_seconds{job="renovate", instance="infra"}'
+        values: '0x300'
+      - series: 'kube_deployment_spec_replicas{namespace="renovate", deployment="renovate"}'
+        values: '0x300'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: RenovateNotSucceeding
+        exp_alerts: []
+
+  # Kill switch off at 10h: quiet for the 13 hours after, then fires.
+  - interval: 5m
+    input_series:
+      - series: 'renovate_last_success_timestamp_seconds{job="renovate", instance="infra"}'
+        values: '0x300'
+      - series: 'kube_deployment_spec_replicas{namespace="renovate", deployment="renovate"}'
+        values: '0x120 1x180'
+    alert_rule_test:
+      - eval_time: 22h
+        alertname: RenovateNotSucceeding
+        exp_alerts: []
+      - eval_time: 24h
+        alertname: RenovateNotSucceeding
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Renovate has not completed a successful run in the last 13h (or has never pushed one), and its kill switch has not been on in that time"
+              description: "renovate_last_run_exit_code shows the last outcome (75 = skipped by a gate: the last bump not handled by the rails, control plane not calm, or a rails hold; 1 = Renovate exited non-zero or a repository aborted with external-host-error; 143 or 137 = stopped at the 25-minute deadline). kubectl -n renovate get pods -l app=renovate; kubectl -n renovate logs deploy/renovate. Runbook: docs/runbooks/renovate.md"
+
+  # A success every 5 minutes: quiet.
+  - interval: 5m
+    input_series:
+      - series: 'renovate_last_success_timestamp_seconds{job="renovate", instance="infra"}'
+        values: '0+300x300'
+      - series: 'kube_deployment_spec_replicas{namespace="renovate", deployment="renovate"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: RenovateNotSucceeding
+        exp_alerts: []

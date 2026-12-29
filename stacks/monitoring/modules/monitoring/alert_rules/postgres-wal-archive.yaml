@@ -27,9 +27,9 @@ groups:
           summary: "pg-cluster-v18 is not archiving WAL to Garage; WAL piles up in pg_wal on {{ $labels.pod }}"
           description: "The primary's archive_command (the barman-cloud sidecar) is failing or has archived nothing for 15 min. Point-in-time restore stops at the last archived segment, and pg_wal grows until the 80Gi volume fills (all 64 databases stop). Check the sidecar log (kubectl -n dbaas logs {{ $labels.pod }} -c plugin-barman-cloud), Garage (GarageDown), the bucket quota (garage bucket info pg-cluster-v18-wal) and the plugin Deployment in cnpg-system. Runbook: docs/runbooks/restore-postgresql.md, \"WAL archive\"."
       - alert: PGBaseBackupStale
-        # A ScheduledBackup takes a base every Wednesday 13:00 UTC, and
-        # CronJob pg-wal-timeline-backup takes one after a failover. The
-        # metric is 0 while there is no base at all, which also fires.
+        # A ScheduledBackup takes a base every Wednesday 13:00 UTC, the only
+        # scheduled base. The metric is 0 while there is no base at all,
+        # which also fires.
         expr: (time() - max by (cnpg_cluster) (barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18"})) > 691200
         for: 1h
         labels:
