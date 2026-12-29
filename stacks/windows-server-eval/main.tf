@@ -131,15 +131,14 @@ resource "proxmox_virtual_environment_vm" "eval" {
   name        = "windows-server-eval"
   node_name   = "pve"
   vm_id       = local.vm_id
-  description = "Windows Server 2025 Standard evaluation (180 days, unlicensed) for remote desktop tests. stacks/windows-server-eval. Not VM 300."
+  description = "Windows Server 2025 with RD Session Host, the shared Windows machine that replaced VM 300 on 2026-12-29 (192.168.1.230). stacks/windows-server-eval."
   tags        = ["windows", "evaluation", "terraform"]
 
-  # Not yet started with the host or in a restart wave: that comes with the
-  # switch from VM 300 (step 11 of docs/plans/2026-12-26-vm300-to-server-
-  # 2025.md). It was paused 2026-12-28 to 2026-12-29 to keep its Windows Update
-  # and Defender bursts off the HDD mirror; Viktor restarted it to finish the
-  # move.
-  on_boot         = false
+  # The shared Windows machine since the switch from VM 300 (2026-12-29,
+  # docs/plans/2026-12-26-vm300-to-server-2025.md), so it starts with the host.
+  # Its boot order (`startup`) is owned by playbooks/reboot-boot-order.yml, as
+  # VM 300's was: PVE requires Sys.Modify on / to set it.
+  on_boot         = true
   started         = true
   stop_on_destroy = true
 
@@ -210,12 +209,19 @@ resource "proxmox_virtual_environment_vm" "eval" {
 
   boot_order = ["sata3", "sata0"]
 
-  # VLAN 10 (management, 10.0.10.0/24, Kea DHCP on OPNsense), where the devvm
-  # is, so remote desktop clients there reach it. VM 300 is on the home LAN.
+  # VM 300's network card: the home LAN (vmbr0, untagged) with VM 300's MAC,
+  # so the Sofia router's DHCP gives it 192.168.1.230 and every client, remote
+  # desktop connection and scrape that pointed at VM 300 reaches this machine
+  # unchanged. VM 300 is stopped with a new MAC and kept as the fallback.
   network_device {
-    bridge  = "vmbr1"
-    vlan_id = 10
-    model   = "virtio"
+    bridge      = "vmbr0"
+    mac_address = "BC:24:11:4E:8F:97"
+    model       = "virtio"
+    firewall    = false
+  }
+
+  lifecycle {
+    ignore_changes = [startup]
   }
 }
 
