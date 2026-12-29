@@ -275,7 +275,8 @@ EOF
 # VLAN, which is the address pod traffic arrives from over the tunnel (Calico
 # masquerades it to the node), and tunnels HTTPS (CONNECT) to port 443 only.
 # The WAN zone drops 8888; the LAN and Tailscale zones reach it but the Allow
-# list refuses them. No Via header, so the far side sees an ordinary client.
+# list refuses them. tinyproxy 1.10 needs StartServers (the init script writes
+# no default), and its flags are UCI booleans ('1'), not 'On'.
 # The router's own traffic to the internet leaves by eth1, so the proxy works
 # with the tunnel up; with the tunnel down nothing in Sofia can reach it.
 # docs/architecture/london-site.md, "Egress proxy".
@@ -297,12 +298,15 @@ config tinyproxy
 	option Timeout '60'
 	option DefaultErrorFile '/usr/share/tinyproxy/default.html'
 	option StatFile '/usr/share/tinyproxy/stats.html'
-	option Syslog 'On'
+	option Syslog '1'
 	option LogLevel 'Connect'
 	option MaxClients '10'
+	option StartServers '1'
+	option MinSpareServers '1'
+	option MaxSpareServers '2'
+	option MaxRequestsPerChild '0'
 	list Allow '10.0.20.0/24'
 	list ConnectPort '443'
-	option DisableViaHeader 'Yes'
 	option XTinyproxy '0'
 CONF
 proxy_changed=0
