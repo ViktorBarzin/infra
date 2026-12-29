@@ -1,0 +1,558 @@
+From 994e59efb4a42799bccfb9f5aadf68587049ea48 Mon Sep 17 00:00:00 2001
+From: Viktor Barzin <vbarzin@gmail.com>
+Date: Tue, 29 Dec 2026 18:07:47 +0000
+Subject: [PATCH 4/4] perf(files): start the editor in the Files page
+
+Opening a document from Files put the editor page (/apps/eurooffice/<id>)
+in an iframe, and that page then loaded the document server's editor in
+a second iframe. The intermediate page is a full Nextcloud page load:
+core scripts, then editor.js, then the config request, then api.js.
+
+On a desktop browser with the editor in the same tab, main.js now
+starts the editor in the Files page itself. It mounts a placeholder in
+the same .eurooffice-iframe-container, loads editorCore.js and requests
+the config at the same time, and runs startEditor with the 'files' host:
+
+- pickers, messages and the Smart Picker run in this page, as on the
+  standalone editor page;
+- the share dialog and the versions refresh call main.js directly;
+- close and browser back destroy the editor, restore the Files title
+  and favicon and call CloseEditor; it does not rely on listener.js,
+  which is not loaded when only enableSharing is on;
+- closing the version history restarts the editor in place, where
+  location.reload() would reload the Files page;
+- action links point at the editor page with the anchor, because
+  location.href is now the Files URL, which drops it.
+
+The Files page listener now also provides the 'assistant-enabled'
+initial state that EditorController gives the editor page.
+
+Mobile, the desktop app, a new tab (sameTab off), public share pages,
+the Viewer and direct editing keep the editor page as before.
+
+Click to onDocumentReady, local Nextcloud 35.0.3 with the document
+server on the same host, 5 interleaved rounds of a docx and an xlsx:
+median 3585 ms before, 3338 ms after (patched faster in 9 of 10
+pairs). The document server frame request starts at a median of 562 ms
+after the click instead of 984 ms. The gain grows with the
+cost of a Nextcloud page load on the server.
+
+Assisted-by: ClaudeCode:claude-opus-5-5
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ css/main.css                    |  9 ++++
+ lib/Listeners/FilesListener.php |  6 +++
+ src/editorConfig.js             | 45 ++++++++++++++--
+ src/editorConfig.spec.js        | 32 +++++++++--
+ src/editorCore.js               | 96 ++++++++++++++++++++++++++++-----
+ src/main.js                     | 80 ++++++++++++++++++++++++---
+ 6 files changed, 239 insertions(+), 29 deletions(-)
+
+diff --git a/css/main.css b/css/main.css
+index b38becb9..b870252b 100644
+--- a/css/main.css
++++ b/css/main.css
+@@ -96,6 +96,15 @@
+     border: 0;
+ }
+ 
++/* The editor started in the Files page: DocsAPI sets only the frame's width and height */
++.eurooffice-iframe-container > iframe {
++    display: block;
++    border: 0;
++    width: 100%;
++    height: 100%;
++    background-color: #fff;
++}
++
+ .eurooffice-public-open {
+     display: inline-block;
+     margin-top: 10px;
+diff --git a/lib/Listeners/FilesListener.php b/lib/Listeners/FilesListener.php
+index 0dc4fa2f..50ed9925 100644
+--- a/lib/Listeners/FilesListener.php
++++ b/lib/Listeners/FilesListener.php
+@@ -79,6 +79,12 @@ class FilesListener implements IEventListener {
+             }
+ 
+             $this->initialState->provideLazyInitialState("settings", fn() => Server::get(SettingsData::class));
++            // The editor also runs in this page (main.js), so it needs what EditorController
++            // gives the editor page.
++            $this->initialState->provideLazyInitialState(
++                "assistant-enabled",
++                fn() => Server::get(\OCP\App\IAppManager::class)->isEnabledForUser("assistant")
++            );
+ 
+             Util::addStyle("eurooffice", "main");
+             Util::addStyle("eurooffice", "template");
+diff --git a/src/editorConfig.js b/src/editorConfig.js
+index 88617d75..0c4d04ab 100644
+--- a/src/editorConfig.js
++++ b/src/editorConfig.js
+@@ -4,16 +4,17 @@
+  */
+ 
+ /*
+- * Side-effect-free helpers for starting the editor (editorCore.js). They only read
+- * their arguments, so they can be tested without a page.
++ * Side-effect-free helpers shared by the editor page (editor.js) and the editor that
++ * main.js starts in the Files page (editorCore.js). main.js imports this module
++ * statically, so it must not touch the page when it loads.
+  *
+  * The editor context (ctx) is what the page knows about the file before the config
+  * is loaded: { fileId, filePath, shareToken, directToken, template, inframe,
+  * inviewer, anchor, guestName, desktop }. inframe asks the server for the embedded
+- * config (close button, sharing data).
++ * config (close button, sharing data); it is true in the Files page too.
+  */
+ 
+-import { generateOcsUrl } from '@nextcloud/router'
++import { generateOcsUrl, generateUrl } from '@nextcloud/router'
+ 
+ /**
+  * @param {object} ctx editor context
+@@ -121,3 +122,39 @@ export function editorEvents(ctx, config, { uid = null, directEditor = false, ha
+ 
+ 	return events
+ }
++
++/**
++ * The link the editor puts in comments, mentions and bookmarks: the editor page of
++ * the file with the anchor, which works from anywhere. In the Files page
++ * location.href is the Files URL, which drops the anchor.
++ *
++ * @param {object} ctx editor context
++ * @param {object|null} data the anchor the editor sent
++ * @param {string} origin this page's origin
++ * @return {string} absolute URL
++ */
++export function actionLinkUrl(ctx, data, origin = window.location.origin) {
++	let url = origin + generateUrl('/apps/eurooffice/{fileId}?filePath={filePath}', {
++		fileId: ctx.fileId,
++		filePath: ctx.filePath,
++	})
++	if (data) {
++		url += '&anchor=' + encodeURIComponent(JSON.stringify(data))
++	}
++	return url
++}
++
++/**
++ * Whether the inline editor runs in the Files page itself, without the
++ * intermediate editor page in a frame. Public share pages keep the frame: the
++ * editor page there resolves the share. Mobile and the desktop app never get here.
++ *
++ * @param {object} env where the Files page runs
++ * @param {boolean} env.isPublicShare a public share page
++ * @param {boolean} env.mobile a touch device
++ * @param {boolean} env.desktop inside the desktop app
++ * @return {boolean}
++ */
++export function opensInFilesPage({ isPublicShare, mobile, desktop }) {
++	return !isPublicShare && !mobile && !desktop
++}
+diff --git a/src/editorConfig.spec.js b/src/editorConfig.spec.js
+index 57a08f9d..1e70ec5b 100644
+--- a/src/editorConfig.spec.js
++++ b/src/editorConfig.spec.js
+@@ -3,7 +3,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-or-later
+  */
+ import { describe, expect, it } from 'vitest'
+-import { editorEvents, getConfigUrl } from './editorConfig.js'
++import { actionLinkUrl, editorEvents, getConfigUrl, opensInFilesPage } from './editorConfig.js'
+ 
+ const base = ['onAppReady', 'onDocumentReady', 'onDocumentStateChange', 'onMakeActionLink']
+ const fileEvents = [
+@@ -15,7 +15,7 @@ const history = ['onRequestHistory', 'onRequestHistoryClose', 'onRequestHistoryD
+ const names = (events) => Object.keys(events).sort()
+ 
+ describe('editorEvents', () => {
+-	it('gives the editor of a user in a frame everything, close included', () => {
++	it('gives the Files page editor of a user everything the frame had, close included', () => {
+ 		const events = editorEvents({ fileId: '42', inframe: true }, { _files_sharing: true },
+ 			{ uid: 'alice', hasContext: true })
+ 		expect(names(events)).toEqual([...base, ...fileEvents, ...history,
+@@ -60,7 +60,7 @@ describe('editorEvents', () => {
+ describe('getConfigUrl', () => {
+ 	const url = (ctx) => new URL(getConfigUrl(ctx), 'https://cloud.example')
+ 
+-	it('asks for the inframe config in a frame and keeps the path', () => {
++	it('asks for the inframe config for the Files page editor and keeps the path', () => {
+ 		const u = url({ fileId: '42', filePath: '/Docs/a b.docx', inframe: true })
+ 		expect(u.pathname).toMatch(/\/ocs\/v2\.php\/apps\/eurooffice\/api\/v1\/config\/42$/)
+ 		expect(u.searchParams.get('filePath')).toBe('/Docs/a b.docx')
+@@ -83,3 +83,29 @@ describe('getConfigUrl', () => {
+ 		expect(getConfigUrl({ fileId: '7' })).toMatch(/\/config\/7$/)
+ 	})
+ })
++
++describe('actionLinkUrl', () => {
++	it('links to the editor page with the anchor, not to the Files page', () => {
++		const link = new URL(actionLinkUrl({ fileId: '42', filePath: '/Docs/a.docx' }, { action: { type: 'comment', data: 'c1' } },
++			'https://cloud.example'))
++		expect(link.origin).toBe('https://cloud.example')
++		expect(link.pathname).toMatch(/\/apps\/eurooffice\/42$/)
++		expect(link.searchParams.get('filePath')).toBe('/Docs/a.docx')
++		expect(JSON.parse(link.searchParams.get('anchor'))).toEqual({ action: { type: 'comment', data: 'c1' } })
++		expect(link.searchParams.has('inframe')).toBe(false)
++	})
++
++	it('links to the editor page without an anchor when there is no data', () => {
++		const link = new URL(actionLinkUrl({ fileId: '42', filePath: '/a.docx' }, null, 'https://cloud.example'))
++		expect(link.searchParams.has('anchor')).toBe(false)
++	})
++})
++
++describe('opensInFilesPage', () => {
++	it('opens in the Files page only for a signed-in desktop browser', () => {
++		expect(opensInFilesPage({ isPublicShare: false, mobile: false, desktop: false })).toBe(true)
++		expect(opensInFilesPage({ isPublicShare: true, mobile: false, desktop: false })).toBe(false)
++		expect(opensInFilesPage({ isPublicShare: false, mobile: true, desktop: false })).toBe(false)
++		expect(opensInFilesPage({ isPublicShare: false, mobile: false, desktop: true })).toBe(false)
++	})
++})
+diff --git a/src/editorCore.js b/src/editorCore.js
+index 9831082c..a3fc1fe7 100644
+--- a/src/editorCore.js
++++ b/src/editorCore.js
+@@ -21,29 +21,35 @@
+  *
+  */
+ 
+-/* global DocsAPI, OC, OCP, t */
++/* global DocsAPI, OC, OCA, OCP, t */
+ 
+ import moment from '@nextcloud/moment'
+ import axios from '@nextcloud/axios'
+ import { describeRegistry, handleSmartPickerRequest, hasProviderRegistry, listProviders } from './smartpicker.js'
+ import { createUserActivityHandler } from './userActivity.js'
+-import { editorEvents, getConfigUrl } from './editorConfig.js'
++import { actionLinkUrl, editorEvents, getConfigUrl } from './editorConfig.js'
+ 
+ /**
+  * Starts the editor and wires its events.
+  *
+- * The editor runs in one of two hosts:
++ * The editor runs in one of three hosts:
+  * - 'page': the standalone editor page (/apps/eurooffice/<fileId>), and direct editing;
+  * - 'frame': the editor page in a frame of the Files page, the Viewer or a public share
+- *   page. Pickers, messages and close go to the outer page by postMessage (listener.js).
++ *   page. Pickers, messages and close go to the outer page by postMessage (listener.js);
++ * - 'files': the Files page itself (main.js). Pickers and messages run in this page, and
++ *   the session restores the title and favicon and closes itself.
+  *
+- * @param {object} E the object the handlers and state live on: OCA.Eurooffice, where
+- *     listener.js calls back into it
++ * @param {object} E the object the handlers and state live on: OCA.Eurooffice in the
++ *     editor page, where listener.js calls back into it; a fresh object in the Files page
+  * @param {object} ctx editor context, see editorConfig.js
+- * @param {'page'|'frame'} host where the editor runs
++ * @param {'page'|'frame'|'files'} host where the editor runs
++ * @param {object} options options
++ * @param {string} options.placeholderId id of the element the editor replaces
++ * @param {Promise<object>} options.configResponse an already started config request
+  */
+-export function startEditor(E, ctx, host) {
++export function startEditor(E, ctx, host, { placeholderId = 'iframeEditor', configResponse = null } = {}) {
+ 	const inFrame = host === 'frame'
++	const inFiles = host === 'files'
+ 
+ 	Object.assign(E, {
+ 		AppName: 'eurooffice',
+@@ -62,11 +68,41 @@ export function startEditor(E, ctx, host) {
+ 
+ 	const postToParent = (message) => window.parent.postMessage(message, '*')
+ 
++	// The Files page title and favicon, put back when the session closes
++	const faviconLink = () => document.querySelector('link[rel="icon"]')
++	const titleBase = document.title
++	const faviconBase = faviconLink()?.getAttribute('href')
++	let closed = false
++
++	const closeSession = function() {
++		closed = true
++		window.removeEventListener('popstate', onPopState)
++		E.docEditor?.destroyEditor()
++		E.docEditor = null
++		document.title = titleBase
++		if (faviconBase) {
++			faviconLink()?.setAttribute('href', faviconBase)
++		}
++		OCA.Eurooffice.CloseEditor()
++	}
++
++	// Browser back closes the editor, as listener.js does for the frame. It cannot be
++	// left to listener.js, which the Files page loads only when sameTab is on.
++	const onPopState = function() {
++		if (!closed) {
++			closeSession()
++		}
++	}
++
++	if (inFiles) {
++		window.addEventListener('popstate', onPopState)
++	}
++
+ 	const load = function(configRequest) {
+ 		configRequest
+ 			.then((response) => {
+ 				const config = response.data
+-				if (config) {
++				if (config && !closed) {
+ 					createEditor(config)
+ 				}
+ 			})
+@@ -96,6 +132,8 @@ export function startEditor(E, ctx, host) {
+ 			return
+ 		}
+ 
++		// Added on every open, also in the Files page where an earlier session loaded it:
++		// api.js reads the shard key from the last api.js script in the page.
+ 		const script = document.createElement('script')
+ 		script.src = config.documentServerUrl + 'web-apps/apps/api/documents/api.js?shardKey=' + config.document.key
+ 		script.setAttribute('nonce', btoa(OC.requestToken))
+@@ -103,6 +141,9 @@ export function startEditor(E, ctx, host) {
+ 			E.showMessage(t(E.AppName, 'Nextcloud Office cannot be reached. Please contact admin'), 'error', { timeout: -1 })
+ 		}
+ 		script.onload = function() {
++			if (closed) {
++				return
++			}
+ 			if (typeof DocsAPI === 'undefined') {
+ 				E.showMessage(t(E.AppName, 'Nextcloud Office cannot be reached. Please contact admin'), 'error', { timeout: -1 })
+ 				return
+@@ -123,6 +164,9 @@ export function startEditor(E, ctx, host) {
+ 
+ 				if (docIsChanged !== event.data) {
+ 					const titleChange = function() {
++						if (closed) {
++							return
++						}
+ 						E.currentWindow.document.title = config.document.title + (event.data ? ' *' : '') + ' - ' + OC.theme.title
+ 						docIsChanged = event.data
+ 					}
+@@ -149,7 +193,7 @@ export function startEditor(E, ctx, host) {
+ 				// Core skips idle tracking for guests; the handler is undefined when core needs no reports
+ 				onUserActivity: createUserActivityHandler(E.currentWindow),
+ 			}
+-			const hasContext = inFrame && !!window.parent.OCA?.Eurooffice?.context
++			const hasContext = inFiles ? !!OCA.Eurooffice.context : inFrame && !!window.parent.OCA?.Eurooffice?.context
+ 			const events = editorEvents({ ...ctx, template: E.template }, config, {
+ 				uid: E.currentUser?.uid,
+ 				directEditor: !!E.directEditor,
+@@ -162,7 +206,7 @@ export function startEditor(E, ctx, host) {
+ 				}
+ 			}
+ 
+-			E.docEditor = new DocsAPI.DocEditor('iframeEditor', config)
++			E.docEditor = new DocsAPI.DocEditor(placeholderId, config)
+ 
+ 			if (E.directEditor) {
+ 				E.directEditor.loaded()
+@@ -183,7 +227,7 @@ export function startEditor(E, ctx, host) {
+ 					param: favicon,
+ 				})
+ 			} else {
+-				document.querySelector('link[rel="icon"]')?.setAttribute('href', favicon)
++				faviconLink()?.setAttribute('href', favicon)
+ 			}
+ 		}
+ 		document.head.appendChild(script)
+@@ -272,11 +316,20 @@ export function startEditor(E, ctx, host) {
+ 					postToParent({
+ 						method: 'onRefreshVersionsDialog',
+ 					})
++				} else if (inFiles) {
++					OCA.Eurooffice.RefreshVersionsDialog?.()
+ 				}
+ 			})
+ 	}
+ 
+ 	E.onRequestHistoryClose = function() {
++		if (inFiles) {
++			// Start the editor again in place: reloading would reload the Files page
++			E.docEditor.destroyEditor()
++			E.docEditor = null
++			load(axios.get(E.getConfigUrl()))
++			return
++		}
+ 		location.reload(true)
+ 	}
+ 
+@@ -436,7 +489,7 @@ export function startEditor(E, ctx, host) {
+ 			source,
+ 			providerId,
+ 			target: {
+-				// Standalone means not in the Viewer, so no focus trap to join.
++				// Standalone or in the Files page means not in the Viewer, so no focus trap to join.
+ 				isInsideViewer: () => false,
+ 				insertLink: (link) => E.docEditor?.insertLink(link),
+ 				insertResult: (result) => E.docEditor?.insertAssistantResult?.(result),
+@@ -509,6 +562,11 @@ export function startEditor(E, ctx, host) {
+ 			return
+ 		}
+ 
++		if (inFiles) {
++			closeSession()
++			return
++		}
++
+ 		E.docEditor.destroyEditor()
+ 
+ 		postToParent({
+@@ -517,6 +575,10 @@ export function startEditor(E, ctx, host) {
+ 	}
+ 
+ 	E.onRequestSharingSettings = function() {
++		if (inFiles) {
++			OCA.Eurooffice.OpenShareDialog?.()
++			return
++		}
+ 		postToParent({
+ 			method: 'editorRequestSharingSettings',
+ 		})
+@@ -575,6 +637,12 @@ export function startEditor(E, ctx, host) {
+ 	}
+ 
+ 	E.onMakeActionLink = function(event) {
++		if (inFiles) {
++			// location.href is the Files page here, which ignores the anchor
++			E.docEditor.setActionLink(actionLinkUrl({ fileId: E.fileId, filePath: E.filePath }, event?.data))
++			return
++		}
++
+ 		let url = location.href
+ 		if (event && event.data) {
+ 			const indexAnchor = url.indexOf('#')
+@@ -827,5 +895,5 @@ export function startEditor(E, ctx, host) {
+ 		return
+ 	}
+ 
+-	load(axios.get(E.getConfigUrl()))
++	load(configResponse ?? axios.get(E.getConfigUrl()))
+ }
+diff --git a/src/main.js b/src/main.js
+index f69088a4..99a4e6c2 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -52,6 +52,7 @@ import NewPptxSvg from '../img/new-pptx.svg?raw'
+ import NewPdfSvg from '../img/new-pdf.svg?raw'
+ import { isPublicShare, getSharingToken } from '@nextcloud/sharing/public'
+ import { loadState } from '@nextcloud/initial-state'
++import { getConfigUrl, opensInFilesPage } from './editorConfig.js'
+ 
+ /**
+  * @param {object} OCA Nextcloud OCA object
+@@ -62,6 +63,7 @@ import { loadState } from '@nextcloud/initial-state'
+ 		AppName: 'eurooffice',
+ 		context: null,
+ 		frameSelector: null,
++		inlineSession: null,
+ 	}, OCA.Eurooffice)
+ 
+ 	OCA.Eurooffice.setting = OCP.InitialState.loadState(OCA.Eurooffice.AppName, 'settings')
+@@ -206,16 +208,32 @@ import { loadState } from '@nextcloud/initial-state'
+ 				window.open(url, '_blank')
+ 				return
+ 			}
+-			OCA.Eurooffice.frameSelector = '#euroofficeFrame'
++			const inFilesPage = opensInFilesPage({
++				isPublicShare: isPublicShare(),
++				mobile: !!OCA.Eurooffice.mobile,
++				desktop: !!OCA.Eurooffice.Desktop,
++			})
++			if (inFilesPage) {
++				// First, so the config request and the editor code load while the page changes below
++				OCA.Eurooffice.StartInFilesPage(fileId, filePath)
++			}
+ 			const iframeContainer = document.createElement('div')
+ 			iframeContainer.className = 'eurooffice-iframe-container'
+-			const iframe = document.createElement('iframe')
+-			iframe.id = 'euroofficeFrame'
+-			iframe.setAttribute('nonce', btoa(OC.requestToken))
+-			iframe.setAttribute('scrolling', 'no')
+-			iframe.setAttribute('allowfullscreen', '')
+-			iframe.src = url + '&inframe=true&parentOrigin=' + encodeURIComponent(window.location.origin)
+-			iframeContainer.appendChild(iframe)
++			if (inFilesPage) {
++				// The placeholder the editor replaces once StartInFilesPage has its code and config
++				const placeholder = document.createElement('div')
++				placeholder.id = 'euroofficeEditor'
++				iframeContainer.appendChild(placeholder)
++			} else {
++				OCA.Eurooffice.frameSelector = '#euroofficeFrame'
++				const iframe = document.createElement('iframe')
++				iframe.id = 'euroofficeFrame'
++				iframe.setAttribute('nonce', btoa(OC.requestToken))
++				iframe.setAttribute('scrolling', 'no')
++				iframe.setAttribute('allowfullscreen', '')
++				iframe.src = url + '&inframe=true&parentOrigin=' + encodeURIComponent(window.location.origin)
++				iframeContainer.appendChild(iframe)
++			}
+ 
+ 			const mountEl = document.getElementById('content-vue') ?? document.getElementById('content') ?? document.body
+ 			mountEl.appendChild(iframeContainer)
+@@ -242,6 +260,51 @@ import { loadState } from '@nextcloud/initial-state'
+ 		}
+ 	}
+ 
++	/**
++	 * Start the editor in the Files page, without the editor page in a frame between
++	 * them: the config request runs while the editor code loads.
++	 *
++	 * @param {number} fileId file id
++	 * @param {string} filePath path of the file in the user's files
++	 */
++	OCA.Eurooffice.StartInFilesPage = function(fileId, filePath) {
++		const guestName = localStorage.getItem('nick')
++		const ctx = {
++			fileId,
++			filePath,
++			// The embedded config: close button and sharing data, as for the frame
++			inframe: true,
++			guestName: guestName && guestName !== 'null' ? guestName : null,
++		}
++		const session = {}
++		OCA.Eurooffice.inlineSession = session
++		// Browser back before the editor runs; the session handles it from then on
++		const closeOnBack = () => {
++			if (OCA.Eurooffice.inlineSession === session) {
++				OCA.Eurooffice.CloseEditor()
++			}
++		}
++		window.addEventListener('popstate', closeOnBack, { once: true })
++		Promise.all([import('./editorCore.js'), axios.get(getConfigUrl(ctx))])
++			.then(([{ startEditor }, response]) => {
++				window.removeEventListener('popstate', closeOnBack)
++				if (OCA.Eurooffice.inlineSession !== session) {
++					return
++				}
++				startEditor(session, ctx, 'files', {
++					placeholderId: 'euroofficeEditor',
++					configResponse: Promise.resolve(response),
++				})
++			})
++			.catch((error) => {
++				window.removeEventListener('popstate', closeOnBack)
++				if (OCA.Eurooffice.inlineSession === session) {
++					OCA.Eurooffice.CloseEditor()
++				}
++				OCP.Toast.error(error.message || t(OCA.Eurooffice.AppName, 'Failed to load configuration'))
++			})
++	}
++
+ 	OCA.Eurooffice.CloseEditor = function() {
+ 		document.body.classList.remove('eurooffice-inline')
+ 
+@@ -251,6 +314,7 @@ import { loadState } from '@nextcloud/initial-state'
+ 		}
+ 
+ 		OCA.Eurooffice.context = null
++		OCA.Eurooffice.inlineSession = null
+ 
+ 		OCA.Eurooffice.SetDefaultUrl()
+ 	}
+-- 
+2.43.0
+

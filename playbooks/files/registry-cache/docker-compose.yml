@@ -23,6 +23,13 @@ services:
   # config from /etc/distribution/config.yml (2.x read /etc/docker/registry/),
   # so the mount path moves with the image tag. Upgraded from 2.8.3 on
   # 2026-12-29; the on-disk store and scheduler-state.json are unchanged.
+  #
+  # On the next bump: 3.1.5's garbage-collect stops on a repository that has a
+  # manifest but no _layers directory, so registry-dockerhub's nightly sweep
+  # fails, and alert_rules/registry-cache.yaml in stacks/monitoring leaves that
+  # one step out. distribution#5184 (merged 2026-12-27) fixes it. Once the
+  # registry runs a release containing distribution#5184, drop that exclusion
+  # and remove this note and the one in docs/runbooks/registry-vm.md.
   registry-dockerhub:
     image: registry:3.1.5
     container_name: registry-dockerhub

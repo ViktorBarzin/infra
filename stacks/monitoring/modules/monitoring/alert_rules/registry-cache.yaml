@@ -1,0 +1,43 @@
+groups:
+  # The registry cache VM (10.0.20.10) runs registry-maintenance.sh nightly at
+  # 02:00 (playbooks/files/registry-cache/). The run ends by writing each
+  # step's result and its finish time to
+  # /var/lib/prometheus/node-exporter/registry_maintenance.prom, which the VM's
+  # node_exporter textfile collector exports under job registry-cache-host.
+  # tests/registry-maintenance-alerts.test.sh feeds these rules a failed run.
+  # Runbook: docs/runbooks/registry-vm.md, "How unused images leave the cache".
+  - name: Registry cache maintenance
+    rules:
+      # garbage-collect-dockerhub is left out: registry 3.1.5's garbage-collect
+      # stops on a repository with a manifest and no _layers directory, which
+      # Docker Hub's cache has, so that step fails every night. Remove this
+      # exclusion once the registry runs a release containing
+      # distribution#5184 (note at the image pin in docker-compose.yml).
+      - alert: RegistryMaintenanceStepFailed
+        expr: |
+          registry_maintenance_step_success{job="registry-cache-host", step!="garbage-collect-dockerhub"} == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Registry cache maintenance step {{ $labels.step }} failed in the last nightly run"
+          description: "The 02:00 run of registry-maintenance.sh on the registry cache VM logged this step as failed and carried on. Read it: `ssh root@10.0.20.10 \"grep -E 'START|OK|FAIL' /var/log/registry-maintenance.log | tail -20\"`; the lines before FAIL hold the error. A failed garbage-collect frees nothing that night, so disk use grows until a run succeeds. Runbook: docs/runbooks/registry-vm.md, \"How unused images leave the cache\"."
+      - alert: RegistryMaintenanceNotRunning
+        expr: |
+          time() - registry_maintenance_last_run_timestamp_seconds{job="registry-cache-host"} > 26 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No nightly registry cache maintenance run has finished in 26h"
+          description: "/etc/cron.d/registry-cache runs /opt/registry/registry-maintenance.sh at 02:00 on 10.0.20.10 and the run writes registry_maintenance.prom when it ends. Check the cron file, the lock /var/lock/registry-maintenance.lock (a run still going holds it) and the tail of /var/log/registry-maintenance.log. Runbook: docs/runbooks/registry-vm.md."
+      # The metric is gone: the file was never written or node_exporter lost
+      # it. 26h, so a VM that has not had its first nightly run yet stays quiet.
+      - alert: RegistryMaintenanceMetricMissing
+        expr: |
+          absent(registry_maintenance_last_run_timestamp_seconds{job="registry-cache-host"})
+        for: 26h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The registry cache maintenance run has reported no result for 26h"
+          description: "registry_maintenance_last_run_timestamp_seconds is missing for job registry-cache-host. Check that /var/lib/prometheus/node-exporter/registry_maintenance.prom exists on 10.0.20.10, that up{job=\"registry-cache-host\"} is 1, and the tail of /var/log/registry-maintenance.log. Runbook: docs/runbooks/registry-vm.md."

@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """Registry integrity scanner — two classes of brokenness.
 
-1. Orphaned layer links: the cleanup-tags.sh + garbage-collect cycle can delete
-   blob data while leaving _layers/ link files intact. The registry then returns
+1. Orphaned layer links: the expiry + garbage-collect cycle can delete blob
+   data while other repositories keep _layers/ link files for it. The registry then returns
    HTTP 200 with 0 bytes for those layers (it finds the link, trusts the blob
    exists, but the data is gone). Containerd sees "unexpected EOF".
    Action: delete the orphan link so the next pull re-fetches cleanly.
 
 2. Orphaned OCI-index children: an image index (multi-platform manifest list)
    references child manifests by digest. If a child's blob has been deleted —
-   by a cleanup-tags.sh tag rmtree followed by garbage-collect walking the
-   children wrong (distribution/distribution#3324 class), or by an incomplete
+   by garbage-collect walking the children wrong
+   (distribution/distribution#3324 class), or by an incomplete
    `buildx --push` whose partial blob was later purged by `uploadpurging` —
    the index survives but pulls fail with `manifest unknown`.
    Action: log loudly. Deleting an index is a conscious decision (the image
    was published; removing it breaks downstream consumers), so we surface
    the problem and leave repair to a human or to the rebuild runbook.
 
-Run after garbage-collect (Sunday 03:30) and daily (Mon-Sat 02:30).
+Runs after garbage-collect in registry-maintenance.sh, nightly at 02:00.
 """
 
 import argparse
@@ -120,12 +120,10 @@ for registry_name in sorted(os.listdir(BASE)):
 
                 # Per-repo revision links — serving a child manifest via the API
                 # requires <repo>/_manifests/revisions/sha256/<child-digest>/link
-                # to exist. The blob data alone is not enough: cleanup-tags.sh
-                # rmtrees tag dirs (which on 2.8.x also orphans the per-repo
-                # revision links for index children), while the upstream blob
-                # data survives in /blobs/. That's exactly the 2026-04-19
-                # failure mode — the probe sees 404 even though the blob file
-                # is still on disk.
+                # to exist. The blob data alone is not enough: the revision
+                # link can go while the blob data survives in /blobs/. That's
+                # exactly the 2026-04-19 failure mode — the probe sees 404 even
+                # though the blob file is still on disk.
                 revisions_root = os.path.dirname(root)  # …/_manifests/revisions
                 for child in manifest.get("manifests", []):
                     child_digest = child.get("digest", "")

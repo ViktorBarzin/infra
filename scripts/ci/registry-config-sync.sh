@@ -37,7 +37,7 @@ REGISTRY_HOST="${REGISTRY_HOST:-10.0.20.10}"
 SRC="${SRC:-playbooks/files/registry-cache}"
 DIR=/opt/registry
 CONFIGS="docker-compose.yml config-ghcr.yml config-quay.yml config-k8s.yml config-kyverno.yml config-private.yml nginx.conf"
-SCRIPTS="cleanup-tags.sh expire-unscheduled.py fix-broken-blobs.sh registry-maintenance.sh"
+SCRIPTS="expire-unscheduled.py fix-broken-blobs.sh registry-maintenance.sh"
 PORTS="5000 5010 5020 5030 5040"
 
 SSH_OPTS="-o BatchMode=yes -o ControlMaster=auto -o ControlPath=/tmp/registry-sync-%C -o ControlPersist=300"
@@ -66,7 +66,7 @@ done
 # half-written script and a config is never read half-written.
 put() { # host file name, mode
     scp $SSH_OPTS "$SRC/$(src_of "$1")" "root@$REGISTRY_HOST:$DIR/$1.new"
-    # cleanup-tags.sh and fix-broken-blobs.sh are Python despite the name,
+    # fix-broken-blobs.sh is Python despite the name,
     # so the check goes by the first line.
     case "$(head -1 "$SRC/$(src_of "$1")")" in
         *python3*) check="&& python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' '$DIR/$1.new'" ;;

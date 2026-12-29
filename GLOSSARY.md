@@ -464,26 +464,31 @@ _Avoid_: T3 disk, userdata disk
 ### Host restarts
 
 **Restart group**:
-One of three ranks of a namespace: critical, user-facing, nice-to-have. It says how early the namespace's apps come back after the R730 restarts, and its **Priority class** says whose pods are evicted first when the cluster is full. It is the only ranking of a service.
+One of three ranks of a namespace: critical, user-facing, nice-to-have. It says how early the namespace's apps come back after a **Cold start**, and its **Priority class** says whose pods are evicted first when the cluster is full. It is the only ranking of a service.
 _Avoid_: wave, tier, P0
 
 **Priority class**:
-The eviction rank a pod gets from its namespace's **Restart group**: critical, user-facing or nice-to-have, a GPU twin of each that wins only inside its group, ci for CI pods and guest for Cloud Project namespaces. No workload picks its own.
+The eviction and scheduling rank a pod gets from its namespace's **Restart group**: critical, user-facing or nice-to-have, a GPU twin of each that wins only inside its group, a critical hub rank for critical namespaces that many others depend on, ci for CI pods and guest for Cloud Project namespaces. No workload picks its own.
 _Avoid_: tier-0-core and the other tier-* names, gpu-workload
 
+**Cold start**:
+A boot of the cluster after every Kubernetes VM was down at the same time: a planned restart of the R730, a power cut, a crash, a power cycle by the **Boot watchdog**, or a **Guest restart**.
+_Avoid_: power-cut boot, full restart, cluster reboot
+
 **Hold**:
-Keeping the apps of restart groups 2 to 4 stopped from before a shutdown until they are released or the hold's end time passes.
+Keeping every namespace outside the critical **Restart group** from starting after a **Cold start** until it is released. The critical group is the infrastructure every other namespace depends on, so it is never held.
 _Avoid_: freeze, pause
 
 **Release**:
-Bringing held apps back after a restart, one group after another, in batches that each wait until their apps are Ready.
+Letting held namespaces start after a **Cold start**, as fast as the shared disk allows: the user-facing group first, then the nice-to-have group, and within a group the namespaces more others depend on first. Each waits until the critical **Restart group** and every **Service** it needs by a **Declared edge** or **Live edge** are Ready, for 30 min at most.
 _Avoid_: unhold, resume
 
-**Auto-release**:
-A release that starts by itself once every Sofia node has booted again since the hold, or a quarter of an hour after the first one did, with no person or agent.
+**Cold-start controller**:
+The in-cluster component that detects a **Cold start**, applies the **Hold** and runs the **Release**, and runs a **Rehearsal** on request.
+_Avoid_: restart controller, release controller
 
 **Rehearsal**:
-A hold and a release with every VM left running, to test the order and the timing of the apps.
+A **Hold** and a **Release** run on request with every VM left running, to test the order and the timing of the apps.
 _Avoid_: dry run, simulation
 
 **Guest restart**:

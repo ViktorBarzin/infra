@@ -31,7 +31,6 @@ variables:
     - 'playbooks/files/registry-cache/config-kyverno.yml'
     - 'playbooks/files/registry-cache/config-private.yml'
     - 'playbooks/files/registry-cache/nginx.conf'
-    - 'playbooks/files/registry-cache/cleanup-tags.sh'
     - 'playbooks/files/registry-cache/expire-unscheduled.py'
     - 'playbooks/files/registry-cache/fix-broken-blobs.sh'
     - 'playbooks/files/registry-cache/registry-maintenance.sh'

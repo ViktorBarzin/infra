@@ -1,0 +1,61 @@
+groups:
+  # Cold-start controller (specs/014-cold-start, ADR-0068;
+  # stacks/cold-start-controller). After a Cold start it holds restart groups
+  # 2 and 3 and releases them along the dependency graph. Prometheus is in
+  # 2-user-facing, so it is held too: none of these rules fires until the
+  # monitoring namespace is released. The kubernetes-pods job scrapes the
+  # controller with honor_labels, so the `namespace` label on
+  # cold_start_deadline_release_timestamp_seconds is the released namespace,
+  # not cold-start-controller.
+  - name: Cold-start controller
+    rules:
+      # alert.down. A controller that is down at a Cold start holds nothing,
+      # and the next power cut brings every pod up at once.
+      - alert: ColdStartControllerDown
+        expr: absent(up{job="kubernetes-pods", namespace="cold-start-controller"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold-start controller has not been up for 5 min"
+          description: "No ready scrape of the cold-start-controller pod on k8s-master (:9464). A Cold start now would get no Hold, so every pod starts at once on the HDD mirror. Check: kubectl -n cold-start-controller get pods -o wide; kubectl -n cold-start-controller logs deploy/cold-start-controller. Runbook: docs/runbooks/proxmox-host-restart.md."
+      # alert.proxmox. Without Proxmox uptimes the controller cannot tell a
+      # Cold start from a partial boot, so it holds nothing (detect.proxmox).
+      - alert: ColdStartProxmoxUnreadable
+        expr: cold_start_proxmox_up == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold-start controller cannot read Proxmox for 10 min"
+          description: "The last read of https://192.168.1.127:8006/api2/json/cluster/resources with the cold-start@pve!controller token failed, so a Cold start now would get no Hold. Check the controller log, that the token in Secret cold-start-controller/cold-start-proxmox still exists in PVE (Datacenter > Permissions > API Tokens), and that k8s-master reaches 192.168.1.127:8006. The token is created by stacks/cold-start-controller."
+      # alert.graph. The Release orders from the controller's hourly copy of
+      # the service graph. With no copy it orders by group and name only and
+      # applies no dependency waits (graph.missing). The age gauge is absent
+      # while there is no copy, so the second branch fires then, but only
+      # while the controller itself is up (ColdStartControllerDown covers
+      # the rest).
+      - alert: ColdStartGraphStale
+        expr: |
+          cold_start_graph_age_seconds > 21600
+          or
+          (absent(cold_start_graph_age_seconds) and on() (up{job="kubernetes-pods", namespace="cold-start-controller"} == 1))
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold-start controller's dependency graph copy is older than 6 h or missing"
+          description: "ConfigMap cold-start-controller/cold-start-graph is older than 6 h, or there is none. A Cold start now releases by group and name, with no dependency waits. The controller copies http://goldmane-edge-aggregator.goldmane-edge-aggregator.svc.cluster.local:8080/v1/graph every hour: check that the aggregator answers (kubectl -n goldmane-edge-aggregator get pods) and the controller log."
+      # alert.deadline. A namespace was released because its dependencies
+      # were still not Ready 30 min after its group's release began
+      # (release.deps). The gauge is a timestamp, not a counter, because
+      # Prometheus is itself held during the Release and may first see a
+      # counter already at 1, which increase() misses. No `for`: each
+      # deadline release shows for 2 h.
+      - alert: ColdStartDeadlineRelease
+        expr: time() - cold_start_deadline_release_timestamp_seconds < 7200
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cold start released {{ $labels.namespace }} on its 30 min deadline"
+          description: "{{ $labels.namespace }} was released before every namespace it depends on was Ready, because 30 min had passed since its group's release began. Its apps may have started against a dependency that was still down. Check what it waits on: kubectl -n cold-start-controller get configmap cold-start-state -o jsonpath='{.data.namespaces}', homelab restart status, and the pods in {{ $labels.namespace }}."

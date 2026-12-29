@@ -276,7 +276,7 @@ func TestPauseMarkerUnreadableActs(t *testing.T) { // pause.marker-unreadable-ac
 
 func TestPausePlannedRestartActs(t *testing.T) { // pause.planned-restart-acts
 	w := newWorld(t)
-	w.held = []string{"immich", "nextcloud"} // homelab restart hold, spec 007
+	w.held = []string{"immich", "nextcloud"} // held by the Cold-start controller, spec 014
 	w.boot("boot-2")
 	w.vms[300].Status = "stopped"
 	w.runFor(10 * time.Minute)

@@ -240,6 +240,9 @@ type ndInput struct {
 	PDBs   []policyv1.PodDisruptionBudget
 	// Groups maps a namespace to its restart-group label (ADR-0066).
 	Groups map[string]string
+	// Hubs holds each namespace annotated cold-start.viktorbarzin.me/hub=true
+	// by the Cold-start controller (ADR-0068).
+	Hubs map[string]bool
 	// TemplateClass maps "<Kind>/<ns>/<name>" of a ReplicaSet, StatefulSet
 	// or Job to the priorityClassName its pod template names ("" for none).
 	TemplateClass map[string]string
@@ -258,9 +261,10 @@ type ndClass struct {
 var ndKyvernoSkips = []string{"kube-system", "metallb-system", "kyverno", "calico-system", "calico-apiserver"}
 
 // ndKyvernoClass is the class the policy gives a new pod with no class:
-// guest for p-*, ci for woodpecker, else by restart group, with a -gpu twin
-// for a GPU pod of the three groups.
-func ndKyvernoClass(groups map[string]string, p corev1.Pod) string {
+// guest for p-*, ci for woodpecker, critical-hub for a critical namespace
+// with the hub annotation, else by restart group, with a -gpu twin for a GPU
+// pod of the three groups.
+func ndKyvernoClass(groups map[string]string, hubs map[string]bool, p corev1.Pod) string {
 	ns := p.Namespace
 	base := "critical"
 	switch g := groups[ns]; {
@@ -275,6 +279,9 @@ func ndKyvernoClass(groups map[string]string, p corev1.Pod) string {
 	}
 	if base == "guest" || base == "ci" {
 		return base
+	}
+	if base == "critical" && hubs[ns] {
+		return "critical-hub"
 	}
 	for _, c := range p.Spec.Containers {
 		_, req := c.Resources.Requests["nvidia.com/gpu"]
@@ -311,7 +318,7 @@ func ndRecreatedPriority(in ndInput, p corev1.Pod) (int32, bool) {
 		if ndContains(ndKyvernoSkips, p.Namespace) {
 			return 0, true
 		}
-		tc = ndKyvernoClass(in.Groups, p)
+		tc = ndKyvernoClass(in.Groups, in.Hubs, p)
 	}
 	c, ok := in.Classes[tc]
 	if !ok {
@@ -364,6 +371,21 @@ func ndNamespaceGroups(nss []corev1.Namespace) map[string]string {
 	for _, ns := range nss {
 		if g := ns.Labels[rsGroupLabel]; g != "" {
 			out[ns.Name] = g
+		}
+	}
+	return out
+}
+
+// ndHubAnnotation marks a critical namespace that 20 or more namespaces
+// depend on; Kyverno gives its new pods critical-hub (ADR-0068).
+const ndHubAnnotation = "cold-start.viktorbarzin.me/hub"
+
+// ndNamespaceHubs reads which namespaces carry the hub annotation.
+func ndNamespaceHubs(nss []corev1.Namespace) map[string]bool {
+	out := map[string]bool{}
+	for _, ns := range nss {
+		if ns.Annotations[ndHubAnnotation] == "true" {
+			out[ns.Name] = true
 		}
 	}
 	return out

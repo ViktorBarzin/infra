@@ -16,7 +16,10 @@ variable "postgresql_host" { type = string }
 # has to finish a hop that stopped; after the last hop: maintenance off,
 # occ app:update --all, and compare the enabled apps with the dump (32 -> 35 on
 # 2026-10-12 took four minutes per hop, and the whiteboard app had to be
-# reinstalled). Maintenance mode answers 503 to every request, so after 10
+# reinstalled). app:update cannot update eurooffice: it is the read-only image
+# volume below (local.connector_image), so its update fails and is logged,
+# and nothing is deleted; a new connector release comes in through
+# images/eurooffice-nextcloud instead. Maintenance mode answers 503 to every request, so after 10
 # minutes of it HighServiceErrorRate and IngressErrorRate5xxHigh fire for
 # nextcloud; during a supervised window that is expected.
 # Never set this below the version in the DB; Nextcloud refuses a downgrade.
@@ -24,6 +27,18 @@ variable "nextcloud_image_tag" {
   type = string
   # renovate: datasource=docker depName=docker.io/library/nextcloud
   default = "35.0.3"
+}
+
+# The eurooffice app (the Euro-Office connector), built by
+# .github/workflows/build-eurooffice-nextcloud.yml from images/eurooffice-nextcloud:
+# the upstream release tag with our patches. chart_values.yaml mounts it
+# read-only at custom_apps/eurooffice as an image volume, over the app-store
+# copy on the PVC. Renovate moves the digest after each GitHub build; a new
+# digest changes the pod spec, so Nextcloud restarts (Recreate, about 1-2 min).
+# A new connector version makes the next start run an app-only `occ upgrade`
+# (files/upgrade-hook.sh, before-starting).
+locals {
+  connector_image = "ghcr.io/viktorbarzin/eurooffice-nextcloud:latest@sha256:d5d990dde98ff4acb1c53fef1bd489453d862efd2159e7ffa38314f83ccef7c0"
 }
 
 
@@ -205,6 +220,7 @@ resource "helm_release" "nextcloud" {
       tls_secret_name    = var.tls_secret_name
       postgresql_host    = var.postgresql_host
       image_tag          = var.nextcloud_image_tag
+      connector_image    = local.connector_image
       trusted_domains    = concat(["localhost", "nextcloud.viktorbarzin.me"], [for k in keys(local.office_hosts) : "${k}.viktorbarzin.me"])
       linked_uids        = join(" ", local.office_linked_uids)
       oidc_client_id     = local.oidc_client_id
@@ -227,6 +243,15 @@ resource "helm_release" "nextcloud" {
   ]
   timeout    = 6000
   depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret, kubernetes_config_map.office_hosts_app]
+
+  lifecycle {
+    # An image volume that cannot be pulled keeps the new pod from starting,
+    # and Recreate has already stopped the old one. Fail the plan instead.
+    precondition {
+      condition     = can(regex("@sha256:[0-9a-f]{64}$", local.connector_image)) && !endswith(local.connector_image, "@sha256:${join("", [for i in range(64) : "0"])}")
+      error_message = "local.connector_image needs the real digest of a pushed ghcr.io/viktorbarzin/eurooffice-nextcloud build, not a placeholder."
+    }
+  }
 }
 
 resource "kubernetes_config_map" "apache_tuning" {

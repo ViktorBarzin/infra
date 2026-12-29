@@ -14,6 +14,10 @@
 
 locals {
   ghcr_private_namespaces = [
+    # cold-start-controller: PRIVATE ghcr.io/viktorbarzin/cold-start-controller,
+    # built from infra by GHA (spec 014, ADR-0068). The namespace runs only
+    # the controller pod.
+    "cold-start-controller",
     # ci-route: PRIVATE ghcr.io/viktorbarzin/ci-route, built from infra by
     # GHA (infra's packages are private by default) and rolled by
     # first-party-deploy. The namespace runs only the ci-route pod.

@@ -552,7 +552,7 @@ and `_edges` has no plan at all.
 - **Blast-radius hook** (`scripts/workstation/agent-hooks/blast-radius.py`,
   PreToolUse on `Bash`, Claude Code and Codex): before `homelab tf` or
   `scripts/tg` `apply|destroy`, `kubectl delete|rollout restart|scale|drain|cordon`,
-  `helm install|upgrade|uninstall`, `homelab restart hold|release` and
+  `helm install|upgrade|uninstall`, `homelab restart rehearse` and
   `homelab maintenance start|end`, it adds a note naming the target, up to 15
   direct Dependents with their kinds, the count of the rest and of second-hop
   Dependents, and the graph's age. It never blocks. It fetches with

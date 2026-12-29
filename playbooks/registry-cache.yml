@@ -203,7 +203,6 @@
     - name: Stop if the old root-crontab schedule is still installed
       ansible.builtin.assert:
         that:
-          - "'/opt/registry/cleanup-tags.sh' not in registry_root_crontab.stdout"
           - "'registry garbage-collect' not in registry_root_crontab.stdout"
         success_msg: root crontab carries no registry schedule; /etc/cron.d/registry-cache is free to own it
         fail_msg: >-
@@ -226,9 +225,7 @@
           exercised.
       when:
         - ansible_check_mode
-        - >-
-          '/opt/registry/cleanup-tags.sh' in registry_root_crontab.stdout
-          or 'registry garbage-collect' in registry_root_crontab.stdout
+        - "'registry garbage-collect' in registry_root_crontab.stdout"
 
     # ---- secrets from Vault ----------------------------------------------
     # delegate_to: localhost — the `vault` CLI and your OIDC token live on the
@@ -438,10 +435,16 @@
         group: root
         mode: "0755"
       loop:
-        - cleanup-tags.sh
         - expire-unscheduled.py
         - fix-broken-blobs.sh
         - registry-maintenance.sh
+
+    # cleanup-tags.sh trimmed tag links before garbage-collect. A sweep without
+    # --delete-untagged keeps nothing because of a tag, so it freed no space.
+    - name: Retired maintenance scripts are gone
+      ansible.builtin.file:
+        path: "{{ registry_dir }}/cleanup-tags.sh"
+        state: absent
 
     - name: The htpasswd file config-private.yml expects
       ansible.builtin.copy:

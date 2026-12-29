@@ -10,46 +10,29 @@ import (
 	"testing"
 )
 
-// cli.presence: hold and release hold the presence claim
-// infra:restart-waves for their run; a dry run claims nothing.
-func TestRestartPresence_claimedForWritesNotForDryRun(t *testing.T) {
-	f := rsWaveCluster(t)
+// cli.presence: rehearse holds the presence claim infra:restart-waves
+// for its run, 2 h, and drops it at the end.
+func TestRestartPresence_claimedForTheRun(t *testing.T) {
+	f := newFakeRsCluster(t)
 	ran := false
 	run := func(context.Context, rsEnv) error {
 		ran = true
-		if len(f.claims) != 1 || f.claims[0] != "claim infra:restart-waves 30m0s" {
+		if len(f.claims) != 1 || f.claims[0] != "claim infra:restart-waves 2h0m0s" {
 			t.Errorf("run started with claims %v", f.claims)
 		}
 		return nil
 	}
-	if err := rsWriteMain("hold", false, f.env(&bytes.Buffer{}), run); err != nil || !ran {
+	if err := rsRunWrite("rehearse", f.env(&bytes.Buffer{}), run); err != nil || !ran {
 		t.Fatalf("err %v ran %v", err, ran)
 	}
-	if strings.Join(f.claims, ",") != "claim infra:restart-waves 30m0s,release infra:restart-waves" {
+	if strings.Join(f.claims, ",") != "claim infra:restart-waves 2h0m0s,release infra:restart-waves" {
 		t.Fatalf("claims %v", f.claims)
-	}
-
-	// presence's default TTL is 15 min, and a release runs for hours.
-	f.claims = nil
-	if err := rsWriteMain("release", false, f.env(&bytes.Buffer{}), func(context.Context, rsEnv) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(f.claims, ",") != "claim infra:restart-waves 6h0m0s,release infra:restart-waves" {
-		t.Fatalf("claims %v", f.claims)
-	}
-
-	f.claims = nil
-	if err := rsWriteMain("release", true, f.env(&bytes.Buffer{}), func(context.Context, rsEnv) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.claims) != 0 {
-		t.Fatalf("a dry run claimed %v", f.claims)
 	}
 }
 
 // cli.presence: the claim reaches presence with its TTL. While the verb
-// runs it claims again, because after a hold presence's Dolt is down when
-// release starts, and a heartbeat has no row to extend. Every presence
+// runs it claims again, because a full Rehearsal holds presence's Dolt,
+// and a heartbeat has no row to extend. Every presence
 // run of one verb names the same session: in a plain shell presence would
 // give each run a new id.
 func TestRestartPresence_claimsAgainUnderOneSession(t *testing.T) {
@@ -75,10 +58,10 @@ func TestRestartPresence_claimsAgainUnderOneSession(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_SESSION_ID", tc.agent)
 
 			env := rsRealEnv(&bytes.Buffer{})
-			if err := env.Claim(rsPresence, "homelab restart release", rsClaimTTL["release"]); err != nil {
+			if err := env.Claim(rsPresence, "homelab restart rehearse", rsClaimTTL["rehearse"]); err != nil {
 				t.Fatal(err)
 			}
-			env.Reclaim(rsPresence, "homelab restart release", rsClaimTTL["release"])
+			env.Reclaim(rsPresence, "homelab restart rehearse", rsClaimTTL["rehearse"])
 			if err := env.Unclaim(rsPresence); err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +70,7 @@ func TestRestartPresence_claimsAgainUnderOneSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			lines := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
-			claim := "claim infra:restart-waves --ttl 21600 --purpose homelab restart release"
+			claim := "claim infra:restart-waves --ttl 7200 --purpose homelab restart rehearse"
 			want := []string{claim, claim, "release infra:restart-waves"}
 			if len(lines) != len(want) {
 				t.Fatalf("presence runs %q, want %q", lines, want)
@@ -116,8 +99,8 @@ func TestRestartCommands_registeredWithTiers(t *testing.T) {
 	}
 	want := map[string]Tier{
 		"restart": TierRead, "restart check": TierRead, "restart status": TierRead,
-		"restart hold": TierWrite, "restart release": TierWrite, "restart auto": TierWrite,
-		"restart quiet": TierRead, "restart quiet status": TierRead,
+		"restart rehearse": TierWrite,
+		"restart quiet":    TierRead, "restart quiet status": TierRead,
 		"restart quiet on": TierWrite, "restart quiet off": TierWrite,
 	}
 	for name, tier := range want {
@@ -134,7 +117,7 @@ func TestRestartCommands_registeredWithTiers(t *testing.T) {
 		if err := rsHelp(&out, args); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
-		for _, w := range []string{"restart check", "restart hold", "restart release", "restart status", "docs/runbooks/proxmox-host-restart.md", "ADR-0058"} {
+		for _, w := range []string{"restart check", "restart status", "restart rehearse", "restart quiet", "docs/runbooks/proxmox-host-restart.md", "ADR-0068"} {
 			if !strings.Contains(out.String(), w) {
 				t.Errorf("%v: help has no %q:\n%s", args, w, out.String())
 			}
@@ -154,16 +137,16 @@ func TestRestartArgs_perVerbFlags(t *testing.T) {
 	}{
 		{"check", nil},
 		{"status", []string{"--help"}},
-		{"hold", []string{"--dry-run", "--for=2h", "--namespace", "echo", "--namespace=url"}},
-		{"release", []string{"--force", "--dry-run", "--namespace", "echo"}},
+		{"rehearse", []string{"--namespace", "echo", "--namespace=url"}},
+		{"quiet on", []string{"--for=2h"}},
 	}
 	for _, c := range ok {
 		if _, err := rsParseArgs(c.verb, c.args); err != nil {
 			t.Errorf("%s %v: %v", c.verb, c.args, err)
 		}
 	}
-	a, _ := rsParseArgs("hold", []string{"--namespace", "echo", "--namespace=url", "--dry-run"})
-	if strings.Join(a.Namespaces, ",") != "echo,url" || !a.DryRun {
+	a, _ := rsParseArgs("rehearse", []string{"--namespace", "echo", "--namespace=url"})
+	if strings.Join(a.Namespaces, ",") != "echo,url" {
 		t.Fatalf("parsed %+v", a)
 	}
 	bad := []struct {
@@ -172,11 +155,12 @@ func TestRestartArgs_perVerbFlags(t *testing.T) {
 	}{
 		{"check", []string{"--dry-run"}},
 		{"status", []string{"--namespace", "echo"}},
-		{"hold", []string{"--force"}},
-		{"release", []string{"--for", "2h"}},
-		{"hold", []string{"--namespace"}},
-		{"hold", []string{"echo"}},
-		{"release", []string{"--dry-run=yes"}},
+		{"rehearse", []string{"--dry-run"}},
+		{"rehearse", []string{"--for", "2h"}},
+		{"rehearse", []string{"--namespace"}},
+		{"rehearse", []string{"echo"}},
+		{"quiet on", []string{"--for", "48h"}},
+		{"quiet off", []string{"--namespace=echo"}},
 	}
 	for _, c := range bad {
 		if _, err := rsParseArgs(c.verb, c.args); err == nil {
@@ -193,6 +177,7 @@ func TestRestartCapability_howFindsTheVerbs(t *testing.T) {
 		"reboot the R730",
 		"shut down the hypervisor for a cleaning",
 		"avoid a boot storm when the host starts",
+		"rehearse a cold start",
 	} {
 		hits := matchCapabilities(capabilities(), task)
 		if len(hits) == 0 || !strings.HasPrefix(hits[0].Use, "homelab restart") {
