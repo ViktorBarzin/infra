@@ -1,5 +1,6 @@
-<!-- Office LTSC 2024 + Project 2024, volume-licensed, activated by the homelab
-     KMS (the KMS host is set by playbooks/vm300.yml). Used by the Office
+<!-- Office LTSC 2024 + Project 2024, the volume edition: retail and trial
+     editions do not run on a Remote Desktop Services host. The install does
+     not activate Office; activation is a separate step. Used by the Office
      Deployment Tool on a rebuild: setup.exe /configure office.xml -->
 <Configuration>
   <Add OfficeClientEdition="64" Channel="PerpetualVL2024">
@@ -11,6 +12,5 @@
     </Product>
   </Add>
   <Updates Enabled="TRUE" Channel="PerpetualVL2024" />
-  <Property Name="AUTOACTIVATE" Value="1" />
   <Display Level="None" AcceptEULA="TRUE" />
 </Configuration>

@@ -83,7 +83,8 @@
           MeshAgent.msh: 40854797c38bb5fcd24f9a9980267d602e5c1d1282a58efc8a96bd599540277b
         run: MeshAgent.exe -fullinstall
       # Office 2024 + Project 2024 through the Office Deployment Tool
-      # (scripts/vm300/office.xml); the KMS setting above activates them.
+      # (scripts/vm300/office.xml). The install does not activate them; on
+      # VM 300 the KMS setting below does.
       - name: Office 2024 and Project 2024
         check: C:\Program Files\Microsoft Office\root\Office16\WINPROJ.EXE
         files: {odt-setup.exe: 4d85e1ced691698cdc231fb31ab44795a809ea8af63e10cd04068e3fcbe04e3e}
@@ -126,10 +127,15 @@
         check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
         files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
         manual: run it in Emo's session with the default features, then restore its data (docs/runbooks/vm300-restore.md)
+      # Hikvision's browser plugin for camera web pages. It is not in the
+      # iVMS-4200 installer, and its own installer was not kept, so this is VM
+      # 300's installed folder (1.0.0.82, 2026-10-19) as a zip, without logs. It
+      # is a plain folder: no service; LocalServiceControl.exe starts at Emo's
+      # logon from the task below.
       - name: Hikvision LocalServiceComponents
         check: C:\Program Files (x86)\LocalServiceComponents\LocalServiceControl.exe
-        files: {}
-        manual: not in the iVMS-4200 installer, and no installer for it is cached here
+        files: {LocalServiceComponents-1.0.0.82.zip: 03f063e0d695a5adee60feee8ac643293ae91a5b4aabe05349502798aaed798d}
+        run: powershell -NoProfile -Command "Expand-Archive -Path LocalServiceComponents-1.0.0.82.zip -DestinationPath 'C:\Program Files (x86)\LocalServiceComponents' -Force"
       # paradox.com needs a dealer login. This is the build on VM 300, signed by
       # Paradox Security Systems Ltd. Its /S mode skips the uninstall entry,
       # names the shortcuts wrongly and adds a database service, so install it
