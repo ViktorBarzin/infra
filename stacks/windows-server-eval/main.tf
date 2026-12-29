@@ -134,12 +134,13 @@ resource "proxmox_virtual_environment_vm" "eval" {
   description = "Windows Server 2025 Standard evaluation (180 days, unlicensed) for remote desktop tests. stacks/windows-server-eval. Not VM 300."
   tags        = ["windows", "evaluation", "terraform"]
 
-  # A test box: it does not start with the host and is not in a restart wave.
-  # Paused since 2026-12-28 (Viktor): not in use yet, and its Windows Update
-  # and Defender bursts (up to 3-5 MB/s) land on the HDD mirror every k8s
-  # node boots from. Set true to start it again.
+  # Not yet started with the host or in a restart wave: that comes with the
+  # switch from VM 300 (step 11 of docs/plans/2026-12-26-vm300-to-server-
+  # 2025.md). It was paused 2026-12-28 to 2026-12-29 to keep its Windows Update
+  # and Defender bursts off the HDD mirror; Viktor restarted it to finish the
+  # move.
   on_boot         = false
-  started         = false
+  started         = true
   stop_on_destroy = true
 
   # SeaBIOS: on an empty disk the Windows CD boots with no "press any key"
@@ -150,7 +151,9 @@ resource "proxmox_virtual_environment_vm" "eval" {
   bios    = "seabios"
 
   # Sized to take over VM 300's work (docs/plans/2026-12-26-vm300-to-server-
-  # 2025.md): several people's desktops, SQL Server and iVMS-4200 at once.
+  # 2025.md): several people's desktops and iVMS-4200 at once. 12 GB, the
+  # same as VM 300: VM 300 peaked at 6.5 GB used with two desktops signed in
+  # (windows_exporter, 2026-12-23 to 2026-12-29), and SQL Server does not move.
   # The provider restarts the VM to apply a change of cores or memory.
   cpu {
     cores = 8
@@ -160,11 +163,11 @@ resource "proxmox_virtual_environment_vm" "eval" {
   # floating = dedicated adds the balloon device without letting the host take
   # memory back. Proxmox starts it with free-page-reporting=on, so pages that
   # Windows frees go back to the host. Without the device the host held 14.9
-  # GB of the 16 while Windows committed 3.7 (2026-12-27), and Proxmox showed
+  # GB of 16 while Windows committed 3.7 (2026-12-27), and Proxmox showed
   # no guest memory figures.
   memory {
-    dedicated = 16384
-    floating  = 16384
+    dedicated = 12288
+    floating  = 12288
   }
 
   operating_system {
