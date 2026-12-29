@@ -88,6 +88,5 @@ A repo with no Forgejo repo sends no webhook, so its GitHub workflows build on t
 |---|---|---|
 | ViktorBarzin/realestate-crawler | `master`: `build-web.yml` and `build-openrent.yml` on `web/**` except `web/floorplan-ocr/**`, `build-floorplan-ocr.yml` on `web/floorplan-ocr/**` | Woodpecker deploy pipeline |
 | ViktorBarzin/infra-onboarding | `master`: `build-and-deploy.yml` | Woodpecker repo 79 (k8s-portal) |
-| ViktorBarzin/council-complaints | `main`: `build-and-deploy.yml` | Woodpecker deploy pipeline |
 
 A repo that moves to Forgejo goes in `repos.txt` and turns its `on: push` into `workflow_dispatch` with `ci/route/migrate.py`.
