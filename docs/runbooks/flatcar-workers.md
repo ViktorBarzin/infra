@@ -74,6 +74,14 @@ Ignition runs once, at a worker's first boot, so whatever it sets changes only w
 
 A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its zeros too, then the first boot) and re-pulls every image the worker runs.
 
+## Rebuild pending workers
+
+A Butane change never rebuilds a worker by itself: CI only rewrites its Ignition snippet. Each worker's VM description records the fingerprint of the Ignition it was built from (`local.ignition_fingerprint`: the rendering without its bootstrap token and kubernetes sysext, which change without a rebuild). The output `rebuild_pending` lists every worker built from another fingerprint, or before 2026-12-29, when the record began.
+
+- **See it**: `cd stacks/k8s-flatcar-workers && ../../scripts/tg output rebuild_pending`. `homelab tf plan k8s-flatcar-workers` shows it under "Changes to Outputs" when a change moves it, and every CI apply prints it.
+- **Change Butane, do not rebuild**: land the change and say in the runbook that it takes effect at the next rebuild. Changes from several sessions then add up, and one pass brings each of them to every worker with one rebuild each.
+- **The pass**: claim `presence claim stack:k8s-flatcar-workers`, then rebuild the listed workers one at a time ("Rebuild a worker", below). A worker drops off the list when its new VM is created.
+
 ## Rebuild a worker
 
 For a row above that says rebuild.

@@ -137,6 +137,18 @@ locals {
     split("  ", line)[0] if length(split("  ", line)) == 2 && endswith(line, "  ${local.kubernetes_sysext}")
   ]))
 
+  # A worker's Ignition with what changes without a rebuild taken out: its
+  # bootstrap token (new each generation) and the kubernetes sysext (the
+  # upgrade chain swaps it in place). Each VM keeps the fingerprint it was
+  # built from in its description; output rebuild_pending lists the workers
+  # whose fingerprint differs, so Butane changes from several sessions add up
+  # to one rebuild per worker (runbook, "Rebuild pending workers").
+  ignition_fingerprint = { for name, w in local.workers : name => substr(nonsensitive(sha256(replace(replace(replace(
+    yamlencode(local.butane[name]),
+    "${random_string.token_id[name].result}.${random_password.token_secret[name].result}", "BOOTSTRAP-TOKEN"),
+    coalesce(local.kubernetes_sysext_sha256, "no-sysext-sum"), "SYSEXT-SHA256"),
+  local.kubernetes_sysext, "SYSEXT"))), 0, 12) }
+
   api_server = "https://10.0.20.100:6443"
 
   # The same pull-through caches as playbooks/k8s-node-tuning.yml
@@ -854,7 +866,7 @@ resource "proxmox_virtual_environment_vm" "worker" {
   name        = each.key
   node_name   = "pve"
   vm_id       = each.value.vmid
-  description = "Flatcar Kubernetes worker, generation ${each.value.generation}. Managed by stacks/k8s-flatcar-workers."
+  description = "Flatcar Kubernetes worker, generation ${each.value.generation}, Ignition ${local.ignition_fingerprint[each.key]}. Managed by stacks/k8s-flatcar-workers."
   # The token's grants are on this pool, not on /vms/<id>: PVE deletes a VM's
   # /vms/<id> ACLs when it destroys the VM, so a rebuild would lose them.
   # No `tags`: create_vm checks tag rights on /vms/<id> without looking at the
@@ -959,12 +971,20 @@ resource "proxmox_virtual_environment_vm" "worker" {
     # disk change is a rebuild.
     # initialization: Ignition runs only at first boot, so a new rendering
     # waits for the next rebuild. The image likewise: Flatcar updates itself.
-    ignore_changes = [disk, initialization, startup]
+    # description: it records the Ignition the VM was built from.
+    ignore_changes = [disk, initialization, startup, description]
   }
 }
 
 # What a worker built now would run: the cluster's version and the bakery's
 # checksum for its kubernetes extension.
+# Workers built from an older Ignition than this config renders, or before
+# the fingerprint was recorded. Rebuild each once, after every pending Butane
+# change has landed (runbook, "Rebuild pending workers").
+output "rebuild_pending" {
+  value = sort([for name, w in local.workers : name if !strcontains(proxmox_virtual_environment_vm.worker[name].description, "Ignition ${local.ignition_fingerprint[name]}.")])
+}
+
 output "kubernetes_sysext" {
   value = {
     file   = local.kubernetes_sysext
