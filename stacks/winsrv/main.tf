@@ -229,11 +229,17 @@ resource "proxmox_virtual_environment_vm" "winsrv" {
 
   # Never destroyed by an apply. On 2026-12-29 a Woodpecker apply of a tree
   # whose resource address did not match the state destroyed and reinstalled
-  # this VM, and every person's session, app and setting on it was lost. A
-  # deliberate rebuild removes this line in its own reviewed commit first.
+  # this VM, and every person's session, app and setting on it was lost.
+  # destroy = false, not prevent_destroy: OpenTofu keeps it in the state
+  # (skip_destroy), so a tree that names the VM at another address, or not at
+  # all, plans "forget" instead of "destroy". prevent_destroy lives only in
+  # the tree being applied and did not cover that case. It reaches the state
+  # only through an apply, and the plan gate skips no-change applies, so adding
+  # it needs one TG_PLAN_GATE=0 apply. A deliberate rebuild first sets
+  # destroy = true and applies it, in its own reviewed commit.
   lifecycle {
-    ignore_changes  = [startup]
-    prevent_destroy = true
+    ignore_changes = [startup]
+    destroy        = false
   }
 }
 
