@@ -1,0 +1,22 @@
+[Unit]
+Description=Keep users' new or changed MCP server secrets in Vault
+Documentation=file:///home/wizard/code/infra/docs/architecture/claude-session-store.md
+# Started by claude-sessions-ingest.service (OnSuccess=), whose run refreshes
+# the counts this clears; no timer of its own.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Same gate as the ingest: only the live box writes the users' MCP secrets to
+# Vault, never a drill VM.
+ExecCondition=/bin/sh -c 'ip -4 -o addr show scope global | grep -qF " 10.0.10.10/"'
+# Root, because it reads every user's ~/.claude.json and ~/.codex/config.toml
+# and writes each user's ~/.claude/mcp-captured.json as that user (runuser).
+# Its Vault token is /var/lib/claude-sessions-ingest/mcp-capture.vault-token
+# (policy devvm-mcp-capture), minted by an admin pass of t3-provision-users.
+ExecStart=/usr/local/bin/homelab claude-sessions mcp-secrets auto-capture
+PrivateTmp=yes
+Nice=15
+MemoryMax=256M
+TimeoutStartSec=10min

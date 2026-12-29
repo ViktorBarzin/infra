@@ -2888,6 +2888,35 @@ install_mcp_tools() {  # install_mcp_tools USER
 for u in $(jq -r '.accounts[].os_user' "$desired_file"); do
   [[ -d "/home/$u" ]] && id "$u" >/dev/null 2>&1 && install_mcp_tools "$u" && fill_mcp_secrets "$u"
 done
+# 4a4) The devvm's own Vault token for claude-sessions-mcp-capture.service,
+# which after each ingest stores the MCP entries a user added or changed in
+# secret/workstation/<user>/mcp (policy devvm-mcp-capture, nothing else).
+# Minted through the devvm-mcp-capture token role on an admin pass when the
+# file is missing or its token no longer works; the capture job renews it
+# every hour, so on the live box this mints once. Root-only, in the ingest's
+# state directory. The daily run (no admin token) skips this quietly.
+MCP_CAPTURE_TOKEN_FILE="${MCP_CAPTURE_TOKEN_FILE:-/var/lib/claude-sessions-ingest/mcp-capture.vault-token}"
+ensure_mcp_capture_token() {
+  local f="$MCP_CAPTURE_TOKEN_FILE" out
+  export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+  if [[ -s "$f" ]] && VAULT_TOKEN="$(cat "$f")" vault token lookup >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] mint the MCP capture token -> $f"; return 0; fi
+  vault_admin token lookup >/dev/null 2>&1 || return 0
+  if ! out="$(vault_admin token create -role=devvm-mcp-capture -display-name=devvm-mcp-capture -field=token 2>&1)"; then
+    log "WARN: could not mint the MCP capture token: $(tail -n 1 <<<"$out")"
+    return 0
+  fi
+  mkdir -p -m 0700 "$(dirname "$f")"
+  if (umask 077 && printf '%s\n' "$out" > "$f.tmp") && mv -f "$f.tmp" "$f"; then
+    log "minted the MCP capture token in $f"
+  else
+    rm -f "$f.tmp"
+    log "WARN: could not write the MCP capture token to $f"
+  fi
+}
+ensure_mcp_capture_token
 # --- end claude-state ---
 
 # --- emo-jobs (disposable devvm, 2026-11-11) ---
