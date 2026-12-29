@@ -132,6 +132,39 @@
         sysctl_file: /etc/sysctl.d/90-swappiness.conf
         reload: true
 
+    # ---- MGLRU off -----------------------------------------------------------
+    # Kernel 7.0.14-pve shipped with MGLRU on (lru_gen/enabled 0x0007). MGLRU
+    # ages pages by generation and does not follow swappiness the way the
+    # classic LRU does: on every large one-pass NFS read it evicted idle guest
+    # memory as fast as it dropped the fresh file cache. On 2026-12-12 (rsync)
+    # anon and file were reclaimed 1:1 at swappiness 10; on 2026-12-20 Immich's
+    # weekly checksum scan grew the cache 19->41 GiB and swapped 18 GiB of
+    # guest RAM, filling zram and spilling onto sdc. knfsd's cache is in the
+    # root cgroup, so no unit cap reaches it. The classic LRU drops the
+    # inactive file pages first. Writing n takes effect at once, no reboot.
+    - name: Turn MGLRU off at boot
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/90-mglru.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/pve-host.yml. Classic LRU honours swappiness.
+          w /sys/kernel/mm/lru_gen/enabled - - - - n
+      tags: mglru
+
+    - name: Read the live MGLRU setting
+      ansible.builtin.command: cat /sys/kernel/mm/lru_gen/enabled
+      register: pve_mglru
+      changed_when: false
+      check_mode: false
+      tags: mglru
+
+    - name: Turn MGLRU off live
+      ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/90-mglru.conf
+      when: pve_mglru.stdout != '0x0000'
+      tags: mglru
+
     # ---- routes to the networks behind OPNsense ------------------------------
     # The host's default route is the Flint at 192.168.1.1. The networks behind
     # OPNsense go over the host's own VLAN 20 leg to OPNsense (10.0.20.1), and
