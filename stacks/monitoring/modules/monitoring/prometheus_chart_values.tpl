@@ -187,6 +187,23 @@ alertmanager:
           - alertname =~ "NodeMaintenanceInProgress|NodeRebuildInProgress|RecentNodeReboot"
         target_matchers:
           - alertname =~ "ClickHouseDown|EventPipelineDown|ClaudeSessionsDBDown|LangfuseDown|NetsecVectorDown|NetsecSinkErrors|Netsec[A-Za-z]+Stale|ReelsWorkerDown"
+      # Deployments, and the routes in front of them, that wait for a rebuilt
+      # worker. The cordon rule above mutes DeploymentReplicasMismatch only
+      # while a node is cordoned; a Flatcar rebuild deletes the Node, and
+      # after the rejoin the returning nice-to-have pods (Pending on
+      # "Insufficient memory", preemptionPolicy Never) do cold serial image
+      # pulls for 30-40 min (k8s-node3 2026-12-29: rejoined ~12:47, tripit,
+      # trading-bot-frontend, speedtest, insta2spotify still pulling at 13:10,
+      # firing DeploymentReplicasMismatch and IngressRouteNoBackend). Over the
+      # 14 days to 2026-12-29, 159 of 222 firing minutes of
+      # DeploymentReplicasMismatch and 33 of 34 of IngressRouteNoBackend fell
+      # inside NodeMaintenanceInProgress, NodeRebuildInProgress or
+      # RecentNodeReboot. Cluster-wide (no `equal`), so an unrelated failure
+      # in that hour is delayed, not lost: it notifies once the source ends.
+      - source_matchers:
+          - alertname =~ "NodeMaintenanceInProgress|NodeRebuildInProgress|RecentNodeReboot"
+        target_matchers:
+          - alertname =~ "DeploymentReplicasMismatch|IngressRouteNoBackend"
       # NFS down causes mass pod failures and NFS-dependent service outages
       - source_matchers:
           - alertname = NFSServerUnresponsive
