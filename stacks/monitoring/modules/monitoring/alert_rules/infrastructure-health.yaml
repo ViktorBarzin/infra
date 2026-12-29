@@ -245,7 +245,7 @@ groups:
           severity: critical
         annotations:
           summary: "etcd backup CronJob has never completed successfully"
-      # Weekly since 2026-12-28 (Sunday nights UTC): 8 days allows one late run.
+      # Weekly since 2026-12-28 (the chain run at Sunday 00:00 UTC): 8 days allows one late run.
       - alert: PostgreSQLBackupStale
         expr: (time() - kube_cronjob_status_last_successful_time{cronjob="postgresql-backup", namespace="dbaas"}) > 691200
         for: 30m
@@ -565,7 +565,7 @@ groups:
       # backup_last_success_timestamp only after every database dumped. The
       # kube_cronjob-based PostgreSQLBackupStale above fires on a Job exiting
       # 0, so this adds Immich and reads the job's own success signal. Both
-      # dumps run weekly, Sunday nights UTC, since 2026-12-28; the WAL archives
+      # dumps run weekly, from Sunday 00:00 UTC, since 2026-12-28; the WAL archives
       # cover the days between. 8 days allows one late run.
       - alert: PostgresBackupPushStale
         expr: (time() - backup_last_success_timestamp{job=~"postgresql-backup|immich-postgresql-backup"}) > 691200

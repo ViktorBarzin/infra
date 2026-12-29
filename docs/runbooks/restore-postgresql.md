@@ -12,7 +12,7 @@ Last updated: 2026-12-26
 - NFS: `/mnt/main/postgresql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz`
 - Mirrored to sda: `/mnt/backup/nfs-mirror/postgresql-backup/` (PVE host 192.168.1.127)
 - Replicated to Synology NAS: `Synology/Backup/Viki/pve-backup/nfs-mirror/postgresql-backup/`
-- Schedule: weekly, the nightly chain's Sunday run (Sunday about 22:00 UTC), since 2026-12-28
+- Schedule: weekly, the nightly chain's Sunday run (starts Sunday 00:00 UTC), since 2026-12-28
 - Retention: 28 days (on NFS), latest only (on sda), unlimited (on Synology)
 
 Since 2026-12-26 `pg-cluster-v18` also has a WAL archive and weekly base
