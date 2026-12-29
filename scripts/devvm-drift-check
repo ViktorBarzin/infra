@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+#
+# scripts/devvm-drift-check
+#
+# Does the devvm still match playbooks/devvm.yml? The playbook's contract is
+# that a --check run against the live box is a no-op. This runs that check
+# once a day and pushes the verdict to the Pushgateway, where the
+# DevvmPlaybook* and DevvmDriftCheck* rules in
+# stacks/monitoring/modules/monitoring/alert_rules/devvm.yaml read it.
+#
+# WHY: on 2026-12-29 pkgs.k8s.io's apt signing key expired, every run of the
+# playbook failed at the apt step, and 7 landed tasks had never reached the
+# box. Nothing ran the playbook on a schedule, so nobody knew. It reports and
+# does not repair: the playbook writes machine-wide config under every user's
+# sessions, so a person reads the alert and applies it, or moves an
+# out-of-band change into it.
+#
+# Same shape as scripts/k8s-node-drift-check and scripts/vm300-drift-check:
+# it judges origin/master, exported with git archive, never the shared
+# checkout's working tree, which other sessions leave edits in. The export
+# has no .git, so the playbook's "is this checkout origin/master" pre-task
+# cannot run; -e devvm_allow_stale_checkout=true skips it, and the export is
+# origin/master by construction.
+#
+# It takes /tmp/devvm-playbook.lock, the lock agents hold around their own
+# devvm.yml runs, so a check never reads a box halfway through an apply.
+#
+# The run reads Vault (the playbook's credential tasks run even under
+# --check) with wizard's renewed token in ~/.vault-token; a dead token shows
+# here as a failed task and in DevvmCredentialInvalid.
+#
+# USAGE
+#   scripts/devvm-drift-check            # check, push, report
+#   scripts/devvm-drift-check --no-push  # check and report only
+#
+# Exit codes: 0 = converged, 1 = drift, 2 = a task failed or could not check.
+#
+# Run by devvm-drift-check.timer (daily, 05:30 UTC), installed by
+# playbooks/devvm.yml, as wizard: the play logs in to the box over SSH with
+# that account's key and becomes root with its sudo.
+
+set -uo pipefail
+
+REPO="${DEVVM_DRIFT_REPO:-/home/wizard/code/infra}"
+PUSHGATEWAY="${DEVVM_DRIFT_PUSHGATEWAY:-http://10.0.20.100:30091}"
+LOCK="${DEVVM_DRIFT_LOCK:-/tmp/devvm-playbook.lock}"
+LOCK_WAIT="${DEVVM_DRIFT_LOCK_WAIT:-1200}"
+PUSH_JOB="devvm-drift-check"
+PUSH=1
+[ "${1:-}" = "--no-push" ] && PUSH=0
+# A systemd unit does not read /etc/environment, where the box sets it.
+export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+# ansible's cryptography DSA deprecation warning, on every command.
+export PYTHONWARNINGS=ignore
+
+log() { printf '%s %s\n' "$(date -Is)" "$*"; }
+
+CHANGED=0 FAILED=0 UNJUDGEABLE=1
+push_metrics() {
+  [ "$PUSH" -eq 1 ] || return 0
+  local payload code
+  payload=$(mktemp) || return 0
+  {
+    echo "# HELP devvm_drift_last_run_timestamp_seconds When devvm-drift-check last ran."
+    echo "# TYPE devvm_drift_last_run_timestamp_seconds gauge"
+    echo "devvm_drift_last_run_timestamp_seconds $(date +%s)"
+    echo "# HELP devvm_drift_changed_tasks Tasks a --check run of playbooks/devvm.yml would change."
+    echo "# TYPE devvm_drift_changed_tasks gauge"
+    echo "devvm_drift_changed_tasks ${CHANGED}"
+    echo "# HELP devvm_drift_failed_tasks Tasks that failed in the --check run."
+    echo "# TYPE devvm_drift_failed_tasks gauge"
+    echo "devvm_drift_failed_tasks ${FAILED}"
+    echo "# HELP devvm_drift_could_not_check 1 when the run produced no verdict (no PLAY RECAP, lock held, no checkout)."
+    echo "# TYPE devvm_drift_could_not_check gauge"
+    echo "devvm_drift_could_not_check ${UNJUDGEABLE}"
+  } > "$payload"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
+           --data-binary "@${payload}" "${PUSHGATEWAY}/metrics/job/${PUSH_JOB}" 2>&1)
+  rm -f "$payload"
+  [ "$code" = "200" ] || log "WARNING: pushgateway answered '${code}'; the alerts are blind this run"
+}
+
+cd "$REPO" || { log "COULD NOT CHECK: no repo at $REPO"; push_metrics; exit 2; }
+
+OUT=$(mktemp) || exit 2
+WORK=$(mktemp -d) || exit 2
+trap 'rm -rf "$OUT" "$WORK"' EXIT
+GIT_TERMINAL_PROMPT=0 timeout 120 git fetch --quiet origin master 2>/dev/null \
+  || log "WARN: git fetch of origin master failed; using the last fetched origin/master"
+# playbooks, scripts and cli are every path devvm.yml reads (playbook_dir/..).
+if git archive --format=tar origin/master playbooks scripts cli 2>/dev/null | tar -x -C "$WORK" 2>/dev/null \
+   && [ -f "$WORK/playbooks/devvm.yml" ]; then
+  log "running origin/master $(git rev-parse --short origin/master) ($(git log -1 --format=%cs origin/master))"
+  cd "$WORK" || exit 2
+else
+  log "COULD NOT CHECK: no origin/master with playbooks/devvm.yml in $REPO"
+  push_metrics; exit 2
+fi
+
+exec 9>"$LOCK" || { log "COULD NOT CHECK: cannot open $LOCK"; push_metrics; exit 2; }
+if ! flock -w "$LOCK_WAIT" 9; then
+  log "COULD NOT CHECK: another devvm.yml run held $LOCK for ${LOCK_WAIT}s"
+  push_metrics; exit 2
+fi
+
+# 1800 s: a full --check took 10 to 25 min on the busy box in 2026-12; at
+# 05:30 UTC it is quiet. TimeoutStartSec in devvm-drift-check.service covers
+# this plus the lock wait.
+ANSIBLE_FORCE_COLOR=0 timeout 1800 ansible-playbook \
+  -i playbooks/inventory.ini playbooks/devvm.yml \
+  --check --diff -e devvm_allow_stale_checkout=true > "$OUT" 2>&1
+RC=$?
+exec 9>&-
+
+RECAP=$(sed -n '/PLAY RECAP/,$p' "$OUT" | grep -E 'ok=[0-9]+' | head -1)
+if [ -z "$RECAP" ] || grep -qE 'unreachable=[1-9]' <<<"$RECAP"; then
+  log "COULD NOT CHECK: no PLAY RECAP or host unreachable (ansible rc=$RC)"
+  tail -25 "$OUT"
+else
+  UNJUDGEABLE=0
+  CHANGED=$(grep -oE 'changed=[0-9]+' <<<"$RECAP" | cut -d= -f2)
+  FAILED=$(grep -oE 'failed=[0-9]+' <<<"$RECAP" | cut -d= -f2)
+  log "$RECAP"
+fi
+
+# The task names, so the journal (kept 30 days in Loki) says what drifted or
+# broke, not only how much. A loop task is named once.
+awk '/^TASK \[/ {t=substr($0, 7); sub(/\] \**$/, "", t)}
+     /^changed: \[/ {print "  would change: " t}
+     /^(fatal|failed): \[/ {print "  failed: " t}' "$OUT" | uniq
+
+if [ "$UNJUDGEABLE" -eq 1 ] || [ "${FAILED:-0}" -gt 0 ]; then
+  STATUS=2
+  [ "${FAILED:-0}" -gt 0 ] && log "FAILED: ${FAILED} task(s) failed; the tasks after them were not checked. Fix the task, land it, then apply."
+elif [ "${CHANGED:-0}" -gt 0 ]; then
+  STATUS=1
+  log "DRIFT: ${CHANGED} task(s) would change. Land or apply: flock /tmp/devvm-playbook.lock ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff, then without --check, from an origin/master checkout."
+else
+  STATUS=0
+  log "CONVERGED: the devvm matches playbooks/devvm.yml"
+fi
+
+push_metrics
+exit "$STATUS"

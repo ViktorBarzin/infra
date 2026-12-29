@@ -1,0 +1,52 @@
+#!/bin/bash
+# Managed by playbooks/devvm.yml. Local edits are overwritten.
+#
+# Writes the size of every large top-level /tmp entry to the node_exporter
+# textfile collector, for the DevvmTmpEntryLarge alert in
+# stacks/monitoring/modules/monitoring/alert_rules/devvm.yaml.
+#
+# /tmp is an 8G tmpfs (tmp.mount), so whatever sits in it is RAM the page
+# cache cannot use. On 2026-12-29 /tmp/node-compile-cache had grown to 3.2 GB
+# in a day while the devvm's disk sat at 96% IO pressure, and nothing said so.
+# A new cache like it gets an aging rule in tmpfiles-build-caches.conf or
+# tmp-scratch-reaper; this is what tells a person one is needed.
+#
+# Only entries of DEVVM_TMP_MIN_BYTES (100 MB) or more are written, so the
+# number of series stays small however many entries /tmp holds. du -x stays
+# on the /tmp filesystem, which is RAM: the walk reads no disk.
+#
+# Runs as ExecStartPost of tmpfiles-clean-tmp.service (hourly), so it
+# measures what the sweep left, and a sweep that fails also leaves the
+# timestamp stale.
+set -uo pipefail
+
+root="${DEVVM_TMP_ROOT:-/tmp}"
+out="${DEVVM_TMP_TEXTFILE:-/var/lib/node_exporter/textfile/devvm_tmp_entries.prom}"
+min="${DEVVM_TMP_MIN_BYTES:-104857600}"
+
+# Prometheus label value escaping: backslash, double quote, newline.
+label() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}
+  printf '%s' "$s"
+}
+
+# The temp file sits next to the target so the rename is atomic, and its name
+# does not end in .prom, so node_exporter never reads it half written.
+tmpout=$(mktemp "${out}.XXXXXX") || exit 1
+trap 'rm -f "$tmpout"' EXIT
+
+{
+  echo "# HELP devvm_tmp_entry_bytes Size of a top-level /tmp entry of 100 MB or more (du -sx)."
+  echo "# TYPE devvm_tmp_entry_bytes gauge"
+  # An entry removed between find and du only costs a warning in the journal.
+  while IFS=$'\t' read -r -d '' size path; do
+    printf 'devvm_tmp_entry_bytes{path="%s"} %s\n' "$(label "$path")" "$size"
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -print0 \
+             | xargs -0 -r du -sx --block-size=1 --threshold="$min" -0)
+  echo "# HELP devvm_tmp_entries_last_run_timestamp_seconds When devvm-tmp-usage last wrote this file."
+  echo "# TYPE devvm_tmp_entries_last_run_timestamp_seconds gauge"
+  echo "devvm_tmp_entries_last_run_timestamp_seconds $(date +%s)"
+} > "$tmpout" || exit 1
+
+chmod 0644 "$tmpout" && mv -f "$tmpout" "$out"

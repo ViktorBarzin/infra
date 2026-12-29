@@ -2896,6 +2896,16 @@
             state: absent
           notify: reload systemd
 
+        # Writes devvm_tmp_entry_bytes after each sweep (ExecStartPost in
+        # tmpfiles-clean-tmp.service); DevvmTmpEntryLarge reads it.
+        - name: Install the /tmp large-entry metric
+          ansible.builtin.copy:
+            src: files/devvm/devvm-tmp-usage
+            dest: /usr/local/bin/devvm-tmp-usage
+            mode: "0755"
+            owner: root
+            group: root
+
         - name: Install the hourly /tmp sweep units
           ansible.builtin.copy:
             src: "files/devvm/{{ item }}"
@@ -5759,6 +5769,44 @@
         daemon_reload: true
       when: not ansible_check_mode
       tags: [vm300-drift]
+
+    # ---- 8c3) the devvm's own drift check -----------------------------------
+    # Same shape again, for this playbook against this box. Daily, report
+    # only; the DevvmPlaybook* and DevvmDriftCheck* rules in stacks/monitoring
+    # read what it pushes. Added 2026-12-29, after an expired apt key failed
+    # every run of this playbook and 7 landed tasks sat unapplied unnoticed.
+    - name: Install the devvm drift check
+      ansible.builtin.copy:
+        src: ../scripts/devvm-drift-check
+        dest: /usr/local/bin/devvm-drift-check
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [devvm-drift]
+
+    - name: Install the devvm drift check units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - devvm-drift-check.service
+        - devvm-drift-check.timer
+      register: devvm_drift_check_units
+      notify: reload systemd
+      tags: [devvm-drift]
+
+    # A dry run before the first apply has no unit to start.
+    - name: Enable the devvm drift check timer
+      ansible.builtin.systemd_service:
+        name: devvm-drift-check.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not (ansible_check_mode and devvm_drift_check_units.changed)
+      tags: [devvm-drift]
 
     # ---- 8d) Claude session store ingest ------------------------------------
     # Every Claude Code transcript on the box goes to the claude-sessions
