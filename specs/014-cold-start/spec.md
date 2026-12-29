@@ -93,7 +93,7 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 - **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^cold-start\.viktorbarzin\.me/`, as it does `^downscaler/`.
 - **runtime.placement**: The controller MUST run as one replica on k8s-master with host networking and priority class `system-cluster-critical`, in namespace `cold-start-controller` with `restart-group = 1-critical`.
 - **status.state**: The controller MUST keep its phase, the Cold start time, the budget, and each namespace's release time and Ready time in ConfigMap `cold-start-state`, and export them as Prometheus metrics.
-- **alert.deadline**: `ColdStartDeadlineRelease` MUST fire when the controller releases a namespace on a 30 min deadline, naming it.
+- **alert.deadline**: `ColdStartDeadlineRelease` MUST fire when the controller releases a namespace on a 30 min deadline, or because the Hold's end has passed, naming it. A Rehearsal with such a release MUST record a result other than `released`.
 - **alert.down**: `ColdStartControllerDown` MUST fire when the controller has not been up for 5 min.
 - **alert.proxmox**: `ColdStartProxmoxUnreadable` MUST fire after Proxmox is unreadable for 10 min.
 - **alert.graph**: `ColdStartGraphStale` MUST fire when the graph copy is older than 6 h or missing.

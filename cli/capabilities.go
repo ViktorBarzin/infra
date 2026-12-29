@@ -950,19 +950,24 @@ func capabilities() []capability {
 		{
 			// 2026-12-23 (ADR-0058): after a host restart about 460 pods
 			// started at once on one HDD mirror, and the cluster took 96 min
-			// to recover.
-			Intent:  "restart or shut down the Proxmox host R730 without a boot storm (restart waves)",
-			Use:     "homelab restart check | hold [--for 6h] [--dry-run] | release [--dry-run] | status",
-			Instead: "shutting down with every app running, so all pods start together at boot, or scaling workloads with kubectl",
+			// to recover. 2026-12-29 (ADR-0068): the Cold-start controller
+			// holds and releases after every Cold start, with nothing on the
+			// devvm.
+			Intent:  "restart or shut down the Proxmox host R730 without a boot storm (restart waves, Cold start)",
+			Use:     "homelab restart check | status | rehearse [--namespace NS]... | quiet on|off|status",
+			Instead: "holding or scaling workloads by hand with kubectl, or a hold from the devvm before the shutdown",
 			Synonyms: []string{"proxmox", "pve", "r730", "hypervisor", "reboot", "restart", "shutdown", "shut down",
-				"power off", "boot storm", "restart waves", "restart-group", "stagger", "downscaler"},
+				"power off", "power cut", "boot storm", "cold start", "cold-start", "rehearse", "rehearsal",
+				"restart waves", "restart-group", "stagger", "downscaler"},
 			Unless: []string{"pod", "pods", "deployment", "rollout"},
 			Detail: []string{
-				"check lists each namespace's restart-group and what would stop a hold; run it in the pre-flight.",
-				"hold annotates groups 2 and 3 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
-				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
-				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
-				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+				"The Cold-start controller in the cluster sees every Kubernetes VM restart, holds groups 2 and 3, and",
+				"        releases them in dependency order at the disk's pace; no hold or release to run by hand.",
+				"check lists each namespace's restart-group and what would stop the controller; run it in the pre-flight.",
+				"quiet on silences alerts, HetrixTools and the rpi-sofia watcher until a time; run it before a planned restart.",
+				"status prints the controller's phase, budget and progress per group, and the held namespaces.",
+				"rehearse asks the controller for a Hold and a Release with every VM running, and follows it.",
+				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0068.",
 			},
 		},
 		{

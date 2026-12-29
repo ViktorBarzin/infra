@@ -59,11 +59,12 @@ _VALUE_FLAGS = frozenset({
     "--version", "--set", "--set-string", "--set-file", "--repo", "-p", "--patch",
     "--type", "--pod-selector", "--chunk-size", "--description", "--post-renderer"})
 _KUBECTL_MUTATING = frozenset({"delete", "scale", "drain", "cordon"})
-# `homelab restart hold|release` acts on restart groups 2 and 3 unless it names
-# namespaces (restart_model.go holdable); `homelab maintenance start|end` on
-# each Deployment that maintenance-apps.yaml does not exclude.
+# `homelab restart rehearse` has the Cold-start controller hold and release
+# restart groups 2 and 3 unless it names namespaces (spec 014, rehearsal.trigger);
+# `homelab maintenance start|end` acts on each Deployment that
+# maintenance-apps.yaml does not exclude.
 _HELD_GROUPS = ("2-user-facing", "3-nice-to-have")
-_WIDE_VERBS = {("restart", "hold"): "stops", ("restart", "release"): "starts again",
+_WIDE_VERBS = {("restart", "rehearse"): "stops and starts again",
                ("maintenance", "start"): "may move", ("maintenance", "end"): "moves back"}
 _MAINTENANCE_LIST = "maintenance-apps.yaml"
 _WHOLE_EXCLUDE = re.compile(r"^\s*-\s*\{\s*namespace:\s*\"?([A-Za-z0-9.-]+)\"?\s*,\s*reason:")
@@ -304,7 +305,7 @@ def node_namespaces(node: str, limit: float) -> list[str]:
 
 
 def held_namespaces(limit: float) -> list[str]:
-    """Namespaces a full `homelab restart hold` holds: groups 2 and 3, never p-*."""
+    """Namespaces a full `homelab restart rehearse` holds: groups 2 and 3, never p-*."""
     names = _kubectl_words(["get", "namespaces", "-l", f"restart-group in ({','.join(_HELD_GROUPS)})",
                             "-o", "jsonpath={.items[*].metadata.name}"], limit)
     return [n for n in names if not n.startswith("p-")]

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,23 +20,21 @@ import (
 
 func restartCommands() []Command {
 	return []Command{
-		{Path: []string{"restart"}, Tier: TierRead, Summary: "restart waves after a Proxmox host restart: check|hold|release|status|auto (run `homelab restart` for help)", Run: restartHelp},
-		{Path: []string{"restart", "check"}, Tier: TierRead, Summary: "list each restart group's namespaces and workload counts, and what would stop a hold; changes nothing", Run: restartCheckMain},
-		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print each held namespace with its end time and each group's Ready workloads; changes nothing", Run: restartStatusMain},
-		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 and 3 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
-		{Path: []string{"restart", "release"}, Tier: TierWrite, Summary: "after the boot, wait for group 1, then release groups 2, 3 and 4 in batches that wait for Ready", Run: restartReleaseMain},
+		{Path: []string{"restart"}, Tier: TierRead, Summary: "restart waves after a Cold start: check|status|rehearse|quiet (run `homelab restart` for help)", Run: restartHelp},
+		{Path: []string{"restart", "check"}, Tier: TierRead, Summary: "list each restart group's namespaces and workload counts, and what would stop the Cold-start controller's Hold and Release; changes nothing", Run: restartCheckMain},
+		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print the Cold-start controller's phase, budget and progress per group, and each held namespace with its end time; changes nothing", Run: restartStatusMain},
+		{Path: []string{"restart", "rehearse"}, Tier: TierWrite, Summary: "ask the Cold-start controller to hold and release groups 2 and 3, or --namespace NS only, with every VM running, and follow it to the end", Run: restartRehearseMain},
 		{Path: []string{"restart", "quiet"}, Tier: TierRead, Summary: "quiet mode for a planned restart: on|off|status (run `homelab restart quiet` for help)", Run: restartQuietMain},
 		{Path: []string{"restart", "quiet", "on"}, Tier: TierWrite, Summary: "silence Alertmanager, put HetrixTools monitors in maintenance and stop the rpi-sofia uplink watcher, each until a time; scales nothing", Run: func(a []string) error { return restartQuietMain(append([]string{"on"}, a...)) }},
-		{Path: []string{"restart", "quiet", "off"}, Tier: TierWrite, Summary: "lift the quiet mode that quiet on or hold --auto-release recorded", Run: func(a []string) error { return restartQuietMain(append([]string{"off"}, a...)) }},
+		{Path: []string{"restart", "quiet", "off"}, Tier: TierWrite, Summary: "lift the quiet mode that quiet on recorded", Run: func(a []string) error { return restartQuietMain(append([]string{"off"}, a...)) }},
 		{Path: []string{"restart", "quiet", "status"}, Tier: TierRead, Summary: "print the recorded quiet mode and the live state of each piece; changes nothing", Run: func(a []string) error { return restartQuietMain(append([]string{"status"}, a...)) }},
-		{Path: []string{"restart", "auto"}, Tier: TierWrite, Summary: "run by a devvm timer: after a hold --auto-release, run release once every node has booted again", Run: restartAutoMain},
 	}
 }
 
 func restartHelp(args []string) error { return rsHelp(os.Stdout, args) }
 
 func rsHelp(w io.Writer, args []string) error {
-	fmt.Fprintln(w, "homelab restart: after a Proxmox host restart, apps come back in waves.")
+	fmt.Fprintln(w, "homelab restart: after a Cold start, apps come back in waves.")
 	fmt.Fprintln(w)
 	for _, c := range restartCommands() {
 		if len(c.Path) < 2 {
@@ -46,10 +43,12 @@ func rsHelp(w io.Writer, args []string) error {
 		fmt.Fprintf(w, "  homelab %-22s %s\n", c.name(), c.Summary)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Each namespace's group is its restart-group label. GoKubeDownscaler keeps the")
-	fmt.Fprintln(w, "state; hold and release write only the downscaler/force-downtime namespace")
-	fmt.Fprintln(w, "annotation in the cluster. Quiet mode writes to Alertmanager, HetrixTools and rpi-sofia.")
-	fmt.Fprintln(w, "Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.")
+	fmt.Fprintln(w, "Each namespace's group is its restart-group label. After every Cold start the")
+	fmt.Fprintln(w, "Cold-start controller in the cluster holds groups 2 and 3 and releases them in")
+	fmt.Fprintln(w, "dependency order; GoKubeDownscaler keeps each workload's count and restores it.")
+	fmt.Fprintln(w, "Nothing runs on the devvm. rehearse writes only the controller's trigger")
+	fmt.Fprintln(w, "ConfigMap. Quiet mode writes to Alertmanager, HetrixTools and rpi-sofia.")
+	fmt.Fprintln(w, "Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0068.")
 	if len(args) == 0 {
 		return nil
 	}
@@ -66,83 +65,45 @@ var rsUsage = map[string]string{
 Lists each restart group with its namespaces and how many Deployments,
 StatefulSets and CronJobs each has. kube-system, kube-public,
 kube-node-lease, default and p-* count as group 1 when they have no label.
-Then it says what would stop a hold: a namespace with no restart-group
-label or an unknown value, the GoKubeDownscaler Deployment missing or not
-Ready, or an open maintenance window, seen as a Deployment labelled
+Then it names the problems: a namespace with no restart-group label or an
+unknown value, which the controller never holds; the GoKubeDownscaler
+Deployment or the Cold-start controller Deployment missing or not Ready;
+or an open maintenance window, seen as a Deployment labelled
 island-twin=true. It changes nothing and exits non-zero on any problem.
 `,
 	"status": `usage: homelab restart status
 
-Prints each held namespace with its end time, and for each group how many
-Deployments and StatefulSets are Ready out of how many. One the operator
-still holds at 0 is not Ready. It changes nothing.
+Prints the Cold-start controller's state from ConfigMap
+cold-start-controller/cold-start-state: its phase (idle, holding,
+releasing), the Cold start or Rehearsal time, when the Hold was applied and
+when it ends, the budget in namespaces per 10 s, each group's namespaces
+released, Ready and released on the 30 min deadline, the next release units
+and the last Rehearsal. Then each held namespace with its end time, and for
+each group how many Deployments and StatefulSets are Ready out of how many.
+One the operator still holds at 0 is not Ready. It changes nothing.
 `,
-	"hold": `usage: homelab restart hold [--for 6h] [--namespace <ns>]... [--auto-release] [--dry-run]
+	"rehearse": `usage: homelab restart rehearse [--namespace <ns>]...
 
-Run before a host shutdown. Annotates each namespace in groups 2 and 3 with
-downscaler/force-downtime="until <now + --for>", and GoKubeDownscaler
-scales their Deployments and StatefulSets to 0 and suspends their CronJobs,
-keeping each count on the workload. Then it waits up to 5 min until all are
-stopped, and names any that are not. A workload already at 0 stays at 0.
-Run it again to move the end time. The hold ends by itself at that time.
+Asks the Cold-start controller for a Rehearsal: a Hold and a Release as
+after a Cold start, with every VM left running. It creates ConfigMap
+cold-start-controller/rehearsal, with the namespaces in key namespaces,
+then reads cold-start-state every 10 s and prints each change, until the
+controller records the end and deletes the trigger. It exits non-zero
+unless the result is "released". The controller refuses a Rehearsal during
+a maintenance window. The Hold ends by itself 90 min after it starts.
 
-  --for D           how long the hold lasts, 1m to 24h (default 6h)
-  --namespace NS    hold only this namespace; repeat for more. Group 1 and
-                    p-* namespaces are refused.
-  --auto-release    after the hold, save each node's boot ID and the end
-                    time in ~/.local/state/homelab/restart-auto-release.json,
-                    so homelab restart auto releases after the restart. A
-                    hold without it removes that file. Without --namespace,
-                    it also starts quiet mode until the end time before it
-                    holds anything (see homelab restart quiet --help); a
-                    piece that fails is named and the hold goes on.
-  --dry-run         print what it would annotate and change nothing
+  --namespace NS    rehearse only this namespace; repeat for more. Group 1,
+                    p-*, a missing namespace or one with no group is refused.
 
-A full hold refuses while any namespace has no group: run check first.
-While the operator is not Ready, hold holds no new namespace. It moves the
-end time of the namespaces already held, without waiting, and refuses the
-rest; with none held it refuses. After a boot, that moves the end time
-before the operator comes up and starts every app at once. With
---auto-release it also moves the marker's end time and keeps its boot IDs.
-Every hold refuses while a maintenance window is open, because the
-operator would scale its Twins to 0. It holds the presence claim
-infra:restart-waves.
-`,
-	"release": `usage: homelab restart release [--force] [--namespace <ns>]... [--dry-run]
-
-Run after the boot. Waits up to 30 min for group 1: the GoKubeDownscaler
-Deployment, the active Vault pod, the CNPG cluster and its primary, MySQL,
-Technitium, Traefik and the Authentik server. Before each try it kills an
-fstrim that has run over 1 min on a path that is not a mount point. Then
-it removes the hold from group 2, then 3, then 4, in batches of at most 40
-workloads by namespace name, forgejo first in its group and uptime-kuma
-last, and waits up to 5 min for each batch to be Ready. It ends with the
-workloads that are not Ready and exits non-zero when there are any. It
-skips namespaces that are no longer held, so it can run again after a stop.
-A full release that ends without an error removes the auto-release marker.
-A full release that leaves nothing held lifts quiet mode.
-
-While the API server does not answer, it reads again for up to 30 min. A
-failed hold removal is tried again for up to 2 min. If it still fails,
-release names the namespace, goes on with the next batch, and exits
-non-zero with that namespace still held.
-
-  --force           skip the group 1 wait
-  --namespace NS    release only this namespace; repeat for more
-  --dry-run         print the fstrim finds, the group 1 checks and each
-                    batch, and change nothing
-
-It holds the presence claim infra:restart-waves. presence keeps its
-claims in beads-server, which a hold stops, so the claim is on the board
-only once the batch with beads-server is Ready. hold and release also take
-~/.local/state/homelab/restart.lock: while another hold or release of this
-user runs, they fail at once.
+It refuses while the controller is not Ready or not idle, or a trigger
+already exists. These checks run before the presence claim.
+Stopping it stops only the following; the Rehearsal goes on. It follows
+for up to 2 h, under the presence claim infra:restart-waves.
 `,
 	"quiet": `usage: homelab restart quiet on [--for 6h] | off | status
 
-Quiet mode for a planned host restart. A full hold --auto-release starts it
-before it holds anything, and a full release that leaves nothing held
-lifts it. These verbs do the same by hand; they hold and scale nothing.
+Quiet mode for a planned host restart: run quiet on before the shutdown.
+It holds and scales nothing.
 
   on     until now + --for (1m to 24h, default 6h):
            - an Alertmanager silence for every alert (alertname=~".+")
@@ -167,41 +128,23 @@ Gatus keeps posting to #alerts. The HetrixTools token is read from Vault,
 secret/hetrixtools api_key; after a 401, 403 or 429 the run makes no more
 HetrixTools calls.
 `,
-	"auto": `usage: homelab restart auto
-
-A devvm timer runs it every minute. It does nothing unless hold
---auto-release saved a marker, and removes a marker whose hold has ended.
-Then it reads each node's boot ID. Once every node in the marker has
-booted again and is Ready, or 15 min after it first saw a new boot ID, it
-runs release and removes the marker when release ends without an error.
-That release lifts quiet mode when it leaves nothing held.
-A release that fails leaves the marker, so the next run starts it again
-and release skips what it already released. While another hold or release
-of this user runs, it waits. The opportunistic node away from the R730 is
-not waited for.
-`,
 }
 
 // rsArgs are the parsed flags of one verb.
 type rsArgs struct {
-	Help        bool
-	DryRun      bool
-	Force       bool
-	AutoRelease bool
-	For         time.Duration
-	Namespaces  []string
+	Help       bool
+	For        time.Duration
+	Namespaces []string
 }
 
 // rsFlags lists the flags each verb takes, and whether each takes a value.
 var rsFlags = map[string]map[string]bool{
 	"check":        {},
 	"status":       {},
-	"hold":         {"for": true, "namespace": true, "auto-release": false, "dry-run": false},
+	"rehearse":     {"namespace": true},
 	"quiet on":     {"for": true},
 	"quiet off":    {},
 	"quiet status": {},
-	"release":      {"force": false, "namespace": true, "dry-run": false},
-	"auto":         {},
 }
 
 func rsParseArgs(verb string, args []string) (rsArgs, error) {
@@ -230,12 +173,6 @@ func rsParseArgs(verb string, args []string) (rsArgs, error) {
 			return a, fmt.Errorf("restart %s: --%s takes no value", verb, name)
 		}
 		switch name {
-		case "dry-run":
-			a.DryRun = true
-		case "force":
-			a.Force = true
-		case "auto-release":
-			a.AutoRelease = true
 		case "namespace":
 			if value == "" {
 				return a, fmt.Errorf("restart %s: --namespace needs a name", verb)
@@ -288,127 +225,36 @@ func restartStatusMain(args []string) error {
 	return rsStatus(ctx, newRsKubectl(), time.Now(), os.Stdout)
 }
 
-func restartHoldMain(args []string) error {
-	a, err := rsParseArgs("hold", args)
+func restartRehearseMain(args []string) error {
+	a, err := rsParseArgs("rehearse", args)
 	if err != nil || a.Help {
 		if a.Help {
-			fmt.Print(rsUsage["hold"])
+			fmt.Print(rsUsage["rehearse"])
 		}
 		return err
 	}
-	opts := rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun}
-	// quiet.on: a full hold --auto-release is a planned restart.
-	quiet := a.AutoRelease && len(a.Namespaces) == 0
-	if quiet && a.DryRun {
-		fmt.Printf("With --auto-release, hold would first start quiet mode until its end time: an Alertmanager silence, HetrixTools maintenance for every uptime monitor, and the rpi-sofia uplink watcher stopped until then.\n")
-	}
-	if quiet && !a.DryRun {
-		qenv, err := rsQuietRealEnv(os.Stdout)
-		if err != nil {
-			return err
-		}
-		opts.BeforeAnnotate = func(ctx context.Context, until time.Time) {
-			if problems := rsQuietOn(ctx, qenv, until); len(problems) > 0 {
-				rsPrintQuietProblems(os.Stdout, problems)
-				fmt.Println("The hold goes on; `homelab restart quiet on --for <time left>` tries the failed pieces again.")
-			}
-		}
-	}
-	return rsWriteMain("hold", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		extended, err := rsHold(ctx, env, opts)
-		if a.DryRun || errors.Is(err, errRsRefused) {
-			return err
-		}
-		// A hold without --auto-release takes the restart back by hand, so it
-		// drops any marker an earlier hold left (hold.auto).
-		if !a.AutoRelease {
-			return errors.Join(err, rsDisarmAutoRelease(env.Out))
-		}
-		// Its own context: an interrupted hold wait leaves the namespaces
-		// held, and they still need the marker.
-		armCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		now := time.Now()
-		return errors.Join(err, rsArmAutoRelease(armCtx, env.Out, now, now.Add(a.For), extended))
-	})
-}
-
-func restartReleaseMain(args []string) error {
-	a, err := rsParseArgs("release", args)
-	if err != nil || a.Help {
-		if a.Help {
-			fmt.Print(rsUsage["release"])
-		}
-		return err
-	}
-	return rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		err := rsRelease(ctx, env, rsReleaseOpts{Namespaces: a.Namespaces, Force: a.Force, DryRun: a.DryRun})
-		if a.DryRun || len(a.Namespaces) > 0 {
-			return err
-		}
-		quietErr := rsLiftQuiet(env)
-		if err != nil {
-			return errors.Join(err, quietErr)
-		}
-		// Still under the lock, so a hold cannot write a new marker between.
-		return errors.Join(quietErr, rsDisarmQuietly())
-	})
-}
-
-// rsLiftQuiet lifts quiet mode after a full release when nothing is held
-// any more (quiet.off). Its own context: an interrupted release must not
-// stop the lift half way, and the pieces end by themselves anyway.
-func rsLiftQuiet(env rsEnv) error {
-	qenv, err := rsQuietRealEnv(env.Out)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	return rsQuietAfterRelease(ctx, env.Kube, qenv)
+	return rsRehearseVerb(rsRealEnv(os.Stdout), a.Namespaces)
 }
 
 // rsClaimTTL is how long each write verb's presence claim lasts, where
-// presence's own default is 15 min. hold waits up to 5 min. release waits
-// up to 30 min for group 1 and up to 5 min for each of about 10 batches,
-// and 6 h is also the default hold, after which the operator restores
-// every workload anyway.
-var rsClaimTTL = map[string]time.Duration{"hold": 30 * time.Minute, "release": 6 * time.Hour}
+// presence's own default is 15 min: rehearse follows for up to 2 h.
+var rsClaimTTL = map[string]time.Duration{"rehearse": rsRehearseTimeout}
 
 // rsReclaimEvery is how often a write verb claims again. presence keeps
-// its claims in Dolt in beads-server, a group 2 namespace. After a hold,
-// release's first claim finds Dolt down: presence warns, exits 0 and
-// writes no row, so a heartbeat would have no row to extend. A claim
-// writes the row once Dolt answers. It also sets the end back to the full
-// TTL, which an agent session's heartbeat hook cuts to 15 min after the
-// last tool call.
+// its claims in Dolt in beads-server, a group 2 namespace, which a full
+// Rehearsal holds. A claim writes the row again once Dolt answers. It also
+// sets the end back to the full TTL, which an agent session's heartbeat
+// hook cuts to 15 min after the last tool call.
 const rsReclaimEvery = 5 * time.Minute
 
-// rsWriteMain runs a write verb under the presence claim
-// infra:restart-waves (cli.presence). A dry run claims nothing.
-func rsWriteMain(verb string, dryRun bool, env rsEnv, run func(context.Context, rsEnv) error) error {
-	if !dryRun {
-		unlock, err := rsLock()
-		if err != nil {
-			return fmt.Errorf("restart %s: %w", verb, err)
-		}
-		defer unlock()
+// rsRunWrite runs a write verb under the presence claim infra:restart-waves.
+func rsRunWrite(verb string, env rsEnv, run func(context.Context, rsEnv) error) error {
+	purpose, ttl := "homelab restart "+verb, rsClaimTTL[verb]
+	if err := env.Claim(rsPresence, purpose, ttl); err != nil {
+		return fmt.Errorf("presence claim failed: %w", err)
 	}
-	return rsRunWrite(verb, dryRun, env, run)
-}
-
-// rsRunWrite runs a write verb under its presence claim. The caller holds
-// the lock: rsWriteMain, or `auto`, which takes it before it reads the
-// marker.
-func rsRunWrite(verb string, dryRun bool, env rsEnv, run func(context.Context, rsEnv) error) error {
-	if !dryRun {
-		purpose, ttl := "homelab restart "+verb, rsClaimTTL[verb]
-		if err := env.Claim(rsPresence, purpose, ttl); err != nil {
-			return fmt.Errorf("presence claim failed: %w", err)
-		}
-		defer func() { _ = env.Unclaim(rsPresence) }()
-		defer rsEvery(rsReclaimEvery, func() { env.Reclaim(rsPresence, purpose, ttl) })()
-	}
+	defer func() { _ = env.Unclaim(rsPresence) }()
+	defer rsEvery(rsReclaimEvery, func() { env.Reclaim(rsPresence, purpose, ttl) })()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, env); err != nil {

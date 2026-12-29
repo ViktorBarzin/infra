@@ -420,16 +420,15 @@ esac
     return {**env, "PATH": f"{bin_dir}:{env['PATH']}"}, log
 
 
-@pytest.mark.parametrize("command,verb", [("homelab restart hold --auto-release", "stops"),
-                                          ("homelab restart release", "starts again")])
-def test_hook_triggers_restart_hold_and_release_name_groups_2_and_3(
-        command: str, verb: str, server: GraphServer, env: dict[str, str], tmp_path: Path) -> None:
-    """hook.triggers, hook.note: `homelab restart hold|release` acts on every
-    namespace labelled restart-group 2 or 3 (p-* is never held). The note names
-    them and lists the Services outside them that depend on them."""
+def test_hook_triggers_restart_rehearse_names_groups_2_and_3(
+        server: GraphServer, env: dict[str, str], tmp_path: Path) -> None:
+    """hook.triggers, hook.note: a full `homelab restart rehearse` has the
+    Cold-start controller hold and release every namespace labelled
+    restart-group 2 or 3 (p-* is never held). The note names them and lists
+    the Services outside them that depend on them."""
     env, log = fake_kubectl(tmp_path, env, "redis nextcloud immich forgejo p-fleet-boot", "")
-    text = note(command, env)
-    assert f"{verb} 4 namespaces (restart groups 2 and 3): forgejo, immich, nextcloud, redis." in text
+    text = note("homelab restart rehearse", env)
+    assert "stops and starts again 4 namespaces (restart groups 2 and 3): forgejo, immich, nextcloud, redis." in text
     assert "2 Services outside them depend on them:" in text
     listed = re.findall(r"^- (\S+): ", text, re.MULTILINE)
     assert listed == ["traefik", "authentik"]
@@ -441,22 +440,14 @@ def test_hook_triggers_restart_hold_and_release_name_groups_2_and_3(
     assert "get namespaces -l restart-group in (2-user-facing,3-nice-to-have)" in args
 
 
-def test_hook_targets_restart_hold_of_named_namespaces(
+def test_hook_targets_restart_rehearse_of_named_namespaces(
         server: GraphServer, env: dict[str, str], tmp_path: Path) -> None:
-    """hook.targets: `homelab restart hold --namespace NS` holds only NS."""
+    """hook.targets: `homelab restart rehearse --namespace NS` holds only NS."""
     env, log = fake_kubectl(tmp_path, env, "redis", "")
-    text = note("homelab restart hold --for 2h --namespace immich --namespace=vault", env)
+    text = note("homelab restart rehearse --namespace immich --namespace=vault", env)
     assert "immich has 1 direct Dependent" in text and "vault has " in text
     assert "restart groups" not in text
     assert not log.exists()
-
-
-def test_hook_triggers_restart_dry_run_changes_nothing_and_adds_nothing(
-        server: GraphServer, env: dict[str, str], tmp_path: Path) -> None:
-    """hook.triggers: a --dry-run hold or release changes nothing, so no note."""
-    env, _ = fake_kubectl(tmp_path, env, "redis", "")
-    for command in ("homelab restart hold --dry-run", "homelab restart release --dry-run"):
-        assert run(command, env)[0] == ""
 
 
 MAINTENANCE_LIST = """# test list

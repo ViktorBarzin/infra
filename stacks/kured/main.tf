@@ -95,7 +95,7 @@ resource "kubernetes_namespace" "kured" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
-      "restart-group"   = "1-critical"
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {

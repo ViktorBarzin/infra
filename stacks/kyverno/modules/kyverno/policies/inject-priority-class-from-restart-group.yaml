@@ -4,7 +4,7 @@ metadata:
   name: inject-priority-class-from-restart-group
   annotations:
     policies.kyverno.io/title: Inject PriorityClass from restart group
-    policies.kyverno.io/description: "Sets priorityClassName from the namespace's restart-group label on pods that set none. A pod that requests a GPU gets its group's -gpu class (docs/plans/2026-12-27-priority-follows-restart-group.md)."
+    policies.kyverno.io/description: "Sets priorityClassName from the namespace's restart-group label on pods that set none. A pod that requests a GPU gets its group's -gpu class (docs/plans/2026-12-27-priority-follows-restart-group.md). A pod in a critical namespace annotated cold-start.viktorbarzin.me/hub=true gets critical-hub (ADR-0068)."
 spec:
   # Ignore: when Kyverno is down a pod still starts, with no class, and
   # post-boot-reconcile recycles it once Kyverno is back (Viktor, 2026-12-27).
@@ -48,6 +48,10 @@ spec:
         object.spec.containers.exists(c,
           'nvidia.com/gpu' in c.?resources.?requests.orValue({}) ||
           'nvidia.com/gpu' in c.?resources.?limits.orValue({}))
+    # A critical namespace that 20 or more namespaces depend on carries this
+    # annotation, set by the Cold-start controller (ADR-0068, priority.hub).
+    - name: hub
+      expression: "namespaceObject.metadata.?annotations.orValue({})[?'cold-start.viktorbarzin.me/hub'].orValue('') == 'true'"
   mutations:
     - patchType: JSONPatch
       jsonPatch:
@@ -55,4 +59,5 @@ spec:
           (has(object.spec.priority) ? [JSONPatch{op: 'remove', path: '/spec/priority'}] : []) +
           (has(object.spec.preemptionPolicy) ? [JSONPatch{op: 'remove', path: '/spec/preemptionPolicy'}] : []) +
           [JSONPatch{op: 'add', path: '/spec/priorityClassName', value:
-            (variables.gpu && variables.base in ['critical', 'user-facing', 'nice-to-have']) ? variables.base + '-gpu' : variables.base}]
+            (variables.base == 'critical' && variables.hub) ? 'critical-hub' :
+            ((variables.gpu && variables.base in ['critical', 'user-facing', 'nice-to-have']) ? variables.base + '-gpu' : variables.base)}]

@@ -112,6 +112,7 @@ func ndReadInput(ctx context.Context) (ndInput, error) {
 	in.Nodes, in.Pods, in.PDBs = nodes.Items, pods.Items, pdbs.Items
 	in.Pinned = ndPinnedVolumes(pvs.Items)
 	in.Groups = ndNamespaceGroups(nss.Items)
+	in.Hubs = ndNamespaceHubs(nss.Items)
 	var pcs schedulingv1.PriorityClassList
 	if err := ndGetJSON(ctx, &pcs, "get", "priorityclasses"); err != nil {
 		return in, err
