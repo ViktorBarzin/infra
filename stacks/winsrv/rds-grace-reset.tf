@@ -26,7 +26,7 @@ resource "terraform_data" "rds_grace_reset" {
   ]
 
   lifecycle {
-    replace_triggered_by = [proxmox_virtual_environment_vm.eval.id]
+    replace_triggered_by = [proxmox_virtual_environment_vm.winsrv.id]
   }
 
   depends_on = [terraform_data.rds]
@@ -41,7 +41,7 @@ resource "terraform_data" "rds_grace_reset" {
   provisioner "remote-exec" {
     inline = [<<-SH
       set -e
-      result=$(qm guest exec ${proxmox_virtual_environment_vm.eval.vm_id} --timeout 120 -- powershell.exe -NoProfile -NonInteractive -EncodedCommand ${textencodebase64(local.rds_grace_installer, "UTF-16LE")})
+      result=$(qm guest exec ${proxmox_virtual_environment_vm.winsrv.vm_id} --timeout 120 -- powershell.exe -NoProfile -NonInteractive -EncodedCommand ${textencodebase64(local.rds_grace_installer, "UTF-16LE")})
       printf '%s\n' "$result" | jq -e '.exited == 1 and .exitcode == 0' || { printf '%s\n' "$result"; exit 1; }
     SH
     ]

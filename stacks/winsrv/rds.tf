@@ -4,7 +4,7 @@ resource "terraform_data" "rds" {
   triggers_replace = filesha256("${path.module}/rds.tf")
 
   lifecycle {
-    replace_triggered_by = [proxmox_virtual_environment_vm.eval.id]
+    replace_triggered_by = [proxmox_virtual_environment_vm.winsrv.id]
   }
 
   connection {
@@ -17,7 +17,7 @@ resource "terraform_data" "rds" {
   provisioner "remote-exec" {
     inline = [<<-SH
       set -e
-      result=$(qm guest exec ${proxmox_virtual_environment_vm.eval.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
+      result=$(qm guest exec ${proxmox_virtual_environment_vm.winsrv.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
         $ErrorActionPreference = "Stop"
         if ($env:COMPUTERNAME -ne "WINSRV") { throw "Unexpected guest" }
         $install = Install-WindowsFeature -Name RDS-RD-Server,RDS-Licensing -IncludeManagementTools

@@ -10,13 +10,12 @@
 # terraform_data.unattend_usb builds on the Proxmox host. The stick also holds
 # the virtio-win guest tools (network driver, QEMU guest agent), which the
 # first logon installs. The Administrator password is in Vault at
-# secret/winsrv (administrator_password) and in Vaultwarden as "winsrv-eval".
+# secret/winsrv (administrator_password) and in Vaultwarden as "winsrv".
 #
 # The stack was stacks/windows-server-eval (state schema windows_server_eval)
-# until 2026-12-29. The unattend image keeps its old file name: it is in the
-# VM's QEMU args, and a change there applies only at the next restart.
+# until 2026-12-29.
 
-ephemeral "vault_kv_secret_v2" "eval" {
+ephemeral "vault_kv_secret_v2" "admin" {
   mount = "secret"
   name  = "winsrv"
 }
@@ -87,6 +86,7 @@ resource "proxmox_download_file" "virtio_iso" {
 resource "terraform_data" "unattend_usb" {
   triggers_replace = [
     filesha256("${path.module}/autounattend.xml.tftpl"),
+    local.unattend,
     local.unattend_secrets_version,
     proxmox_download_file.virtio_iso.id,
   ]
@@ -99,13 +99,13 @@ resource "terraform_data" "unattend_usb" {
   }
 
   provisioner "remote-exec" {
-    inline = ["install -d -m 700 /root/windows-server-eval-unattend"]
+    inline = ["install -d -m 700 /root/winsrv-unattend"]
   }
 
   provisioner "file" {
-    destination = "/root/windows-server-eval-unattend/autounattend.xml"
+    destination = "/root/winsrv-unattend/autounattend.xml"
     content = templatefile("${path.module}/autounattend.xml.tftpl", {
-      administrator_password = ephemeral.vault_kv_secret_v2.eval.data["administrator_password"]
+      administrator_password = ephemeral.vault_kv_secret_v2.admin.data["administrator_password"]
     })
   }
 
@@ -113,7 +113,7 @@ resource "terraform_data" "unattend_usb" {
     inline = [
       "set -e",
       "umask 077",
-      "w=/root/windows-server-eval-unattend",
+      "w=/root/winsrv-unattend",
       "img=/var/lib/vz/template/iso/${local.unattend}",
       "isoinfo -R -x /virtio-win-guest-tools.exe -i /var/lib/vz/template/iso/${proxmox_download_file.virtio_iso.file_name} > $w/virtio-win-guest-tools.exe",
       "rm -f $img.new && truncate -s 64M $img.new && mkfs.vfat -n UNATTEND $img.new >/dev/null",
@@ -125,7 +125,7 @@ resource "terraform_data" "unattend_usb" {
   }
 }
 
-resource "proxmox_virtual_environment_vm" "eval" {
+resource "proxmox_virtual_environment_vm" "winsrv" {
   provider    = proxmoxbpg
   depends_on  = [terraform_data.unattend_usb]
   name        = "winsrv"
@@ -142,6 +142,13 @@ resource "proxmox_virtual_environment_vm" "eval" {
   started         = true
   stop_on_destroy = true
 
+  # A shared machine with people signed in: the provider never restarts it.
+  # A change that needs a restart (QEMU args, cores, CPU type) stays pending
+  # in Proxmox and applies at the next stop and start from Proxmox (a host
+  # restart, or qm reboot 301); a restart from inside Windows does not apply
+  # it. A change that needs the VM off first fails the apply instead.
+  reboot_after_update = false
+
   # SeaBIOS: on an empty disk the Windows CD boots with no "press any key"
   # prompt, which OVMF would show, so the install needs no console input.
   # Proxmox pins the machine version of Windows guests at create time, so a
@@ -153,7 +160,7 @@ resource "proxmox_virtual_environment_vm" "eval" {
   # 2025.md): several people's desktops and iVMS-4200 at once. 12 GB, the
   # same as VM 300: VM 300 peaked at 6.5 GB used with two desktops signed in
   # (windows_exporter, 2026-12-23 to 2026-12-29), and SQL Server does not move.
-  # The provider restarts the VM to apply a change of cores or memory.
+  # A change of cores waits for the next restart (reboot_after_update above).
   cpu {
     cores = 8
     type  = "host"
@@ -226,9 +233,15 @@ resource "proxmox_virtual_environment_vm" "eval" {
 }
 
 output "vm_id" {
-  value = proxmox_virtual_environment_vm.eval.vm_id
+  value = proxmox_virtual_environment_vm.winsrv.vm_id
 }
 
 output "ipv4_addresses" {
-  value = proxmox_virtual_environment_vm.eval.ipv4_addresses
+  value = proxmox_virtual_environment_vm.winsrv.ipv4_addresses
+}
+
+# The VM's address was proxmox_virtual_environment_vm.eval until 2026-12-29.
+moved {
+  from = proxmox_virtual_environment_vm.eval
+  to   = proxmox_virtual_environment_vm.winsrv
 }

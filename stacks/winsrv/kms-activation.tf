@@ -32,7 +32,7 @@ resource "terraform_data" "kms_activation" {
 
   lifecycle {
     replace_triggered_by = [
-      proxmox_virtual_environment_vm.eval.id,
+      proxmox_virtual_environment_vm.winsrv.id,
       terraform_data.rds.id,
     ]
   }
@@ -51,7 +51,7 @@ resource "terraform_data" "kms_activation" {
   provisioner "remote-exec" {
     inline = [<<-SH
       set -euo pipefail
-      VMID=${proxmox_virtual_environment_vm.eval.vm_id}
+      VMID=${proxmox_virtual_environment_vm.winsrv.vm_id}
 
       # Server 2025 KMS client setup keys (GVLKs), from the KMS host's published
       # table (kms.viktorbarzin.me, Server section). The activation step picks
