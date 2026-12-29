@@ -99,11 +99,12 @@ module "nfs_upload_host" {
 }
 
 module "nfs_postgresql_host" {
-  source     = "../../modules/kubernetes/nfs_volume"
-  name       = "immich-postgresql-data-host"
-  namespace  = kubernetes_namespace.immich.metadata[0].name
-  nfs_server = var.proxmox_host
-  nfs_path   = "/srv/nfs/immich/postgresql"
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "immich-postgresql-data-host"
+  namespace          = kubernetes_namespace.immich.metadata[0].name
+  nfs_server         = var.proxmox_host
+  nfs_path           = "/srv/nfs/immich/postgresql"
+  storage_class_name = "nfs-pve"
 }
 
 # WAL archive of the Immich Postgres (2026-12-27). Postgres's archive_command,
@@ -114,11 +115,12 @@ module "nfs_postgresql_host" {
 # The directory is made by hand once, owned by the image's postgres uid:
 #   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-wal && chown 999:33 /srv/nfs/immich/postgresql-wal && chmod 2770 /srv/nfs/immich/postgresql-wal'
 module "nfs_postgresql_wal" {
-  source     = "../../modules/kubernetes/nfs_volume"
-  name       = "immich-postgresql-wal"
-  namespace  = kubernetes_namespace.immich.metadata[0].name
-  nfs_server = var.proxmox_host
-  nfs_path   = "/srv/nfs/immich/postgresql-wal"
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "immich-postgresql-wal"
+  namespace          = kubernetes_namespace.immich.metadata[0].name
+  nfs_server         = var.proxmox_host
+  nfs_path           = "/srv/nfs/immich/postgresql-wal"
+  storage_class_name = "nfs-pve"
 }
 
 resource "kubernetes_config_map" "immich_postgresql_archive" {
@@ -135,11 +137,12 @@ resource "kubernetes_config_map" "immich_postgresql_archive" {
 # directory per base, written by files/base-backup.sh. Made by hand once:
 #   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-base && chown 999:33 /srv/nfs/immich/postgresql-base && chmod 2770 /srv/nfs/immich/postgresql-base'
 module "nfs_postgresql_base" {
-  source     = "../../modules/kubernetes/nfs_volume"
-  name       = "immich-postgresql-base"
-  namespace  = kubernetes_namespace.immich.metadata[0].name
-  nfs_server = var.proxmox_host
-  nfs_path   = "/srv/nfs/immich/postgresql-base"
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "immich-postgresql-base"
+  namespace          = kubernetes_namespace.immich.metadata[0].name
+  nfs_server         = var.proxmox_host
+  nfs_path           = "/srv/nfs/immich/postgresql-base"
+  storage_class_name = "nfs-pve"
 }
 
 # The Synology's copy of the archive folders, pulled back to the host by
@@ -149,11 +152,12 @@ module "nfs_postgresql_base" {
 # pod mounts it, so the directory exists from the start, made by hand once:
 #   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich-synology-copy && chown 999:33 /srv/nfs/immich-synology-copy && chmod 2770 /srv/nfs/immich-synology-copy'
 module "nfs_synology_immich_copy" {
-  source     = "../../modules/kubernetes/nfs_volume"
-  name       = "immich-synology-pulled"
-  namespace  = kubernetes_namespace.immich.metadata[0].name
-  nfs_server = var.proxmox_host
-  nfs_path   = "/srv/nfs/immich-synology-copy"
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "immich-synology-pulled"
+  namespace          = kubernetes_namespace.immich.metadata[0].name
+  nfs_server         = var.proxmox_host
+  nfs_path           = "/srv/nfs/immich-synology-copy"
+  storage_class_name = "nfs-pve"
 }
 
 # Scripts of the base backup, archive probe and restore test CronJobs. A ConfigMap apart
