@@ -99,6 +99,13 @@ ADVANCE_EVERY = 300.0
 META_EVERY = 6 * 3600  # metadata (episode lists, air dates) is asked at most this often
 GIVE_UP_AFTER = 14 * DAY
 RD_STALL = 2 * 3600.0
+SERVER_STALL = 6 * 3600.0  # a server copy without new bytes this long is dropped for another release
+# qBittorrent states in which it is not fetching a torrent (queued behind other
+# apps' downloads, stopped by hand, checking): the stall clock does not run,
+# for at most GIVE_UP_AFTER from the copy's creation.
+# "error" and "missingFiles": a local fault (a full disk, NFS) stopped it, not a dead swarm.
+QB_WAITING = {"queuedDL", "pausedDL", "stoppedDL", "checkingDL", "checkingResumeData", "moving", "allocating",
+              "error", "missingFiles"}
 KEEP_AFTER_WATCHED = 7 * DAY
 SERVER_CAP = 300_000_000_000
 WATCHED_AT = 0.9
@@ -219,7 +226,7 @@ CREATE TABLE IF NOT EXISTS copies (
   id INTEGER PRIMARY KEY,
   video_id TEXT NOT NULL,
   place TEXT NOT NULL,       -- rd | server
-  status TEXT NOT NULL,      -- rd: adding | ready | deleted; server: downloading | ready | deleted
+  status TEXT NOT NULL,      -- rd: adding | ready | deleted; server: downloading | ready | deleted | dead (stalled: its release is not picked again)
   pref TEXT NOT NULL,        -- the audio preference it was picked for: original | Bulgarian
   release TEXT NOT NULL,     -- the release's file name
   release_key TEXT NOT NULL, -- info hash, or link:<name>:<size> for a cached row
@@ -923,6 +930,7 @@ class Saves:
         # In memory only: a restart makes a removal wait one more cycle at most.
         self._played: dict[int, float] = {}
         self._layouts: dict[int, dict] = {}
+        self._readded: dict[int, float] = {}  # copy id -> when its torrent was last added again
         # Per torrent: when the piece states were asked, and when each piece was first seen done.
         self._pieces: dict[str, tuple[float, list[float]]] = {}
         # Per copy: when its live state was asked, and the answer (None: the service did not answer).
@@ -958,7 +966,7 @@ class Saves:
         ready, server ready, server downloading, Real-Debrid adding."""
         return self.q(
             "SELECT c.* FROM copies c JOIN savers s ON s.copy_id=c.id "
-            "WHERE s.account=? AND c.video_id=? AND c.status!='deleted' "
+            "WHERE s.account=? AND c.video_id=? AND c.status NOT IN ('deleted', 'dead') "
             "ORDER BY CASE WHEN c.status='ready' AND c.place='rd' THEN 0 WHEN c.status='ready' THEN 1 "
             "WHEN c.place='server' THEN 2 ELSE 3 END, c.id DESC",
             (account, vid),
@@ -970,7 +978,7 @@ class Saves:
 
     def attach_release(self, vid: str, key: str, account: str) -> None:
         """Make the account a saver of every live copy of a release (Real-Debrid and server)."""
-        for c in self.q("SELECT id FROM copies WHERE video_id=? AND release_key=? AND status!='deleted'", (vid, key)):
+        for c in self.q("SELECT id FROM copies WHERE video_id=? AND release_key=? AND status NOT IN ('deleted', 'dead')", (vid, key)):
             self.attach(c["id"], account)
 
     def savers_of(self, copy_id: int) -> list[str]:
@@ -980,7 +988,7 @@ class Saves:
         return self.one("SELECT 1 AS w FROM watched WHERE copy_id=? AND account=?", (copy_id, account)) is not None
 
     def count_copies(self) -> int:
-        row = self.one("SELECT COUNT(*) AS n FROM copies WHERE status!='deleted'")
+        row = self.one("SELECT COUNT(*) AS n FROM copies WHERE status NOT IN ('deleted', 'dead')")
         return int(row["n"]) if row else 0
 
     def attach(self, copy_id: int, account: str) -> None:
@@ -1721,7 +1729,7 @@ class Saves:
         if not urgent and save["last_try"] and now - save["last_try"] < RETRY_EVERY:
             return False
         self.x("UPDATE saves SET last_try=? WHERE account=? AND video_id=?", (now, account, vid))
-        same = self.one("SELECT * FROM copies WHERE video_id=? AND pref=? AND status!='deleted' ORDER BY id LIMIT 1", (vid, acct.prefer))
+        same = self.one("SELECT * FROM copies WHERE video_id=? AND pref=? AND status NOT IN ('deleted', 'dead') ORDER BY id LIMIT 1", (vid, acct.prefer))
         if same:
             self.attach_release(vid, same["release_key"], account)
             return True
@@ -1739,7 +1747,8 @@ class Saves:
                     self.log(f"AIOStreams failed for {vid}: {e!r}")
                     failed = True
             rows = prowlarr.result()
-        pool = candidates(streams, title, vid, strict=bool(save["follow"])) + rows
+        dead = {r["release_key"] for r in self.q("SELECT release_key FROM copies WHERE video_id=? AND status='dead'", (vid,))}
+        pool = [s for s in candidates(streams, title, vid, strict=bool(save["follow"])) + rows if release_key(s) not in dead]
         pick = choose(pool, acct.prefer)
         if pick is None or (failed and not urgent):
             # A pick is kept for good, so one from a partial answer could shut out
@@ -1747,7 +1756,7 @@ class Saves:
             # again later. A tapped save has a viewer waiting: time to watch first.
             return False
         key = release_key(pick)
-        if self.one("SELECT 1 AS x FROM copies WHERE video_id=? AND release_key=? AND status!='deleted'", (vid, key)):
+        if self.one("SELECT 1 AS x FROM copies WHERE video_id=? AND release_key=? AND status NOT IN ('deleted', 'dead')", (vid, key)):
             self.attach_release(vid, key, account)
         else:
             self.place(account, vid, pick, acct, now)
@@ -1862,24 +1871,45 @@ class Saves:
 
     def server_twin(self, copy: dict) -> dict | None:
         return self.one(
-            "SELECT * FROM copies WHERE place='server' AND status!='deleted' AND video_id=? AND release_key=? AND id!=?",
+            "SELECT * FROM copies WHERE place='server' AND status NOT IN ('deleted', 'dead') AND video_id=? AND release_key=? AND id!=?",
             (copy["video_id"], copy["release_key"], copy["id"]),
         )
 
     def rd_failed(self, copy: dict, now: float, why: str) -> None:
         """Real-Debrid will not hold a copy: it ends, and the server copy carries
-        on. A copy made before both started together moves to our server."""
-        if self.server_twin(copy) is None:
+        on. A copy made before both started together moves to our server, unless
+        our server already gave up on the release: then the save picks again."""
+        twin = self.server_twin(copy)
+        dead = twin is None and self.one(
+            "SELECT 1 AS x FROM copies WHERE place='server' AND status='dead' AND video_id=? AND release_key=?",
+            (copy["video_id"], copy["release_key"]),
+        ) is not None
+        if twin is None and not dead:
             self.log(f"Real-Debrid {why}: {copy['release']}; qBittorrent gets it")
             self.to_server(copy, now)
             return
-        self.log(f"Real-Debrid {why}: {copy['release']}; our server's copy carries on")
+        self.log(f"Real-Debrid {why}: {copy['release']}; " + ("our server gave up on it too" if dead else "our server's copy carries on"))
         if copy["rd_id"]:
             try:
                 self.rd.delete(copy["rd_id"])
             except (Refused, ServiceError, OSError) as e:
                 self.log(f"Real-Debrid delete of {copy['rd_id']} failed: {e}")
         self.x("UPDATE copies SET status='deleted' WHERE id=?", (copy["id"],))
+        if dead:
+            savers = self.savers_of(copy["id"])
+            self.x("DELETE FROM savers WHERE copy_id=?", (copy["id"],))
+            self.pick_again(copy["video_id"], savers, now)
+
+    def pick_again(self, vid: str, accounts: list[str], now: float) -> None:
+        """A save left with no copy on its way picks again on the next cycle, not
+        RETRY_EVERY later, and its GIVE_UP_AFTER window counts from now: the time
+        it held a copy that then failed does not use the window up."""
+        for account in accounts:
+            if self.copy_of(account, vid) is None:
+                self.x(
+                    "UPDATE saves SET last_try=NULL, window_start=? WHERE account=? AND video_id=? AND state='wanted'",
+                    (now, account, vid),
+                )
 
     def to_server(self, copy: dict, now: float) -> None:
         if copy["rd_id"]:
@@ -1961,10 +1991,19 @@ class Saves:
         imdb = copy["video_id"].split(":")[0]
         torrent = self.qb.find(copy["infohash"])
         if torrent is None:
-            if now - copy["progress_at"] >= 600:
+            if now - copy["progress_at"] >= SERVER_STALL:
+                # qBittorrent never kept it: no bytes for SERVER_STALL, like a dead swarm.
+                self.drop(copy, None, now, now - copy["progress_at"])
+            elif now - self._readded.get(copy["id"], 0) >= 600:
                 self.qb.add(self.qb_source(copy), imdb)
-                self.x("UPDATE copies SET progress_at=? WHERE id=?", (now, copy["id"]))
+                self._readded[copy["id"]] = now
             return
+        if torrent.get("state") in QB_WAITING and now - copy["created_at"] < GIVE_UP_AFTER:
+            # qBittorrent is not trying to fetch it: the stall clock starts when it
+            # does. A copy still waiting GIVE_UP_AFTER after it was made stops
+            # waiting for good: its clock runs, so a queue that never frees a slot
+            # (or a torrent stopped by hand) cannot hold the save forever.
+            self.x("UPDATE copies SET progress_at=? WHERE id=?", (now, copy["id"]))
         qid = str(torrent["hash"])
         if "share" not in copy["flags"]:
             self.qb.share_limits(qid, private="private" in copy["flags"])
@@ -1976,11 +2015,12 @@ class Saves:
             self.piece_done_at(qid)
         files = self.qb.files(qid)
         target = target_file(files, copy["release"], copy["video_id"], "name", "size")
-        if target is None:
+        if target is None:  # no metadata yet: a dead magnet stays here
+            self.drop_if_stalled(copy, torrent, now)
             return
         path = str(target["name"])
         twin = self.one(
-            "SELECT * FROM copies WHERE id!=? AND video_id=? AND path=? AND place='server' AND status!='deleted'",
+            "SELECT * FROM copies WHERE id!=? AND video_id=? AND path=? AND place='server' AND status NOT IN ('deleted', 'dead')",
             (copy["id"], copy["video_id"], path),
         )
         if twin:  # the same file under another copy (adopted before its hash was known)
@@ -1991,7 +2031,7 @@ class Saves:
             return
         if len(files) > 1:
             # A season pack: fetch only the files our copies of it hold.
-            keep = {path} | {r["path"] for r in self.q("SELECT path FROM copies WHERE infohash=? AND status!='deleted' AND path IS NOT NULL", (copy["infohash"],))}
+            keep = {path} | {r["path"] for r in self.q("SELECT path FROM copies WHERE infohash=? AND status NOT IN ('deleted', 'dead') AND path IS NOT NULL", (copy["infohash"],))}
             off = [int(f["index"]) for f in files if f["name"] not in keep and f.get("priority") != 0]
             on = [int(f["index"]) for f in files if f["name"] in keep and f.get("priority") == 0]
             if off:
@@ -2012,6 +2052,54 @@ class Saves:
         if progress >= 100 and os.path.isfile(os.path.join(self.root, imdb, path)):
             self.x("UPDATE copies SET status='ready', ready_at=? WHERE id=?", (now, copy["id"]))
             self.log(f"ready on our server: {imdb}/{path}")
+            return
+        self.drop_if_stalled(copy, torrent, now)
+
+    def drop_if_stalled(self, copy: dict, torrent: dict, now: float) -> None:
+        """copy.server-stall-repick: a server copy whose torrent gained no bytes for
+        SERVER_STALL ends as 'dead', so its release is not picked again for the video.
+        Runs after this cycle's progress is stored. The torrent downloads in order, so
+        in a season pack a later file waits for the earlier ones: any of our copies
+        in the torrent moving counts."""
+        copy = self.one("SELECT * FROM copies WHERE id=?", (copy["id"],))  # with this cycle's path and progress
+        row = self.one(
+            "SELECT MAX(progress_at) AS at FROM copies WHERE place='server' AND status NOT IN ('deleted', 'dead') AND (id=? OR infohash=?)",
+            (copy["id"], copy["infohash"]),
+        )
+        stalled = now - row["at"]
+        if stalled < SERVER_STALL:
+            return
+        if "private" in copy["flags"] and int(torrent.get("downloaded") or 0) > 0:
+            return  # an AlaBala copy that has downloaded anything owes its seeding: it stays
+        if copy["progress"] >= 100:
+            return  # every byte is in (the file is not where we look yet): never delete it
+        self.drop(copy, torrent, now, stalled)
+
+    def drop(self, copy: dict, torrent: dict | None, now: float, stalled: float) -> None:
+        if torrent is not None and torrent.get("category") == QB_CATEGORY:  # never touch another app's torrent
+            self.free_torrent(copy, torrent)
+        savers = self.savers_of(copy["id"])
+        self.x("DELETE FROM savers WHERE copy_id=?", (copy["id"],))
+        self.x("UPDATE copies SET status='dead' WHERE id=?", (copy["id"],))
+        self.log(f"dropped {copy['release']}: no new bytes on our server for {stalled / 3600:.0f} h")
+        self.pick_again(copy["video_id"], savers, now)
+
+    def free_torrent(self, copy: dict, torrent: dict) -> None:
+        """Stop fetching a server copy's file: delete the torrent with its files,
+        or, when other server copies use it (a season pack), switch only the file off."""
+        qid = str(torrent["hash"])
+        siblings = self.q(
+            "SELECT id FROM copies WHERE infohash=? AND id!=? AND place='server' AND status NOT IN ('deleted', 'dead')",
+            (copy["infohash"], copy["id"]),
+        ) if copy["infohash"] else []
+        if not siblings:
+            self.qb.delete(qid)
+            return
+        ids = [int(f["index"]) for f in self.qb.files(qid) if f["name"] == copy["path"]]
+        if ids:
+            self.qb.priority(qid, ids, 0)
+            if torrent.get("f_l_piece_prio"):
+                self.qb.ends_first_again(qid)
 
     # -- cleanup ----------------------------------------------------------------
 
@@ -2066,13 +2154,6 @@ class Saves:
         """Delete a server copy and its files. Its savers' saves end, or with
         savers_to they move to that copy (the same release on Real-Debrid)."""
         imdb = copy["video_id"].split(":")[0]
-        siblings = []
-        if copy["infohash"]:
-            # Other server copies in the same torrent (a season pack); a Real-Debrid twin does not count.
-            siblings = self.q(
-                "SELECT id FROM copies WHERE infohash=? AND id!=? AND place='server' AND status!='deleted'",
-                (copy["infohash"], copy["id"]),
-            )
         torrent = self.qb.find(copy["infohash"]) if copy["infohash"] else None
         if torrent is None and copy["path"]:
             full = f"{QB_ROOT}/{imdb}/{copy['path']}"
@@ -2089,16 +2170,8 @@ class Saves:
         elif "private" in copy["flags"] and not seeded_enough(torrent):
             self.log(f"{copy['release']} still owes AlaBala its seeding (72 hours or ratio 1); deleted later")
             return False
-        elif siblings:
-            # Other copies use this torrent (a season pack): only stop fetching this file.
-            files = self.qb.files(str(torrent["hash"]))
-            ids = [int(f["index"]) for f in files if f["name"] == copy["path"]]
-            if ids:
-                self.qb.priority(str(torrent["hash"]), ids, 0)
-                if torrent.get("f_l_piece_prio"):
-                    self.qb.ends_first_again(str(torrent["hash"]))
         else:
-            self.qb.delete(str(torrent["hash"]))
+            self.free_torrent(copy, torrent)  # a Real-Debrid twin does not count as a sibling
         for account in self.savers_of(copy["id"]):
             if savers_to is not None:
                 self.attach(savers_to, account)

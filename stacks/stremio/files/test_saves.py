@@ -152,7 +152,7 @@ class FakeQB:
             "hash": h, "infohash_v1": h, "category": category, "progress": 1 if done else 0,
             "save_path": save_path, "content_path": content_path, "seq_dl": False, "f_l_piece_prio": False,
             "dlspeed": 0, "eta": 8640000, "num_seeds": 0, "num_complete": 0, "num_leechs": 0, "num_incomplete": 0,
-            "ratio": 0, "seeding_time": 0,
+            "ratio": 0, "seeding_time": 0, "downloaded": 0,
             "files": rows, "pieces": [2 if done else 0] * max(1, -(-at // self.PIECE)),
         }
 
@@ -181,6 +181,8 @@ class FakeQB:
         if "?" in path:
             path, q = path.split("?", 1)
             query = dict(urllib.parse.parse_qsl(q))
+        if path == "/torrents/add" and getattr(self, "drop_adds", False):
+            return 200, "Ok."
         if path == "/torrents/add":
             if form["urls"].startswith("http"):
                 self.added_urls.append(form["urls"])
@@ -562,6 +564,24 @@ class AlaBalaTests(Base):
         lines = self.saves.rows("viktor", "series", self.vid)[0][0]["title"].split("\n")
         self.assertEqual(lines[:2], ["▶ Plays now", "✅ On our server (AlaBala)"])
         self.assertFalse([line for line in lines if line.startswith("🌱")])
+
+    def test_server_stall_repick_an_alabala_copy_that_downloaded_bytes_stays(self):
+        # Dropping it would leave its seeding duty unmet.
+        self.saved_by_emo()
+        self.web.qb.torrents[self.h]["downloaded"] = 500
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        (copy,) = self.saves.q("SELECT * FROM copies WHERE place='server'")
+        self.assertEqual(copy["status"], "downloading")
+        self.assertIn(self.h, self.web.qb.torrents)
+
+    def test_server_stall_repick_an_alabala_copy_with_no_bytes_is_dropped(self):
+        self.saved_by_emo()
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        copy = self.saves.one("SELECT * FROM copies WHERE release_key=?", (self.h,))
+        self.assertEqual(copy["status"], "dead")
+        self.assertNotIn(self.h, self.web.qb.torrents)
 
     def test_the_server_cap_does_not_delete_a_copy_still_owing_seed_time(self):
         self.saved_by_emo()
@@ -1435,6 +1455,206 @@ class WatchWhileSavingTests(Base):
         self.saves.run_cycle()
         self.assertNotIn(HASH_A, self.web.qb.torrents)
         self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "rd")
+
+
+class ServerStallTests(Base):
+    """copy.server-stall-repick: a server copy that gains no bytes for 6 hours
+    is dropped, and its release is never picked again for that video."""
+
+    BIG = "Inception.2010.1080p.mkv"
+    SMALL = "Inception.2010.720p.mkv"
+
+    def setUp(self):
+        super().setUp()
+        big = p2p("i", "1080p", 1000, HASH_A, self.BIG)
+        small = p2p("i", "720p", 800, HASH_B, self.SMALL)
+        self.web.aio.streams[(None, INCEPTION)] = [big, small]
+        self.web.rd.files[HASH_A] = [(self.BIG, 1000)]
+        self.web.rd.files[HASH_B] = [(self.SMALL, 800)]
+        self.web.qb.contents[HASH_A] = [(self.BIG, 1000)]
+        self.web.qb.contents[HASH_B] = [(self.SMALL, 800)]
+
+    def copy(self, key, place="server"):
+        return self.saves.one("SELECT * FROM copies WHERE release_key=? AND place=? ORDER BY id DESC", (key, place))
+
+    def saved(self):
+        self.web.rd.refuse.add(HASH_A)  # only our server holds the 1080p release
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+
+    def test_server_stall_repick_a_copy_without_bytes_for_6_hours_is_replaced_by_another_release(self):
+        self.saved()
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+        self.assertEqual(self.saves.savers_of(self.copy(HASH_A)["id"]), [])
+        self.assertNotIn(HASH_A, self.web.qb.torrents)
+        self.assertTrue([line for line in self.logs if self.BIG in line and "6 h" in line])
+        self.saves.run_cycle()  # the next cycle, not 6 hours later
+        # The dead release still ranks first in AIOStreams' answer; it is skipped.
+        self.assertEqual(self.copy(HASH_B)["status"], "downloading")
+        self.assertIn(HASH_B, self.web.qb.torrents)
+        self.assertEqual(self.saves.copy_of("viktor", INCEPTION)["release_key"], HASH_B)
+
+    def test_server_stall_repick_a_local_fault_is_not_a_dead_torrent(self):
+        # A full disk or an NFS error stops qBittorrent: the release is fine.
+        self.saved()
+        self.web.qb.torrents[HASH_A]["state"] = "error"
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.assertIn(HASH_A, self.web.qb.torrents)
+
+    def test_server_stall_repick_a_finished_file_is_never_deleted(self):
+        self.saved()
+        t = self.web.qb.torrents[HASH_A]
+        for f in t["files"]:
+            f["progress"] = 1.0  # all bytes in, but the file is not where we look yet
+        self.saves.run_cycle()  # 100% is recorded
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        self.assertNotEqual(self.copy(HASH_A)["status"], "dead")
+        self.assertIn(HASH_A, self.web.qb.torrents)
+
+    def test_server_stall_repick_a_torrent_qbittorrent_never_keeps_is_dropped_too(self):
+        self.saved()
+        del self.web.qb.torrents[HASH_A]
+        self.web.qb.drop_adds = True  # qBittorrent answers the add but never lists the torrent
+        for _ in range(40):  # 6 h 40 min of cycles, re-adding every 10 minutes
+            self.now += 600
+            self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+
+    def test_server_stall_repick_a_copy_that_progressed_within_6_hours_stays(self):
+        self.saved()
+        self.now += 5 * 3600
+        self.web.qb.torrents[HASH_A]["files"][0]["progress"] = 0.1
+        self.saves.run_cycle()
+        self.now += 2 * 3600
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.assertIn(HASH_A, self.web.qb.torrents)
+        self.assertIsNone(self.copy(HASH_B))
+
+    def pack(self, *copies):
+        """A season pack holding our server copies of s06e01 and s06e02: (status, progress_at) each."""
+        pack = "e" * 40
+        names = ["Undercover 2011 s06e01 1080p WEB-DL.mkv", "Undercover 2011 s06e02 1080p WEB-DL.mkv"]
+        self.web.qb.torrents[pack] = self.web.qb.torrent(
+            pack, "stremio", f"/downloads/stremio/{UNDERCOVER}", f"/downloads/stremio/{UNDERCOVER}/pack", [(n, 100) for n in names])
+        ids = {}
+        for n, (name, (status, at)) in enumerate(zip(names, copies), 1):
+            vid = f"{UNDERCOVER}:6:{n}"
+            self.saves.put_save("viktor", vid, self.now)
+            self.saves.x("UPDATE saves SET last_try=? WHERE video_id=?", (self.now, vid))
+            ids[n] = self.saves.x(
+                "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, flags, path, created_at, progress_at) "
+                "VALUES (?, 'server', ?, 'original', ?, ?, ?, ?, 'share', ?, ?, ?)",
+                (vid, status, name, pack, pack, f"magnet:?xt=urn:btih:{pack}", name if status == "ready" else None, at, at))
+            self.saves.attach(ids[n], "viktor")
+        return pack, ids
+
+    def statuses(self, ids):
+        return {n: self.saves.one("SELECT status FROM copies WHERE id=?", (i,))["status"] for n, i in ids.items()}
+
+    def test_server_stall_repick_a_shared_torrent_only_switches_the_file_off(self):
+        stale = self.now - saves.SERVER_STALL - 1
+        pack, ids = self.pack(("downloading", stale), ("ready", stale))
+        self.saves.run_cycle()
+        self.assertEqual(self.statuses(ids), {1: "dead", 2: "ready"})
+        self.assertIn(pack, self.web.qb.torrents)
+        self.assertEqual([f["priority"] for f in self.web.qb.torrents[pack]["files"]], [0, 1])
+
+    def test_server_stall_repick_a_later_file_of_a_pack_waits_for_the_earlier_one(self):
+        # The pack downloads in order: e02 gains nothing while e01 is slowly fetched.
+        pack, ids = self.pack(("downloading", self.now), ("downloading", self.now))
+        for step in range(1, 9):
+            self.now += 3600
+            self.web.qb.torrents[pack]["files"][0]["progress"] = step / 10
+            self.saves.run_cycle()
+        self.assertEqual(self.statuses(ids), {1: "downloading", 2: "downloading"})
+        self.assertEqual([f["priority"] for f in self.web.qb.torrents[pack]["files"]], [1, 1])
+
+    def test_server_stall_repick_bytes_gained_while_we_were_away_count(self):
+        # The saves pod was down for a day; qBittorrent kept downloading.
+        self.saved()
+        self.now += 24 * 3600
+        self.web.qb.torrents[HASH_A]["files"][0]["progress"] = 0.5
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.assertIn(HASH_A, self.web.qb.torrents)
+
+    def test_server_stall_repick_a_queued_torrent_is_not_dropped(self):
+        # qBittorrent queues it behind other apps' downloads: it is not trying yet.
+        self.saved()
+        self.web.qb.torrents[HASH_A]["state"] = "queuedDL"
+        for _ in range(7):
+            self.now += 3600
+            self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.assertIn(HASH_A, self.web.qb.torrents)
+        # Once qBittorrent starts it, the 6 hours count from then.
+        self.web.qb.torrents[HASH_A]["state"] = "stalledDL"
+        self.now += saves.SERVER_STALL - 600
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.now += 1200
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+
+    def test_server_stall_repick_a_torrent_queued_past_the_give_up_window_is_dropped(self):
+        # The queue never frees a slot: waiting is bounded by GIVE_UP_AFTER.
+        self.saved()
+        self.web.qb.torrents[HASH_A]["state"] = "queuedDL"
+        self.now += saves.GIVE_UP_AFTER - 600
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "downloading")
+        self.now += saves.SERVER_STALL + 1200
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+
+    def test_server_stall_repick_a_save_older_than_the_give_up_window_still_picks_again(self):
+        # Stuck for 20 days on a dead copy: the 14-day window counts from the drop.
+        self.saved()
+        self.now += 20 * saves.DAY
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+        self.saves.run_cycle()
+        self.assertEqual(self.saves.save_of("viktor", INCEPTION)["state"], "wanted")
+        self.assertEqual(self.saves.copy_of("viktor", INCEPTION)["release_key"], HASH_B)
+
+    def test_server_stall_repick_a_real_debrid_copy_still_adding_holds_the_pick(self):
+        self.web.rd.step = 1
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        for _ in range(6):  # Real-Debrid gains a little each cycle; our server nothing
+            self.now += 3600 + 300
+            self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+        self.assertEqual(self.copy(HASH_A, "rd")["status"], "adding")
+        self.saves.run_cycle()
+        self.assertIsNone(self.copy(HASH_B))
+        self.assertEqual(self.saves.copy_of("viktor", INCEPTION)["place"], "rd")
+        # When Real-Debrid gives up too, the release does not go back to our server.
+        self.web.rd.torrents[self.copy(HASH_A, "rd")["rd_id"]]["status"] = "dead"
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A, "rd")["status"], "deleted")
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+        self.assertNotIn(HASH_A, self.web.qb.torrents)
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_B)["status"], "downloading")
+
+    def test_server_stall_repick_a_dead_copy_never_shows_on_the_rows(self):
+        self.saved()
+        self.web.aio.streams[(None, INCEPTION)] = self.web.aio.streams[(None, INCEPTION)][:1]  # nothing else to pick
+        self.now += saves.SERVER_STALL + 1
+        self.saves.run_cycle()
+        self.saves.run_cycle()
+        self.assertEqual(self.copy(HASH_A)["status"], "dead")
+        self.assertEqual(self.saves.copies_of("viktor", INCEPTION), [])
+        self.assertEqual(self.labels("viktor", "movie", INCEPTION)[0], "Saving")
+        self.assertFalse([r for r in self.all_rows("viktor", "movie", INCEPTION) if self.BIG in r["title"]])
 
 
 class LiveRowTests(Base):
