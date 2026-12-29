@@ -15,8 +15,20 @@ groups:
           severity: critical
         annotations:
           summary: "PLEG on {{ $labels.instance }} not seen for {{ $value | printf \"%.0f\" }}s — kubelet lifecycle management broken"
+      # kube_pod_container_status_waiting_reason carries no node label, so the
+      # node comes from kube_pod_info; a bare count by (node) summed the whole
+      # cluster into one node="" series and counted each container, not each
+      # pod (2026-12-29: 12 pods on a freshly rebuilt k8s-node4 showed as 13
+      # with no node). A cold image cache after a node rebuild trips this
+      # legitimately: kubelet pulls serially (serializeImagePulls: true).
       - alert: PodsStuckContainerCreating
-        expr: count by (node) (kube_pod_container_status_waiting_reason{reason="ContainerCreating"} == 1) > 3
+        expr: |
+          count by (node) (
+            max by (namespace, pod, node) (
+              (kube_pod_container_status_waiting_reason{reason="ContainerCreating"} == 1)
+              * on (namespace, pod) group_left (node) max by (namespace, pod, node) (kube_pod_info)
+            )
+          ) > 3
         for: 15m
         labels:
           severity: warning
