@@ -49,11 +49,20 @@ resource "terraform_data" "rds_licensing" {
         # 1. Activate the license server (once) under a placeholder identity.
         $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
         $status = (Invoke-CimMethod -InputObject $ls -MethodName GetActivationStatus).ActivationStatus
+        # After a computer rename the server reports status 3, which the docs
+        # do not list (0 activated, 1 not, 2 unknown), and ActivateServerAutomatic
+        # refuses with 0x80006025. ReactivateServerAutomatic with reason 0
+        # ("redeployed") activates it again (WINSRV-EVAL to WINSRV, 2026-12-29).
+        # Step 4 checks the result.
         if ($status -ne 0) {
           Set-CimInstance -InputObject $ls -Property @{ FirstName = "Homelab"; LastName = "Admin"; Company = "Homelab"; CountryRegion = "Bulgaria" }
           $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
-          $act = Invoke-CimMethod -InputObject $ls -MethodName ActivateServerAutomatic
-          if ($act.ActivationStatus -ne 0) { throw "ActivateServerAutomatic failed, status $($act.ActivationStatus)" }
+          if ($status -eq 3) {
+            $act = Invoke-CimMethod -InputObject $ls -MethodName ReactivateServerAutomatic -Arguments @{ Reason = [uint32]0 }
+          } else {
+            $act = Invoke-CimMethod -InputObject $ls -MethodName ActivateServerAutomatic
+          }
+          if ($act.ReturnValue -ne 0) { throw "License server activation from status $status failed, return value $($act.ReturnValue)" }
         }
 
         # 2. Point the Session Host at the local license server.
