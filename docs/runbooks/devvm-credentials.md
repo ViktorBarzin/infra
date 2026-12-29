@@ -471,7 +471,8 @@ home with both secret keys, the SSH keys with the live fingerprints, and
 wizard's hourly `git pull` cron on `~/code/infra` was dropped on 2026-11-11.
 The unattended readers of that checkout take `origin/master` instead: the
 provisioner (each deployed file is extracted from it on every pass) and
-`k8s-node-drift-check` (fetches, then runs from an export of it). Anyone
+`k8s-node-drift-check`, `vm300-drift-check` and `devvm-drift-check` (each
+fetches, then runs from an export of it). Anyone
 running a local `homelab tf apply` or the devvm playbook from the main
 checkout pulls first. agentmd's `/etc/agentmd/config.toml` names the
 checkout's `org-policy.md` only as the file to edit; it deploys nothing

@@ -15,5 +15,10 @@ After=local-fs.target time-set.target tmp.mount
 [Service]
 Type=oneshot
 ExecStart=systemd-tmpfiles --clean --prefix=/tmp
+# Then record every top-level entry the sweep left at 100 MB or more, for the
+# DevvmTmpEntryLarge alert. Here rather than on a timer of its own: it
+# measures exactly what the aging rules missed, and a sweep that fails skips
+# it, so the alert's staleness rule also covers the sweep.
+ExecStartPost=/usr/local/bin/devvm-tmp-usage
 SuccessExitStatus=DATAERR
 IOSchedulingClass=idle

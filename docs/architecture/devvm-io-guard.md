@@ -94,7 +94,7 @@ Added on 2026-12-28 from `docs/research/2026-12-27-devvm-disk/`. Each line is in
 | zswap on: zstd, zsmalloc, pool up to 20% of RAM (`devvm-zswap.service`) | `zswap` | Swapped pages stay compressed in RAM; the swap file on the HDD gets only what the pool cannot hold. Check: `grep . /sys/module/zswap/parameters/*`, `sudo grep . /sys/kernel/debug/zswap/*` |
 | `MemorySwapMax=0` on `systemd-journald.service` (`journald-noswap.conf`) | `journald-noswap` | The RAM journal's pages are charged to journald's cgroup, so they stay in RAM (at most 512M) instead of going to the HDD swap file |
 | `/tmp` entries age out after 25 hours (`tmpfiles-tmp.conf`) | `tmp-age` | Frees RAM for the page cache. Listening sockets, flock()ed files and the tmux, X11 and PrivateTmp trees are kept |
-| `/tmp` swept hourly by `tmpfiles-clean-tmp.timer`; the stock `systemd-tmpfiles-clean.timer` daily | `tmpfiles-hourly` | The hourly sweep no longer walks `/var/tmp/claude-*` on disk; dead session folders there live 24-48 h |
+| `/tmp` swept hourly by `tmpfiles-clean-tmp.timer`; the stock `systemd-tmpfiles-clean.timer` daily | `tmpfiles-hourly` | The hourly sweep no longer walks `/var/tmp/claude-*` on disk; dead session folders there live 24-48 h. After each sweep `devvm-tmp-usage` records every entry of 100 MB or more, and `DevvmTmpEntryLarge` fires on one over 500 MB for 2h (`docs/architecture/monitoring.md`, devvm) |
 | plocate at 05:00 UTC, skipping `node_modules`, `.cache`, `.npm`, `.bun`, `.venv` and `~/go/pkg/mod` | `plocate` | A shorter nightly walk, in the quietest hour |
 | `IOWeight=10` on `devvm-cleanup` and `t3-provision-users` | `io-weight` | See the iocost table above |
 
