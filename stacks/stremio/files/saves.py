@@ -917,6 +917,7 @@ class Saves:
         ):
             if column not in have:
                 self.db.execute(f"ALTER TABLE copies ADD COLUMN {column} {decl}")
+        self.repair_adopted_hashes()
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self._cycle_due = False
@@ -1621,9 +1622,10 @@ class Saves:
                         self.log(f"qBittorrent listing failed, adopting without hashes: {e}")
                         torrents = []
                 full = f"{QB_ROOT}/{imdb}/{rel}"
+                # A torrent still fetching its metadata has content_path "": it holds no file yet.
                 infohash = next(
                     (t.get("infohash_v1") or t.get("hash") for t in torrents
-                     if full == t.get("content_path") or full.startswith(str(t.get("content_path")) + "/")),
+                     if t.get("content_path") and (full == t["content_path"] or full.startswith(str(t["content_path"]) + "/"))),
                     None,
                 )
                 path = os.path.join(self.root, imdb, rel)
@@ -1639,6 +1641,23 @@ class Saves:
                     except (OSError, ValueError, ServiceError) as e:
                         self.log(f"could not set ratio 1 on {imdb}/{rel}: {e}")
                 self.log(f"adopted {imdb}/{rel}")
+
+    def repair_adopted_hashes(self) -> None:
+        """Until 2026-12-29 adoption gave files the hash of any torrent still fetching
+        its metadata (content_path ""). A torrent's files sit in one title's folder, so
+        an adopted copy (no magnet, .torrent or link of its own) sharing its hash with
+        another title's copy has the wrong one: it becomes a plain file copy."""
+        rows = self.db.execute(
+            "SELECT a.id, a.video_id, a.path FROM copies a WHERE a.place='server' AND a.infohash IS NOT NULL "
+            "AND a.magnet IS NULL AND a.torrent IS NULL AND a.link IS NULL AND EXISTS (SELECT 1 FROM copies b "
+            "WHERE b.infohash=a.infohash AND b.id!=a.id AND substr(b.video_id, 1, instr(b.video_id || ':', ':') - 1) "
+            "!= substr(a.video_id, 1, instr(a.video_id || ':', ':') - 1))"
+        ).fetchall()
+        for r in rows:
+            imdb = r["video_id"].split(":")[0]
+            self.db.execute("UPDATE copies SET infohash=NULL, release_key=? WHERE id=?", (f"file:{imdb}/{r['path']}", r["id"]))
+        if rows:
+            self.log(f"cleared another title's torrent hash from {len(rows)} adopted copies")
 
     def apply_seeds(self, now: float) -> None:
         """One-time follows from the Terraform (SEED_FOLLOWS), each applied once."""

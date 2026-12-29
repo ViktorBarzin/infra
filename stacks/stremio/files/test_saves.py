@@ -1885,6 +1885,36 @@ class AdoptionTests(Base):
         self.assertEqual(self.saves.count_copies(), 1)
         self.assertNotIn("/torrents/setShareLimits", [p for p, _ in self.web.qb.calls])
 
+    def test_adopt_existing_files_a_torrent_still_fetching_its_metadata_is_not_their_torrent(self):
+        # qBittorrent reports content_path "" until it has the metadata; that matched every file.
+        meta = "e" * 40
+        self.web.qb.torrents[meta] = self.web.qb.torrent(meta, "stremio", "/downloads/stremio/tt1277953", "", [])
+        self.put(1)
+        self.web.qb.torrents[f"{1:040x}"]["category"] = "alabala"  # its own torrent is not in our listing
+        self.saves.run_cycle()
+        (copy,) = self.saves.q("SELECT * FROM copies")
+        self.assertIsNone(copy["infohash"])
+        self.assertNotIn(meta, [f.get("hashes") for p, f in self.web.qb.calls if p == "/torrents/setShareLimits"])
+
+    def test_adopt_existing_files_a_wrong_hash_from_before_is_cleared_on_start(self):
+        # Rows adopted with another title's torrent hash (the bug above) are repaired.
+        self.put(1)
+        self.saves.run_cycle()
+        wrong = "e" * 40
+        self.saves.x("UPDATE copies SET infohash=?, release_key=?", (wrong, wrong))
+        self.saves.x(
+            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, size, progress, created_at, progress_at) "
+            "VALUES ('tt1277953', 'server', 'downloading', 'original', 'Madagascar', ?, ?, 'magnet:?xt=urn:btih:' || ?, 1, 0, 0, 0)",
+            (wrong, wrong, wrong),
+        )
+        self.saves.close()
+        self.saves = self.make()
+        adopted = self.saves.one("SELECT * FROM copies WHERE video_id LIKE ?", (UNDERCOVER + "%",))
+        self.assertIsNone(adopted["infohash"])
+        self.assertTrue(adopted["release_key"].startswith("file:"))
+        owner = self.saves.one("SELECT * FROM copies WHERE video_id='tt1277953'")
+        self.assertEqual(owner["infohash"], wrong)
+
     def test_an_adopted_release_is_shared_with_a_saver_who_picks_it(self):
         self.put(1)
         self.saves.run_cycle()
