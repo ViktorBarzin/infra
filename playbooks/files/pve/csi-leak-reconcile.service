@@ -6,3 +6,9 @@ Documentation=file:///usr/local/bin/csi-leak-reconcile
 Type=oneshot
 ExecStart=/usr/local/bin/csi-leak-reconcile
 Nice=10
+# Runs every few minutes. LogLevelMax=notice drops PID 1's info lines
+# (Starting, Finished, Deactivated) for each run, which the journal stored on
+# the host root disk (pve-host.yml, tag host-root). SyslogLevel=notice keeps
+# the script's own output, and PID 1 logs a failure at notice and above.
+SyslogLevel=notice
+LogLevelMax=notice
