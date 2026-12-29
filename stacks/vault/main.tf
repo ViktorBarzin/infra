@@ -541,12 +541,13 @@ resource "vault_kubernetes_auth_backend_role" "raft_backup" {
 }
 
 module "vault_backup_nfs_host" {
-  source     = "../../modules/kubernetes/nfs_volume"
-  name       = "vault-backup-host"
-  namespace  = kubernetes_namespace.vault.metadata[0].name
-  nfs_server = "192.168.1.127"
-  nfs_path   = "/srv/nfs/vault-backup"
-  storage    = "5Gi"
+  source             = "../../modules/kubernetes/nfs_volume"
+  name               = "vault-backup-host"
+  namespace          = kubernetes_namespace.vault.metadata[0].name
+  nfs_server         = "192.168.1.127"
+  nfs_path           = "/srv/nfs/vault-backup"
+  storage            = "5Gi"
+  storage_class_name = "nfs-pve"
 }
 
 resource "kubernetes_cron_job_v1" "vault_backup" {
