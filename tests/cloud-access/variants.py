@@ -138,7 +138,7 @@ if not admitted_only:
          variant(ns, lambda o: o["metadata"]["labels"].update({"pod-security.kubernetes.io/enforce": "baseline"})))
     case("ns-privileged", "kr", "must carry", "namespace with Pod Security enforce=privileged",
          variant(ns, lambda o: o["metadata"]["labels"].update({"pod-security.kubernetes.io/enforce": "privileged"})))
-    for key in ["resource-governance/custom-quota", "resource-governance/custom-limitrange", "pod-security.kubernetes.io/enforce"]:
+    for key in ["resource-governance/custom-quota", "resource-governance/custom-limitrange", "pod-security.kubernetes.io/enforce", "restart-group"]:
         case("ns-no-" + key.split("/")[-1], "kr", "must carry", f"namespace without {key}",
              variant(ns, lambda o, k=key: o["metadata"]["labels"].pop(k)))
     case("ns-extra-label", "kr", "may set only these namespace labels", "namespace with chrome-service.viktorbarzin.me/client=true",

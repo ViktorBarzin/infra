@@ -34,7 +34,7 @@ The state is two annotations. The **hold** is `downscaler/force-downtime: "until
 
 Until 2026-12-27 there were four groups, with `2-must-have` between group 1 and the user-facing apps. Viktor removed it; its namespaces moved to the other three. On 2026-12-29 `island` and `kured` moved from group 1 to `3-nice-to-have` (spec 014 group.moves). The group also sets the priority class of every pod in the namespace (ADR-0066, spec 007 group.priority); a critical namespace that 20 or more namespaces depend on gets `critical-hub` (spec 014 priority.hub).
 
-The label in each stack is the source of truth; `homelab restart check` prints the live lists. `kube-system`, `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count as group 1 when they have no label, because Terraform does not create them (group.implicit). A new `tanstack_app` gets `3-nice-to-have` unless its caller sets `restart_group`. `docs/agents/new-app.md` says how to pick. `check` fails on any other namespace with no label or an unknown value.
+The label in each stack is the source of truth; `homelab restart check` prints the live lists. `kube-system`, `kube-public`, `kube-node-lease` and `default` count as group 1 when they have no label, because Terraform does not create them (group.implicit). Cloud labels its `p-*` namespaces `3-nice-to-have`; they are never held (hold.cloud). A new `tanstack_app` gets `3-nice-to-have` unless its caller sets `restart_group`. `docs/agents/new-app.md` says how to pick. `check` fails on any other namespace with no label or an unknown value.
 
 Counted against the live cluster on 2026-12-23, with these lists:
 

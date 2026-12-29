@@ -35,6 +35,8 @@ through Prowlarr, searched by the English and the Bulgarian title (TMDB in
 bg-BG) plus SxxEyy. The pick: 1080p first, then 2160p, 720p, 480p, the largest
 file up to 6 GB, and for emo a Bulgarian-audio file first; among torrents
 that fit alike, one with 5+ seeders first (AIOStreams shows them as 👥 <n>).
+A row counts when its file name carries the English, the Bulgarian or the
+Bulgarian-in-Latin-letters name; a torrent reported with 0 seeders never does.
 A Prowlarr episode must carry SxxEyy: an AlaBala season pack would owe
 seeding for every episode.
 
@@ -75,6 +77,7 @@ and torrents in other qBittorrent categories are never touched.
 State is one SQLite file on a block volume (never NFS). Standard library only.
 Tests: cd files && python3 -m unittest test_saves
 """
+import collections
 import datetime
 import json
 import math
@@ -418,12 +421,12 @@ def filename_of(stream: dict) -> str:
     return (stream.get("behaviorHints") or {}).get("filename") or ""
 
 
-def seeders_of(stream: dict) -> int:
-    """Prowlarr rows carry seeders; AIOStreams' P2P rows show them as 👥 <n>. Unknown: 0."""
+def seeders_of(stream: dict) -> int | None:
+    """Prowlarr rows carry seeders; AIOStreams' P2P rows show them as 👥 <n>. Unknown: None."""
     if stream.get("seeders") is not None:
         return int(stream["seeders"])
     m = SEEDERS.search(stream.get("description") or "")
-    return int(m.group(1)) if m else 0
+    return int(m.group(1)) if m else None
 
 
 def audio_languages(stream: dict) -> list[str]:
@@ -520,39 +523,81 @@ def title_matches(title: str, filename: str) -> bool:
     return any(have[i : i + n] == want for i in range(len(have) - n + 1))
 
 
-def candidates(streams: list[dict], title: str | None, vid: str, strict: bool = False) -> list[dict]:
+# Bulgarian streamlined transliteration (official since 2009), lower case.
+BG_LATIN = dict(zip(
+    "абвгдежзийклмнопрстуфхцчшщъьюя",
+    "a b v g d e zh z i y k l m n o p r s t u f h ts ch sh sht a y yu ya".split(),
+))
+
+
+def latin(text: str) -> str:
+    """Bulgarian text in Latin letters, by the streamlined system: Иван и Александра -> Ivan i Aleksandra."""
+    out = []
+    for c in text:
+        t = BG_LATIN.get(c.lower())
+        out.append(c if t is None else t.capitalize() if c.isupper() else t)
+    return "".join(out)
+
+
+def title_names(title: str | None, bg: str | None) -> list[str]:
+    """The names a release of a title may carry: English, Bulgarian (or original), and the Bulgarian in Latin letters."""
+    return list(dict.fromkeys(n for n in (title, bg, latin(bg) if bg else None) if n))
+
+
+def candidates(streams: list[dict], names: list[str], vid: str, strict: bool = False,
+               dropped: collections.Counter | None = None) -> list[dict]:
     """Rows a copy can come from: P2P rows (an info hash) and Real-Debrid cached
-    rows (a link, no ⏳), of known size, named after the title and, for an
-    episode, after that episode. strict: the file name must carry SxxEyy."""
+    rows (a link, no ⏳), of known size, not reported dead (0 seeders), named
+    after one of the title's names and, for an episode, after that episode.
+    strict: the file name must carry SxxEyy. dropped, when given, counts the
+    rows seen ("seen") and why each left out one was."""
     parsed = parse_video_id(vid)
     want_ep = (parsed[1], parsed[2]) if parsed and parsed[1] is not None else None
+    names = [n for n in names if n]
+    why = dropped if dropped is not None else collections.Counter()
+    why["seen"] += len(streams)
     out = []
     for s in streams:
         if size_of(s) <= 0:
+            why["size"] += 1
             continue
         infohash = (s.get("infoHash") or "").lower()
         if infohash:
             if not HASH.match(infohash):
+                why["no hash or link"] += 1
+                continue
+            if seeders_of(s) == 0:
+                why["0 seeders"] += 1
                 continue
         elif not s.get("url") or "⏳" in (s.get("name") or ""):
+            why["no hash or link"] += 1
             continue
         name = filename_of(s)
-        if title and not title_matches(title, name):
+        if names and not any(title_matches(n, name) for n in names):
+            why["title"] += 1
             continue
         if want_ep:
             ep = episode_of(name)
             if ep != want_ep and (ep is not None or strict):
+                why["episode"] += 1
                 continue
         out.append(s)
     return out
 
 
+def why_nothing(dropped: collections.Counter) -> str:
+    """'N rows; dropped: title X, size Y, ...', naming only the rules that dropped any."""
+    parts = [f"{k} {dropped[k]}" for k in ("title", "size", "episode", "0 seeders", "no hash or link", "its copy went dead") if dropped[k]]
+    n = dropped["seen"]
+    return f"{n} row{'' if n == 1 else 's'}" + (f"; dropped: {', '.join(parts)}" if parts else "")
+
+
 def rank(stream: dict) -> tuple[bool, int]:
     """Among rows that fit equally: a torrent with 5+ seeders before one with
     fewer (it downloads to our server), then the larger file. A Real-Debrid
-    cached row has no seeders to count."""
+    cached row has no seeders to count; an unknown count is not well seeded."""
     torrent = bool(stream.get("infoHash"))
-    return (not torrent or seeders_of(stream) >= WELL_SEEDED, size_of(stream))
+    return (not torrent or (seeders_of(stream) or 0) >= WELL_SEEDED, size_of(stream))
 
 
 def choose(streams: list[dict], prefer: str) -> dict | None:
@@ -880,7 +925,8 @@ class Prowlarr:
             bg = title.endswith(" (BG audio)")  # the AlaBala definition's mark for bg_audio
             name = title[: -len(" (BG audio)")] if bg else title
             rows.append({
-                "name": source, "infoHash": infohash, "torrent": self.bare_url(url), "seeders": seeders, "flags": flags,
+                # 0 left here is Internet Archive's, which says nothing: unknown, not dead.
+                "name": source, "infoHash": infohash, "torrent": self.bare_url(url), "seeders": seeders or None, "flags": flags,
                 "description": name + ("\n🌎 Bulgarian" if bg else ""),
                 "behaviorHints": {"filename": name, "videoSize": int(r.get("size") or 0)},
             })
@@ -1772,8 +1818,16 @@ class Saves:
         tv = self.cfg.torrent_variant
         variants = [acct.variant] + ([tv] if tv and tv != acct.variant else [])
         # All sources at once: a waiting tap has 20 s, and each search can take seconds.
+        dropped: collections.Counter = collections.Counter()
+
+        def names_and_rows() -> tuple[list[str], list[dict]]:
+            # The Bulgarian metadata is asked here, beside AIOStreams, not before it.
+            bg = self.meta(save["kind"], imdb, self.cfg.bg_meta_base).get("name") if self.cfg.bg_meta_base else None
+            names = title_names(title, bg)
+            return names, self.prowlarr_rows(save["kind"], vid, names, dropped)
+
         with ThreadPoolExecutor(max_workers=len(variants) + 1) as ex:
-            prowlarr = ex.submit(self.prowlarr_rows, save["kind"], vid, title)
+            prowlarr = ex.submit(names_and_rows)
             fetches = [ex.submit(self.aio.streams, save["kind"], vid, v) for v in variants]
             streams, failed = [], False
             for f in fetches:
@@ -1782,11 +1836,15 @@ class Saves:
                 except (OSError, ValueError, KeyError, ServiceError) as e:
                     self.log(f"AIOStreams failed for {vid}: {e!r}")
                     failed = True
-            rows = prowlarr.result()
+            names, rows = prowlarr.result()
         dead = {r["release_key"] for r in self.q("SELECT release_key FROM copies WHERE video_id=? AND status='dead'", (vid,))}
-        pool = [s for s in candidates(streams, title, vid, strict=bool(save["follow"])) + rows if release_key(s) not in dead]
+        found = candidates(streams, names, vid, strict=bool(save["follow"]), dropped=dropped) + rows
+        pool = [s for s in found if release_key(s) not in dead]
+        dropped["its copy went dead"] += len(found) - len(pool)
         pick = choose(pool, acct.prefer)
         if pick is None or (failed and not urgent):
+            if pick is None:  # a held-back pick is explained by the AIOStreams failure logged above
+                self.log(f"no copy of {vid} for {account} yet: {why_nothing(dropped)}")
             # A pick is kept for good, so one from a partial answer could shut out
             # a better (cached, Bulgarian) release: a background save searches
             # again later. A tapped save has a viewer waiting: time to watch first.
@@ -1812,17 +1870,19 @@ class Saves:
             self.x("UPDATE saves SET state='gave_up' WHERE account=? AND video_id=?", (account, vid))
             self.log(f"no copy of {vid} for {account} in 14 days")
 
-    def prowlarr_rows(self, kind: str, vid: str, title: str | None) -> list[dict]:
-        """Rows from every Prowlarr source, searched by the English and Bulgarian
-        titles (plus SxxEyy for an episode). Episodes must carry SxxEyy: an
-        AlaBala season pack would owe seeding for the whole pack."""
+    def prowlarr_rows(self, kind: str, vid: str, names: list[str], dropped: collections.Counter | None = None) -> list[dict]:
+        """Rows from every Prowlarr source, searched by the title's names (plus
+        SxxEyy for an episode) but not by a name that is only another one in
+        Latin letters, and kept when they carry any of the names. Episodes must
+        carry SxxEyy: an AlaBala season pack would owe seeding for the whole pack."""
         if self.prowlarr is None:
             return []
         parsed = parse_video_id(vid)
         if parsed is None:
             return []
         imdb, season, episode = parsed
-        titles = [t for t in (title, self.meta(kind, imdb, self.cfg.bg_meta_base).get("name") if self.cfg.bg_meta_base else None) if t]
+        # names[0] is the English title: searched even when it equals the Latin spelling (Avatar, Аватар).
+        titles = [n for i, n in enumerate(names) if i == 0 or not any(o != n and latin(o) == n for o in names)]
         tag = f" S{season:02d}E{episode:02d}" if season is not None else ""
         try:
             self.prowlarr.indexers()  # asked once, before the searches run side by side
@@ -1843,8 +1903,8 @@ class Saves:
         if not jobs:
             return []
         with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
-            for (_, t), found in zip(jobs, ex.map(search, jobs)):
-                for row in candidates(found, t, vid, strict=True):
+            for found in ex.map(search, jobs):
+                for row in candidates(found, names, vid, strict=True, dropped=dropped):
                     rows.setdefault(row["infoHash"], row)
         return list(rows.values())
 
@@ -1875,7 +1935,7 @@ class Saves:
                                   magnet=None if torrent else magnet_of(pick), flags=pick.get("flags") or "")
         self.attach(server_id, account)
         self.log(f"{account} saves {vid}: {filename_of(pick)} ({pick.get('name') if torrent else 'Real-Debrid and our server'}, "
-                 f"{seeders_of(pick)} seeders)")
+                 f"{seeders_of(pick) if seeders_of(pick) is not None else 'unknown'} seeders)")
         server = self.one("SELECT * FROM copies WHERE id=?", (server_id,))
         try:  # our server first: it is the copy a waiting tap can play soonest
             self.qb.add(self.qb_source(server), vid.split(":")[0])

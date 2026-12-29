@@ -57,7 +57,8 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 
 ### Edge Cases
 
-- A Cloud `p-*` namespace with no `restart-group` label counts as critical and is never held, as in spec 007 (**group.implicit**). Issue infra#374 asks Cloud to label them.
+- A namespace with no `restart-group` label counts as critical and is never held, as in spec 007 (**group.implicit**).
+- Cloud labels every `p-*` namespace `restart-group=3-nice-to-have` (infra#374), and the controller still never holds one (**hold.cloud**): GoKubeDownscaler excludes `^p-`, so it would never restore a held Project, and Cloud's admission policy refuses an edge or oauth2-proxy Deployment at 0.
 - The service-graph app is nice-to-have, so it is held at a Cold start: the controller orders the Release from its own hourly copy (**graph.cache**).
 - A planned restart needs no command before the shutdown: the Hold happens after the boot. Pods that start before the Hold are stopped by it.
 - The controller is in the critical group and runs on k8s-master, so it comes up with the control plane.
@@ -73,6 +74,7 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 - **detect.once**: The controller MUST record each Cold start, keyed by the API server's start time, in its state ConfigMap, and MUST NOT apply a second Hold for a recorded one.
 - **detect.proxmox**: The controller MUST read Proxmox with its own read-only API token (role PVEAuditor). When Proxmox does not answer, it MUST apply no Hold and export `cold_start_proxmox_up 0`.
 - **hold.targets**: The Hold MUST cover every namespace labelled `restart-group` `2-user-facing` or `3-nice-to-have`, and never a critical or unlabelled namespace.
+- **hold.cloud**: The Hold MUST NOT cover a Cloud `p-*` namespace, whatever its `restart-group` label.
 - **hold.apply**: For each target the controller MUST set `downscaler/force-downtime: "until <Cold start + 90 min, RFC 3339 UTC>"`, then scale each Deployment and StatefulSet above 0 replicas to 0 and suspend each unsuspended CronJob, writing `downscaler/original-replicas` in GoKubeDownscaler's own format, so the operator keeps them down and restores them. A workload already at 0 with no record MUST stay untouched.
 - **hold.expiry**: A Hold MUST end by itself 90 min after the Cold start through GoKubeDownscaler, with the controller stopped.
 - **release.infra-gate**: The Release MUST start when every Deployment and StatefulSet in the critical group is Ready, or 30 min after the Hold.

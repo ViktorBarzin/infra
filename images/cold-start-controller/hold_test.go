@@ -84,14 +84,15 @@ func TestSablierParkedAppStaysParked_US1_5(t *testing.T) {
 	}
 }
 
-// hold.targets: only namespaces labelled 2-user-facing or 3-nice-to-have
-// are held; critical, unlabelled, Cloud and unknown-label namespaces never.
+// hold.targets, hold.cloud: only namespaces labelled 2-user-facing or
+// 3-nice-to-have are held; critical, unlabelled, Cloud and unknown-label
+// namespaces never.
 func TestHoldTargetsOnlyGroups2And3(t *testing.T) {
 	e := newEnv(t, joinObjs(coldStartCluster(t0.Add(-time.Minute)), []runtime.Object{
 		namespace("odd", "4-whatever"),
-		// A Cloud namespace that carries a group label: the operator
-		// excludes ^p-, so nothing would ever restore it.
-		namespace("p-salsa", groupUserFacing), deploy("p-salsa", "web", 1, 1),
+		// A Cloud namespace carries 3-nice-to-have (infra#374): the
+		// operator excludes ^p-, so nothing would ever restore it.
+		namespace("p-salsa", groupNiceToHave), deploy("p-salsa", "web", 1, 1),
 	})...)
 	e.vms.vms = youngVMs(time.Minute)
 	e.start()

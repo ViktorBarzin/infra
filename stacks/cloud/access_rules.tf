@@ -325,7 +325,11 @@ locals {
   cloud_max_replicas = 3
 
   # The labels every namespace the reconciler creates or changes must carry,
-  # each with one of these values. The two resource-governance labels keep
+  # each with one of these values. restart-group puts every Project in the
+  # nice-to-have Cold-start group, as every namespace infra creates carries
+  # a group (ADR-0068, infra#374); a Project can never place itself higher,
+  # and its pods' priority class stays guest, which Kyverno picks by the
+  # p-* name. The two resource-governance labels keep
   # Kyverno from generating its 4-aux tier quota and limit range; the
   # reconciler writes the namespace's only ones (cloud_governance below).
   # Pod Security is restricted, or baseline for a Project with a privileges
@@ -337,17 +341,10 @@ locals {
   cloud_namespace_required_labels = {
     (local.cloud_managed_label)             = ["true"]
     tier                                    = ["4-aux"]
+    "restart-group"                         = ["3-nice-to-have"]
     (local.cloud_pod_security_label)        = ["restricted", "baseline"]
     "resource-governance/custom-quota"      = ["true"]
     "resource-governance/custom-limitrange" = ["true"]
-  }
-
-  # Labels the reconciler may set, each only to one of these values. A
-  # Project's Cold-start group (ADR-0068, infra#374): Projects are held and
-  # released with the nice-to-have group; their pods' priority class stays
-  # guest, which Kyverno picks by the p-* name.
-  cloud_namespace_pinned_labels = {
-    "restart-group" = ["3-nice-to-have"]
   }
 
   # The only label keys the reconciler may set on a namespace. A key someone
@@ -355,7 +352,7 @@ locals {
   # refused: labels select NetworkPolicies and Kyverno policies, for example
   # chrome-service.viktorbarzin.me/client=true opens Chrome DevTools (port
   # 9222).
-  cloud_namespace_label_keys = concat(keys(local.cloud_namespace_required_labels), keys(local.cloud_namespace_pinned_labels), [
+  cloud_namespace_label_keys = concat(keys(local.cloud_namespace_required_labels), [
     "kubernetes.io/metadata.name",
     "pod-security.kubernetes.io/warn",
     "pod-security.kubernetes.io/audit",
@@ -1991,11 +1988,6 @@ locals {
           {
             expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_required_labels : "'${k}' in variables.nsLabels && variables.nsLabels['${k}'] in ${jsonencode(v)}"])})"
             message    = "cloud-reconciler namespaces must carry ${join(", ", [for k, v in local.cloud_namespace_required_labels : "${k}=${join(" or ", v)}"])}"
-            reason     = "Forbidden"
-          },
-          {
-            expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_pinned_labels : "(!('${k}' in variables.nsLabels) || variables.nsLabels['${k}'] in ${jsonencode(v)})"])})"
-            message    = "cloud-reconciler namespaces may carry only ${join(", ", [for k, v in local.cloud_namespace_pinned_labels : "${k}=${join(" or ", v)}"])}"
             reason     = "Forbidden"
           },
           {

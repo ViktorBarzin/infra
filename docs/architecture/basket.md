@@ -20,8 +20,8 @@ flowchart LR
   W --> S3[(Garage bucket basket, 20 GiB)]
   K --> S3
   K -->|"/v1/chat/completions, no_tools"| C[claude-agent-restricted]
-  K -->|CDP :9222, Ocado| CH[chrome-service]
-  K --> F -->|Chrome TLS fingerprint| UK[Tesco, Sainsbury's, Waitrose, M&S]
+  K -->|CDP :9222, Ocado, Sainsbury's| CH[chrome-service]
+  K --> F -->|Chrome TLS fingerprint| UK[Tesco, Waitrose, M&S]
   K -->|plain fetch| O[Other Chains, the Bulgarian gov file]
   P[Prometheus] -->|basket_source_* gauges| W
 ```
@@ -35,8 +35,8 @@ flowchart LR
 | Database | `basket` on the shared CNPG cluster, `connection_limit = 10` (`stacks/dbaas` `app_databases`). Peak 9: web 5, migrate 1, worker 3 (`JOB_POOL_MAX`). Password from Vault static role `pg-basket`, rotated Tuesdays at 10:05 UTC |
 | Bucket | Garage `basket`, 20 GiB (`stacks/garage` `app_buckets`): `kzp/` the Bulgarian government's daily ZIPs, `leaflets/` Lidl UK PDFs, `receipts/<sub>/` photo tiles. Both pods read it through the ExternalSecret `basket-bucket` |
 | Claude | claude-agent-service's restricted pod, `http://claude-agent-restricted.claude-agent.svc.cluster.local:8080`, chat completions with `no_tools`. No new spend |
-| Chrome | chrome-service on 9222 for Ocado. Its NetworkPolicy admits namespace `basket` for pods labelled `app=basket-worker` only; the web pod faces the internet and CDP has no password |
-| London egress | `LONDON_PROXY_URL=http://10.3.2.6:8888`, tinyproxy on the London Flint over the tunnel (`docs/architecture/london-site.md`, "Egress proxy"), in both worker containers. A Source uses it when its `egress` row is `london`, set by hand in the app's database (the seed leaves `egress` alone): `sainsburys-api` uses it |
+| Chrome | chrome-service on 9222 for Ocado and Sainsbury's (`ocado-cdp`, `sainsburys-cdp`). Its NetworkPolicy admits namespace `basket` for pods labelled `app=basket-worker` only; the web pod faces the internet and CDP has no password |
+| London egress | `LONDON_PROXY_URL=http://10.3.2.6:8888`, tinyproxy on the London Flint over the tunnel (`docs/architecture/london-site.md`, "Egress proxy"), in both worker containers. A Source uses it when its `egress` row is `london`, set by hand in the app's database (the seed leaves `egress` alone). A browser Source cannot use it: its pages leave from chrome-service |
 
 ## Secrets
 

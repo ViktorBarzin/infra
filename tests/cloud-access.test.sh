@@ -932,6 +932,7 @@ ns_doc() { # name managed tier [pod-security level, default restricted; "-" for 
   printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n' "$1"
   [ -n "$2" ] && printf '    cloud.viktorbarzin.me/managed: "%s"\n' "$2"
   [ -n "$3" ] && printf '    tier: "%s"\n' "$3"
+  [ -z "${6:-}" ] && printf '    restart-group: "3-nice-to-have"\n'
   [ "${4:-restricted}" != "-" ] && printf '    pod-security.kubernetes.io/enforce: "%s"\n' "${4:-restricted}"
   [ -z "${6:-}" ] && printf '    resource-governance/custom-quota: "true"\n    resource-governance/custom-limitrange: "true"\n'
   [ -n "${5:-}" ] && printf '    %s\n' "$5"
@@ -981,14 +982,11 @@ expect_fail "reconciler cannot create p-nopsa without a Pod Security label" "mus
 expect_ok   "reconciler creates p-base with Pod Security baseline (a root Grant)" apply_as kr < <(ns_doc p-base true 4-aux baseline)
 expect_fail "reconciler cannot create p-priv with Pod Security privileged" "must carry" apply_as kr < <(ns_doc p-priv true 4-aux privileged)
 expect_fail "reconciler cannot create p-gov without the resource-governance labels" "must carry" apply_as kr < <(ns_doc p-gov true 4-aux restricted "" no-governance)
-# Cold start (ADR-0068, infra#374): Projects are held and released with the
-# nice-to-have group, and the reconciler may not move them to another group.
-expect_ok   "reconciler creates p-held in restart group 3-nice-to-have" \
-  apply_as kr < <(ns_doc p-held true 4-aux restricted 'restart-group: "3-nice-to-have"')
-expect_fail "reconciler cannot put p-crit in restart group 1-critical" "restart-group" \
-  apply_as kr < <(ns_doc p-crit true 4-aux restricted 'restart-group: "1-critical"')
-expect_fail "reconciler cannot move p-held to restart group 2-user-facing" "restart-group" \
-  kr label --overwrite namespace p-held restart-group=2-user-facing
+# Cold start (ADR-0068, infra#374): every Project is in the nice-to-have
+# group, and the reconciler may not move it to another one.
+expect_fail "reconciler cannot drop restart-group from p-demo" "must carry" kr label namespace p-demo restart-group-
+expect_fail "reconciler cannot move p-demo to restart group 1-critical" "must carry" \
+  kr label --overwrite namespace p-demo restart-group=1-critical
 expect_fail "reconciler cannot create p-x with chrome-service.viktorbarzin.me/client=true" "may set only these namespace labels" \
   apply_as kr < <(ns_doc p-x true 4-aux restricted 'chrome-service.viktorbarzin.me/client: "true"')
 expect_fail "reconciler cannot drop the Pod Security label from p-demo" "must carry" kr label namespace p-demo pod-security.kubernetes.io/enforce-

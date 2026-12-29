@@ -125,6 +125,8 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - **sources.all**: A save MUST consider releases from every source together: AIOStreams' torrent sites and Zamunda, AlaBala and Internet Archive.
 - **sources.alabala-never-in-players**: No AlaBala release may reach a player or service that does not seed; AlaBala MUST NOT be added to AIOStreams.
 - **pick.order**: The pick MUST prefer 1080p, then 2160p, 720p and 480p, the largest file up to 6 GB, and for emo a release with Bulgarian audio first.
+- **pick.title-names**: A release MUST count as the title when its file name carries the title's English name, its Bulgarian or original name, or the Bulgarian name written in Latin letters (so "1952.Ivan.i.Aleksandra" is "1952: Иван и Александра", English "Ivan and Alexandra").
+- **pick.skip-dead**: A torrent whose source reports 0 seeders MUST NOT be picked; a torrent with an unknown count may be.
 - **pick.seeders**: For a copy on our server, a torrent with 5 or more seeders MUST beat one with fewer when both fit the other rules.
 - **pick.alabala-no-packs**: An AlaBala episode MUST come from a single-episode release, never a season pack.
 - **copy.rd-ready-first**: A release ready on Real-Debrid MUST play from Real-Debrid at once.

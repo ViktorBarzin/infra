@@ -149,8 +149,9 @@ is full (ADR-0066). Pick the first group that fits:
 A stack that makes its own `kubernetes_namespace` sets the same label in
 `metadata.labels`. `homelab restart check` names every namespace with no
 label, or with a value that is not one of the three, and exits non-zero.
-`kube-system`, `kube-public`, `kube-node-lease`, `default` and Cloud's
-`p-*` namespaces need no label: they count as group 1.
+`kube-system`, `kube-public`, `kube-node-lease` and `default` need no
+label: they count as group 1. Cloud sets `3-nice-to-have` on its `p-*`
+namespaces, and a Cold start never holds them (ADR-0068, hold.cloud).
 
 ## An app owned by a non-admin
 
