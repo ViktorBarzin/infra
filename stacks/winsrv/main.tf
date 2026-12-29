@@ -227,8 +227,13 @@ resource "proxmox_virtual_environment_vm" "winsrv" {
     firewall    = false
   }
 
+  # Never destroyed by an apply. On 2026-12-29 a Woodpecker apply of a tree
+  # whose resource address did not match the state destroyed and reinstalled
+  # this VM, and every person's session, app and setting on it was lost. A
+  # deliberate rebuild removes this line in its own reviewed commit first.
   lifecycle {
-    ignore_changes = [startup]
+    ignore_changes  = [startup]
+    prevent_destroy = true
   }
 }
 
