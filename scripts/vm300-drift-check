@@ -58,7 +58,7 @@ ANSIBLE_FORCE_COLOR=0 timeout 900 ansible-playbook \
   --check --diff --skip-tags secrets > "$OUT" 2>&1
 RC=$?
 
-RECAP=$(sed -n '/PLAY RECAP/,$p' "$OUT" | grep -E 'ok=[0-9]+' | head -1)
+RECAP=$(grep -E '^[^[:space:]+-][^[:space:]]* +: ok=[0-9]+ +changed=' "$OUT" | tail -1)
 CHANGED=$(grep -oE 'changed=[0-9]+' <<<"$RECAP" | cut -d= -f2)
 UNREACHABLE=$(grep -oE 'unreachable=[0-9]+' <<<"$RECAP" | cut -d= -f2)
 FAILED=$(grep -oE 'failed=[0-9]+' <<<"$RECAP" | cut -d= -f2)

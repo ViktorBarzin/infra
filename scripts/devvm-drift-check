@@ -112,7 +112,10 @@ ANSIBLE_FORCE_COLOR=0 timeout 1800 ansible-playbook \
 RC=$?
 exec 9>&-
 
-RECAP=$(sed -n '/PLAY RECAP/,$p' "$OUT" | grep -E 'ok=[0-9]+' | head -1)
+# The host's recap line, and the last one: a --diff of a deployed file can
+# quote a recap (this script's own test does), but diff lines start with
+# +, - or a space, and ansible prints the real recap at the end.
+RECAP=$(grep -E '^[^[:space:]+-][^[:space:]]* +: ok=[0-9]+ +changed=[0-9]+ +unreachable=[0-9]+ +failed=[0-9]+' "$OUT" | tail -1)
 if [ -z "$RECAP" ] || grep -qE 'unreachable=[1-9]' <<<"$RECAP"; then
   log "COULD NOT CHECK: no PLAY RECAP or host unreachable (ansible rc=$RC)"
   tail -25 "$OUT"
