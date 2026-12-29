@@ -1,4 +1,4 @@
-# Memory-backed scratch for the homelab fallback runner (.woodpecker/gha-runner.yml).
+# Memory-backed scratch for the homelab fallback runner (viktor/gha-runner's .woodpecker/gha-runner.yml).
 # Viktor asked on 2026-12-27 to take CI build scratch off the disks of the
 # Sofia R730, to cut their IO.
 #
@@ -31,10 +31,9 @@
 # again and Docker-in-Docker on the image's /var/lib/docker volume, both on
 # node4's root disk, and builds still pass.
 locals {
-  # Woodpecker repos that run gha-runner.yml: 1 (infra's GitHub mirror) until
-  # the ci-route cut-over, and 621 (viktor/gha-runner), which the ci-route
-  # service starts. Repo 1 leaves this list with infra's copy of the file.
-  gha_runner_repo_ids = ["1", "621"]
+  # Woodpecker repos that run gha-runner.yml: 621 (viktor/gha-runner), which
+  # the ci-route service starts.
+  gha_runner_repo_ids = ["621"]
   gha_runner_scratch = {
     # 4.7x the 858 MB measured (cache included, as hardlinks); the folder
     # starts empty for every job.

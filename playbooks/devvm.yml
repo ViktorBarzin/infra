@@ -340,7 +340,7 @@
     # repos and Projects), so the version is a reviewed choice. Bump it after
     # the cloud repo's cli-release workflow has published the new version to
     # this registry, which serves the package without a login.
-    devvm_cloud_cli_version: "0.11.1"
+    devvm_cloud_cli_version: "0.12.1"
     devvm_cloud_cli_registry: "https://forgejo.viktorbarzin.me/api/packages/viktor/npm/"
     # Users whose Claude Code the nightly timer keeps current: every roster
     # user, derived since 2026-12-19 (the hand-kept list had ancamilea, whose

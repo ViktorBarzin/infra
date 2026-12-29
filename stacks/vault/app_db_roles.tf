@@ -57,6 +57,8 @@ variable "pg_app_roles" {
     nextcloud     = { username = "nextcloud", rotation_schedule = "14 10 * * TUE", rotation_window = 3600 }
     # Langfuse web and worker (stacks/langfuse): one slot, one restart.
     langfuse = { username = "langfuse", rotation_schedule = "7 10 * * TUE", rotation_window = 3600 }
+    # Wardrobe's backend pod: api, worker and image-worker (stacks/wardrobe).
+    wardrobe = { username = "wardrobe", rotation_schedule = "43 10 * * TUE", rotation_window = 3600 }
     # Not an app_databases entry: the read-only login on the wrongmove
     # database for Wrongmove's gate checks (stacks/dbaas wrongmove_readonly.tf).
     # Wrongmove's slot; no pod reads it, so its rotation restarts nothing.

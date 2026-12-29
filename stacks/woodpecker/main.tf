@@ -386,20 +386,15 @@ locals {
   # Vault key -> Woodpecker repo ids that may read it (from_secret uses in
   # every repo's .woodpecker, counted 2026-11-15).
   ci_repo_secrets = {
-    "slack_webhook"     = ["1", "82", "621"]     # ViktorBarzin/infra, viktor/infra, viktor/gha-runner
-    "slack-webhook-url" = ["2", "6", "87", "88"] # Website, webhook-handler, audiobook-search, insta2spotify
-    "dockerhub-token"   = ["77"]                 # viktor/claude-memory
+    "slack_webhook"     = ["1", "82", "621"]           # ViktorBarzin/infra, viktor/infra, viktor/gha-runner
+    "slack-webhook-url" = ["2", "6", "79", "87", "88"] # Website, webhook-handler, infra-onboarding (k8s-portal), audiobook-search, insta2spotify
+    "dockerhub-token"   = ["77"]                       # viktor/claude-memory
     # CI routing (docs/architecture/ci-cd.md, "ci-route"). github_ci_token
-    # is a copy of secret/viktor github_pat, read only by infra's ci-route
-    # and gha-runner pipelines. The ci-route service starts the gha-runner
-    # pipeline in viktor/gha-runner (621), never in infra.
-    "github_ci_token" = ["1", "621"] # ViktorBarzin/infra, viktor/gha-runner
-    # infra's .woodpecker/ci-route.yml pipeline (repo 1) and the two
-    # GitHub-only repos whose relay .woodpecker/build.yml still starts it,
-    # ViktorBarzin/infra-onboarding (79) and ViktorBarzin/council-complaints
-    # (585). Every other repo builds through the ci-route service since
-    # 2026-12-28 and holds no copy.
-    "woodpecker_api_token" = ["1", "79", "585"]
+    # is a copy of secret/viktor github_pat, read by the gha-runner pipeline,
+    # which the ci-route service starts in viktor/gha-runner (621). No repo
+    # holds woodpecker_api_token: builds start from the ci-route service, and
+    # infra's own pipelines read the token from Vault.
+    "github_ci_token" = ["621"] # viktor/gha-runner
   }
   # The trailing newline matters: the sync's `while read` drops a last line
   # without one, which kept the last pair (slack_webhook for repo 82) from

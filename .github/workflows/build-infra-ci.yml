@@ -10,7 +10,6 @@ on:
     paths:
       - 'ci/Dockerfile'
       - 'ci/Dockerfile.dockerignore'
-      - 'ci/route/ci_route.py'
       # The image bakes the provider pins of terragrunt.hcl into its plugin
       # cache, so a provider bump there rebuilds it.
       - 'terragrunt.hcl'

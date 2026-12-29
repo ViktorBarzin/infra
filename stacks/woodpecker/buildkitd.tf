@@ -1,5 +1,5 @@
 # One BuildKit daemon that builds every image of the homelab fallback runner
-# (.woodpecker/gha-runner.yml). Plan: approved by Viktor 2026-12-26 (CI speed).
+# (viktor/gha-runner's .woodpecker/gha-runner.yml). Plan: approved by Viktor 2026-12-26 (CI speed).
 #
 # Before it, each fallback build started a fresh BuildKit inside its own
 # Docker-in-Docker, pulled the layer cache from GitHub's Actions cache over the

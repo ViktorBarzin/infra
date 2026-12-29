@@ -75,7 +75,7 @@ ONE_WAY_FILE=renovate/one-way.json
 CI_NAME='Woodpecker CI'
 CI_EMAIL=ci@viktorbarzin.me
 # Stacks whose data lives in another namespace's backup CronJob.
-EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-backup"
+EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-backup wardrobe=dbaas/postgresql-backup"
 # How long to watch the previous version's new pods after a rollback apply.
 ROLLBACK_WATCH=${RAILS_ROLLBACK_WATCH:-120}
 # Hand-off to the verify pipeline. The Woodpecker read API needs no token (the

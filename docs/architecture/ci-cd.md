@@ -253,7 +253,7 @@ stack, adds the unpinned `random`, `null` and `external`, and runs
 `tofu init` prints `Installed <provider> (unauthenticated)` and `Using ... from
 the shared cache directory`, while a download prints `(signed, key ID ...)` or
 `Signature validation was skipped`. The build context is the repo root, narrowed by
-`ci/Dockerfile.dockerignore` to `terragrunt.hcl` and `ci/route/ci_route.py`,
+`ci/Dockerfile.dockerignore` to `terragrunt.hcl`,
 and `build-infra-ci.yml` also runs on a `terragrunt.hcl` change, so a Renovate
 provider bump ships a new image. Until that image is out, applies download the
 new version as before.
@@ -866,9 +866,10 @@ in, and the penalties include disabled repos and account suspension.
 
 ### ci-route (plan 2026-12-27, unit 4)
 
-ci-route replaced the relay pipelines below on 2026-12-28: one always-on
-service that a Forgejo webhook calls, with no pod per push (the relays cost
-about 200 pods and 200k node-disk writes a day). A repo joins with one line
+ci-route is one always-on service that a Forgejo webhook calls, with no pod
+per push. Until 2026-12-28 each app's `.woodpecker/build.yml` relay started an
+infra pipeline per push instead, about 200 pods and 200k node-disk writes a
+day. A repo joins with one line
 in `stacks/ci-route/repos.txt` and needs no Woodpecker pipeline or token to
 build. Stack `stacks/ci-route`, code `ci/route/`,
 runbook `docs/runbooks/ci-route.md`.
@@ -923,36 +924,30 @@ runbook `docs/runbooks/ci-route.md`.
   Woodpecker 3.19 has no start-only permission; Write on one private repo is
   the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
   (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
-  matches its pods. Infra's own copy (`.woodpecker/gha-runner.yml`, repo 1)
-  served the relays and goes with `.woodpecker/ci-route.yml` (runbook,
-  cut-over step 7).
+  matches its pods. Infra has no gha-runner pipeline.
 - **Dry run.** While `local.dry_run` is on, the service decides and logs every
   route (`would-hosted`, `would-homelab`, `would-already-building`) and
   dispatches nothing. It is off since 2026-12-28.
 
-### Routing builds through Woodpecker (plan 2026-11-26)
-
-ci-route (above) replaced the relay half of this on 2026-12-28. The minutes
-gate and the homelab runner below are what its routes still do.
+### Minutes gate and homelab runner (plan 2026-11-26)
 
 The approved plan `docs/plans/2026-11-26-gha-quota-fallback.md` starts every
 repo's GitHub workflows from the homelab, and picks GitHub's runners or the
 homelab's at run time:
 
 - the ci-route service routes each workflow a push starts
-  (`ci_route.route`, source `ci/route/ci_route.py`); until 2026-12-28 each
-  repo's relay `.woodpecker/build.yml` ran `ci-route --request <workflow>`,
-  which started the infra pipeline `.woodpecker/ci-route.yml`;
+  (`ci_route.route`, source `ci/route/ci_route.py`);
 - a public repo, or a private repo under 1,950 private minutes this month,
   dispatches the workflow with `runner=ubuntu-latest`;
 - otherwise, or when GitHub refuses the job for billing, it dispatches with
-  `runner=homelab` and starts the infra pipeline `.woodpecker/gha-runner.yml`;
+  `runner=homelab` and starts the gha-runner pipeline in `viktor/gha-runner`
+  (Woodpecker repo 621);
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
   two slots since 2026-12-26, label `builder=true`) and registers one-shot
   self-hosted runners (image `ghcr.io/viktorbarzin/gha-runner`, source
   `images/gha-runner/`) next to a Docker-in-Docker service until no `homelab`
   job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
-  job after 25 minutes: Woodpecker kills the pipeline at repo 1's 60-minute
+  job after 25 minutes: Woodpecker kills the pipeline at repo 621's 60-minute
   timeout, and a build job may take 30. A job still waiting then goes to the
   gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
   can register a runner for the same job; a runner that gets no job in 60
@@ -967,7 +962,7 @@ homelab's at run time:
   runner's work folder `/home/runner/_work` (checkouts, installs, build
   output; sizeLimit 4Gi) and at Docker-in-Docker's `/var/lib/docker` (images
   and data of workflow service containers; 4Gi). It matches only pods of
-  Woodpecker repo 1 whose step is `run-jobs` or `docker`, labels Woodpecker
+  Woodpecker repo 621 whose step is `run-jobs` or `docker`, labels Woodpecker
   sets itself. The emptyDir counts toward the container's memory, so
   run-jobs requests 1536Mi (limit 8Gi) and DinD keeps 1Gi (limit 8Gi). On a
   warm tatkovagradina build the runner pod wrote 52,729 IOs (981 MiB) to
@@ -1010,20 +1005,21 @@ homelab's at run time:
   Docker Engine (see "GitHub Actions minutes"). app-stack's template has this
   shape. Before, each fallback build pulled the Actions
   cache over the home internet link and pushed it back, 1-5 minutes per
-  image. Only the `run-jobs` step of Woodpecker repo 1 may connect
+  image. Only the `run-jobs` step of Woodpecker repo 621 may connect
   (NetworkPolicy `buildkitd`), because the daemon is privileged and its cache
   is shared. If it is down, fallback image builds fail and `BuildkitdDown`
   fires; there is no fallback to DinD.
 - the DinD service is `privileged`, which Woodpecker's linter allows only in a
   repo trusted for `security`. The linter checks every file in `.woodpecker/`
-  on every pipeline, not only the workflows whose `when` matches, so **both**
-  infra registrations carry `trusted.security=true` (network and volumes stay
-  untrusted): repo 1, where ci-route starts gha-runner, and repo 82, where
-  the Run now button starts the apply. Woodpecker repo settings are not in
-  Terraform; set them with `PATCH /api/repos/<id> {"trusted": {"security":
-  true}}` (`woodpecker_api_token`). While repo 82 lacked it, every pipeline there
-  ended `error` with `Insufficient trust level to use privileged mode` and no
-  stack applied (infra#226).
+  on every pipeline, not only the workflows whose `when` matches, so a repo
+  with a privileged step in any file needs `trusted.security=true` for all
+  of its pipelines (network and volumes stay untrusted). `viktor/gha-runner`
+  (621) carries it. Infra's repos 1 and 82 carry it too, from when infra held
+  the gha-runner pipeline; no infra pipeline is privileged now. Woodpecker
+  repo settings are not in Terraform; set them with `PATCH /api/repos/<id>
+  {"trusted": {"security": true}}` (`woodpecker_api_token`). While repo 82
+  lacked it, every pipeline there ended `error` with `Insufficient trust
+  level to use privileged mode` and no stack applied (infra#226).
 
 infra and cloud-builder keep their GitHub push triggers: infra builds the
 images that repair the cluster, and Cloud dispatches cloud-builder itself.
@@ -1034,12 +1030,13 @@ cloud's two images (507 s, about three times its hosted time) on
 `homelab-*` runners. Not yet seen: GitHub running a self-hosted job while
 the $0 budget blocks hosted ones.
 
-The infra pipelines use `github_ci_token` in Vault `secret/ci/global`, a copy
-of `secret/viktor` `github_pat`. Viktor chose to reuse it on 2026-11-26. It
-has every scope, so only infra's own pipelines read it. Rotate both Vault
-copies together.
+The gha-runner pipeline uses `github_ci_token` in Vault `secret/ci/global`, a
+copy of `secret/viktor` `github_pat`, to mint just-in-time runner configs.
+Viktor chose to reuse it on 2026-11-26. It has every scope, so only
+`viktor/gha-runner` (621), a private repo, gets a Woodpecker copy. Rotate both
+Vault copies together.
 
-`ci-route --repo` and gha-runner's `RUNNER_REPO` take a bare name, which means
+ci-route's routes and gha-runner's `RUNNER_REPO` take a bare name, which means
 `ViktorBarzin/<name>`, or `owner/name` for a repo of another owner. The
 minutes gate counts the private minutes of the repo's owner: ViktorBarzin's
 for a bare name, the organisation's for `owner/name`
@@ -1053,22 +1050,21 @@ figure, so the crawler forced `--force-homelab` and wrote 140 GB to node disks
 in 14 days while immovika had used 43 of its minutes (ADR-0002, amendment of
 2026-12-27).
 
-A workflow that can build only on GitHub's runners is routed
-`--hosted-only` (`ROUTE_FORCE=hosted-only`): ci-route dispatches it to GitHub
-under the gate, and when the minutes are at the gate or GitHub refuses the
-job it dispatches nothing, exits 3, and the pipeline posts no Slack alert.
-Its caller then builds it another way. tv's `android.yml` is the one user
+A workflow that can build only on GitHub's runners is routed with force
+`hosted-only`: ci-route dispatches it to GitHub under the gate, and when the
+minutes are at the gate or GitHub refuses the job it dispatches nothing and
+returns `not-routed`, with no Slack alert. Its caller then builds it another
+way. tv's `android.yml` is the one user
 (since 2026-11-29): the homelab runner has no Android SDK and its job
 container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
 builds on the devvm when ci-route says no (tv ADR
-2026-11-29-tv-builds-on-github-first). Since homelab v0.89 it asks the
-ci-route service's `POST /route` directly, and `not-routed` is the no.
+2026-11-29-tv-builds-on-github-first). It asks the ci-route service's
+`POST /route` (homelab v0.89), and `not-routed` is the no.
 
 Not every route request comes from a push. tv's `server-image.yml` has no
-rule in tv's `.ci-route.yml` (no relay step before it, since 2026-12-27): `homelab deploy tv
---server` asks the ci-route service's `POST /route` for it (no force, so
-the minutes gate applies; before homelab v0.89, through the infra
-`ci-route` pipeline) when a release needs an image, then waits for the
+rule in tv's `.ci-route.yml`: `homelab deploy tv --server` asks the
+ci-route service's `POST /route` for it (no force, so the minutes gate
+applies) when a release needs an image, then waits for the
 image on ghcr. In December 2026 the push step built 115 server images for
 37 releases (tv ADR 2026-12-27-the-server-image-builds-on-release).
 

@@ -1,6 +1,6 @@
 # One-shot self-hosted GitHub Actions runner for the homelab (plan
 # docs/plans/2026-11-26-gha-quota-fallback.md). The Woodpecker pipeline
-# .woodpecker/gha-runner.yml starts it with a just-in-time config when the
+# viktor/gha-runner's .woodpecker/gha-runner.yml starts it with a just-in-time config when the
 # private GitHub minutes are used up. It runs the repo's own workflow jobs
 # with `runs-on: homelab`, next to a Docker-in-Docker sidecar.
 #

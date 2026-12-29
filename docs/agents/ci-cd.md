@@ -9,7 +9,7 @@ compute run OFF-infra.** Every owned image is built/linted/tested on GitHub
 Actions (public repos: free; private: 2000 free min/mo) and pushed to
 `ghcr.io/viktorbarzin/<name>`. The one in-cluster exception is the fallback
 runner for private repos once GitHub's free minutes run out
-(`.woodpecker/gha-runner.yml` on the builder agent, with a shared `buildkitd`
+(`viktor/gha-runner`'s `.woodpecker/gha-runner.yml` on the builder agent, with a shared `buildkitd`
 in namespace `woodpecker`; ADR-0002 amendment of 2026-11-26). Otherwise
 Woodpecker is **deploy-only** (plus infra applies + maintenance crons). Canonical CI/CD reference:
 `docs/architecture/ci-cd.md`; decision: `docs/adr/0002-all-image-builds-off-infra-gha-ghcr.md`.
@@ -31,7 +31,7 @@ else (another workflow, tags, path filters, other branches) goes in the
 repo's `.ci-route.yml`, never in an `on.push`. On a
 homelab runner the work folder and Docker-in-Docker's data sit in memory
 emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
-4Gi each), so a step name change in `.woodpecker/gha-runner.yml` (`run-jobs`,
+4Gi each), so a step name change in `viktor/gha-runner`'s `.woodpecker/gha-runner.yml` (`run-jobs`,
 `docker`) must change that policy too. Feature
 branches mirror but build/deploy nothing unless `.ci-route.yml` names them,
 the safety valve. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to

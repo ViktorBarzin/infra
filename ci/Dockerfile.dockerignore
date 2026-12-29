@@ -2,4 +2,3 @@
 # ci/Dockerfile copies.
 *
 !terragrunt.hcl
-!ci/route/ci_route.py
