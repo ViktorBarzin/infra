@@ -116,7 +116,17 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
       # host LV 40 -> 14 GB/day (same 15 min a day apart), and
       # Innodb_buffer_pool_wait_free stayed 0. io_capacity stays 2000 for the
       # reason above. Dynamic (SET GLOBAL), no restart.
-      innodb_idle_flush_pct=1
+      # 0 (was 1), 2026-12-29 (Viktor, the R730 SAS IO cuts). After seven
+      # tenants moved to Postgres on 2026-12-26, Uptime Kuma dirties fewer
+      # than 20 pages/s, so 1 still wrote every dirty page within about 25 s:
+      # 9.8 page writes/s for 4.3 row changes/s, 582 dirty pages and a
+      # checkpoint age of 115 KB in a 1 GiB redo log
+      # (docs/research/2026-12-29-r730-host-io/sas.md). At 0 idle flushing
+      # stops; pages are flushed at the adaptive-flushing low-water mark (10%
+      # of the redo log) or innodb_max_dirty_pages_pct_lwm (10% of the
+      # pool), so repeat updates to Kuma's hot pages merge. Cost: crash
+      # recovery replays up to about 100 MB of redo.
+      innodb_idle_flush_pct=0
       innodb_redo_log_capacity=1073741824
       # 2 GiB -> 256 MiB, 2026-12-26: seven of nine tenants moved to Postgres
       # (docs/plans/2026-12-26-mysql-to-postgres-plan.md). The two that stay,
