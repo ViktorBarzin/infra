@@ -1,8 +1,8 @@
-# Nightly backup of VM 300's app data with restic (ADR-0056). Run as SYSTEM by
+# Nightly backup of the shared Windows machine's app data with restic (ADR-0056). Run as SYSTEM by
 # the scheduled task \vm300\backup, installed by playbooks/vm300.yml.
 #
 # restic takes a Volume Shadow Copy first (--use-fs-snapshot), so open files
-# copy cleanly; SQL Server's VSS writer makes its database files consistent.
+# copy cleanly.
 # The repository is restic's rest-server on the Proxmox host in append-only
 # mode: this machine can add snapshots but never delete them.
 # The result goes to windows_exporter's textfile collector for the alerts.
@@ -34,10 +34,17 @@ function Write-Metrics([int]$ok) {
 $ok = 0
 try {
     "$(Get-Date -Format s) start" | Add-Content $log
+    # restic writes its warnings (a file it could not read) to stderr. Under
+    # ErrorActionPreference Stop, PowerShell 5.1 turns the first stderr line of
+    # a native command run with 2>&1 into a terminating error, which ended the
+    # run before restic saved its snapshot. Continue for this call only, and
+    # judge the run by restic's exit code.
+    $ErrorActionPreference = 'Continue'
     $out = & "$dir\restic.exe" backup --use-fs-snapshot --no-scan --tag nightly `
         --repository-file "$dir\repository.txt" --password-file "$dir\password.txt" --cacert "$dir\rest-server.pem" `
         --files-from "$dir\include.txt" --exclude-file "$dir\exclude.txt" --exclude-caches 2>&1
     $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
     $out | Select-Object -Last 15 | Add-Content $log
     # Exit 3: some files could not be read. The snapshot exists but is incomplete, so it counts as a failure.
     if ($rc -eq 0) { $ok = 1 } else { "$(Get-Date -Format s) restic exit $rc" | Add-Content $log }
