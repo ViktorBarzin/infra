@@ -4,9 +4,12 @@
 # skips every already-done step.
 #
 # What it does:
-#   1. Ensures the GitHub mirror repo exists (right visibility; unarchives).
+#   1. Ensures the GitHub mirror repo exists with the Forgejo repo's visibility
+#      (private or public there decides it here); unarchives.
 #   2. Sets GHA secrets (WOODPECKER_TOKEN, FORGEJO_GIT_TOKEN, SLACK_WEBHOOK).
-#   3. Ensures the Forgejo push-mirror (sync_on_commit) + fires an initial sync.
+#   3. Ensures the Forgejo push-mirror (sync_on_commit) + fires an initial sync,
+#      then copies the Forgejo description to the mirror (scripts/mirror-description;
+#      the Canonical repo needs a description).
 #   4. Registers the mirror in Woodpecker (github forge) → deploy repo id.
 #   4b. Sets the GitHub repo variable WOODPECKER_REPO_ID to that id (workflows
 #      that read `${{ vars.WOODPECKER_REPO_ID }}`, e.g. the app template's),
@@ -19,7 +22,7 @@
 #   7. Flips the GitHub default branch to master once the mirror has synced.
 #
 # Usage:
-#   offinfra-onboard <name> --clone <path> --visibility private|public \
+#   offinfra-onboard <name> --clone <path> \
 #     --namespace <ns> --deploy "<deployment>=<container>[,<container>...]" \
 #     [--image <ghcr-image-name>] [--context <docker-context>] [--dockerfile <path>] \
 #     [--test-steps <yaml-file>] [--keep-workflows] [--no-deploy] [--dry-run]
@@ -41,12 +44,11 @@ FORGEJO_LB="10.0.20.203"
 WP_API="https://ci.viktorbarzin.me/api"
 
 NAME=${1:?usage: offinfra-onboard <name> [flags]}; shift
-CLONE="" VISIBILITY="" NAMESPACE="" IMAGE="" CONTEXT="." DOCKERFILE="Dockerfile" TEST_STEPS_FILE="" DRY_RUN=0 NO_DEPLOY=0 KEEP_WORKFLOWS=0
+CLONE="" NAMESPACE="" IMAGE="" CONTEXT="." DOCKERFILE="Dockerfile" TEST_STEPS_FILE="" DRY_RUN=0 NO_DEPLOY=0 KEEP_WORKFLOWS=0
 DEPLOYS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --clone) CLONE=$2; shift 2;;
-    --visibility) VISIBILITY=$2; shift 2;;
     --namespace) NAMESPACE=$2; shift 2;;
     --image) IMAGE=$2; shift 2;;
     --context) CONTEXT=$2; shift 2;;
@@ -61,7 +63,6 @@ while [ $# -gt 0 ]; do
 done
 IMAGE=${IMAGE:-$NAME}
 [ -n "$CLONE" ] && [ -d "$CLONE/.git" ] || { echo "--clone must point at a git clone" >&2; exit 1; }
-[ "$VISIBILITY" = "private" ] || [ "$VISIBILITY" = "public" ] || { echo "--visibility private|public" >&2; exit 1; }
 [ -n "$NAMESPACE" ] || { echo "--namespace required" >&2; exit 1; }
 [ ${#DEPLOYS[@]} -gt 0 ] || [ "$NO_DEPLOY" = 1 ] || { echo "at least one --deploy required (or --no-deploy for CronJob-only repos)" >&2; exit 1; }
 
@@ -95,6 +96,10 @@ FORGEJO_OWNER=$(git -C "$CLONE" remote get-url "$FORGEJO_REMOTE" | sed -nE "s#.*
 FORGEJO_REPO="$FORGEJO_OWNER/$NAME"
 
 FJ() { curl -sf --resolve "$FORGEJO_HOST:443:$FORGEJO_LB" -H "Authorization: token $FORGEJO_TOKEN" -H 'Content-Type: application/json' "$@"; }
+# The GitHub mirror carries the Canonical repo's visibility (GLOSSARY.md,
+# "GitHub mirror"): change it on Forgejo, then re-run this script.
+VISIBILITY=$(FJ "https://$FORGEJO_HOST/api/v1/repos/$FORGEJO_REPO" | jq -r 'if .private == true then "private" elif .private == false then "public" else empty end') || true
+[ -n "$VISIBILITY" ] || { echo "could not read the visibility of $FORGEJO_REPO on Forgejo" >&2; exit 1; }
 
 # Clone must be clean and CURRENT — the final push goes straight to master
 # (hit live on job-hunter: stale clone -> rejected push + rebase conflict).
@@ -119,8 +124,7 @@ if state=$(gh api "repos/$GH_OWNER/$NAME" --jq '{archived,private}' 2>/dev/null)
   fi
 else
   log "creating GitHub mirror repo ($VISIBILITY)"
-  run gh repo create "$GH_OWNER/$NAME" "--$VISIBILITY" \
-    --description "One-way mirror of forgejo $FORGEJO_REPO — do NOT commit here (ADR-0002)" >/dev/null
+  run gh repo create "$GH_OWNER/$NAME" "--$VISIBILITY" >/dev/null
 fi
 
 # --- 2) GHA secrets ---
@@ -142,6 +146,12 @@ else
 fi
 log "firing initial mirror sync"
 run FJ -X POST "https://$FORGEJO_HOST/api/v1/repos/$FORGEJO_REPO/push_mirrors-sync" >/dev/null || true
+log "copying the Forgejo description to the mirror"
+if [ "$DRY_RUN" = 1 ]; then
+  FORGEJO_TOKEN=$FORGEJO_TOKEN "$SCRIPT_DIR/mirror-description" --dry-run "$FORGEJO_REPO" || true
+else
+  FORGEJO_TOKEN=$FORGEJO_TOKEN "$SCRIPT_DIR/mirror-description" "$FORGEJO_REPO"
+fi
 
 # --- 4) Woodpecker registration (github forge) ---
 if [ "$NO_DEPLOY" = 1 ]; then

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# mirror-description: give each GitHub mirror its Canonical repo's description
+# (GLOSSARY.md, "Repositories"). The mirror shows "<Forgejo description> ·
+# mirror of forgejo.viktorbarzin.me/<owner>/<name>", so GitHub visitors see what
+# the project is and where changes go. Idempotent: it writes only what differs.
+#
+# Usage:
+#   mirror-description <owner>/<name>   one Canonical repo
+#   mirror-description --all [<owner>]  every repo of <owner> (default viktor)
+#                                       that push-mirrors to GitHub
+#   --dry-run                           print the changes, write nothing
+#
+# A Canonical repo with no description is an error: write one on Forgejo first.
+# A mirror archived on GitHub is read-only and is skipped.
+# Tokens: FORGEJO_TOKEN (else ~/.git-credentials); GitHub through gh, as
+# GH_TOKEN (else Vault secret/viktor github_pat).
+set -euo pipefail
+
+FORGEJO_HOST="forgejo.viktorbarzin.me"
+DRY_RUN=0 ALL=0 TARGET=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift;;
+    --all) ALL=1; shift; [ $# -gt 0 ] && [ "${1#-}" = "$1" ] && { TARGET=$1; shift; };;
+    -*) echo "unknown flag: $1" >&2; exit 2;;
+    *) TARGET=$1; shift;;
+  esac
+done
+[ "$ALL" = 1 ] && TARGET=${TARGET:-viktor}
+[ -n "$TARGET" ] || { echo "usage: mirror-description <owner>/<name> | --all [<owner>] [--dry-run]" >&2; exit 2; }
+
+FORGEJO_TOKEN=${FORGEJO_TOKEN:-$(sed -n "s#https://[^:]*:\([^@]*\)@$FORGEJO_HOST.*#\1#p" ~/.git-credentials 2>/dev/null | head -1)}
+[ -n "$FORGEJO_TOKEN" ] || { echo "no Forgejo token: set FORGEJO_TOKEN" >&2; exit 1; }
+export GH_TOKEN=${GH_TOKEN:-$(vault kv get -field=github_pat secret/viktor)}
+
+FJ() { curl -sf -H "Authorization: token $FORGEJO_TOKEN" "https://$FORGEJO_HOST/api/v1/$1"; }
+
+# One Canonical repo: set the description of every GitHub mirror it pushes to.
+sync_one() {
+  local repo=$1 desc gh_repo want have rc=0
+  desc=$(FJ "repos/$repo" | jq -r '.description // ""')
+  for gh_repo in $(FJ "repos/$repo/push_mirrors" | jq -r '.[].remote_address' | sed -n 's#^https://github\.com/\([^/]*/[^/.]*\)\(\.git\)\{0,1\}$#\1#p'); do
+    if [ -z "$desc" ]; then
+      echo "$repo: no description on Forgejo; write one there first ($gh_repo left as is)" >&2
+      rc=1; continue
+    fi
+    want="${desc%.} · mirror of $FORGEJO_HOST/$repo"
+    have=$(gh api "repos/$gh_repo" --jq '[.archived, (.description // "")] | @tsv') || { rc=1; continue; }
+    if [ "${have%%$'\t'*}" = "true" ]; then
+      echo "$gh_repo: archived on GitHub, so read-only; skipped"
+      continue
+    fi
+    have=${have#*$'\t'}
+    if [ "$have" = "$want" ]; then
+      echo "$gh_repo: up to date"
+    elif [ "$DRY_RUN" = 1 ]; then
+      printf '%s: would set\n  from: %s\n  to:   %s\n' "$gh_repo" "$have" "$want"
+    elif gh api -X PATCH "repos/$gh_repo" -f description="$want" >/dev/null; then
+      echo "$gh_repo: set to: $want"
+    else
+      echo "$gh_repo: setting the description failed" >&2
+      rc=1
+    fi
+  done
+  return $rc
+}
+
+if [ "$ALL" = 0 ]; then
+  sync_one "$TARGET"
+  exit
+fi
+
+failed=0 page=1
+while :; do
+  names=$(FJ "users/$TARGET/repos?limit=50&page=$page" | jq -r '.[] | select(.mirror | not) | .full_name')
+  [ -n "$names" ] || break
+  for repo in $names; do sync_one "$repo" || failed=$((failed + 1)); done
+  page=$((page + 1))
+done
+[ "$failed" = 0 ] || { echo "$failed repo(s) failed: see the lines above" >&2; exit 1; }

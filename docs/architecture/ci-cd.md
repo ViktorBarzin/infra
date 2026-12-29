@@ -56,7 +56,11 @@ graph LR
 1. **Canonical source = Forgejo** `viktor/<repo>`. A **push-mirror**
    (`sync_on_commit`) pushes every commit to the GitHub mirror
    `ViktorBarzin/<repo>`. The `.github/workflows/build.yml` is committed on
-   Forgejo and mirrors over.
+   Forgejo and mirrors over. The mirror takes the Forgejo repo's visibility
+   and its description, followed by "· mirror of
+   forgejo.viktorbarzin.me/viktor/<repo>"; `offinfra-onboard` sets both, and
+   `scripts/mirror-description --all` re-copies every description after an
+   edit on Forgejo.
 2. **GHA `build` job** (triggers `on: push: branches: [master]` ONLY — feature
    branches mirror but build/deploy nothing, the safety valve):
    - lint + test

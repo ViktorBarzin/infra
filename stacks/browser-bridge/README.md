@@ -180,7 +180,6 @@ button goes through forward-auth.
    ```sh
    infra/scripts/offinfra-onboard browser-bridge \
      --clone /home/wizard/code/browser-bridge \
-     --visibility public \
      --namespace browser-bridge \
      --deploy "browser-bridge=server" \
      --dry-run
