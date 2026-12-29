@@ -31,7 +31,7 @@ homelab version
 | `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Refuses when a Woodpecker apply pipeline for master's commit is running or queued (push on repo 82, `ci-scheduled` cron or Run now on repo 1, younger than the 2 h pipeline timeout) and the stack is one CI has yet to apply (changed since the last good apply, or pending); it names the pipeline and says `homelab ci watch <sha>`. `HOMELAB_TF_APPLY_IGNORE_CI=1` skips the check for an apply CI will not make; a check that cannot reach Woodpecker or the marker warns and goes ahead. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
 | `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
 | `work land [--verify-cmd "…"] [--no-verify]` | write | merge master in → verify → push `HEAD:master` (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push) |
-| `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout) |
+| `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout). First stops your processes whose cwd is inside the worktree, also one whose directory is already deleted: prints each, SIGTERM, SIGKILL after 5 s. It never stops itself or the shell or agent that ran it |
 
 ### v0.2 verbs — Kubernetes
 

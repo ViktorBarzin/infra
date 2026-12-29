@@ -457,6 +457,7 @@ func workClean(args []string) error {
 	flags := cryptFlagsFor(filepath.Join(repoRoot, wtRel))
 	branch := currentUser() + "/" + topic
 
+	stopWorktreeProcesses(filepath.Join(repoRoot, wtRel))
 	if err := gitStream(repoRoot, flags, "worktree", "remove", wtRel); err != nil {
 		return fmt.Errorf("worktree remove failed (uncommitted changes? run from the main checkout, not the worktree): %w", err)
 	}
