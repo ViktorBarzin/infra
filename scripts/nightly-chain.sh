@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# nightly-chain — run the night's backups in dependency order, one after the
-# other, instead of at hand-staggered times.
+# nightly-chain — run the night's backups in dependency order instead of at
+# hand-staggered times.
 #
 # Deploy to PVE host at /usr/local/bin/nightly-chain (scripts/ci/pve-scripts-sync.sh).
 # Schedule: daily 00:00 UTC via nightly-chain.timer. The six host backup
@@ -36,13 +36,18 @@
 #      DUMP_TIMEOUT (2026-12-27: with the host disk at 100% one slow
 #      `get job` read as gone, the running postgresql dump was judged failed,
 #      and nfs-mirror started copying /srv/nfs while it still wrote).
+#   1b. Alongside the dumps, one after the other (start_volume_steps):
+#      lvm-pvc-snapshot    thin snapshots of the Proxmox CSI PVCs
+#      daily-backup        copies from those snapshots to sda
+#      t3-state-pull       the devvm's nightly T3 snapshots to sda (2026-11-11)
+#      They read LVM snapshots and the devvm, not /srv/nfs, so they need
+#      nothing from the dumps. Until 2026-12-29 they ran after nfs-mirror and
+#      added about 6.5 min to a night whose dumps take about 7.5.
 #   2. nfs-mirror          /srv/nfs -> /mnt/backup, including tonight's dumps
 #      On quiet incremental nights send completed trees to Synology while
-#      the other host steps run. Join before the final acknowledgement.
-#   3. lvm-pvc-snapshot    thin snapshots of the Proxmox CSI PVCs
-#   4. daily-backup        copies from the snapshots in step 3 to sda
-#   5. t3-state-pull       the devvm's nightly T3 snapshots to sda (2026-11-11)
-#   6. offsite-sync-backup sda + immich to the Synology, after 2-5 wrote sda
+#      the volume steps finish. Join before the final acknowledgement.
+#   3. Wait for the volume steps.
+#   4. offsite-sync-backup sda + immich to the Synology, after 1b-2 wrote sda
 #   devvm-home-backup was step 5 until 2026-11-12: the devvm is disposable now
 #   (docs/plans/2026-11-11-disposable-devvm.md) and the second rebuild drill
 #   passed with nothing lost, so a file copy of /home is no longer kept. Its
@@ -51,7 +56,7 @@
 #   metrics; this script only starts it and waits. A failed step is reported
 #   and the chain carries on, because the later steps do not lose anything by
 #   running on yesterday's copy of an earlier one.
-#   7. Release the lock.
+#   5. Release the lock.
 #
 # If the cluster API does not answer, the dumps cannot run, but the host
 # steps still do: they are the recovery copies for exactly that situation.
@@ -74,7 +79,9 @@ DUMP_POLL=${NIGHTLY_CHAIN_DUMP_POLL:-5}
 START_TRIES=${NIGHTLY_CHAIN_START_TRIES:-5}
 RETRY_DELAY=${NIGHTLY_CHAIN_RETRY_DELAY:-180}   # 5 tries cover ~12 min of no API
 ANNOTATION=backup.viktorbarzin.me/nightly-chain
-HOST_STEPS="nfs-mirror lvm-pvc-snapshot daily-backup t3-state-pull offsite-sync-backup"
+# Run alongside the dumps, in this order (lvm-pvc-snapshot makes what
+# daily-backup copies); nfs-mirror and offsite-sync-backup follow the dumps.
+VOLUME_STEPS=(lvm-pvc-snapshot daily-backup t3-state-pull)
 PUSHGATEWAY="${NIGHTLY_CHAIN_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB=nightly-chain
 LOCK_LIB=${NIGHTLY_CHAIN_LOCK_LIB:-/usr/local/bin/kured-lock}
@@ -324,49 +331,110 @@ quiet_io() {
     "${NIGHTLY_CHAIN_IO:-/proc/pressure/io}"
 }
 
+# Whether this week's pvc-data dir existed before daily-backup could make
+# it: the first night of a week sends no batch. Read at the chain's start,
+# since daily-backup now runs alongside the dumps.
+WEEK_DIR_AT_START=0
+week_dir_at_start() {
+  [ -d "${NIGHTLY_CHAIN_ROOT:-/mnt/backup}/pvc-data/$(date +%Y-%W)" ] && WEEK_DIR_AT_START=1
+  return 0
+}
+
 can_batch() {
   local root=${NIGHTLY_CHAIN_ROOT:-/mnt/backup} result
   [[ ${NIGHTLY_CHAIN_OVERLAP:-1} == 1 && -z $ONLY && $1 == 1 && $2 == 0 && $DUMP_LIST_OK == 1 ]] || return 1
   local day=${NIGHTLY_CHAIN_DAY:-$(date +%d)}
   [[ ${NIGHTLY_CHAIN_DOW:-$(date +%u)} != 7 ]] && (( 10#$day > 7 )) || return 1
-  [[ -d "$root/pvc-data/$(date +%Y-%W)" && ! -e "$root/.force-full-sync" ]] || return 1
+  [[ $WEEK_DIR_AT_START == 1 && ! -e "$root/.force-full-sync" ]] || return 1
   for result in "${DUMP_RESULT[@]}"; do [[ $result == complete ]] || return 1; done
   quiet_io
 }
 
-# run_host_steps <lock held> <dump status> -> 0 when every step succeeded
-run_host_steps() {
-  local u rc=0 start batch="" ok=1 ran=0
-  for u in $HOST_STEPS; do
+# run_step <unit> -> runs one host step and records it; 0 when it succeeded
+run_step() {
+  local u=$1 start rc=0
+  start=$(date +%s)
+  log "step start: $u"
+  if systemctl start --wait "$u.service"; then
+    log "step done: $u"
+    metric "nightly_chain_step_ok{step=\"$u\"} 1"
+  else
+    log "step FAILED: $u"
+    metric "nightly_chain_step_ok{step=\"$u\"} 0"
+    rc=1
+  fi
+  metric "nightly_chain_step_seconds{step=\"$u\"} $(($(date +%s) - start))"
+  return "$rc"
+}
+
+# run_steps <unit...> -> runs the wanted ones in order; 0 when all succeeded
+run_steps() {
+  local u rc=0
+  for u in "$@"; do
     wanted "$u" || continue
-    # Join before the final sync. If pressure rose during the snapshot,
-    # drain the earlier read before starting the volume copies as well.
-    if [[ -n $batch ]] && { [[ $u == offsite-sync-backup ]] || ! quiet_io; }; then
-      if ! wait "$batch"; then
-        log "mirror batch FAILED, paths remain queued for the final pass"
-        rc=1
-        ok=0
-      fi
-      batch=""
-    fi
-    start=$(date +%s)
-    log "step start: $u"
-    if systemctl start --wait "$u.service"; then
-      log "step done: $u"
-      metric "nightly_chain_step_ok{step=\"$u\"} 1"
-      if [[ $u == nfs-mirror ]] && can_batch "${1:-0}" "${2:-1}"; then
+    run_step "$u" || rc=1
+  done
+  return "$rc"
+}
+
+# start_volume_steps -> starts VOLUME_STEPS in the background, one after the
+# other, while the dumps run. They read the LVM snapshots and the devvm, not
+# /srv/nfs, so they need nothing from the dumps. The background shell keeps
+# its own metrics and hands them over in a file that join_volume_steps reads.
+VOLUME_PID=""
+VOLUME_METRICS=""
+start_volume_steps() {
+  VOLUME_METRICS=$(mktemp) || { log "no temp file for the volume steps; they run after the dumps"; VOLUME_METRICS=""; return 0; }
+  log "volume steps started alongside the dumps"
+  (
+    METRICS=""
+    rc=0
+    run_steps "${VOLUME_STEPS[@]}" || rc=1
+    printf '%s' "$METRICS" >"$VOLUME_METRICS"
+    exit "$rc"
+  ) &
+  VOLUME_PID=$!
+}
+
+# join_volume_steps -> waits for the volume steps (runs them now if they
+# could not start in the background); 0 when all succeeded
+join_volume_steps() {
+  local rc=0
+  if [ -z "$VOLUME_PID" ]; then
+    run_steps "${VOLUME_STEPS[@]}"
+    return
+  fi
+  wait "$VOLUME_PID" || rc=1
+  METRICS+=$(cat "$VOLUME_METRICS" 2>/dev/null)$'\n'
+  rm -f "$VOLUME_METRICS"
+  VOLUME_PID=""
+  return "$rc"
+}
+
+# run_host_steps <lock held> <dump status> -> 0 when every step succeeded.
+# The volume steps are already running; nfs-mirror copies tonight's dumps,
+# then the offsite copy waits for every step that writes sda.
+run_host_steps() {
+  local rc=0 batch="" ok=1 ran=0
+  if wanted nfs-mirror; then
+    if run_step nfs-mirror; then
+      if can_batch "${1:-0}" "${2:-1}"; then
         log "starting Synology mirror batch"
         OFFSITE_MIRROR_BATCH=1 nice -n 10 ionice -c3 timeout 7200 "${NIGHTLY_CHAIN_SYNC:-/usr/local/bin/offsite-sync-backup}" &
         batch=$!
         ran=1
       fi
     else
-      log "step FAILED: $u"
-      metric "nightly_chain_step_ok{step=\"$u\"} 0"
       rc=1
     fi
-    metric "nightly_chain_step_seconds{step=\"$u\"} $(($(date +%s) - start))"
-  done
+  fi
+  join_volume_steps || rc=1
+  if [[ -n $batch ]] && ! wait "$batch"; then
+    log "mirror batch FAILED, paths remain queued for the final pass"
+    rc=1
+    ok=0
+  fi
+  run_steps offsite-sync-backup || rc=1
   metric "nightly_chain_mirror_batch_ran $ran"
   if (( ran )); then metric "nightly_chain_step_ok{step=\"mirror-batch\"} $ok"; fi
   return "$rc"
@@ -418,6 +486,8 @@ main() {
       fi
       metric "nightly_chain_lock_acquired $locked"
     fi
+    week_dir_at_start
+    start_volume_steps
     run_dumps || rc=1
   else
     log "cluster API not ready after $API_TRIES checks ${API_POLL}s apart: skipping the dumps, running the host steps"

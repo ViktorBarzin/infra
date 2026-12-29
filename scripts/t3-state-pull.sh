@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # t3-state-pull — copy the devvm's nightly T3 snapshots onto sda.
 # Deploy to PVE host at /usr/local/bin/t3-state-pull (scripts/ci/pve-scripts-sync.sh).
-# Schedule: a nightly-chain step, after devvm-home-backup and before
-# offsite-sync-backup, so the Synology gets the same files the same night.
+# Schedule: a nightly-chain step, after daily-backup while the dumps run, and
+# before offsite-sync-backup, so the Synology gets the same files the same night.
 #
 # WHY THIS EXISTS
 # ---------------
