@@ -30,6 +30,13 @@ vm300_installs_skip:
 # step of the move, so their missing installs are listed, not a stop.
 vm300_manual_installs_stop: false
 
+# Windows Server with RD Session Host gives each session its own desktop:
+# console.ps1 takes a lock per session and moves the console only for a
+# disconnected session, `homelab vm300 screen <user>` connects a session from
+# the devvm, and `homelab vm300 signin` signs Emo in over RDP, so second-signin
+# is not installed (docs/architecture/t3-windows.md, "The screen").
+vm300_own_desktops: true
+
 # Windows Firewall stays on for every profile; the playbook's rules admit what
 # the devvm, the cluster and the LAN use.
 vm300_firewall_on: true

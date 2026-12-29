@@ -998,15 +998,16 @@ See `infra/docs/adr/0004`–`0013` for the architecture decisions.
 
 Why: on 2026-12-27 a drain of k8s-node4 left ClickHouse Pending for about 100 min, since no other node had memory room for its requests, and on 2026-12-26 node4 was rebooted with the CNPG primary on it. The CNPG part follows the k8s-version-upgrade chain's lessons (`stacks/k8s-version-upgrade/scripts/upgrade-step.sh`, `drain_node`): wait for ready instances first, and never delete the primary.
 
-### vm300 verbs — Emo's session on VM 300
+### vm300 verbs — Windows sessions on VM 300 and VM 301
 
 | Verb | Tier | Does |
 |---|---|---|
-| `vm300 signin` | write | sign Emo in on VM 300 and wait until he is (1 to 5 minutes); his relay, Windows T3, Windows-MCP and iVMS start with him |
+| `vm300 signin` | write | sign Emo in and wait until he is (1 to 5 minutes); his relay, Windows T3, Windows-MCP and iVMS start with him. VM 300 starts its `second-signin` task; Windows Server (VM 301) gets an RDP sign-in from the devvm that disconnects once his desktop is up |
 | `vm300 status` | read | `signed-in`, `signing-in` or `signed-out`, with his last use |
 | `vm300 signout` | write | sign Emo out now |
+| `vm300 screen <wizard\|emo\|valia> [--off] [--idle 30m]` | write | Windows Server only: keep that user's session connected from the devvm (`xfreerdp3` under `xvfb-run -a`, in the transient user unit `homelab-vm300-screen-<user>-<host>`), so an agent can drive its desktop next to other sessions. The password comes from the account's Vault path on stdin; the RDP certificate is pinned to the sha256 `session.ps1 who` reports over SSH. Never connects over another client: refuses (non-zero) when a person uses the session, says the desktop is there (zero) when the other client is idle or it is on the console. Disconnects after `--idle` with no `console.ps1` take or release in that session, or with `--off`; the session stays signed in |
 
-Emo is signed in on demand and signed out after 4 idle hours. Each verb is one SSH call, with the caller's `~/.ssh/id_ed25519`, to `scripts/vm300/session.ps1`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "Emo's session on demand".
+Every verb takes `--host <addr>`. Which Windows answers at each address is configuration, the `vm300Machines` table in `cmd_vm300.go`: 192.168.1.230 is VM 300 (Windows 10, one desktop) until the switch, when that row becomes VM 301's; `--host 10.0.10.100` reaches VM 301 before then. Emo is signed in on demand and signed out after 4 idle hours. Each verb asks `scripts/vm300/session.ps1` over SSH, with the caller's `~/.ssh/id_ed25519`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "The screen" and "Emo's session on demand".
 
 ### v0.50 verbs — camera (look around the London living room)
 

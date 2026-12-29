@@ -21,11 +21,14 @@
 # VM 301, the Windows Server that takes over from VM 300
 # (docs/plans/2026-12-26-vm300-to-server-2025.md), is targeted only when asked:
 #
-#   ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml -e vm300_target=vm301 --skip-tags startup
+#   ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml -e vm300_target=vm301
 #
 # Its switches are in group_vars/vm301.yml; a run without -e stays on VM 300.
-# Start-up (autologon, second-signin) is left out until the plan's step 6
-# replaces it for a machine where each person has their own session.
+# There each session has its own desktop (vm300_own_desktops): the screen
+# lock, session.ps1 and the Windows agent instructions are the Windows Server
+# versions, and second-signin is not installed. VM 300 keeps its Windows 10
+# copies of those three files until the switch: this playbook copies them only
+# where vm300_own_desktops is on.
 - name: VM 300 (Windows 10 Pro), or VM 301 with -e vm300_target=vm301
   hosts: "{{ vm300_target | default('vm300') }}"
   gather_facts: false
@@ -141,8 +144,9 @@
         check: C:\Users\Emo\AppData\Local\Viber\Viber.exe
         files: {ViberSetup.exe: 1dab8008df5c8e035928c1ffd4fe2c76c5e8643d44e9c3fe471dedf400b61c27}
         manual: run it in Emo's session (Viber installs per user), then restore his profile before the first start
-    # Per-host settings are in group_vars/<group>.yml: vm300_hostname, and the
-    # vm300_*_on switches and install lists, which default to VM 300's values.
+    # Per-host settings are in group_vars/<group>.yml: vm300_hostname, the
+    # vm300_*_on switches, vm300_own_desktops and the install lists, which
+    # default to VM 300's values.
     # SQL Server 2022 and its settings belong to the hosts that do not skip it.
     vm300_sql2022: "{{ 'SQL Server 2022 Express' not in vm300_installs_skip | default([]) }}"
     vm300_sql2022_key: HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQLServer
@@ -188,7 +192,7 @@
       tags: ssh
 
     # wizard's key logs in freely. emo's key runs only session.ps1, whatever
-    # command it sends (`homelab vm300 signin|status|signout`).
+    # command it sends (`homelab vm300 signin|status|signout|screen`).
     - name: SSH | admin keys (the devvm's wizard key, emo's session-only key)
       ansible.windows.win_copy:
         dest: C:\ProgramData\ssh\administrators_authorized_keys
@@ -813,11 +817,13 @@
       tags: sql
 
     # --- Start-up: autologon, and Emo's session on demand ----------------------
-    # Windows signs wizard in at boot. Emo is signed in only on request: the
-    # SYSTEM task second-signin (no trigger) points autologon at him, hands him
-    # the console and points autologon back at wizard; session.ps1 starts it and
-    # signs him out after 4 idle hours (docs/architecture/t3-windows.md,
-    # "Emo's session on demand").
+    # Windows signs wizard in at boot. Emo is signed in only on request, and
+    # session.ps1 signs him out after 4 idle hours (docs/architecture/t3-windows.md,
+    # "Emo's session on demand"). On Windows 10 the SYSTEM task second-signin
+    # (no trigger) signs him in: it points autologon at him, hands him the
+    # console and points autologon back at wizard. Where each session has its
+    # own desktop (vm300_own_desktops), `homelab vm300 signin` signs him in over
+    # RDP from the devvm instead, and second-signin is not installed.
     # ForceAutoLogon stays 0: with 1, Winlogon signs wizard back in on the
     # console seconds after an RDP client takes wizard's session, and the
     # client is thrown off (0x5). second-signin sets it to 1 only for its hand-over.
@@ -846,7 +852,7 @@
       ansible.windows.win_file:
         path: C:\ProgramData\second-signin
         state: directory
-      tags: startup
+      tags: [startup, sessions]
 
     - name: Start-up | second-signin folder for SYSTEM and Administrators
       ansible.windows.win_acl:
@@ -858,21 +864,31 @@
         inherit: ContainerInherit, ObjectInherit
         propagation: None
       loop: [SYSTEM, Administrators]
-      tags: startup
+      tags: [startup, sessions]
 
     - name: Start-up | second-signin folder not inherited from ProgramData
       ansible.windows.win_acl_inheritance:
         path: C:\ProgramData\second-signin
         state: absent
         reorganize: false
-      tags: startup
+      tags: [startup, sessions]
 
-    - name: Start-up | second-signin and session scripts
+    # Emo's devvm key runs session.ps1 from this folder (the SSH section).
+    # session.ps1 is the Windows Server version; VM 300 keeps its Windows 10
+    # copy, which starts second-signin, until the switch.
+    - name: Start-up | session script
       ansible.windows.win_copy:
-        src: ../scripts/vm300/{{ item }}
-        dest: C:\ProgramData\second-signin\{{ item }}
-      loop: [second-signin.ps1, session.ps1]
-      tags: startup
+        src: ../scripts/vm300/session.ps1
+        dest: C:\ProgramData\second-signin\session.ps1
+      when: vm300_own_desktops | default(false)
+      tags: [startup, sessions]
+
+    - name: Start-up | second-signin script
+      ansible.windows.win_copy:
+        src: ../scripts/vm300/second-signin.ps1
+        dest: C:\ProgramData\second-signin\second-signin.ps1
+      when: not (vm300_own_desktops | default(false))
+      tags: [startup, sessions]
 
     # The script reads each password from a DPAPI file only SYSTEM on this
     # machine can decrypt, so the file is written as SYSTEM. Written once;
@@ -895,6 +911,7 @@
       become_method: ansible.builtin.runas
       become_user: SYSTEM
       no_log: true
+      when: not (vm300_own_desktops | default(false))
       tags: [startup, secrets]
 
     - name: Start-up | second-signin task, run on request
@@ -912,7 +929,8 @@
         disallow_start_if_on_batteries: false
         state: present
         enabled: true
-      tags: startup
+      when: not (vm300_own_desktops | default(false))
+      tags: [startup, sessions]
 
     - name: Start-up | sign Emo out after 4 idle hours
       community.windows.win_scheduled_task:
@@ -933,7 +951,7 @@
         disallow_start_if_on_batteries: false
         state: present
         enabled: true
-      tags: startup
+      tags: [startup, sessions]
 
     # --- Start-up: Emo's apps from elevated logon tasks ------------------------
     # Elevated (RunLevel Highest) so no UAC prompt waits on the screen; 20 s
@@ -1018,11 +1036,22 @@
         propagation: None
       tags: t3
 
-    - name: T3 | console lock, updater and agent instructions
+    - name: T3 | console switch and updater
       ansible.windows.win_copy:
         src: "../scripts/windows-t3/{{ item }}"
         dest: "{{ vm300_t3_root }}\\{{ item }}"
-      loop: [console.ps1, console-switch.ps1, update.ps1, CLAUDE.md]
+      loop: [console-switch.ps1, update.ps1]
+      tags: t3
+
+    # The Windows Server versions: a lock per session, one desktop each. VM 300
+    # keeps its Windows 10 copies (one screen, the Emo-busy rule) until the
+    # switch.
+    - name: T3 | screen lock and agent instructions
+      ansible.windows.win_copy:
+        src: "../scripts/windows-t3/{{ item }}"
+        dest: "{{ vm300_t3_root }}\\{{ item }}"
+      loop: [console.ps1, CLAUDE.md]
+      when: vm300_own_desktops | default(false)
       tags: t3
 
     - name: T3 | the servers update.ps1 restarts
@@ -1177,8 +1206,8 @@
       when: vm300_relays_on | default(true)
       tags: [relays, secrets]
 
-    # Only the token's sha256 reaches the VM. screen_lock: sends take the
-    # console lock, since Emo, GUI agents and both relays share one screen.
+    # Only the token's sha256 reaches the VM. screen_lock: a send takes the
+    # screen lock (console.ps1), which gives the relay a desktop to type into.
     - name: Relays | config
       ansible.windows.win_copy:
         dest: "C:\\Users\\{{ item.item.winuser }}\\AppData\\Local\\viber-relay\\config.json"
