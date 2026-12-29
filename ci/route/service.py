@@ -30,8 +30,7 @@ Forgejo's tips and GitHub's runs.
 DRY_RUN=1 does everything up to the dispatch and logs what it would do.
 
 Endpoints: POST /hooks/forgejo (HMAC-signed webhook), POST /route (bearer
-API_TOKEN; synchronous route for homelab deploy tv and the thin
-.woodpecker/ci-route.yml), GET /routes?repo=&sha= (what happened to a
+API_TOKEN; synchronous route for homelab deploy tv), GET /routes?repo=&sha= (what happened to a
 commit), GET /healthz, GET /metrics.
 """
 

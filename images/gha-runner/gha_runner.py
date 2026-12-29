@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run a repo's queued `runs-on: homelab` jobs on one-shot GitHub runners.
 
-The infra pipeline .woodpecker/gha-runner.yml runs this when ci-route has
+The gha-runner pipeline (Forgejo viktor/gha-runner, .woodpecker/gha-runner.yml)
+runs this when ci-route has
 dispatched a workflow with runner=homelab (plan docs/plans/
 2026-11-26-gha-quota-fallback.md). Each pass registers a just-in-time runner
 with the label homelab, which takes one job and exits. A workflow with

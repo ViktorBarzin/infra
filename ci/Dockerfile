@@ -94,6 +94,3 @@ COPY --from=providers /tmp/terraform-plugin-cache /tmp/terraform-plugin-cache
 
 WORKDIR /workspace
 
-# ci-route: the route step of every repo's .woodpecker/build.yml (plan
-# docs/plans/2026-11-26-gha-quota-fallback.md). Stdlib Python only.
-COPY ci/route/ci_route.py /usr/local/bin/ci-route

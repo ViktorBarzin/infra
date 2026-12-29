@@ -1,6 +1,6 @@
 # A third Woodpecker agent with two workflow slots and the label builder=true.
 #
-# The gha-runner pipeline (.woodpecker/gha-runner.yml) asks for this label.
+# The gha-runner pipeline (viktor/gha-runner's .woodpecker/gha-runner.yml) asks for this label.
 # The two chart agents never carry the label, so they never take a gha-runner
 # workflow. This agent also takes ordinary unlabelled workflows when it is
 # idle. Plan: docs/plans/2026-11-26-gha-quota-fallback.md.

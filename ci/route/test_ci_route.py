@@ -242,15 +242,6 @@ class HostedOnly(unittest.TestCase):
         self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
         self.assertEqual(self.started, [])
 
-    def test_main_exits_with_the_not_routed_code(self):
-        env = {"GITHUB_ROUTE_TOKEN": "t", "ROUTE_FORCE": "hosted-only"}
-        with mock.patch.dict(ci_route.os.environ, env), mock.patch.object(
-            ci_route, "route", return_value="not-routed"
-        ):
-            code = ci_route.main(["android.yml", "--repo", "tv", "--ref", "master"])
-        self.assertEqual(code, ci_route.NOT_ROUTED)
-        self.assertNotIn(ci_route.NOT_ROUTED, (0, 1))
-
 
 class WatchForRefusal(unittest.TestCase):
     def test_watches_the_run_under_the_repo_owner(self):
@@ -309,29 +300,6 @@ class WatchForRefusal(unittest.TestCase):
         self.assertIn("could not read the run list this time", log)
         self.assertIn("https://github.com/ViktorBarzin/tv/actions/runs/7", log)
         self.assertIn("the build has started", log)
-
-
-class Request(unittest.TestCase):
-    def test_an_app_repo_asks_infra_to_route_its_push(self):
-        sent = []
-        ci_route.request_route(
-            repo="infra-map", workflow="build.yml", ref="master", force=None, post=lambda body: sent.append(body)
-        )
-        self.assertEqual(
-            sent,
-            [
-                {
-                    "branch": "master",
-                    "variables": {
-                        "PIPELINE": "ci-route",
-                        "ROUTE_REPO": "infra-map",
-                        "ROUTE_WORKFLOW": "build.yml",
-                        "ROUTE_REF": "master",
-                        "ROUTE_FORCE": "",
-                    },
-                }
-            ],
-        )
 
 
 TIP = "71d10b2eaade38ec6ffa56f742edf50240adaeda"
@@ -401,59 +369,6 @@ class AlreadyBuilding(unittest.TestCase):
     def test_a_run_of_the_same_commit_on_another_ref_does_not_count(self):
         # A tag push of master's tip runs the workflow with the tag as its ref.
         self.assertIsNone(self.active(run_at(branch="v1.2.0")))
-
-    def test_main_exits_zero_when_a_run_already_builds_the_tip(self):
-        env = {"GITHUB_ROUTE_TOKEN": "t", "ROUTE_FORCE": "hosted-only"}
-        with mock.patch.dict(ci_route.os.environ, env), mock.patch.object(
-            ci_route, "route", return_value="already-building"
-        ):
-            code = ci_route.main(["android.yml", "--repo", "tv", "--ref", "master"])
-        self.assertEqual(code, 0)
-
-
-def route_pipeline(number, created, status="running", repo="tv", workflow="android.yml", ref="master"):
-    """An infra pipeline as Woodpecker's /api/repos/1/pipelines lists it."""
-    return {"number": number, "status": status, "created": created, "variables": {
-        "PIPELINE": "ci-route", "ROUTE_REPO": repo, "ROUTE_WORKFLOW": workflow, "ROUTE_REF": ref, "ROUTE_FORCE": ""}}
-
-
-class EarlierRoutes(unittest.TestCase):
-    """Two routes of one workflow seconds apart both see no run yet, because
-    GitHub lists a dispatched run some seconds late. The later one waits for
-    the earlier one to finish, then looks again."""
-
-    NOW = 1_797_068_000
-
-    def wait(self, listings, me=7809):
-        listings = iter(listings)
-        clock = iter(range(self.NOW, self.NOW + 10_000, 5))
-        out = io.StringIO()
-        with mock.patch.object(ci_route.time, "sleep"), mock.patch.object(
-            ci_route.time, "time", lambda: next(clock)
-        ), contextlib.redirect_stdout(out):
-            seen = ci_route.wait_for_earlier_routes(lambda: next(listings), "tv", "android.yml", "master", me)
-        return seen, out.getvalue()
-
-    def test_waits_for_an_earlier_route_of_the_same_workflow(self):
-        running = [route_pipeline(7808, self.NOW - 16)]
-        done = [route_pipeline(7808, self.NOW - 16, status="success")]
-        seen, log = self.wait([running, running, done])
-        self.assertTrue(seen)
-        self.assertIn("waiting for infra pipeline 7808", log)
-
-    def test_another_workflow_or_ref_is_not_waited_for(self):
-        others = [route_pipeline(7808, self.NOW - 5, workflow="server-image.yml"),
-                  route_pipeline(7807, self.NOW - 5, ref="v1.2.0"),
-                  route_pipeline(7806, self.NOW - 5, repo="cloud")]
-        self.assertEqual(self.wait([others]), (False, ""))
-
-    def test_a_later_or_old_route_is_not_waited_for(self):
-        listing = [route_pipeline(7810, self.NOW - 1), route_pipeline(7700, self.NOW - 3600, status="success")]
-        self.assertEqual(self.wait([listing]), (False, ""))
-
-    def test_a_route_that_finished_just_before_still_counts(self):
-        # Its run may not be listed yet, so the caller looks a few times.
-        self.assertEqual(self.wait([[route_pipeline(7808, self.NOW - 40, status="success")]]), (True, ""))
 
 
 if __name__ == "__main__":

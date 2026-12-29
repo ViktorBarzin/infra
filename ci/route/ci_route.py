@@ -1,48 +1,32 @@
-#!/usr/bin/env python3
-"""Start a repo's GitHub workflow on GitHub's runners or on the homelab's.
+"""Route one GitHub workflow of one repo to GitHub's runners or the homelab's.
 
-Every push to a repo starts its .woodpecker/build.yml, which runs this once
-per GitHub workflow that the push would have started (docs/plans/
-2026-11-26-gha-quota-fallback.md). Public repos build on GitHub for free.
-A private repo spends its owner's 2,000 monthly minutes (ViktorBarzin's, or
-an organisation's such as immovika's), so:
+The ci-route service (service.py, docs/architecture/ci-cd.md "ci-route")
+calls route() for every push it builds and for POST /route. Public repos
+build on GitHub for free. A private repo spends its owner's 2,000 monthly
+minutes (ViktorBarzin's, or an organisation's such as immovika's), so:
 
 - under GATE_MINUTES used this month: dispatch with runner=ubuntu-latest and
   watch the run; if GitHub refuses the job for billing, go on as below;
-- at GATE_MINUTES or more: dispatch with runner=homelab and start the infra
-  pipeline gha-runner, which registers a one-shot self-hosted runner.
+- at GATE_MINUTES or more: dispatch with runner=homelab and start the
+  gha-runner pipeline (Woodpecker viktor/gha-runner), which registers a
+  one-shot self-hosted runner.
 
 Before either, a route that finds a run of the workflow already queued or
 running at the ref's tip dispatches nothing: workflow_dispatch builds the
-tip, so a second dispatch would build the same commit again. It first waits
-for an earlier route of the same workflow and ref that is still running,
-because GitHub lists a dispatched run some seconds late.
+tip, so a second dispatch would build the same commit again.
 
 A workflow that can build only on GitHub's runners (tv's android.yml needs
 the Android SDK and about 6 GB, which the homelab runner lacks) is routed
 with force "hosted-only": it is dispatched to GitHub as above, and when the
 minutes are at the gate or GitHub refuses the job, nothing is dispatched and
-ci-route exits with NOT_ROUTED, so its caller builds it some other way
+the route returns "not-routed", so its caller builds it some other way
 (homelab deploy tv builds on the devvm).
 
 Each job's runs-on reads `${{ inputs.runner || 'ubuntu-latest' }}`.
-
-Two halves, so the GitHub token never reaches an app repo:
-- in an app repo's .woodpecker/build.yml: `ci-route --request <workflow>`
-  starts the infra pipeline .woodpecker/ci-route.yml (env WOODPECKER_TOKEN;
-  Woodpecker sets CI_REPO_NAME, CI_COMMIT_BRANCH and CI_COMMIT_TAG);
-- in that infra pipeline: `ci-route` with ROUTE_REPO, ROUTE_WORKFLOW,
-  ROUTE_REF and ROUTE_FORCE routes it (env GITHUB_ROUTE_TOKEN,
-  WOODPECKER_TOKEN).
-
-By hand: ci-route <workflow> --repo R --ref master [--check] [--force-homelab | --force-hosted | --hosted-only]
 """
 
-import argparse
 import datetime
 import json
-import os
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -56,19 +40,11 @@ GATE_MINUTES = 1950
 # GitHub's minute multipliers for the included allowance.
 MULTIPLIER = {"Actions Linux": 1, "Actions Windows": 2, "Actions macOS": 10}
 WATCH_SECONDS = 180
-WOODPECKER = "https://ci.viktorbarzin.me"
-INFRA_REPO_ID = 1  # ViktorBarzin/infra in Woodpecker
 REFUSAL_WORDS = ("spending limit", "payments have failed")
-# Exit code when a hosted-only workflow was not dispatched.
-NOT_ROUTED = 3
 # The states of a GitHub run that has not finished.
 ACTIVE = {"requested", "waiting", "pending", "queued", "in_progress"}
-# An earlier route of the same workflow and ref started this recently may
-# have dispatched a run that GitHub does not list yet.
-OVERLAP_SECONDS = 300
-# How long a route waits for such an earlier route to finish, and how many
-# times it then looks for a run of the tip, 10 s apart.
-EARLIER_WAIT_SECONDS = 300
+# After an overlapping route, how many times building_run looks for a run of
+# the tip, 10 s apart: GitHub lists a dispatched run some seconds late.
 LIST_TRIES = 3
 
 
@@ -247,32 +223,6 @@ def active_run(gh, repo, workflow, ref):
     return None
 
 
-def same_route(pipeline, repo, workflow, ref):
-    v = pipeline.get("variables") or {}
-    return (v.get("PIPELINE"), v.get("ROUTE_REPO"), v.get("ROUTE_WORKFLOW"), v.get("ROUTE_REF")) == (
-        "ci-route", repo, workflow, ref)
-
-
-def wait_for_earlier_routes(list_routes, repo, workflow, ref, me):
-    """Wait while an earlier route of this workflow and ref still runs.
-
-    Returns True when one started in the last OVERLAP_SECONDS, since its run
-    may not be listed yet.
-    """
-    deadline = time.time() + EARLIER_WAIT_SECONDS
-    while True:
-        now = time.time()
-        earlier = [
-            p for p in list_routes()
-            if same_route(p, repo, workflow, ref) and p["number"] < me and p.get("created", 0) >= now - OVERLAP_SECONDS
-        ]
-        running = [p["number"] for p in earlier if p.get("status") in ("pending", "running")]
-        if not running or now >= deadline:
-            return bool(earlier)
-        print(f"ci-route: waiting for infra pipeline {running[0]}, which also routes {repo} {workflow} on {ref}")
-        time.sleep(5)
-
-
 def building_run(gh, repo, workflow, ref, overlapped):
     """The run already building the ref's tip; after an earlier route, look a few times."""
     for attempt in range(LIST_TRIES if overlapped else 1):
@@ -282,58 +232,6 @@ def building_run(gh, repo, workflow, ref, overlapped):
         if run:
             return run
     return None
-
-
-def woodpecker_get(path):
-    req = urllib.request.Request(
-        f"{WOODPECKER}/api{path}", headers={"Authorization": f"Bearer {os.environ['WOODPECKER_TOKEN']}"}
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read())
-
-
-def recent_infra_routes():
-    return woodpecker_get(f"/repos/{INFRA_REPO_ID}/pipelines?event=manual&per_page=50") or []
-
-
-def start_infra_pipeline(body):
-    """Start a manual pipeline of the infra repo in Woodpecker."""
-    req = urllib.request.Request(
-        f"{WOODPECKER}/api/repos/{INFRA_REPO_ID}/pipelines",
-        method="POST",
-        data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {os.environ['WOODPECKER_TOKEN']}", "Content-Type": "application/json"},
-    )
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                print(f"ci-route: started infra pipeline {body['variables']['PIPELINE']} (HTTP {resp.status})")
-                return
-        except urllib.error.URLError as e:
-            print(f"ci-route: attempt {attempt + 1} to reach Woodpecker failed: {e}")
-            time.sleep(15)
-    raise SystemExit("ci-route: could not start the infra pipeline")
-
-
-def start_runner_pipeline(repo):
-    """Start the infra pipeline that runs one-shot runners for this repo."""
-    start_infra_pipeline({"branch": "master", "variables": {"PIPELINE": "gha-runner", "RUNNER_REPO": repo}})
-
-
-def request_route(repo, workflow, ref, force, post=start_infra_pipeline):
-    """From an app repo: ask the infra pipeline ci-route to route this push."""
-    post(
-        {
-            "branch": "master",
-            "variables": {
-                "PIPELINE": "ci-route",
-                "ROUTE_REPO": repo,
-                "ROUTE_WORKFLOW": workflow,
-                "ROUTE_REF": ref,
-                "ROUTE_FORCE": force or "",
-            },
-        }
-    )
 
 
 def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None, building=lambda: None):
@@ -376,64 +274,3 @@ def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None
     print(f"ci-route: {repo} {workflow} on {ref} -> homelab runner")
     return "homelab"
 
-
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("workflow", nargs="?", default=os.environ.get("ROUTE_WORKFLOW"))
-    p.add_argument(
-        "--repo", default=os.environ.get("ROUTE_REPO") or os.environ.get("CI_REPO_NAME")
-    )
-    p.add_argument(
-        "--ref",
-        default=os.environ.get("ROUTE_REF") or os.environ.get("CI_COMMIT_TAG") or os.environ.get("CI_COMMIT_BRANCH"),
-    )
-    p.add_argument("--check", action="store_true", help="print the decision, dispatch nothing")
-    p.add_argument("--request", action="store_true", help="from an app repo: ask infra to route this push")
-    force = p.add_mutually_exclusive_group()
-    force.add_argument("--force-homelab", dest="force", action="store_const", const="homelab")
-    force.add_argument("--force-hosted", dest="force", action="store_const", const="hosted")
-    force.add_argument("--hosted-only", dest="force", action="store_const", const="hosted-only")
-    a = p.parse_args(argv)
-    if not a.workflow or not a.repo or not a.ref:
-        p.error("need a workflow, --repo and --ref (or the ROUTE_* or CI_* variables)")
-    a.force = a.force or os.environ.get("ROUTE_FORCE") or None
-    if a.request:
-        request_route(a.repo, a.workflow, a.ref, a.force)
-        return 0
-    gh = GitHub(os.environ["GITHUB_ROUTE_TOKEN"])
-    now = datetime.datetime.now(datetime.timezone.utc)
-
-    def minutes_used():
-        return private_minutes(gh, now.year, now.month, full_name(a.repo).split("/")[0])
-
-    me = os.environ.get("CI_PIPELINE_NUMBER")
-
-    def building():
-        try:
-            overlapped = bool(me) and wait_for_earlier_routes(recent_infra_routes, a.repo, a.workflow, a.ref, int(me))
-            return building_run(gh, a.repo, a.workflow, a.ref, overlapped)
-        except (OSError, ValueError, KeyError, TypeError) as e:  # URLError, HTTPError, timeouts, bad JSON
-            # Building a commit twice costs minutes; not building it loses a deploy.
-            print(f"ci-route: could not check for a run already building {a.ref} ({e}); dispatching")
-            return None
-
-    if a.check:
-        private = gh.get(repo_path(a.repo))["private"]
-        used = minutes_used() if private else 0
-        where = "homelab" if a.force == "homelab" or (private and used >= GATE_MINUTES) else "hosted"
-        if where == "homelab" and a.force == "hosted-only":
-            where = "not routed"
-        print(f"ci-route --check: {a.repo} private={private} minutes={used:.0f} -> {where}")
-        return 0
-    try:
-        where = route(
-            gh, a.repo, a.workflow, a.ref, minutes_used, watch_for_refusal, start_runner_pipeline, a.force, building
-        )
-    except urllib.error.HTTPError as e:
-        print(f"ci-route: {e.code} from {e.url}: {e.read()[:300]!r}", file=sys.stderr)
-        return 1
-    return NOT_ROUTED if where == "not-routed" else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -32,8 +32,7 @@ type releaseSpec struct {
 	Signer         string // SHA-256 of the key every television accepts updates from
 	VersionFloor   int
 	TVPackage      string // the TV app's applicationId, sent as ?package= on the update endpoints
-	// The tv repo's path filter, copied from the android.yml step of
-	// .woodpecker/build.yml.
+	// The tv repo's path filter for android.yml, copied from its .ci-route.yml.
 	TVPaths []string
 
 	ServerImage string // the TypeScript server image, tagged :<sha8>

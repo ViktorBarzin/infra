@@ -14,8 +14,7 @@ import (
 )
 
 // ci-route (infra stacks/ci-route, docs/architecture/ci-cd.md "ci-route")
-// starts a listed app repo's GitHub workflows when Forgejo reports a push, in
-// place of the relay pipeline that `ci watch` used to find in Woodpecker. Its
+// starts a listed app repo's GitHub workflows when Forgejo reports a push. Its
 // GET /routes?repo=&sha= says what it did with a commit: which workflows the
 // push starts, where each route went and the GitHub run that builds it.
 //
@@ -218,8 +217,8 @@ func ciRouteVerdict(rec ciRouteRecord) (seen, done bool, summary string, err err
 
 // ciRouteWatch follows ci-route's record of a commit until its GitHub runs
 // finish. handled is false when ci-route does not build this repo yet (not
-// listed, or still a dry run beside the relays), so the caller watches
-// Woodpecker instead.
+// listed, or ci-route is in its dry run), so the caller watches Woodpecker
+// instead.
 func ciRouteWatch(repo, sha string, policy ciWaitPolicy) (handled bool, err error) {
 	rec, err := ciRouteLookup(repo, sha)
 	if err != nil || !rec.Listed || rec.DryRun {
