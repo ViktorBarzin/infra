@@ -24,7 +24,7 @@ Viktor runs one command with a Person's name and reads every Property they have,
 
 **Acceptance Scenarios**:
 
-1. **Given** Anca's state after her manual onboarding on 2026-12-29, **When** Viktor runs `homelab person show anca`, **Then** it reports the T3 workstation (namespace-owner, namespace plotting-book, workspace layout, repos app-stack and anca/agents, host t3-ancamilea on port 3775, guest wizard, agent pool on), Cloud User, namespace plotting-book, and each Authentik app group she is in.
+1. **Given** Anca's state after her manual onboarding on 2026-12-29, **When** Viktor runs `homelab person show anca`, **Then** it reports the T3 workstation (namespace-owner, namespace plotting-book, workspace layout, repos app-stack and anca/agents, host t3-anca on port 3775, guest wizard, agent pool on), Cloud User, namespace plotting-book, and each Authentik app group she is in.
 2. **Given** a Property whose live state disagrees with its Grant (for example a T3 Grant whose T3 server does not run), **When** Viktor runs `show`, **Then** the report marks that Property as not working and says what is missing.
 3. **Given** a name that matches two Authentik accounts (Anca has two), **When** Viktor runs `show`, **Then** the command lists both and changes nothing until Viktor names one.
 
