@@ -23,6 +23,7 @@ cat >"$WORK/bin/t3" <<'STUB'
 #!/bin/bash
 if [ "$2" = list ]; then
   case "${T3_LIST:-empty}" in
+    slow) sleep 30; echo '[]' ;;
     link) echo '[{"threadId":"other","link":"https://x/other"},{"threadId":"thr-'"$(cat "$WORK/calls")"'","link":"https://app.example/threads/e/t"}]' ;;
     *) echo '[]' ;;
   esac
@@ -132,6 +133,12 @@ check "without an environment id the link is the T3 site" jqok "$out" '.link == 
 # --- T3 lists the thread: its own link wins ---
 T3_LIST="link" run < <(input ffffffffffff "t" "b")
 check "the link comes from t3 thread list when it has the thread" jqok "$out" '.link == "https://app.example/threads/e/t"'
+
+# --- a slow thread list does not hold the answer: the fallback link wins ---
+start=$(date +%s)
+T3_LIST="slow" T3_ESCALATE_LIST_TIMEOUT=2 run < <(input 0a0a0a0a0a0a "t" "b")
+check "a slow thread list is cut short" test $(($(date +%s) - start)) -lt 10
+check "a slow thread list still answers with a link" jqok "$out" '.link == "https://t3.example"'
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails failed"

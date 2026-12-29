@@ -27,6 +27,7 @@ PROJECT="${T3_ESCALATE_PROJECT:-$HOME/code/infra}"
 WEB="${T3_ESCALATE_WEB:-https://t3.viktorbarzin.me}"
 ENV_ID_FILE="${T3_ESCALATE_ENV_ID_FILE:-$HOME/.t3/userdata/environment-id}"
 MAX_BYTES=65536
+LIST_TIMEOUT="${T3_ESCALATE_LIST_TIMEOUT:-15}"
 # The user's own t3 CLI (`t3 install`). A forced command's PATH does not
 # include ~/.local/bin; appended, so a t3 earlier on PATH (the tests' stub) wins.
 PATH="$PATH:$HOME/.local/bin"
@@ -86,8 +87,11 @@ thread_id=$(jq -r '.threadId // empty | strings' <<<"$out" 2>/dev/null)
 [ -n "$thread_id" ] || answer 1 "t3 thread start printed no threadId: $(printf '%s' "$out" | head -c 300)"
 
 # T3's own link for the thread, as `t3 thread list` prints it; built from the
-# environment id only when the list does not answer.
-link=$(t3 thread list --project "$PROJECT" --json 2>/dev/null \
+# environment id only when the list does not answer. The list reads every
+# thread of the project and took over 4 minutes on a busy devvm (2026-12-29),
+# past the fixer's 120 s ssh timeout, so the thread opened but the send
+# counted as failed. It gets LIST_TIMEOUT seconds.
+link=$(timeout "$LIST_TIMEOUT" t3 thread list --project "$PROJECT" --json 2>/dev/null \
   | jq -r --arg t "$thread_id" '[.[] | select(.threadId == $t) | .link // empty] | first // empty' 2>/dev/null)
 if [ -z "$link" ]; then
   link=$WEB
