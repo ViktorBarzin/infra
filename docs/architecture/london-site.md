@@ -43,7 +43,7 @@ Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10
 Settings are made in the GL UI or LuCI, and the "UI" column of [Intended
 settings](#intended-settings) names the page for each. `scripts/london-flint/provision.sh`
 does not set them (since 2026-12-05, Viktor): it installs our own code over SSH
-(monitoring, site-agent with its Mosquitto, BitTorrent block, DPI shipper; see [After a firmware
+(monitoring, site-agent with its Mosquitto, BitTorrent block, DPI shipper, egress proxy; see [After a firmware
 upgrade](#after-a-firmware-upgrade)) and sets only the two settings with no page
 in either UI, marked "`provision.sh`" below. For the UI settings it prints a
 `WARNING` line when one differs from this table, and carries on.
@@ -435,6 +435,29 @@ flowchart LR
   flow row takes about 17 bytes and a flow-end row about 14.
 - **Alert.** `NetsecLondonStale`: no row written for flows, apps or DNS in
   30 minutes, unless the tunnel is down.
+
+## Egress proxy
+
+tinyproxy on the router, port 8888, lets a cluster workload send a request
+from the flat's address (137.220.71.46, Hyperoptic, a residential network)
+instead of Sofia's. Its one user is Basket: the worker and its fetch sidecar
+get `LONDON_PROXY_URL=http://10.3.2.6:8888` (`stacks/basket/worker.tf`) and
+use it only for Sources whose `egress` is `london`, for sites that refuse
+Sofia's address (Sainsbury's).
+
+| Setting | Value | Why |
+|---|---|---|
+| Allow | `10.0.20.0/24` only | Pod traffic reaches the router over the tunnel from its node's address (Calico masquerades it). LAN and Tailscale clients reach the port and get tinyproxy's 403 |
+| ConnectPort | `443` | HTTPS tunnels only |
+| Via header | off (`DisableViaHeader`, `XTinyproxy 0`) | The far side sees an ordinary client |
+| Logs | syslog, level `Connect` | One line per connection in `{job="syslog", host="flint-london", app="tinyproxy"}` |
+
+The WAN zone drops 8888. The proxy's own requests leave by the WAN, so it
+works whenever the tunnel is up; with the tunnel down Basket's London Runs end
+`failed` and `BasketSourceStopped` fires. The flat's address is shared with
+the household, so a site that blocks the proxy blocks the flat too: Basket
+sends one attempt per Run and stops at the first 401, 403 or 429.
+`provision.sh` installs the package and writes `/etc/config/tinyproxy`.
 
 ## Monitoring
 

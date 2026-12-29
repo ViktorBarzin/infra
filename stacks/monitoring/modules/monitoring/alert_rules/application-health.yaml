@@ -409,17 +409,18 @@ groups:
           description: "Check `journalctl -u t3-provision-users | grep 'restore'` on the devvm. Runbook: docs/runbooks/restore-claude-sessions.md."
       - alert: ClaudeSessionsMCPSecretsUncaptured
         # The same textfile. MCP server secrets (headers, env keys, the
-        # ha URL path) are kept in Vault only by a manual `mcp-secrets
-        # capture`; the ingest compares the live entries with the digests
-        # that capture recorded. A count here is a secret a rebuild would
-        # lose or put back stale.
+        # ha URL path) are kept in Vault by `mcp-secrets capture`, which
+        # claude-sessions-mcp-capture.service runs after each ingest; the
+        # ingest compares the live entries with the digests that capture
+        # recorded. A count held for 6h means the auto-capture is failing:
+        # a secret a rebuild would lose or put back stale.
         expr: max(claude_sessions_ingest_mcp_entries_uncaptured{job="devvm"}) > 0
         for: 6h
         labels:
           severity: warning
         annotations:
           summary: "{{ $value }} devvm MCP server entries hold secrets not captured to Vault"
-          description: "`journalctl -u claude-sessions-ingest | grep WARN` on the devvm names the user and entries; run `homelab claude-sessions mcp-secrets capture --user <user>` (docs/runbooks/devvm-credentials.md, MCP server secrets)."
+          description: "The hourly auto-capture did not store them. `journalctl -u claude-sessions-mcp-capture` on the devvm names the cause (most often a missing or dead token in /var/lib/claude-sessions-ingest/mcp-capture.vault-token: an admin pass of t3-provision-users mints one). By hand: `homelab claude-sessions mcp-secrets capture --user <user>` (docs/runbooks/devvm-credentials.md, MCP server secrets)."
       - alert: ClaudeSessionsMCPSecretsUnfilled
         # The same textfile. The other half: entries the capture record
         # names that the live files lack or hold redacted. After a

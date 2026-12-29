@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import socket
 import tempfile
 import threading
 import unittest
@@ -150,6 +151,8 @@ class FakeQB:
         return {
             "hash": h, "infohash_v1": h, "category": category, "progress": 1 if done else 0,
             "save_path": save_path, "content_path": content_path, "seq_dl": False, "f_l_piece_prio": False,
+            "dlspeed": 0, "eta": 8640000, "num_seeds": 0, "num_complete": 0, "num_leechs": 0, "num_incomplete": 0,
+            "ratio": 0, "seeding_time": 0,
             "files": rows, "pieces": [2 if done else 0] * max(1, -(-at // self.PIECE)),
         }
 
@@ -543,6 +546,23 @@ class AlaBalaTests(Base):
         self.saves.run_cycle()
         self.assertNotIn(self.h, self.web.qb.torrents)
 
+    def test_rows_state_where_an_alabala_copy_shows_its_seeding_duty_until_it_is_met(self):
+        self.saved_by_emo()
+        copy_id = self.saves.copy_of("emo", self.vid)["id"]
+        self.saves.put_save("viktor", self.vid, self.now)
+        self.saves.attach(copy_id, "viktor")
+        self.web.qb.complete(self.h)
+        self.saves.run_cycle()
+        t = self.web.qb.torrents[self.h]
+        t.update({"ratio": 0.31, "seeding_time": 14 * 3600 + 100})
+        lines = self.saves.rows("viktor", "series", self.vid)[0][0]["title"].split("\n")
+        self.assertEqual(lines[:3], ["▶ Plays now", "✅ On our server (AlaBala)", "🌱 Seeding for AlaBala: 14 of 72 h · ratio 0.31"])
+        t["seeding_time"] = 72 * 3600
+        self.now += 16
+        lines = self.saves.rows("viktor", "series", self.vid)[0][0]["title"].split("\n")
+        self.assertEqual(lines[:2], ["▶ Plays now", "✅ On our server (AlaBala)"])
+        self.assertFalse([line for line in lines if line.startswith("🌱")])
+
     def test_the_server_cap_does_not_delete_a_copy_still_owing_seed_time(self):
         self.saved_by_emo()
         self.web.qb.complete(self.h)
@@ -634,17 +654,18 @@ class SaveFlowTests(Base):
         self.assertEqual(self.tap("viktor", url), ("clip", "saving"))
         self.saves.run_cycle()  # search, add to Real-Debrid, select files
         self.saves.run_cycle()  # 45%
-        status = self.saves.rows("viktor", "series", vid)[0][0]
+        status = self.saves.rows("viktor", "series", vid)[0][0]  # its info call: 90%
         self.assertEqual(status["url"], url)
-        self.assertEqual(status["title"].split("\n")[0], "Saving 45%")
+        lines = status["title"].split("\n")
+        self.assertEqual(lines[0], "▶ Plays now, still saving")
+        self.assertIn("⚡ Real-Debrid 90% · 0 KB/s", lines)
         self.assertIn("Remove save", self.labels("viktor", "series", vid))
         self.now += 300
         # The public torrent plays through the streaming server while it downloads.
         self.assertEqual(self.tap("viktor", url)[0], "stream")
-        self.saves.run_cycle()  # 90%
         self.saves.run_cycle()  # downloaded
         saved = self.saves.rows("viktor", "series", vid)[0][0]
-        self.assertEqual((saved["url"], saved["title"].split("\n")[0]), (url, "Saved"))
+        self.assertEqual((saved["url"], saved["title"].split("\n")[:2]), (url, ["▶ Plays now", "✅ On Real-Debrid (torrent)"]))
         play = self.tap("viktor", url)
         self.assertEqual(play[0], "rd")
 
@@ -728,7 +749,7 @@ class SaveFlowTests(Base):
         self.saves.run_cycle()
         saved = self.saves.rows("viktor", "movie", INCEPTION)[0][0]
         self.assertEqual(saved["name"], "Our server\n1080p")
-        self.assertEqual(saved["title"].split("\n")[:2], ["Saved", "Inception.2010.1080p.mkv"])
+        self.assertEqual(saved["title"].split("\n"), ["▶ Plays now", "✅ On Real-Debrid (Real-Debrid cached)", "English · Inception.2010.1080p.mkv · 💾 0.00 GB"])
 
     def test_torrent_rows_come_from_the_torrent_variant(self):
         # Since 2026-11-24 Viktor's main AIOStreams config returns no torrent
@@ -815,7 +836,7 @@ class FollowTests(Base):
         follow = self.row("viktor", "series", e1, "Save the season from here")["url"]
         self.assertEqual(self.tap("viktor", follow), ("clip", "season"))
         self.saves.run_cycle()
-        self.assertEqual(self.labels("viktor", "series", e1)[0], "Saved")
+        self.assertEqual(self.labels("viktor", "series", e1)[0], "▶ Plays now")
         self.assertEqual(self.labels("viktor", "series", e2)[0], "Saving when it comes out")
         self.assertNotIn((None, e2), self.web.aio.calls)
         air = saves.parse_time("2027-01-25T20:00:00.000Z")
@@ -833,7 +854,7 @@ class FollowTests(Base):
         self.web.aio.streams[(None, e2)] = [cached("1080p", 1000, "https://x/e2", "Undercover.S06E02.1080p.mkv")]
         self.assertEqual(self.tap("viktor", retry), ("clip", "saving"))
         self.saves.run_cycle()
-        self.assertEqual(self.labels("viktor", "series", e2)[0], "Saved")
+        self.assertEqual(self.labels("viktor", "series", e2)[0], "▶ Plays now")
 
     def test_episode_lists_are_fetched_at_most_every_6_hours(self):
         # The episode list comes from a public addon (TMDB on elfhosted); a
@@ -870,12 +891,12 @@ class FollowTests(Base):
         self.web.aio.streams[(None, f"{UNDERCOVER}:6:1")] = [cached("1080p", 1000, "https://x/1", "Undercover.S06E01.1080p.mkv")]
         self.web.aio.streams[(None, f"{UNDERCOVER}:6:2")] = [cached("1080p", 1000, "https://x/2", "Undercover.S06E02.1080p.mkv")]
         self.saves.run_cycle()
-        self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:2")[0], "Saved")
+        self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:2")[0], "▶ Plays now")
         self.assertEqual(self.labels("viktor", "series", e3)[0], "Saving when it comes out")
         self.now += 7 * DAY
         self.web.aio.streams[(None, e3)] = [cached("1080p", 1000, "https://x/3", "Undercover.S06E03.1080p.mkv")]
         self.saves.run_cycle()
-        self.assertEqual(self.labels("viktor", "series", e3)[0], "Saved")
+        self.assertEqual(self.labels("viktor", "series", e3)[0], "▶ Plays now")
         self.now += 15 * DAY  # no episode 4 for 14 days: the season has ended
         self.saves.run_cycle()
         self.saves.run_cycle()
@@ -1416,6 +1437,188 @@ class WatchWhileSavingTests(Base):
         self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "rd")
 
 
+class LiveRowTests(Base):
+    """The status row tells the state of each copy at the moment Stremio asks (User Story 5)."""
+
+    GB49 = 4_900_000_000
+    IA = "e" * 40
+    IA_NAME = "Inception 2010 1080p.mkv"
+
+    def server_saving(self, account="viktor", size=GB49):
+        """A public torrent saving on our server only (Real-Debrid refuses it)."""
+        self.web.qb.PIECE = 100_000_000
+        row = p2p("i", "1080p", size, HASH_A, "Inception.2010.1080p.mkv")
+        self.web.aio.streams[(None if account == "viktor" else "sofia", INCEPTION)] = [row]
+        self.web.rd.refuse.add(HASH_A)
+        self.web.qb.contents[HASH_A] = [("Inception.2010.1080p.mkv", size)]
+        self.saves.tap(account, "v", INCEPTION)
+        self.saves.run_cycle()
+        t = self.web.qb.torrents[HASH_A]
+        t["files"][0]["progress"] = 0.34
+        t.update(dlspeed=5_200_000, eta=660, num_seeds=2, num_complete=14, num_leechs=5, num_incomplete=30)
+        return t
+
+    def in_order_saving(self, account="viktor", size=1000):
+        """An Internet Archive copy downloading in order: 10 pieces of 100 bytes."""
+        self.web.prowlarr.ia_results["Inception"] = [archive(self.IA_NAME, size, self.IA)]
+        self.web.qb.url_hashes["Leeeeee"] = self.IA
+        self.web.qb.contents[self.IA] = [(self.IA_NAME, size)]
+        self.saves.tap(account, "v", INCEPTION)
+        self.saves.run_cycle()
+        return self.web.qb.torrents[self.IA]
+
+    def status(self, account="viktor"):
+        (row,) = self.saves.rows(account, "movie", INCEPTION)[0]
+        return row
+
+    def lines(self, account="viktor"):
+        return self.status(account)["title"].split("\n")
+
+    def test_rows_state_download_a_server_copy_shows_size_speed_time_left_and_the_swarm(self):
+        t = self.server_saving()
+        row = self.status()
+        self.assertEqual(row["name"], "Our server\n1080p")
+        self.assertEqual(row["url"], f"https://lib.example/{TOKEN}/a/viktor/v/{INCEPTION}")
+        self.assertEqual(row["title"].split("\n"), [
+            "▶ Plays now, still saving",
+            "⬇ Our server 1.7 of 4.9 GB (34%) · 5.2 MB/s · ~11 min",
+            "👥 2 seeds (of 14) · 5 peers (of 30)",
+            "Inception.2010.1080p.mkv",
+        ])
+        t["eta"] = 8640000  # qBittorrent's "unknown"
+        self.now += 16
+        self.assertEqual(self.lines()[1], "⬇ Our server 1.7 of 4.9 GB (34%) · 5.2 MB/s")
+
+    def test_rows_state_download_a_real_debrid_copy_shows_percent_and_speed(self):
+        row = p2p("i", "1080p", 1000, HASH_A, "Inception.2010.1080p.mkv")
+        self.web.aio.streams[(None, INCEPTION)] = [row]
+        self.web.rd.files[HASH_A] = [("Inception.2010.1080p.mkv", 1000)]
+        self.web.rd.step = 0
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.saves.run_cycle()
+        (rd,) = self.web.rd.torrents.values()
+        rd.update(progress=61, speed=40_000_000)
+        self.assertIn("⚡ Real-Debrid 61% · 40 MB/s", self.lines())
+
+    def test_rows_state_download_a_qbittorrent_error_leaves_the_rest_of_the_row(self):
+        self.server_saving()
+        self.web.down.add("http://qb/api/v2")
+        self.logs.clear()
+        self.assertEqual(self.lines(), ["▶ Plays now, still saving", "Inception.2010.1080p.mkv"])
+        self.assertEqual(self.lines(), ["▶ Plays now, still saving", "Inception.2010.1080p.mkv"])
+        self.assertEqual(len([line for line in self.logs if "live state" in line]), 1)
+
+    def test_rows_state_fresh_the_live_state_is_asked_at_most_every_15_s(self):
+        self.server_saving()
+        calls = lambda: len([p for p, _ in self.web.qb.calls if p.startswith("/torrents/info")])
+        before = calls()
+        self.lines()
+        self.now += 10
+        self.lines()
+        self.assertEqual(calls() - before, 1)
+        self.now += 6
+        self.lines()
+        self.assertEqual(calls() - before, 2)
+
+    def test_rows_state_in_order_ready_says_how_many_minutes_from_the_start_play(self):
+        self.web.metas[("movie", INCEPTION)]["runtime"] = "100 min"
+        self.in_order_saving()
+        self.web.qb.have(self.IA, 0, 1, 2, 3, 9)
+        self.now += 3  # past the 2 s piece cache
+        self.saves.run_cycle()  # notes when the pieces were done
+        self.now += saves.PIECE_SETTLE
+        lines = self.lines()
+        self.assertEqual(lines[0], "▶ Plays now, still saving")
+        self.assertIn("▶ First 40 min ready to watch", lines)
+        self.assertEqual(lines[-1], self.IA_NAME)
+
+    def test_rows_state_playable_a_wait_says_when_play_can_start_if_known(self):
+        t = self.in_order_saving()
+        self.assertEqual(self.lines()[0], "⏳ Saving, not playable yet")  # no speed: no time
+        t["dlspeed"] = 100  # the first and last pieces (200 bytes) in 2 s, readable 70 s later
+        self.now += 16
+        self.assertEqual(self.lines()[0], "⏳ Starts in ~2 min")
+
+    def test_rows_state_where_a_ready_real_debrid_copy_says_where_and_its_source(self):
+        film = cached("1080p", 5_070_000_000, "https://x/en", "Inception.2010.1080p.mkv", audio="English")
+        self.web.aio.streams[(None, INCEPTION)] = [film]
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        row = self.status()
+        self.assertEqual(row["name"], "Our server\n1080p")
+        self.assertEqual(row["title"].split("\n"), [
+            "▶ Plays now", "✅ On Real-Debrid (Real-Debrid cached)", "English · Inception.2010.1080p.mkv · 💾 5.07 GB"])
+
+    def test_rows_state_where_a_ready_server_copy_says_where_and_its_source(self):
+        self.server_saving(size=1000)
+        self.web.qb.complete(HASH_A)
+        self.saves.run_cycle()
+        self.assertEqual(self.lines(), ["▶ Plays now", "✅ On our server (torrent)", "Inception.2010.1080p.mkv · 💾 0.00 GB"])
+
+    def test_rows_state_emo_short_saving_lines_in_bulgarian(self):
+        self.server_saving("emo")
+        row = self.status("emo")
+        self.assertEqual((row["name"], row["title"]), ("1080p", "❔ Неизвестен език · 4.9 GB\n🟡 Гледай, докато се запазва · 34%, ~11 мин"))
+
+    def test_rows_state_emo_short_a_wait_is_red(self):
+        t = self.in_order_saving("emo")
+        t["files"][0]["progress"] = 0.34
+        t["eta"] = 660
+        row = self.status("emo")
+        self.assertEqual((row["name"], row["title"]), ("1080p", "❔ Неизвестен език · 0.001 MB\n🔴 Запазва се · 34%, ~11 мин"))
+
+    def test_rows_state_emo_short_a_red_wait_is_until_play_can_start(self):
+        t = self.in_order_saving("emo")
+        t["files"][0]["progress"] = 0.02
+        t.update(eta=7800, dlspeed=100)  # the whole file in ~2 h 10 min; the first and last pieces in 2 s
+        self.assertEqual(self.status("emo")["title"].split("\n")[1], "🔴 Запазва се · 2%, ~2 мин")
+
+    def test_rows_state_download_a_hung_qbittorrent_costs_the_row_a_short_wait(self):
+        self.server_saving()
+        waits = []
+
+        def hung(method, url, form=None, headers=None, timeout=60):
+            waits.append(timeout)
+            raise socket.timeout("timed out")
+
+        self.saves.qb.fetch = hung
+        self.assertEqual(self.lines(), ["▶ Plays now, still saving", "Inception.2010.1080p.mkv"])
+        self.assertEqual(waits, [saves.LIVE_TIMEOUT])
+
+    def test_rows_state_download_a_hung_qbittorrent_costs_an_in_order_row_one_short_wait(self):
+        self.in_order_saving()
+        self.lines()  # qBittorrent answered once: the copy's piece layout is known
+        waits = []
+
+        def hung(method, url, form=None, headers=None, timeout=60):
+            waits.append(timeout)
+            raise socket.timeout("timed out")
+
+        self.saves.qb.fetch = hung
+        self.now += saves.LIVE_TTL
+        self.assertEqual(self.lines()[0], "⏳ Saving, not playable yet")
+        self.assertEqual(waits, [saves.LIVE_TIMEOUT])
+
+    def test_rows_state_download_a_busy_real_debrid_leaves_its_line_out_at_once(self):
+        self.web.aio.streams[(None, INCEPTION)] = [p2p("i", "1080p", 1000, HASH_A, "Inception.2010.1080p.mkv")]
+        self.web.rd.files[HASH_A] = [("Inception.2010.1080p.mkv", 1000)]
+        self.web.rd.step = 0
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        calls = len(self.web.rd.calls)
+        with self.saves.rd.lock:  # the save cycle is in a slow Real-Debrid call
+            lines = self.lines()
+        self.assertFalse([line for line in lines if "Real-Debrid" in line])
+        self.assertEqual(len(self.web.rd.calls), calls)
+
+    def test_rows_state_emo_short_a_saved_copy_is_green(self):
+        self.server_saving("emo", size=1000)
+        self.web.qb.complete(HASH_A)
+        self.saves.run_cycle()
+        self.assertEqual(self.status("emo")["title"].split("\n")[1], "🟢 Запазено")
+
+
 class AdoptionTests(Base):
     def put(self, n):
         name = f"Undercover 2011 s06e{n:02d} 1080p WEB-DL BULGARIAN AVC AAC-BULTOR"
@@ -1435,7 +1638,7 @@ class AdoptionTests(Base):
         self.saves.run_cycle()
         for n in (1, 2):
             vid = f"{UNDERCOVER}:6:{n}"
-            self.assertEqual(self.labels("viktor", "series", vid)[0], "Saved")
+            self.assertEqual(self.labels("viktor", "series", vid)[0], "▶ Plays now")
             self.now += 180
             play = self.saves.tap("viktor", "v", vid)
             self.assertEqual(play[0], "server")
@@ -1525,6 +1728,12 @@ class RoutesTests(Base):
         self.assertEqual([s["title"] for s in json.loads(body)["streams"]], ["Saving"])
         _, body = self.get(f"/{TOKEN}/a/viktor/end/{path}")
         self.assertEqual([s["title"] for s in json.loads(body)["streams"]], ["Remove save"])
+
+    def test_rows_state_fresh_the_stream_answer_is_never_cached(self):
+        self.saves.tap("viktor", "v", INCEPTION)
+        resp, body = self.get(f"/{TOKEN}/a/viktor/stream/movie/{INCEPTION}.json")
+        self.assertEqual(json.loads(body)["cacheMaxAge"], 0)
+        self.assertEqual(resp.getheader("Cache-Control"), "no-store")
 
     def test_a_tap_plays_a_clip_with_ranges(self):
         resp, body = self.get(f"/{TOKEN}/a/viktor/v/{INCEPTION}")

@@ -116,6 +116,9 @@ STREAM_STARTED_FOR = 3600.0  # a torrent started on the streaming server counts 
 CLIP_HOLD = 3.0
 PLAYING_FOR = 600.0  # a server copy that sent bytes this recently is being watched
 PIECES_TTL = 2.0     # qBittorrent's piece states are asked at most this often per torrent
+LIVE_TTL = 15.0      # a copy's live state for the status row is asked at most this often
+LIVE_TIMEOUT = 3.0   # seconds the status row waits for a service; Stremio gives up on a slow addon
+QB_ETA_UNKNOWN = 8640000  # qBittorrent's eta when it cannot tell
 # A piece qBittorrent calls done may not be on the NFS server yet: qBittorrent's
 # node writes dirty pages back after up to dirty_expire (30 s) plus one flusher
 # interval (dirty_writeback, 30 s), and this pod's NFS client keeps cached pages
@@ -163,7 +166,7 @@ LABELS = {
         "save_film": "Save this film",
         "save_season": "Save the season from here",
         "saving": "Saving",
-        "saving_pct": "Saving {pct}%",
+        "playing_saving": "Plays now, still saving",
         "waiting": "Saving when it comes out",
         "saved": "Saved",
         "no_copy": "No copy found",
@@ -179,7 +182,7 @@ LABELS = {
         "save_film": "Запази този филм",
         "save_season": "Запази сезона оттук",
         "saving": "Запазва се",
-        "saving_pct": "Запазва се {pct}%",
+        "playing_saving": "Гледай, докато се запазва",
         "waiting": "Запазва се, когато излезе",
         "saved": "Запазено",
         "no_copy": "Няма намерено копие",
@@ -441,7 +444,48 @@ def size_text(size: int) -> str:
     return f"{size / 1e6:.3g} MB"
 
 
-def short_detail(copy: dict, how: str) -> str:
+def number_text(x: float) -> str:
+    return f"{x:.1f}" if 0 < x < 10 else f"{x:.0f}"
+
+
+def rate_text(per_second: float) -> str:
+    """5.2 MB/s, 40 MB/s, 310 KB/s."""
+    if per_second >= 0.9995e6:  # 999.6 KB/s would print as 1000 KB/s
+        return f"{number_text(per_second / 1e6)} MB/s"
+    return f"{number_text(per_second / 1e3)} KB/s"
+
+
+def part_text(done: int, total: int) -> str:
+    """1.6 of 4.9 GB, 120 of 700 MB."""
+    if total >= 1e9:
+        return f"{done / 1e9:.1f} of {total / 1e9:.1f} GB"
+    return f"{done / 1e6:.0f} of {total / 1e6:.0f} MB"
+
+
+def wait_text(seconds: float, lang: str) -> str:
+    """~11 min, ~1 h 5 min (Bulgarian: ~11 мин, ~1 ч 5 мин)."""
+    h_unit, m_unit = ("ч", "мин") if lang == "bg" else ("h", "min")
+    minutes = max(1, math.ceil(seconds / 60))
+    if minutes < 60:
+        return f"~{minutes} {m_unit}"
+    h, m = divmod(minutes, 60)
+    return f"~{h} {h_unit}" + (f" {m} {m_unit}" if m else "")
+
+
+def source_of(copy: dict) -> str:
+    """Where a copy came from, for the status row."""
+    flags = (copy.get("flags") or "").split()
+    if "private" in flags:
+        return "AlaBala"
+    if "inorder" in flags:
+        return "Internet Archive"
+    if copy.get("infohash"):
+        return "torrent"
+    return "Real-Debrid cached" if copy.get("link") else ""
+
+
+def short_detail(copy: dict, state: str) -> str:
+    """emo's two short lines: language · size, then the coloured state."""
     langs = [x for x in (copy["audio"] or "").split("|") if x]
     if "Bulgarian" in langs:
         lang = "🇧🇬 БГ аудио"
@@ -450,7 +494,7 @@ def short_detail(copy: dict, how: str) -> str:
     else:
         lang = "❔ Неизвестен език"
     first = " · ".join(x for x in (lang, size_text(copy["size"]) if copy["size"] else "") if x)
-    return f"{first}\n🟢 {how}"  # green: a saved copy plays at once
+    return f"{first}\n{state}"
 
 
 def words(text: str) -> list[str]:
@@ -627,8 +671,9 @@ class RealDebrid:
         self.key, self.fetch = key, fetch
         self.lock = threading.Lock()  # one request at a time
 
-    def call(self, method: str, path: str, form: dict[str, str] | None = None) -> dict:
-        data = self.request(method, path, form)
+    def call(self, method: str, path: str, form: dict[str, str] | None = None,
+             timeout: float = 60, wait: bool = True) -> dict:
+        data = self.request(method, path, form, timeout, wait)
         return data if isinstance(data, dict) else {}
 
     def downloads(self) -> list[dict]:
@@ -636,12 +681,18 @@ class RealDebrid:
         data = self.request("GET", "/downloads?limit=100")
         return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
 
-    def request(self, method: str, path: str, form: dict[str, str] | None = None) -> dict | list:
+    def request(self, method: str, path: str, form: dict[str, str] | None = None,
+                timeout: float = 60, wait: bool = True) -> dict | list:
+        """wait=False raises ServiceError at once when another request holds the lock."""
         endpoint = re.sub(r"/[A-Z0-9]{6,}$", "/<id>", path.split("?")[0])
         if not self.key:
             raise Stop("no Real-Debrid key")
-        with self.lock:
-            status, body = self.fetch(method, self.BASE + path, form=form, headers={"Authorization": f"Bearer {self.key}"}, timeout=60)
+        if not self.lock.acquire(blocking=wait):
+            raise ServiceError(f"Real-Debrid {method} {endpoint}: busy with another request")
+        try:
+            status, body = self.fetch(method, self.BASE + path, form=form, headers={"Authorization": f"Bearer {self.key}"}, timeout=timeout)
+        finally:
+            self.lock.release()
         if status in (401, 403, 429):
             raise Stop(f"Real-Debrid {method} {endpoint} answered {status}")
         try:
@@ -661,8 +712,8 @@ class RealDebrid:
     def select(self, rd_id: str, ids: list[int]) -> None:
         self.call("POST", f"/torrents/selectFiles/{rd_id}", {"files": ",".join(str(i) for i in ids) or "all"})
 
-    def info(self, rd_id: str) -> dict:
-        return self.call("GET", f"/torrents/info/{rd_id}")
+    def info(self, rd_id: str, timeout: float = 60, wait: bool = True) -> dict:
+        return self.call("GET", f"/torrents/info/{rd_id}", timeout=timeout, wait=wait)
 
     def delete(self, rd_id: str) -> None:
         self.call("DELETE", f"/torrents/delete/{rd_id}")
@@ -677,8 +728,8 @@ class QBittorrent:
     def __init__(self, base: str, fetch: Fetch):
         self.base, self.fetch = base.rstrip("/"), fetch
 
-    def _get(self, path: str, params: dict[str, str]) -> list | dict:
-        status, body = self.fetch("GET", f"{self.base}/{path}?{urllib.parse.urlencode(params)}", timeout=30)
+    def _get(self, path: str, params: dict[str, str], timeout: float = 30) -> list | dict:
+        status, body = self.fetch("GET", f"{self.base}/{path}?{urllib.parse.urlencode(params)}", timeout=timeout)
         if status != 200:
             raise ServiceError(f"qBittorrent {path} answered {status}")
         return json.loads(body)
@@ -698,23 +749,23 @@ class QBittorrent:
         if status == 200 and body.strip() == b"Fails.":
             raise ServiceError("qBittorrent refused the torrent")
 
-    def listing(self) -> list[dict]:
-        rows = self._get("torrents/info", {"category": QB_CATEGORY})
+    def listing(self, timeout: float = 30) -> list[dict]:
+        rows = self._get("torrents/info", {"category": QB_CATEGORY}, timeout)
         return rows if isinstance(rows, list) else []
 
-    def find(self, infohash: str) -> dict | None:
+    def find(self, infohash: str, timeout: float = 30) -> dict | None:
         """qBittorrent 5 keys a hybrid (v1+v2) torrent by its v2 hash, so a miss
         by hash falls back to the category listing's infohash_v1."""
-        rows = self._get("torrents/info", {"hashes": infohash})
+        rows = self._get("torrents/info", {"hashes": infohash}, timeout)
         if isinstance(rows, list) and rows:
             return rows[0]
-        for t in self.listing():
+        for t in self.listing(timeout):
             if infohash in (t.get("hash"), t.get("infohash_v1")):
                 return t
         return None
 
-    def files(self, qid: str) -> list[dict]:
-        rows = self._get("torrents/files", {"hash": qid})
+    def files(self, qid: str, timeout: float = 30) -> list[dict]:
+        rows = self._get("torrents/files", {"hash": qid}, timeout)
         return rows if isinstance(rows, list) else []
 
     def share_limits(self, qid: str, private: bool = False) -> None:
@@ -744,13 +795,13 @@ class QBittorrent:
         for _ in range(2):
             self._post("torrents/toggleFirstLastPiecePrio", {"hashes": qid})
 
-    def piece_size(self, qid: str) -> int:
-        props = self._get("torrents/properties", {"hash": qid})
+    def piece_size(self, qid: str, timeout: float = 30) -> int:
+        props = self._get("torrents/properties", {"hash": qid}, timeout)
         return int(props.get("piece_size") or 0) if isinstance(props, dict) else 0
 
-    def piece_states(self, qid: str) -> list[int]:
+    def piece_states(self, qid: str, timeout: float = 30) -> list[int]:
         """Per piece: 0 missing, 1 downloading, 2 done."""
-        rows = self._get("torrents/pieceStates", {"hash": qid})
+        rows = self._get("torrents/pieceStates", {"hash": qid}, timeout)
         return [int(x) for x in rows] if isinstance(rows, list) else []
 
     def priority(self, qid: str, ids: list[int], priority: int) -> None:
@@ -874,6 +925,8 @@ class Saves:
         self._layouts: dict[int, dict] = {}
         # Per torrent: when the piece states were asked, and when each piece was first seen done.
         self._pieces: dict[str, tuple[float, list[float]]] = {}
+        # Per copy: when its live state was asked, and the answer (None: the service did not answer).
+        self._live: dict[int, tuple[float, dict | None]] = {}
         self._thread: threading.Thread | None = None
 
     # -- database helpers ---------------------------------------------------
@@ -1007,8 +1060,11 @@ class Saves:
             self._clip_held[key] = self.clock()
         return ("clip", "saving")
 
-    def play_now(self, account: str, vid: str) -> tuple | None:
-        """The copy a tap plays at once, in the order of copies_of; None when none can."""
+    def play_now(self, account: str, vid: str, live: bool = False) -> tuple | None:
+        """The copy a tap plays at once, in the order of copies_of; None when none can.
+        live: the status row asks, so qBittorrent gets LIVE_TIMEOUT, and an in-order
+        copy whose torrent live() could not read is skipped without asking again."""
+        timeout = LIVE_TIMEOUT if live else 30
         for copy in self.copies_of(account, vid):
             if copy["status"] == "ready":
                 if copy["place"] == "server":
@@ -1021,7 +1077,8 @@ class Saves:
                 if copy["stream_idx"] is not None and copy["infohash"]:
                     return ("stream", {"hash": copy["infohash"], "file_idx": copy["stream_idx"], "copy_id": copy["id"], "name": copy["release"]})
                 continue
-            if copy["file_idx"] is not None and self.file_ready(copy["id"]):
+            if copy["file_idx"] is not None and (not live or self.live(copy) is not None) \
+                    and self.file_ready(copy["id"], timeout):
                 full = self.full_path(copy)
                 # qBittorrent names an unfinished file "<name>.!qB" (incomplete_files_ext).
                 path = full + ".!qB" if os.path.exists(full + ".!qB") else full
@@ -1073,8 +1130,10 @@ class Saves:
 
     # -- rows -----------------------------------------------------------------
 
-    def rows(self, account: str, kind: str, vid: str) -> tuple[list[dict], list[dict]]:
-        """(status rows for the main addon, Save and Remove rows for the save addon)."""
+    def rows(self, account: str, kind: str, vid: str, status: bool = True) -> tuple[list[dict], list[dict]]:
+        """(status rows for the main addon, Save and Remove rows for the save addon).
+        status=False skips the status rows, and with them the live service calls,
+        for the save addon, which shows only the second list."""
         acct = self.accounts[account]
         labels = LABELS[acct.lang]
         parsed = parse_video_id(vid)
@@ -1101,26 +1160,154 @@ class Saves:
         remove = row(labels["remove"], f"{base}/remove/{vid}")
         if save["state"] == "gave_up":
             return [row(labels["no_copy"], tap)], [row(labels["try_again"], f"{base}/retry/{vid}"), remove]
-        copy = self.copy_of(account, vid)
-        if copy and copy["status"] == "ready":
-            size = f"💾 {copy['size'] / 1e9:.2f} GB" if copy["size"] else ""
-            hints = {"filename": copy["release"], "bingeGroup": f"me.viktorbarzin.library.saved.{account}"}
-            if copy["size"]:
-                hints["videoSize"] = copy["size"]
+        if not status:
+            return [], [remove]
+        copies = self.copies_of(account, vid)
+        if copies:
+            copy = copies[0]
+            hints = None
+            if copy["status"] == "ready":
+                hints = {"filename": copy["release"], "bingeGroup": f"me.viktorbarzin.library.saved.{account}"}
+                if copy["size"]:
+                    hints["videoSize"] = copy["size"]
             m = RES.search(copy["release"])
+            res = int(m.group(1)) if m else None
+            title = self.state_text(account, kind, vid, copies)
             if acct.lang == "bg":
-                # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size, then 🟢 Запазено.
-                r = {"name": quality_label(int(m.group(1)) if m else None), "title": short_detail(copy, labels["saved"]), "url": tap, "behaviorHints": hints}
+                # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size, then the state.
+                r = {"name": quality_label(res), "title": title, "url": tap}
+                if hints:
+                    r["behaviorHints"] = hints
                 return [r], [remove]
-            detail = "\n".join(x for x in (copy["release"], size) if x)
-            return [row(labels["saved"], tap, detail, hints, int(m.group(1)) if m else None)], [remove]
-        if copy:
-            progress = max(c["progress"] for c in self.copies_of(account, vid))
-            label = labels["saving_pct"].format(pct=int(progress))
-            return [row(label, tap, "" if acct.lang == "bg" else copy["release"])], [remove]
+            return [row(title, tap, "", hints, res)], [remove]
         now = self.clock()
         waiting = (save["air_date"] and save["air_date"] > now) or save["probe"]
         return [row(labels["waiting"] if waiting else labels["saving"], tap)], [remove]
+
+    def state_text(self, account: str, kind: str, vid: str, copies: list[dict]) -> str:
+        """The status row's title, from the copies' live state (rows.state-*):
+        whether a tap plays, each download, where a ready copy plays from, the
+        release; for a bg account two short lines. A service that does not
+        answer leaves its lines out."""
+        lang = self.accounts[account].lang
+        labels = LABELS[lang]
+        play = self.play_now(account, vid, live=True)
+        first = copies[0]
+        downloads: list[str] = []
+        rd_lines: list[str] = []
+        where: list[str] = []
+        starts: list[float] = []  # seconds until a copy can play, where known
+        furthest: tuple[float, float | None] | None = None  # (percent, seconds left) of the furthest download
+        for c in copies:
+            if c["status"] == "ready":
+                source = source_of(c)
+                where.append(("✅ On Real-Debrid" if c["place"] == "rd" else "✅ On our server") + (f" ({source})" if source else ""))
+                if c["place"] == "server" and "private" in c["flags"].split():
+                    t = self.live(c)
+                    if t and not seeded_enough(t):
+                        where.append(f"🌱 Seeding for AlaBala: {int(t.get('seeding_time') or 0) // 3600} of {PRIVATE_SEED_MINUTES // 60} h"
+                                     f" · ratio {float(t.get('ratio') or 0):.2f}")
+                continue
+            if c["place"] == "rd" and not c["rd_id"]:
+                continue  # not on Real-Debrid yet: nothing to ask
+            state = self.live(c)
+            if state is None:
+                continue
+            if c["place"] == "rd":
+                pct, speed = float(state.get("progress") or 0), float(state.get("speed") or 0)
+                left = float(state.get("bytes") or c["size"]) * (100 - pct) / 100 / speed if speed > 0 else None
+                rd_lines.append(f"⚡ Real-Debrid {int(pct)}% · {rate_text(speed)}")
+                if left is not None:
+                    starts.append(left)
+            else:
+                size, done = state["file_size"], state["file_done"]
+                pct = done * 100 / size if size else 0.0
+                eta = int(state.get("eta") or 0)
+                left = float(eta) if 0 < eta < QB_ETA_UNKNOWN else None
+                line = f"⬇ Our server {part_text(done, size)} ({int(pct)}%) · {rate_text(float(state.get('dlspeed') or 0))}"
+                downloads.append(line + (f" · {wait_text(left, 'en')}" if left is not None else ""))
+                downloads.append(f"👥 {state.get('num_seeds') or 0} seeds (of {state.get('num_complete') or 0})"
+                                 f" · {state.get('num_leechs') or 0} peers (of {state.get('num_incomplete') or 0})")
+                if in_order(c):
+                    runtime = re.match(r"\d+", str(self.meta(kind, vid.split(":")[0], timeout=LIVE_TIMEOUT).get("runtime") or ""))
+                    minutes = int(self.available_bytes(c["id"], 0, LIVE_TIMEOUT) / size * int(runtime.group())) if runtime and size else 0
+                    if minutes:
+                        downloads.append(f"▶ First {minutes} min ready to watch")
+                    start = self.start_wait(c, float(state.get("dlspeed") or 0))
+                    if start is not None:
+                        starts.append(start)
+            if furthest is None or pct > furthest[0]:
+                furthest = (pct, left)
+        ready = bool(play) and play[0] in ("server", "rd")
+        if lang == "bg":
+            if ready:
+                return short_detail(first, f"🟢 {labels['saved']}")
+            # A red line's wait is until play can start, as on Viktor's row; else the whole download.
+            wait = min(starts) if starts and not play else furthest[1] if furthest else None
+            pct_left = ", ".join(([f"{int(furthest[0])}%"] if furthest else [])
+                                 + ([wait_text(wait, lang)] if wait is not None else []))
+            state_line = f"🟡 {labels['playing_saving']}" if play else f"🔴 {labels['saving']}"
+            return short_detail(first, state_line + (f" · {pct_left}" if pct_left else ""))
+        if ready:
+            head = "▶ Plays now"
+        elif play:
+            head = f"▶ {labels['playing_saving']}"
+        elif starts:
+            head = f"⏳ Starts in {wait_text(min(starts), lang)}"
+        else:
+            head = "⏳ Saving, not playable yet"
+        langs = ", ".join(x for x in (first["audio"] or "").split("|") if x)
+        size = f"💾 {first['size'] / 1e9:.2f} GB" if first["status"] == "ready" and first["size"] else ""
+        last = " · ".join(x for x in (langs, first["release"], size) if x)
+        return "\n".join([head, *downloads, *rd_lines, *where, last])
+
+    def live(self, copy: dict) -> dict | None:
+        """A copy's state as its service reports it now, kept LIVE_TTL per copy:
+        qBittorrent's torrent plus file_size and file_done (the copy's file), or
+        Real-Debrid's torrent info. None when the service did not answer."""
+        now = self.clock()
+        cached = self._live.get(copy["id"])
+        if cached is not None and now - cached[0] < LIVE_TTL:
+            return cached[1]
+        state = None
+        try:
+            if copy["place"] == "rd":
+                # The save cycle may hold Real-Debrid's lock in a slow call: skip, don't queue.
+                state = self.rd.info(copy["rd_id"], timeout=LIVE_TIMEOUT, wait=False)
+            else:
+                torrent = self.qb.find(copy["infohash"], LIVE_TIMEOUT) if copy["infohash"] else None
+                if torrent is not None:
+                    files = self.qb.files(str(torrent["hash"]), LIVE_TIMEOUT)
+                    f = next((f for f in files if int(f["index"]) == copy["file_idx"]), None) \
+                        or target_file(files, copy["release"], copy["video_id"], "name", "size")
+                    size = int(f.get("size") or 0) if f else copy["size"]
+                    done = int(size * float(f.get("progress") or 0)) if f else 0
+                    state = {**torrent, "file_size": size, "file_done": done}
+        except (OSError, ValueError, KeyError, ServiceError, Stop, Refused) as e:
+            self.log(f"no live state of {copy['release']}: {e!r}")
+            if copy["place"] == "rd" and cached is not None and cached[1] is not None:
+                # Real-Debrid busy with the save cycle: its last state beats none. (A
+                # qBittorrent that does not answer stays None: the row then asks it no more.)
+                return cached[1]
+        self._live[copy["id"]] = (now, state)
+        return state
+
+    def start_wait(self, copy: dict, speed: float) -> float | None:
+        """Seconds until an in-order copy can play: its file's first and last
+        pieces downloaded at speed, then PIECE_SETTLE. None when unknown."""
+        layout = self.layout(copy["id"], LIVE_TIMEOUT)
+        if layout is None:
+            return None
+        done_at, now = self.piece_done_at(layout["qid"], LIVE_TIMEOUT), self.clock()
+        missing, settle = 0, 0.0
+        for p in set(layout["pieces"]):
+            if p < len(done_at) and done_at[p] < math.inf:
+                settle = max(settle, done_at[p] + PIECE_SETTLE - now)
+            else:
+                missing += layout["piece_size"]
+        if not missing:
+            return settle
+        return missing / speed + PIECE_SETTLE if speed > 0 else None
 
     def catalog(self, account: str) -> list[dict]:
         rows = self.q(
@@ -1163,28 +1350,28 @@ class Saves:
 
     # -- a server copy that is still downloading ---------------------------------
 
-    def available_bytes(self, copy_id: int, offset: int) -> int:
+    def available_bytes(self, copy_id: int, offset: int, timeout: float = 30) -> int:
         """Bytes of the copy's file that qBittorrent has, contiguously, from offset; 0 when unknown."""
-        layout = self.layout(copy_id)
+        layout = self.layout(copy_id, timeout)
         if layout is None or not 0 <= offset < layout["size"]:
             return 0
-        done_at, settled = self.piece_done_at(layout["qid"]), self.clock() - PIECE_SETTLE
+        done_at, settled = self.piece_done_at(layout["qid"], timeout), self.clock() - PIECE_SETTLE
         piece, pos, end = layout["piece_size"], layout["start"] + offset, layout["start"] + layout["size"]
         p = pos // piece
         while p < len(done_at) and done_at[p] <= settled and p * piece < end:
             p += 1
         return max(0, min(p * piece, end) - pos)
 
-    def file_ready(self, copy_id: int) -> bool:
+    def file_ready(self, copy_id: int, timeout: float = 30) -> bool:
         """The first and last pieces of the copy's file are in: a player can open it."""
-        layout = self.layout(copy_id)
+        layout = self.layout(copy_id, timeout)
         if layout is None:
             return False
-        done_at, settled = self.piece_done_at(layout["qid"]), self.clock() - PIECE_SETTLE
+        done_at, settled = self.piece_done_at(layout["qid"], timeout), self.clock() - PIECE_SETTLE
         first, last = layout["pieces"]
         return last < len(done_at) and done_at[first] <= settled and done_at[last] <= settled
 
-    def layout(self, copy_id: int) -> dict | None:
+    def layout(self, copy_id: int, timeout: float = 30) -> dict | None:
         """Where the copy's file sits in its torrent; asked once per copy, as it never changes."""
         if copy_id in self._layouts:
             return self._layouts[copy_id]
@@ -1192,11 +1379,11 @@ class Saves:
         if not copy or copy["place"] != "server" or copy["file_idx"] is None or not copy["infohash"]:
             return None
         try:
-            torrent = self.qb.find(copy["infohash"])
+            torrent = self.qb.find(copy["infohash"], timeout)
             if torrent is None:
                 return None
             qid = str(torrent["hash"])
-            files, piece = self.qb.files(qid), self.qb.piece_size(qid)
+            files, piece = self.qb.files(qid, timeout), self.qb.piece_size(qid, timeout)
         except (OSError, ValueError, KeyError, ServiceError) as e:
             self.log(f"no piece layout of {copy['release']} yet: {e!r}")
             return None
@@ -1217,7 +1404,7 @@ class Saves:
         self._layouts[copy_id] = layout
         return layout
 
-    def piece_done_at(self, qid: str) -> list[float]:
+    def piece_done_at(self, qid: str, timeout: float = 30) -> list[float]:
         """Per piece, when it was first seen done (inf while it is not); a piece is
         readable on the share PIECE_SETTLE after that. qBittorrent's piece states
         are asked at most every PIECES_TTL: every read of a player asks."""
@@ -1225,10 +1412,14 @@ class Saves:
         cached = self._pieces.get(qid)
         if cached is None or now - cached[0] >= PIECES_TTL:
             try:
-                states = self.qb.piece_states(qid)
+                states = self.qb.piece_states(qid, timeout)
             except (OSError, ValueError, ServiceError) as e:
                 self.log(f"no piece states for {qid}: {e!r}")
-                return []
+                # Done pieces stay done: keep what we knew, and ask again after PIECES_TTL,
+                # so the calls that follow in this request do not each wait for qBittorrent.
+                cached = (self.clock(), cached[1] if cached else [])
+                self._pieces[qid] = cached
+                return cached[1]
             seen = cached[1] if cached else []
             done_at = [
                 (min(seen[i], now) if i < len(seen) else now) if state == 2 else math.inf
@@ -1380,7 +1571,7 @@ class Saves:
         except Stop as e:
             self.log(f"stopped this cycle: {e}")
 
-    def meta(self, kind: str, imdb: str, base: str | None = None) -> dict:
+    def meta(self, kind: str, imdb: str, base: str | None = None, timeout: float = 30) -> dict:
         """A title's metadata, asked at most every META_EVERY: the source is a
         public addon, and follows look at it on every cycle."""
         base = (base or self.cfg.cinemeta_base).rstrip("/")
@@ -1390,11 +1581,13 @@ class Saves:
         if cached is not None and now - cached[0] < META_EVERY:
             return cached[1]
         try:
-            status, body = self.fetch("GET", f"{base}/meta/{kind}/{imdb}.json", timeout=30)
+            status, body = self.fetch("GET", f"{base}/meta/{kind}/{imdb}.json", timeout=timeout)
             meta = (json.loads(body).get("meta") or {}) if status == 200 else {}
         except (OSError, ValueError) as e:
             self.log(f"no metadata for {kind} {imdb}: {e!r}")
-            meta = {}
+            # Not stored: a slow answer (the status row waits little) must not
+            # hold off the follow cycle's next ask for META_EVERY.
+            return cached[1] if cached else {}
         self._metas[key] = (now, meta)
         return meta
 

@@ -44,7 +44,7 @@ func claudeSessionsCommands() []Command {
 			Summary: "write a user's ~/.claude, ~/.codex and ~/.pi/agent back from the store so claude --resume works after a rebuild (admins): claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]",
 			Run:     claudeSessionsRestore},
 		{Path: []string{"claude-sessions", "mcp-secrets"}, Tier: TierWrite,
-			Summary: "keep the MCP server secrets the store leaves out in Vault and put them back after a rebuild (admins): claude-sessions mcp-secrets (capture | fill | list) --user <name> [--home <dir>]",
+			Summary: "keep the MCP server secrets the store leaves out in Vault and put them back after a rebuild (admins): claude-sessions mcp-secrets (capture | fill | list) --user <name> [--home <dir>] | auto-capture",
 			Run:     claudeSessionsMCPSecrets},
 	}
 }

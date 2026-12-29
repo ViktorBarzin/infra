@@ -74,3 +74,18 @@ stacks/stremio/
 4. `watch.prowlarr-in-order`: in-order reads with piece checks.
 5. `tap.plays`, `tap.clip-after-20s`: tap waits for a playable copy.
 6. `cleanup.rd-replaces-server`: now-playing tracking and removal.
+
+## Live row state (User Story 5, added 2026-12-29)
+
+`rows()` asks the live state of each copy of the save when Stremio asks for rows (`rows.state-fresh`). The answer is kept 15 s per copy, so a page opened by both accounts, or opened twice, asks each service once (`outcome.rows-current`, 30 s).
+
+- Our server: qBittorrent `torrents/info` for the torrent (`downloaded`, `size` of the selected file via `torrents/files`, `dlspeed`, `eta`, `num_seeds`/`num_complete`, `num_leechs`/`num_incomplete`, `ratio`, `seeding_time`).
+- Real-Debrid: `torrents/info/<id>` (`progress`, `speed`).
+- Minutes ready to watch (`rows.state-in-order-ready`): contiguous bytes from the file start (`available_bytes(copy, 0)`) over file size, times the Cinemeta runtime of the film or episode; omitted when Cinemeta has no runtime.
+- Where and source (`rows.state-where`): place from the copy; source from its flags (`private`: AlaBala, `inorder`: Internet Archive), else "torrent" or "Real-Debrid cached".
+- First line (`rows.state-playable`): `play_now()` decides plays now / plays while saving; otherwise "waits", with the in-order or Real-Debrid time left when known.
+- A service that does not answer leaves its line out; the row never fails because of it.
+- The stream answer carries `cacheMaxAge: 0` and `Cache-Control: no-store`, so Stremio asks again on each opening.
+- emo (`rows.state-emo-short`): line 1 stays quality, language and size; line 2 becomes one coloured state line in Bulgarian (🟢 plays now, 🟡 plays while saving with percent and time left, 🔴 waits).
+
+Work order: 7. live copy state with its 15 s cache; 8. Viktor's row lines; 9. emo's line; 10. stream answer cache rule. Tests name the IDs.

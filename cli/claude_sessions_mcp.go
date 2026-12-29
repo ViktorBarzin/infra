@@ -676,6 +676,19 @@ func unfilledMCPEntries(home string) ([]string, error) {
 	return names, nil
 }
 
+// captureAndRecord stores the user's live MCP secrets in Vault, then records
+// their digests in ~/.claude/mcp-captured.json, and returns the entry names.
+func captureAndRecord(kv mcpKV, who, home string, w homeWriter) ([]string, error) {
+	names, err := captureMCPSecrets(kv, who, home)
+	if err != nil || len(names) == 0 {
+		return names, err
+	}
+	if err := writeCaptureDigests(home, w); err != nil {
+		return names, fmt.Errorf("stored in Vault, but ~/.claude/%s was not written, so the ingest keeps warning: %w", mcpCapturedName, err)
+	}
+	return names, nil
+}
+
 // ---- Vault through the CLI ------------------------------------------------------
 
 // vaultCLI reads and writes KV v2 with the vault binary: the token comes from
@@ -722,6 +735,7 @@ func (vaultCLI) put(p string, data map[string]string) error {
 // ---- the verb -------------------------------------------------------------------
 
 const mcpSecretsUsage = `usage: homelab claude-sessions mcp-secrets (capture | fill | list) --user <name> [--home <dir>]
+       homelab claude-sessions mcp-secrets auto-capture
   capture  store the MCP server secrets of the user's live ~/.claude.json and ~/.codex/config.toml
            in Vault (secret/workstation/<user>/mcp), merged into what is there; refuses a file that
            still holds <redacted>. Records a digest of each entry in ~/.claude/mcp-captured.json,
@@ -731,6 +745,10 @@ const mcpSecretsUsage = `usage: homelab claude-sessions mcp-secrets (capture | f
            entries that differ or that Vault has and the file lacks (t3-provision-users runs it once
            per rebuilt user, on the first pass that holds an admin Vault token)
   list     the entries kept in Vault, names only
+  auto-capture
+           capture every settled home with a new or changed entry, with the devvm's own token in
+           ` + mcpCaptureTokenFile + ` (root; run by claude-sessions-mcp-capture.service
+           after each ingest)
   --home   another directory instead of the user's home, such as a drill restore
 Needs a Vault token that reads secret/workstation/<user> (VAULT_TOKEN or ~/.vault-token).
 As root, read the token inside the command, never on the sudo line:
@@ -740,6 +758,9 @@ func claudeSessionsMCPSecrets(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Println(mcpSecretsUsage)
 		return nil
+	}
+	if args[0] == "auto-capture" {
+		return mcpAutoCapture(args[1:])
 	}
 	verb, who, home := args[0], "", ""
 	for i := 1; i < len(args); i++ {
@@ -794,7 +815,7 @@ func claudeSessionsMCPSecrets(args []string) error {
 		return err
 	}
 	if verb == "capture" {
-		names, err := captureMCPSecrets(kv, who, home)
+		names, err := captureAndRecord(kv, who, home, w)
 		if err != nil {
 			return err
 		}
@@ -805,9 +826,6 @@ func claudeSessionsMCPSecrets(args []string) error {
 		fmt.Fprintf(os.Stderr, "mcp-secrets capture user=%s: %d entries kept in %s\n", who, len(names), mcpSecretsPath(who))
 		for _, n := range names {
 			fmt.Fprintf(os.Stderr, "  %s\n", n)
-		}
-		if err := writeCaptureDigests(home, w); err != nil {
-			return fmt.Errorf("stored in Vault, but ~/.claude/%s was not written, so the ingest keeps warning: %w", mcpCapturedName, err)
 		}
 		return nil
 	}
