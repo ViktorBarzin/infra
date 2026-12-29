@@ -19,10 +19,11 @@
   ],
 
   // Only the pins Renovate owns per the design: helm_release charts, image
-  // pins in .tf, Helm values files, the annotated pins, and (since 2026-12-08)
-  // the FROM lines of the Dockerfiles our GitHub workflows build. Keeps
+  // pins in .tf, Helm values files, the annotated pins, (since 2026-12-08)
+  // the FROM lines of the Dockerfiles our GitHub workflows build, and (since
+  // 2026-12-29) the step and clone images in .woodpecker/*.yml. Keeps
   // Renovate out of the go.mod / package.json files that live under stacks/.
-  enabledManagers: ["terraform", "helm-values", "custom.regex", "dockerfile"],
+  enabledManagers: ["terraform", "helm-values", "custom.regex", "dockerfile", "woodpecker"],
 
   ignorePaths: [
     "**/secrets/**", // git-crypt ciphertext
@@ -41,8 +42,12 @@
     // The rest of modules/ is scanned: the anubis tag moved to its callers
     // (2026-10-12), and any future pin there gets the weekly module rule below.
     "modules/docker-registry/**",
-    // CI images: a broken CI image would break the rails that revert it.
-    ".woodpecker/**",
+    // .woodpecker/** was ignored until 2026-12-29 ("a broken CI image would
+    // break the rails that revert it"). Its images floated instead (infra-ci
+    // :latest, plugin-git untagged), so every step pod pulled again and a bad
+    // build went live with no commit to revert. Now they are pinned and
+    // Renovate moves them; a bad bump is one commit to revert by hand
+    // (InfraCIRed fires when the apply pipeline fails).
   ],
 
   // ---- Landing: straight to master, no PRs, one bump per run ----
@@ -213,6 +218,27 @@
         "10.0.20.10:*/**",
       ],
       enabled: false,
+    },
+    {
+      description: "Except the two images this repo builds for its own Jobs and CI: job-runtime (images/job-runtime, the CronJob toolbox) and infra-ci (ci/Dockerfile, the Woodpecker step image). Each is pinned as :latest@sha256:<digest>, so its pods pull once per node (Kyverno set-image-pull-policy gives a pinned ref IfNotPresent), and the digest moves when a GitHub build pushes a new :latest (2026-12-29, the R730 node IO cuts)",
+      // Only the managers that own these pins: the terraform manager's own
+      // kubernetes_* extraction stays off (rule above), or each .tf pin
+      // would be extracted twice.
+      matchManagers: ["custom.regex", "woodpecker"],
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci"],
+      enabled: true,
+    },
+    {
+      description: "One commit per image for the digest bumps of a :latest@sha256 pin that many stacks share. bitnami/kubectl sits in about 15 stacks and job-runtime in about 15: one upstream rebuild or one GitHub build would otherwise take one run per stack, two days of the one-bump-per-run queue. modules/** pins stay out and keep their weekly window (rule below)",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["bitnami/kubectl", "ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci"],
+      matchUpdateTypes: ["digest"],
+      matchFileNames: ["stacks/**", ".woodpecker/**"],
+      groupName: "{{depName}} digest",
+      additionalBranchPrefix: "",
+      commitMessagePrefix: "images:",
+      group: { commitMessageTopic: "{{depName}} digest", commitMessageExtra: "-> {{newDigestShort}}" },
     },
 
     // ---- First-party Dockerfiles (Viktor, 2026-12-08) ----

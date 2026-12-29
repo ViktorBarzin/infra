@@ -12,7 +12,7 @@ when:
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       attempts: 5
@@ -20,7 +20,7 @@ clone:
 
 steps:
   - name: validate-inputs
-    image: alpine
+    image: alpine:3.25
     commands:
       - |
         if [ -z "$USERNAME" ] || [ -z "$EMAIL" ]; then
@@ -43,7 +43,7 @@ steps:
         echo "export PROVISION_EMAIL='$EMAIL'" >> .provision-env
 
   - name: prepare
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add jq curl git git-crypt"
       # git-crypt for secrets/ directory
@@ -61,7 +61,7 @@ steps:
         echo "export VAULT_ADDR=http://vault-active.vault.svc.cluster.local:8200" >> .vault-env
 
   - name: update-vault-kv
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add jq curl"
       # Read current platform secret
@@ -93,7 +93,7 @@ steps:
         echo "Added $PROVISION_USERNAME to k8s_users in Vault"
 
   - name: create-authentik-groups
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add jq curl"
       - |
@@ -145,7 +145,7 @@ steps:
         echo "Added user $PROVISION_USERNAME (pk=$USER_PK) to group $SOPS_GROUP"
 
   - name: notify-apply-needed
-    image: curlimages/curl
+    image: curlimages/curl:8.24.0
     commands:
       - |
         . .provision-env
@@ -156,7 +156,7 @@ steps:
         echo "  cd stacks/woodpecker && ../../scripts/tg apply --non-interactive"
 
   - name: slack
-    image: curlimages/curl
+    image: curlimages/curl:8.24.0
     commands:
       - |
         . .provision-env 2>/dev/null || true

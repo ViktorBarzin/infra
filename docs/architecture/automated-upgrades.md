@@ -47,8 +47,9 @@ Status on 2026-12-29: the CronJob runs every 3 hours (every hour from 2026-11-05
 | Third-party image pins in `.tf`, including `variable` defaults with a `# renovate:` comment | Renovate | Pinned to the live string during the Keel cutover |
 | Tags inside Helm values files and `.tpl` values | Renovate (`customManagers` regexes in `renovate.json5`) | |
 | Pins under `modules/` (for example the `anubis_instance` image tag) | Manual for now | `ignorePaths` excludes `modules/**`, because a change there re-applies every platform stack |
-| `.woodpecker/*.yml` CI images | Manual | Excluded so a broken CI image cannot break the rails that would revert it |
+| `.woodpecker/*.yml` CI images | Renovate (`woodpecker` manager, since 2026-12-29) | Pinned, so a step pod pulls once per node. Excluded before 2026-12-29 so a broken CI image could not break the rails that revert it; floating tags had the same risk with no commit to revert. The rails map a `.woodpecker/` commit to no stack, so the next pipeline run is the check |
 | First-party images (`viktorbarzin/*`, `ghcr.io/viktorbarzin/*`, Forgejo registry) | The app's own CI | Renovate does not bump a deployed first-party tag (package rule "Our own images") |
+| `job-runtime` and `infra-ci` pins (built by this repo's GitHub workflows) | Renovate | Pinned as `:latest@sha256:<digest>`; a new `:latest` digest lands as one commit across every stack or pipeline file (rule "One commit per image", which also groups bitnami/kubectl) |
 | FROM lines of first-party Dockerfiles | Renovate: the infra job for this repo's built Dockerfiles, `renovate-apps` for app repos | Digest-pinned; digest and patch bumps land, minors and majors open a pull request ("First-party Dockerfiles") |
 | CoreDNS | The K8s version chain | Postflight (`coredns-sync.py`, since 2026-10-19) sets the image kubeadm ships for the target release only when the live CoreDNS is older. It never downgrades: a newer live CoreDNS is logged and left as is (v1.13.2 live against kubeadm v1.35.9's v1.13.1 on 2026-10-19). kubeadm's addon phase stays skipped because of the custom Corefile. Not in Terraform; Keel rolled it before 2026-10 |
 

@@ -688,7 +688,7 @@ resource "kubernetes_cron_job_v1" "offpeak" {
             restart_policy       = "Never"
             container {
               name    = "vram-gate"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c", local.vram_gate_script]
               env {
                 name  = "ACTION"

@@ -793,7 +793,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
@@ -1030,7 +1030,7 @@ resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
@@ -1111,7 +1111,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
