@@ -215,7 +215,7 @@ users:
   #  place, and docker was his by hand, which a rebuild dropped. Viktor decided
   #  he keeps docker. Replaced 2026-11-15 by rootless Docker (enforced-identity
   #  plan): the docker group is root on the box, his own dockerd is not.
-  ancamilea: {authentik_user: ancaelena98, k8s_user: anca, full_name: Anca Milea, tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [app-stack, anca/agents], agents_repo: anca/agents, t3_port: 3775, t3_host: t3-ancamilea, t3_guests: [wizard], agent_pool: true, claude_auth: false, session_viewer: true}
+  ancamilea: {authentik_user: ancaelena98, k8s_user: anca, full_name: Anca Milea, tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [app-stack, anca/agents], agents_repo: anca/agents, t3_port: 3775, t3_host: t3-ancamilea, t3_guests: [wizard], agent_pool: true, claude_auth: false}
   #  BACK 2026-12-29 (Viktor: "add her again to t3 code so she can start
   #  developing her book app and others"). Removed 2026-08-17 after she never
   #  used the account; the account, home and clones had stayed. She is back in
@@ -231,6 +231,8 @@ users:
   #  she has no setup-token of her own; mint one into
   #  secret/workstation/claude-users/ancamilea#setup_token and set it true if
   #  she should keep working while the pool is down.
+  #  session_viewer stays off: specs/006-session-viewer names its users, each
+  #  with their own Langfuse organisation, and she is not one yet.
   #  Her cluster side never changed: k8s_user `anca`, namespace-owner of
   #  plotting-book, in Vault k8s_users.
 # gheorghe:  {authentik_user: vabbit81,    k8s_user: vabbit81, tier: namespace-owner, namespaces: [vabbit81]}      # already a cluster ns-owner; uncomment to give him a devvm workstation
