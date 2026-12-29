@@ -444,7 +444,9 @@ from the flat's address (Hyperoptic, AS56478, a residential network whose addres
 instead of Sofia's. Its one user is Basket: the worker and its fetch sidecar
 get `LONDON_PROXY_URL=http://10.3.2.6:8888` (`stacks/basket/worker.tf`) and
 use it only for Sources whose `egress` is `london`, for sites that refuse
-Sofia's address (Sainsbury's).
+Sofia's address. No Source is set to `london`: Sainsbury's, the case it was
+built for, refused the London address too and is read through chrome-service
+instead (`docs/architecture/basket.md`).
 
 | Setting | Value | Why |
 |---|---|---|
