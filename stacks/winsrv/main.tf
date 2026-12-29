@@ -239,9 +239,3 @@ output "vm_id" {
 output "ipv4_addresses" {
   value = proxmox_virtual_environment_vm.winsrv.ipv4_addresses
 }
-
-# The VM's address was proxmox_virtual_environment_vm.eval until 2026-12-29.
-moved {
-  from = proxmox_virtual_environment_vm.eval
-  to   = proxmox_virtual_environment_vm.winsrv
-}
