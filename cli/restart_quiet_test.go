@@ -277,69 +277,6 @@ func TestRestartQuiet_offStaleRecordMakesNoCall(t *testing.T) {
 	}
 }
 
-// US7-1, US7-2, quiet.on: hold runs BeforeAnnotate once with its own end
-// time, before the first annotation; a refused hold and a dry run do not.
-func TestRestartHold_beforeAnnotateRunsBeforeTheFirstAnnotation(t *testing.T) {
-	f := rsWaveCluster(t)
-	var got []time.Time
-	writesThen := -1
-	o := rsHoldOpts{For: 2 * time.Hour, BeforeAnnotate: func(_ context.Context, until time.Time) {
-		got = append(got, until)
-		writesThen = len(f.writes)
-	}}
-	if out, err := rsRunHold(t, f, o); err != nil {
-		t.Fatalf("hold: %v\n%s", err, out)
-	}
-	if len(got) != 1 || !got[0].Equal(rsT0.Add(2*time.Hour)) || writesThen != 0 {
-		t.Fatalf("BeforeAnnotate %v with %d writes before it", got, writesThen)
-	}
-
-	f = rsWaveCluster(t)
-	f.ns("orphan", "")
-	got = nil
-	if _, err := rsRunHold(t, f, o); !errors.Is(err, errRsRefused) || len(got) != 0 {
-		t.Fatalf("refused hold: err %v, BeforeAnnotate ran %d times", err, len(got))
-	}
-	f = rsWaveCluster(t)
-	o.DryRun = true
-	if _, err := rsRunHold(t, f, o); err != nil || len(got) != 0 {
-		t.Fatalf("dry run: err %v, BeforeAnnotate ran %d times", err, len(got))
-	}
-}
-
-// US7-4, quiet.off: after a release, quiet mode is lifted only when no
-// namespace is held any more.
-func TestRestartQuiet_afterReleaseLiftsOnlyWhenNothingIsHeld(t *testing.T) {
-	f := rsWaveCluster(t)
-	q := newQuietFixture(t)
-	q.now = rsT0
-	rsQuietOn(context.Background(), q.env(), q.now.Add(time.Hour))
-	f.hold("echo", rsT0.Add(time.Hour))
-	if err := rsQuietAfterRelease(context.Background(), f, q.env()); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := q.record(t); !ok || len(q.up.calls) != 1 {
-		t.Fatalf("lifted while echo is held: %v\n%s", q.up.calls, q.out.String())
-	}
-	if !strings.Contains(q.out.String(), "Quiet mode stays on") {
-		t.Fatalf("output %s", q.out.String())
-	}
-	if err := f.ClearHold(context.Background(), "echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := rsQuietAfterRelease(context.Background(), f, q.env()); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := q.record(t); ok || strings.Join(q.up.calls, "|") != "pause 2026-12-23T23:00:00Z|resume" {
-		t.Fatalf("not lifted after the last hold: %v", q.up.calls)
-	}
-	// No record: no cluster read, nothing to do.
-	f.readErr = errors.New("down")
-	if err := rsQuietAfterRelease(context.Background(), f, q.env()); err != nil {
-		t.Fatalf("no record: %v", err)
-	}
-}
-
 // quiet.silence: the silence covers every alert and ends at the end time.
 func TestRestartQuiet_amtoolArgv(t *testing.T) {
 	got := strings.Join(rsAMAddArgv(time.Date(2026, 12, 26, 16, 40, 42, 0, time.UTC), "c"), " ")

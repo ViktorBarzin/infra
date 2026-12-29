@@ -35,10 +35,11 @@
       # boots first. Its onboot/startup are owned here, not by stacks/opnsense
       # (PVE needs Sys.Modify on / to set startup, which that stack's token lacks).
       - { vmid: 100,  name: opnsense,        state: active,   order: 1,  up: 30, down: 60 }
-      # The devvm boots right after OPNsense, so its homelab-restart-auto timer
-      # and the agent that drives a planned restart are back before the
-      # cluster (decided with Viktor 2026-12-26). It also stops after the
-      # cluster, so the agent watches the shutdown longer.
+      # The devvm boots right after OPNsense, so the agent that drives a
+      # planned restart is back before the cluster (decided with Viktor
+      # 2026-12-26). It also stops after the cluster, so the agent watches
+      # the shutdown longer. The hold and release after the boot run in the
+      # cluster: docs/architecture/cold-start.md.
       - { vmid: 102,  name: devvm,           state: active,   order: 2,  up: 0,  down: 120 }
       # k8s nodes use down=180 (not 120): kubelet graceful-node-shutdown drains
       # pods lowest-priority-tier first, and 180s gives it headroom to reach and
@@ -52,7 +53,7 @@
       # decided with Viktor 2026-12-26): k8s-master gets 180 s alone before any
       # worker, the workers start together, k8s-node5 (the last of order 20)
       # holds docker-registry back 60 s, and docker-registry holds Home
-      # Assistant and Windows10 back 120 s. docker-registry can start late:
+      # Assistant and the Windows machine back 120 s. docker-registry can start late:
       # every node's image mirror falls back to the upstream registry. The
       # whole start takes about 7 min, inside the boot watchdog's 10 min
       # "VM still stopped" heal.
@@ -65,7 +66,10 @@
       - { vmid: 220,  name: docker-registry, state: active,   order: 25, up: 120, down: 60 }
       # Independent of each other: one shared order, so they stop in parallel.
       - { vmid: 103,  name: home-assistant,  state: active,   order: 30, up: 0,  down: 60 }
-      - { vmid: 300,  name: Windows10,       state: active,   order: 30, up: 0,  down: 120 }
+      # VM 301 (Windows Server) replaced VM 300 (Windows 10) on 2026-12-29 and took
+      # its slot; VM 300 is kept stopped as the fallback.
+      - { vmid: 301,  name: winsrv,          state: active,   order: 30, up: 0,  down: 120 }
+      - { vmid: 300,  name: Windows10,       state: disabled }
       - { vmid: 105,  name: pbs,             state: disabled }
       - { vmid: 9000, name: truenas,         state: disabled }
 

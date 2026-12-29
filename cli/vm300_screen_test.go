@@ -25,7 +25,12 @@ type fakeVM300 struct {
 func newFakeVM300(t *testing.T) *fakeVM300 {
 	f := &fakeVM300{t: t, answers: map[string][]string{}, units: map[string]bool{}}
 	saved := []any{vm300Session, vm300Password, vm300StartRDP, vm300UnitActive, vm300StartUnit, vm300StopUnit}
+	savedMachines := vm300Machines
+	// The live table has only the Windows Server machine; a Windows 10 one is
+	// added so the one-desktop behaviour (kept for the rollback) stays tested.
+	vm300Machines = map[string]vm300Machine{vm301: savedMachines[vm301], win10: {name: "VM 300", host: win10}}
 	t.Cleanup(func() {
+		vm300Machines = savedMachines
 		vm300Session = saved[0].(func(vm300Machine, string) (string, error))
 		vm300Password = saved[1].(func(string) (string, error))
 		vm300StartRDP = saved[2].(func(string, string, string, string) (vm300Conn, error))
@@ -76,7 +81,10 @@ type fakeConn struct{ f *fakeVM300 }
 func (c *fakeConn) ended() bool { return c.f.rdpEnded }
 func (c *fakeConn) stop()       { c.f.stopped++ }
 
-const vm301 = "10.0.10.100"
+const (
+	vm301 = "192.168.1.230"
+	win10 = "10.0.10.99" // a Windows 10 machine in the fake's table only
+)
 
 func vm300WhoJSON(w vm300Who) string {
 	b, err := json.Marshal(w)
@@ -96,21 +104,17 @@ func disconnected(id int) vm300Who {
 
 func TestVM300MachinesAreConfiguredPerHost(t *testing.T) {
 	m, err := vm300MachineFor("")
-	if err != nil || m.host != "192.168.1.230" || m.ownDesktops {
-		t.Errorf("default = %+v, %v; want VM 300 at 192.168.1.230 with one desktop", m, err)
+	if err != nil || m.host != vm301 || !m.ownDesktops || m.name != "VM 301" {
+		t.Errorf("default = %+v, %v; want VM 301 at 192.168.1.230 with a desktop per session", m, err)
 	}
-	m, err = vm300MachineFor(vm301)
-	if err != nil || !m.ownDesktops || m.name != "VM 301" {
-		t.Errorf("%s = %+v, %v; want VM 301 with a desktop per session", vm301, m, err)
-	}
-	if _, err := vm300MachineFor("10.0.10.7"); err == nil || !strings.Contains(err.Error(), "192.168.1.230") {
-		t.Errorf("an unknown host must be refused, naming the known ones; err = %v", err)
+	if _, err := vm300MachineFor("10.0.10.100"); err == nil || !strings.Contains(err.Error(), "192.168.1.230") {
+		t.Errorf("VM 301's old address must be refused, naming the known ones; err = %v", err)
 	}
 }
 
 func TestVM300ScreenRefusesAOneDesktopMachine(t *testing.T) {
 	f := newFakeVM300(t)
-	err := vm300ScreenCmd([]string{"valia"})
+	err := vm300ScreenCmd([]string{"valia", "--host", win10})
 	if err == nil || !strings.Contains(err.Error(), "console.ps1 take") {
 		t.Errorf("err = %v; want a pointer to console.ps1 take", err)
 	}
@@ -160,7 +164,7 @@ func TestVM300ScreenConnectsThroughAUserUnit(t *testing.T) {
 		t.Fatalf("started %v, want one unit", f.started)
 	}
 	got := strings.Join(f.started[0], " ")
-	if !strings.HasPrefix(got, "homelab-vm300-screen-valia-10-0-10-100 ") || !strings.Contains(got, "vm300 screen valia --hold --host 10.0.10.100") {
+	if !strings.HasPrefix(got, "homelab-vm300-screen-valia-192-168-1-230 ") || !strings.Contains(got, "vm300 screen valia --hold --host 192.168.1.230") {
 		t.Errorf("unit = %q", got)
 	}
 	if strings.Contains(got, "pw-for") {
@@ -226,7 +230,7 @@ func TestVM300HoldDisconnectsWhenIdle(t *testing.T) {
 	if err := vm300Hold(m, vm300Accounts["valia"], 30*time.Minute, &log, now, sleep); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.rdp) != 1 || f.rdp[0] != "10.0.10.100|Valia|pw-for-secret/vm300-windows-valia|abc123" {
+	if len(f.rdp) != 1 || f.rdp[0] != "192.168.1.230|Valia|pw-for-secret/vm300-windows-valia|abc123" {
 		t.Errorf("rdp = %v", f.rdp)
 	}
 	if f.stopped != 1 {
@@ -259,7 +263,7 @@ func TestVM300RDPArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(args, " ")
-	for _, want := range []string{"-a", "xfreerdp3", "/v:10.0.10.100", "/u:Valia", "/from-stdin:force", "/cert:fingerprint:sha256:abc123"} {
+	for _, want := range []string{"-a", "xfreerdp3", "/v:192.168.1.230", "/u:Valia", "/from-stdin:force", "/cert:fingerprint:sha256:abc123"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("args lack %q: %s", want, got)
 		}
@@ -279,13 +283,13 @@ func TestVM300SigninOnOwnDesktopsSignsInOverRDP(t *testing.T) {
 	if err := vm300SignInOn(m, ready, &stderr, time.Now, func(time.Duration) {}); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.rdp) != 1 || !strings.HasPrefix(f.rdp[0], "10.0.10.100|Emo|pw-for-secret/emo/vm300-windows-emo|") {
+	if len(f.rdp) != 1 || !strings.HasPrefix(f.rdp[0], "192.168.1.230|Emo|pw-for-secret/emo/vm300-windows-emo|") {
 		t.Errorf("rdp = %v", f.rdp)
 	}
 	if f.stopped != 1 {
 		t.Errorf("the sign-in connection was not disconnected (stopped %d)", f.stopped)
 	}
-	if f.sent[0] != "10.0.10.100 signin" {
+	if f.sent[0] != "192.168.1.230 signin" {
 		t.Errorf("first call %q, want signin, which records a use", f.sent[0])
 	}
 }
@@ -293,7 +297,7 @@ func TestVM300SigninOnOwnDesktopsSignsInOverRDP(t *testing.T) {
 func TestVM300SigninOnWindows10StartsSecondSignin(t *testing.T) {
 	f := newFakeVM300(t)
 	f.answers["signin"] = []string{"signing-in"}
-	m, _ := vm300MachineFor("")
+	m, _ := vm300MachineFor(win10)
 	n := 0
 	ready := func() bool { n++; return n > 2 }
 	var stderr bytes.Buffer

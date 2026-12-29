@@ -34,8 +34,10 @@ NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-bac
 # kured-lock is sourced by nightly-chain (and by the k8s upgrade chain, which
 # gets it from its ConfigMap instead). nfs-changes-take (2026-12-26) hands
 # nfs-change-tracker's log to nfs-mirror and offsite-sync-backup, which both
-# run it. Helpers deploy before the scripts that call them.
-HELPERS="${HELPERS:-kured-lock nfs-changes-take}"
+# run it. pvc-backup-policy (2026-12-29) is the volume list lvm-pvc-snapshot
+# and daily-backup both source. Helpers deploy before the scripts that call
+# them.
+HELPERS="${HELPERS:-kured-lock nfs-changes-take pvc-backup-policy}"
 
 # Timers that are deployed but must stay off. Their script and units keep
 # arriving with everyone else's, so re-enabling one is a single systemctl

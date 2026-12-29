@@ -21,7 +21,7 @@ Last updated: 2026-12-28
 **Retention**: 4 weekly versions (weeks 0-3)
 **Deduplication**: `--link-dest` hardlink dedup (unchanged files share inodes across weeks)
 
-**Not here** (skipped by `daily-backup`; older weeks may still hold a copy until they age out). Restore these from their own backup:
+**Not here** (listed in `scripts/pvc-backup-policy.sh`, so `daily-backup` skips them; older weeks may still hold a copy until they age out). Restore these from their own backup:
 
 | PVC | Restore from |
 |---|---|
@@ -36,7 +36,7 @@ Last updated: 2026-12-28
 | `chrome-service/chrome-service-profile-encrypted` | `/srv/nfs/chrome-service-backup/<YYYY_MM_DD_HH>/`, 14 daily generations (copy one into the empty volume) |
 | `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`, `log/`). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
 
-The 3-day LVM snapshots still cover all of them.
+Only Garage's two volumes still have 3-day LVM snapshots (`restore-lvm-snapshot.md`). The others have had none since 2026-12-29; snapshots taken before then age out by 2027-01-02.
 
 **Partly here**: `nextcloud/nextcloud-data-encrypted` has no `html/`, no `custom_apps/` and no `data/appdata_*/preview/` since 2026-12-28, and this is Nextcloud's only file backup (the `nextcloud-backup` CronJob and its `/srv/nfs/nextcloud-backup` copy were retired that day). Before restoring it, turn on maintenance mode (`kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --on`); after it, turn it off. Then install the app-store apps again, one `php occ app:install <app>` each: the enabled apps are the rows of `SELECT appid FROM oc_appconfig WHERE configkey = 'enabled' AND configvalue = 'yes'` in the `nextcloud` database, and an app the image ships answers that it is already installed. Skip `eurooffice`: it is mounted from its own image (`stacks/nextcloud/main.tf` `local.connector_image`), not installed from the app store. Nextcloud's backup guide counts `custom_apps/` as part of a backup; it is left out here because the app store has every app in it, at the cost of this step. The image's entrypoint reinstalls `html/` from the image, and Nextcloud regenerates previews (`occ preview:generate-all` to do it at once).
 
@@ -212,7 +212,7 @@ For databases (MySQL, PostgreSQL), prefer the app-level backup restore (see `res
 | Problem | Cause | Fix |
 |---------|-------|-----|
 | "LV is active" during mount | Workload pod still running or stuck | `kubectl get pods -A | grep <pvc-name>`, delete pod if stuck |
-| "No such file or directory" in backup | PVC not backed up (dbaas or monitoring namespace, or on the skip list) | Check the skip-list `case` in `scripts/daily-backup.sh` and "Not here" above |
+| "No such file or directory" in backup | PVC not backed up (dbaas or monitoring namespace, or on the skip list) | Check `scripts/pvc-backup-policy.sh` and "Not here" above |
 | rsync shows 0 files transferred | Wrong backup week or PVC name | Double-check paths: `ls /mnt/backup/pvc-data/<week>/<ns>/<pvc>/` |
 | Pod stuck in ContainerCreating after restore | LV still active on PVE host | `lvchange -an pve/<lv-name>`, wait 30s, check pod again |
 | Backup week missing | Daily backup hasn't run for that week | Check `systemctl status daily-backup.service`, verify retention |

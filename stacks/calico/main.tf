@@ -164,7 +164,14 @@ resource "helm_release" "tigera_operator" {
   create_namespace = false
   repository       = "https://docs.tigera.io/calico/charts"
   chart            = "tigera-operator"
-  version          = "v3.33.0"
+  # Next hop: wait for a release that carries projectcalico/calico#14002
+  # (v3.33.2 or v3.34.0; Viktor, 2026-12-29, no workaround, no backport).
+  # Until then calico-kube-controllers' 10 s health check creates the tiers
+  # default, kube-admin and kube-baseline without a get first: 0.29 rejected
+  # creates/s (409), each one an etcd write. v3.33.1 still has it. After the
+  # upgrade, apiserver_request_total{resource="tiers",verb="POST",code="409"}
+  # should drop to about 0 (docs/agents/known-issues.md).
+  version = "v3.33.0"
   atomic           = true
   cleanup_on_fail  = true
 

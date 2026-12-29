@@ -58,9 +58,9 @@ Config-mutation verbs (`apply`/`edit`/`patch`/`scale`/`create`) are intentionall
 **not** exposed — they stay raw `kubectl`, per the Terraform-only policy.
 One exception since v0.74: `maintenance start|end|abort|purge` create, scale,
 patch and delete the transient objects of a Maintenance window (ADR-0053).
-See "v0.74 verbs: maintenance". Another since v0.78: `restart hold|release`
-add and remove one namespace annotation, `downscaler/force-downtime`, and the
-GoKubeDownscaler operator does the scaling (ADR-0058). See "v0.78 verbs: restart".
+See "v0.74 verbs: maintenance". Another since v0.91: `restart rehearse`
+creates one ConfigMap, the Cold-start controller's trigger, and the controller
+holds and releases (ADR-0068). See "v0.78 verbs: restart".
 
 `tf` resolves the stack dir by walking up from cwd to the infra root and
 delegates to `scripts/tg` (which owns state decrypt/encrypt, the Vault lock, and
@@ -883,46 +883,46 @@ Cloudflare calls stop at the first 401, 403 or 429. Design:
 
 ### v0.78 verbs: restart
 
-After a Proxmox host restart, apps come back in **waves**. Spec:
-`specs/007-restart-waves`; decision: ADR-0058. A namespace's group is its
-`restart-group` label, set in the stack's Terraform: `1-critical`,
-`2-user-facing` or `3-nice-to-have`. `kube-system`,
-`kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count
-as group 1 when they have no label. GoKubeDownscaler, from
-`stacks/kube-downscaler`, keeps the state. The namespace annotation
-`downscaler/force-downtime: "until <RFC 3339 UTC>"` holds its Deployments and
-StatefulSets at 0 and its CronJobs suspended, and the operator records each
-workload's count in `downscaler/original-replicas`. Kubernetes goes through
-`kubectl` and your kubeconfig. Nodes go through
-`ssh -o BatchMode=yes wizard@<InternalIP> sudo -n`. `hold` and `release`
-hold the presence claim `infra:restart-waves` for their run, except with
-`--dry-run`. The claim lasts 30 min for `hold` and 6 h for `release`, where
-presence's default is 15 min. While a verb runs it claims again every 5 min
-with the output discarded, which sets the end back to the full TTL. Every
-presence run of one verb uses one session id. In a plain shell, where
-presence gives each run a new id, the verb passes its own
+After a Proxmox host restart, apps come back in **waves**. Since v0.91 the
+**Cold-start controller** in the cluster does it (spec
+`specs/014-cold-start`, ADR-0068): after every Cold start it holds groups 2
+and 3 and releases them in dependency order at the disk's pace, with
+nothing on the devvm. `restart hold`, `release` and `auto`, the devvm timer
+`homelab-restart-auto` and its marker are gone. The groups and the operator
+come from spec `specs/007-restart-waves` and ADR-0058. A namespace's group
+is its `restart-group` label, set in the stack's Terraform: `1-critical`,
+`2-user-facing` or `3-nice-to-have`. `kube-system`, `kube-public`,
+`kube-node-lease`, `default` and every `p-*` namespace count as group 1
+when they have no label. The namespace annotation
+`downscaler/force-downtime: "until <RFC 3339 UTC>"` holds a namespace, and
+GoKubeDownscaler, from `stacks/kube-downscaler`, keeps each workload's
+count in `downscaler/original-replicas` and restores it. The controller
+keeps its state in ConfigMap `cold-start-controller/cold-start-state`.
+Kubernetes goes through `kubectl` and your kubeconfig. `rehearse` holds
+the presence claim `infra:restart-waves` for 2 h and claims again every
+5 min with the output discarded, which sets the end back to the full TTL.
+Every presence run of one verb uses one session id. In a plain shell,
+where presence gives each run a new id, the verb passes its own
 `<user>@<host>@shell-<8 hex>` as `CLAUDE_SESSION_ID`. presence keeps its
-claims in Dolt in `beads-server`, a group 2 namespace. After a hold, presence
-warns `dolt unreachable` and writes no row, so the claim of a `release` is on
-the board only once the batch with `beads-server` is Ready.
+claims in Dolt in `beads-server`, a group 2 namespace, so during a full
+Rehearsal it warns `dolt unreachable` until `beads-server` is released.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `restart check` | read | lists each group with its namespaces and how many Deployments, StatefulSets and CronJobs each has, and marks the group 1 namespaces that have no label. Then it lists what would stop a hold: a namespace with no `restart-group` label or an unknown value, `deploy/go-kube-downscaler` missing or not Ready, and an open maintenance window, seen as a Deployment labelled `island-twin=true`. Exits non-zero on any. |
-| `restart status` | read | prints each held namespace with its group and end time, or `Nothing is held.` Then, per group, the namespaces, how many are held, and how many Deployments and StatefulSets are Ready out of how many. One the operator still holds at 0 is not Ready. |
-| `restart hold [--auto-release] [--for 6h] [--namespace NS]... [--dry-run]` | write | annotates every namespace in groups 2 and 3, never group 1 or `p-*`, with `downscaler/force-downtime="until <now + --for>"`. `--for` is 1m to 24h. Then it waits up to 5 min until each Deployment and StatefulSet there wants 0 replicas and has none left, and each CronJob is suspended, and names those that are not. A full hold refuses while a namespace has no group. While `deploy/go-kube-downscaler` is missing or not Ready, it holds no new namespace: it moves the end time of the targets already held, says in one line that it does not wait, names the targets with no hold as refused and exits non-zero for them, and refuses when none is held. After a boot that moves the end time before the operator comes up and starts every held app at once. Every hold refuses while a maintenance window is open, because the operator would scale the Twins to 0. `--namespace` holds only the named namespaces and refuses group 1, `p-*`, a missing namespace or one with no group. `--auto-release` then saves each node's boot ID and the end time for `restart auto`, and a hold without it removes that marker. A full `--auto-release` hold, with no `--namespace`, first starts quiet mode until its end time (see `restart quiet on`), after the refusal checks and before the first annotation, while Alertmanager still runs; a piece that fails is named and the hold goes on. A second run moves the end time; with `--auto-release` it keeps the saved boot IDs only while that restart is still under way, or when the operator is not Ready, and without it the marker is removed. A workload already at 0 stays at 0 and gets no record. |
-| `restart release [--force] [--namespace NS]... [--dry-run]` | write | with nothing held, prints `Nothing is held.` and exits 0. Else it waits up to 30 min for group 1: `deploy/go-kube-downscaler`, a Ready Vault pod with `vault-active=true`, `pg-cluster-v18` in phase `Cluster in healthy state` with its primary Ready, `sts/mysql-v26`, and the Technitium, Traefik and `goauthentik-server` Deployments. Before each try it kills, with `sudo -n kill -9`, any `fstrim` that has run over 1 min on a path that is not a mount point, and prints the node, PID and path. A node it cannot reach is printed and skipped. On timeout it releases nothing and exits non-zero. `--force` skips the wait. Then it removes the annotation from group 2, then 3: namespaces by name, `forgejo` first in its group, in batches of at most 40 workloads, a bigger namespace alone, `uptime-kuma` last. It waits up to 5 min per batch until each Deployment and StatefulSet has its Ready replicas and no record left, prints one line per batch with the seconds to Ready or the workloads not Ready, and goes on. It ends with the workloads that are not Ready and exits non-zero when there are any. While the API server does not answer, it reads again for up to 30 min, within the group 1 wait. It tries a failed hold removal again for up to 2 min. If that still fails, it names the namespace, goes on with the next batch, and ends with the namespace listed as still held and a non-zero exit. If the last read fails, the summary uses each batch's own wait. It skips namespaces that are no longer held, so a second run resumes. A full release then lifts quiet mode (see `restart quiet off`) when a read finds no namespace held, and exits non-zero when it cannot lift a piece; with a namespace still held it keeps quiet mode and says so. `--dry-run` prints the stuck trims it would kill, the group 1 checks as they stand and each batch in order; with nothing held it shows the plan for a release after `hold`. |
-| `restart quiet on [--for 6h]` | write | quiet mode until now + `--for` (1m to 24h), and nothing else: an Alertmanager silence `alertname=~".+"` ending then (`amtool silence add --end` through `kubectl exec` in `prometheus-alertmanager-0`); a HetrixTools v3 scheduled maintenance window without notifications for every uptime monitor, from the next whole minute at least 15 s ahead to the end rounded up to the minute, in UTC; and on rpi-sofia (`ssh pi@192.168.1.10`, `sudo -n`) the transient `homelab-quiet-resume.timer` set to start `home-uplink-watch.timer` at the end, then the watcher stopped (left running if the timer cannot be set). Each ends by itself. Records the silence ID, window IDs and Pi unit in `~/.local/state/homelab/restart-quiet.json` (600). A piece that fails is named and the others go ahead; exits non-zero then. Run again, it sets all three to the new end, then lifts the old ones. The HetrixTools token is `secret/hetrixtools` `api_key`; after a 401, 403 or 429 the run makes no more HetrixTools calls, it waits for `ratelimit-reset-user` when no call is left (20 a minute on 2026-12-26), and after one failed window it schedules no more. Takes the restart lock. |
-| `restart quiet off` | write | lifts each recorded piece: expires the silence, deletes each window and then ends its monitor's maintenance with PUT (a deleted window that has started leaves its monitor in maintenance), stops the resume timer and starts the watcher. Tries all three; a piece it cannot lift stays recorded and it exits non-zero. A record past its end is removed with no call. |
+| `restart check` | read | lists each group with its namespaces and how many Deployments, StatefulSets and CronJobs each has, and marks the group 1 namespaces that have no label. Then it lists the problems: a namespace with no `restart-group` label or an unknown value, which the controller never holds; `deploy/go-kube-downscaler` or `deploy/cold-start-controller` missing or not Ready; and an open maintenance window, seen as a Deployment labelled `island-twin=true`. Exits non-zero on any. |
+| `restart status` | read | prints the controller's state from `cold-start-state`: the phase (`idle`, `holding`, `releasing`), the Cold start or Rehearsal time, labelled as the last one while idle, when the Hold was applied and when it ends, with no countdown while idle, when the critical group was Ready and the Release began, the budget in namespaces per 10 s, a table of each group's namespaces, released, Ready and released on the 30 min deadline, the next five release units (a unit's namespaces joined by `+`) and the last Rehearsal request. A key that does not parse is named as a warning. Without the ConfigMap it says the controller has no state yet. Then each held namespace with its group and end time, or `Nothing is held.`, and per group the namespaces, how many are held, and how many Deployments and StatefulSets are Ready out of how many. One the operator still holds at 0 is not Ready. |
+| `restart rehearse [--namespace NS]...` | write | creates ConfigMap `cold-start-controller/rehearsal`, with `--namespace` values comma-separated in key `namespaces` or no key for every target (`kubectl create configmap`). The controller then holds and releases as after a Cold start, with every VM running. It reads `cold-start-state` every 10 s and prints each change of the phase, the released and Ready counts and the budget, until the state records the end of this Rehearsal (`rehearsal.requestedAt` not before the trigger's creation, `endedAt` set). It prints the result and exits non-zero unless it is `released`; the controller refuses a Rehearsal during a maintenance window. Before the presence claim and any write it refuses a namespace in group 1, `p-*`, one that does not exist or one with no group, a not Ready controller, a controller that is not idle, and an existing trigger. A namespace released on a deadline or at the Hold's end makes the result name it, so the exit is non-zero. After 2 min with the trigger not taken it points to the controller's logs once. It exits non-zero when the trigger is gone for two reads with no end recorded, or after 2 h. Stopping it stops only the following. |
+| `restart quiet on [--for 6h]` | write | quiet mode until now + `--for` (1m to 24h), and nothing else: an Alertmanager silence `alertname=~".+"` ending then (`amtool silence add --end` through `kubectl exec` in `prometheus-alertmanager-0`); a HetrixTools v3 scheduled maintenance window without notifications for every uptime monitor, from the next whole minute at least 15 s ahead to the end rounded up to the minute, in UTC; and on rpi-sofia (`ssh pi@192.168.1.10`, `sudo -n`) the transient `homelab-quiet-resume.timer` set to start `home-uplink-watch.timer` at the end, then the watcher stopped (left running if the timer cannot be set). Each ends by itself. Records the silence ID, window IDs and Pi unit in `~/.local/state/homelab/restart-quiet.json` (600; `HOMELAB_RESTART_STATE_DIR` moves the directory). A piece that fails is named and the others go ahead; exits non-zero then. Run again, it sets all three to the new end, then lifts the old ones. The HetrixTools token is `secret/hetrixtools` `api_key`; after a 401, 403 or 429 the run makes no more HetrixTools calls, it waits for `ratelimit-reset-user` when no call is left (20 a minute on 2026-12-26), and after one failed window it schedules no more. Takes the restart lock, `~/.local/state/homelab/restart.lock`. Run it before a planned restart. |
+| `restart quiet off` | write | lifts each recorded piece: expires the silence, deletes each window and then ends its monitor's maintenance with PUT (a deleted window that has started leaves its monitor in maintenance), stops the resume timer and starts the watcher. Tries all three; a piece it cannot lift stays recorded and it exits non-zero. A record past its end is removed with no call. Nothing runs it for you: each piece also ends by itself at its end time. |
 | `restart quiet status` | read | prints the record and each piece live: the silence's state and endsAt, the recorded windows from one HetrixTools list call, and both Pi timers. |
-| `restart auto` | write | run each minute by the devvm timer `homelab-restart-auto`. Without the marker that `restart hold --auto-release` saves, it does nothing. Once every node in the marker has a new boot ID and is Ready, or 15 min after it first saw a node with a new boot ID, it runs `release`, which lifts quiet mode once nothing is held, and removes the marker when release ends without an error. It removes a marker whose hold has ended, and waits while another hold or release of this user holds the lock (spec 007, release.auto) |
 
-A hold ends by itself. When the `until` time passes, the operator restores
-every workload it holds, because it runs with `--default-uptime=always`.
-In the cluster, `hold` and `release` write only the `downscaler/force-downtime` annotation on
-namespaces, with `kubectl annotate namespace`. The operator does all
-scaling, and Terraform ignores `downscaler/*` annotations. This is the
-ADR-0058 exception to the Terraform-only rule above. Design:
+A Hold ends by itself 90 min after the Cold start: when the `until` time
+passes, the operator restores every workload it holds, because it runs with
+`--default-uptime=always`. In the cluster, `rehearse` writes only the
+trigger ConfigMap. The controller writes the namespace annotations and the
+replica records, and Terraform ignores `downscaler/*` and
+`cold-start.viktorbarzin.me/*` annotations: the ADR-0058 and ADR-0068
+exception to the Terraform-only rule above. Design:
 `docs/architecture/restart-waves.md`; operator steps:
 `docs/runbooks/proxmox-host-restart.md`.
 
@@ -1007,7 +1007,7 @@ Why: on 2026-12-27 a drain of k8s-node4 left ClickHouse Pending for about 100 mi
 | `vm300 signout` | write | sign Emo out now |
 | `vm300 screen <wizard\|emo\|valia> [--off] [--idle 30m]` | write | Windows Server only: keep that user's session connected from the devvm (`xfreerdp3` under `xvfb-run -a`, in the transient user unit `homelab-vm300-screen-<user>-<host>`), so an agent can drive its desktop next to other sessions. The password comes from the account's Vault path on stdin; the RDP certificate is pinned to the sha256 `session.ps1 who` reports over SSH. Never connects over another client: refuses (non-zero) when a person uses the session, says the desktop is there (zero) when the other client is idle or it is on the console. Disconnects after `--idle` with no `console.ps1` take or release in that session, or with `--off`; the session stays signed in |
 
-Every verb takes `--host <addr>`. Which Windows answers at each address is configuration, the `vm300Machines` table in `cmd_vm300.go`: 192.168.1.230 is VM 300 (Windows 10, one desktop) until the switch, when that row becomes VM 301's; `--host 10.0.10.100` reaches VM 301 before then. Emo is signed in on demand and signed out after 4 idle hours. Each verb asks `scripts/vm300/session.ps1` over SSH, with the caller's `~/.ssh/id_ed25519`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "The screen" and "Emo's session on demand".
+Every verb takes `--host <addr>`. Which Windows answers at each address is configuration, the `vm300Machines` table in `cmd_vm300.go`: 192.168.1.230 is VM 301 (Windows Server, a desktop per session) since it took over from VM 300 on 2026-12-29. The Windows 10 behaviour (one desktop, `second-signin`) stays for the rollback to VM 300. Emo is signed in on demand and signed out after 4 idle hours. Each verb asks `scripts/vm300/session.ps1` over SSH, with the caller's `~/.ssh/id_ed25519`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "The screen" and "Emo's session on demand".
 
 ### v0.50 verbs — camera (look around the London living room)
 

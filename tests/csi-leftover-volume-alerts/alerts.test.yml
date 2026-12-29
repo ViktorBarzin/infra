@@ -3,8 +3,8 @@
 # tests/csi-leftover-volume-alerts.test.sh copies the rule file to
 # storage-drivers.rules.yml and runs these. The series are what
 # stacks/proxmox-csi/files/ghost_reconcile.py pushes to Pushgateway (job
-# csi-leftover-volumes); the volume is one of the four found by hand on
-# 2026-12-29. promtool starts time() at 0. Samples are 5 minutes apart, the
+# csi-leftover-volumes), with a volume id of the live shape.
+# promtool starts time() at 0. Samples are 5 minutes apart, the
 # lookback window.
 rule_files:
   - storage-drivers.rules.yml

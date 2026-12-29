@@ -1,16 +1,16 @@
-# Restore VM 300's app data from restic
+# Restore the shared Windows machine's app data from restic
 
-VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). This runbook restores files from that backup, onto VM 300 or onto a rebuilt Windows. Its last section copies the user profiles from VM 300 to a new Windows machine.
+The shared Windows machine at 192.168.1.230 backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). The machine is VM 301 (Windows Server 2025, `WINSRV`, called `WINSRV-EVAL` until the evening of 2026-12-29) since 2026-12-29; before that it was VM 300 (Windows 10, `WIN10Pro-DS32`), whose snapshots stay in the same repository under that host name. This runbook restores files from that backup, onto the machine or onto a rebuilt Windows. Its last sections copy the user profiles and Viber to a new Windows machine, as done at the switch from VM 300 to VM 301.
 
 ## What is in the backup
 
-| Path on VM 300 | What |
+| Path on the machine | What |
 |---|---|
 | `C:\Program Files (x86)\iVMS-4200 Site` | iVMS-4200's program files |
 | `C:\Users\Public\iVMS-4200 Site\UserData` | iVMS-4200's database: devices, persons, users, events. `Log`, `Dump` and `Temp` are left out (since 2026-12-26) |
 | `C:\Users\Public\Documents\Paradox Security Systems` | BabyWare: the alarm panel configuration |
 | `C:\Program Files (x86)\Paradox Security Systems\BabyWare\Data.cfg` | BabyWare: which data folder it opens (since 2026-12-26) |
-| `C:\Program Files\Microsoft SQL Server\MSSQL12.MSSQLSERVER\MSSQL\DATA` | SQL Server data files (Microinvest databases, TRZ), consistent through SQL Server's VSS writer |
+| `C:\Program Files\Microsoft SQL Server\MSSQL12.MSSQLSERVER\MSSQL\DATA` | VM 300's snapshots only (to 2026-12-29): SQL Server data files (Microinvest databases, TRZ), consistent through SQL Server's VSS writer. SQL Server did not move to VM 301 |
 | `C:\Users\Emo\AppData\Roaming`, `C:\Users\Valia\AppData\Roaming` | App settings and profiles, Emo's Viber profile included |
 | `C:\Users\wizard\AppData\Roaming\ViberPC` | wizard's Viber profile |
 | `C:\Users\Emo\.t3` | Emo's Windows T3 state |
@@ -22,11 +22,11 @@ The lists are `scripts/vm300/backup-include.txt` and `backup-exclude.txt`. Reten
 
 - **Repository:** `/mnt/backup/vm300-restic/vm300` on the Proxmox host, served by `vm300-rest-server` (restic rest-server, `https://192.168.1.127:8443`, append-only). The nightly chain copies it to the Synology through the sync manifest.
 - **Secrets:** Vault `secret/vm300-backup` (`repo_password`, `rest_user`, `rest_password`).
-- **On VM 300:** `C:\ProgramData\vm300-backup` holds `restic.exe`, `repository.txt`, `password.txt` and `rest-server.pem`. Only SYSTEM and Administrators can read the folder.
+- **On the machine:** `C:\ProgramData\vm300-backup` holds `restic.exe`, `repository.txt`, `password.txt` and `rest-server.pem`. Only SYSTEM and Administrators can read the folder.
 
-## Restore on VM 300
+## Restore on the machine
 
-Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the devvm).
+Run in an elevated PowerShell on the machine (`ssh wizard@192.168.1.230` from the devvm).
 
 1. Set up the arguments:
 
@@ -43,7 +43,7 @@ Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the dev
        --include '/C/Users/Public/Documents/Paradox Security Systems'
    ```
 
-   Use a snapshot ID in place of `latest` for an older copy. The files land under `C:\ProgramData\vm300-restore\C\...`.
+   Use a snapshot ID in place of `latest` for an older copy; `--host WIN10Pro-DS32` picks VM 300's last snapshot, `1921c1bd` of 2026-12-29. The files land under `C:\ProgramData\vm300-restore\C\...`.
 
 3. Stop the app that owns the files (for SQL Server: `Stop-Service MSSQLSERVER`), copy the files to their place, start the app again.
 
@@ -51,13 +51,13 @@ Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the dev
 
 ## Restore onto a rebuilt Windows
 
-1. Bootstrap SSH: `python3 scripts/vm300-bootstrap.py`. It also creates the `wizard` admin account, with its Vault password, when the account is missing.
+1. Bootstrap SSH: `python3 scripts/vm300-bootstrap.py --vmid 301`. It also creates the `wizard` admin account, with its Vault password, when the account is missing.
 2. Apply the playbook. It installs restic and writes the repository files: `ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml`.
 3. Install the apps, then restore as above. Restore an app's data before its first start, so the app does not make a fresh profile.
 
 ### Create the Windows VM in Terraform
 
-A new Windows VM on the Proxmox host (as VM 301, `stacks/windows-server-eval`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
+A new Windows VM on the Proxmox host (as VM 301, `stacks/winsrv`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
 
 - **System disk:** a plain SATA disk, as on VM 300 and VM 301: `interface = "sata3"`, `datastore_id = "local-lvm"`, a `size`, and nothing else. Setup has the SATA driver built in. Do not set `discard`, `ssd` or a `speed {}` block (I/O caps). With them, Setup writes the partition table and then stays at "Searching for disks"; `diskpart` hangs too. This happens on virtio-scsi as well. Setting the I/O limit to 0 on the running VM does not release it.
 - **Install media:** the provider allows one `cdrom` block, the Windows ISO. Give extra media through `kvm_arguments`: VM 301 puts the answer file and the guest tools on a FAT image attached as `usb-storage` on its own `qemu-xhci` controller. Do not add more CDs on the SATA controller; Setup hangs the same way. `kvm_arguments` needs the provider to sign in as `root@pam` (password in `secret/ha-fleet-sim`, `pve_root_password`); an API token cannot set QEMU args.
@@ -147,13 +147,13 @@ The first backup, on 2026-12-23, read 13,063 files (3.6 GiB) and stored 1.27 GiB
 
 ## Copy the user profiles to a new Windows
 
-This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from VM 300 to the new machine (VM 301, `WINSRV-EVAL`), with each user's own registry settings, so apps open with the same files and settings. The accounts must already exist there and each must have signed in once, so it has its own profile folder and `NTUSER.DAT`. It was rehearsed on 2026-12-26 and runs again at the switch (plan `docs/plans/2026-12-26-vm300-to-server-2025.md`, step 9). A second run copies only what changed and deletes what VM 300 deleted.
+This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from an old Windows machine to a new one, with each user's own registry settings, so apps open with the same files and settings. It moved them from VM 300 to VM 301 (then `WINSRV-EVAL` at `10.0.10.100` on VLAN 10): rehearsed on 2026-12-26, run again at the switch on 2026-12-29 (plan `docs/plans/2026-12-26-vm300-to-server-2025.md`, step 9). The accounts must already exist on the new machine and each must have signed in once, so it has its own profile folder and `NTUSER.DAT`. A second run copies only what changed and deletes what the old machine deleted. Below, VM 300 is the old machine and VM 301 the new one.
 
 ### What moves
 
 | Part | How | Left out, and why |
 |---|---|---|
-| Files | robocopy on VM 300 reads a VSS shadow copy and writes to `\\10.0.10.102\C$\Users\<user>` with `/MIR /COPY:DAT /DCOPY:DAT /XJ /B`. Files get the new account's inherited permissions, not VM 300's | registry hive files; `AppData\Local\Temp`; Viber (`ViberPC`, `AppData\Local\Viber*`, `viber-relay`); `OneDrive` (Emo's holds cloud placeholders, which OneDrive downloads again after sign-in); `AppData\Local\Packages` and `Comms` (Store app state, bound to the OS's own app packages); Windows caches bound to the machine (`WebCache`, `INetCache`, `Explorer`, `Notifications`, `Caches`, `Shell`, `WinX`, `WindowsApps` and the rest of the script's list); DPAPI key material (`Protect`, `Credentials`, `Vault`, `Crypto`, `TokenBroker`), which cannot work under a new account SID and would overwrite the new account's own keys; six Windows default shortcuts such as `File Explorer.lnk`, so each OS keeps its own set; caches that apps rebuild (`Cache`, `Code Cache`, `GPUCache`, `Service Worker` and the other names in the script, wherever they are) and `AppData\Local\uv`; the Android SDK and emulator (`AppData\Local\Android`, `.android`, `AndroidStudio*`, unused since January 2024); uv's tools and Python and the Claude Code binary (`AppData\Roaming\uv`, `.local\bin`, `.local\share\claude`), which `scripts/windows-t3-deploy.py setup` installs fresh; and each user's own leftovers given with `-Skip` (wizard's old installers on the Desktop and in Downloads, Viktor 2026-12-29) |
+| Files | robocopy on VM 300 reads a VSS shadow copy and writes to `\\<new machine>\C$\Users\<user>` with `/MIR /COPY:DAT /DCOPY:DAT /XJ /B`. Files get the new account's inherited permissions, not VM 300's | registry hive files; `AppData\Local\Temp`; Viber (`ViberPC`, `AppData\Local\Viber*`, `viber-relay`); `OneDrive` (Emo's holds cloud placeholders, which OneDrive downloads again after sign-in); `AppData\Local\Packages` and `Comms` (Store app state, bound to the OS's own app packages); Windows caches bound to the machine (`WebCache`, `INetCache`, `Explorer`, `Notifications`, `Caches`, `Shell`, `WinX`, `WindowsApps` and the rest of the script's list); DPAPI key material (`Protect`, `Credentials`, `Vault`, `Crypto`, `TokenBroker`), which cannot work under a new account SID and would overwrite the new account's own keys; six Windows default shortcuts such as `File Explorer.lnk`, so each OS keeps its own set; caches that apps rebuild (`Cache`, `Code Cache`, `GPUCache`, `Service Worker` and the other names in the script, wherever they are) and `AppData\Local\uv`; the Android SDK and emulator (`AppData\Local\Android`, `.android`, `AndroidStudio*`, unused since January 2024); uv's tools and Python and the Claude Code binary (`AppData\Roaming\uv`, `.local\bin`, `.local\share\claude`), which `scripts/windows-t3-deploy.py setup` installs fresh; and each user's own leftovers given with `-Skip` (wizard's old installers on the Desktop and in Downloads, Viktor 2026-12-29) |
 | Registry | `reg export` of the user's `Software`, `Environment`, `Control Panel`, `Keyboard Layout`, `Console`, `Network`, `AppEvents` and `EUDC`, filtered, then `reg import` into the new user's hive | `Software\Classes` (a separate hive); policies; Active Setup and Windows Installer state; sign-in token stores (`IdentityCRL`, `AuthCookies`, `NGC`); certificate stores; OneDrive; Start and taskbar layout (`CloudStore`, `Taskband`, `StuckRects3`, `StartPage*`); file and browser defaults (`UserChoice`: the hash includes the SID, so Windows would reset them); printers; `Winlogon` (it records the OS build); mounted volume GUIDs; every key or value that mentions Viber. `Printers`, `System` and `Volatile Environment` are not exported |
 
 ### Sign-ins after the copy
@@ -178,7 +178,7 @@ DPAPI binds a Windows secret to the account SID and its password-derived master 
 
 ### Steps
 
-Run from the devvm. A pull from VM 301 cannot read other users' files: over the network Windows takes admin rights away from a local account (remote UAC; `LocalAccountTokenFilterPolicy` is unset on both machines). So VM 300 pushes, signed in to the share as VM 301's built-in `Administrator` (Vault `secret/windows-server-eval`, `administrator_password`), which keeps its admin rights.
+Run from the devvm. A pull from VM 301 cannot read other users' files: over the network Windows takes admin rights away from a local account (remote UAC; `LocalAccountTokenFilterPolicy` is unset on both machines). So VM 300 pushes, signed in to the share as VM 301's built-in `Administrator` (Vault `secret/winsrv`, `administrator_password`), which keeps its admin rights.
 
 1. `presence claim vm301:profiles --purpose "..."`. Sign everyone out of VM 301: `quser` must list none of the three. A signed-in user's apps hold files open, the T3 logon task among them, and a loaded hive cannot be loaded again.
 2. On VM 300, take one shadow copy and link it. Write down its ID for step 7:
@@ -193,8 +193,8 @@ Run from the devvm. A pull from VM 301 cannot read other users' files: over the 
 3. Save the copy script below as `C:\Windows\Temp\profile-copy.ps1` on VM 300 and run it per user. For wizard add `-Skip` with his leftovers, separated by `;`: `Desktop\android-studio-2023.1.1.27-windows.exe;Desktop\telstory-converter.exe;Desktop\USBip-0.9.7.4-x64-release.exe;Desktop\storytel-audiobooks-and-ebooks.apk;Desktop\meshagent64-sofia.exe;Desktop\immich-go_Windows_x86_64.zip;Downloads\virtio-win-0.1.285.iso;Downloads\ffmpeg-6.1.1-essentials_build;Downloads\ffmpeg-6.1.1-essentials_build.zip;Downloads\node-v21.2.0-x64.msi`. With these exclusions his copy is 11,800 files and 3.2 GB, down from 69,000 files and 15.8 GB. The password goes in on stdin, so it is in no command line. On a second run, run `-Mode List` first: its `*EXTRA` lines are what `/MIR` will delete on VM 301.
 
    ```sh
-   vault kv get -field=administrator_password secret/windows-server-eval | ssh wizard@192.168.1.230 \
-     'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.102\C$\Users\Emo -Mode Copy'
+   vault kv get -field=administrator_password secret/winsrv | ssh wizard@192.168.1.230 \
+     'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.100\C$\Users\Emo -Mode Copy'
    ```
 
    VM 300, VM 301 and the devvm share the host's `pve` disk. On 2026-12-27, 4 threads pushed the disk to 35 MB/s read and 47 MB/s write and raised an etcd slow-commit alert. Use `-Ipg 8` for a gentle copy: robocopy then runs one thread (it refuses `/IPG` with `/MT`) and waits 8 ms after each 64 KB block, which caps a big file at about 7 MB/s. `-Threads` (default 16) sets the threads when there is no `-Ipg`. Small files are bound by latency anyway: with 2 threads, Emo's 3.2 GB took 26 minutes.
@@ -233,7 +233,7 @@ $ErrorActionPreference = 'Stop'
 if ($Dst -like '\\*') {
   $share = ($Dst -split '\\')[0..3] -join '\'
   $pw = [Console]::In.ReadLine()
-  try { New-SmbMapping -RemotePath $share -UserName 'WINSRV-EVAL\Administrator' -Password $pw -Persistent $false -ea Stop | Out-Null } catch { "smb mapping: $_" }
+  try { New-SmbMapping -RemotePath $share -UserName 'WINSRV\Administrator' -Password $pw -Persistent $false -ea Stop | Out-Null } catch { "smb mapping: $_" }
   Remove-Variable pw
 }
 $xd = @('OneDrive', 'AppData\Local\Temp',
@@ -343,7 +343,7 @@ The procedure copies Viber's files, then starts Viber once with a frida hook tha
 |---|---|
 | Viber shows "Something went wrong" with **Fix now**. Its log says `CRYPT: No suitable key found for "viber.db"` | no `ViberPC/PlatformUniqueId` credential on the new machine, or one that holds the new machine's ID |
 
-Evidence: in `ViberPC\config.db`, table `CommonSettings`, the value `DbKeyFingerprints_<number>_viber.db` has `hw` equal to the first 8 hex digits of the SHA-256 of the old MachineGuid without dashes. For VM 300 that is `36767b77`, for both accounts. On 2026-12-27 this procedure opened the copied stores of wizard and Emo on VM 301 with outbound traffic blocked, and both chat lists showed. It is not known if Viber's servers accept the copied device when it goes online.
+Evidence: in `ViberPC\config.db`, table `CommonSettings`, the value `DbKeyFingerprints_<number>_viber.db` has `hw` equal to the first 8 hex digits of the SHA-256 of the old MachineGuid without dashes. For VM 300 that is `36767b77`, for both accounts. On 2026-12-27 this procedure opened the copied stores of wizard and Emo on VM 301 with outbound traffic blocked, and both chat lists showed. At the switch on 2026-12-29 Viber's servers accepted the copied device for both accounts: each came online on VM 301 with its chats and needed no new link.
 
 Never press **Fix now**, **Activate**, **Link**, **Log out** or **Deactivate** in Viber, and never scan a QR code during this procedure.
 
@@ -386,7 +386,7 @@ Never press **Fix now**, **Activate**, **Link**, **Log out** or **Deactivate** i
    tar -cf C:\Windows\Temp\vb-<user>-prof.tar -C C:\Windows\Temp\vbshadow\Users\<user>\AppData\Roaming ViberPC
    ```
 
-   Remove the link and the shadow copy as in step 7 of that section. Move the two files through the devvm with `scp`, for example `scp wizard@192.168.1.230:C:/Windows/Temp/vb-emo-prof.tar .` and then `scp vb-emo-prof.tar wizard@10.0.10.102:C:/Windows/Temp/`. On the new machine, make sure no Viber process runs, remove an older copy, and unpack:
+   Remove the link and the shadow copy as in step 7 of that section. Move the two files through the devvm with `scp`, for example `scp wizard@192.168.1.230:C:/Windows/Temp/vb-emo-prof.tar .` and then `scp vb-emo-prof.tar wizard@10.0.10.100:C:/Windows/Temp/`. On the new machine, make sure no Viber process runs, remove an older copy, and unpack:
 
    ```powershell
    Remove-Item C:\Users\<user>\AppData\Local\Viber, C:\Users\<user>\AppData\Roaming\ViberPC -Recurse -Force -ea 0
@@ -426,4 +426,4 @@ Never press **Fix now**, **Activate**, **Link**, **Log out** or **Deactivate** i
 7. Set the outbound default back to the value from step 2, for example `Set-NetFirewallProfile -All -DefaultOutboundAction NotConfigured`. `Test-NetConnection 1.1.1.1 -Port 443` must pass. The rules from step 2 keep Viber offline. Make sure that no user has a Viber entry in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` or in the Startup folder. Delete `C:\Windows\Temp\viber-seed` and the `frida-*` folders in each user's `%TEMP%`. Sign out the RDP sessions and release the presence claim.
 8. At the switch, after the old machine is off: remove the rules with `Get-NetFirewallRule -Group viber-offline-until-switch | Remove-NetFirewallRule`, start Viber in each user's session and check that it connects: the banner goes and a new message arrives. Then deploy the relay. If an account shows a QR code, an activation screen or "logged out", link it with `homelab message link --via viber`. Make one QR attempt per account only, because Viber's activation limit blocked Emo's number for two days in December 2026.
 
-On 2026-12-27, VM 301 already has a copy for wizard and Emo, both seeded credentials and the six rules. A new copy at the switch replaces the files. Step 5 then checks the credentials again.
+This procedure moved both accounts from VM 300 to VM 301 at the switch on 2026-12-29: one hook run each, both stores opened offline, and both came online once VM 300 was off and the rules were gone.

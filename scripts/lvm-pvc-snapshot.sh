@@ -46,11 +46,23 @@ EXCLUDE_NAMESPACES="${LVM_SNAP_EXCLUDE_NS:-dbaas,monitoring}"
 # part of the 6 GB/day of sas pool overhead
 # (docs/research/2026-12-26-write-sources.md).
 EXCLUDE_PVC_RE="${LVM_SNAP_EXCLUDE_PVC_RE:-^(woodpecker/(buildkitd-cache|wp-[a-z0-9-]+)|renovate/renovate(-[a-z-]+)?-cache|immich-memories/immich-memories-cache-encrypted)$}"
+# Volumes another backup covers (scripts/pvc-backup-policy.sh, shared with
+# daily-backup so the two cannot drift apart): those listed with snapshot
+# "no" get no snapshot. Without the file every volume is snapshotted.
+PVC_BACKUP_POLICY="${PVC_BACKUP_POLICY:-/usr/local/bin/pvc-backup-policy}"
 
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 warn() { log "WARN: $*" >&2; }
 die()  { log "FATAL: $*" >&2; exit 1; }
+
+POLICY_MISSING=""
+if [[ -r "${PVC_BACKUP_POLICY}" ]]; then
+    # shellcheck source=pvc-backup-policy.sh
+    . "${PVC_BACKUP_POLICY}"
+else
+    POLICY_MISSING=1
+fi
 
 # --- Helpers ---
 
@@ -77,20 +89,35 @@ get_thinpool_free_pct() {
     echo "scale=2; 100 - ${data_pct}" | bc
 }
 
-build_exclude_lv_list() {
-    # Query K8s for PVs in excluded namespaces or matching the PVC regex,
-    # extract their LV names
-    if { [[ -z "${EXCLUDE_NAMESPACES}" ]] && [[ -z "${EXCLUDE_PVC_RE}" ]]; } || ! command -v kubectl &>/dev/null; then
-        return
+# pv_map: one line per Proxmox-CSI PV, "<lv>\t<ns>/<pvc>\t<why>", from one
+# kubectl call. <why> is empty for a volume that gets snapshotted, else
+# "namespace", "cache" or "policy". An LV with no PV has no line, so it is
+# snapshotted: the run leaves out only volumes it can name.
+pv_map() {
+    command -v kubectl &>/dev/null || return 0
+    local skip=""
+    if [[ -n "${POLICY_MISSING}" ]]; then
+        warn "pvc-backup-policy not found at ${PVC_BACKUP_POLICY}: the volumes it lists are snapshotted too"
+    else
+        skip=$(pvc_snapshot_skip_list)
     fi
-    kubectl get pv -o json 2>/dev/null | jq -r --arg ns "${EXCLUDE_NAMESPACES}" --arg re "${EXCLUDE_PVC_RE}" '
+    kubectl get pv -o json 2>/dev/null | jq -r --arg ns "${EXCLUDE_NAMESPACES}" --arg re "${EXCLUDE_PVC_RE}" --arg skip "${skip}" '
         ($ns | split(",")) as $excl |
+        ($skip | split("\n") | map(select(. != ""))) as $skipped |
         .items[] |
         select(.spec.csi.driver == "csi.proxmox.sinextra.dev") |
-        select((.spec.claimRef.namespace as $n | $excl | index($n))
-            or ($re != "" and ((.spec.claimRef.namespace // "") + "/" + (.spec.claimRef.name // "") | test($re)))) |
-        .spec.csi.volumeHandle | split("/") | last
+        ((.spec.claimRef.namespace // "") + "/" + (.spec.claimRef.name // "")) as $key |
+        (if (.spec.claimRef.namespace as $n | $excl | index($n)) then "namespace"
+         elif ($re != "" and ($key | test($re))) then "cache"
+         elif any($skipped[]; . == $key) then "policy"
+         else "" end) as $why |
+        [(.spec.csi.volumeHandle | split("/") | last), $key, $why] | @tsv
     ' 2>/dev/null || true
+}
+
+# build_exclude_lv_list <pv_map output>: the LVs the run leaves out.
+build_exclude_lv_list() {
+    awk -F'\t' '$3 != "" { print $1 }' <<<"${1:-}"
 }
 
 discover_pvc_lvs() {
@@ -186,7 +213,7 @@ cmd_snapshot() {
     INVENTORY_TMP=${inv}
     trap 'rm -f "${INVENTORY_TMP}"' EXIT
     printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\n' "${snap_ts}" "$(date +%s)" >"${inv}"
-    exclude_lvs=$(build_exclude_lv_list)
+    exclude_lvs=$(build_exclude_lv_list "$(pv_map)")
 
     # Prune first, so the space check below counts what the prune frees.
     # On 2026-12-28 the check ran first: the sas pool had 9.93% free, its 6
@@ -283,6 +310,28 @@ cmd_snapshot() {
     if (( skipped_vgs > 0 )); then
         exit 1
     fi
+}
+
+# selection: every PVC LV and whether a snapshot run would snapshot it, and
+# why not. Reads only; for checking a change to the exclusions or the policy.
+cmd_selection() {
+    local map vg lv line key why decision
+    map=$(pv_map)
+    for vg in $(active_vgs); do
+        VG="${vg}"
+        for lv in $(discover_pvc_lvs ""); do
+            line=$(awk -F'\t' -v lv="${lv}" '$1 == lv { print; exit }' <<<"${map}")
+            key=$(cut -f2 <<<"${line}")
+            why=$(cut -f3 <<<"${line}")
+            case "${why}" in
+                "")        decision="snapshot" ;;
+                namespace) decision="skip: namespace ${key%%/*} is excluded (LVM_SNAP_EXCLUDE_NS)" ;;
+                cache)     decision="skip: rebuildable (LVM_SNAP_EXCLUDE_PVC_RE)" ;;
+                policy)    decision="skip: $(pvc_copy_skip_reason "${key}") (pvc-backup-policy)" ;;
+            esac
+            printf '%-55s %-55s %s\n' "${VG}/${lv}" "${key:--}" "${decision}"
+        done
+    done
 }
 
 cmd_list() {
@@ -581,6 +630,7 @@ Usage: $(basename "$0") <command> [args]
 Commands:
   snapshot              Create thin snapshots of all PVC LVs in every VG of LVM_SNAP_VGS
   list                  List existing snapshots with age and data%
+  selection             Show which PVC LVs a snapshot run would snapshot, and why not
   prune                 Remove snapshots older than ${RETENTION_DAYS} days
   restore <lv> <snap>   Restore a PVC from a snapshot (interactive)
 
@@ -595,8 +645,8 @@ main() {
     local cmd="${1:-}"
     shift || true
 
-    # Acquire lock (except for list which is read-only)
-    if [[ "${cmd}" != "list" && "${cmd}" != "" && "${cmd}" != "help" && "${cmd}" != "--help" && "${cmd}" != "-h" ]]; then
+    # Acquire lock (except for list and selection, which only read)
+    if [[ "${cmd}" != "list" && "${cmd}" != "selection" && "${cmd}" != "" && "${cmd}" != "help" && "${cmd}" != "--help" && "${cmd}" != "-h" ]]; then
         exec 200>"${LOCKFILE}"
         if ! flock -n 200; then
             die "Another instance is already running (lockfile: ${LOCKFILE})"
@@ -606,6 +656,7 @@ main() {
     case "${cmd}" in
         snapshot) cmd_snapshot ;;
         list)     cmd_list ;;
+        selection) cmd_selection ;;
         prune)    cmd_prune ;;
         restore)  cmd_restore "$@" ;;
         help|--help|-h|"") usage ;;

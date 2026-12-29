@@ -1,5 +1,7 @@
 groups:
-  # VM 300, the shared Windows machine (ADR-0056, playbooks/vm300.yml).
+  # The shared Windows machine (ADR-0056, playbooks/vm300.yml): VM 301,
+  # Windows Server 2025 (WINSRV), since it took over VM 300's name in
+  # these rules, its address and its jobs on 2026-12-29.
   # Emo uses it for his cameras (iVMS-4200), Viber and Windows T3, so the
   # rules watch the apps of each signed-in user, not only the machine.
   # Every rule waits 25m: a cold boot takes about 12 minutes to bring Emo's
@@ -13,27 +15,27 @@ groups:
           or probe_success{job="vm300-endpoints", service!~".*-emo"} == 0
           or (
             probe_success{job="vm300-endpoints", service=~".*-emo"} == 0
-            unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
+            unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV\\Emo", state=~"active|disconnected"} == 1))
           )
         for: 25m
         labels:
           severity: warning
         annotations:
           summary: "VM 300 {{ if $labels.service }}{{ $labels.service }} ({{ $labels.instance }}){{ else }}windows_exporter{{ end }} is not answering"
-          description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Emo's ports count only while he is signed in: he is signed in on demand (`homelab vm300 status`). Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
+          description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Emo's ports count only while he is signed in: he is signed in on demand (`homelab vm300 status`). Check the VM: `qm status 301` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
       - alert: VM300SessionAppDown
         expr: |
           (
-            absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="iVMS-4200.Framework.S"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="viber-relay"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="t3"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="viber-relay"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="t3"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="windows-mcp"})
-            or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="windows-mcp"})
+            absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="iVMS-4200.Framework.S"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="viber-relay"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="t3"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="viber-relay"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="t3"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="windows-mcp"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="windows-mcp"})
           )
           and on() up{job="vm300"} == 1
-          unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
+          unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV\\Emo", state=~"active|disconnected"} == 1))
         for: 25m
         labels:
           severity: warning
@@ -49,13 +51,13 @@ groups:
           summary: "VM 300 C: has {{ $value | humanize1024 }}B free (under 10 GB)"
           description: "iVMS recordings and Windows Update are the usual growth. Look with `ssh wizard@192.168.1.230 'Get-PSDrive C'`. The backup's VSS snapshot also needs free space on C:."
       - alert: VM300ServiceDown
-        expr: windows_service_state{job="vm300", service=~"MSSQLSERVER|QEMU-GA|sshd|Mesh Agent", state="running"} == 0
+        expr: windows_service_state{job="vm300", service=~"QEMU-GA|sshd|Mesh Agent", state="running"} == 0
         for: 25m
         labels:
           severity: warning
         annotations:
           summary: "VM 300 service {{ $labels.service }} is not running"
-          description: "Emo's Microinvest needs MSSQLSERVER; QEMU-GA, sshd and Mesh Agent are how we reach the VM. On a slow boot a service can miss its start timeout and stay stopped (2026-12-23). Start it with `ssh wizard@192.168.1.230 'Start-Service <name>'` and read the System log for event 7000/7009."
+          description: "QEMU-GA, sshd and Mesh Agent are how we reach the VM. On a slow boot a service can miss its start timeout and stay stopped (2026-12-23). Start it with `ssh wizard@192.168.1.230 'Start-Service <name>'` and read the System log for event 7000/7009."
       - alert: VM300BackupFailing
         expr: vm300_backup_success{job="vm300"} == 0
         for: 1h

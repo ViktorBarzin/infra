@@ -132,10 +132,10 @@ the GitHub mirror private because the Forgejo repo is.
 
 ## Restart group
 
-Every namespace carries the label `restart-group`. After a Proxmox host
-restart, `homelab restart` holds groups 2 and 3 at zero and brings them back
-one group at a time (`docs/runbooks/proxmox-host-restart.md`, spec
-`specs/007-restart-waves/spec.md`). The module sets the label from
+Every namespace carries the label `restart-group`. After every Cold start,
+the Cold-start controller holds groups 2 and 3 at zero and brings them back
+one group at a time (`docs/architecture/cold-start.md`, spec
+`specs/014-cold-start/spec.md`). The module sets the label from
 `restart_group`, default `3-nice-to-have`. The group also sets the priority
 class of the namespace's pods, which decides who is evicted when the cluster
 is full (ADR-0066). Pick the first group that fits:

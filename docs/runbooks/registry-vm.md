@@ -1,6 +1,6 @@
 # Runbook: Registry VM (docker-registry, 10.0.20.10)
 
-Last updated: 2026-10-20
+Last updated: 2026-12-29
 
 The registry VM is an Ubuntu 24.04 VM on the cluster LAN subnet
 `10.0.20.0/24`, with a static netplan config (no DHCP). Because it
@@ -20,6 +20,81 @@ caches only:
 | 5040 | reg.kyverno.io |
 
 All five are wired on all six k8s nodes and serving, verified 2026-09-03.
+
+## Where the files come from
+
+`playbooks/files/registry-cache/` is the declaration of `/opt/registry`.
+Two paths copy from it, so they cannot disagree:
+
+- `.woodpecker/registry-config-sync.yml` (`scripts/ci/registry-config-sync.sh`)
+  ships every file without a secret when one of them changes on master, and
+  restarts only what reads a changed file. The hourly Scheduled run starts it;
+  `homelab ci run` starts it now.
+- `playbooks/registry-cache.yml` writes everything, including
+  `config-dockerhub.yml` and `config-ghcr-cloud.yml`, which it renders from
+  Vault. It restarts nothing unless `-e registry_cache_apply_compose=true`.
+
+`modules/docker-registry/` is not one of them. It seeds a rebuilt VM through
+cloud-init (`stacks/infra`) and is older than the playbook; run the playbook
+after a rebuild. Until 2026-12-29 the CI job shipped that directory, wrote
+its `docker-compose.yml` over the declared one on 2026-12-11, and the
+2026-12-26 reboot brought the stack up without `registry-ghcr-cloud`.
+
+## Request collapsing is the registry's job; nginx stores nothing
+
+When six nodes pull the same new image, the cache must fetch each blob from
+upstream once, not once per node. The registries are `registry:3.1.5`, which
+does that itself: the first miss for a blob in a repository downloads it,
+verifies its digest, stores it, and only then serves it; every concurrent miss
+for the same blob waits on that download and is then served from disk.
+
+nginx used to provide the collapsing with `proxy_cache_lock`, which works only
+with `proxy_cache`, so it kept a second copy of every blob in the
+`registry_nginx-cache` volume (up to 50 GB, 1.4-2.3 GB written a day, all
+read through the VM's 4 GB of page cache beside the registry's own copy).
+`registry:2.8.3` could not replace it: it started two upstream fetches per
+miss plus one per concurrent request, and streamed bytes before checking them.
+Measured on this VM on 2026-12-29 with five concurrent cold GETs of one 32 MB
+kyverno blob:
+
+| registry | answers | time | fetched from upstream |
+|---|---|---|---|
+| 2.8.3 | three 200, two 500 (ghcr.io 429 and 401 under the burst) | 64 s | 98 MB |
+| 3.1.5 | five 200 | 2.6 s | 32 MB |
+
+nginx now routes the five ports, guards the Cloud App paths on :5010 and
+serves `/healthz`. `proxy_buffering` is off, so a blob never spills to
+nginx's temp files either.
+
+The cost of verifying first: a client gets no byte of a cold blob until all
+of it is stored. Each registry may take `REGISTRY_PROXY_CACHEWRITETIMEOUT`
+(30m, set in `docker-compose.yml` for all six) to download and store one;
+the 3.1.5 default of 5m would cut off frigate's 2.85 GB layer, which took
+522 s on 2026-11-19. containerd cancels a pull after 5 minutes without
+progress, so a layer slower than that fails the first pull while the
+download carries on, and kubelet's retry gets it from disk.
+
+3.x reads its config from `/etc/distribution/config.yml` (2.x from
+`/etc/docker/registry/config.yml`), honours `proxy.ttl` (2.8.3 ignored it
+and always used 168h, so the quay and k8s configs now say 168h instead of 0,
+which 3.x reads as never expire), and trusts only the upstream's own token
+realm plus Docker Hub's. reg.kyverno.io issues tokens from
+`https://ghcr.io/token`, so `config-kyverno.yml` lists it in
+`proxy.trustedrealms`; without it every kyverno pull answers 401.
+
+## Expected 500s on :5010: private ghcr images
+
+`registry-ghcr` signs in to nothing, on purpose: a token that reads one
+private package of the account reads all of them, and the cache has no
+client authentication (`stacks/kyverno/modules/kyverno/ghcr-credentials.tf`
+keeps that token on an allowlist of namespaces). A private image such as
+`viktorbarzin/wealth` therefore answers 500 with `unauthorized` from
+ghcr.io for each blob and manifest by digest, and the node fetches it from
+ghcr.io with the pod's pull secret. It costs one round trip of about 160 ms
+per blob and the image is never cached. On 2026-12-26 to 12-29 this was
+about 930 requests a day, almost every 5xx the cache served once
+`registry-ghcr-cloud` was back. Cloud App images are the exception, through
+`registry-ghcr-cloud`.
 
 ## The node side is declared, and used to be the weak half
 
@@ -130,17 +205,17 @@ playbooks/registry-cache.yml --tags registry-unit` applies it alone. The
 full playbook also needs every key in `secret/registry-cache`, and on
 2026-12-23 only the two Docker Hub keys were there.
 
-A different failure on a cold multi-GB blob: containerd reports `failed
-commit on ref "layer-sha256:<A>": unexpected commit digest sha256:<B>,
-expected sha256:<A>`. The blob is not corrupt in the cache. The first
-fetch was still streaming from upstream when that stream broke, and
-`registry-nginx` logs it as `upstream prematurely closed connection` with
-a short byte count and `cache=MISS`. Kubelet's retry then gets the whole
-blob. Check with `docker logs registry-nginx --since 1h | grep <A>`. If a
-deployment's rollout wait cannot cover a cold pull plus one retry, give
-it `timeouts` (frigate's ~2.85 GB `-tensorrt` layer: 30m, infra#204) and a
-matching `progress_deadline_seconds`: the default 600 s Deployment deadline
-fires first otherwise, and the provider fails the apply on it (infra#264).
+A cold multi-GB blob can fail the first pull. With `registry:2.8.3` the
+stream broke mid-way and containerd reported `unexpected commit digest`;
+since 3.1.5 the registry verifies the blob before sending any of it, so the
+first pull instead waits without progress and containerd gives up after 5
+minutes, while the registry finishes the download. Kubelet's retry then gets
+the whole blob from disk. Check with `docker logs registry-<cache> --since
+1h | grep <digest>`. If a deployment's rollout wait cannot cover a cold pull
+plus one retry, give it `timeouts` (frigate's ~2.85 GB `-tensorrt` layer:
+30m, infra#204) and a matching `progress_deadline_seconds`: the default
+600 s Deployment deadline fires first otherwise, and the provider fails the
+apply on it (infra#264).
 
 ## DNS configuration
 
@@ -301,9 +376,49 @@ homelab metrics query 'up{job="registry-cache-host"}'
 homelab metrics query 'node_filesystem_avail_bytes{job="registry-cache-host",mountpoint="/"}'
 ```
 
+### How unused images leave the cache
+
+Each pull-through registry deletes a cached manifest or blob 168h
+(`proxy.ttl`) after it fetched it from upstream; a cache hit does not extend
+that, because the registry adds a schedule entry only when it fetches. Every
+night at 02:00 `registry-maintenance.sh` expires the manifests whose schedule
+entry the registry lost, then runs `garbage-collect` without `-m` on all six
+caches, which deletes the blobs that no remaining manifest references.
+
+- **Lost entries.** The registry keeps the schedule in memory and saves it to
+  `scheduler-state.json` every few seconds. If it stops while it cannot save
+  (a full disk), the entries since the last save are gone, and those
+  manifests keep themselves and their layers forever. `expire-unscheduled.py`
+  removes the revision link of each manifest older than `proxy.ttl` that has
+  no entry. That is the registry's own expiry action. A manifest fetched
+  within the TTL has a newer link, so the script never touches it.
+- **No `-m`.** `--delete-untagged` deletes every manifest that pods pull by
+  digest only, while they still pull it. The TTL removes those after 168h.
+- **Docker Hub's sweep fails until the next registry release.** `garbage-collect`
+  in 3.1.5 stops with `Path not found: .../library/hello-world/_layers` on a
+  repository that has a manifest but never had a layer (an image index
+  fetched alone). Upstream fixed it in distribution PR #5184 (merged
+  2026-12-27). Until then only Docker Hub's manifest bodies stay behind
+  (about 10 MB); the TTL still deletes its layers. Remove this note once the
+  registry runs a release containing distribution#5184, together with the
+  alert's exclusion of `garbage-collect-dockerhub` and the note at the image
+  pin in `docker-compose.yml`.
+
+**A failed run alerts.** The script ends by writing each step's result and
+its finish time to `/var/lib/prometheus/node-exporter/registry_maintenance.prom`,
+which node_exporter exports under `job="registry-cache-host"`.
+`RegistryMaintenanceStepFailed` fires for a step that failed in the last run
+and stays until a run where it succeeds. `RegistryMaintenanceNotRunning` fires
+when no run has finished in 26h, and `RegistryMaintenanceMetricMissing` when
+the file has been missing for 26h (rules in
+`stacks/monitoring/modules/monitoring/alert_rules/registry-cache.yaml`, tests
+in `tests/registry-maintenance-alerts.test.sh`). Read the run with
+`grep -E 'START|OK|FAIL' /var/log/registry-maintenance.log | tail -20` and
+`cat /var/lib/prometheus/node-exporter/registry_maintenance.prom`.
+
 ### Freeing disk with the cache's own expiry
 
-Each pull-through registry (`registry:2.8.3`, `proxy.ttl: 168h`) deletes a
+Each pull-through registry (`registry:3.1.5`, `proxy.ttl: 168h`) deletes a
 cached blob or manifest 7 days after it first fetched it, whether or not it
 is still used, and refetches it from upstream on the next request. The
 schedule is `/opt/registry/data/<cache>/scheduler-state.json`: one entry per
@@ -403,31 +518,20 @@ ssh root@10.0.20.10 '
 
 ## Auto-sync pipeline
 
-Changes to `modules/docker-registry/{docker-compose.yml, fix-broken-blobs.sh,
-cleanup-tags.sh, nginx_registry.conf, config-private.yml}` deploy
-automatically via `.woodpecker/registry-config-sync.yml`:
-
-- Fires on `push` to master touching any of those paths, or via `manual`
-  event (Woodpecker UI / API).
-- SCPs every managed file to `/opt/registry/` on `10.0.20.10`.
-- Bounces containers + nginx when a compose-visible file changed; leaves
-  them alone when only scripts changed (cron picks up automatically).
-- Runs a dry-run `fix-broken-blobs.sh` at the end to verify the registry
-  is still coherent.
+`.woodpecker/registry-config-sync.yml` runs `scripts/ci/registry-config-sync.sh`
+when a file in its `job_paths` changes on master (the hourly Scheduled run,
+or `homelab ci run`). The script diffs each file against `/opt/registry`,
+copies the changed ones beside their target and renames them into place,
+then restarts only what reads them: `docker compose up -d` for a compose
+change, a recreate of `registry-<x>` for its `config-<x>.yml`, and a
+restart of `registry-nginx` after either or after an nginx.conf change. It
+ends by waiting up to 2 minutes for every port's `/healthz` to answer 200,
+and fails otherwise.
 
 SSH credentials: Woodpecker repo-secret `registry_ssh_key` (ed25519,
 provisioned 2026-04-19). Public key at `/root/.ssh/authorized_keys` on
 `10.0.20.10`. Private key mirrored at `secret/woodpecker/registry_ssh_key`
 in Vault (subkeys `private_key` / `public_key` / `known_hosts_entry`).
-
-Manual override if you need to sync right now:
-
-```sh
-curl -sf -X POST \
-  -H "Authorization: Bearer $WOODPECKER_TOKEN" \
-  "https://ci.viktorbarzin.me/api/repos/1/pipelines" \
-  -d '{"branch":"master"}' | jq .number
-```
 
 ## Bouncing registry containers — the nginx DNS trap
 

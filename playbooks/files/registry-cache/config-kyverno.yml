@@ -33,4 +33,8 @@ health:
     threshold: 3
 proxy:
   remoteurl: https://reg.kyverno.io
+  # reg.kyverno.io's Bearer challenge names realm https://ghcr.io/token, and
+  # 3.1.x trusts only the upstream's own origin (and Docker Hub's) by default:
+  # without this every pull answered 401 in a scratch test on 2026-12-29.
+  trustedrealms: [https://ghcr.io]
   ttl: 168h

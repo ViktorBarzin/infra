@@ -392,18 +392,17 @@ kubectl get cluster -n dbaas
 kubectl cnpg promote pg-cluster-2 -n dbaas
 ```
 
-### PostgreSQL: CNPG Operator Leader Election
+### PostgreSQL: CNPG Operator Restarting With "leader election lost"
 
-**Now**: the operator runs one replica with no leader election (`--leader-elect=false` in the chart's `additionalArgs`, after the `--leader-elect` the chart hardcodes; the last value wins) and the Recreate strategy (`stacks/cnpg`, since 2026-12-29). There is no Lease to renew or to lose. With leader election the leader renewed the Lease `db9c8771.cnpg.io` every 2 s, about 0.49 etcd writes/s, and the controller has no flag for the retry period (1.30.x, 1.31.0 and main expose only `--leader-lease-duration` and `--leader-renew-deadline`).
+**Cause**: the operator holds a leader-election Lease and exits when it cannot renew it in time. With the upstream defaults (lease 15s, renew deadline 10s, so a 5s request timeout) a slow etcd write was enough: operator 1.30.1 restarted 67 times in its first 2d13h (2026-10-12 to 10-15), each one logging `Failed to renew lease ... context deadline exceeded`.
 
-**Cost**: the admission webhooks run in the operator pod, so a Cluster create or update fails while the pod moves: about 30 s on a drain, up to about 7 min when its node dies without a drain (node grace 100 s plus the 300 s eviction toleration). Running Postgres instances keep serving, and failover and reconciliation wait until the operator is back. From 2026-12-27 to 2026-12-29 the operator ran 2 replicas, one per node, so the standby kept the webhooks up while a node rebooted; a restore test had failed on 2026-12-26 while the single pod's node rebooted. Two replicas come back only with an upstream retry-period flag.
+**Fix in place**: `stacks/cnpg` passes `--leader-lease-duration=60` and `--leader-renew-deadline=45` through the chart's `additionalArgs` (2026-10-15), matching the control-plane tuning in `stacks/rbac/modules/rbac/leader-election-tuning.tf`. The retry period is not configurable in 1.30 and stays at 2s. Running Postgres instances keep serving while the operator restarts; failover and reconciliation wait until it is back.
 
-**History**: with leader election on the upstream defaults (lease 15 s, renew deadline 10 s, so a 5 s request timeout) a slow etcd write made the operator exit with `Failed to renew lease ... context deadline exceeded`: 67 restarts in 2d13h on 1.30.1 (2026-10-12 to 10-15). Lease 60 s and renew deadline 45 s fixed that until leader election was turned off.
+Since 2026-12-27 the operator runs 2 replicas, one per node (`topologySpreadConstraints` on `kubernetes.io/hostname`, `DoNotSchedule`). One holds the Lease `db9c8771.cnpg.io` and reconciles; both serve the admission webhooks, so a Cluster create or update still passes while one node reboots. A dead leader's Lease expires after up to 60 s before the standby takes over. The leader renews the Lease every 2 s, about 0.49 etcd writes/s, and the controller has no flag for that interval (1.30.x, 1.31.0, main). Viktor keeps the 2 replicas anyway (2026-12-29): failover must never wait for a single operator pod to move.
 
 ```bash
 kubectl -n cnpg-system get deploy cnpg-cloudnative-pg -o jsonpath='{.spec.template.spec.containers[0].args}'
-# stale since 2026-12-29: renewTime must not move
-kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.renewTime}'
+kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.holderIdentity}'
 homelab metrics query 'sum(increase(kube_pod_container_status_restarts_total{namespace="cnpg-system"}[24h]))'
 ```
 

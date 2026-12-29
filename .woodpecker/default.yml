@@ -305,7 +305,9 @@ steps:
           if [ -n "$MODULE_ROOTS" ]; then
             while :; do
               ADDED=""
-              for f in $(grep -rlE 'source[[:space:]]*=[[:space:]]*"\.\.?/' modules --include='*.tf' 2>/dev/null); do
+              # find, not grep --include: the infra-ci image's grep is BusyBox,
+              # which rejects --include (rc 2), and this loop then found nothing.
+              for f in $(find modules -name '*.tf' -type f -exec grep -lE 'source[[:space:]]*=[[:space:]]*"\.\.?/' {} +); do
                 caller=$(dirname "$f" | awk -F/ 'NF>=3 {print $1"/"$2"/"$3; next} {print}')
                 echo "$MODULE_ROOTS" | grep -qxF "$caller" && continue
                 for src in $(sed -nE 's/^[[:space:]]*source[[:space:]]*=[[:space:]]*"(\.\.?\/[^"]*)".*/\1/p' "$f"); do
@@ -350,7 +352,9 @@ steps:
           # comment naming the file does not trigger an apply.
           ROOT_FILES=$(cat .changed_files | grep -vE '^(stacks|modules)/' || true)
           for rf in $ROOT_FILES; do
-            grep -rlF --include='*.tf' "/../$rf\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
+            # find, not grep --include: BusyBox grep rejects --include, and with
+            # its error hidden this matched nothing from 2026-12-19 to 2026-12-29.
+            find stacks -name '*.tf' -type f -exec grep -lF "/../$rf\"" {} + | cut -d/ -f2 | sort -u | while read -r stack; do
               [ -f "stacks/$stack/terragrunt.hcl" ] || continue
               echo "  $rf is read by stacks/$stack"
               if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then

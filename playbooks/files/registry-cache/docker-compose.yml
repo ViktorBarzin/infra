@@ -2,18 +2,42 @@ networks:
   registry:
     driver: bridge
 
+# The six registry-* services share this environment.
+#
+# registry:3.1.5 fetches a cold blob once per repository, verifies its digest,
+# stores it, and only then serves it; concurrent misses for the same blob wait
+# on that one download. That is the request collapsing nginx's proxy_cache used
+# to provide, without nginx keeping a second copy of every blob (2.8.3 started
+# two upstream fetches per miss plus one per concurrent request, and streamed
+# unverified bytes). The catch: a client sees no byte until the whole blob is
+# stored, and the download is cut at `proxy.cachewritetimeout`, default 5m.
+# frigate's 2.85 GB -tensorrt layer took 522 s from ghcr.io on 2026-11-19, so
+# 30m, the same budget as frigate's rollout timeouts. Set here rather than in
+# the six config files because two of them are rendered from Vault by the
+# playbook, and this file reaches the VM through the registry-config-sync job.
+x-registry-environment: &registry-environment
+  REGISTRY_PROXY_CACHEWRITETIMEOUT: 30m
+
 services:
-  # registry:2 is pinned after the 2026-04-13 + 2026-04-19 orphan-index incidents.
-  # Floating tags were swapping to regressed versions between GC runs. Upgrade
-  # path: bump all registry-* services in lockstep and bounce via
-  # `systemctl restart docker-compose-registry.service`.
+  # Pinned, bumped in lockstep across all six registry-* services. 3.x reads its
+  # config from /etc/distribution/config.yml (2.x read /etc/docker/registry/),
+  # so the mount path moves with the image tag. Upgraded from 2.8.3 on
+  # 2026-12-29; the on-disk store and scheduler-state.json are unchanged.
+  #
+  # On the next bump: 3.1.5's garbage-collect stops on a repository that has a
+  # manifest but no _layers directory, so registry-dockerhub's nightly sweep
+  # fails, and alert_rules/registry-cache.yaml in stacks/monitoring leaves that
+  # one step out. distribution#5184 (merged 2026-12-27) fixes it. Once the
+  # registry runs a release containing distribution#5184, drop that exclusion
+  # and remove this note and the one in docs/runbooks/registry-vm.md.
   registry-dockerhub:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-dockerhub
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/dockerhub:/var/lib/registry
-      - /opt/registry/config-dockerhub.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-dockerhub.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     ports:
@@ -26,12 +50,13 @@ services:
       start_period: 10s
 
   registry-ghcr:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-ghcr
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/ghcr:/var/lib/registry
-      - /opt/registry/config-ghcr.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-ghcr.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     healthcheck:
@@ -48,12 +73,13 @@ services:
   # here (cloud backlog B36). nginx does not depend on it: it resolves this
   # name per request, so a bad token render cannot take down the other mirrors.
   registry-ghcr-cloud:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-ghcr-cloud
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/ghcr-cloud:/var/lib/registry
-      - /opt/registry/config-ghcr-cloud.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-ghcr-cloud.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     healthcheck:
@@ -64,12 +90,13 @@ services:
       start_period: 10s
 
   registry-quay:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-quay
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/quay:/var/lib/registry
-      - /opt/registry/config-quay.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-quay.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     healthcheck:
@@ -80,12 +107,13 @@ services:
       start_period: 10s
 
   registry-k8s:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-k8s
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/k8s:/var/lib/registry
-      - /opt/registry/config-k8s.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-k8s.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     healthcheck:
@@ -96,12 +124,13 @@ services:
       start_period: 10s
 
   registry-kyverno:
-    image: registry:2.8.3
+    image: registry:3.1.5
     container_name: registry-kyverno
     restart: always
+    environment: *registry-environment
     volumes:
       - /opt/registry/data/kyverno:/var/lib/registry
-      - /opt/registry/config-kyverno.yml:/etc/docker/registry/config.yml:ro
+      - /opt/registry/config-kyverno.yml:/etc/distribution/config.yml:ro
     networks:
       - registry
     healthcheck:
@@ -134,7 +163,6 @@ services:
     volumes:
       - /opt/registry/nginx.conf:/etc/nginx/nginx.conf:ro
       - /opt/registry/tls:/etc/nginx/tls:ro
-      - nginx-cache:/var/cache/nginx
     networks:
       - registry
     depends_on:
@@ -185,6 +213,3 @@ services:
     depends_on:
       registry-dockerhub:
         condition: service_healthy
-
-volumes:
-  nginx-cache:

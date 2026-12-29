@@ -265,7 +265,7 @@ The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog pow
 - **issue.queue**: Issues MUST wait in a file on the NAS and be filed on the first run where Forgejo answers. A run MUST stop filing at the first 401, 403 or 429 and log it.
 - **issue.token**: The Forgejo token MUST be limited to issues.
 - **issue.repeat**: The same failure on a later boot MUST add a comment to its open issue. When that issue is closed or deleted (Forgejo's own JSON 404), it MUST file a new one.
-- **issue.apps**: 30 min after "apps released", each Deployment or StatefulSet outside the `p-*` namespaces whose Ready replicas are fewer than its replicas MUST get one issue with its pod status and the command and Loki query that read its logs, under **issue.repeat**. It MUST carry no log lines: no pattern list catches every secret an app may log. The watchdog MUST NOT act on apps. Releasing them stays with `homelab restart auto` (spec 007).
+- **issue.apps**: 30 min after "apps released", each Deployment or StatefulSet outside the `p-*` namespaces whose Ready replicas are fewer than its replicas MUST get one issue with its pod status and the command and Loki query that read its logs, under **issue.repeat**. It MUST carry no log lines: no pattern list catches every secret an app may log. The watchdog MUST NOT act on apps. Releasing them stays with the Cold-start controller (spec 014).
 - **issue.apps-cap**: A boot MUST file at most 10 app issues. When more workloads are not Ready, it MUST file one more issue that lists the rest.
 - **issue.drill**: A drill's issues MUST have a title that starts with `[drill]` and no `broken` label, and the watchdog MUST close each one once it is filed.
 

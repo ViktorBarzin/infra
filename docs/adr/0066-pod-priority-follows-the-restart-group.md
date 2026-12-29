@@ -33,3 +33,7 @@ The cluster ranked services in three places. The namespace tier label set pod pr
 - CI can evict nice-to-have and guest pods, never a user-facing one.
 - The kubelet shutdown ladder keys on these numbers; 800,000 to 1,199,999 is one 90 s rung, so every database gets its grace whichever class it carries (`playbooks/k8s-node-tuning.yml`).
 - The namespace tier label still sets LimitRange and quota defaults. Retiring it is separate work.
+
+## Amendment, 2026-12-29: a ninth class, `critical-hub`
+
+ADR-0068 (spec 014 priority.hub) adds `critical-hub`, 1,100,000, preemption PreemptLowerPriority. The Cold-start controller sets the namespace annotation `cold-start.viktorbarzin.me/hub: "true"` on a critical namespace with 20 or more transitive dependents in the service graph, and removes it below 20. Both Kyverno priority policies give the pods of such a namespace `critical-hub` before any `-gpu` twin; 1,100,000 is above `critical-gpu` (1,050,000). On 2026-12-29 these were vault, authentik and dbaas. The rest of the decision stands: the group still decides first, and no workload sets its own class. 1,100,000 sits in the same 800,000 to 1,199,999 rung of the kubelet shutdown ladder as `critical`, so hub pods get the same grace.

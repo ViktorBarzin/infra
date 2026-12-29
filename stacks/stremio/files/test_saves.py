@@ -128,6 +128,8 @@ class FakeQB:
         self.torrents: dict[str, dict] = {}
         self.contents: dict[str, list[tuple[str, int]]] = {}
         self.calls: list[tuple[str, dict]] = []
+        self.url_hashes: dict[str, str] = {}  # .torrent URL -> the info hash inside
+        self.added_urls: list[str] = []
 
     def adopt(self, infohash, imdb, name, files):
         """A torrent added by hand before the saves database existed."""
@@ -157,7 +159,11 @@ class FakeQB:
             path, q = path.split("?", 1)
             query = dict(urllib.parse.parse_qsl(q))
         if path == "/torrents/add":
-            h = re.search(r"btih:([0-9a-f]{40})", form["urls"]).group(1)
+            if form["urls"].startswith("http"):
+                self.added_urls.append(form["urls"])
+                h = self.url_hashes[dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(form["urls"]).query))["link"]]
+            else:
+                h = re.search(r"btih:([0-9a-f]{40})", form["urls"]).group(1)
             if h in self.torrents:
                 return 409, "Conflict"
             files = self.contents.get(h, [("file.mkv", 100)])
@@ -181,6 +187,7 @@ class FakeQB:
             if "shareLimitAction" not in form or "shareLimitsMode" not in form:
                 return 400, "Missing required parameters: shareLimitAction, shareLimitsMode"  # qBittorrent 5.3
             self.torrents[form["hashes"]]["ratio_limit"] = form["ratioLimit"]
+            self.torrents[form["hashes"]]["seeding_time_limit"] = form["seedingTimeLimit"]
             return 200, ""
         if path == "/torrents/filePrio":
             t = self.torrents[form["hash"]]
@@ -199,12 +206,44 @@ class FakeQB:
         return 404, "Not Found"
 
 
+class FakeProwlarr:
+    """Prowlarr's API with the AlaBala indexer (id 67), answering by query text."""
+
+    def __init__(self):
+        self.results: dict[str, list] = {}
+        self.queries: list[str] = []
+
+    def handle(self, method, path, form, headers):
+        if headers.get("X-Api-Key") != "pkey":
+            return 401, {}
+        path, _, q = path.partition("?")
+        query = dict(urllib.parse.parse_qsl(q))
+        if path == "/api/v1/indexer":
+            return 200, [{"id": 34, "definitionName": "zamundalife", "enable": True},
+                         {"id": 67, "definitionName": "alabala-api", "enable": True}]
+        if path == "/api/v1/search" and query.get("indexerIds") == "67":
+            self.queries.append(query["query"])
+            return 200, self.results.get(query["query"], [])
+        return 404, {}
+
+
+def alabala(name, size, infohash, seeders=30, bg=True):
+    """A Prowlarr search result from AlaBala (shape of a 2026-12-29 response)."""
+    return {
+        "title": name + (" (BG audio)" if bg else ""), "size": size, "infoHash": infohash.upper(),
+        "seeders": seeders, "indexer": "AlaBala", "indexerId": 67, "protocol": "torrent",
+        "downloadUrl": f"http://prowlarr/67/download?apikey=pkey&link=L{infohash[:6]}&file={urllib.parse.quote(name)}",
+    }
+
+
 class FakeWeb:
     """fetch(method, url, form, headers): routes by base URL to a fake."""
 
     def __init__(self, root):
         self.aio, self.rd, self.qb = FakeAio(), FakeRD(), FakeQB(root)
+        self.prowlarr = FakeProwlarr()
         self.metas: dict[tuple[str, str], dict] = {}
+        self.bg_metas: dict[tuple[str, str], dict] = {}
         self.down: set[str] = set()
 
     def __call__(self, method, url, form=None, headers=None, timeout=60):
@@ -213,15 +252,16 @@ class FakeWeb:
             ("http://aio", self.aio),
             ("https://api.real-debrid.com/rest/1.0", self.rd),
             ("http://qb/api/v2", self.qb),
+            ("http://prowlarr", self.prowlarr),
         ):
             if url.startswith(base + "/"):
                 if base in self.down:
                     raise OSError("connection refused")
                 status, body = fake.handle(method, url[len(base):], form, headers)
                 return status, (body if isinstance(body, str) else json.dumps(body) if body is not None else "").encode()
-        m = re.match(r"^http://cinemeta/meta/(movie|series)/(tt\d+)\.json$", url)
+        m = re.match(r"^http://cinemeta(-bg)?/meta/(movie|series)/(tt\d+)\.json$", url)
         if m:
-            meta = self.metas.get((m.group(1), m.group(2)))
+            meta = (self.bg_metas if m.group(1) else self.metas).get((m.group(2), m.group(3)))
             return (200, json.dumps({"meta": meta}).encode()) if meta else (404, b"{}")
         raise AssertionError(f"unexpected URL {url}")
 
@@ -284,7 +324,7 @@ class Base(unittest.TestCase):
             qb_base="http://qb/api/v2",
             cinemeta_base="http://cinemeta",
             token=TOKEN,
-            **overrides,
+            **{"prowlarr_base": "http://prowlarr", "prowlarr_key": "pkey", "bg_meta_base": "http://cinemeta-bg", **overrides},
         )
         return saves.Saves(cfg, fetch=self.web, opener=self.open, clock=lambda: self.now, log=self.logs.append)
 
@@ -321,6 +361,102 @@ class Base(unittest.TestCase):
     def episode(self, n, res="1080p", size=1000, infohash=None, audio="Bulgarian", group="BULTOR"):
         name = f"Undercover 2011 s06e{n:02d} {res} WEB-DL BULGARIAN AVC AAC-{group}.mp4"
         return p2p(name, res, size, infohash or f"{n:040x}", name, audio)
+
+
+class AlaBalaTests(Base):
+    """AlaBala is a private tracker: every torrent from it is downloaded by
+    qBittorrent (never Real-Debrid) and seeded 72 hours or to ratio 1."""
+
+    E8 = "Под Прикритие.S06E08.1080p.HDTVRip.x265-DEViSE.mkv"
+
+    def setUp(self):
+        super().setUp()
+        self.web.bg_metas[("series", UNDERCOVER)] = {"name": "Под прикритие", "videos": []}
+        self.h = "d" * 40
+        row = alabala(self.E8, 2000, self.h)
+        self.web.prowlarr.results["Под прикритие S06E08"] = [row]
+        self.web.qb.url_hashes["Ldddddd"] = self.h
+        self.web.qb.contents[self.h] = [(self.E8, 2000)]
+        self.vid = f"{UNDERCOVER}:6:8"
+
+    def saved_by_emo(self):
+        # AIOStreams has only an English-audio copy; emo puts Bulgarian first.
+        self.web.aio.streams[("sofia", self.vid)] = [self.episode(8, audio="English", infohash=HASH_A)]
+        self.saves.tap("emo", "v", self.vid)
+        self.saves.run_cycle()
+
+    def test_a_bulgarian_copy_comes_from_alabala_through_qbittorrent(self):
+        self.saved_by_emo()
+        self.assertIn("Под прикритие S06E08", self.web.prowlarr.queries)
+        self.assertEqual(self.web.rd.calls, [])
+        added = self.web.qb.added_urls
+        self.assertEqual(len(added), 1)
+        self.assertIn("apikey=pkey", added[0])
+        t = self.web.qb.torrents[self.h]
+        self.assertEqual((t["category"], t["save_path"]), ("stremio", f"/downloads/stremio/{UNDERCOVER}"))
+        # The site's rule: seed 72 hours within a week, or to ratio 1.
+        self.assertEqual((t.get("ratio_limit"), t.get("seeding_time_limit")), ("1", "4320"))
+        self.web.qb.complete(self.h)
+        self.saves.run_cycle()
+        self.now += 180
+        self.assertEqual(self.saves.tap("emo", "v", self.vid)[0], "server")
+        # The database keeps no Prowlarr key.
+        dump = "\n".join(self.saves.db.iterdump())
+        self.assertNotIn("pkey", dump)
+
+    def test_alabala_is_not_asked_when_aiostreams_has_a_fitting_copy(self):
+        ep = self.episode(8, infohash=HASH_A)
+        self.web.aio.streams[(None, self.vid)] = [ep]
+        self.web.rd.files[HASH_A] = [(ep["behaviorHints"]["filename"], 1000)]
+        self.saves.tap("viktor", "v", self.vid)
+        self.saves.run_cycle()
+        self.assertEqual(self.web.prowlarr.queries, [])
+
+    def test_a_release_of_another_title_is_not_taken(self):
+        other = alabala("Тед Ласо.S06E08.1080p.WEB.mkv", 2000, "e" * 40)
+        self.web.prowlarr.results["Под прикритие S06E08"] = [other]
+        self.saves.tap("emo", "v", self.vid)
+        self.saves.run_cycle()
+        self.assertEqual(self.web.qb.added_urls, [])
+
+    def test_a_season_pack_is_not_taken(self):
+        # A pack owes seeding for every episode in it, so only single episodes come from AlaBala.
+        pack = alabala("Под Прикритие.S06.1080p.HDTVRip.x265-DEViSE", 20000, "f" * 40)
+        self.web.prowlarr.results["Под прикритие S06E08"] = [pack]
+        self.saves.tap("emo", "v", self.vid)
+        self.saves.run_cycle()
+        self.assertEqual(self.web.qb.added_urls, [])
+
+    def test_a_copy_is_kept_seeding_until_72_hours_or_ratio_1(self):
+        self.saved_by_emo()
+        self.web.qb.complete(self.h)
+        self.saves.run_cycle()
+        t = self.web.qb.torrents[self.h]
+        t.update({"ratio": 0.2, "seeding_time": 3600})
+        self.saves.tap("emo", "remove", self.vid)
+        self.saves.run_cycle()
+        self.assertIn(self.h, self.web.qb.torrents)
+        t["seeding_time"] = 72 * 3600
+        self.now += 72 * 3600
+        self.saves.run_cycle()
+        self.assertNotIn(self.h, self.web.qb.torrents)
+
+    def test_the_server_cap_does_not_delete_a_copy_still_owing_seed_time(self):
+        self.saved_by_emo()
+        self.web.qb.complete(self.h)
+        self.saves.run_cycle()
+        self.web.qb.torrents[self.h].update({"ratio": 0.0, "seeding_time": 60})
+        self.saves.close()
+        self.saves = self.make(cap_bytes=1000)
+        self.saves.run_cycle()
+        self.assertIn(self.h, self.web.qb.torrents)
+
+
+class WordsTests(unittest.TestCase):
+    def test_cyrillic_titles_match_by_their_words(self):
+        self.assertTrue(saves.title_matches("Под прикритие", "Под Прикритие.S06E08.1080p.mkv"))
+        self.assertFalse(saves.title_matches("Под прикритие", "Тед Ласо.S04E10.1080p.mkv"))
+        self.assertTrue(saves.title_matches("Amélie", "Amelie.2001.1080p.mkv"))
 
 
 class PickTests(unittest.TestCase):
@@ -581,12 +717,14 @@ class FollowTests(Base):
     def test_episode_lists_are_fetched_at_most_every_6_hours(self):
         # The episode list comes from a public addon (TMDB on elfhosted); a
         # follow must not ask it on every 5-minute cycle.
-        asked = []
+        asked, asked_bg = [], []
         web = self.web
 
         def counting(method, url, form=None, headers=None, timeout=60):
-            if "/meta/" in url:
+            if url.startswith("http://cinemeta/meta/"):
                 asked.append(url)
+            elif "/meta/" in url:
+                asked_bg.append(url)
             return web(method, url, form=form, headers=headers, timeout=timeout)
 
         self.saves.fetch = counting
@@ -598,6 +736,7 @@ class FollowTests(Base):
             self.saves.run_cycle()
             self.now += 5 * 60
         self.assertEqual(len(asked), 1)
+        self.assertLessEqual(len(asked_bg), 1)  # the Bulgarian title, for AlaBala, is cached the same way
         self.now += 6 * 3600
         self.saves.run_cycle()
         self.assertEqual(len(asked), 2)
@@ -815,6 +954,16 @@ class AdoptionTests(Base):
         self.saves.run_cycle()
         self.assertEqual(self.saves.count_copies(), 1)  # E1's copy went with its last saver
         self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:1")[0], "Save this episode")
+
+    def test_an_adopted_torrent_from_another_category_keeps_seeding(self):
+        # Private-tracker torrents put in a title's folder under their own
+        # category must seed on; the ratio-1 stop is only for this addon's own.
+        self.put(1)
+        self.web.qb.torrents[f"{1:040x}"]["category"] = "alabala"
+        self.saves.run_cycle()
+        self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:1")[0], "Save this episode")
+        self.assertEqual(self.saves.count_copies(), 1)
+        self.assertNotIn("/torrents/setShareLimits", [p for p, _ in self.web.qb.calls])
 
     def test_an_adopted_release_is_shared_with_a_saver_who_picks_it(self):
         self.put(1)

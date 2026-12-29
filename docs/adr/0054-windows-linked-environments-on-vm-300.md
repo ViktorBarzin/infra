@@ -16,3 +16,7 @@ Devvm agents get a Windows machine as a T3 **Linked environment**. Each devvm us
 
 - Win10 Pro shows one desktop at a time. GUI agents and the Viber relay share it through one console lock, and Emo has priority: no agent takes the screen while he has been active in the last 30 minutes.
 - Emo, Valia and Administrator are local admins on VM 300, so they can read the git tokens and Pool keys stored in each user's Windows profile.
+
+## Amendment, 2026-12-29: one desktop per session
+
+The Windows T3 servers moved with the machine to VM 301 (Windows Server 2025, same address). Server gives each RDP session its own desktop, so the console lock is now per session and an agent's screen take no longer waits on Emo unless it is his own session (`docs/architecture/t3-windows.md`, "The screen").

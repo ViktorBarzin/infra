@@ -1,7 +1,7 @@
 # Камери, NVR и домофон на комплекса Вермонт: инфраструктурата
 
-Тук е само това, което репото управлява за комплекса: мрежовия път, VM 300,
-архива на влизанията и наблюдението. Бележките за устройствата са в паметта на
+Тук е само това, което репото управлява за комплекса: мрежовия път, Windows машината
+(VM 301), архива на влизанията и наблюдението. Бележките за устройствата са в паметта на
 emo (tag `vermont-emo`) и в `ebarzin/vermont-device-configs`. Репото е
 публично, затова тук не се пише нищо за живущите.
 
@@ -35,7 +35,7 @@ playbook-ът рестартира само `backup-wan`. `camera_net_setup2.sh`
 ## Втори адрес на комплекса: 10.77.1.0/24
 
 `10.77.1.x` е устройството `192.168.1.x` в комплекса, на всички портове
-(NVR-ът е `10.77.1.150`). Ползват го VM 300 (iVMS-4200) и devvm. Клъстерът
+(NVR-ът е `10.77.1.150`). Ползват го Windows машината (VM 301, iVMS-4200) и devvm. Клъстерът
 стига само до `.111`–`.117` на порт 80 и до NVR-а `.150` на порт 81, за „Архив
 на влизанията".
 
@@ -44,7 +44,7 @@ flowchart LR
   D["devvm 10.0.10.10"] --> PF["OPNsense<br/>без NAT"]
   PF --> FL["Flint<br/>маршрут през rpi-sofia"]
   FL -->|"източник = devvm"| PI["rpi-sofia eth1<br/>верига VERMONT_NETMAP"]
-  V["VM 300 192.168.1.230"] --> PI
+  V["VM 301 192.168.1.230"] --> PI
   PI -->|"NETMAP в guestns"| C["комплекс 192.168.1.x"]
 ```
 
@@ -56,7 +56,7 @@ flowchart LR
 | rpi-sofia, host | `FORWARD -i eth1 -o veth-host -d 10.77.1.0/24 -j VERMONT_NETMAP` (първо); веригата пуска изброените източници, другите DROP | същият |
 | rpi-sofia, host | отговорите за devvm излизат по маршрута по подразбиране, Flint-а, който праща `10.0.0.0/8` към OPNsense (до 15.12.2026 имаше отделен маршрут през 192.168.1.2) | същият |
 | rpi-sofia, guestns | `nat PREROUTING -i veth-guest -d 10.77.1.0/24 -j NETMAP --to 192.168.1.0/24` (първо) | същият |
-| VM 300 | `route -p add 10.77.1.0 mask 255.255.255.0 192.168.1.10` | на ръка |
+| Windows машината (VM 301) | постоянен маршрут `10.77.1.0/24` през 192.168.1.10 | `playbooks/vm300.yml` |
 
 - Скриптът `/usr/local/sbin/vermont-netmap.sh start|stop|status` и
   `vermont-netmap.service` (After, Requires, PartOf на `camera-net.service`) са
@@ -72,18 +72,19 @@ flowchart LR
   проверяват само порта и `10.77.1.115:8000` би стигнал до NVR-а.
 - Копие на правилата: `/home/pi/netbackup-<дата>-ansible/` при всяко прилагане.
 
-## VM 300: iVMS-4200
+## Windows машината: iVMS-4200
 
-iVMS-4200 е на Windows VM 300 (`192.168.1.230`,
-`C:\Program Files (x86)\iVMS-4200 Site`), с RDP за Emil. iVMS в клъстера
+iVMS-4200 е на Windows машината (`192.168.1.230`,
+`C:\Program Files (x86)\iVMS-4200 Site`), с RDP за Emil: VM 301 (Windows
+Server) от 29.12.2026, преди това VM 300. iVMS в клъстера
 (ADR-0035) е спрян на 19.10.2026, защото две бази могат да пращат различни хора
 към едни и същи устройства; `stacks/ivms` е изтрит при `ec0ecbdd3`.
 
 - Super user: Vault `secret/emo/ivms-vm300-admin`.
 - Backup: базата на iVMS (`C:\Users\Public\iVMS-4200 Site\UserData`) влиза в
-  нощния restic backup на VM 300 (`docs/runbooks/vm300-restore.md`). Auto Backup
+  нощния restic backup на Windows машината (`docs/runbooks/vm300-restore.md`). Auto Backup
   на самия iVMS не работи: в `C:\ivms-backup` има само ръчен архив от 19.10.2026.
-  Restore („View") чете само тази папка. Преди голяма промяна: snapshot на VM 300.
+  Restore („View") чете само тази папка. Преди голяма промяна: snapshot на VM 301.
 - Спиране: `taskkill /f /im WatchDog.exe`, после `taskkill` без `/f` за сървърите.
 
 ## Архив на влизанията

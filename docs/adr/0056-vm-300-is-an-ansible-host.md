@@ -25,3 +25,7 @@ This reverses the October 2026 decision to leave VM 300 without backups (Viktor,
 - A restore needs restic and the repository key from Vault; the Synology cannot browse the repository.
 - Microinvest TRZ and SQL Server 2014 are not installed by the playbook; their databases are backed up.
 - iVMS-4200, Hikvision's LocalServiceComponents, BabyWare and Viber have no unattended install. On a rebuild the playbook stops and lists them as manual steps.
+
+## Amendment, 2026-12-29: the machine is VM 301
+
+VM 301, Windows Server 2025 with RD Session Host (`stacks/winsrv`), took over VM 300's network card, address and SSH host keys (`docs/plans/2026-12-26-vm300-to-server-2025.md`). The decision stands for the new machine: `playbooks/vm300.yml` manages it through the `vm300` inventory group, whose switches are in `playbooks/group_vars/vm300.yml`, and the backup goes to the same restic repository. Microinvest TRZ and SQL Server stayed on VM 300, which is stopped and kept as the fallback.

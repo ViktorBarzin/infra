@@ -170,10 +170,12 @@ variable "kube_config_path" {
 
 provider "kubernetes" {
   config_path = var.kube_config_path
-  # `homelab restart hold` and GoKubeDownscaler write these on namespaces and
-  # workloads during a host restart (ADR-0058). Without this, any apply in a
-  # hold would remove the replica records and the apps would not come back.
-  ignore_annotations = ["^downscaler/"]
+  # The Cold-start controller and GoKubeDownscaler write these on namespaces
+  # and workloads after a Cold start (ADR-0058, ADR-0068). Without this, any
+  # apply during a Hold would remove the replica records and the apps would
+  # not come back, and every apply would strip the hub annotation. Heredocs
+  # keep backslashes, so the generated regex is ^cold-start\.viktorbarzin\.me/.
+  ignore_annotations = ["^downscaler/", "^cold-start\\.viktorbarzin\\.me/"]
 }
 %{endif~}
 %{if contains(local.stack_providers, "helm")~}

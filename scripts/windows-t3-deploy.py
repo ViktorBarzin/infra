@@ -25,7 +25,7 @@ import argparse, json, os, subprocess, sys, time, urllib.error, urllib.parse, ur
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pve_guest import CTX, PVE_API, Guest, vault
 
-NODE, VMID = "pve", 300
+NODE, VMID = "pve", 301  # VM 301 took over from VM 300 on 2026-12-29
 ROOT = r"C:\ProgramData\t3-windows"
 
 ACCOUNTS = {
@@ -358,8 +358,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["setup", "link", "status", "before-restart", "after-restart"])
     ap.add_argument("--account", default="all", choices=["all", *ACCOUNTS])
-    # VM 301 is built side by side and takes over VM 300's address at the switch
-    # (docs/plans/2026-12-26-vm300-to-server-2025.md); --vmid 301 reaches it before.
+    # VM 300 is kept stopped as the fallback (docs/plans/2026-12-26-vm300-to-server-2025.md).
     ap.add_argument("--vmid", type=int, default=VMID)
     args = ap.parse_args()
     names = list(ACCOUNTS) if args.account == "all" else [args.account]

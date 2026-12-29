@@ -1,6 +1,6 @@
 ---
 name: lithophane
-description: Make a 3D-printed lithophane from a photo (Immich share link or image file) on the Sofia P2S. Builds the model with emo's proven settings, slices it, opens it in Bambu Studio on Windows VM 300 and starts the print when he says go.
+description: Make a 3D-printed lithophane from a photo (Immich share link or image file) on the Sofia P2S. Builds the model with emo's proven settings, slices it, opens it in Bambu Studio on the shared Windows machine and starts the print when he says go.
 ---
 
 # Lithophane from a photo
@@ -49,9 +49,9 @@ The script port-forwards to the `bambu-studio-api` sidecar in the `bambuddy` pod
 
 Check the plate with the printer camera: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header, and read the image. If the plate is visibly empty, go on without asking. Ask Viktor only if something is on the plate or the image is too dark or unclear to tell.
 
-## 5. Open it on VM 300
+## 5. Open it on the Windows machine
 
-Bambu Studio runs in wizard's Windows session on VM 300, signed in to emo's Bambu account, and prints through the Bambu cloud. Bambuddy cannot start prints on this printer.
+Bambu Studio runs in wizard's Windows session on the shared Windows machine (VM 301 at 192.168.1.230 since 2026-12-29), signed in to emo's Bambu account, and prints through the Bambu cloud. Bambuddy cannot start prints on this printer.
 
 ```sh
 ssh wizard@192.168.1.230 'New-Item -ItemType Directory -Force $env:USERPROFILE\Downloads\lithophane | Out-Null'
@@ -60,7 +60,7 @@ scp $S/out/lithophane.gcode.3mf wizard@192.168.1.230:Downloads/lithophane/
 
 Take the screen with the `vm300-windows` MCP server's own `PowerShell` tool: `powershell -NoProfile -File C:\ProgramData\t3-windows\console.ps1 take -Owner wizard -WaitSeconds 60`. Exit code 2 means the screen is busy: stop and tell Viktor. From here on, every path out of this step and the next ends with the same command and `release`, also after a failure.
 
-Open the file in a fresh Bambu Studio: `Get-Process bambu-studio -EA 0 | Stop-Process -Force` through the same `PowerShell` tool, then the `App` tool with `mode=launch_executable`, `executable=C:\Program Files\Bambu Studio\bambu-studio.exe` and the file `C:\Users\wizard\Downloads\lithophane\lithophane.gcode.3mf` as the argument. VM 300 has no GPU, so Bambu Studio draws with the Mesa `opengl32.dll` it ships: loading takes about 2 minutes, and the window reads as not responding while it works. Wait until `(Get-Process bambu-studio).Responding` is `True` and a Screenshot shows the plate. Close any popup (Parameter recommendation, configuration update) with its X or OK. Done when the Prepare tab shows printer **Bambu Lab P2S** and process **Lithophane 0.12mm @BBL P2S**. If the avatar at the top of the Home tab reads **Login/Register** instead of **Ebarzin**, the sign-in is gone: release the screen and ask Viktor, since a new sign-in needs a code from emo's email.
+Open the file in a fresh Bambu Studio: `Get-Process bambu-studio -EA 0 | Stop-Process -Force` through the same `PowerShell` tool, then the `App` tool with `mode=launch_executable`, `executable=C:\Program Files\Bambu Studio\bambu-studio.exe` and the file `C:\Users\wizard\Downloads\lithophane\lithophane.gcode.3mf` as the argument. The machine has no GPU, so Bambu Studio draws with the Mesa `opengl32.dll` it ships: loading takes about 2 minutes, and the window reads as not responding while it works. Wait until `(Get-Process bambu-studio).Responding` is `True` and a Screenshot shows the plate. Close any popup (Parameter recommendation, configuration update) with its X or OK. Done when the Prepare tab shows printer **Bambu Lab P2S** and process **Lithophane 0.12mm @BBL P2S**. If the avatar at the top of the Home tab reads **Login/Register** instead of **Ebarzin**, the sign-in is gone: release the screen and ask Viktor, since a new sign-in needs a code from emo's email.
 
 ## 6. Start the print when Viktor says go
 
@@ -74,10 +74,10 @@ Start only on Viktor's word in the current conversation. The screen is 1280 x 80
 
 Tell Viktor the finish time: `remaining_time` in minutes from the status.
 
-If VM 300 is down, open the file on Viktor's Mac instead (`scp` it to `mac:Downloads/`, then `ssh mac 'open -a BambuStudio ~/Downloads/lithophane.gcode.3mf'`) and ask him to press **Print plate**, then **Send**.
+If the Windows machine is down, open the file on Viktor's Mac instead (`scp` it to `mac:Downloads/`, then `ssh mac 'open -a BambuStudio ~/Downloads/lithophane.gcode.3mf'`) and ask him to press **Print plate**, then **Send**.
 
 ## 7. Clean up
 
-Once the print is running, remove `C:\Users\wizard\Downloads\lithophane` on VM 300 (`ssh wizard@192.168.1.230 'Remove-Item -Recurse $env:USERPROFILE\Downloads\lithophane'`) and `$S` here. Leave Bambu Studio open. Nothing needs to stay in Bambuddy.
+Once the print is running, remove `C:\Users\wizard\Downloads\lithophane` on the Windows machine (`ssh wizard@192.168.1.230 'Remove-Item -Recurse $env:USERPROFILE\Downloads\lithophane'`) and `$S` here. Leave Bambu Studio open. Nothing needs to stay in Bambuddy.
 
 When it is done: break off the brim, and look through the smooth side with a lamp or window behind it.

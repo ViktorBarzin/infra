@@ -44,12 +44,12 @@ type vm300Machine struct {
 }
 
 // vm300Machines is configuration, not detection: which Windows answers at each
-// address. VM 301 takes over 192.168.1.230 at the switch
-// (docs/plans/2026-12-26-vm300-to-server-2025.md, step 13). Then its row reads
-// {"VM 301", "192.168.1.230", true} and the 10.0.10.100 row goes.
+// address. VM 301 (Windows Server) took over 192.168.1.230 from VM 300
+// (Windows 10) on 2026-12-29 (docs/plans/2026-12-26-vm300-to-server-2025.md).
+// The one-desktop behaviour stays for the plan's Rollback, which gives the
+// address back to VM 300: its row then reads {"VM 300", "192.168.1.230", false}.
 var vm300Machines = map[string]vm300Machine{
-	"192.168.1.230": {name: "VM 300", host: "192.168.1.230"},
-	"10.0.10.100":   {name: "VM 301", host: "10.0.10.100", ownDesktops: true},
+	"192.168.1.230": {name: "VM 301", host: "192.168.1.230", ownDesktops: true},
 }
 
 func vm300MachineFor(host string) (vm300Machine, error) {

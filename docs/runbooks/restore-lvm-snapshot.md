@@ -18,7 +18,7 @@ Last updated: 2026-12-26
 
 - **Daily snapshots**: step 4 of the nightly backup chain (`nightly-chain.timer`, 00:00 UTC; `docs/architecture/backup-dr.md`)
 - **Retention**: 3 days (older snapshots automatically pruned)
-- **Coverage**: All proxmox-lvm PVCs except `dbaas` and `monitoring` namespaces, in the `pve` and `sas` volume groups
+- **Coverage**: All proxmox-lvm PVCs in the `pve` and `sas` volume groups except the `dbaas` and `monitoring` namespaces, the rebuildable caches in `LVM_SNAP_EXCLUDE_PVC_RE`, and, since 2026-12-29, the 13 volumes `scripts/pvc-backup-policy.sh` lists with snapshot `no` (restore those from their own backups, `restore-pvc-from-backup.md`). `lvm-pvc-snapshot selection` on the host shows which volumes a run snapshots and why it leaves one out.
 - **Inactive after a boot**: since 2026-12-26 snapshots have autoactivation off, so the host does not activate them at boot (spec 008). A snapshot is active from its creation until the next host boot, then inactive. `lvm-pvc-snapshot restore` activates the snapshot it restores; a manual restore must do it by hand (below). The `lv_active` column of `lvs` shows which are active.
 
 **If you need data older than 3 days**, see "Alternative: Restore from sda Backup" below.

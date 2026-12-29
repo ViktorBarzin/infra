@@ -14,15 +14,15 @@ _cluster_healthy() {
     [ "$(jq -r '.status.readyInstances == .spec.instances' <<<"$j")" = true ]
 }
 
-# The operator runs without leader election (stacks/cnpg, one replica), so
-# nothing renews its old Lease. A renewal means a chart change put
-# --leader-elect back last on the command line.
-_no_leader_lease() {
-  local t
-  t=$(kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.renewTime}' 2>/dev/null)
-  [ -z "$t" ] && { echo "no lease"; return 0; }
-  echo "lease db9c8771.cnpg.io renewed $(age_seconds "$t")s ago"
-  [ "$(age_seconds "$t")" -gt 120 ]
+# Two replicas with leader election (stacks/cnpg): one pod holds the Lease
+# and renews it every 2 s. A stale Lease means leader election is off.
+_leader_holds_lease() {
+  local h t
+  h=$(kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.holderIdentity}')
+  t=$(kubectl -n cnpg-system get lease db9c8771.cnpg.io -o jsonpath='{.spec.renewTime}')
+  [ -n "$h" ] && [ -n "$t" ] || { echo "no holder or renew time"; return 1; }
+  echo "holder=${h%%_*} renewed $(age_seconds "$t")s ago"
+  [ "$(age_seconds "$t")" -lt 60 ]
 }
 
 _webhook_validates() {
@@ -32,7 +32,7 @@ _webhook_validates() {
 
 verify_component() {
   check "operator converged" retry 300 10 workload_ready cnpg-system deployment/cnpg-cloudnative-pg
-  check "operator renews no leader-election Lease" retry 300 30 _no_leader_lease
+  check "an operator pod holds and renews the leader Lease" retry 180 10 _leader_holds_lease
   check "pg-cluster-v18 healthy with every instance ready" retry 900 30 _cluster_healthy
   check "every instance's metrics exporter is up" expect_prom 'min(cnpg_collector_up{cluster="pg-cluster-v18"})' -eq 1
   check "primary streams to every replica" expect_prom 'max(cnpg_pg_replication_streaming_replicas{cnpg_cluster="pg-cluster-v18",cnpg_role="primary"}) - (count(cnpg_collector_up{cluster="pg-cluster-v18"}) - 1)' -eq 0
