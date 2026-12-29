@@ -63,7 +63,7 @@ For each namespace labelled `restart-group` `2-user-facing` or `3-nice-to-have` 
 1. sets `downscaler/force-downtime: "until <Cold start + 90 min, RFC 3339 UTC>"` on the namespace;
 2. then, with one patch per workload, scales each Deployment and StatefulSet above 0 to 0 and writes `downscaler/original-replicas: "<count>"`, and suspends each unsuspended CronJob and writes `downscaler/original-replicas: "false"`, the operator's own record formats.
 
-The annotation goes first. A record on a workload in a namespace that is not held would make the operator scale it straight back up. A workload already at 0 with no record, such as a Sablier app that is parked, is left alone, so the Release leaves it parked. Critical and unlabelled namespaces, `p-*` included, are never held (group.implicit). DaemonSets are never held.
+The annotation goes first. A record on a workload in a namespace that is not held would make the operator scale it straight back up. A workload already at 0 with no record, such as a Sablier app that is parked, is left alone, so the Release leaves it parked. Critical and unlabelled namespaces are never held (group.implicit). Cloud's `p-*` namespaces carry `restart-group=3-nice-to-have`, but the controller skips them by name (hold.cloud): GoKubeDownscaler runs with `excludedNamespaces` `^p-`, so it would never restore a held Project, and Cloud's admission policy refuses an edge or oauth2-proxy Deployment at 0. DaemonSets are never held.
 
 Pods of groups 2 and 3 that started before the Hold stop when it lands. A planned restart therefore needs no command before the shutdown.
 

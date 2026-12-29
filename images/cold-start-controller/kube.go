@@ -44,7 +44,7 @@ func listNamespaces(ctx context.Context, kube kubernetes.Interface) (map[string]
 const cloudPrefix = "p-"
 
 // heldTargets is every namespace labelled 2-user-facing or 3-nice-to-have,
-// never a critical, unlabelled or Cloud (p-*) one (hold.targets).
+// never a critical, unlabelled or Cloud (p-*) one (hold.targets, hold.cloud).
 func heldTargets(nss map[string]nsInfo) map[string]string {
 	out := map[string]string{}
 	for name, ns := range nss {
