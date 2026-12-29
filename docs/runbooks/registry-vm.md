@@ -376,6 +376,37 @@ homelab metrics query 'up{job="registry-cache-host"}'
 homelab metrics query 'node_filesystem_avail_bytes{job="registry-cache-host",mountpoint="/"}'
 ```
 
+### How unused images leave the cache
+
+Each pull-through registry deletes a cached manifest or blob 168h
+(`proxy.ttl`) after it fetched it from upstream; a cache hit does not extend
+that, because the registry adds a schedule entry only when it fetches. Every
+night at 02:00 `registry-maintenance.sh` expires the manifests whose schedule
+entry the registry lost, then runs `garbage-collect` without `-m` on all six
+caches, which deletes the blobs that no remaining manifest references.
+
+- **Lost entries.** The registry keeps the schedule in memory and saves it to
+  `scheduler-state.json` every few seconds. If it stops while it cannot save
+  (a full disk), the entries since the last save are gone, and those
+  manifests keep themselves and their layers forever. `expire-unscheduled.py`
+  removes the revision link of each manifest older than `proxy.ttl` that has
+  no entry. That is the registry's own expiry action. A manifest fetched
+  within the TTL has a newer link, so the script never touches it.
+- **Tags.** `cleanup-tags.sh` keeps the newest 10 tags per repository. A
+  `garbage-collect` without `-m` keeps nothing because of a tag, so this step
+  frees no space by itself.
+- **No `-m`.** `--delete-untagged` deletes every manifest that pods pull by
+  digest only, while they still pull it. The TTL removes those after 168h.
+- **Docker Hub's sweep fails until the next registry release.** `garbage-collect`
+  in 3.1.5 stops with `Path not found: .../library/hello-world/_layers` on a
+  repository that has a manifest but never had a layer (an image index
+  fetched alone). Upstream fixed it in distribution PR #5184 (merged
+  2026-12-27). Bump the pin to the first release that has it. Until then only
+  Docker Hub's manifest bodies stay behind (about 10 MB); the TTL still
+  deletes its layers.
+
+Check a night's run with `grep -E 'OK|FAIL' /var/log/registry-maintenance.log | tail -20`.
+
 ### Freeing disk with the cache's own expiry
 
 Each pull-through registry (`registry:3.1.5`, `proxy.ttl: 168h`) deletes a

@@ -439,6 +439,7 @@
         mode: "0755"
       loop:
         - cleanup-tags.sh
+        - expire-unscheduled.py
         - fix-broken-blobs.sh
         - registry-maintenance.sh
 

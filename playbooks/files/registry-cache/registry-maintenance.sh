@@ -13,17 +13,19 @@
 #
 # THE ORDER IS THE POINT
 # ----------------------
-#   1. cleanup-tags.sh      deletes old TAG LINKS from the filesystem
-#   2. garbage-collect      reclaims the blobs those links referenced
-#   3. fix-broken-blobs.sh  finds layer links whose blob step 2 removed
-#   4. docker restart       clears the in-memory blob-descriptor cache
+#   1. cleanup-tags.sh        deletes old TAG LINKS from the filesystem
+#   2. expire-unscheduled.py  expires cached manifests the registry lost the
+#                             expiry for, so step 3 can reclaim their layers
+#   3. garbage-collect        deletes the blobs no manifest references
+#   4. fix-broken-blobs.sh    finds layer links whose blob step 3 removed
+#   5. docker restart         clears the in-memory blob-descriptor cache
 #
 # Before this, cleanup-tags.sh ran daily at 02:00 and garbage-collect ran only on
 # Sunday, so Monday to Saturday the references went and the blobs stayed. That is
 # the whole reason the disk filled: the daily job removed the only thing pointing
 # at the bytes without ever removing the bytes.
 #
-# Steps 3 and 4 must stay strictly AFTER step 2, and must run even if step 2
+# Steps 4 and 5 must stay strictly AFTER step 3, and must run even if step 3
 # fails. The existing crontab's own comment records why: without the restart
 # "the registry serves 200 with 0 bytes for blobs that were GC-ed (stale inmemory
 # cache)", and containerd reports that as "unexpected EOF". So this script does
@@ -36,13 +38,24 @@
 # with pushes. These are pull-through caches, so no client pushes — but the proxy
 # itself writes blobs as it fetches them from upstream, which is the same race. A
 # pull landing mid-GC can lose a blob. 02:00 local is the quietest window, and
-# steps 3 and 4 are the existing mitigation. The stronger option, not taken here,
+# steps 4 and 5 are the existing mitigation. The stronger option, not taken here,
 # is flipping `maintenance.readonly.enabled: true` in each config, restarting,
 # GC-ing, flipping back and restarting again: it removes the race and costs two
 # extra restarts plus a read-only window on every cluster image pull.
 #
-# `--delete-untagged` is deliberately NOT passed. On a pull-through cache many
-# manifests are referenced only by digest, and that flag would remove them.
+# HOW UNUSED IMAGES GO
+# --------------------
+# Each registry deletes a cached manifest or blob proxy.ttl (168h) after it
+# fetched it from upstream; a cache hit does not extend that. Step 2 covers the
+# manifests whose expiry the registry lost. garbage-collect then deletes what no
+# remaining manifest references: the manifest bodies the expiry leaves behind
+# and the layers of expired manifests. Tags keep nothing in that sweep, so step 1
+# frees no space by itself.
+#
+# `--delete-untagged` (`-m`) is deliberately NOT passed. On a pull-through cache
+# many manifests are referenced only by digest, and that flag would delete them
+# while pods still pull them. The expiry above removes them once they are 168h
+# old, so the flag would add nothing but early deletions.
 #
 # registry-private is absent from every step. It was decommissioned 2026-05-07,
 # and two of the old crontab lines still named it, so `docker exec
@@ -54,7 +67,7 @@ set -uo pipefail
 LOG=/var/log/registry-maintenance.log
 LOCK=/var/lock/registry-maintenance.lock
 KEEP_TAGS=10
-GC_CONTAINERS=(registry-dockerhub registry-ghcr registry-ghcr-cloud)
+GC_CONTAINERS=(registry-dockerhub registry-ghcr registry-ghcr-cloud registry-quay registry-k8s registry-kyverno)
 RESTART_CONTAINERS=(registry-dockerhub registry-ghcr registry-ghcr-cloud)
 
 log() { printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
@@ -88,9 +101,12 @@ df -h / | tail -1
 step "cleanup-tags (keep $KEEP_TAGS per repo)" \
     python3 /opt/registry/cleanup-tags.sh "$KEEP_TAGS"
 
+step "expire-unscheduled" \
+    python3 /opt/registry/expire-unscheduled.py "${GC_CONTAINERS[@]#registry-}"
+
 for c in "${GC_CONTAINERS[@]}"; do
     step "garbage-collect $c" \
-        /usr/bin/docker exec "$c" registry garbage-collect -m /etc/distribution/config.yml
+        /usr/bin/docker exec "$c" registry garbage-collect /etc/distribution/config.yml
 done
 
 step "fix-broken-blobs" \
