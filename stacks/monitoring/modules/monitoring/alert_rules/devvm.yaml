@@ -452,6 +452,25 @@ groups:
         annotations:
           summary: "The devvm /tmp size metric has not been written in 3h"
           description: "Without it DevvmTmpEntryLarge cannot fire, and the hourly /tmp sweep is likely failing too, since the metric is its ExecStartPost. Check on the devvm: systemctl status tmpfiles-clean-tmp.timer tmpfiles-clean-tmp.service; journalctl -u tmpfiles-clean-tmp.service -n 30."
+      - alert: DevvmTmpFull
+        # /tmp as a whole, which nothing watched before infra#375: on
+        # 2026-12-29 the 8G tmpfs sat under 1 GB free for 7 hours and
+        # reached 25 MB, failing a devvm.yml apply with ENOSPC, while
+        # DevvmTmpEntryLarge stayed quiet because no single entry was over
+        # 500 MB (thousands of small session scratch entries, each under
+        # the 25h age). Under 10% free (about 800 MB) at a 10m step was true
+        # for 7h on 12-29, about 2h on 12-27, 1.5h on 12-23 and 20m on
+        # 12-22, and never in the 3 weeks before. for: 15m drops a build's
+        # passing spike.
+        expr: |
+          node_filesystem_avail_bytes{job="devvm", mountpoint="/tmp"}
+            / node_filesystem_size_bytes{job="devvm", mountpoint="/tmp"} < 0.10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm /tmp has {{ $value | humanizePercentage }} free"
+          description: "/tmp on the devvm is a shared 8G tmpfs. When it fills, every session there fails in ways that do not mention the disk: ENOSPC in ansible, vitest saying 'no tests', the Bash tool losing command output. Census on the devvm (sudo, and never a shell loop over every entry): ls -1U /tmp | wc -l; sudo du -xsh /tmp/* 2>/dev/null | sort -h | tail -20. Remove only your own stale scratch, or ask its owner. Sessions that need more scratch can set TMPDIR to a path under $HOME. Aging rules: playbooks/files/devvm/tmpfiles-tmp.conf (25h) and tmpfiles-build-caches.conf."
       # scripts/devvm-drift-check runs devvm.yml --check --diff from
       # origin/master daily at 05:30 UTC (devvm-drift-check.timer) and pushes
       # these gauges. Added 2026-12-29: an expired apt key had failed every
