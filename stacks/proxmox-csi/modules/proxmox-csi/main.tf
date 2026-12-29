@@ -130,10 +130,21 @@ resource "helm_release" "proxmox_csi" {
           "resize.topolvm.io/enabled" = "true"
         }
       },
+      # Regenerable caches on the SAS pool (buildkitd, Renovate). Unencrypted,
+      # so freed blocks can reach the thin pool: qemu discard=on passes the
+      # guest's TRIM to LVM, and the ext4 discard mount option sends it as
+      # files are deleted. Without discard, a thin LV keeps every block it
+      # ever wrote: buildkitd's GC holds 40 GB of files, yet its LV on the
+      # old Retain class `proxmox-lvm-sas` (no discard) reached 55.6 GB and
+      # took sas/data to 88% on 2026-12-29. Delete, because a cache is safe
+      # to lose and a Retain class leaves its LV behind.
+      # Encrypted classes cannot gain this from qemu alone: proxmox-csi
+      # v0.23.0 opens LUKS2 without --allow-discards and the headers carry
+      # no allow-discards flag, so dm-crypt drops the TRIM.
       {
-        name                 = "proxmox-lvm-sas"
+        name                 = "proxmox-lvm-sas-cache"
         storage              = "sas-lvm"
-        reclaimPolicy        = "Retain"
+        reclaimPolicy        = "Delete"
         fstype               = "ext4"
         ssd                  = false
         cache                = "none"
@@ -142,6 +153,10 @@ resource "helm_release" "proxmox_csi" {
         annotations = {
           "resize.topolvm.io/enabled" = "true"
         }
+        extraParameters = {
+          discard = "on"
+        }
+        mountOptions = ["discard"]
       },
       {
         name                 = "proxmox-lvm-encrypted-sas"

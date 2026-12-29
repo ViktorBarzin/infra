@@ -16,7 +16,7 @@ Design: `docs/plans/2026-10-09-software-currency-design.md` ("Phase 3"). Decisio
 | Kill switch | `variable "suspended"` in `stacks/renovate/main.tf`, default `false` since 2026-10-11 (set `true` to scale the Deployment to 0) |
 | Bot token | Vault `secret/renovate`, property `forgejo_token`, delivered by the `renovate-env` ExternalSecret |
 | GitHub token (release notes, API rate limit) | Vault `secret/viktor`, property `ghcr_pull_token` (classic PAT, `read:packages` scope only) |
-| Cache (repo clone, lookup cache) | PVC `renovate/renovate-cache`, `proxmox-lvm-sas`, 5Gi with autoresize to 20Gi, no backup (rebuilt by the next run); the pod keeps it mounted, so its page cache stays warm between runs |
+| Cache (repo clone, lookup cache) | PVC `renovate/renovate-cache`, `proxmox-lvm-sas-cache` (reclaim Delete, discard on), 5Gi with autoresize to 20Gi, no backup (rebuilt by the next run); the pod keeps it mounted, so its page cache stays warm between runs |
 
 ## How a run works
 
