@@ -244,6 +244,15 @@ resource "helm_release" "nextcloud" {
   ]
   timeout    = 6000
   depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret, kubernetes_config_map.office_hosts_app]
+
+  lifecycle {
+    # An image volume that cannot be pulled keeps the new pod from starting,
+    # and Recreate has already stopped the old one. Fail the plan instead.
+    precondition {
+      condition     = can(regex("@sha256:[0-9a-f]{64}$", local.connector_image)) && !endswith(local.connector_image, "@sha256:${join("", [for i in range(64) : "0"])}")
+      error_message = "local.connector_image needs the real digest of a pushed ghcr.io/viktorbarzin/eurooffice-nextcloud build, not a placeholder."
+    }
+  }
 }
 
 resource "kubernetes_config_map" "apache_tuning" {
