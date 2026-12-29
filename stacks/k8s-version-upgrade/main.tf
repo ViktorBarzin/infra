@@ -61,9 +61,12 @@ variable "report_schedule" {
   default = "7 6 * * 1"
 }
 
-# Mirrors `local.image_tag` in stacks/claude-agent-service/main.tf — bump
-# in lockstep with claude-agent-service rebuilds. The image ships kubectl,
-# ssh-client, curl, jq, envsubst — everything the upgrade Jobs need.
+# Mirrors `local.image_tag` in stacks/claude-agent-service/main.tf. The image
+# ships kubectl, ssh-client, curl, jq, envsubst: everything the upgrade Jobs
+# need. Terraform creates the two CronJobs with this tag; after that the
+# claude-agent-service deploy sets each new build's tag on them
+# (CI_SETS_IMAGE). The chain Jobs that k8s-version-check spawns take theirs
+# from the IMAGE env var, which stays on this tag.
 variable "image_tag" {
   type    = string
   default = "latest"
@@ -677,8 +680,10 @@ resource "kubernetes_cron_job_v1" "k8s_version_check" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: claude-agent-service/.woodpecker/deploy.yml
+    ]
   }
 }
 
@@ -769,8 +774,10 @@ resource "kubernetes_cron_job_v1" "k8s_upgrade_nightly_report" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: claude-agent-service/.woodpecker/deploy.yml
+    ]
   }
 }
 

@@ -13,7 +13,7 @@ locals {
   # ViktorBarzin/payslip-ingest GitHub repo -> GHA builds + pushes
   # ghcr.io/viktorbarzin/payslip-ingest. The running Deployment tag is set via
   # `kubectl set image` by the Woodpecker deploy pipeline (image is
-  # CI_SETS_IMAGE below); the CronJob tracks :latest with pull policy Always.
+  # CI_SETS_IMAGE below), and on the two CronJobs that run this image.
   # (Re-applied 2026-06-13: infra pipeline 148 — a restart of the auto-killed
   # 146 — diffed in reverse and re-applied this stack from a pre-migration
   # tree, stripping the ghcr config above. This touch re-asserts it.)
@@ -416,13 +416,9 @@ resource "kubernetes_cron_job_v1" "actualbudget_payroll_sync" {
               name = "ghcr-credentials"
             }
             container {
-              name  = "sync"
-              image = local.image
-              # Fleet convention for owned-app CronJobs (ADR-0002): track
-              # :latest and re-pull on every run. Replaces the dead SHA pin
-              # (:4f70681d) on the decommissioned Forgejo image path.
-              image_pull_policy = "Always"
-              command           = ["python", "-m", "payslip_ingest", "sync-meta-deposits"]
+              name    = "sync"
+              image   = local.image
+              command = ["python", "-m", "payslip_ingest", "sync-meta-deposits"]
 
               env_from {
                 secret_ref {
@@ -457,8 +453,10 @@ resource "kubernetes_cron_job_v1" "actualbudget_payroll_sync" {
   }
 
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: payslip-ingest .woodpecker/deploy.yml
+    ]
   }
 
   depends_on = [
@@ -510,10 +508,9 @@ resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
               name = "ghcr-credentials"
             }
             container {
-              name              = "sync"
-              image             = local.image
-              image_pull_policy = "Always"
-              command           = ["python", "-m", "payslip_ingest", "sync-inflation"]
+              name    = "sync"
+              image   = local.image
+              command = ["python", "-m", "payslip_ingest", "sync-inflation"]
 
               # The database only: the run needs no Paperless or Claude token.
               env_from {
@@ -539,8 +536,10 @@ resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
   }
 
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: payslip-ingest .woodpecker/deploy.yml
+    ]
   }
 
   depends_on = [kubernetes_manifest.db_external_secret]

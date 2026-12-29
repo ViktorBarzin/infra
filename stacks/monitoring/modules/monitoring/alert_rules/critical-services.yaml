@@ -93,6 +93,18 @@ groups:
           severity: critical
         annotations:
           summary: "Authentik auth server has no available replicas"
+      - alert: AuthentikSignInAddressDown
+        expr: (kube_deployment_status_replicas_available{namespace="authentik", deployment="authentik-sign-in"} or on() vector(0)) < 1
+        # Authentik's own in-cluster address for Cloud Apps' sign-in (cloud
+        # spec 002-app-sign-in, stacks/authentik sign-in-address.tf). Every
+        # App that signs people in reaches Authentik only here, and
+        # AuthentikDown stays green while this Deployment is down.
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Authentik's sign-in address for Cloud Apps has no available pod: Apps cannot sign anyone in"
+          description: "Deployment authentik-sign-in (Service authentik-sign-in at 10.101.169.237 in namespace authentik) has no available pod, so no Cloud App, oauth2-proxy or job can reach authentik.viktorbarzin.me. Usual causes: Secret tls-secret is missing in namespace authentik (Kyverno copies it; the pods cannot mount it), or the Caddy config fails after an image bump (kubectl -n authentik logs deploy/authentik-sign-in). Runbook: docs/runbooks/cloud.md, \"An App's sign-in\"."
       - alert: PoisonFountainDown
         expr: |
           kube_deployment_spec_replicas{namespace="poison-fountain", deployment="poison-fountain"} > 0

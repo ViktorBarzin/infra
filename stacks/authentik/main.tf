@@ -23,3 +23,9 @@ module "authentik" {
   postgresql_host   = var.postgresql_host
   postgres_password = sensitive(module.authentik_postgres_password.value)
 }
+
+# Authentik's own in-cluster address for Cloud's App pods (Cloud spec
+# 002-app-sign-in, infra item 6; modules/authentik/sign-in-address.tf).
+output "sign_in" {
+  value = module.authentik.sign_in
+}

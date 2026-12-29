@@ -134,12 +134,25 @@ way on 2026-07-13 via kured.
 config. A half-attach has both the VolumeAttachment *and* the config entry, so
 it looks reconciled and the job reports `ghosts=0`.
 
-Each run pushes `csi_ghost_reconcile_last_run` to the Pushgateway. `CsiGhostReconcileStale` (warning, group "Storage Drivers") fires when no run has reported for 13 hours, two missed runs: read the latest job log with `kubectl -n proxmox-csi logs job/<latest csi-ghost-reconcile job>`, and start one with `kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now`.
+Each run pushes `csi_ghost_reconcile_last_run` to the Pushgateway, and `csi_leftover_volumes_last_check` after its leftover-volume pass (below). `CsiGhostReconcileStale` (warning, group "Storage Drivers") fires when either has not been pushed for 13 hours, two missed runs; its `job` label names the pass: read the latest job log with `kubectl -n proxmox-csi logs job/<latest csi-ghost-reconcile job>`, and start one with `kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now`.
 
 The check that does see it compares VM config against the live qemu runtime.
 That is detection only — extending the CronJob to remediate wedges is a known
 gap, deliberately not taken on as of 2026-09-02 because automatically detaching
 disks carries more risk than the wedge does.
+
+## Leftover volumes
+
+A leftover volume is a `vm-9999-pvc-*` LV that no PersistentVolume names. The Proxmox CSI StorageClasses keep a deleted PV's volume (`reclaimPolicy: Retain`, on purpose), so deleting a Released PV leaves its LV, and `/usr/local/bin/lvm-pvc-snapshot` on the host keeps snapshotting it every day. `csi-ghost-reconcile` lists the volumes of every Proxmox storage that holds images (`local-lvm` is VG `pve`, `sas-lvm` is VG `sas`, `ssd` is VG `ssd`), leaves out the `_snap_` and `_pre-` snapshots, and pushes Pushgateway job `csi-leftover-volumes`: `csi_leftover_volumes` (the count) and `csi_leftover_volume{storage, volume}` for each one. `CsiLeftoverVolume` (info) fires when one has been reported for 7 days. Nothing deletes a volume on its own. Tests: `python3 stacks/proxmox-csi/files/ghost_reconcile_test.py` and `bash tests/csi-leftover-volume-alerts.test.sh`.
+
+To remove one, on the Proxmox host (`ssh root@192.168.1.127`):
+
+1. Check that no PV names it: `kubectl get pv -o custom-columns=PV:.metadata.name,HANDLE:.spec.csi.volumeHandle | grep <volume>` prints nothing.
+2. Check that no VM holds it: `grep -l <volume> /etc/pve/qemu-server/*.conf`. A parked `unusedN:` entry is not a user; remove it with `qm set <vmid> --delete unusedN` (that does not delete the LV).
+3. List it and its snapshots: `lvs -o lv_name,lv_device_open <vg> | grep <volume>`.
+4. `lvremove <vg>/<volume>_snap_<date>` (and any `_pre-` snapshot) for each snapshot, then `lvremove <vg>/<volume>` once `lv_device_open` is not `open`.
+
+The next reconcile run, within 6 hours, drops it from the metric and the alert resolves.
 
 ## When it is more likely
 

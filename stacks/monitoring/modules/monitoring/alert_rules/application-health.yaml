@@ -192,16 +192,18 @@ groups:
           summary: "netsec-alerts has not finished a run for 45m: home-host malware and C2 hits are not reaching Slack. kubectl -n netsec logs deploy/netsec-agh -c alerts"
       - alert: NetsecAghStale
         # netsec-agh (stacks/netsec) copies the Sofia Flint's AdGuard Home
-        # query log into netsec.technitium every minute; AGH answers the
-        # household since 2026-12-26 and keeps its log in memory only. The
-        # quietest 15 minutes of household lookups in 7 days of Dec 2026 held
-        # 204 at the 1st percentile, so 15 minutes without a newer row while
-        # AGH is on, or 15 minutes without a finished run, means the
+        # query log into netsec.technitium every 5 minutes (every minute
+        # until 2026-12-29); AGH answers the household since 2026-12-26 and
+        # keeps its log in memory only. The quietest 15 minutes of household
+        # lookups in 7 days of Dec 2026 held 204 at the 1st percentile. A
+        # healthy newest row is up to one 5-minute run old, so 20 minutes
+        # without a newer row while AGH is on (15 quiet minutes plus one
+        # run), or 15 minutes (three runs) without a finished run, means the
         # collector, its SSH login to the Flint, AGH or ClickHouse is stuck,
         # and lookups are being lost from AGH's ring
         # (docs/runbooks/network-ids.md, "AdGuard Home query log").
         expr: |
-          ((time() - max(netsec_agh_newest_row_timestamp)) > 900 and on() max(netsec_agh_enabled) == 1)
+          ((time() - max(netsec_agh_newest_row_timestamp)) > 1200 and on() max(netsec_agh_enabled) == 1)
           or (time() - max(netsec_agh_pull_last_success_timestamp)) > 900
           or absent(netsec_agh_pull_last_success_timestamp)
         for: 10m
@@ -209,11 +211,11 @@ groups:
           severity: warning
           lane: security
         annotations:
-          summary: "No new Sofia household lookups copied from AdGuard Home to netsec for 15m"
+          summary: "No new Sofia household lookups copied from AdGuard Home to netsec for 20m"
       - alert: NetsecAghEntriesLost
         # netsec-agh found AdGuard Home's in-memory ring already past the
         # last stored lookup: entries were lost because the ring
-        # (querylog size_memory) holds less than a minute or two of
+        # (querylog size_memory) holds less than one 5-minute run of
         # lookups, or AGH restarted. Gaps from before the collector's own
         # start are not counted.
         expr: increase(netsec_agh_gaps_total[1h]) > 0
