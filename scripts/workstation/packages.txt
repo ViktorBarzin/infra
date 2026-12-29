@@ -191,3 +191,7 @@ xfonts-cyrillic
 xfonts-scalable
 xvfb
 xauth
+# The RDP client `homelab vm300 screen` and `vm300 signin` run under Xvfb
+# (xvfb-run) to keep a Windows session on VM 301 connected for an agent, or
+# to sign a user in (docs/architecture/t3-windows.md).
+freerdp3-x11
