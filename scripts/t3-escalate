@@ -77,7 +77,10 @@ EOF
 out=$(message | t3 thread start --title "$title" --provider claudeAgent --model claude-opus-5-5 --json "$PROJECT" - 2>"$STATE_DIR/$run_id.err")
 rc=$?
 if [ "$rc" -ne 0 ]; then
-  answer 1 "t3 thread start failed ($rc): $(tail -n 3 "$STATE_DIR/$run_id.err" | tr '\n' ' ' | cut -c1-300)"
+  # t3 prints the error first and its stack frames ("    at ...") after it;
+  # report the error lines, so the fixer's log says what went wrong.
+  why=$(grep -v -E '^[[:space:]]+at ' "$STATE_DIR/$run_id.err" | head -n 3 | tr '\n' ' ' | cut -c1-300)
+  answer 1 "t3 thread start failed ($rc): $why"
 fi
 thread_id=$(jq -r '.threadId // empty | strings' <<<"$out" 2>/dev/null)
 [ -n "$thread_id" ] || answer 1 "t3 thread start printed no threadId: $(printf '%s' "$out" | head -c 300)"

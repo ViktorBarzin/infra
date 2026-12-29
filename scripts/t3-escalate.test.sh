@@ -36,6 +36,13 @@ case "${T3_STUB:-ok}" in
   ok) echo '{"threadId":"thr-'"$n"'","projectId":"p1","runId":"run-1"}' ;;
   noid) echo '{"projectId":"p1"}' ;;
   fail) echo "t3: no running server" >&2; exit 1 ;;
+  stack) # the shape of t3 0.1.18's error: the message, then stack frames
+    printf '%s\n' "[00:09:37.571] ERROR (#1): ServerOwnsDatabaseError: Another T3 Code process owns the database." \
+      "    at Object.ServerAlreadyRunningError (file:///x/Sqlite.mjs:4:125403)" \
+      "    at Sqlite.setup (file:///x/Sqlite.mjs:4:126599)" \
+      "    at cli.thread.withThreadTools (file:///x/thread.mjs:4:12182)" \
+      "    at cli.thread.withThreadTools (definition) (file:///x/thread.mjs:3:4791)" >&2
+    exit 1 ;;
 esac
 STUB
 chmod +x "$WORK/bin/t3"
@@ -107,6 +114,10 @@ T3_STUB=fail run < <(input dddddddddddd "t" "b")
 check "t3 failure exits 1" test "$code" = 1
 check "t3 failure says why" jqok "$out" '.error | test("no running server")' 
 check "t3 failure saves no answer" test ! -e "$WORK/state/dddddddddddd.json"
+T3_STUB=stack run < <(input dddddddddddd "t" "b")
+check "t3 failure with a stack reports the error, not the frames" \
+  jqok "$out" '.error | test("ServerOwnsDatabaseError: Another T3 Code process") and (test(" at ") | not)'
+
 T3_STUB=noid run < <(input dddddddddddd "t" "b")
 check "t3 output without a thread id exits 1" test "$code" = 1
 run < <(input dddddddddddd "t" "b")
