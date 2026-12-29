@@ -228,6 +228,35 @@
         state: started
       tags: ssh
 
+    # --- Firewall ------------------------------------------------------------
+    # Where vm300_firewall_on is set (VM 301, whose network is Public), Windows
+    # Firewall stays on for every profile. The rules in this playbook name no
+    # profile, so each holds on every profile: SSH and Windows-MCP from the
+    # devvm, windows_exporter and Windows T3 from the cluster nodes, the relays
+    # and Remote Desktop from anywhere. The devvm reaches 192.168.1.230 from
+    # 10.0.10.10 and the cluster from the node IPs, so these scopes hold after
+    # the switch too. VM 300 has the Private and Public profiles off and its
+    # network is Private, so there the rules filter nothing. After the SSH
+    # rule, so the playbook never shuts out its own connection.
+    - name: Firewall | on for every profile
+      ansible.windows.win_firewall:
+        profiles: [Domain, Private, Public]
+        state: enabled
+      when: vm300_firewall_on | default(false)
+      tags: firewall
+
+    # VM 300 answers ping; diagnosis from the devvm and the LAN starts there.
+    - name: Firewall | ping from anywhere
+      community.windows.win_firewall_rule:
+        name: vm300-ping
+        protocol: icmpv4
+        icmp_type_code: ["8:*"]
+        direction: in
+        action: allow
+        enabled: true
+      when: vm300_firewall_on | default(false)
+      tags: firewall
+
     # --- Nightly backup: restic to the append-only rest-server on PVE -------
     - name: Backup | read the secrets from Vault
       ansible.builtin.command: "vault kv get -field={{ item }} secret/vm300-backup"

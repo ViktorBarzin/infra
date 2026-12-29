@@ -29,3 +29,7 @@ vm300_installs_skip:
 # iVMS-4200, LocalServiceComponents and BabyWare are installed in a later
 # step of the move, so their missing installs are listed, not a stop.
 vm300_manual_installs_stop: false
+
+# Windows Firewall stays on for every profile; the playbook's rules admit what
+# the devvm, the cluster and the LAN use.
+vm300_firewall_on: true
