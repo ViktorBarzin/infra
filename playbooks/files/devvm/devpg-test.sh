@@ -14,6 +14,8 @@ bad() { printf '  FAIL %s\n     %s\n' "$1" "$2"; fail=$((fail+1)); }
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+# The caller's /proc/<pid>/cgroup; tests that care write their own.
+echo "0::/user.slice/user-1000.slice/session-1.scope" > "$T/cgroup"
 cat > "$T/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
@@ -40,6 +42,7 @@ run() {
   : > "$T/log"
   mkdir -p "$T/repo"
   (cd "$T/repo" && env DEVPG_DOCKER="$T/docker" FAKE_LOG="$T/log" USER=tester \
+     DEVPG_CGROUP="$T/cgroup" DEVPG_RUN_DIR="$T/run" \
      FAKE_VOLUMES="${VOLS-/var/lib/postgresql/data}" \
      FAKE_PGDATA="${PGD-/var/lib/postgresql/data}" \
      FAKE_RUNNING="${RUNNING-}" \
@@ -116,6 +119,31 @@ grep -q '^rm -f -v devpg-tester-mydb$' "$T/log" && ok "stop removes the containe
 # --- a bad name is refused before docker sees it -----------------------------
 run start 'a b'; rc=$?
 [[ $rc -ne 0 ]] && ! grep -q '^run ' "$T/log" && ok "a name with a space is refused" || bad "a name with a space is refused" "rc=$rc"
+
+# --- each agent conversation that uses a database is recorded ----------------
+# devpg-reaper removes the container once every recorded conversation scope
+# has ended. A caller outside an agent conversation records nothing, so the
+# reaper never touches a database a person started from a pane.
+conv=/user.slice/user-1000.slice/user@1000.service/app.slice/claude-aaaa-1111.scope
+owners="$T/run/devpg-tester-mydb.owners"
+rm -rf "$T/run"
+run start mydb
+[[ ! -e "$owners" ]] && ok "a pane's database records no owner" || bad "a pane's database records no owner" "$(cat "$owners")"
+echo "0::$conv" > "$T/cgroup"
+run start mydb
+[[ "$(cat "$owners" 2>/dev/null)" == "$conv" ]] && ok "start records the conversation scope" || bad "start records the conversation scope" "$(cat "$owners" 2>&1)"
+echo "0::$conv/build-gate-hold-42" > "$T/cgroup"
+RUNNING=postgres:16 run start mydb
+[[ "$(cat "$owners")" == "$conv" ]] && ok "a nested cgroup records its conversation scope once" || bad "a nested cgroup records its conversation scope once" "$(cat "$owners")"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-bbbb-2222.scope" > "$T/cgroup"
+RUNNING=postgres:16 run url mydb
+if [[ "$(wc -l < "$owners")" == 2 ]] && grep -q 'pi-bbbb-2222.scope$' "$owners"; then ok "url adds a second conversation"
+else bad "url adds a second conversation" "$(cat "$owners")"; fi
+run stop mydb
+[[ ! -e "$owners" ]] && ok "stop forgets the owners" || bad "stop forgets the owners" "$(cat "$owners")"
+echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u7.scope" > "$T/cgroup"
+run start mydb
+[[ ! -e "$owners" ]] && ok "a per-command scope records no owner" || bad "a per-command scope records no owner" "$(cat "$owners")"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]

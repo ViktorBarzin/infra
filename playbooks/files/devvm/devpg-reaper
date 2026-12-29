@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Remove a devpg database once every agent conversation that used it ended.
+
+devpg (playbooks/files/devvm/devpg) starts a throwaway Postgres whose data
+lives in a tmpfs, so it costs no disk writes but holds RAM. Before this
+reaper, a container lived until `devpg stop` or a reboot; on 2026-12-28, 23
+of them held about 3.5 GB, some of them 31 hours after their agent ended.
+That RAM comes out of the page cache, and on the devvm every page-cache miss
+is a read from the shared spinning disk.
+
+`devpg start` and `devpg url`, run inside an agent conversation's scope
+(claude-<id>.scope or pi-<id>.scope, made by agent-scope), append that
+scope's cgroup path to /run/user/<uid>/devpg/<container>.owners. Each run,
+for each running container labelled devpg.owner=<user>, this reaper reads
+that user's owners file and removes the container when none of the listed
+cgroups exists any more. agent-scope's scope ends when the agent and its
+last command have exited, so a dev server an agent left running in the
+background keeps its database.
+
+It removes nothing when the owners file is missing (a person started the
+database from a pane, or before 2026-12-29), names no absolute cgroup path,
+or the label names no account.
+
+Installed by playbooks/devvm.yml with devpg-reaper.service and .timer.
+Tests: python3 playbooks/files/devvm/devpg-reaper-test.py
+"""
+import os
+import pwd
+import subprocess
+import sys
+
+DOCKER = os.environ.get("DEVPG_REAPER_DOCKER", "docker")
+CGROUP_ROOT = os.environ.get("DEVPG_REAPER_CGROUP_ROOT", "/sys/fs/cgroup")
+RUN_ROOT = os.environ.get("DEVPG_REAPER_RUN_ROOT", "/run/user")
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def containers():
+    """(name, owner) for each running devpg container."""
+    out = subprocess.run(
+        [DOCKER, "ps", "--filter", "label=devpg.owner",
+         "--format", '{{.Names}}\t{{.Label "devpg.owner"}}'],
+        check=True, capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        name, _, owner = line.partition("\t")
+        if name and owner:
+            yield name, owner
+
+
+def owner_scopes(name, owner):
+    """The usable cgroup paths in the owners file, or None when there is none."""
+    try:
+        uid = pwd.getpwnam(owner).pw_uid
+    except KeyError:
+        return None
+    path = os.path.join(RUN_ROOT, str(uid), "devpg", name + ".owners")
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    scopes = [l for l in lines
+              if l.startswith("/") and ".." not in l.split("/")]
+    return scopes or None
+
+
+def main():
+    for name, owner in containers():
+        scopes = owner_scopes(name, owner)
+        if scopes is None:
+            continue
+        if any(os.path.isdir(CGROUP_ROOT + s) for s in scopes):
+            continue
+        log("%s: every agent that used it has ended (%s); removing it"
+            % (name, ", ".join(os.path.basename(s) for s in scopes)))
+        r = subprocess.run([DOCKER, "rm", "-f", "-v", name],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            log("%s: docker rm failed: %s" % (name, r.stderr.strip()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

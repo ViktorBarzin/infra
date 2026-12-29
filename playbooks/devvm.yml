@@ -2527,6 +2527,43 @@
         group: root
       tags: [devpg]
 
+    # devpg-reaper removes a devpg database once every agent conversation
+    # that used it has ended (devpg records them in /run/user/<uid>/devpg).
+    # Before it, a finished agent's database held its RAM until a reboot.
+    # python3 playbooks/files/devvm/devpg-reaper-test.py
+    - name: Install the devpg reaper
+      ansible.builtin.copy:
+        src: files/devvm/devpg-reaper
+        dest: /usr/local/bin/devpg-reaper
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [devpg]
+
+    - name: Install the devpg reaper units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - devpg-reaper.service
+        - devpg-reaper.timer
+      notify: reload systemd
+      tags: [devpg]
+
+    # Skipped under --check: the unit does not exist yet on a box that never
+    # had this applied.
+    - name: Enable the devpg reaper timer
+      ansible.builtin.systemd_service:
+        name: devpg-reaper.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+      tags: [devpg]
+
     # plocate (packages.txt) answers "where is file X" from a nightly index, so
     # agents stop walking / with find, which scan-guard blocks: 265 of its 526
     # blocks in the 30 days to 2026-12-27 were one file hunted by a known name.

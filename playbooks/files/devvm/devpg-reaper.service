@@ -1,0 +1,18 @@
+[Unit]
+Description=Remove devpg databases whose agent conversations have ended
+Documentation=file:/usr/local/bin/devpg-reaper
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/devpg-reaper
+
+# Root, because it removes other users' containers through the Docker socket.
+# It only reads the owners files under /run/user and the cgroup tree; the rest
+# of the filesystem is read-only to it.
+User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+LockPersonality=yes
