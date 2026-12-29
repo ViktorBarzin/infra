@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the Kubernetes and Vault boundaries of Cloud's reconciler and of
-# Project namespaces against a real API server (kind, Kubernetes 1.35 like the
-# cluster, with the Calico and calico-apiserver stacks/calico pins) and a dev
+# Project namespaces against a real API server (tests/lib/apiserver.sh:
+# kube-apiserver and kube-controller-manager at the version the cluster runs,
+# with no node, so pods are stored and admitted but never run) and a dev
 # Vault, using exactly the rules Terraform applies:
 #   stacks/cloud/access_rules.tf  ClusterRoles, ValidatingAdmissionPolicies,
 #                                 the Calico tier and both floors
@@ -14,19 +15,20 @@
 # All three hold only locals, so `tofu console` reads them offline.
 #
 # It also renders a Project with Cloud's own renderer and applies Cloud's real
-# OpenTofu modules (the cloud repo's modules/) into the kind cluster as the
+# OpenTofu modules (the cloud repo's modules/) into that API server as the
 # reconciler, with real Kubernetes and mocked Vault, Postgres and random
 # providers (`tofu test`). So the objects checked are the ones Cloud
 # writes, through the reconciler's own RBAC and every admission policy.
 #
+# Calico's projectcalico.org/v3 kinds (the tier, both floors and the
+# Project's NetworkPolicy) are the CRDs Calico publishes for its v3 CRD mode,
+# manifests/v3_projectcalico_org.yaml at the stacks/calico tag: the API
+# server stores them and checks their schema and validation rules, but no
+# Calico component runs. On the cluster calico-apiserver serves these kinds.
+#
 # What it proves:
-#   - calico-apiserver stays available with every admission policy applied
-#     (it runs them too, and a policy with a parameter made it unready), after
-#     each Project apply and each destroy; no policy takes a parameter, and a
-#     control policy that does is seen to take the API down;
-#   - calico-apiserver applies cloud-reconciler-scope to Calico policies: the
-#     reconciler writes one in a managed p-* namespace and is refused one in a
-#     namespace where only RBAC would allow it;
+#   - no admission policy takes a parameter (calico-apiserver on the cluster
+#     runs them too, and a policy with a parameter made it unready);
 #   - Cloud's renderer and infra agree on the edge and oauth2-proxy images,
 #     the strip list, the Authentik slug and the egress exclusions; the egress
 #     floor mixes no IP families in a rule, allows DNS both ways, denies
@@ -147,13 +149,12 @@
 #     forbid is refused (a second container, another image or a tag,
 #     another command, args, a port or probe, envFrom, another Secret, a
 #     token, a writable root, a hostPath, an owner, another name, a longer
-#     deadline or TTL, labels unlike its pod's); the real toolbox runs as
-#     uid 10001 with a read-only root, no token and its Postgres role; the
-#     console, with only Cloud's binding, runs sh in an App pod's app
-#     container and psql in the toolbox, and is refused another command,
-#     sh in the toolbox, the edge and oauth2-proxy containers, attach,
-#     port-forward, Secrets, a namespace that is not managed and the cloud
-#     namespace (even with a binding there by mistake); the egress floor
+#     deadline or TTL, labels unlike its pod's); the Job controller makes
+#     the toolbox's pod; the console, with only Cloud's binding, is refused
+#     another command and sh -c in an App pod's app container, sh in the
+#     toolbox, the edge and oauth2-proxy containers, attach, port-forward,
+#     Secrets, a namespace that is not managed and the cloud namespace
+#     (even with a binding there by mistake); the egress floor
 #     denies toolbox pods before any Pass, and Cloud and infra pin the same
 #     toolbox image;
 #   - the Postgres task Jobs Cloud's own code builds (pg-task-jobs.ts, B28b
@@ -211,12 +212,6 @@
 #   - cloud-managed-ingress refuses the homelab's hosts with 600 of them
 #     written in, and the API server refuses the policy itself if the hosts
 #     were never written in (the marker left in place);
-#   - the live host guard (Kyverno ValidatingPolicy cloud-ingress-live-hosts,
-#     on the cluster's Kyverno chart and forceFailurePolicyIgnore setting)
-#     refuses a Project Ingress host that a homelab Ingress or IngressRoute
-#     took after the static map was written, admits a fresh host and an
-#     update of the Project's own Ingress, leaves homelab namespaces alone,
-#     and Kyverno's admission controller can read what it looks up;
 #   - it can bind the project role, only to itself, and no stronger role;
 #   - every Vault auth method in the ESO CRD is refused except Kubernetes;
 #   - Kyverno's copy condition skips managed namespaces;
@@ -238,33 +233,33 @@
 #     entry, secret/cloud/system, Garage's admin token or state key;
 #   - stacks/authentik writes the client id the oauth2-proxy pin expects.
 #
-# Needs docker, kind, kubectl, helm (Calico's operator, Kyverno, the External
+# Needs nothing running: no node runs a pod here, so what only a running pod
+# shows is not checked (calico-apiserver's availability and its own
+# admission, the Kyverno live host guard cloud-ingress-live-hosts, an exec
+# that reaches a container).
+#
+# Needs kubectl, curl, openssl, helm (`helm template` only, for the External
 # Secrets and Traefik CRDs), vault, python3 with PyYAML, bun, and a cloud repo
 # checkout with its pinned OpenTofu and provider mirror (.tools/, see its
 # README). CLOUD_REPO names the checkout; otherwise the first of ~/code/cloud
 # and the M2 worktree ~/code/cloud/.worktrees/v1-m2-reconciler that holds
 # modules/project is used (the modules reach the cloud repo's master with
-# M2). The kind cluster and Calico come from tests/cloud-calico/kind.sh, which
-# refuses to start when too many other kind clusters hold inotify instances.
-# The cluster is reused between runs, reset to Calico alone before each
-# (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a throwaway one.
-# Takes about ten minutes.
+# M2). Takes about 12 minutes.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=cloud-calico/kind.sh
-. "$HERE/tests/cloud-calico/kind.sh"
-KIND_IMAGE="${CLOUD_ACCESS_KIND_IMAGE:-kindest/node:v1.35.0}"
+# shellcheck source=lib/apiserver.sh
+. "$HERE/tests/lib/apiserver.sh"
 # The External Secrets chart version the cluster runs, read from its stack.
 ESO_VERSION="${CLOUD_ACCESS_ESO_VERSION:-$(grep -m1 -oP '^\s*version\s*=\s*"\K[0-9.]+' "$HERE/stacks/external-secrets/main.tf")}"
 # The Traefik chart version the cluster runs, read from its stack.
 TRAEFIK_VERSION="${CLOUD_ACCESS_TRAEFIK_VERSION:-$(grep -m1 -oP '^\s*version\s*=\s*"\K[0-9.]+' "$HERE/stacks/traefik/modules/traefik/main.tf")}"
 # The Calico version the cluster runs, read from its stack.
 CALICO_VERSION="${CLOUD_ACCESS_CALICO_VERSION:-$(grep -m1 -oP '^\s*version\s*=\s*"\Kv[0-9.]+' "$HERE/stacks/calico/main.tf")}"
-# The Kyverno chart version the cluster runs, and whether its
-# forceFailurePolicyIgnore feature is on, read from its stack.
+[ -n "$CALICO_VERSION" ] || { echo "FAIL: cannot read the Calico version from stacks/calico"; exit 1; }
+# The Kyverno chart version the cluster runs, read from its stack: its RBAC
+# decides what Kyverno's admission controller may read.
 KYVERNO_VERSION="${CLOUD_ACCESS_KYVERNO_VERSION:-$(grep -m1 -oP '^\s*version\s*=\s*"\K[0-9.]+' "$HERE/stacks/kyverno/modules/kyverno/main.tf")}"
-KYVERNO_FORCE_IGNORE="$(grep -A1 -P '^\s*forceFailurePolicyIgnore\s*=\s*\{' "$HERE/stacks/kyverno/modules/kyverno/main.tf" | grep -oP 'enabled\s*=\s*\K(true|false)')"
-[ -n "$KYVERNO_VERSION" ] && [ -n "$KYVERNO_FORCE_IGNORE" ] || { echo "FAIL: cannot read the Kyverno chart version or forceFailurePolicyIgnore from stacks/kyverno"; exit 1; }
+[ -n "$KYVERNO_VERSION" ] || { echo "FAIL: cannot read the Kyverno chart version from stacks/kyverno"; exit 1; }
 BUN="${BUN:-/usr/local/bin/bun}"
 if [ -z "${CLOUD_REPO:-}" ]; then
   for c in "$HOME/code/cloud" "$HOME/code/cloud/.worktrees/v1-m2-reconciler"; do
@@ -276,12 +271,11 @@ fi
 TOFU="${TOFU_BIN:-$CLOUD_REPO/.tools/tofu}"
 TOFU_PLUGINS="${TOFU_PLUGIN_DIR:-$CLOUD_REPO/.tools/providers}"
 [ -x "$TOFU" ] && [ -d "$TOFU_PLUGINS" ] || { echo "FAIL: no pinned OpenTofu at $TOFU or provider mirror at $TOFU_PLUGINS (cloud repo README, \"Reconciler\")"; exit 1; }
-cloud_calico_preflight || exit 1
 TMP="$(mktemp -d)"
 VAULT_PID=""
 cleanup() {
   [ -n "$VAULT_PID" ] && kill "$VAULT_PID" 2>/dev/null
-  kind_reuse_down
+  apiserver_down
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -346,7 +340,7 @@ hosts.update({f"homelab-host-{i:03d}.viktorbarzin.me": f"ingress ns-{i:03d}/web-
 open(sys.argv[1], "w").write("locals {\n  cloud_taken_hosts = " + json.dumps(hosts) + "\n}\n")
 PY
 render "$HERE/stacks/cloud/access_rules.tf" \
-  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard = local.cloud_live_host_guard, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
+  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
   "$TMP/k8s.raw" "$TMP/taken_hosts_stub.tf" "$LISTS"
 render "$HERE/stacks/cloud/access_rules.tf" \
   'jsonencode({homelab = local.cloud_homelab_services, floor = local.cloud_project_egress_floor, policies = local.cloud_admission_policies_applied})' \
@@ -443,19 +437,16 @@ for name in k["cluster_roles"]:
 ]))
 (d / "project_role").write_text(k["project_role"])
 (d / "console_exec.json").write_text(json.dumps(k["console_exec"]))
-# The live host guard: Kyverno's ValidatingPolicy and the ClusterRole that
-# lets Kyverno's admission controller read IngressRoutes.
+# The ClusterRole of the live host guard that lets Kyverno's admission
+# controller read IngressRoutes (aggregated into the chart's role).
 lr = k["live_guard_role"]
 (d / "kyverno-guard-role.yaml").write_text(yaml.safe_dump(
     {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": lr["name"], "labels": lr["labels"]}, "rules": rules(lr["rules"])}))
-(d / "kyverno-guard.yaml").write_text(yaml.safe_dump(k["live_guard"]))
-(d / "kyverno-guard-name").write_text(k["live_guard"]["metadata"]["name"])
 
 # The contract between Cloud's renderer and infra, and the floor's shape.
-# The floors are applied through calico-apiserver below;
-# tests/cloud-calico.test.sh also runs them through Felix.
+# The floors are applied below against Calico's v3 CRDs.
 problems = []
-# calico-apiserver runs every admission policy in the cluster; a paramKind
+# On the cluster calico-apiserver runs every admission policy; a paramKind
 # starts an informer it may not have the RBAC for (access_rules.tf).
 for name, pol in k["policies"].items():
     if "paramKind" in pol.get("spec", {}) or "paramRef" in pol.get("spec", {}):
@@ -783,32 +774,37 @@ for ver in eso["spec"]["versions"]:
 (d / "tripwire.txt").write_text("\n".join(problems))
 PY
 
-export KUBECONFIG="$TMP/kubeconfig"
-cloud_calico_kind_up "$KIND_IMAGE" "$CALICO_VERSION" "$TMP" || exit 1
+# Calico's projectcalico.org/v3 kinds as CRDs, from the manifest Calico
+# publishes for its v3 CRD mode at the tag stacks/calico pins. Only those
+# CRDs: the file's operator CRDs and admission policies are not needed here.
+curl -fsSL --retry 3 -o "$TMP/calico-v3.yaml" "https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/v3_projectcalico_org.yaml" \
+  || { echo "FAIL: cannot download Calico $CALICO_VERSION's v3 CRDs"; exit 1; }
+python3 - "$TMP/calico-v3.yaml" "$TMP/calico-crds.yaml" <<'PY' || exit 1
+import sys, yaml
+crds = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "CustomResourceDefinition" and d["spec"]["group"] == "projectcalico.org"]
+missing = {"tiers.projectcalico.org", "globalnetworkpolicies.projectcalico.org", "networkpolicies.projectcalico.org"} - {c["metadata"]["name"] for c in crds}
+assert not missing, f"Calico's v3 manifest lacks {sorted(missing)}"
+open(sys.argv[2], "w").write(yaml.safe_dump_all(crds))
+PY
+# Kyverno's RBAC from its chart, the version the cluster runs: no Kyverno
+# pod runs here, but what its admission controller may read is RBAC alone.
+helm template kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version "$KYVERNO_VERSION" --kube-version 1.35.0 \
+  --namespace kyverno >"$TMP/kyverno.yaml" 2>"$TMP/helm.err" || { echo "FAIL: helm template kyverno"; cat "$TMP/helm.err"; exit 1; }
+python3 - "$TMP/kyverno.yaml" "$TMP/kyverno-rbac.yaml" <<'PY' || exit 1
+import sys, yaml
+docs = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "kyverno"}}]
+docs += [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding")]
+assert any(d["kind"] == "ServiceAccount" and d["metadata"]["name"] == "kyverno-admission-controller" for d in docs), "no kyverno-admission-controller in the chart"
+open(sys.argv[2], "w").write(yaml.safe_dump_all(docs))
+PY
+
+apiserver_up "$TMP" || exit 1
 
 ka() { kubectl "$@"; }
 kr() { kubectl --as="system:serviceaccount:cloud:cloud-reconciler" "$@"; }
-ka apply --server-side -f "$TMP/eso-crds.yaml" -f "$TMP/traefik-crds.yaml" >/dev/null \
+ka apply --server-side -f "$TMP/eso-crds.yaml" -f "$TMP/traefik-crds.yaml" -f "$TMP/calico-crds.yaml" >/dev/null \
   && ka wait --for=condition=Established crd --all --timeout=60s >/dev/null || { echo "FAIL: CRDs"; exit 1; }
-# Kyverno, for the live host guard: the cluster's chart version and
-# forceFailurePolicyIgnore setting, admission controller only. It installs
-# in the background while the checks before the guard's run.
-cat >"$TMP/kyverno-values.yaml" <<EOF
-features:
-  forceFailurePolicyIgnore: {enabled: $KYVERNO_FORCE_IGNORE}
-  policyReports: {enabled: false}
-  admissionReports: {enabled: false}
-  aggregateReports: {enabled: false}
-  backgroundScan: {enabled: false}
-admissionController: {replicas: 1}
-backgroundController: {enabled: false}
-cleanupController: {enabled: false}
-reportsController: {enabled: false}
-EOF
-helm install kyverno kyverno --repo https://kyverno.github.io/kyverno/ --version "$KYVERNO_VERSION" \
-  --namespace kyverno --create-namespace --values "$TMP/kyverno-values.yaml" --wait --timeout 8m \
-  >"$TMP/kyverno-install.log" 2>&1 &
-KYVERNO_PID=$!
+ka apply -f "$TMP/kyverno-rbac.yaml" >/dev/null || { echo "FAIL: Kyverno's RBAC"; exit 1; }
 # The priority classes the tests name (stacks/kyverno resource-governance.tf).
 for pc in critical:1000000:PreemptLowerPriority nice-to-have:100000:Never guest:50000:Never nice-to-have-gpu:150000:PreemptLowerPriority; do
   IFS=: read -r name value policy <<<"$pc"
@@ -820,7 +816,7 @@ printf 'apiVersion: node.k8s.io/v1\nkind: RuntimeClass\nmetadata:\n  name: nvidi
   || { echo "FAIL: runtime class"; exit 1; }
 ka apply -f "$TMP/rbac.yaml" >/dev/null || { echo "FAIL: RBAC"; exit 1; }
 ka apply -f "$TMP/tier.yaml" >"$TMP/tier.out" 2>&1 && ka apply -f "$TMP/floors.yaml" >>"$TMP/tier.out" 2>&1 \
-  || { echo "FAIL: calico-apiserver refused tier cloud or a floor"; cat "$TMP/tier.out"; exit 1; }
+  || { echo "FAIL: Calico's v3 CRDs refused tier cloud or a floor"; cat "$TMP/tier.out"; exit 1; }
 ka apply -f "$TMP/vap.yaml" -f "$TMP/kyverno-probe.yaml" >"$TMP/vap.out" 2>&1 || { echo "FAIL: admission policies"; cat "$TMP/vap.out"; exit 1; }
 # A policy is enforced only once the API server has compiled it.
 for _ in $(seq 1 60); do
@@ -850,17 +846,6 @@ if [ -s "$TMP/contract-problems.txt" ]; then bad "Cloud and infra disagree: $(ca
 # Strict field validation: a field Traefik's CRD does not know fails here.
 expect_ok "the edge's ServersTransport is valid against Traefik $TRAEFIK_VERSION's CRD" \
   ka apply --server-side --field-manager=cloud-access-test --validate=strict -f "$TMP/edge-transport.yaml"
-# calico-apiserver fails its readiness check some seconds after a policy it
-# cannot serve arrives, so the API is sampled for a minute.
-calico_api_steady() { # <what>
-  local i
-  for i in $(seq 1 12); do
-    cloud_calico_api_available || { bad "$1: v3.projectcalico.org went unavailable: $(kubectl get apiservice v3.projectcalico.org -o jsonpath='{.status.conditions}') $(kubectl logs -n calico-system -l k8s-app=calico-apiserver --tail=5 2>&1)"; return; }
-    sleep 5
-  done
-  ok "$1: v3.projectcalico.org stays available for a minute"
-}
-calico_api_steady "calico-apiserver with tier cloud, both floors and every admission policy applied"
 
 ns_doc() { # name managed tier [pod-security level, default restricted; "-" for none] [extra label line] [no-governance]
   printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: %s\n  labels:\n' "$1"
@@ -1274,12 +1259,10 @@ ka apply -f "$TMP/vap-ingress.yaml" >/dev/null || bad "could not put the real cl
 for _ in $(seq 1 30); do apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org) >/dev/null 2>&1 || break; sleep 1; done
 expect_fail "with the real lists back, app.example.org is refused again" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org)
 
-# --- Live host guard (Kyverno) ------------------------------------------------------
-# Homelab hosts added after the last cloud apply, so not in the static map:
-# an Ingress (rule and TLS host) and IngressRoutes (one host, and two in one
-# Host() clause) in homelab-app, which is not managed.
-if wait "$KYVERNO_PID"; then ok "Kyverno $KYVERNO_VERSION installs (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE, as stacks/kyverno)"
-else bad "Kyverno $KYVERNO_VERSION did not install: $(tail -20 "$TMP/kyverno-install.log")"; fi
+# --- What Kyverno's admission controller may read (the live host guard) -------
+# The guard (Kyverno ValidatingPolicy cloud-ingress-live-hosts) looks up
+# homelab Ingresses and IngressRoutes; its ClusterRole aggregates into the
+# chart's role for the admission controller.
 KSA="system:serviceaccount:kyverno:kyverno-admission-controller"
 [ "$(ka auth can-i list ingressroutes.traefik.io -A --as="$KSA" 2>/dev/null)" = "no" ] \
   && ok "without the guard's ClusterRole Kyverno cannot list IngressRoutes" || bad "Kyverno lists IngressRoutes without the guard's ClusterRole"
@@ -1288,66 +1271,8 @@ for _ in $(seq 1 30); do [ "$(ka auth can-i list ingressroutes.traefik.io -A --a
 for r in ingressroutes.traefik.io ingresses.networking.k8s.io namespaces; do
   [ "$(ka auth can-i list "$r" -A --as="$KSA" 2>/dev/null)" = "yes" ] && ok "Kyverno's admission controller lists $r cluster-wide" || bad "Kyverno's admission controller cannot list $r cluster-wide"
 done
-ka apply -f - >/dev/null <<'EOF' || bad "could not create the late homelab routes"
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata: {name: late, namespace: homelab-app}
-spec:
-  rules: [{host: late-ingress.viktorbarzin.me, http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}]}}]
-  tls: [{hosts: [late-tls.viktorbarzin.me]}]
----
-apiVersion: traefik.io/v1alpha1
-kind: IngressRoute
-metadata: {name: late, namespace: homelab-app}
-spec:
-  entryPoints: [websecure]
-  routes:
-  - {kind: Rule, match: "Host(`late-route.viktorbarzin.me`) && PathPrefix(`/api`)", services: [{name: web, port: 80}]}
-  - {kind: Rule, match: "Host(`late-a.viktorbarzin.me`, `Late-B.viktorbarzin.me`)", services: [{name: web, port: 80}]}
-EOF
-GUARD="$(cat "$TMP/kyverno-guard-name")"
-ka apply -f "$TMP/kyverno-guard.yaml" >/dev/null || bad "Kyverno refused ValidatingPolicy $GUARD"
-# Ready, then registered in Kyverno's webhook: wait for the first refusal.
-for _ in $(seq 1 120); do
-  ! apply_as kr --dry-run=server < <(ing_doc p-demo g0 late-ingress.viktorbarzin.me) >/dev/null 2>&1 && break
-  sleep 1
-done
-[ "$(ka get validatingpolicies.policies.kyverno.io "$GUARD" -o jsonpath='{.status.conditionStatus.ready}' 2>/dev/null)" = "true" ] \
-  && ok "ValidatingPolicy $GUARD is Ready" || bad "ValidatingPolicy $GUARD is not Ready: $(ka get validatingpolicies.policies.kyverno.io "$GUARD" -o jsonpath='{.status}' 2>&1)"
-expect_fail "the guard refuses a host a homelab Ingress took after the last apply" "homelab routes now: late-ingress.viktorbarzin.me" \
-  apply_as kr --dry-run=server < <(ing_doc p-demo g1 late-ingress.viktorbarzin.me)
-expect_fail "the guard refuses a homelab Ingress's TLS host" "homelab routes now: late-tls.viktorbarzin.me" \
-  apply_as kr --dry-run=server < <(ing_doc p-demo g2 late-tls.viktorbarzin.me)
-expect_fail "the guard refuses a host in an IngressRoute's Host() match" "homelab routes now: late-route.viktorbarzin.me" \
-  apply_as kr --dry-run=server < <(ing_doc p-demo g3 late-route.viktorbarzin.me)
-expect_fail "the guard refuses the second host of a Host() clause, compared without case" "homelab routes now: late-b.viktorbarzin.me" \
-  apply_as kr --dry-run=server < <(ing_doc p-demo g4 late-b.viktorbarzin.me)
-expect_fail "the guard refuses a homelab host as the TLS host of a Project Ingress" "homelab routes now: late-a.viktorbarzin.me" \
-  apply_as kr --dry-run=server < <(ing_doc p-demo g5 fresh-app.viktorbarzin.me late-a.viktorbarzin.me)
-expect_fail "the guard refuses admin too" "homelab routes now" apply_as ka --dry-run=server < <(ing_doc p-demo g6 late-ingress.viktorbarzin.me)
-expect_ok   "the guard admits a fresh host in p-demo" apply_as kr < <(ing_doc p-demo fresh fresh-app.viktorbarzin.me fresh-app.viktorbarzin.me)
-expect_ok   "the guard admits an update of that Ingress (its own host does not clash)" \
-  apply_as kr < <(ing_doc p-demo fresh fresh-app.viktorbarzin.me fresh-app.viktorbarzin.me | sed 's|path: /,|path: /v2,|')
-expect_ok   "the guard leaves homelab namespaces alone (a second homelab Ingress on a homelab host)" \
-  apply_as ka --dry-run=server < <(ing_doc homelab-app late2 late-ingress.viktorbarzin.me)
-kr delete ingress fresh -n p-demo >/dev/null 2>&1
-# Kyverno's webhook for the guard: Fail as the policy says, unless the chart
-# forces every policy to Ignore (stacks/kyverno forceFailurePolicyIgnore).
-fp="$(ka get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json \
-  | python3 -c 'import json,sys; g=sys.argv[1]; print(" ".join(sorted({w["failurePolicy"] for w in json.load(sys.stdin)["webhooks"] if g in w["clientConfig"]["service"].get("path", "")})))' "$GUARD")"
-want="$([ "$KYVERNO_FORCE_IGNORE" = "true" ] && echo Ignore || echo Fail)"
-[ "$fp" = "$want" ] && ok "Kyverno registers the guard with failurePolicy $fp (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE)" \
-  || bad "Kyverno registers the guard with failurePolicy '$fp', expected $want (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE)"
 
-# --- Calico policies through calico-apiserver ----------------------------------------
-# calico-apiserver runs the cluster's admission policies itself, so
-# cloud-reconciler-scope reaches Calico writes, not only RBAC.
-cnp_doc() { # ns
-  printf 'apiVersion: projectcalico.org/v3\nkind: NetworkPolicy\nmetadata:\n  name: default.scope-probe\n  namespace: %s\nspec:\n  tier: default\n  order: 1\n  selector: all()\n  types: [Ingress]\n' "$1"
-}
-expect_ok   "reconciler writes a Calico policy in p-demo (dry run)" kr create --dry-run=server -f - < <(cnp_doc p-demo)
-expect_fail "calico-apiserver refuses the reconciler a Calico policy in p-adopt, where only RBAC allows it" "cloud-reconciler may write only" \
-  kr create --dry-run=server -f - < <(cnp_doc p-adopt)
+# --- Priority classes -------------------------------------------------------
 pod_prio() { # ns priorityClassName
   ka run "prio-$2" -n "$1" --image=busybox --dry-run=server --overrides="{\"spec\":{\"priorityClassName\":\"$2\",\"containers\":[{\"name\":\"c\",\"image\":\"busybox\"}]}}"
 }
@@ -1359,13 +1284,13 @@ expect_ok   "a critical pod outside managed namespaces is untouched" pod_prio de
 # mocks for the rest, runs dump.sh before the destroy, then destroys.
 NS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["namespace"])' "$TMP/tofu/contract.json")"
 SERVER="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.server}')"
-CA_DATA="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
+CA_DATA="$(base64 -w0 <"$APISERVER_CA")"
 cat >"$TMP/reconciler.kubeconfig" <<EOF
 apiVersion: v1
 kind: Config
-clusters: [{name: kind, cluster: {server: "$SERVER", certificate-authority-data: "$CA_DATA"}}]
+clusters: [{name: test, cluster: {server: "$SERVER", certificate-authority-data: "$CA_DATA"}}]
 users: [{name: cloud-reconciler, user: {token: "$(ka create token cloud-reconciler -n cloud --duration=1h)"}}]
-contexts: [{name: cloud-reconciler, context: {cluster: kind, user: cloud-reconciler}}]
+contexts: [{name: cloud-reconciler, context: {cluster: test, user: cloud-reconciler}}]
 current-context: cloud-reconciler
 EOF
 mkdir -p "$TMP/dump"
@@ -1446,16 +1371,6 @@ else
   bad "Cloud's modules did not apply and destroy cleanly as the reconciler: $(grep -v '^\s*$' "$TMP/tofu-test.log" | tail -40)"
 fi
 
-# dump.sh records the APIService while the Project exists; check it again
-# now that the destroy has run.
-api_after() { # <dump dir> <what>
-  if [ "$(cat "$1/apiservice.txt" 2>/dev/null)" = "True" ] && cloud_calico_api_available; then
-    ok "$2: v3.projectcalico.org available after the apply and after the destroy"
-  else
-    bad "$2: v3.projectcalico.org after the apply: $(cat "$1/apiservice.txt" 2>/dev/null || echo unknown), after the destroy: $(kubectl get apiservice v3.projectcalico.org -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')"
-  fi
-}
-api_after "$TMP/dump" "combined Project"
 # The migrate Job Cloud's own code builds for the public App (render.ts),
 # checked with the Project's objects (variants.py).
 cp "$TMP/tofu/migrate-job.json" "$TMP/dump/" 2>/dev/null
@@ -1569,7 +1484,6 @@ for i in $(seq 0 $((n_fx - 1))); do
   else
     bad "fixture \"$fx_name\": did not apply and destroy cleanly: $(grep -v '^\s*$' "$TOFU_DIR/test.log" | tail -30)"; continue
   fi
-  api_after "$DUMP_DIR" "fixture \"$fx_name\""
   if [ -s "$DUMP_DIR/objects.json" ] && python3 "$HERE/tests/cloud-access/variants.py" "$DUMP_DIR" "$TMP/cases-fx$i" p-demo admitted-only >"$TMP/variants-fx$i.log" 2>&1; then
     check="$(pods_check "$DUMP_DIR" "$TMP/cases-fx$i")" && ok "fixture \"$fx_name\": every Deployment's pods were admitted: $check" || bad "fixture \"$fx_name\": $check"
     run_cases "$TMP/cases-fx$i"
@@ -1582,9 +1496,11 @@ TOFU_DIR="$TMP/tofu" DUMP_DIR="$TMP/dump"
 # --- shell and psql sessions (the cloud repo's B22) ---------------------------------
 # The console execs as service account cloud/cloud-console, with only what
 # Cloud's own RoleBinding (taken from the apply above) gives it, and
-# cloud-console-exec decides what it may run. Real pods: an App pod with
-# containers app, edge and oauth2-proxy stand-ins, and the toolbox Job
-# Cloud builds, which pulls the pinned postgres image.
+# cloud-console-exec decides what it may run. The pods: an App pod with
+# containers app, edge and oauth2-proxy stand-ins, and the pod the Job
+# controller makes from the toolbox Job Cloud builds. They never run, but
+# admission decides an exec before the API server looks for a node, so each
+# refusal below is the policy's or RBAC's.
 if [ -s "$TMP/dump/toolbox-job.json" ]; then
   kc() { kubectl --as="system:serviceaccount:cloud:cloud-console" "$@"; }
   BUSYBOX="docker.io/library/busybox:1.37.0-musl@sha256:f6a95d611e0a8780fabdb2aec43e31275b2720dfefa3e41b16835bfc42454478"
@@ -1613,16 +1529,6 @@ rb["metadata"] = {"name": md["name"], "namespace": "p-demo", "labels": md.get("l
 print(json.dumps(rb))
 PY2
   expect_ok "the reconciler binds the console's exec role in p-demo, as Cloud's modules do" apply_as kr <"$TMP/console-rb.json"
-  # The console's own token, for a WebSocket exec as Cloud runs it
-  # (exec-ws.ts). `kubectl exec` falls back to SPDY when the WebSocket
-  # upgrade is refused, and SPDY needs only create on pods/exec, while
-  # Kubernetes authorizes a WebSocket exec as get and then create: only the
-  # WebSocket client shows that cloud-console-exec is enough. The refusals
-  # below use kubectl, which reaches the same admission policy.
-  ka create token cloud-console -n cloud >"$TMP/console.token" 2>/dev/null
-  kubectl config view --raw -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$TMP/cluster-ca.crt"
-  API_SERVER="$(kubectl config view -o jsonpath='{.clusters[0].cluster.server}')"
-  ws_exec() { (cd "$HERE/tests/cloud-access" && HOME="$TMP/home" "$BUN" exec-ws.ts "$API_SERVER" "$TMP/cluster-ca.crt" "$TMP/console.token" "$@"); }
   [ "$(kc auth can-i create pods/exec -n default 2>/dev/null)" = "no" ] && ok "the console may not exec in default" || bad "the console may exec in default"
   [ "$(kc auth can-i create pods/attach -n p-demo 2>/dev/null)" = "no" ] && ok "the console may not attach in p-demo" || bad "the console may attach in p-demo"
   [ "$(kc auth can-i create pods/portforward -n p-demo 2>/dev/null)" = "no" ] && ok "the console may not port-forward in p-demo" || bad "the console may port-forward in p-demo"
@@ -1642,34 +1548,22 @@ PY2
     ka create rolebinding console-mistake -n "$ns" --clusterrole=cloud-console-exec --serviceaccount=cloud:cloud-console >/dev/null 2>&1
   done
   tb_job="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["metadata"]["name"])' "$TMP/dump/toolbox-job.json")"
-  ka wait --for=condition=Ready pod/exec-app -n p-demo --timeout=180s >/dev/null 2>&1 || bad "the App pod in p-demo did not get ready: $(ka get pod exec-app -n p-demo -o jsonpath='{.status}')"
-  ka wait --for=condition=Ready pod -l "job-name=$tb_job" -n p-demo --timeout=300s >/dev/null 2>&1 \
-    && ok "the toolbox pod runs, as the App uid with a read-only root and no token" \
-    || bad "the toolbox pod did not run: $(ka get pods -n p-demo -l "job-name=$tb_job" -o jsonpath='{.items[*].status}') $(ka get events -n p-demo --field-selector reason=FailedCreate -o jsonpath='{.items[*].message}')"
-  tb_pod="$(ka get pods -n p-demo -l "job-name=$tb_job" -o jsonpath='{.items[0].metadata.name}')"
-  for ns in exec-plain cloud; do ka wait --for=condition=Ready pod/exec-app -n "$ns" --timeout=120s >/dev/null 2>&1; done
+  for _ in $(seq 1 30); do [ -n "$(ka get pods -n p-demo -l "job-name=$tb_job" -o name 2>/dev/null)" ] && break; sleep 1; done
+  tb_pod="$(ka get pods -n p-demo -l "job-name=$tb_job" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)"
+  [ -n "$tb_pod" ] && ok "the Job controller makes the toolbox Job's pod in p-demo (admitted; it never runs here)" \
+    || bad "no toolbox pod: $(ka get events -n p-demo --field-selector reason=FailedCreate -o jsonpath='{.items[*].message}')"
   EXEC_REFUSED="may exec only"
-  expect_ok   "the console runs sh in an App pod's app container over a WebSocket, as Cloud does" ws_exec p-demo exec-app app sh
-  expect_fail "over a WebSocket too, the console cannot run another command in the app container" "refused" ws_exec p-demo exec-app app cat /etc/hostname
   expect_fail "the console cannot run another command in the app container" "$EXEC_REFUSED" kc exec -n p-demo exec-app -c app -- cat /etc/hostname
   expect_fail "the console cannot run sh -c in the app container" "$EXEC_REFUSED" kc exec -n p-demo exec-app -c app -- sh -c id
   expect_fail "the console cannot exec into the edge container" "$EXEC_REFUSED" kc exec -n p-demo exec-app -c edge -- sh
   expect_fail "the console cannot exec into the oauth2-proxy container" "$EXEC_REFUSED" kc exec -n p-demo exec-app -c oauth2-proxy -- sh
   if [ -n "$tb_pod" ]; then
-    if out="$(ws_exec p-demo "$tb_pod" toolbox psql --version 2>&1)" && grep -q "PostgreSQL" <<<"$out"; then
-      ok "the console runs psql in the toolbox container over a WebSocket: $out"
-    else bad "the console could not run psql in the toolbox: $out"; fi
     expect_fail "the console cannot run sh in the toolbox container" "$EXEC_REFUSED" kc exec -n p-demo "$tb_pod" -c toolbox -- sh
-    if out="$(ka exec -n p-demo "$tb_pod" -c toolbox -- sh -c 'id -u; touch /x 2>&1; ls /var/run/secrets/kubernetes.io 2>&1; printenv PGUSER' 2>&1)" \
-       && grep -q '^10001$' <<<"$out" && grep -qi "read-only" <<<"$out" && grep -qi "no such file" <<<"$out" && grep -q '^p_demo$' <<<"$out"; then
-      ok "the toolbox runs as uid 10001 with a read-only root, no service account token and the Postgres role in PGUSER"
-    else bad "the toolbox's identity, root or token: $out"; fi
   fi
   expect_fail "the console cannot exec in a namespace that is not managed, even with a binding there" "may exec only in namespaces named p-" kc exec -n exec-plain exec-app -c app -- sh
   expect_fail "the console cannot exec in the cloud namespace, even with a binding there" "may exec only in namespaces named p-" kc exec -n cloud exec-app -c app -- sh
   ka delete rolebinding console-mistake -n exec-plain >/dev/null 2>&1
   expect_fail "without a binding, RBAC refuses the console in a namespace that is not managed" "forbidden" kc exec -n exec-plain exec-app -c app -- sh
-  expect_ok   "admin still execs anywhere (the policy binds only the console)" ka exec -n p-demo exec-app -c edge -- true
   ka delete namespace exec-plain --wait=false >/dev/null 2>&1
   ka delete rolebinding console-mistake -n cloud >/dev/null 2>&1
   ka delete pod exec-app -n cloud --wait=false >/dev/null 2>&1
@@ -1678,43 +1572,6 @@ PY2
 fi
 
 expect_ok   "reconciler deletes p-other" kr delete namespace p-other --wait=false
-
-# --- control: a policy with a parameter takes calico-apiserver down -------------------
-# Shows the APIService checks above can see the failure they guard against.
-# calico-apiserver's service account may not list ConfigMaps, so a ConfigMap
-# parameter leaves its informer unsynced and its readiness check failing.
-ka apply -f - >/dev/null <<'YAML'
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicy
-metadata:
-  name: probe-param
-spec:
-  failurePolicy: Fail
-  paramKind: {apiVersion: v1, kind: ConfigMap}
-  matchConstraints:
-    resourceRules: [{apiGroups: ["probe.example.com"], apiVersions: ["*"], operations: ["CREATE"], resources: ["*"]}]
-  validations: [{expression: "true"}]
----
-apiVersion: admissionregistration.k8s.io/v1
-kind: ValidatingAdmissionPolicyBinding
-metadata:
-  name: probe-param
-spec:
-  policyName: probe-param
-  validationActions: [Deny]
-  paramRef: {name: probe, namespace: default, parameterNotFoundAction: Deny}
-YAML
-down=""
-for _ in $(seq 1 36); do cloud_calico_api_available || { down=1; break; }; sleep 5; done
-[ -n "$down" ] && ok "control: a ConfigMap parameter makes v3.projectcalico.org unavailable" \
-  || bad "control: v3.projectcalico.org stayed available with a ConfigMap parameter for 3 minutes, so the checks above may be blind"
-# Deleting the policy is not enough: the informer stays in calico-apiserver,
-# which did not recover in 5 minutes on 2026-11-13. A restart clears it.
-ka delete validatingadmissionpolicybinding probe-param >/dev/null; ka delete validatingadmissionpolicy probe-param >/dev/null
-ka get pods -n calico-system -o name | grep calico-apiserver | xargs -r kubectl delete -n calico-system --wait=false >/dev/null
-for _ in $(seq 1 60); do cloud_calico_api_available && break; sleep 5; done
-cloud_calico_api_available && ok "control: v3.projectcalico.org is available again once that policy is gone and calico-apiserver restarts" \
-  || bad "control: v3.projectcalico.org did not recover after the parameter policy was deleted and calico-apiserver restarted"
 
 # --- Vault -------------------------------------------------------------------
 VPORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
@@ -1733,9 +1590,8 @@ vault status >/dev/null 2>&1 || { echo "FAIL: dev vault did not start"; tail "$T
 ka apply -f "$TMP/vault-sa.yaml" >/dev/null || { echo "FAIL: vault service account"; exit 1; }
 for n in p-demo p-adopt default; do ka create serviceaccount cloud-secrets -n "$n" >/dev/null 2>&1; done
 ka create serviceaccount other -n p-demo >/dev/null
-kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$TMP/ca.crt"
 vault auth enable kubernetes >/dev/null
-vault write auth/kubernetes/config kubernetes_host="$SERVER" kubernetes_ca_cert=@"$TMP/ca.crt" \
+vault write auth/kubernetes/config kubernetes_host="$SERVER" kubernetes_ca_cert=@"$APISERVER_CA" \
   token_reviewer_jwt="$(ka create token vault -n vault --duration=1h)" disable_local_ca_jwt=true >/dev/null
 ACCESSOR="$(vault auth list -format=json | python3 -c 'import json,sys; print(json.load(sys.stdin)["kubernetes/"]["accessor"])')"
 sed "s/@@KUBERNETES_ACCESSOR@@/$ACCESSOR/" "$TMP/project.hcl.tpl" >"$TMP/project.hcl"
@@ -1751,7 +1607,7 @@ vault kv put secret/cloud/p-demo/_cloud/registry server=ghcr.io username=u passw
 vault kv put secret/cloud/p-other/app a=other >/dev/null
 vault kv put secret/cloud/p-other/_cloud/registry server=ghcr.io username=u password=p >/dev/null
 vault kv put secret/cloud/system cloud_apps_client_id=cloud-apps cloud_apps_client_secret=s ghcr_pull_token=g >/dev/null
-vault kv put secret/cloud/state-key passphrase=state-key-for-the-kind-test-0123456789 >/dev/null
+vault kv put secret/cloud/state-key passphrase=state-key-for-the-access-test-0123456789 >/dev/null
 vault kv put secret/viktor x=y >/dev/null
 # B26: a Bucket's key, a Postgres Service's credentials, Garage's admin token.
 vault kv put secret/cloud/p-demo/_cloud/bucket-files access_key_id=GK1 secret_access_key=s >/dev/null

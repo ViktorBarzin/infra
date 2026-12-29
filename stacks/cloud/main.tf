@@ -3,8 +3,8 @@
 #
 # This stack holds the Kubernetes identity and limits of Cloud's reconciler.
 # What the reconciler may do is in access_rules.tf (tested by
-# tests/cloud-access.test.sh; the Calico tier and floors also by
-# tests/cloud-calico.test.sh). Cloud's Postgres roles are in stacks/dbaas
+# tests/cloud-access.test.sh; the Calico tier live by
+# tests/cloud-calico-tier.live.sh). Cloud's Postgres roles are in stacks/dbaas
 # (cloud_postgres.tf), its Vault roles in stacks/vault (cloud.tf), and the
 # shared Authentik client for private Apps in stacks/authentik (cloud-apps.tf).
 # Milestone M4 adds the console (console.tf, one tanstack_app call), the
@@ -143,7 +143,7 @@ resource "kubectl_manifest" "cloud_project_ingress_floor" {
 # (local.cloud_live_host_guard in access_rules.tf, the rules and why). Here,
 # not in stacks/kyverno, because it is part of Cloud's admission boundary:
 # it uses this stack's labels and host rules, and tests/cloud-access.test.sh
-# applies it from the same locals as the other policies.
+# checks its ClusterRole from the same locals as the other policies.
 resource "kubernetes_cluster_role" "cloud_live_host_guard_kyverno" {
   metadata {
     name   = local.cloud_live_host_guard_kyverno_role.name

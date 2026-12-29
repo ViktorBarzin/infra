@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks ValidatingAdmissionPolicy kured-sentinel-gate-scope
-# (stacks/kured/gate_admission.tf) against a real API server: kind, Kubernetes
-# 1.35 like the cluster. The policy is read from the stack's locals with
+# (stacks/kured/gate_admission.tf) against a real API server, the version the
+# cluster runs (tests/lib/apiserver.sh: no node, nothing on the disk). The policy is read from the stack's locals with
 # `tofu console`, so the test checks exactly what Terraform applies.
 #
 # What it proves, acting as the gate's service account with its pod's node
@@ -16,18 +16,14 @@
 #     drain label another value, or touch any Node without a node name;
 #   - admin is not affected.
 #
-# Needs docker, kind, kubectl, tofu and python3 with PyYAML. Takes about two
-# minutes. The kind cluster is reused between runs and reset to a bare
-# cluster before each (tests/lib/kind-reuse.sh); KIND_REUSE=0 makes a
-# throwaway one.
+# Its Node is a Node object the test creates; no kubelet runs. Needs kubectl,
+# tofu, openssl, curl and python3 with PyYAML. Takes about 20 seconds.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-# shellcheck source=lib/kind-reuse.sh
-. "$HERE/tests/lib/kind-reuse.sh"
-KIND_IMAGE="${KURED_GATE_KIND_IMAGE:-kindest/node:v1.35.0}"
+# shellcheck source=lib/apiserver.sh
+. "$HERE/tests/lib/apiserver.sh"
 TMP="$(mktemp -d)"
-export KUBECONFIG="$TMP/kubeconfig"
-cleanup() { kind_reuse_down; rm -rf "$TMP"; }
+cleanup() { apiserver_down; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 FAILS=0
@@ -51,8 +47,14 @@ p = json.loads(json.loads((d / "policy.raw").read_text()))
 (d / "policy.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [p["policy"], p["binding"]]}))
 PY
 
-kind_reuse_up kured-gate "$KIND_IMAGE" "" bare true || exit 1
-NODE="$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
+apiserver_up "$TMP" || exit 1
+NODE=gate-node
+kubectl create -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Node
+metadata:
+  name: $NODE
+EOF
 
 ka() { kubectl "$@"; }
 # The gate's identity by impersonation, the node name as its token carries it.

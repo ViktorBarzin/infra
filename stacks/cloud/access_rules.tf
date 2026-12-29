@@ -2,8 +2,9 @@
 # namespace (Cloud v1 plan in the cloud repo, "Configuration": reconciler
 # Kubernetes; the M2 contract, whose rendered names are in the cloud repo's
 # docs/build/m2-contract-rendered.md). Locals only, so
-# tests/cloud-access.test.sh applies exactly these rules and policies to a kind
-# cluster, applies Cloud's real modules through them, and checks them. main.tf
+# tests/cloud-access.test.sh applies exactly these rules and policies to a bare
+# Kubernetes API server, applies Cloud's real modules through them, and checks
+# them. main.tf
 # turns them into resources.
 #
 # Two layers, because neither is enough alone:
@@ -262,12 +263,12 @@
 # went unavailable (found 2026-11-13 in kind with the real Calico). That
 # stops every Calico policy write and leaves deleted namespaces Terminating,
 # cluster-wide, and deleting the policy does not heal it: calico-apiserver
-# keeps the informer until its pods restart. tests/cloud-access.test.sh runs
-# on the real Calico and checks the APIService after every step.
+# keeps the informer until its pods restart. tests/cloud-access.test.sh
+# checks that no policy takes a parameter.
 #
 # Calico NetworkPolicies are served by calico-apiserver. For the same reason
 # the policies above apply to them there: cloud-reconciler-scope keeps the
-# reconciler's Calico writes in managed p-* namespaces (the test checks it).
+# reconciler's Calico writes in managed p-* namespaces.
 # The RoleBinding is the boundary too: the reconciler can write them only in
 # a namespace where it has bound the project role, and only in the default
 # tier, which Calico evaluates after tier "cloud".

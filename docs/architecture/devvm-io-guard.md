@@ -5,7 +5,7 @@ The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, whi
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
 - `scan-guard.py`, a hook that runs before each shell command of Claude Code and Pi and blocks the known whole-disk, whole-transcript and whole-T3-log scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
-- `tests/lib/kind-reuse.sh` in infra, the kind cluster of the tests that need one: a cluster kept stopped between runs and reset before each, instead of a new cluster per run.
+- `tests/lib/apiserver.sh` in infra, a bare Kubernetes API server for the tests that used kind clusters.
 - iocost, the kernel's IO cost controller, switched on by `devvm-iocost.service` on 2026-12-27, so cgroup IO weights decide who gets the disk when it is saturated.
 - The build gate, which runs at most 3 heavy builds and tests from agents at once: [devvm-build-gate.md](devvm-build-gate.md).
 - Two 1 GiB RAM disks that hold the Go builds of agent-evals runs, added on 2026-12-26: [devvm-agent-evals-scratch.md](devvm-agent-evals-scratch.md).
@@ -236,21 +236,13 @@ The data lives in RAM, so a database nobody uses still holds memory the page cac
 
 The image must use the official image's entrypoint (`POSTGRES_PASSWORD`, `POSTGRES_DB`). postgis, pgvector and timescaledb do. The cloudnative-pg images do not initialise a data directory by themselves, so a repo that tests against one keeps its own tmpfs `docker run` in a script, as realestate-crawler does.
 
-## kind clusters for infra's tests
+## A bare API server for infra's tests
 
-Source: `tests/lib/kind-reuse.sh`, sourced by `tests/kured-gate-admission.test.sh` and, through `tests/cloud-calico/kind.sh`, by `tests/cloud-calico.test.sh` and `tests/cloud-access.test.sh`.
+Source: `tests/lib/apiserver.sh`, sourced by `tests/kured-gate-admission.test.sh` and `tests/cloud-access.test.sh`.
 
-`kind create cluster` copies the node image's `/var` into a new Docker volume and boots a fresh containerd that pulls every image again. Measured on 2026-12-28 from the Docker cgroups: a kured test run on a new cluster wrote 1.07 GB, and a new Calico cluster wrote 2.75 GB before the test itself started. In the week to 2026-12-27 these tests made 147 clusters and 246 GB of writes (`docs/research/2026-12-27-devvm-disk/writes.md`, section 5.2).
+These tests check RBAC, admission policies and the objects Terraform and Cloud write, so they need an API server and no running pods. The helper runs etcd, kube-apiserver and kube-controller-manager as plain processes on 127.0.0.1, at the version the cluster runs, with etcd's data in `/dev/shm` and fsync off. There is no node, scheduler, kubelet or container runtime: a Pod is stored and stays Pending. The binaries are downloaded once into `~/.cache/infra-tests` and checked against pinned sha256 sums. The kured test takes 12 seconds.
 
-The helper keeps one cluster per base and user: `<family>-<user>-<hash>-<slot>`, where the hash covers the kind image, the kind config and a key naming the base install (Calico's version and the hash of `kind.sh`). A run:
-
-1. takes a free slot lock in `$XDG_RUNTIME_DIR/kind-reuse/` (2 slots, `KIND_REUSE_SLOTS`), or waits for slot 1, so two runs never share a cluster;
-2. stops the node, restores `/var/lib/etcd` from the copy saved after the base install, and starts the node. Every object an earlier run made or changed is gone; the images stay in the node's containerd. It then waits until every pod has restarted and is Ready, because the restored etcd still reports the old pods as Ready;
-3. creates the cluster, runs the base install and saves the copy when there is no cluster yet, or when a reset cluster does not come back healthy in 10 minutes.
-
-The test's EXIT trap stops the node; a stopped node writes nothing. A node left running by a killed run is stopped by the next run of any family, and a cluster stopped for over 24 hours (`KIND_REUSE_TTL_HOURS`) is deleted. `devvm-cleanup` also removes stopped containers older than a day. `KIND_REUSE=0` gives the old throwaway cluster, created and deleted by the run.
-
-Measured the same day on reset runs: 23 MB and 21 MB for the kured test, the second after a run had left its objects behind and the node running; 464 MB for `tests/cloud-calico.test.sh`, whose Project pods pulled their images into the node for the first time.
+Until 2026-12-29 these tests used kind. A kind node copies its image's `/var` into a Docker volume and boots a containerd that pulls every image again: 1.07 GB written for a kured run and 2.75 GB for a Calico cluster on a new cluster, and 21 to 464 MB a run on a reused one (measured 2026-12-28). In the week to 2026-12-27 they made 147 clusters and 246 GB of writes (`docs/research/2026-12-27-devvm-disk/writes.md`, section 5.2). Checks that need running pods, a Calico dataplane, calico-apiserver or the Kyverno controller were dropped with kind; `docs/agents/security.md` lists them.
 
 ## Open questions
 

@@ -1,9 +1,10 @@
 # Vault access for Cloud (Cloud v1 plan in the cloud repo, "How do App pods
 # get secrets?"). Locals only, so tests/cloud-access.test.sh can load the exact
-# policy text into a dev Vault wired to a kind cluster. The resources that use
-# them are in cloud.tf. The Grant source paths come from the Homelab Service
-# lists (homelab_lists.tf, which reads modules/cloud_homelab_services); a test
-# that evaluates this file copies that module's lists.tf next to it (BD14).
+# policy text into a dev Vault wired to a bare Kubernetes API server. The
+# resources that use them are in cloud.tf. The Grant source paths come from
+# the Homelab Service lists (homelab_lists.tf, which reads
+# modules/cloud_homelab_services); a test that evaluates this file copies
+# that module's lists.tf next to it (BD14).
 #
 # Paths (the M2 contract, point 6):
 #   secret/cloud/system         written by Terraform
