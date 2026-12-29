@@ -247,7 +247,7 @@ in its UI; London DPI then stops too.
 cd stacks/netsec/files
 mkdir -p /tmp/netsec-secrets && echo -n test > /tmp/netsec-secrets/netsec_writer_password
 docker run --rm -v "$PWD/vector.yaml:/etc/vector/vector.yaml:ro" -v /tmp/netsec-secrets:/etc/vector/secrets:ro \
-  docker.io/timberio/vector:0.61.0-debian test /etc/vector/vector.yaml
+  docker.io/timberio/vector:0.63.0-debian test /etc/vector/vector.yaml
 ```
 
 The secret directory must exist, or `vector test` fails before it runs.
