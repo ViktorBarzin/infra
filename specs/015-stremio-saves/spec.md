@@ -74,6 +74,24 @@ Copies on our server go when they are no longer needed, but never before AlaBala
 1. **Given** a copy on our server and the same release ready on Real-Debrid, **When** nobody is playing the server copy, **Then** the server copy is removed and later plays come from Real-Debrid.
 2. **Given** an AlaBala copy that has seeded less than 72 hours and below ratio 1, **When** its last saver removes it, the cleanup runs or the cap is passed, **Then** it stays until one of the two is reached.
 
+### User Story 5 - The row tells the state (Priority: P2)
+
+A viewer opens a saved film or episode and its "Our server" row says, as of that moment, whether a tap plays now, plays while saving or must wait, how far each copy has downloaded with its torrent detail, and where a ready copy lives. Opening the page again shows the newer state.
+
+**Why this priority**: Today the row says only "Saving 34%", so a viewer cannot tell whether to tap now or come back later. Settled in a grilling session on 2026-12-29.
+
+**Independent Test**: Save a film that downloads to our server; open its page twice a minute apart; the second opening shows more downloaded, with speed, time left, seeds and peers.
+
+**Acceptance Scenarios**:
+
+1. **Given** a copy downloading to our server, **When** Viktor opens the page, **Then** the row shows whether a tap plays now, the downloaded and total size with percent, speed, time left, and connected seeds and peers out of the swarm's.
+2. **Given** a copy downloading on Real-Debrid, **When** Viktor opens the page, **Then** the row shows its percent and speed on its own line.
+3. **Given** an AlaBala or Internet Archive copy downloading in order, **When** Viktor opens the page, **Then** the row says how many minutes from the start are ready to watch.
+4. **Given** a ready copy, **When** Viktor opens the page, **Then** the row says where it plays from (Real-Debrid or our server) and its source; an AlaBala copy also shows its seeding duty (hours of 72, ratio).
+5. **Given** any of these states, **When** emo opens the page, **Then** his row keeps two short lines and the coloured second line carries the state in Bulgarian.
+
+---
+
 ### Edge Cases
 
 - Real-Debrid refuses the release: the server copy carries on alone and stays.
@@ -90,6 +108,13 @@ Copies on our server go when they are no longer needed, but never before AlaBala
 
 - **rows.every-title**: Every film and episode in any Stremio catalog MUST show the save rows on the shared account and on emo's account (emo's through the home-network host).
 - **rows.one-url**: The save row and its later states ("Saving 45%", "Saved") MUST share one URL per account and video, so Continue Watching replays it.
+- **rows.state-fresh**: The status row MUST be built from the copies' state at the moment Stremio asks for the rows, so each opening of the page shows the current state.
+- **rows.state-playable**: The status row's first line MUST say whether a tap plays now, plays while still saving, or must wait, and for a wait when play can start if that is known.
+- **rows.state-download**: For each copy still downloading, the status row MUST show one line: on our server the downloaded and total size, percent, speed, time left, and connected seeds and peers out of those in the swarm; on Real-Debrid its percent and speed.
+- **rows.state-in-order-ready**: For an AlaBala or Internet Archive copy downloading in order, the status row MUST show how many minutes from the start are ready to watch.
+- **rows.state-where**: For a ready copy, the status row MUST say where it plays from and its source; an AlaBala copy still owing seeding MUST also show hours seeded of 72 and its ratio. Other copies show no seeding detail.
+- **rows.state-emo-short**: emo's status row MUST keep two short lines (quality, language and size; then one coloured line) with the state in Bulgarian on the coloured line.
+- **rows.state-scope**: The Save, Follow, Try again and Remove rows and the "Saved" shelf MUST stay as they are.
 - **tap.plays**: A tap on the save row MUST save the video and start playing it as soon as a copy can play.
 - **tap.clip-after-20s**: When no copy can start within 20 s of a tap, the tap MUST play the "Saving" clip instead, and the save MUST carry on.
 - **follow.airs**: A Follow MUST save each episode of the season when it airs, look for the next episode number after the last one found, and end after 14 days without it.
@@ -130,6 +155,7 @@ Copies on our server go when they are no longer needed, but never before AlaBala
 - **outcome.seek-under-10s**: Seeking to any point of a copy that is still downloading resumes playback within 10 s (AlaBala excepted).
 - **outcome.no-alabala-misses**: Zero AlaBala seeding reminders or warnings caused by saves.
 - **outcome.one-copy-steady**: Once Real-Debrid has a release, the save holds one copy (on Real-Debrid) within one cleanup pass after playback ends.
+- **outcome.rows-current**: A status row never shows a download state older than 30 s at the moment the page opens.
 - **outcome.cap-held**: Server copies never exceed 300 GB for longer than one cleanup pass, except AlaBala copies still owing seeding.
 
 ## Assumptions
