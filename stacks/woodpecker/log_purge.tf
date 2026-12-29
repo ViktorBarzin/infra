@@ -116,10 +116,9 @@ resource "kubernetes_cron_job_v1" "log_purge" {
               }
             }
             container {
-              name              = "purge"
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["/bin/sh", "/scripts/log-purge.sh"]
+              name    = "purge"
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["/bin/sh", "/scripts/log-purge.sh"]
               env {
                 name  = "WOODPECKER_SERVER"
                 value = "http://woodpecker-server.woodpecker.svc.cluster.local"

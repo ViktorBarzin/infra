@@ -4,7 +4,7 @@ when:
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       attempts: 5
@@ -12,7 +12,7 @@ clone:
 
 steps:
   - name: prepare
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add jq curl git git-crypt"
       - |
@@ -20,7 +20,7 @@ steps:
       - "git-crypt unlock /tmp/key && rm /tmp/key"
 
   - name: renew-tls
-    image: alpine
+    image: alpine:3.25
     environment:
       TECHNITIUM_API_KEY:
         from_secret: TECHNITIUM_API_KEY
@@ -33,7 +33,7 @@ steps:
       - "./scripts/renew-tls.sh"
 
   - name: commit-certs
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add git git-crypt curl jq"
       # Only add specific paths — never git add .
@@ -107,14 +107,14 @@ steps:
         echo "Recorded the renewed certificate on the Forgejo canonical master"
 
   - name: verify-cert
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk update && apk add openssl"
       - "openssl x509 -checkend 604800 -noout -in secrets/fullchain.pem"
       - "echo 'Certificate is valid for at least 7 more days'"
 
   - name: update-tls-source-secret
-    image: alpine
+    image: alpine:3.25
     commands:
       # Two commands, not `apk update && apk add`: under set -e a failed
       # `apk update` skipped the add silently and the step ran without its
@@ -187,7 +187,7 @@ steps:
         echo "TLS secret updated in all $TOTAL namespaces"
 
   - name: slack
-    image: curlimages/curl
+    image: curlimages/curl:8.24.0
     commands:
       - |
         curl -s -X POST -H 'Content-type: application/json' \

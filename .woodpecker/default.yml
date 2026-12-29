@@ -48,7 +48,7 @@ when:
 # the workspace where apply fits; the clone runs for seconds.
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       depth: 2
@@ -64,8 +64,7 @@ clone:
 
 steps:
   - name: apply
-    image: ghcr.io/viktorbarzin/infra-ci:latest
-    pull: true
+    image: ghcr.io/viktorbarzin/infra-ci:latest@sha256:28ca397daca63fd310770464551a6d10c65ebe0de8e59fca61a5402873a2aa2e
     depends_on: []
     backend_options:
       kubernetes:
@@ -797,7 +796,7 @@ steps:
   # Slack on failure (runs even if apply step fails)
   - name: notify-failure
     # infra-ci for bash: scripts/ci-run reports the red run.
-    image: ghcr.io/viktorbarzin/infra-ci:latest
+    image: ghcr.io/viktorbarzin/infra-ci:latest@sha256:28ca397daca63fd310770464551a6d10c65ebe0de8e59fca61a5402873a2aa2e
     depends_on: [apply]
     commands:
       # A red Scheduled run adds one to the red streak InfraCIRed reads. A

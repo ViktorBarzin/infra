@@ -892,8 +892,8 @@ module "ingress" {
   # default and abort the whole crowdsec apply. Kept local to this stack; the
   # shared-module null-guard is a broader regression left to the in-flight
   # ingress_factory work (fixing it there forces a full-platform re-apply).
-  service_name    = "crowdsec-web"
-  auth            = "required"
+  service_name = "crowdsec-web"
+  auth         = "required"
   # Scale-to-zero (ADR-0022): loading page on a cold hit, 3h idle park.
   sablier = {
     group = "crowdsec-web"
@@ -1732,7 +1732,7 @@ resource "kubernetes_cron_job_v1" "crowdsec_blocklist_import" {
 
             container {
               name  = "blocklist-import"
-              image = "bitnami/kubectl:latest"
+              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
 
               command = ["/bin/bash", "-c"]
 
