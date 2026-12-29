@@ -909,6 +909,12 @@
     # --- Start-up: Emo's apps from elevated logon tasks ------------------------
     # Elevated (RunLevel Highest) so no UAC prompt waits on the screen; 20 s
     # after logon so the desktop is up first.
+    - name: Start-up | folder for the app start scripts
+      ansible.windows.win_file:
+        path: C:\ProgramData\vm300-apps
+        state: directory
+      tags: startup
+
     - name: Start-up | iVMS start script
       ansible.windows.win_copy:
         src: ../scripts/vm300/ivms-start.ps1
