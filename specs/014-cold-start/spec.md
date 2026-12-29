@@ -99,7 +99,7 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 - **alert.graph**: `ColdStartGraphStale` MUST fire when the graph copy is older than 6 h or missing.
 - **cli.retire**: `homelab restart hold`, `release` and `auto`, the `hold.auto` marker and the devvm timer that runs `auto` MUST be removed. `check`, `status` and `quiet` stay.
 - **cli.rehearse**: `homelab restart rehearse [--namespace NS]...` MUST create the Rehearsal trigger and follow the controller's state until the Rehearsal ends.
-- **group.moves**: `island` (stack `opportunistic-nodes`) and `kured` MUST be in `3-nice-to-have`.
+- **group.moves**: `kured` MUST be in `3-nice-to-have`. `island` stays in `1-critical`: it has pods only during a maintenance window, so it costs nothing at a Cold start, and spec 005 **island.services** needs its pods to keep the critical priority class (Viktor, 2026-12-29).
 - **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST start quiet mode with `homelab restart quiet on` before a planned restart, run no hold or release, and watch `homelab restart status` after the boot.
 
 ### Key Entities

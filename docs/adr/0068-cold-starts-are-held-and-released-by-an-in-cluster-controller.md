@@ -25,7 +25,7 @@ Viktor asked for this: "the devvm shouldn't be responsible for coordination. eve
 - **Hub namespaces get their own priority class.** A critical namespace with 20 or more transitive dependents gets the annotation `cold-start.viktorbarzin.me/hub: "true"`, and Kyverno gives its pods class `critical-hub`, 1,100,000, above `critical-gpu` (priority.hub). On 2026-12-29 these were vault (145 dependents), authentik (99) and dbaas (53); next was redis with 6. Terraform ignores `^cold-start\.viktorbarzin\.me/` annotations as it ignores `^downscaler/` (tf.ignore).
 - **A Rehearsal runs the same Hold and Release on request.** ConfigMap `rehearsal` in namespace `cold-start-controller` starts it, over the namespaces it names or every target (rehearsal.trigger). `homelab restart rehearse` creates it. It is refused while a maintenance window is open (rehearsal.window).
 - **The devvm verbs go.** `homelab restart hold`, `release` and `auto`, the marker and the devvm timer are removed (cli.retire). `check`, `status` and `quiet` stay, and `status` reads the controller's state. Before a planned restart the runbook starts quiet mode by hand (runbook.steps).
-- **`island` and `kured` move to `3-nice-to-have`** (group.moves).
+- **`kured` moves to `3-nice-to-have`** (group.moves). `island` stays critical: it has pods only during a maintenance window, and spec 005 island.services needs their critical priority.
 
 ## Considered options
 

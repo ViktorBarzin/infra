@@ -33,7 +33,7 @@ A small Go controller in its own stack detects a Cold start from Proxmox VM upti
 | Placement | `nodeSelector` `kubernetes.io/hostname: k8s-master`, control-plane toleration, `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`, `system-cluster-critical`, requests 20m/64Mi, limit 128Mi, the KYVERNO lifecycle markers | runtime.placement |
 | Metrics | `:9464/metrics`, scraped by annotation: `cold_start_phase`, `cold_start_budget`, `cold_start_proxmox_up`, `cold_start_graph_age_seconds`, `cold_start_deadline_releases_total{namespace}`, `cold_start_released`/`cold_start_ready{group}`, `cold_start_controller_up` via `up` | alert.*, status.state |
 | CLI | Remove `restart_hold*.go`, `restart_release*.go`, `restart_auto*.go` and their tests, the marker, and the devvm timer in `playbooks/devvm.yml`; keep `quiet` with its own record. Add `restart_rehearse.go` (create ConfigMap, follow `cold-start-state`). `status` reads `cold-start-state` | cli.* |
-| Groups | `restart-group` of `island` (stacks/opportunistic-nodes) and `kured` to `3-nice-to-have` | group.moves |
+| Groups | `restart-group` of `kured` to `3-nice-to-have`; `island` stays `1-critical` (spec 005 island.services) | group.moves |
 | Docs | ADR-0068 (supersedes ADR-0058's devvm orchestration, amends ADR-0066 with `critical-hub`); spec 007 amended (hold, release, auto, cli.presence, quiet.on/off triggered by release now point to 014); `docs/architecture/restart-waves.md`; `docs/runbooks/proxmox-host-restart.md`; `cli/README.md`; `docs/agents/homelab-cli.md`; `.claude/reference/service-catalog.md` row | runbook.steps |
 
 ## Build order and checks
