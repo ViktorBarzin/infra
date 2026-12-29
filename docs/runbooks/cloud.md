@@ -103,8 +103,7 @@ mirror sync of the old files runs no build.
 ```sh
 vault login -method=oidc
 export GH_TOKEN="$(vault kv get -field=github_pat secret/viktor)"
-gh repo create ViktorBarzin/cloud --private \
-  --description "One-way mirror of forgejo viktor/cloud. Do NOT commit here (ADR-0002)"
+gh repo create ViktorBarzin/cloud --private
 gh api -X PUT repos/ViktorBarzin/cloud/actions/permissions -F enabled=false
 ```
 
@@ -128,7 +127,7 @@ git switch master && git status --porcelain   # must print nothing
 
 ```sh
 cd ~/code/infra
-scripts/offinfra-onboard cloud --clone ~/code/cloud --visibility private \
+scripts/offinfra-onboard cloud --clone ~/code/cloud \
   --namespace cloud --deploy "cloud=migrate,cloud" \
   --deploy "cloud-reconciler=reconciler" --keep-workflows
 ```

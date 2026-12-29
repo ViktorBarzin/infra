@@ -15,7 +15,7 @@ when:
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       depth: 5
@@ -28,7 +28,7 @@ steps:
       - sh scripts/postmortem-pipeline.sh
 
   - name: notify-slack
-    image: alpine
+    image: alpine:3.25
     environment:
       SLACK_WEBHOOK:
         from_secret: slack_webhook

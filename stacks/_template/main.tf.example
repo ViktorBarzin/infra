@@ -15,7 +15,7 @@
 #   4. Store secrets: vault kv put secret/<your-username>/myapp KEY=value
 #   5. git checkout -b feat/myapp && git push
 #   6. Open PR, get reviewed, merge
-#   7. Admin runs: cd stacks/myapp && terragrunt apply
+#   7. Admin runs: homelab tf apply myapp
 # =============================================================================
 
 variable "tls_secret_name" {

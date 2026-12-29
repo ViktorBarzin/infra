@@ -2,7 +2,7 @@
 
 ## Overview
 
-This homelab infrastructure runs a production-grade Kubernetes cluster on Proxmox, hosting 70+ services including web applications, databases, monitoring, security, and GPU-accelerated workloads. The entire infrastructure is managed declaratively using Terraform and Terragrunt, with automated CI/CD pipelines for continuous deployment. Services are organized into a five-tier system for resource isolation and priority-based scheduling.
+This homelab infrastructure runs a production-grade Kubernetes cluster on Proxmox, hosting 100+ services including web applications, databases, monitoring, security, and GPU-accelerated workloads. The entire infrastructure is managed declaratively using Terraform and Terragrunt, with automated CI/CD pipelines for continuous deployment. Services are organized into a five-tier system for resource isolation and priority-based scheduling.
 
 ## Architecture Diagram
 
@@ -103,7 +103,7 @@ graph TB
 | CNI | Calico |
 | Storage | NFS (Proxmox host, nfs-csi) + Proxmox-LVM (Proxmox CSI) |
 | Ingress | Traefik v3 |
-| Total Services | 70+ services across 5 tiers |
+| Total Services | 100+ services across 5 tiers |
 
 ### Service Tier System
 
@@ -143,7 +143,7 @@ GPU passthrough on node1 uses PCIe device 0000:06:00.0. The NVIDIA GPU Operator'
 
 ### Service Organization
 
-Services are organized into 70+ individual Terraform stacks under `stacks/<service>/`. Each service belongs to a tier, which determines:
+Services are organized into 100+ individual Terraform stacks under `stacks/<service>/`. Each service belongs to a tier, which determines:
 - Resource limits and quotas
 - Scheduling priority (higher tier = preempts lower)
 - Default container resources

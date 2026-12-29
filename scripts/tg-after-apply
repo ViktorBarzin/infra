@@ -113,6 +113,9 @@ def start(ns: str, cronjob: str, debounce: int) -> None:
     pod["initContainers"] = [{
         "name": "debounce",
         "image": pod["containers"][0]["image"],
+        # A sleep needs no fresh image. Unset, a :latest@sha256 pin defaults
+        # to Always here: Kyverno set-image-pull-policy covers containers only.
+        "imagePullPolicy": "IfNotPresent",
         "command": ["sleep", str(debounce)],
         "resources": {"requests": {"cpu": "1m", "memory": "8Mi"}, "limits": {"memory": "16Mi"}},
     }] + pod.get("initContainers", [])

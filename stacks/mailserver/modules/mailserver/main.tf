@@ -824,6 +824,14 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "var-run-dovecot"
             mount_path = "/var/run/dovecot"
           }
+          # /tmp in memory: DMS's check-for-changes rewrites
+          # /tmp/docker-mailserver-config-chksum.new every 2 s, 0.5 writes/s
+          # on the node disk otherwise. The config files mounted below /tmp
+          # land on top of it (containerd mounts parents first).
+          volume_mount {
+            name       = "tmp"
+            mount_path = "/tmp"
+          }
           # Brevo relay credentials. DMS reads this file into a texthash map and
           # sets the smtp_sasl_* settings for DEFAULT_RELAY_HOST itself, so no
           # postmap hook or postfix-main.cf lines are needed.
@@ -889,8 +897,10 @@ resource "kubernetes_deployment" "mailserver" {
               cpu    = "25m"
               memory = "768Mi"
             }
+            # +64Mi for the in-memory /tmp (its size_limit); it holds about
+            # 60 KB.
             limits = {
-              memory = "1536Mi"
+              memory = "1600Mi"
             }
           }
 
@@ -999,6 +1009,13 @@ resource "kubernetes_deployment" "mailserver" {
         volume {
           name = "var-run-dovecot"
           empty_dir {}
+        }
+        volume {
+          name = "tmp"
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "64Mi"
+          }
         }
         dns_config {
           option {
@@ -1318,8 +1335,7 @@ resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
             container {
               name = "email-roundtrip"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 -c '
 import requests, imaplib, email, time, os, uuid, sys, ssl, json
@@ -1585,7 +1601,7 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
             }
             container {
               name  = "mailserver-backup"
-              image = "docker.io/library/alpine"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache rsync
@@ -1783,7 +1799,7 @@ resource "kubernetes_cron_job_v1" "spam_retention" {
             restart_policy       = "Never"
             container {
               name  = "spam-retention"
-              image = "bitnami/kubectl:latest"
+              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c", <<-EOF
                 set -euo pipefail
 

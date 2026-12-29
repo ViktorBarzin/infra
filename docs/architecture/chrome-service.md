@@ -627,6 +627,16 @@ hand login in the view, the persistent profile PVC, the hourly `storage_state()`
 tripit's fare scrape, and any `--shared-context` write-back work. The **pool** is
 separate stateless workers.
 
+**Worker profile in memory (since 2026-12-29).** A worker's `/profile` (the
+throwaway `--user-data-dir`) is an emptyDir with `medium: Memory` and
+`sizeLimit: 1Gi`, in both `pool.tf` and `files/broker/worker_pod.json`. On the
+node disk, Chrome's `BrowserMetrics-*.pma` and cache writes cost 0.7-1.4
+writes/s on the HDD-backed worker disk (`docs/research/2026-12-29-r730-host-io/nodes.md`).
+A warm worker's profile is about 120 MiB. The tmpfs counts against the 4Gi
+container limit, which is also the namespace LimitRange maximum; the 3-day peak
+working set of a worker was 1.6 GiB, so 1Gi of profile plus the 512Mi `/dev/shm`
+still fit.
+
 **Broker** (`stacks/chrome-service/broker.tf`, `files/broker/broker.py`): a
 stdlib-Python service on the stock `playwright/python` image (broker.py +
 `worker_pod.json` + `cdp_cookies.py` + `screenshot.py` + FleetView `index.html`

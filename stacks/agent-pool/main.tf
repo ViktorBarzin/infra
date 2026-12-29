@@ -375,6 +375,14 @@ resource "kubernetes_deployment" "pool" {
             name  = "CH_USER"
             value = "pool_writer"
           }
+          # One insert a minute, the slowest usage.table allows. Every insert
+          # is a ClickHouse part that is merged straight into the month's
+          # part; at the code's 15 s default that rewrote about 1 MB four
+          # times a minute on the R730's SAS disk.
+          env {
+            name  = "INTERVAL_SECONDS"
+            value = "60"
+          }
           env {
             name  = "METRICS_PORT"
             value = "9108"

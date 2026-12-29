@@ -305,7 +305,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-backup" {
             }
             container {
               name  = "vaultwarden-backup"
-              image = "docker.io/library/alpine"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache sqlite
@@ -431,8 +431,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-integrity-check" {
             container {
               name = "integrity-check"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euo pipefail
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring.svc.cluster.local:9091"

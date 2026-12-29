@@ -1,8 +1,11 @@
--- netsec-alerts (stacks/netsec CronJob, network IDS plan decision 9): Suricata
--- malware and C2 alerts that involve one of our hosts, from the last 20
--- minutes, as an Alertmanager v2 payload. One alert per host and signature;
--- Alertmanager dedupes by labels and resolves it 20 minutes after the last hit.
--- The job runs every 15 minutes; the 5 extra minutes cover a late start.
+-- netsec-alerts (the alerts container of netsec-agh, stacks/netsec, network IDS
+-- plan decision 9): Suricata malware and C2 alerts that involve one of our
+-- hosts, from the last 25 minutes, as an Alertmanager v2 payload. One alert
+-- per host and signature; Alertmanager dedupes by labels and resolves it 20
+-- minutes after the last run that saw a hit. Runs start 15 minutes apart, a
+-- run may spend 230 s retrying ClickHouse, and a row reaches netsec.eve up to
+-- 5 minutes after its event (netsec Vector batches), so 15 min + 230 s +
+-- 300 s, rounded up to 25 minutes, loses no hit.
 -- Test: sh stacks/netsec/files/alerts_test.sh
 WITH
     -- Our address space as stored in netsec.eve (IPv4 is IPv4-mapped IPv6).
@@ -14,7 +17,7 @@ SELECT toJSONString(groupArray(CAST(
         (
             concat('Home host ', host, ': ', sig),
             concat(sig, ' (', cat, '): ', host, ' and ', arrayStringConcat(peers, ', '),
-                   ', ', toString(hits), ' alerts in 20 min, last at ',
+                   ', ', toString(hits), ' alerts in 25 min, last at ',
                    formatDateTime(last_ts, '%Y-%m-%d %H:%i:%S', 'UTC'), ' UTC. Details: homelab netsec sql',
                    ' "SELECT * FROM netsec.eve WHERE signature_id = ', toString(signature_id),
                    ' ORDER BY ts DESC LIMIT 20" (docs/runbooks/network-ids.md).')
@@ -36,7 +39,7 @@ FROM
         groupUniqArray(3)(replaceRegexpOne(IPv6NumToString(if(src_ours, dest_ip, src_ip)), '^::ffff:', '')) AS peers
     FROM netsec.eve
     WHERE event_type = 'alert'
-      AND ts > now() - INTERVAL 20 MINUTE
+      AND ts > now() - INTERVAL 25 MINUTE
       -- xray REALITY fallback: an unauthenticated connection to REALITY (scans
       -- of Sofia :8080 and of the Valchedrym :443 relay) is passed verbatim to
       -- its dest, www.cloudflare.com:443 (stacks/xray xray_config.json.tpl),

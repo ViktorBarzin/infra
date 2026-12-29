@@ -105,7 +105,7 @@ resource "kubernetes_cron_job_v1" "frame_milka_refresh" {
             service_account_name = kubernetes_service_account.frame_milka_refresh.metadata[0].name
             container {
               name    = "restart"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["kubectl", "-n", "immich", "rollout", "restart", "deployment/${kubernetes_deployment.immich-frame-milka.metadata[0].name}"]
               resources {
                 requests = { cpu = "10m", memory = "32Mi" }

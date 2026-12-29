@@ -56,7 +56,11 @@ graph LR
 1. **Canonical source = Forgejo** `viktor/<repo>`. A **push-mirror**
    (`sync_on_commit`) pushes every commit to the GitHub mirror
    `ViktorBarzin/<repo>`. The `.github/workflows/build.yml` is committed on
-   Forgejo and mirrors over.
+   Forgejo and mirrors over. The mirror takes the Forgejo repo's visibility
+   and its description, followed by "· mirror of
+   forgejo.viktorbarzin.me/viktor/<repo>"; `offinfra-onboard` sets both, and
+   `scripts/mirror-description --all` re-copies every description after an
+   edit on Forgejo.
 2. **GHA `build` job** (triggers `on: push: branches: [master]` ONLY — feature
    branches mirror but build/deploy nothing, the safety valve):
    - lint + test
@@ -257,6 +261,20 @@ the shared cache directory`, while a download prints `(signed, key ID ...)` or
 and `build-infra-ci.yml` also runs on a `terragrunt.hcl` change, so a Renovate
 provider bump ships a new image. Until that image is out, applies download the
 new version as before.
+
+Every `.woodpecker/*.yml` step names it as
+`ghcr.io/viktorbarzin/infra-ci:latest@sha256:<digest>`, with no `pull: true`,
+and clones with `woodpeckerci/plugin-git:<version>`; Kyverno
+`set-image-pull-policy` gives a pinned image `IfNotPresent`, so a CI node pulls
+each one once. Until 2026-12-29 both floated (`:latest` with `pull: true`, an
+untagged plugin-git) and every step pod pulled again: about 250 pulls a day,
+each thousands of writes on the node disk
+(`docs/research/2026-12-29-r730-host-io/nodes.md`). Renovate's `woodpecker`
+manager moves the pins: a build that pushes a new infra-ci `:latest` becomes
+one `images: bump ghcr.io/viktorbarzin/infra-ci digest` commit at its next run
+(every 3 hours), and the first Scheduled run after it uses the new image. A
+bad image is one commit to revert: Woodpecker reads the pipeline from the
+commit it runs, so the revert's own run uses the old digest.
 
 The Woodpecker `build-ci-image.yml` and `build-cli.yml` pipelines were
 **REMOVED**. Break-glass for infra-ci is now a manual
