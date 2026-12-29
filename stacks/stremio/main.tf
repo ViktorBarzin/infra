@@ -5,8 +5,8 @@
 # tsaridas layout re-based to Debian/glibc + jellyfin-ffmpeg 4.4.1-4 NVENC,
 # bundled web client. Its own nginx basic-auth is off: Authentik on the ingress
 # gates every path including the /{infohash} torrent path, and a NetworkPolicy
-# admits only Traefik and the aiostreams P2P relay inside the cluster, so there
-# is no open torrent gateway. Behind Traefik (TLS terminated at the edge), the
+# admits only Traefik, the aiostreams P2P relay and the library pod inside the
+# cluster, so there is no open torrent gateway. Behind Traefik (TLS terminated at the edge), the
 # pod serves plain HTTP on 8080.
 #
 # GPU: one time-slice of the shared T4, no reserved gpumem seat — it recorded
@@ -214,8 +214,9 @@ resource "kubernetes_service" "stremio" {
 }
 
 # Inside the cluster the server has no login, so only Traefik (the public host,
-# behind Authentik) and the "P2P via Sofia" relay (stacks/servarr/aiostreams,
-# files/p2p_row.py) may reach it. Ingress only: torrent egress stays open.
+# behind Authentik), the "P2P via Sofia" relay (stacks/servarr/aiostreams,
+# files/p2p_row.py) and the library pod (library.tf: it plays saves while they
+# download) may reach it. Ingress only: torrent egress stays open.
 resource "kubernetes_network_policy_v1" "stremio" {
   metadata {
     name      = "stremio-server-ingress"
@@ -239,6 +240,12 @@ resource "kubernetes_network_policy_v1" "stremio" {
       from {
         namespace_selector {
           match_labels = { "kubernetes.io/metadata.name" = "aiostreams" }
+        }
+      }
+      from {
+        # The library pod, in this namespace (kubernetes_deployment.library).
+        pod_selector {
+          match_labels = { app = "stremio-library" }
         }
       }
     }

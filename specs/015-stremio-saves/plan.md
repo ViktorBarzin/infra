@@ -12,7 +12,7 @@ A tap on the "Our server" save row now saves and plays: a ready Real-Debrid rele
 
 **Language/Version**: Python 3 standard library only (no pip at start), as `saves.py` and `library.py` today
 
-**Primary Dependencies**: AIOStreams (variant `p2p`, seeders added to its formatter), Real-Debrid API, qBittorrent WebAPI, Prowlarr API, Stremio streaming server (`stremio` service, ns `stremio`)
+**Primary Dependencies**: AIOStreams (variant `p2p`; seeders read from its `👥 <n>` text), Real-Debrid API, qBittorrent WebAPI, Prowlarr API, Stremio streaming server (`stremio` service, ns `stremio`)
 
 **Storage**: SQLite `saves.db` on the library's block volume ([data-model.md](data-model.md)); video files on NFS `/srv/nfs/servarr/downloads/stremio/<imdb>/`
 
@@ -32,7 +32,7 @@ A tap on the "Our server" save row now saves and plays: a ready Real-Debrid rele
 
 | Principle | Gate | Result |
 |---|---|---|
-| I. Declared state only | NetworkPolicy and env in `stacks/stremio/*.tf`; AIOStreams variant change is app config in its database (backed up weekly), as every AIOStreams setting is | Pass |
+| I. Declared state only | NetworkPolicy and env in `stacks/stremio/*.tf`; no AIOStreams change | Pass |
 | II. Public repo | Prowlarr key only in Vault and the pod env; `saves.db` stores URLs without it | Pass |
 | III. Docs move with the system | `saves.py` docstring, `library.tf` header, GLOSSARY.md, service catalog | Pass |
 | IV. Test first | Each requirement gets a failing test before code | Pass |
@@ -74,4 +74,3 @@ stacks/stremio/
 4. `watch.prowlarr-in-order`: in-order reads with piece checks.
 5. `tap.plays`, `tap.clip-after-20s`: tap waits for a playable copy.
 6. `cleanup.rd-replaces-server`: now-playing tracking and removal.
-7. AIOStreams `p2p` formatter: seeders; live check on two titles.

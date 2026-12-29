@@ -14,9 +14,9 @@
 
 ## R3. Seeders for the pick
 
-- **Decision**: The AIOStreams variant `p2p`, which saves already read, gets the seeder count in its row formatter (`👥 <n>`); saves parse it. Prowlarr results carry `seeders` directly.
-- **Rationale**: AIOStreams rows carry no seeder field (keys seen 2026-12-29: behaviorHints, description, infoHash, name, sources). The same text on "P2P via Sofia" rows is harmless.
-- **Alternatives**: a hidden `saves` variant (one more config to keep in step).
+- **Decision**: Saves read the seeder count AIOStreams' formatter already prints as `👥 <n>` when a source reports it (5 of 14 P2P rows for one film on 2026-12-29, mostly Torrentio); a row without it counts as fewer than 5. Prowlarr results carry `seeders` directly. No AIOStreams change.
+- **Rationale**: AIOStreams rows have no seeder field of their own (keys: behaviorHints, description, infoHash, name, sources).
+- **Alternatives**: a hidden variant with its own formatter (no gain: sources without counts stay without them).
 
 ## R4. Two copies per save
 

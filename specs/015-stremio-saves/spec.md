@@ -81,6 +81,7 @@ Copies on our server go when they are no longer needed, but never before AlaBala
 - A viewer is playing the server copy when Real-Debrid becomes ready: the server copy stays until that play ends.
 - An AlaBala release is a season pack: it is not taken, since the whole pack would owe seeding.
 - Files in the title folder that belong to another qBittorrent category (such as Viktor's own AlaBala torrents): shown and played, never stopped or deleted.
+- An AlaBala or Internet Archive copy can play only about a minute after its first and last pieces arrive, until our share has the bytes; a tap in that minute plays the "Saving" clip.
 - Two accounts want different releases of one title (a Bulgarian dub and the original): each has its own copy.
 
 ## Requirements *(mandatory)*
@@ -92,6 +93,7 @@ Copies on our server go when they are no longer needed, but never before AlaBala
 - **tap.plays**: A tap on the save row MUST save the video and start playing it as soon as a copy can play.
 - **tap.clip-after-20s**: When no copy can start within 20 s of a tap, the tap MUST play the "Saving" clip instead, and the save MUST carry on.
 - **follow.airs**: A Follow MUST save each episode of the season when it airs, look for the next episode number after the last one found, and end after 14 days without it.
+- **save.partial-answers**: When a source fails to answer, a tapped save MUST pick from the sources that answered (a viewer is waiting), and a background save MUST search again later instead of keeping a pick from a partial answer.
 - **save.retry**: A save with no copy MUST be tried again every 6 hours for 14 days, then show "No copy found" and "Try again".
 - **sources.all**: A save MUST consider releases from every source together: AIOStreams' torrent sites and Zamunda, AlaBala and Internet Archive.
 - **sources.alabala-never-in-players**: No AlaBala release may reach a player or service that does not seed; AlaBala MUST NOT be added to AIOStreams.

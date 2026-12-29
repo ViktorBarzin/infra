@@ -1,40 +1,60 @@
 """Saved films and episodes for the "Our server" Stremio addon.
 
 A viewer taps "Save this episode" (or "Save this film", or "Save the season
-from here", a Follow) under a title in Stremio. The addon then keeps one copy
-of a release ready to watch later: on Real-Debrid when it accepts the release,
-otherwise on our server through qBittorrent. Words as in GLOSSARY.md, "Saved
-films and episodes": Save, Follow, Saver, Copy, Watched. (A "Download" is the
-London tablet's offline file, a different feature.)
+from here", a Follow) under a title in Stremio. The addon keeps a copy of a
+release to watch now or later, and plays it as soon as it can. Words as in
+GLOSSARY.md, "Saved films and episodes": Save, Follow, Saver, Copy, Watched,
+Source, Watching while saving. (A "Download" is the London tablet's offline
+file, a different feature.) Spec: specs/015-stremio-saves/spec.md.
 
 Rows and the Continue Watching rule. Stremio core remembers the last row
 tapped for a title and Continue Watching opens that row again (see the
 docstring of stacks/servarr/aiostreams/files/download_row.py). So the Save row
 and the Saved row of one video share one URL per account,
-/<token>/a/<account>/v/<video id>. A tap on it records the save and plays a
-short clip that says "Saved"; while the copy is on its way it plays a
-"Saving" clip; once the copy is ready it plays the video itself. Remove save
-and Try again have their own URLs, which act and then play a clip.
+/<token>/a/<account>/v/<video id>. Remove save and Try again have their own
+URLs, which act and then play a clip; a Follow answers with the "season" clip.
 
-Copies. The release is picked from AIOStreams (Viktor's config; emo's saves
-use its "sofia" variant, which puts Bulgarian audio first): 1080p first, then
-2160p, 720p, 480p, the largest file up to 6 GB, and for emo a Bulgarian-audio
-file first when there is one. A Real-Debrid cached row (a link, no info hash)
-is a ready copy at once. A P2P row (an info hash) goes to Real-Debrid with
-addMagnet and selectFiles; on HTTP 451 (infringing_file), an error, or no
-progress for 2 hours, the Real-Debrid torrent is deleted and qBittorrent gets
-the magnet (category stremio, ratio limit 1). A save with no copy is tried
-again every 6 hours for 14 days, then shows "No copy found" and "Try again".
+A tap. It records the save and plays the first copy that can play: on
+Real-Debrid and ready, on our server and finished, on our server and still
+downloading (watching while saving). When there is none, the worker serves
+this save before any other (without the 6-hour wait) and the tap waits up to
+20 s for one, then plays the "Saving" clip while the save carries on.
+Watching while saving: a public torrent plays through our Stremio streaming
+server, which fetches the part a viewer seeks to (it plays a file by its
+index in the server's own file list: AIOStreams' fileIdx, else asked of the
+server while a tap waits); a copy from a Prowlarr
+source plays from qBittorrent's own file in download order, once the first
+and last pieces of the file are in (available_bytes and file_ready say how
+far library.py may read; a piece counts PIECE_SETTLE after qBittorrent has it,
+once its bytes have reached the NFS server).
 
-AlaBala. When AIOStreams has no copy, or (for emo) none with Bulgarian audio,
-the pick also looks at AlaBala, a private Bulgarian tracker, through Prowlarr,
-by the English and the Bulgarian title (TMDB in bg-BG) plus SxxEyy; season
-packs are not taken. Its rule 4.2: a torrent downloaded past 10% is seeded 72
-hours within a week, or to ratio 1, and three misses take away the account's
-downloads. So an AlaBala copy goes straight to qBittorrent with its .torrent
-(never Real-Debrid, which does not seed), stops at ratio 1 or 72 hours, and is
-not deleted (remove, 7 days after watched, the 300 GB cap) before one of the
-two is reached; a remove that has to wait is done by a later cycle.
+Sources and the pick. Each try ranks together the rows of AIOStreams
+(Viktor's config; emo's saves use its "sofia" variant, which puts Bulgarian
+audio first; Zamunda comes through it) and of AlaBala and Internet Archive
+through Prowlarr, searched by the English and the Bulgarian title (TMDB in
+bg-BG) plus SxxEyy. The pick: 1080p first, then 2160p, 720p, 480p, the largest
+file up to 6 GB, and for emo a Bulgarian-audio file first; among torrents
+that fit alike, one with 5+ seeders first (AIOStreams shows them as 👥 <n>).
+A Prowlarr episode must carry SxxEyy: an AlaBala season pack would owe
+seeding for every episode.
+
+Copies. A Real-Debrid cached row (a link, no info hash) is a ready copy at
+once. A public torrent becomes two copies of the release at the same time:
+one on Real-Debrid (addMagnet, selectFiles) and one on our server
+(qBittorrent, category stremio, ratio limit 1, sequential download with first
+and last pieces first). When Real-Debrid refuses it (HTTP 451), fails, or makes
+no progress for 2 hours, only its copy ends. A Prowlarr source's torrent goes
+to our server only, with its .torrent (the database keeps Prowlarr's URL
+without the API key): AlaBala must seed, and Internet Archive's torrents need
+the trackers and web seed inside the file. A save with no copy is tried again
+every 6 hours for 14 days, then shows "No copy found" and "Try again".
+
+AlaBala, a private Bulgarian tracker. Its rule 4.2: a torrent downloaded past
+10% is seeded 72 hours within a week, or to ratio 1, and three misses take
+away the account's downloads. So an AlaBala copy never reaches Real-Debrid or
+the streaming server, stops at ratio 1 or 72 hours, and is not deleted by any
+rule below before one of the two is reached; a removal that has to wait is
+done by a later cycle.
 
 Follow. Cinemeta gives a season's episodes and air dates; an episode waits
 until it airs, and its 14 days start on its air date. Cinemeta does not list
@@ -45,15 +65,19 @@ without it.
 Watched and cleanup. An account has watched a copy when a request through its
 /a/<account>/ URL delivered bytes past 90% of the file. Requests that start in
 the last 2% do not count: players read the index at the end of a file when
-they open it. A server copy goes 7 days after every saver watched it, when its
+they open it. A server copy goes once its release is ready on Real-Debrid and
+nobody has played it for 10 minutes (its savers move to the Real-Debrid copy;
+"playing" is kept in memory), 7 days after every saver watched it, when its
 last saver removes it, or when server copies pass 300 GB (copies that every
-saver watched first, then the oldest). Real-Debrid copies are never deleted.
+saver watched first, then the oldest). Real-Debrid copies are never deleted,
+and torrents in other qBittorrent categories are never touched.
 
 State is one SQLite file on a block volume (never NFS). Standard library only.
 Tests: cd files && python3 -m unittest test_saves
 """
 import datetime
 import json
+import math
 import os
 import re
 import sqlite3
@@ -61,6 +85,7 @@ import threading
 import time
 import traceback
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,19 +103,42 @@ KEEP_AFTER_WATCHED = 7 * DAY
 SERVER_CAP = 300_000_000_000
 WATCHED_AT = 0.9
 INDEX_READ = 0.98
-# A tap that records a save plays the "Saved" clip for this long, so a player
+# A Follow tapped again this soon still plays the "season" clip, so a player
 # reading the clip in several requests never gets the video halfway through.
 FRESH = 120.0
+TAP_WAIT = 20.0      # a tap waits this long for a copy that can play, then plays the "Saving" clip
+TAP_POLL = 1.0
+STREAM_STARTED_FOR = 3600.0  # a torrent started on the streaming server counts as started this long
+# A save that just answered with the "Saving" clip answers with it at once, without
+# waiting or searching, until this long after its last request: a player reads the
+# 6-second clip in several requests at once, and one of them must never get the
+# video instead. A tap after the clip has played is past it.
+CLIP_HOLD = 3.0
+PLAYING_FOR = 600.0  # a server copy that sent bytes this recently is being watched
+PIECES_TTL = 2.0     # qBittorrent's piece states are asked at most this often per torrent
+# A piece qBittorrent calls done may not be on the NFS server yet: qBittorrent's
+# node writes dirty pages back after up to dirty_expire (30 s) plus one flusher
+# interval (dirty_writeback, 30 s), and this pod's NFS client keeps cached pages
+# up to actimeo (5 s). A piece is read only this long after it was first seen done.
+PIECE_SETTLE = 70.0
+WELL_SEEDED = 5
 RD_LINK_TTL = 3 * 3600.0
 MAX_BYTES = 6_000_000_000
 PREFERENCE = (1080, 2160, 720, 480)
 QB_ROOT = "/downloads/stremio"  # qBittorrent's view of the folder this pod mounts at /media
 QB_CATEGORY = "stremio"
-# AlaBala (alabala.net), a private tracker reached through Prowlarr. Its rule
-# 4.2: every torrent downloaded past 10% is seeded 72 hours within a week, or
-# to ratio 1; three misses take away the account's downloads. So its torrents
-# go to qBittorrent only (Real-Debrid never seeds) and stay until then.
-ALABALA_DEFINITION = "alabala-api"
+# Sources asked through Prowlarr, by indexer definition: (name, copy flags).
+# AlaBala (alabala.net) is a private tracker. Its rule 4.2: every torrent
+# downloaded past 10% is seeded 72 hours within a week, or to ratio 1; three
+# misses take away the account's downloads. So its torrents go to qBittorrent
+# only (Real-Debrid and the streaming server never seed) and stay until then.
+# Internet Archive torrents need the tracker list and web seed inside the
+# .torrent, which only qBittorrent takes. Both play from qBittorrent's file in
+# download order ("inorder"). Zamunda is not asked: it comes through AIOStreams.
+PROWLARR_SOURCES = {
+    "alabala-api": ("AlaBala", "private inorder"),
+    "internetarchive": ("Internet Archive", "inorder"),
+}
 PRIVATE_SEED_MINUTES = 72 * 60
 AIO_PUBLIC_HOSTS = ("aiostreams-direct.viktorbarzin.me", "aiostreams.viktorbarzin.me")
 POSTER = "https://images.metahub.space/poster/medium/{}/img"
@@ -102,6 +150,7 @@ STREAM_ID = re.compile(r"^(tt\d+)(?::(\d+):(\d+))?$")
 RES = re.compile(r"(?i)(2160|1080|720|480)p")
 HASH = re.compile(r"^[0-9a-f]{40}$")
 AUDIO = re.compile(r"🌎([^📝\n]*)")
+SEEDERS = re.compile(r"👥\s*(\d+)")
 CLIPS = ("saved", "saving", "no_copy", "removed", "season")
 
 LABELS = {
@@ -167,19 +216,22 @@ CREATE TABLE IF NOT EXISTS copies (
   id INTEGER PRIMARY KEY,
   video_id TEXT NOT NULL,
   place TEXT NOT NULL,       -- rd | server
-  status TEXT NOT NULL,      -- adding (on Real-Debrid) | downloading (qBittorrent) | ready | deleted
+  status TEXT NOT NULL,      -- rd: adding | ready | deleted; server: downloading | ready | deleted
   pref TEXT NOT NULL,        -- the audio preference it was picked for: original | Bulgarian
   release TEXT NOT NULL,     -- the release's file name
   release_key TEXT NOT NULL, -- info hash, or link:<name>:<size> for a cached row
   infohash TEXT,
   magnet TEXT,
-  torrent TEXT,              -- a private tracker's .torrent: Prowlarr's download URL without its API key
+  torrent TEXT,              -- a Prowlarr source's .torrent: Prowlarr's download URL without its API key
   link TEXT,                 -- AIOStreams link of a cached row
   rd_id TEXT,
   path TEXT,                 -- server: path under /media/<imdb>; rd: the torrent's file link
   size INTEGER NOT NULL DEFAULT 0,
   progress REAL NOT NULL DEFAULT 0,
-  flags TEXT NOT NULL DEFAULT '',
+  flags TEXT NOT NULL DEFAULT '', -- words: private (seeds 72 h or ratio 1), inorder (plays from qBittorrent's file), share, delete
+  file_idx INTEGER,          -- server: the video's index in the torrent (qBittorrent's file index)
+  stream_idx INTEGER,        -- the video's index in the torrent's own file list, which the streaming server uses
+  seeders INTEGER,           -- seeders when picked
   audio TEXT NOT NULL DEFAULT '', -- audio languages of the row it was picked from, "|"-joined; '' unknown
   created_at REAL NOT NULL,
   progress_at REAL NOT NULL,
@@ -270,6 +322,9 @@ class Config:
     prowlarr_key: str = ""
     # The same metadata addon in Bulgarian: AlaBala names Bulgarian titles in Cyrillic.
     bg_meta_base: str = ""
+    # The Stremio streaming server, for a public torrent's file index when its
+    # row has no fileIdx; empty: such a copy plays once it is finished.
+    stremio_base: str = ""
 
 
 def http_fetch(method: str, url: str, form: dict[str, str] | None = None,
@@ -353,6 +408,14 @@ def filename_of(stream: dict) -> str:
     return (stream.get("behaviorHints") or {}).get("filename") or ""
 
 
+def seeders_of(stream: dict) -> int:
+    """Prowlarr rows carry seeders; AIOStreams' P2P rows show them as 👥 <n>. Unknown: 0."""
+    if stream.get("seeders") is not None:
+        return int(stream["seeders"])
+    m = SEEDERS.search(stream.get("description") or "")
+    return int(m.group(1)) if m else 0
+
+
 def audio_languages(stream: dict) -> list[str]:
     m = AUDIO.search(stream.get("description") or "")
     return [x.strip() for x in m.group(1).split("|") if x.strip()] if m else []
@@ -433,21 +496,37 @@ def candidates(streams: list[dict], title: str | None, vid: str, strict: bool = 
     return out
 
 
+def rank(stream: dict) -> tuple[bool, int]:
+    """Among rows that fit equally: a torrent with 5+ seeders before one with
+    fewer (it downloads to our server), then the larger file. A Real-Debrid
+    cached row has no seeders to count."""
+    torrent = bool(stream.get("infoHash"))
+    return (not torrent or seeders_of(stream) >= WELL_SEEDED, size_of(stream))
+
+
 def choose(streams: list[dict], prefer: str) -> dict | None:
-    """1080p first, then 2160p, 720p, 480p: the largest file up to 6 GB; the
-    smallest file when none fits. prefer "Bulgarian" picks among the
-    Bulgarian-audio files when there are any."""
+    """1080p first, then 2160p, 720p, 480p: the largest file up to 6 GB, a
+    torrent with 5+ seeders first; the smallest file when none fits. prefer
+    "Bulgarian" picks among the Bulgarian-audio files when there are any."""
     pool = streams
     if prefer == "Bulgarian":
         pool = [s for s in streams if "Bulgarian" in audio_languages(s)] or streams
     for res in PREFERENCE:
         fitting = [s for s in pool if resolution_of(s) == res and size_of(s) <= MAX_BYTES]
         if fitting:
-            return max(fitting, key=size_of)
+            return max(fitting, key=rank)
     fitting = [s for s in pool if size_of(s) <= MAX_BYTES]
     if fitting:
-        return max(fitting, key=size_of)
+        return max(fitting, key=rank)
     return min(pool, key=size_of, default=None)
+
+
+def in_order(copy: dict) -> bool:
+    """A Prowlarr source's copy plays from qBittorrent's file, never through the
+    streaming server. Decided by the source too, not the flag alone: AlaBala
+    copies made before 2026-12-29 carry "private" without "inorder"."""
+    words = (copy.get("flags") or "").split()
+    return bool(copy.get("torrent")) or "private" in words or "inorder" in words
 
 
 def release_key(stream: dict) -> str:
@@ -647,6 +726,24 @@ class QBittorrent:
             "shareLimitAction": "Stop", "shareLimitsMode": "Custom",
         })
 
+    def in_order(self, torrent: dict) -> None:
+        """Sequential download and first and last pieces first, so a copy plays
+        while it downloads. The WebAPI only toggles them: send a toggle only
+        while the setting is off (torrents/info's seq_dl and f_l_piece_prio)."""
+        if not torrent.get("seq_dl"):
+            self._post("torrents/toggleSequentialDownload", {"hashes": str(torrent["hash"])})
+        if not torrent.get("f_l_piece_prio"):
+            self._post("torrents/toggleFirstLastPiecePrio", {"hashes": str(torrent["hash"])})
+
+    def piece_size(self, qid: str) -> int:
+        props = self._get("torrents/properties", {"hash": qid})
+        return int(props.get("piece_size") or 0) if isinstance(props, dict) else 0
+
+    def piece_states(self, qid: str) -> list[int]:
+        """Per piece: 0 missing, 1 downloading, 2 done."""
+        rows = self._get("torrents/pieceStates", {"hash": qid})
+        return [int(x) for x in rows] if isinstance(rows, list) else []
+
     def priority(self, qid: str, ids: list[int], priority: int) -> None:
         self._post("torrents/filePrio", {"hash": qid, "id": "|".join(str(i) for i in ids), "priority": str(priority)})
 
@@ -665,13 +762,13 @@ def seeded_enough(torrent: dict) -> bool:
 
 
 class Prowlarr:
-    """Prowlarr's API, for the AlaBala indexer. A result's download URL carries
-    Prowlarr's API key: the database keeps it without (bare_url), and qBittorrent
-    gets it back (keyed_url)."""
+    """Prowlarr's API, for the sources in PROWLARR_SOURCES. A result's download
+    URL carries Prowlarr's API key: the database keeps it without (bare_url),
+    and qBittorrent gets it back (keyed_url)."""
 
     def __init__(self, base: str, key: str, fetch: Fetch):
         self.base, self.key, self.fetch = base.rstrip("/"), key, fetch
-        self._indexer: int | None = None
+        self._indexers: dict[str, int] | None = None
 
     def _get(self, path: str, params: dict[str, str]) -> list:
         url = f"{self.base}/api/v1/{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
@@ -681,26 +778,32 @@ class Prowlarr:
         rows = json.loads(body)
         return rows if isinstance(rows, list) else []
 
-    def alabala(self) -> int | None:
-        if self._indexer is None:
-            self._indexer = next((int(i["id"]) for i in self._get("indexer", {})
-                                  if i.get("definitionName") == ALABALA_DEFINITION and i.get("enable")), None)
-        return self._indexer
+    def indexers(self) -> dict[str, int]:
+        """Enabled indexers of PROWLARR_SOURCES: definition -> Prowlarr id."""
+        if self._indexers is None:
+            self._indexers = {str(i["definitionName"]): int(i["id"]) for i in self._get("indexer", {})
+                              if i.get("definitionName") in PROWLARR_SOURCES and i.get("enable")}
+        return self._indexers
 
-    def search(self, query: str) -> list[dict]:
-        """AlaBala's results for a query, as stream rows like AIOStreams' P2P ones."""
-        indexer = self.alabala()
+    def search(self, definition: str, query: str) -> list[dict]:
+        """One source's results for a query, as stream rows like AIOStreams' P2P
+        ones, with seeders, the bare .torrent URL and the copy's flags."""
+        indexer = self.indexers().get(definition)
         if indexer is None:
             return []
+        source, flags = PROWLARR_SOURCES[definition]
         rows = []
         for r in self._get("search", {"query": query, "indexerIds": str(indexer), "type": "search", "limit": "100"}):
             title, infohash, url = str(r.get("title") or ""), str(r.get("infoHash") or "").lower(), r.get("downloadUrl")
-            if not HASH.match(infohash) or not url or int(r.get("seeders") or 0) < 1:
+            seeders = int(r.get("seeders") or 0)
+            # A private torrent without seeders never finishes; Internet Archive
+            # web-seeds its own, so a count of 0 says nothing there.
+            if not HASH.match(infohash) or not url or ("private" in flags and seeders < 1):
                 continue
             bg = title.endswith(" (BG audio)")  # the AlaBala definition's mark for bg_audio
             name = title[: -len(" (BG audio)")] if bg else title
             rows.append({
-                "name": "AlaBala", "infoHash": infohash, "torrent": self.bare_url(url),
+                "name": source, "infoHash": infohash, "torrent": self.bare_url(url), "seeders": seeders, "flags": flags,
                 "description": name + ("\n🌎 Bulgarian" if bg else ""),
                 "behaviorHints": {"filename": name, "videoSize": int(r.get("size") or 0)},
             })
@@ -720,13 +823,15 @@ class Prowlarr:
 
 class Saves:
     def __init__(self, cfg: Config, fetch: Fetch = http_fetch, opener: Opener = http_open,
-                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None):
+                 clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None,
+                 wait: Callable[[float], None] = time.sleep):
         self.cfg = cfg
         self._metas: dict[tuple[str, str, str], tuple[float, dict]] = {}
         self.root = cfg.root
         self.token = cfg.token
         self.accounts = cfg.accounts
-        self.fetch, self.opener, self.clock = fetch, opener, clock
+        self.fetch, self.opener, self.clock, self.wait = fetch, opener, clock, wait
+        self._stream_started: dict[str, float] = {}  # info hash -> when the streaming server was told to start it
         self.log = log or (lambda m: print(f"saves: {m}", flush=True))
         self.aio = AioStreams(cfg.aio_base, cfg.aio_uuid, cfg.aio_password, fetch)
         self.rd = RealDebrid(cfg.rd_key, fetch)
@@ -735,13 +840,29 @@ class Saves:
         self.db = sqlite3.connect(cfg.db_path, check_same_thread=False, isolation_level=None, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        if "audio" not in {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}:
-            self.db.execute("ALTER TABLE copies ADD COLUMN audio TEXT NOT NULL DEFAULT ''")  # added 2026-12-10
-        if "torrent" not in {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}:
-            self.db.execute("ALTER TABLE copies ADD COLUMN torrent TEXT")  # added 2026-12-29
+        have = {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}
+        for column, decl in (
+            ("audio", "TEXT NOT NULL DEFAULT ''"),  # added 2026-12-10
+            ("torrent", "TEXT"),                    # added 2026-12-29
+            ("file_idx", "INTEGER"),                # added 2026-12-29
+            ("seeders", "INTEGER"),                 # added 2026-12-29
+            ("stream_idx", "INTEGER"),              # added 2026-12-29
+        ):
+            if column not in have:
+                self.db.execute(f"ALTER TABLE copies ADD COLUMN {column} {decl}")
         self.lock = threading.RLock()
         self.wake = threading.Event()
+        self._cycle_due = False
+        # Tapped saves the worker serves first: (account, video) -> [deadline, tried].
+        self.urgent: dict[tuple[str, str], list] = {}
+        # Saves that answered with the "Saving" clip: (account, video) -> last request.
+        self._clip_held: dict[tuple[str, str], float] = {}
         self._links: dict[int, tuple[str, float]] = {}
+        # In memory only: a restart makes a removal wait one more cycle at most.
+        self._played: dict[int, float] = {}
+        self._layouts: dict[int, dict] = {}
+        # Per torrent: when the piece states were asked, and when each piece was first seen done.
+        self._pieces: dict[str, tuple[float, list[float]]] = {}
         self._thread: threading.Thread | None = None
 
     # -- database helpers ---------------------------------------------------
@@ -765,12 +886,25 @@ class Saves:
     def save_of(self, account: str, vid: str) -> dict | None:
         return self.one("SELECT * FROM saves WHERE account=? AND video_id=?", (account, vid))
 
-    def copy_of(self, account: str, vid: str) -> dict | None:
-        return self.one(
+    def copies_of(self, account: str, vid: str) -> list[dict]:
+        """The account's live copies of a video, the one to play first: Real-Debrid
+        ready, server ready, server downloading, Real-Debrid adding."""
+        return self.q(
             "SELECT c.* FROM copies c JOIN savers s ON s.copy_id=c.id "
-            "WHERE s.account=? AND c.video_id=? AND c.status!='deleted' ORDER BY c.id DESC LIMIT 1",
+            "WHERE s.account=? AND c.video_id=? AND c.status!='deleted' "
+            "ORDER BY CASE WHEN c.status='ready' AND c.place='rd' THEN 0 WHEN c.status='ready' THEN 1 "
+            "WHEN c.place='server' THEN 2 ELSE 3 END, c.id DESC",
             (account, vid),
         )
+
+    def copy_of(self, account: str, vid: str) -> dict | None:
+        copies = self.copies_of(account, vid)
+        return copies[0] if copies else None
+
+    def attach_release(self, vid: str, key: str, account: str) -> None:
+        """Make the account a saver of every live copy of a release (Real-Debrid and server)."""
+        for c in self.q("SELECT id FROM copies WHERE video_id=? AND release_key=? AND status!='deleted'", (vid, key)):
+            self.attach(c["id"], account)
 
     def savers_of(self, copy_id: int) -> list[str]:
         return [r["account"] for r in self.q("SELECT account FROM savers WHERE copy_id=?", (copy_id,))]
@@ -804,7 +938,16 @@ class Saves:
         return os.path.join(self.cfg.clips_dir, f"{kind}-{self.accounts[account].lang}.mp4")
 
     def tap(self, account: str, action: str, vid: str) -> tuple:
-        """("clip", kind), ("server", full path, copy id) or ("rd", copy)."""
+        """What a tap plays, one of:
+        ("clip", kind)
+        ("rd", copy)                       a Real-Debrid copy, through the proxy
+        ("server", full path, copy id)     a finished file on our server
+        ("stream", {"hash", "file_idx", "copy_id", "name"})
+                                           a public torrent still downloading: the streaming server plays it
+        ("inorder", {"copy_id", "path", "size"})
+                                           a Prowlarr source's file still downloading, read in download order
+        A save with nothing to play yet is served first by the worker, and the
+        tap waits up to 20 s for a copy before it plays the "Saving" clip."""
         now = self.clock()
         if action == "remove":
             self.remove(account, vid)
@@ -814,25 +957,65 @@ class Saves:
                 "UPDATE saves SET state='wanted', window_start=?, last_try=NULL WHERE account=? AND video_id=? AND state='gave_up'",
                 (now, account, vid),
             )
-            self.kick()
         if action == "follow" and self.start_follow(account, vid, now):
             self.kick()
             return ("clip", "season")
         save = self.save_of(account, vid)
         if save is None or save["state"] == "removed":
             self.put_save(account, vid, now)
-            self.kick()
-            return ("clip", "saved")
-        if now - save["created_at"] < FRESH:
-            return ("clip", "season" if action == "follow" else "saved")
-        copy = self.copy_of(account, vid)
-        if copy and copy["status"] == "ready":
-            if copy["place"] == "server":
-                return ("server", os.path.join(self.root, vid.split(":")[0], copy["path"]), copy["id"])
-            return ("rd", copy)
-        if save["state"] == "gave_up":
+        elif action == "follow" and now - save["created_at"] < FRESH:
+            return ("clip", "season")
+        key = (account, vid)
+        with self.lock:
+            held = now - self._clip_held.get(key, -CLIP_HOLD) < CLIP_HOLD
+            if held:
+                self._clip_held[key] = now
+        if held:
+            return ("clip", "no_copy" if save and save["state"] == "gave_up" else "saving")
+        playing = self.play_now(account, vid)
+        if playing:
+            return playing
+        if save is not None and save["state"] == "gave_up":
             return ("clip", "no_copy")
+        save = self.save_of(account, vid)
+        if not (save and save["air_date"] and now < save["air_date"]):  # nothing can come before it airs
+            self.hurry(account, vid)
+            deadline = self.clock() + TAP_WAIT
+            while self.clock() < deadline:
+                self.wait(TAP_POLL)
+                playing = self.play_now(account, vid)
+                if playing:
+                    return playing
+            save = self.save_of(account, vid)
+        if save and save["state"] == "gave_up":
+            return ("clip", "no_copy")
+        with self.lock:
+            self._clip_held[key] = self.clock()
         return ("clip", "saving")
+
+    def play_now(self, account: str, vid: str) -> tuple | None:
+        """The copy a tap plays at once, in the order of copies_of; None when none can."""
+        for copy in self.copies_of(account, vid):
+            if copy["status"] == "ready":
+                if copy["place"] == "server":
+                    return ("server", self.full_path(copy), copy["id"])
+                return ("rd", copy)
+            if copy["place"] != "server":
+                continue
+            if not in_order(copy):
+                # The streaming server fetches the torrent itself: no need to wait for qBittorrent.
+                if copy["stream_idx"] is not None and copy["infohash"]:
+                    return ("stream", {"hash": copy["infohash"], "file_idx": copy["stream_idx"], "copy_id": copy["id"], "name": copy["release"]})
+                continue
+            if copy["file_idx"] is not None and self.file_ready(copy["id"]):
+                full = self.full_path(copy)
+                # qBittorrent names an unfinished file "<name>.!qB" (incomplete_files_ext).
+                path = full + ".!qB" if os.path.exists(full + ".!qB") else full
+                return ("inorder", {"copy_id": copy["id"], "path": path, "size": copy["size"]})
+        return None
+
+    def full_path(self, copy: dict) -> str:
+        return os.path.join(self.root, copy["video_id"].split(":")[0], copy["path"])
 
     def start_follow(self, account: str, vid: str, now: float) -> bool:
         """Follow the season from this episode on. True when it starts one."""
@@ -858,12 +1041,13 @@ class Saves:
 
     def remove(self, account: str, vid: str) -> None:
         self.x("UPDATE saves SET state='removed' WHERE account=? AND video_id=?", (account, vid))
-        copy = self.copy_of(account, vid)
-        if copy is None:
-            return
-        self.x("DELETE FROM savers WHERE copy_id=? AND account=?", (copy["id"], account))
-        if self.savers_of(copy["id"]) or copy["place"] != "server":
-            return  # another saver keeps it; a Real-Debrid copy stays
+        for copy in self.copies_of(account, vid):
+            self.x("DELETE FROM savers WHERE copy_id=? AND account=?", (copy["id"], account))
+            if not self.savers_of(copy["id"]) and copy["place"] == "server":
+                self.drop_server(copy)  # another saver keeps it; a Real-Debrid copy stays
+
+    def drop_server(self, copy: dict) -> None:
+        """Delete a server copy its last saver removed, or flag it for a later cycle."""
         try:
             # False: another app's torrent (kept for good) or one still owing seeding (later).
             later = not self.delete_server(copy, "its last saver removed it") and "private" in copy["flags"]
@@ -917,7 +1101,8 @@ class Saves:
             detail = "\n".join(x for x in (copy["release"], size) if x)
             return [row(labels["saved"], tap, detail, hints, int(m.group(1)) if m else None)], [remove]
         if copy:
-            label = labels["saving_pct"].format(pct=int(copy["progress"]))
+            progress = max(c["progress"] for c in self.copies_of(account, vid))
+            label = labels["saving_pct"].format(pct=int(progress))
             return [row(label, tap, "" if acct.lang == "bg" else copy["release"])], [remove]
         now = self.clock()
         waiting = (save["air_date"] and save["air_date"] > now) or save["probe"]
@@ -952,8 +1137,92 @@ class Saves:
 
     def delivered(self, account: str, copy_id: int, start: int, end: int, size: int) -> None:
         """A request through this account's URL sent bytes [start, end) of a file of size bytes."""
+        if end > start:
+            self._played[copy_id] = self.clock()
         if size > 0 and end > WATCHED_AT * size and start < INDEX_READ * size:
             self.x("INSERT OR IGNORE INTO watched (copy_id, account, at) VALUES (?, ?, ?)", (copy_id, account, self.clock()))
+
+    def is_playing(self, copy_id: int) -> bool:
+        """Bytes of this copy went to a player in the last 10 minutes."""
+        at = self._played.get(copy_id)
+        return at is not None and self.clock() - at < PLAYING_FOR
+
+    # -- a server copy that is still downloading ---------------------------------
+
+    def available_bytes(self, copy_id: int, offset: int) -> int:
+        """Bytes of the copy's file that qBittorrent has, contiguously, from offset; 0 when unknown."""
+        layout = self.layout(copy_id)
+        if layout is None or not 0 <= offset < layout["size"]:
+            return 0
+        done_at, settled = self.piece_done_at(layout["qid"]), self.clock() - PIECE_SETTLE
+        piece, pos, end = layout["piece_size"], layout["start"] + offset, layout["start"] + layout["size"]
+        p = pos // piece
+        while p < len(done_at) and done_at[p] <= settled and p * piece < end:
+            p += 1
+        return max(0, min(p * piece, end) - pos)
+
+    def file_ready(self, copy_id: int) -> bool:
+        """The first and last pieces of the copy's file are in: a player can open it."""
+        layout = self.layout(copy_id)
+        if layout is None:
+            return False
+        done_at, settled = self.piece_done_at(layout["qid"]), self.clock() - PIECE_SETTLE
+        first, last = layout["pieces"]
+        return last < len(done_at) and done_at[first] <= settled and done_at[last] <= settled
+
+    def layout(self, copy_id: int) -> dict | None:
+        """Where the copy's file sits in its torrent; asked once per copy, as it never changes."""
+        if copy_id in self._layouts:
+            return self._layouts[copy_id]
+        copy = self.one("SELECT * FROM copies WHERE id=?", (copy_id,))
+        if not copy or copy["place"] != "server" or copy["file_idx"] is None or not copy["infohash"]:
+            return None
+        try:
+            torrent = self.qb.find(copy["infohash"])
+            if torrent is None:
+                return None
+            qid = str(torrent["hash"])
+            files, piece = self.qb.files(qid), self.qb.piece_size(qid)
+        except (OSError, ValueError, KeyError, ServiceError) as e:
+            self.log(f"no piece layout of {copy['release']} yet: {e!r}")
+            return None
+        start = 0
+        for f in files:  # files come in the torrent's order
+            if int(f["index"]) == copy["file_idx"]:
+                break
+            start += int(f.get("size") or 0)
+        else:
+            return None
+        first, last = (int(x) for x in f["piece_range"])
+        if piece <= 0:
+            return None
+        if start // piece != first:
+            # Padding files (BEP 47, hybrid torrents) are not listed: such files start on a piece.
+            start = first * piece
+        layout = {"qid": qid, "start": start, "size": int(f.get("size") or 0), "piece_size": piece, "pieces": (first, last)}
+        self._layouts[copy_id] = layout
+        return layout
+
+    def piece_done_at(self, qid: str) -> list[float]:
+        """Per piece, when it was first seen done (inf while it is not); a piece is
+        readable on the share PIECE_SETTLE after that. qBittorrent's piece states
+        are asked at most every PIECES_TTL: every read of a player asks."""
+        now = self.clock()
+        cached = self._pieces.get(qid)
+        if cached is None or now - cached[0] >= PIECES_TTL:
+            try:
+                states = self.qb.piece_states(qid)
+            except (OSError, ValueError, ServiceError) as e:
+                self.log(f"no piece states for {qid}: {e!r}")
+                return []
+            seen = cached[1] if cached else []
+            done_at = [
+                (min(seen[i], now) if i < len(seen) else now) if state == 2 else math.inf
+                for i, state in enumerate(states)
+            ]
+            cached = (now, done_at)
+            self._pieces[qid] = cached
+        return cached[1]
 
     # -- playback through Real-Debrid -----------------------------------------
 
@@ -973,35 +1242,104 @@ class Saves:
         return url
 
     def refused_at_play(self, copy: dict) -> None:
-        """Real-Debrid refused a ready copy when it was played: move it to our server."""
-        self.log(f"Real-Debrid refused {copy['release']} at play; moving it to our server")
+        """Real-Debrid refused a ready copy when it was played: our server carries on."""
         self._links.pop(copy["id"], None)
         try:
-            self.to_server(copy, self.clock())
+            self.rd_failed(copy, self.clock(), "refused at play")
         except (OSError, ValueError, ServiceError) as e:
             self.log(f"qBittorrent did not take {copy['release']}: {e}")
 
     # -- the background cycle -------------------------------------------------
 
     def kick(self) -> None:
+        """Run a whole cycle soon."""
+        self._cycle_due = True
+        self.wake.set()
+
+    def hurry(self, account: str, vid: str) -> None:
+        """A tap waits on this save: the worker serves it first, every second, for TAP_WAIT."""
+        now = self.clock()
+        with self.lock:
+            entry = self.urgent.get((account, vid))
+            if entry and entry[0] > now:  # the same tap still waits: its one-time work is not done again
+                entry[0] = now + TAP_WAIT
+            else:
+                self.urgent[(account, vid)] = [now + TAP_WAIT, False]
         self.wake.set()
 
     def start(self) -> None:
         def loop() -> None:
+            next_cycle = 0.0
             while True:
+                self.wake.clear()
                 try:
-                    self.run_cycle()
+                    self.serve_urgent()
+                    if self._cycle_due or self.clock() >= next_cycle:
+                        self._cycle_due = False
+                        self.run_cycle()
+                        next_cycle = self.clock() + ADVANCE_EVERY
                 except Exception:  # keep the worker alive; the next cycle tries again
                     self.log("cycle failed:\n" + traceback.format_exc())
-                self.wake.wait(ADVANCE_EVERY)
-                self.wake.clear()
+                self.wake.wait(TAP_POLL if self.urgent else max(0.0, next_cycle - self.clock()))
 
         self._thread = threading.Thread(target=loop, name="saves", daemon=True)
         self._thread.start()
 
+    def serve_urgent(self) -> None:
+        """Tapped saves first: try each once at once (no 6-hour wait), then move
+        its copies on every call until one can play or its tap stops waiting."""
+        now = self.clock()
+        with self.lock:
+            entries = list(self.urgent.items())
+        for (account, vid), entry in entries:
+            save = self.save_of(account, vid)
+            if now >= entry[0] or save is None or save["state"] != "wanted" or self.play_now(account, vid):
+                with self.lock:
+                    self.urgent.pop((account, vid), None)
+                continue
+            try:
+                if not entry[1]:
+                    entry[1] = True
+                    self.work_save(save, now, urgent=True)
+                    # Real-Debrid once per tap: its call budget is not ours to spend every second.
+                    for copy in self.q("SELECT * FROM copies WHERE video_id=? AND status='adding' ORDER BY id", (vid,)):
+                        self.advance_one(copy, now)
+                for copy in self.q("SELECT * FROM copies WHERE video_id=? AND status='downloading' ORDER BY id", (vid,)):
+                    self.advance_one(copy, now)
+                    if copy["place"] == "server" and copy["infohash"] and not in_order(copy):
+                        self.find_stream_idx(copy["id"], now)
+            except Stop as e:
+                self.log(f"stopped serving the tap on {vid}: {e}")
+
+    def find_stream_idx(self, copy_id: int, now: float) -> None:
+        """A waiting tap on a public torrent whose row had no fileIdx: start the
+        torrent on the streaming server (once an hour) and take the file's index
+        in the server's own list, the index it plays by (as
+        stacks/servarr/aiostreams/files/p2p_row.py)."""
+        copy = self.one("SELECT * FROM copies WHERE id=?", (copy_id,))
+        if not self.cfg.stremio_base or copy is None or copy["stream_idx"] is not None or copy["status"] != "downloading":
+            return
+        h, base = copy["infohash"], self.cfg.stremio_base.rstrip("/")
+        try:
+            if now - self._stream_started.get(h, -STREAM_STARTED_FOR) >= STREAM_STARTED_FOR:
+                # An empty JSON body: the server adds its own trackers.
+                status, _ = self.fetch("POST", f"{base}/{h}/create", form={}, headers={"Content-Type": "application/json"}, timeout=30)
+                if status != 200:
+                    raise ServiceError(f"create answered {status}")
+                self._stream_started[h] = now
+            status, body = self.fetch("GET", f"{base}/{h}/stats.json", timeout=15)
+            files = ((json.loads(body) or {}).get("files") or []) if status == 200 else []
+        except (OSError, ValueError, ServiceError) as e:
+            self.log(f"the streaming server gave no file list for {copy['release']}: {e!r}")
+            return
+        target = target_file(files, copy["release"], copy["video_id"], "name", "length")
+        if target is not None:  # no list yet: the server is still fetching the torrent's metadata
+            self.x("UPDATE copies SET stream_idx=? WHERE id=?", (files.index(target), copy_id))
+
     def run_cycle(self) -> None:
         now = self.clock()
         try:
+            self.serve_urgent()
             self.adopt(now)
             self.apply_seeds(now)
             for _ in range(60):  # a follow walks through episodes it finds ready
@@ -1123,80 +1461,92 @@ class Saves:
         """Find copies for saves that have none. True when a save got one."""
         got = False
         for save in self.q("SELECT * FROM saves WHERE state='wanted' ORDER BY created_at, rowid"):
-            account, vid = save["account"], save["video_id"]
-            acct = self.accounts.get(account)
-            if acct is None or self.copy_of(account, vid):
-                continue
-            imdb = vid.split(":")[0]
-            meta = self.meta(save["kind"], imdb)
-            title = meta.get("name") or save["title"]
-            if title and title != save["title"]:
-                self.x("UPDATE saves SET title=? WHERE account=? AND video_id=?", (title, account, vid))
-            air = save["air_date"]
-            if save["kind"] == "series":
-                for v in meta.get("videos") or []:
-                    if v.get("id") == vid or (f"{imdb}:{v.get('season')}:{v.get('episode')}" == vid):
-                        listed_air = parse_time(v.get("released"))
-                        if listed_air and listed_air != air:
-                            air = listed_air
-                            self.x(
-                                "UPDATE saves SET air_date=?, window_start=MAX(created_at, ?), probe=0 WHERE account=? AND video_id=?",
-                                (air, air, account, vid),
-                            )
-                            save["window_start"] = max(save["created_at"], air)
-                            save["probe"] = 0
-            if air and now < air:
-                continue
-            if now >= (save["window_start"] or save["created_at"]) + GIVE_UP_AFTER:
-                if save["probe"]:
-                    # The episode never came: the season has ended.
-                    self.x("DELETE FROM saves WHERE account=? AND video_id=?", (account, vid))
-                    parsed = parse_video_id(vid)
-                    if parsed:
-                        self.x("UPDATE follows SET ended=1 WHERE account=? AND imdb=? AND season=?", (account, imdb, parsed[1]))
-                    self.log(f"{account}'s follow of {vid.rsplit(':', 1)[0]} ended: no episode {vid.rsplit(':', 1)[1]} in 14 days")
-                else:
-                    self.x("UPDATE saves SET state='gave_up' WHERE account=? AND video_id=?", (account, vid))
-                    self.log(f"no copy of {vid} for {account} in 14 days")
-                continue
-            if save["last_try"] and now - save["last_try"] < RETRY_EVERY:
-                continue
-            self.x("UPDATE saves SET last_try=? WHERE account=? AND video_id=?", (now, account, vid))
-            same = self.one("SELECT * FROM copies WHERE video_id=? AND pref=? AND status!='deleted' ORDER BY id LIMIT 1", (vid, acct.prefer))
-            if same:
-                self.attach(same["id"], account)
-                got = True
-                continue
-            try:
-                streams = self.aio.streams(save["kind"], vid, acct.variant)
-                tv = self.cfg.torrent_variant
-                if tv and tv != acct.variant:
-                    streams = streams + self.aio.streams(save["kind"], vid, tv)
-            except (OSError, ValueError, KeyError, ServiceError) as e:
-                self.log(f"AIOStreams failed for {vid}: {e!r}")
-                continue
-            pool = candidates(streams, title, vid, strict=bool(save["follow"]))
-            pick = choose(pool, acct.prefer)
-            if pick is None or (acct.prefer == "Bulgarian" and "Bulgarian" not in audio_languages(pick)):
-                # AlaBala only when AIOStreams has no copy, or none in the audio
-                # the account puts first: each AlaBala torrent owes 72 hours of seeding.
-                pool = pool + self.alabala_rows(save["kind"], vid, title)
-                pick = choose(pool, acct.prefer)
-            if pick is None:
-                continue
-            key = release_key(pick)
-            existing = self.one("SELECT * FROM copies WHERE video_id=? AND release_key=? AND status!='deleted'", (vid, key))
-            if existing:
-                self.attach(existing["id"], account)
-            else:
-                self.place(account, vid, pick, acct, now)
-            got = True
+            self.serve_urgent()  # a tap during a long cycle does not wait for its end
+            got = self.work_save(save, now) or got
         return got
 
-    def alabala_rows(self, kind: str, vid: str, title: str | None) -> list[dict]:
-        """AlaBala's rows for a video, searched by its English and Bulgarian
-        titles (plus SxxEyy for an episode). Episodes must carry SxxEyy: a
-        season pack would owe seeding for the whole pack."""
+    def work_save(self, save: dict, now: float, urgent: bool = False) -> bool:
+        """Find a copy for one save. urgent: a tap waits, so the 6-hour wait does not hold."""
+        account, vid = save["account"], save["video_id"]
+        acct = self.accounts.get(account)
+        if acct is None or self.copy_of(account, vid):
+            return False
+        imdb = vid.split(":")[0]
+        meta = self.meta(save["kind"], imdb)
+        title = meta.get("name") or save["title"]
+        if title and title != save["title"]:
+            self.x("UPDATE saves SET title=? WHERE account=? AND video_id=?", (title, account, vid))
+        air = save["air_date"]
+        if save["kind"] == "series":
+            for v in meta.get("videos") or []:
+                if v.get("id") == vid or (f"{imdb}:{v.get('season')}:{v.get('episode')}" == vid):
+                    listed_air = parse_time(v.get("released"))
+                    if listed_air and listed_air != air:
+                        air = listed_air
+                        self.x(
+                            "UPDATE saves SET air_date=?, window_start=MAX(created_at, ?), probe=0 WHERE account=? AND video_id=?",
+                            (air, air, account, vid),
+                        )
+                        save["window_start"] = max(save["created_at"], air)
+                        save["probe"] = 0
+        if air and now < air:
+            return False
+        if now >= (save["window_start"] or save["created_at"]) + GIVE_UP_AFTER:
+            self.give_up(save)
+            return False
+        if not urgent and save["last_try"] and now - save["last_try"] < RETRY_EVERY:
+            return False
+        self.x("UPDATE saves SET last_try=? WHERE account=? AND video_id=?", (now, account, vid))
+        same = self.one("SELECT * FROM copies WHERE video_id=? AND pref=? AND status!='deleted' ORDER BY id LIMIT 1", (vid, acct.prefer))
+        if same:
+            self.attach_release(vid, same["release_key"], account)
+            return True
+        tv = self.cfg.torrent_variant
+        variants = [acct.variant] + ([tv] if tv and tv != acct.variant else [])
+        # All sources at once: a waiting tap has 20 s, and each search can take seconds.
+        with ThreadPoolExecutor(max_workers=len(variants) + 1) as ex:
+            prowlarr = ex.submit(self.prowlarr_rows, save["kind"], vid, title)
+            fetches = [ex.submit(self.aio.streams, save["kind"], vid, v) for v in variants]
+            streams, failed = [], False
+            for f in fetches:
+                try:
+                    streams += f.result()
+                except (OSError, ValueError, KeyError, ServiceError) as e:
+                    self.log(f"AIOStreams failed for {vid}: {e!r}")
+                    failed = True
+            rows = prowlarr.result()
+        pool = candidates(streams, title, vid, strict=bool(save["follow"])) + rows
+        pick = choose(pool, acct.prefer)
+        if pick is None or (failed and not urgent):
+            # A pick is kept for good, so one from a partial answer could shut out
+            # a better (cached, Bulgarian) release: a background save searches
+            # again later. A tapped save has a viewer waiting: time to watch first.
+            return False
+        key = release_key(pick)
+        if self.one("SELECT 1 AS x FROM copies WHERE video_id=? AND release_key=? AND status!='deleted'", (vid, key)):
+            self.attach_release(vid, key, account)
+        else:
+            self.place(account, vid, pick, acct, now)
+        return True
+
+    def give_up(self, save: dict) -> None:
+        """14 days without a copy: a probe ends its Follow, any other save says "No copy found"."""
+        account, vid = save["account"], save["video_id"]
+        if save["probe"]:
+            # The episode never came: the season has ended.
+            self.x("DELETE FROM saves WHERE account=? AND video_id=?", (account, vid))
+            parsed = parse_video_id(vid)
+            if parsed:
+                self.x("UPDATE follows SET ended=1 WHERE account=? AND imdb=? AND season=?", (account, parsed[0], parsed[1]))
+            self.log(f"{account}'s follow of {vid.rsplit(':', 1)[0]} ended: no episode {vid.rsplit(':', 1)[1]} in 14 days")
+        else:
+            self.x("UPDATE saves SET state='gave_up' WHERE account=? AND video_id=?", (account, vid))
+            self.log(f"no copy of {vid} for {account} in 14 days")
+
+    def prowlarr_rows(self, kind: str, vid: str, title: str | None) -> list[dict]:
+        """Rows from every Prowlarr source, searched by the English and Bulgarian
+        titles (plus SxxEyy for an episode). Episodes must carry SxxEyy: an
+        AlaBala season pack would owe seeding for the whole pack."""
         if self.prowlarr is None:
             return []
         parsed = parse_video_id(vid)
@@ -1205,63 +1555,107 @@ class Saves:
         imdb, season, episode = parsed
         titles = [t for t in (title, self.meta(kind, imdb, self.cfg.bg_meta_base).get("name") if self.cfg.bg_meta_base else None) if t]
         tag = f" S{season:02d}E{episode:02d}" if season is not None else ""
-        rows: dict[str, dict] = {}
-        for t in dict.fromkeys(titles):
+        try:
+            self.prowlarr.indexers()  # asked once, before the searches run side by side
+        except (OSError, ValueError, KeyError, ServiceError) as e:
+            self.log(f"Prowlarr indexers failed for {vid}: {e!r}")
+            return []
+        jobs = [(definition, t) for definition in PROWLARR_SOURCES for t in dict.fromkeys(titles)]
+
+        def search(job: tuple[str, str]) -> list[dict]:
+            definition, t = job
             try:
-                found = self.prowlarr.search(t + tag)
+                return self.prowlarr.search(definition, t + tag)
             except (OSError, ValueError, KeyError, ServiceError) as e:
-                self.log(f"AlaBala search failed for {vid}: {e!r}")
-                continue
-            for row in candidates(found, t, vid, strict=True):
-                rows.setdefault(row["infoHash"], row)
+                self.log(f"{PROWLARR_SOURCES[definition][0]} search failed for {vid}: {e!r}")
+                return []
+
+        rows: dict[str, dict] = {}
+        if not jobs:
+            return []
+        with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+            for (_, t), found in zip(jobs, ex.map(search, jobs)):
+                for row in candidates(found, t, vid, strict=True):
+                    rows.setdefault(row["infoHash"], row)
         return list(rows.values())
 
     def qb_source(self, copy: dict) -> str:
-        """What qBittorrent adds for a copy: the .torrent URL of a private tracker's, else the magnet."""
+        """What qBittorrent adds for a copy: the .torrent URL of a Prowlarr source's, else the magnet."""
         if copy["torrent"]:
             if self.prowlarr is None:
-                raise ServiceError("a private torrent needs Prowlarr, which is not set up")
+                raise ServiceError("a .torrent copy needs Prowlarr, which is not set up")
             return self.prowlarr.keyed_url(copy["torrent"])
         return copy["magnet"]
 
     def place(self, account: str, vid: str, pick: dict, acct: Account, now: float) -> None:
-        if pick.get("torrent"):
-            # A private tracker's torrent: qBittorrent only, never Real-Debrid.
-            copy_id = self.x(
-                "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, torrent, size, audio, flags, created_at, progress_at) "
-                "VALUES (?, 'server', 'downloading', ?, ?, ?, ?, ?, ?, ?, 'private', ?, ?)",
-                (vid, acct.prefer, filename_of(pick), release_key(pick), pick["infoHash"], pick["torrent"],
-                 size_of(pick), "|".join(audio_languages(pick)), now, now),
-            )
-            self.attach(copy_id, account)
-            self.log(f"{account} saves {vid}: {filename_of(pick)} (AlaBala, seeds 72 hours or to ratio 1)")
-            copy = self.one("SELECT * FROM copies WHERE id=?", (copy_id,))
-            if copy:
-                self.qb.add(self.qb_source(copy), vid.split(":")[0])
-            return
+        """New copies of a picked release: a Real-Debrid cached row is ready at
+        once; a public torrent goes to Real-Debrid and our server together; a
+        Prowlarr source's torrent goes to our server only."""
         infohash = (pick.get("infoHash") or "").lower() or None
-        copy_id = self.x(
-            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, link, size, audio, created_at, progress_at, ready_at) "
-            "VALUES (?, 'rd', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (vid, "adding" if infohash else "ready", acct.prefer, filename_of(pick), release_key(pick), infohash,
-             magnet_of(pick) if infohash else None, None if infohash else pick.get("url"), size_of(pick),
-             "|".join(audio_languages(pick)), now, now, None if infohash else now),
+        if infohash is None:
+            copy_id = self.new_copy(vid, "rd", "ready", pick, acct, now, link=pick.get("url"))
+            self.attach(copy_id, account)
+            self.log(f"{account} saves {vid}: {filename_of(pick)} (Real-Debrid cached)")
+            return
+        torrent = pick.get("torrent")
+        rd_id = None
+        if not torrent:
+            rd_id = self.new_copy(vid, "rd", "adding", pick, acct, now, magnet=magnet_of(pick))
+            self.attach(rd_id, account)
+        server_id = self.new_copy(vid, "server", "downloading", pick, acct, now, torrent=torrent,
+                                  magnet=None if torrent else magnet_of(pick), flags=pick.get("flags") or "")
+        self.attach(server_id, account)
+        self.log(f"{account} saves {vid}: {filename_of(pick)} ({pick.get('name') if torrent else 'Real-Debrid and our server'}, "
+                 f"{seeders_of(pick)} seeders)")
+        server = self.one("SELECT * FROM copies WHERE id=?", (server_id,))
+        try:  # our server first: it is the copy a waiting tap can play soonest
+            self.qb.add(self.qb_source(server), vid.split(":")[0])
+        except (OSError, ValueError, ServiceError) as e:
+            self.log(f"qBittorrent did not take {filename_of(pick)} yet ({e}); advancing the copy adds it again")
+        if rd_id is not None:
+            self.add_to_rd(self.one("SELECT * FROM copies WHERE id=?", (rd_id,)), now)
+
+    def new_copy(self, vid: str, place: str, status: str, pick: dict, acct: Account, now: float, link: str | None = None,
+                 magnet: str | None = None, torrent: str | None = None, flags: str = "") -> int:
+        infohash = (pick.get("infoHash") or "").lower() or None
+        idx = pick.get("fileIdx")
+        stream_idx = idx if infohash and not torrent and isinstance(idx, int) and idx >= 0 else None
+        return self.x(
+            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, torrent, link, size, "
+            "audio, flags, seeders, stream_idx, created_at, progress_at, ready_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (vid, place, status, acct.prefer, filename_of(pick), release_key(pick), infohash, magnet, torrent, link,
+             size_of(pick), "|".join(audio_languages(pick)), flags, seeders_of(pick) if infohash else None, stream_idx, now, now,
+             now if status == "ready" else None),
         )
-        self.attach(copy_id, account)
-        self.log(f"{account} saves {vid}: {filename_of(pick)}" + (" (Real-Debrid cached)" if not infohash else ""))
-        if infohash:
-            copy = self.one("SELECT * FROM copies WHERE id=?", (copy_id,))
-            if copy:
-                self.add_to_rd(copy, now)
 
     def add_to_rd(self, copy: dict, now: float) -> None:
         try:
             rd_id = self.rd.add_magnet(copy["magnet"])
         except Refused:
-            self.log(f"Real-Debrid refuses {copy['release']}; qBittorrent gets it")
-            self.to_server(copy, now)
+            self.rd_failed(copy, now, "refuses it")
             return
         self.x("UPDATE copies SET rd_id=?, progress_at=? WHERE id=?", (rd_id, now, copy["id"]))
+
+    def server_twin(self, copy: dict) -> dict | None:
+        return self.one(
+            "SELECT * FROM copies WHERE place='server' AND status!='deleted' AND video_id=? AND release_key=? AND id!=?",
+            (copy["video_id"], copy["release_key"], copy["id"]),
+        )
+
+    def rd_failed(self, copy: dict, now: float, why: str) -> None:
+        """Real-Debrid will not hold a copy: it ends, and the server copy carries
+        on. A copy made before both started together moves to our server."""
+        if self.server_twin(copy) is None:
+            self.log(f"Real-Debrid {why}: {copy['release']}; qBittorrent gets it")
+            self.to_server(copy, now)
+            return
+        self.log(f"Real-Debrid {why}: {copy['release']}; our server's copy carries on")
+        if copy["rd_id"]:
+            try:
+                self.rd.delete(copy["rd_id"])
+            except (Refused, ServiceError, OSError) as e:
+                self.log(f"Real-Debrid delete of {copy['rd_id']} failed: {e}")
+        self.x("UPDATE copies SET status='deleted' WHERE id=?", (copy["id"],))
 
     def to_server(self, copy: dict, now: float) -> None:
         if copy["rd_id"]:
@@ -1283,20 +1677,23 @@ class Saves:
 
     def advance_copies(self, now: float) -> None:
         for copy in self.q("SELECT * FROM copies WHERE status IN ('adding', 'downloading') ORDER BY id"):
-            if not self.savers_of(copy["id"]) and "private" not in copy["flags"]:
-                continue  # a private torrent finishes and seeds even when nobody saves it any more
-            try:
-                if copy["status"] == "adding":
-                    self.advance_rd(copy, now)
-                else:
-                    self.advance_qb(copy, now)
-            except (OSError, ValueError, KeyError, ServiceError) as e:
-                self.log(f"could not advance {copy['release']}: {e!r}")
+            self.advance_one(copy, now)
+
+    def advance_one(self, copy: dict, now: float) -> None:
+        if not self.savers_of(copy["id"]) and "private" not in copy["flags"]:
+            return  # a private torrent finishes and seeds even when nobody saves it any more
+        try:
+            if copy["status"] == "adding":
+                self.advance_rd(copy, now)
+            else:
+                self.advance_qb(copy, now)
+        except (OSError, ValueError, KeyError, ServiceError) as e:
+            self.log(f"could not advance {copy['release']}: {e!r}")
 
     def advance_rd(self, copy: dict, now: float) -> None:
         if not copy["rd_id"]:
             if now - copy["progress_at"] >= RD_STALL:
-                self.to_server(copy, now)
+                self.rd_failed(copy, now, "took no torrent for 2 hours")
             else:
                 self.add_to_rd(copy, now)
             return
@@ -1310,8 +1707,7 @@ class Saves:
                 self.rd.select(copy["rd_id"], ids)
                 return
         except Refused:
-            self.log(f"Real-Debrid refuses {copy['release']}; qBittorrent gets it")
-            self.to_server(copy, now)
+            self.rd_failed(copy, now, "refuses it")
             return
         if status == "downloaded":
             selected = [f for f in files if f.get("selected")]
@@ -1322,23 +1718,20 @@ class Saves:
             else:
                 link = links[selected.index(target)]
             if link is None:
-                self.log(f"Real-Debrid finished {copy['release']} but its file link is unclear; qBittorrent gets it")
-                self.to_server(copy, now)
+                self.rd_failed(copy, now, "finished it but its file link is unclear")
                 return
             size = int(target["bytes"]) if target else copy["size"]
             self.x("UPDATE copies SET status='ready', path=?, size=?, progress=100, ready_at=? WHERE id=?", (link, size, now, copy["id"]))
             self.log(f"ready on Real-Debrid: {copy['release']}")
             return
         if status in ("magnet_error", "error", "virus", "dead"):
-            self.log(f"Real-Debrid says {status} for {copy['release']}; qBittorrent gets it")
-            self.to_server(copy, now)
+            self.rd_failed(copy, now, f"says {status}")
             return
         progress = float(info.get("progress") or 0)
         if progress > copy["progress"]:
             self.x("UPDATE copies SET progress=?, progress_at=? WHERE id=?", (progress, now, copy["id"]))
         elif now - copy["progress_at"] >= RD_STALL:
-            self.log(f"no progress on Real-Debrid for 2 hours ({info.get('seeders', 0)} seeders): {copy['release']}; qBittorrent gets it")
-            self.to_server(copy, now)
+            self.rd_failed(copy, now, f"made no progress for 2 hours ({info.get('seeders', 0)} seeders)")
 
     def advance_qb(self, copy: dict, now: float) -> None:
         imdb = copy["video_id"].split(":")[0]
@@ -1352,6 +1745,11 @@ class Saves:
         if "share" not in copy["flags"]:
             self.qb.share_limits(qid, private="private" in copy["flags"])
             self.x("UPDATE copies SET flags=flags || ' share' WHERE id=?", (copy["id"],))
+        self.qb.in_order(torrent)
+        if "inorder" in copy["flags"]:
+            # Note when pieces finish here, not only when a player asks: a piece
+            # counts PIECE_SETTLE after it is first seen, longer than a tap waits.
+            self.piece_done_at(qid)
         files = self.qb.files(qid)
         target = target_file(files, copy["release"], copy["video_id"], "name", "size")
         if target is None:
@@ -1376,10 +1774,13 @@ class Saves:
                 self.qb.priority(qid, off, 0)
             if on:
                 self.qb.priority(qid, on, 1)
+        if copy["stream_idx"] is None and len(files) == 1:
+            # A one-file torrent has no padding files: both file lists agree on index 0.
+            self.x("UPDATE copies SET stream_idx=0 WHERE id=?", (copy["id"],))
         progress = float(target.get("progress") or 0) * 100
         self.x(
-            "UPDATE copies SET path=?, size=?, progress=?, progress_at=CASE WHEN ? > progress THEN ? ELSE progress_at END WHERE id=?",
-            (path, int(target.get("size") or 0), progress, progress, now, copy["id"]),
+            "UPDATE copies SET path=?, size=?, file_idx=?, progress=?, progress_at=CASE WHEN ? > progress THEN ? ELSE progress_at END WHERE id=?",
+            (path, int(target.get("size") or 0), int(target["index"]), progress, progress, now, copy["id"]),
         )
         if progress >= 100 and os.path.isfile(os.path.join(self.root, imdb, path)):
             self.x("UPDATE copies SET status='ready', ready_at=? WHERE id=?", (now, copy["id"]))
@@ -1396,11 +1797,19 @@ class Saves:
         return max(times) if len(times) == len(savers) else None
 
     def cleanup(self, now: float) -> None:
-        """Server copies only: 7 days after every saver watched one, and the cap."""
+        """Server copies only: once Real-Debrid has the release and nobody plays
+        it, 7 days after every saver watched one, and the cap."""
         for copy in self.q("SELECT * FROM copies WHERE place='server' AND status IN ('ready', 'downloading') ORDER BY id"):
             if " delete" in copy["flags"]:
                 # Its last saver removed it, and the delete then failed or had to wait.
                 self.try_delete(copy, "its last saver removed it")
+                continue
+            rd = self.one(
+                "SELECT id FROM copies WHERE place='rd' AND status='ready' AND video_id=? AND release_key=?",
+                (copy["video_id"], copy["release_key"]),
+            )
+            if rd and not self.is_playing(copy["id"]):
+                self.try_delete(copy, "ready on Real-Debrid", savers_to=rd["id"])
                 continue
             if copy["status"] != "ready":
                 continue
@@ -1419,18 +1828,24 @@ class Saves:
             if self.try_delete(copy, f"server copies over {self.cfg.cap_bytes / 1e9:.0f} GB"):
                 total -= copy["size"]
 
-    def try_delete(self, copy: dict, why: str) -> bool:
+    def try_delete(self, copy: dict, why: str, savers_to: int | None = None) -> bool:
         try:
-            return self.delete_server(copy, why)
+            return self.delete_server(copy, why, savers_to)
         except (OSError, ValueError, ServiceError) as e:
             self.log(f"could not delete {copy['release']}: {e}")
             return False
 
-    def delete_server(self, copy: dict, why: str) -> bool:
+    def delete_server(self, copy: dict, why: str, savers_to: int | None = None) -> bool:
+        """Delete a server copy and its files. Its savers' saves end, or with
+        savers_to they move to that copy (the same release on Real-Debrid)."""
         imdb = copy["video_id"].split(":")[0]
         siblings = []
         if copy["infohash"]:
-            siblings = self.q("SELECT id FROM copies WHERE infohash=? AND id!=? AND status!='deleted'", (copy["infohash"], copy["id"]))
+            # Other server copies in the same torrent (a season pack); a Real-Debrid twin does not count.
+            siblings = self.q(
+                "SELECT id FROM copies WHERE infohash=? AND id!=? AND place='server' AND status!='deleted'",
+                (copy["infohash"], copy["id"]),
+            )
         torrent = self.qb.find(copy["infohash"]) if copy["infohash"] else None
         if torrent is None and copy["path"]:
             full = f"{QB_ROOT}/{imdb}/{copy['path']}"
@@ -1456,7 +1871,10 @@ class Saves:
         else:
             self.qb.delete(str(torrent["hash"]))
         for account in self.savers_of(copy["id"]):
-            self.x("UPDATE saves SET state='removed' WHERE account=? AND video_id=?", (account, copy["video_id"]))
+            if savers_to is not None:
+                self.attach(savers_to, account)
+            else:
+                self.x("UPDATE saves SET state='removed' WHERE account=? AND video_id=?", (account, copy["video_id"]))
         self.x("DELETE FROM savers WHERE copy_id=?", (copy["id"],))
         self.x("UPDATE copies SET status='deleted' WHERE id=?", (copy["id"],))
         self.log(f"deleted {imdb}/{copy['path'] or copy['release']}: {why}")
@@ -1491,4 +1909,5 @@ def config_from_env(env: dict[str, str], root: str, token: str) -> Config:
         prowlarr_base=env.get("PROWLARR_URL", ""),
         prowlarr_key=env.get("PROWLARR_API_KEY", ""),
         bg_meta_base=env.get("BG_META_BASE", ""),
+        stremio_base=env.get("STREMIO_SERVER_URL", "http://stremio.stremio.svc.cluster.local"),
     )

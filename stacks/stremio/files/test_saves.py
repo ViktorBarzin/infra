@@ -54,6 +54,7 @@ class FakeAio:
     def __init__(self):
         self.streams: dict[tuple[str | None, str], list] = {}
         self.calls: list[tuple[str | None, str]] = []
+        self.fail: set[str | None] = set()  # variants that answer 503
 
     def handle(self, method, path, form, headers):
         if path == "/api/v1/user":
@@ -65,6 +66,8 @@ class FakeAio:
             return 404, {}
         vid = urllib.parse.unquote(m.group(4))
         self.calls.append((m.group(2), vid))
+        if m.group(2) in self.fail:
+            return 503, {}
         return 200, {"streams": self.streams.get((m.group(2), vid), [])}
 
 
@@ -123,6 +126,8 @@ class FakeRD:
 
 
 class FakeQB:
+    PIECE = 100  # piece size of every fake torrent
+
     def __init__(self, root: str):
         self.root = root
         self.torrents: dict[str, dict] = {}
@@ -133,15 +138,30 @@ class FakeQB:
 
     def adopt(self, infohash, imdb, name, files):
         """A torrent added by hand before the saves database existed."""
-        self.torrents[infohash] = {
-            "hash": infohash, "infohash_v1": infohash, "category": "stremio", "progress": 1,
-            "save_path": f"/downloads/stremio/{imdb}", "content_path": f"/downloads/stremio/{imdb}/{name}",
-            "files": [{"index": i, "name": n, "size": s, "progress": 1, "priority": 1} for i, (n, s) in enumerate(files)],
+        self.torrents[infohash] = self.torrent(infohash, "stremio", f"/downloads/stremio/{imdb}", f"/downloads/stremio/{imdb}/{name}", files, done=True)
+
+    def torrent(self, h, category, save_path, content_path, files, done=False):
+        """qBittorrent's view of a torrent: files laid end to end in pieces of PIECE bytes."""
+        rows, at = [], 0
+        for i, (n, s) in enumerate(files):
+            rows.append({"index": i, "name": n, "size": s, "progress": 1 if done else 0, "priority": 1,
+                         "piece_range": [at // self.PIECE, max(at, at + s - 1) // self.PIECE]})
+            at += s
+        return {
+            "hash": h, "infohash_v1": h, "category": category, "progress": 1 if done else 0,
+            "save_path": save_path, "content_path": content_path, "seq_dl": False, "f_l_piece_prio": False,
+            "files": rows, "pieces": [2 if done else 0] * max(1, -(-at // self.PIECE)),
         }
+
+    def have(self, infohash, *pieces):
+        """Pieces qBittorrent has finished (state 2)."""
+        for i in pieces:
+            self.torrents[infohash]["pieces"][i] = 2
 
     def complete(self, infohash):
         t = self.torrents[infohash]
         t["progress"] = 1
+        t["pieces"] = [2] * len(t["pieces"])
         imdb = t["save_path"].rsplit("/", 1)[1]
         for f in t["files"]:
             if f["priority"] == 0:
@@ -167,11 +187,7 @@ class FakeQB:
             if h in self.torrents:
                 return 409, "Conflict"
             files = self.contents.get(h, [("file.mkv", 100)])
-            self.torrents[h] = {
-                "hash": h, "infohash_v1": h, "category": form["category"], "progress": 0,
-                "save_path": form["savepath"], "content_path": form["savepath"] + "/" + files[0][0],
-                "files": [{"index": i, "name": n, "size": s, "progress": 0, "priority": 1} for i, (n, s) in enumerate(files)],
-            }
+            self.torrents[h] = self.torrent(h, form["category"], form["savepath"], form["savepath"] + "/" + files[0][0], files)
             return 200, "Ok."
         if path == "/torrents/info":
             rows = list(self.torrents.values())
@@ -179,10 +195,20 @@ class FakeQB:
                 rows = [t for t in rows if t["hash"] == query["hashes"]]
             if "category" in query:
                 rows = [t for t in rows if t["category"] == query["category"]]
-            return 200, [{k: v for k, v in t.items() if k != "files"} for t in rows]
+            return 200, [{k: v for k, v in t.items() if k not in ("files", "pieces")} for t in rows]
         if path == "/torrents/files":
             t = self.torrents.get(query["hash"])
             return (200, t["files"]) if t else (404, "Not Found")
+        if path == "/torrents/properties":
+            return (200, {"piece_size": self.PIECE}) if query["hash"] in self.torrents else (404, "Not Found")
+        if path == "/torrents/pieceStates":
+            t = self.torrents.get(query["hash"])
+            return (200, t["pieces"]) if t else (404, "Not Found")
+        if path in ("/torrents/toggleSequentialDownload", "/torrents/toggleFirstLastPiecePrio"):
+            key = "seq_dl" if "Sequential" in path else "f_l_piece_prio"
+            t = self.torrents[form["hashes"]]
+            t[key] = not t[key]
+            return 200, ""
         if path == "/torrents/setShareLimits":
             if "shareLimitAction" not in form or "shareLimitsMode" not in form:
                 return 400, "Missing required parameters: shareLimitAction, shareLimitsMode"  # qBittorrent 5.3
@@ -207,11 +233,15 @@ class FakeQB:
 
 
 class FakeProwlarr:
-    """Prowlarr's API with the AlaBala indexer (id 67), answering by query text."""
+    """Prowlarr's API with the AlaBala (id 67), Internet Archive (id 68) and
+    Zamunda (id 34) indexers, answering by query text."""
 
     def __init__(self):
-        self.results: dict[str, list] = {}
+        self.results: dict[str, list] = {}  # AlaBala's
         self.queries: list[str] = []
+        self.ia_results: dict[str, list] = {}
+        self.ia_queries: list[str] = []
+        self.searched: list[str] = []  # indexer ids, every search
 
     def handle(self, method, path, form, headers):
         if headers.get("X-Api-Key") != "pkey":
@@ -220,10 +250,16 @@ class FakeProwlarr:
         query = dict(urllib.parse.parse_qsl(q))
         if path == "/api/v1/indexer":
             return 200, [{"id": 34, "definitionName": "zamundalife", "enable": True},
-                         {"id": 67, "definitionName": "alabala-api", "enable": True}]
-        if path == "/api/v1/search" and query.get("indexerIds") == "67":
-            self.queries.append(query["query"])
-            return 200, self.results.get(query["query"], [])
+                         {"id": 67, "definitionName": "alabala-api", "enable": True},
+                         {"id": 68, "definitionName": "internetarchive", "enable": True}]
+        if path == "/api/v1/search":
+            self.searched.append(query.get("indexerIds"))
+            if query.get("indexerIds") == "67":
+                self.queries.append(query["query"])
+                return 200, self.results.get(query["query"], [])
+            if query.get("indexerIds") == "68":
+                self.ia_queries.append(query["query"])
+                return 200, self.ia_results.get(query["query"], [])
         return 404, {}
 
 
@@ -236,12 +272,41 @@ def alabala(name, size, infohash, seeders=30, bg=True):
     }
 
 
+def archive(name, size, infohash, seeders=0):
+    """A Prowlarr search result from Internet Archive: web-seeded, often 0 seeders."""
+    return {
+        "title": name, "size": size, "infoHash": infohash.upper(), "seeders": seeders,
+        "indexer": "Internet Archive", "indexerId": 68, "protocol": "torrent",
+        "downloadUrl": f"http://prowlarr/68/download?apikey=pkey&link=L{infohash[:6]}&file={urllib.parse.quote(name)}",
+    }
+
+
+class FakeStremio:
+    """The streaming server: a torrent's file list once /create started it."""
+
+    def __init__(self):
+        self.files: dict[str, list[tuple[str, int]]] = {}
+        self.started: list[str] = []
+
+    def handle(self, method, path, form, headers):
+        m = re.match(r"^/([0-9a-f]{40})/(create|stats\.json)$", path)
+        if m and m.group(2) == "create" and method == "POST":
+            self.started.append(m.group(1))
+            return 200, {}
+        if m and method == "GET":
+            if m.group(1) not in self.started or m.group(1) not in self.files:
+                return 200, "null"
+            return 200, {"files": [{"name": n, "path": f"t/{n}", "length": size} for n, size in self.files[m.group(1)]]}
+        return 404, {}
+
+
 class FakeWeb:
     """fetch(method, url, form, headers): routes by base URL to a fake."""
 
     def __init__(self, root):
         self.aio, self.rd, self.qb = FakeAio(), FakeRD(), FakeQB(root)
         self.prowlarr = FakeProwlarr()
+        self.stremio = FakeStremio()
         self.metas: dict[tuple[str, str], dict] = {}
         self.bg_metas: dict[tuple[str, str], dict] = {}
         self.down: set[str] = set()
@@ -253,6 +318,7 @@ class FakeWeb:
             ("https://api.real-debrid.com/rest/1.0", self.rd),
             ("http://qb/api/v2", self.qb),
             ("http://prowlarr", self.prowlarr),
+            ("http://stremio", self.stremio),
         ):
             if url.startswith(base + "/"):
                 if base in self.down:
@@ -324,9 +390,18 @@ class Base(unittest.TestCase):
             qb_base="http://qb/api/v2",
             cinemeta_base="http://cinemeta",
             token=TOKEN,
-            **{"prowlarr_base": "http://prowlarr", "prowlarr_key": "pkey", "bg_meta_base": "http://cinemeta-bg", **overrides},
+            **{"prowlarr_base": "http://prowlarr", "prowlarr_key": "pkey", "bg_meta_base": "http://cinemeta-bg", "stremio_base": "http://stremio", **overrides},
         )
-        return saves.Saves(cfg, fetch=self.web, opener=self.open, clock=lambda: self.now, log=self.logs.append)
+        return saves.Saves(cfg, fetch=self.web, opener=self.open, clock=lambda: self.now, log=self.logs.append, wait=self.wait)
+
+    # A tap waits up to 20 s for a playable copy. The fake wait moves the
+    # clock; with self.worker on, it also lets the worker serve the tapped save.
+    worker = False
+
+    def wait(self, seconds):
+        self.now += seconds
+        if self.worker:
+            self.saves.serve_urgent()
 
     def open(self, url, rng):
         self.opened.append((url, rng))
@@ -404,13 +479,34 @@ class AlaBalaTests(Base):
         dump = "\n".join(self.saves.db.iterdump())
         self.assertNotIn("pkey", dump)
 
-    def test_alabala_is_not_asked_when_aiostreams_has_a_fitting_copy(self):
+    def test_sources_all_alabala_and_internet_archive_are_asked_every_try_and_zamunda_never(self):
+        # Zamunda reaches saves through AIOStreams, so Prowlarr is not asked for it.
         ep = self.episode(8, infohash=HASH_A)
         self.web.aio.streams[(None, self.vid)] = [ep]
         self.web.rd.files[HASH_A] = [(ep["behaviorHints"]["filename"], 1000)]
         self.saves.tap("viktor", "v", self.vid)
         self.saves.run_cycle()
-        self.assertEqual(self.web.prowlarr.queries, [])
+        self.assertEqual(sorted(self.web.prowlarr.queries), ["Undercover S06E08", "Под прикритие S06E08"])
+        self.assertEqual(sorted(self.web.prowlarr.ia_queries), ["Undercover S06E08", "Под прикритие S06E08"])
+        self.assertNotIn("34", self.web.prowlarr.searched)
+
+    def test_sources_all_an_alabala_release_wins_over_aiostreams_when_it_ranks_higher(self):
+        # Viktor's account, no Bulgarian preference: AlaBala's 2000-byte file beats AIOStreams' 1000.
+        ep = self.episode(8, infohash=HASH_A)
+        self.web.aio.streams[(None, self.vid)] = [ep]
+        self.web.rd.files[HASH_A] = [(ep["behaviorHints"]["filename"], 1000)]
+        self.saves.tap("viktor", "v", self.vid)
+        self.saves.run_cycle()
+        self.assertEqual(self.web.rd.calls, [])
+        self.assertEqual(list(self.web.qb.torrents), [self.h])
+
+    def test_sources_all_alabala_still_counts_while_aiostreams_fails(self):
+        # A tap has a viewer waiting: it picks from the sources that answered.
+        self.web.down.add("http://aio")
+        self.worker = True
+        self.saves.tap("emo", "v", self.vid)
+        self.assertEqual(list(self.web.qb.torrents), [self.h])
+        self.assertTrue(any("AIOStreams failed" in line for line in self.logs))
 
     def test_a_release_of_another_title_is_not_taken(self):
         other = alabala("Тед Ласо.S06E08.1080p.WEB.mkv", 2000, "e" * 40)
@@ -498,6 +594,22 @@ class PickTests(unittest.TestCase):
         self.assertIs(saves.choose([english, bulgarian], "Bulgarian"), bulgarian)
         self.assertIs(saves.choose([english, bulgarian], "original"), english)
 
+    def test_pick_seeders_a_torrent_with_5_seeders_beats_a_larger_one_with_fewer(self):
+        big = p2p("b", "1080p", 5 * self.GB, HASH_A, "Inception.2010.1080p.big.mkv")
+        big["description"] = big["description"].replace("👥 12", "👥 4")
+        small = p2p("s", "1080p", 2 * self.GB, HASH_B, "Inception.2010.1080p.small.mkv")
+        small["description"] = small["description"].replace("👥 12", "👥 5")
+        self.assertIs(saves.choose([big, small], "original"), small)
+        # Unknown seeders count as none; Prowlarr rows carry the number itself.
+        unknown = p2p("u", "1080p", 5 * self.GB, HASH_C, "Inception.2010.1080p.u.mkv")
+        unknown["description"] = "no count"
+        prowlarr = {"infoHash": "d" * 40, "seeders": 7, "torrent": "http://p/1",
+                    "behaviorHints": {"filename": "Inception.2010.1080p.p.mkv", "videoSize": self.GB}}
+        self.assertIs(saves.choose([unknown, prowlarr], "original"), prowlarr)
+        # Resolution still comes first: a poorly seeded 1080p beats a well seeded 720p.
+        hd = p2p("h", "720p", self.GB, HASH_C, "Inception.2010.720p.mkv")
+        self.assertIs(saves.choose([big, hd], "original"), big)
+
     def test_emo_without_a_bulgarian_copy_gets_the_usual_pick(self):
         english = cached("1080p", 4 * self.GB, "https://x/en", "Shrek.2.2004.1080p.mkv", audio="English")
         self.assertIs(saves.choose([english], "Bulgarian"), english)
@@ -513,7 +625,7 @@ class SaveFlowTests(Base):
         self.assertIn("Save the season from here", self.labels("viktor", "series", vid))
         url = save["url"]
         self.assertEqual(url, f"https://lib.example/{TOKEN}/a/viktor/v/{vid}")
-        self.assertEqual(self.tap("viktor", url), ("clip", "saved"))
+        self.assertEqual(self.tap("viktor", url), ("clip", "saving"))
         self.saves.run_cycle()  # search, add to Real-Debrid, select files
         self.saves.run_cycle()  # 45%
         status = self.saves.rows("viktor", "series", vid)[0][0]
@@ -521,7 +633,8 @@ class SaveFlowTests(Base):
         self.assertEqual(status["title"].split("\n")[0], "Saving 45%")
         self.assertIn("Remove save", self.labels("viktor", "series", vid))
         self.now += 300
-        self.assertEqual(self.tap("viktor", url), ("clip", "saving"))
+        # The public torrent plays through the streaming server while it downloads.
+        self.assertEqual(self.tap("viktor", url)[0], "stream")
         self.saves.run_cycle()  # 90%
         self.saves.run_cycle()  # downloaded
         saved = self.saves.rows("viktor", "series", vid)[0][0]
@@ -529,15 +642,16 @@ class SaveFlowTests(Base):
         play = self.tap("viktor", url)
         self.assertEqual(play[0], "rd")
 
-    def test_the_first_minutes_keep_the_saved_clip_while_the_player_reads_it(self):
+    def test_copy_rd_ready_first_a_cached_release_plays_on_the_first_tap(self):
         film = cached("1080p", 1000, "https://aiostreams-direct.viktorbarzin.me/api/v1/proxy/x/Inception.mkv", "Inception.2010.1080p.mkv")
         self.web.aio.streams[(None, INCEPTION)] = [film]
+        self.worker = True
         url = self.row("viktor", "movie", INCEPTION, "Save this film")["url"]
-        self.assertEqual(self.tap("viktor", url), ("clip", "saved"))
-        self.saves.run_cycle()  # a cached copy is ready at once
-        self.assertEqual(self.tap("viktor", url), ("clip", "saved"))
-        self.now += 180
-        self.assertEqual(self.tap("viktor", url)[0], "rd")
+        start = self.now
+        kind, copy = self.tap("viktor", url)
+        self.assertEqual((kind, copy["place"], copy["status"]), ("rd", "rd", "ready"))
+        self.assertLessEqual(self.now - start, 1)
+        self.assertEqual(self.web.qb.calls, [])  # a cached release needs no server copy
 
     def test_a_cached_copy_plays_through_aiostreams_inside_the_cluster(self):
         film = cached("1080p", 1000, "https://aiostreams-direct.viktorbarzin.me/api/v1/proxy/abc/Inception.mkv", "Inception.2010.1080p.mkv")
@@ -563,7 +677,7 @@ class SaveFlowTests(Base):
         self.assertEqual(self.labels("emo", "movie", INCEPTION), ["Запази този филм"])
         self.saves.tap("emo", "v", vid)
         self.assertEqual(self.labels("emo", "series", vid), ["Запазва се", "Премахни"])
-        self.assertEqual(self.saves.tap("emo", "v", vid), ("clip", "saved"))
+        self.assertEqual(self.saves.tap("emo", "v", vid), ("clip", "saving"))
         self.assertEqual(self.saves.clip_path("emo", "saved"), os.path.join(self.clips, "saved-bg.mp4"))
         self.assertEqual(saves.manifest(self.saves.accounts["emo"])["catalogs"][0]["name"], "Запазени")
 
@@ -671,7 +785,8 @@ class SaveFlowTests(Base):
         self.saves.run_cycle()
         self.assertEqual(len(self.web.rd.calls), 1)
         self.assertTrue(any("429" in line for line in self.logs))
-        self.assertEqual(self.web.qb.torrents, {})
+        # The first save's server copy started before Real-Debrid answered; the second save waits.
+        self.assertEqual(list(self.web.qb.torrents), [HASH_A])
 
     def test_remove_and_try_again_are_their_own_urls(self):
         vid = f"{UNDERCOVER}:6:8"
@@ -919,6 +1034,336 @@ class WatchedAndCleanupTests(Base):
         self.assertEqual(sorted(self.web.qb.torrents), [HASH_A, HASH_B])
 
 
+class WatchWhileSavingTests(Base):
+    """A tap saves and plays: Real-Debrid when ready, else our server while it downloads."""
+
+    def film(self, size=1000, infohash=HASH_A, file_idx=0):
+        row = p2p("i", "1080p", size, infohash, "Inception.2010.1080p.mkv", file_idx=file_idx)
+        self.web.aio.streams[(None, INCEPTION)] = [row]
+        self.web.rd.files[infohash] = [("Inception.2010.1080p.mkv", size)]
+        self.web.qb.contents[infohash] = [("Inception.2010.1080p.mkv", size)]
+        return row
+
+    def copies(self):
+        return self.saves.q("SELECT * FROM copies ORDER BY id")
+
+    def test_copy_both_at_once_a_public_torrent_goes_to_real_debrid_and_our_server(self):
+        self.film()
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        rd, server = self.copies()
+        self.assertEqual((rd["place"], rd["status"], server["place"], server["status"]), ("rd", "adding", "server", "downloading"))
+        self.assertEqual(rd["release_key"], server["release_key"])
+        self.assertEqual((self.saves.savers_of(rd["id"]), self.saves.savers_of(server["id"])), (["viktor"], ["viktor"]))
+        self.assertIn(("POST", "/torrents/addMagnet"), self.web.rd.calls)
+        add = [f for p, f in self.web.qb.calls if p == "/torrents/add"]
+        self.assertEqual(len(add), 1)
+        self.assertIn(f"btih:{HASH_A}", add[0]["urls"])
+        t = self.web.qb.torrents[HASH_A]
+        self.assertEqual((t["seq_dl"], t["f_l_piece_prio"]), (True, True))
+        self.assertEqual(self.saves.one("SELECT file_idx FROM copies WHERE id=?", (server["id"],))["file_idx"], 0)
+        # A toggle flips: it is sent only while the setting is off.
+        self.saves.run_cycle()
+        toggles = [p for p, _ in self.web.qb.calls if p.startswith("/torrents/toggle")]
+        self.assertEqual(sorted(toggles), ["/torrents/toggleFirstLastPiecePrio", "/torrents/toggleSequentialDownload"])
+
+    def test_copy_both_at_once_a_second_saver_joins_both_copies(self):
+        self.film()
+        self.web.aio.streams[("sofia", INCEPTION)] = self.web.aio.streams[(None, INCEPTION)]
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.saves.tap("emo", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.assertEqual([sorted(self.saves.savers_of(c["id"])) for c in self.copies()], [["emo", "viktor"], ["emo", "viktor"]])
+
+    def test_copy_both_at_once_a_real_debrid_refusal_ends_only_its_copy(self):
+        self.film()
+        self.web.rd.refuse.add(HASH_A)
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        rd, server = self.copies()
+        self.assertEqual((rd["status"], server["status"]), ("deleted", "downloading"))
+        self.assertEqual(len([p for p, _ in self.web.qb.calls if p == "/torrents/add"]), 1)
+
+    def test_copy_both_at_once_a_stalled_real_debrid_copy_ends_and_the_server_copy_stays(self):
+        self.film()
+        self.web.rd.stalled.add(HASH_A)
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.now += 2 * 3600 + 1
+        self.saves.run_cycle()
+        rd, server = self.copies()
+        self.assertEqual((rd["status"], server["status"]), ("deleted", "downloading"))
+        self.assertEqual(self.web.rd.torrents, {})
+
+    def test_copy_both_at_once_an_old_real_debrid_copy_without_a_twin_moves_to_our_server(self):
+        # Copies made before 2026-12-29 have no server twin: today's fallback stays for them.
+        self.film()
+        self.web.rd.refuse.add(HASH_A)
+        self.saves.put_save("viktor", INCEPTION, self.now)
+        copy_id = self.saves.x(
+            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, size, created_at, progress_at) "
+            "VALUES (?, 'rd', 'adding', 'original', 'Inception.2010.1080p.mkv', ?, ?, ?, 1000, ?, ?)",
+            (INCEPTION, HASH_A, HASH_A, f"magnet:?xt=urn:btih:{HASH_A}", self.now, self.now))
+        self.saves.attach(copy_id, "viktor")
+        self.saves.run_cycle()
+        (copy,) = self.copies()
+        self.assertEqual((copy["place"], copy["status"]), ("server", "downloading"))
+        self.assertIn(HASH_A, self.web.qb.torrents)
+
+    def test_copy_prowlarr_server_only_internet_archive_goes_to_qbittorrent_in_order(self):
+        self.web.prowlarr.ia_results["Inception"] = [archive("Inception 2010 1080p.mkv", 3000, "e" * 40)]
+        self.web.qb.url_hashes["Leeeeee"] = "e" * 40
+        self.web.qb.contents["e" * 40] = [("Inception 2010 1080p.mkv", 3000)]
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.assertEqual(self.web.rd.calls, [])
+        (copy,) = self.copies()
+        self.assertEqual((copy["place"], copy["flags"].split()[:1]), ("server", ["inorder"]))
+        self.assertNotIn("private", copy["flags"])
+        self.assertIn("apikey=pkey", self.web.qb.added_urls[0])
+        t = self.web.qb.torrents["e" * 40]
+        self.assertEqual((t["seq_dl"], t["f_l_piece_prio"]), (True, True))
+        self.assertNotIn("pkey", "\n".join(self.saves.db.iterdump()))
+
+    def test_tap_plays_a_public_torrent_from_the_streaming_server_while_it_downloads(self):
+        self.film()
+        self.worker = True
+        start = self.now
+        kind, info = self.saves.tap("viktor", "v", INCEPTION)
+        server = self.copies()[1]
+        self.assertEqual((kind, info), ("stream", {"hash": HASH_A, "file_idx": 0, "copy_id": server["id"], "name": "Inception.2010.1080p.mkv"}))
+        self.assertLess(self.now - start, 20)
+
+    def test_tap_plays_the_file_index_of_the_film_in_its_torrent(self):
+        # The streaming server's index (AIOStreams' fileIdx), not qBittorrent's,
+        # which leaves out padding files: here qBittorrent lists the film at 1.
+        self.film(file_idx=2)
+        self.web.qb.contents[HASH_A] = [("sample.mkv", 50), ("Inception.2010.1080p.mkv", 1000)]
+        self.worker = True
+        kind, info = self.saves.tap("viktor", "v", INCEPTION)
+        self.assertEqual((kind, info["file_idx"]), ("stream", 2))
+
+    def test_tap_plays_a_row_without_a_file_index_by_the_streaming_server_s_own_list(self):
+        row = self.film()
+        del row["fileIdx"]
+        files = [("sample.mkv", 50), ("Inception.2010.1080p.mkv", 1000), ("info.nfo", 1)]
+        self.web.qb.contents[HASH_A] = files
+        self.web.stremio.files[HASH_A] = [("info.nfo", 1), ("Inception.2010.1080p.mkv", 1000), ("sample.mkv", 50)]
+        self.worker = True
+        start = self.now
+        kind, info = self.saves.tap("viktor", "v", INCEPTION)
+        self.assertEqual((kind, info["file_idx"]), ("stream", 1))
+        self.assertLess(self.now - start, 20)
+        self.assertEqual(self.web.stremio.started, [HASH_A])
+
+    def test_tap_plays_an_in_order_copy_once_its_first_and_last_pieces_are_in(self):
+        h = "e" * 40
+        self.web.prowlarr.ia_results["Inception"] = [archive("Inception 2010 1080p.mkv", 350, h)]
+        self.web.qb.url_hashes["Leeeeee"] = h
+        self.web.qb.contents[h] = [("Inception 2010 1080p.mkv", 350)]
+        self.worker = True
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION), ("clip", "saving"))
+        self.web.qb.have(h, 0, 3)
+        folder = os.path.join(self.root, INCEPTION)
+        os.makedirs(folder)
+        with open(os.path.join(folder, "Inception 2010 1080p.mkv.!qB"), "wb") as f:
+            f.write(b"\0" * 350)
+        copy_id = self.copies()[0]["id"]
+        self.now += 3  # past the 2 s piece cache
+        self.saves.run_cycle()  # the background cycle notes when pieces were done, before anyone taps
+        self.now += saves.PIECE_SETTLE
+        kind, info = self.saves.tap("viktor", "v", INCEPTION)
+        self.assertEqual((kind, info), ("inorder", {"copy_id": copy_id, "path": os.path.join(folder, "Inception 2010 1080p.mkv.!qB"), "size": 350}))
+
+    def test_sources_all_a_failed_aiostreams_variant_places_nothing_from_the_rest(self):
+        # In the background a pick from a partial pool would be kept for good; retry instead.
+        vid = f"{UNDERCOVER}:6:8"
+        self.web.aio.fail.add("sofia")
+        self.web.aio.streams[("p2p", vid)] = [self.episode(8, audio="English", infohash=HASH_A)]
+        self.saves.close()
+        self.saves = self.make(torrent_variant="p2p")
+        self.saves.tap("emo", "v", vid)
+        self.saves.run_cycle()
+        self.assertEqual(self.copies(), [])
+        self.web.aio.fail.clear()
+        self.web.aio.streams[("sofia", vid)] = [self.episode(8, infohash=HASH_B)]
+        self.saves.x("UPDATE saves SET last_try=NULL")
+        self.web.qb.contents[HASH_B] = [(self.episode(8)["behaviorHints"]["filename"], 1000)]
+        self.web.rd.files[HASH_B] = [(self.episode(8)["behaviorHints"]["filename"], 1000)]
+        self.saves.run_cycle()
+        self.assertEqual({c["infohash"] for c in self.copies()}, {HASH_B})
+
+    def test_tap_clip_after_20s_when_nothing_can_play(self):
+        self.worker = True
+        start = self.now
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION), ("clip", "saving"))
+        self.assertGreaterEqual(self.now - start, 20)
+        self.assertLess(self.now - start, 22)
+        self.assertEqual(self.saves.save_of("viktor", INCEPTION)["state"], "wanted")
+        self.saves.x("UPDATE saves SET state='gave_up'")
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION), ("clip", "no_copy"))
+
+    def test_tap_clip_after_20s_a_follow_still_answers_with_the_season_clip(self):
+        self.worker = True
+        self.assertEqual(self.saves.tap("viktor", "follow", f"{UNDERCOVER}:6:8"), ("clip", "season"))
+
+    def test_tap_plays_a_stream_before_qbittorrent_has_the_torrent(self):
+        self.film(file_idx=3)
+        self.web.qb.contents.pop(HASH_A)  # qBittorrent has no metadata yet
+        self.worker = True
+        kind, info = self.saves.tap("viktor", "v", INCEPTION)
+        self.assertEqual((kind, info["file_idx"]), ("stream", 3))
+
+    def test_tap_plays_an_old_alabala_copy_never_through_the_streaming_server(self):
+        # AlaBala copies made before 2026-12-29 carry "private" without "inorder".
+        self.saves.put_save("viktor", INCEPTION, self.now)
+        copy_id = self.saves.x(
+            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, flags, file_idx, stream_idx, "
+            "size, created_at, progress_at) VALUES (?, 'server', 'downloading', 'original', 'Inception.2010.1080p.mkv', ?, ?, "
+            "'private share', 0, 0, 1000, ?, ?)", (INCEPTION, HASH_A, HASH_A, self.now, self.now))
+        self.saves.attach(copy_id, "viktor")
+        self.assertNotEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "stream")
+        self.assertIsNone(self.saves.play_now("viktor", INCEPTION))
+
+    def test_tap_clip_after_20s_the_clip_s_later_requests_get_the_clip_at_once(self):
+        self.worker = True
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION), ("clip", "saving"))
+        self.film()  # a copy could play now, but the player is still reading the clip
+        start, searches = self.now, len(self.web.aio.calls)
+        self.now += 1
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION), ("clip", "saving"))
+        self.assertEqual((self.now - start, len(self.web.aio.calls)), (1, searches))
+        self.now += saves.CLIP_HOLD  # the clip has played: a new tap plays the film
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "stream")
+
+    def test_tap_clip_after_20s_requests_during_one_wait_search_once(self):
+        self.saves.put_save("viktor", INCEPTION, self.now)
+        self.saves.hurry("viktor", INCEPTION)  # a tap waits; nothing is found
+        self.saves.serve_urgent()
+        self.now += 1
+        self.saves.hurry("viktor", INCEPTION)  # another request while the first still waits
+        self.saves.serve_urgent()
+        self.assertEqual(len(self.web.aio.calls), 1)
+        self.assertEqual(len(self.web.prowlarr.searched), 2)
+
+    def test_tap_plays_sources_are_searched_side_by_side(self):
+        # Each search waits until the others have started: one after another, it times out.
+        started = threading.Barrier(3, timeout=5)
+        handle = self.web.prowlarr.handle
+
+        def slow(method, path, form, headers):
+            if path.startswith("/api/v1/search"):
+                started.wait()
+            return handle(method, path, form, headers)
+
+        self.web.prowlarr.handle = slow
+        aio = self.web.aio.handle
+        self.web.aio.handle = lambda *a: (started.wait(), aio(*a))[1] if "/stream/" in a[1] else aio(*a)
+        self.film()
+        self.saves.put_save("viktor", INCEPTION, self.now)
+        self.saves.hurry("viktor", INCEPTION)
+        self.saves.serve_urgent()
+        self.assertEqual(len(self.copies()), 2)
+
+    def test_tap_plays_a_tapped_save_is_tried_again_without_the_6_hour_wait(self):
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()  # nothing found yet
+        self.now += 60
+        self.film()
+        self.saves.run_cycle()
+        self.assertEqual(len(self.web.aio.calls), 1)  # the 6-hour wait holds for the worker
+        self.worker = True
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "stream")
+
+    def test_tap_plays_the_tapped_save_is_handled_before_the_others(self):
+        self.saves.put_save("viktor", f"{UNDERCOVER}:6:8", self.now)
+        self.film()
+        self.worker = True
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "stream")
+        self.assertEqual([vid for _, vid in self.web.aio.calls], [INCEPTION])
+
+    def test_watch_while_saving_available_bytes_counts_finished_pieces_from_an_offset(self):
+        self.film(size=1000)
+        self.web.qb.contents[HASH_A] = [("sample.mkv", 150), ("Inception.2010.1080p.mkv", 1000)]
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        copy_id = self.copies()[1]["id"]
+        # The film spans bytes 150-1149 of the torrent: pieces 1 to 11 of 100 bytes.
+        self.assertEqual(self.saves.available_bytes(copy_id, 0), 0)
+        self.assertFalse(self.saves.file_ready(copy_id))
+        self.web.qb.have(HASH_A, 1, 2, 3, 11)
+        self.assertEqual(self.saves.available_bytes(copy_id, 0), 0)  # cached for 2 s
+        self.now += 3
+        # Just seen done: qBittorrent's node may not have written the bytes to the NFS server yet.
+        self.assertEqual(self.saves.available_bytes(copy_id, 0), 0)
+        self.assertFalse(self.saves.file_ready(copy_id))
+        self.now += saves.PIECE_SETTLE - 1
+        self.assertEqual(self.saves.available_bytes(copy_id, 0), 0)
+        self.now += 1
+        self.assertEqual(self.saves.available_bytes(copy_id, 0), 250)  # up to torrent byte 400
+        self.assertEqual(self.saves.available_bytes(copy_id, 100), 150)
+        self.assertEqual(self.saves.available_bytes(copy_id, 300), 0)
+        self.assertEqual(self.saves.available_bytes(copy_id, 960), 40)  # the tail, to the file's end
+        self.assertEqual(self.saves.available_bytes(copy_id, 1000), 0)
+        self.assertTrue(self.saves.file_ready(copy_id))
+
+    def test_watch_while_saving_delivered_bytes_mark_a_copy_as_playing_for_10_minutes(self):
+        self.film()
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        copy_id = self.copies()[1]["id"]
+        self.assertFalse(self.saves.is_playing(copy_id))
+        self.saves.delivered("viktor", copy_id, 0, 100, 1000)
+        self.now += 599
+        self.assertTrue(self.saves.is_playing(copy_id))
+        self.now += 2
+        self.assertFalse(self.saves.is_playing(copy_id))
+
+    def ready_on_both(self):
+        self.film()
+        self.web.rd.step = 100
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()  # both copies; Real-Debrid selects files
+        self.now += saves.CLIP_HOLD  # the tap's "Saving" clip has played
+        return self.copies()
+
+    def test_cleanup_rd_replaces_server_when_nobody_plays_the_server_copy(self):
+        rd, server = self.ready_on_both()
+        self.saves.run_cycle()  # Real-Debrid ready
+        self.assertEqual(self.saves.one("SELECT status FROM copies WHERE id=?", (server["id"],))["status"], "deleted")
+        self.assertEqual([f for p, f in self.web.qb.calls if p == "/torrents/delete"], [{"hashes": HASH_A, "deleteFiles": "true"}])
+        self.assertEqual(self.saves.savers_of(rd["id"]), ["viktor"])
+        self.assertEqual(self.saves.save_of("viktor", INCEPTION)["state"], "wanted")
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "rd")
+
+    def test_cleanup_rd_replaces_server_waits_while_the_server_copy_plays(self):
+        rd, server = self.ready_on_both()
+        self.saves.delivered("viktor", server["id"], 0, 100, 1000)
+        self.saves.run_cycle()
+        self.assertIn(HASH_A, self.web.qb.torrents)
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "rd")  # later plays come from Real-Debrid
+        self.now += 601
+        self.saves.run_cycle()
+        self.assertNotIn(HASH_A, self.web.qb.torrents)
+
+    def test_cleanup_rd_replaces_server_a_finished_server_copy_goes_too(self):
+        self.film()
+        self.web.rd.stalled.add(HASH_A)
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        self.web.qb.complete(HASH_A)
+        self.saves.run_cycle()
+        self.now += 60
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "server")  # finished before Real-Debrid
+        rd = self.copies()[0]
+        self.saves.x("UPDATE copies SET status='ready', path='https://real-debrid.com/d/X', ready_at=? WHERE id=?", (self.now, rd["id"]))
+        self.now += 601
+        self.saves.run_cycle()
+        self.assertNotIn(HASH_A, self.web.qb.torrents)
+        self.assertEqual(self.saves.tap("viktor", "v", INCEPTION)[0], "rd")
+
+
 class AdoptionTests(Base):
     def put(self, n):
         name = f"Undercover 2011 s06e{n:02d} 1080p WEB-DL BULGARIAN AVC AAC-BULTOR"
@@ -1031,7 +1476,7 @@ class RoutesTests(Base):
 
     def test_a_tap_plays_a_clip_with_ranges(self):
         resp, body = self.get(f"/{TOKEN}/a/viktor/v/{INCEPTION}")
-        self.assertEqual((resp.status, body), (200, b"clip saved en"))
+        self.assertEqual((resp.status, body), (200, b"clip saving en"))
         self.assertEqual(resp.getheader("Content-Type"), "video/mp4")
         resp, body = self.get(f"/{TOKEN}/a/viktor/v/{INCEPTION}", {"Range": "bytes=0-3"})
         self.assertEqual((resp.status, body), (206, b"clip"))

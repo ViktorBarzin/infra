@@ -8,10 +8,14 @@
 # refuses.
 #
 # files/library.py: the HTTP routes, file rows and byte ranges.
-# files/saves.py: Save, Follow, the copies (Real-Debrid first, qBittorrent when
-# it refuses or makes no progress for 2 hours; AlaBala, a private tracker,
-# through Prowlarr when AIOStreams has nothing fitting: qBittorrent only, seeded
-# 72 hours or to ratio 1), Watched and the cleanup.
+# files/saves.py: Save, Follow, the copies, Watched and the cleanup. A release
+# ready on Real-Debrid plays from there; else the picked torrent goes to
+# Real-Debrid and qBittorrent at once, and the server copy goes once Real-Debrid
+# has it. AlaBala (a private tracker, seeded 72 hours or to ratio 1) and Internet
+# Archive come through Prowlarr to qBittorrent only.
+# Watching while saving: a tap plays a public torrent while it downloads through
+# the streaming server (main.tf), and an AlaBala or Internet Archive file from the
+# share in download order as its pieces arrive.
 #
 # Files: qBittorrent category "stremio" saves to /downloads/stremio/<imdb id>/
 # (NFS /srv/nfs/servarr/downloads/stremio, never backed up); this pod mounts
@@ -218,6 +222,13 @@ resource "kubernetes_deployment" "library" {
             value = "p2p"
           }
           env {
+            # A tap on a public torrent still downloading plays through the
+            # streaming server (main.tf), which fetches the pieces a seek needs
+            # first; its NetworkPolicy admits this pod.
+            name  = "STREMIO_SERVER_URL"
+            value = "http://stremio.stremio.svc.cluster.local"
+          }
+          env {
             name  = "QBITTORRENT_URL"
             value = "http://qbittorrent.servarr.svc.cluster.local/api/v2"
           }
@@ -229,9 +240,9 @@ resource "kubernetes_deployment" "library" {
             value = "https://tmdb.elfhosted.com/%7B%22language%22%3A%22en-US%22%2C%22provideImdbId%22%3A%22true%22%2C%22returnImdbId%22%3A%22true%22%2C%22catalogs%22%3A%5B%5D%2C%22searchEnabled%22%3A%22false%22%7D"
           }
           env {
-            # AlaBala, a private tracker, through Prowlarr: asked when AIOStreams
-            # has no copy, or none in Bulgarian for emo. Its torrents go to
-            # qBittorrent only and seed 72 hours or to ratio 1 (its rule 4.2).
+            # AlaBala, a private tracker, and Internet Archive through Prowlarr:
+            # asked on every try, with AIOStreams. Their torrents go to
+            # qBittorrent only; AlaBala's seed 72 hours or to ratio 1 (its rule 4.2).
             name  = "PROWLARR_URL"
             value = "http://prowlarr.servarr.svc.cluster.local"
           }
