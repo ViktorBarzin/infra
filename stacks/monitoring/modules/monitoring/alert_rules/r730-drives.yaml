@@ -112,7 +112,79 @@ groups:
           severity: warning
         annotations:
           summary: "R730 SSD: at this week's write pace its remaining rated writes last {{ $value | printf \"%.1f\" }} years (target: 10+)"
-          description: "Something is writing to the SSD (VG ssd) much more than usual. Find the volume: rate(node_disk_written_bytes_total{instance=\"pve-node-r730\",device=~\"dm-.*\"}[1h]) and lvs on the host (VG ssd: nfs-ssd-data is dm-0, PVCs vm-9999-pvc-*). Runbook: docs/runbooks/proxmox-host.md, Drive health."
+          description: "Something is writing to the SSD (VG ssd) more than usual: a worker build writes about 15 GB, so a rollout of several workers fires this for a week. Writes per volume: sum by (lv_name) (rate(node_disk_written_bytes_total{job=\"proxmox-host\",device=~\"dm-.*\"}[6h]) * on(device, instance) group_left(lv_name) node_disk_device_mapper_info{job=\"proxmox-host\",vg_name=\"ssd\"}) * 86400. Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # Per volume (2026-12-29): which volume on the SSD writes, from the
+      # host's dm devices joined to their LV names. Measured over the 30 days
+      # to 2026-12-29 (2 h rate): HA Sofia (vm-103-disk-0) median 10.8 GB/day,
+      # p90 18.7, peaks to 142 that never stayed above 20 for more than 2.5 h;
+      # the PVCs and nfs-ssd-data stay under 1.5 except short bursts. The 2 h
+      # rate must stay above the line for 6 h, so a one-off burst (a worker
+      # build writes ~15 GB in an hour) does not fire, but a writer that keeps
+      # going does, within about 8 h. A host boot or VM build renumbers the dm
+      # devices, which can charge one volume's writes to another for up to
+      # 2 h; the 6 h hold rides over that too. Flatcar worker OS disks also
+      # have their own, finer rule (FlatcarWorkerSSDWrites, 64 KiB/s).
+      - alert: DiskSSDVolumeWrites
+        expr: |
+          sum by (lv_name) (
+            rate(node_disk_written_bytes_total{job="proxmox-host",device=~"dm-.*"}[2h])
+            * on(device, instance) group_left(lv_name)
+            node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"}
+          ) * 86400 > 20e9
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD: volume {{ $labels.lv_name }} has written {{ $value | humanize }}B/day for 6 hours (line: 20 GB/day; the whole SSD's 10-year budget is ~29 GB/day)"
+          description: "One volume alone would use most of the SSD's write budget. vm-<id>-disk-N belongs to VM <id> (qm config <id> on 192.168.1.127), vm-9999-pvc-* to a Proxmox CSI PVC (kubectl get pv -o wide | grep <pvc id>). Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # Flash wear as the drive counts it (2026-12-29). The TBW pace above
+      # counts what the host writes; the flash erases more than that when
+      # write amplification grows, and no TRIM reaches the SSD through the
+      # PERC. Wear_Leveling_Count's raw value is the average erase count per
+      # block and the normalized value falls from 100 as it climbs, so
+      # raw / (1 - normalized/100) is the cycle budget the drive assumes
+      # (64 / 0.04 = 1600 on 2026-12-29). Fires when the last 30 days' climb
+      # would use what is left within 10 years: more than ~12 cycles a month,
+      # against 1 a month through November and December 2026. The counter
+      # moves in whole steps, so it reads max - min over the window, as the
+      # error rules above do.
+      - alert: DiskSSDWearLevelingPace
+        expr: |
+          (
+            smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}
+              / (1 - smart_ata_attribute_normalized{job="proxmox-host",attribute="Wear_Leveling_Count"} / 100)
+            - smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}
+          )
+          / (
+            (max_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}[30d])
+              - min_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}[30d]))
+            * 365.25 / 30
+          )
+          < 10
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD in bay {{ $labels.bay }} ({{ $labels.model }}): at the last 30 days' erase pace its flash lasts {{ $value | printf \"%.1f\" }} more years (target: 10+)"
+          description: "The flash is erasing faster than the host writes explain, or the host writes much more. Compare DiskSSDWearPace (host writes): if that is quiet, write amplification grew, for example as the drive filled with blocks it cannot know are free. Check: ssh root@192.168.1.127 smartctl -A -d megaraid,{{ $labels.bay }} /dev/bus/0. Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # The SSD rules above read three series. If one stops (smartctl
+      # output changes, the SSD is replaced by another model, the host's
+      # node_exporter loses device-mapper info), those rules go silent
+      # without failing. DiskSmartCollectorStale covers only the collector
+      # itself. A replacement SSD also needs its rated TBW in
+      # DiskSSDWearPace, which names the model.
+      - alert: DiskSSDWearMetricsMissing
+        expr: |
+          absent(smart_logical_written_bytes_total{job="proxmox-host",source="ata",model="Samsung SSD 850 EVO 1TB"})
+          or absent(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"})
+          or absent(smart_ata_attribute_normalized{job="proxmox-host",attribute="Wear_Leveling_Count"})
+          or absent(node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"})
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD wear alerts are blind: a series they read is missing ({{ $labels }})"
+          description: "DiskSSDWearPace, DiskSSDWearLevelingPace and DiskSSDVolumeWrites cannot fire while this lasts. Check disk-smart-status on 192.168.1.127 (systemctl status disk-smart-status.service; its .prom file in /var/lib/node_exporter/textfile) and, if the SSD was replaced, its model and rated TBW in alert_rules/r730-drives.yaml."
       # HDDs have no write budget; wear follows mechanical duty, which
       # Seagate states as a workload rating counting reads and writes:
       # 550 TB/yr for the Exos X24 and the 10K SAS drives (figure from
