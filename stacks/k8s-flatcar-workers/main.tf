@@ -187,7 +187,7 @@ locals {
       cores      = 8
       memory_mb  = 32768
       roles      = ["gateway", "ci", "image"]
-      generation = 1
+      generation = 2
     }
     "k8s-node5" = {
       vmid       = 205
