@@ -250,7 +250,7 @@ resource "kubernetes_persistent_volume_claim" "cache" {
     access_modes = ["ReadWriteOnce"]
     # SAS since 2026-12-12: off the SSD to spare its wear (it wrote ~4 GB/day
     # here) and off sdc's reads (docs/architecture/storage.md).
-    storage_class_name = "proxmox-lvm-sas"
+    storage_class_name = "proxmox-lvm-sas-cache"
     resources {
       requests = { storage = "5Gi" }
     }
@@ -490,7 +490,7 @@ resource "kubernetes_persistent_volume_claim" "apps_cache" {
     access_modes = ["ReadWriteOnce"]
     # SAS since 2026-12-12: off the SSD to spare its wear (it wrote ~4 GB/day
     # here) and off sdc's reads (docs/architecture/storage.md).
-    storage_class_name = "proxmox-lvm-sas"
+    storage_class_name = "proxmox-lvm-sas-cache"
     resources {
       requests = { storage = "5Gi" }
     }
@@ -686,7 +686,7 @@ resource "kubernetes_persistent_volume_claim" "cloud_apps_cache" {
   spec {
     access_modes = ["ReadWriteOnce"]
     # SAS since 2026-12-12, like the other two renovate caches.
-    storage_class_name = "proxmox-lvm-sas"
+    storage_class_name = "proxmox-lvm-sas-cache"
     resources {
       requests = { storage = "5Gi" }
     }

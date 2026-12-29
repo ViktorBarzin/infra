@@ -71,7 +71,7 @@ resource "kubernetes_persistent_volume_claim_v1" "buildkitd_cache" {
   }
   spec {
     access_modes       = ["ReadWriteOnce"]
-    storage_class_name = "proxmox-lvm-sas"
+    storage_class_name = "proxmox-lvm-sas-cache"
     resources {
       requests = {
         storage = "60Gi"

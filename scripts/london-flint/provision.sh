@@ -269,7 +269,7 @@ fi
 EOF
 
 # London egress proxy: tinyproxy on 8888, so a cluster workload can send a
-# request from London's residential address (137.220.71.46, Hyperoptic)
+# request from London's residential address (Hyperoptic, AS56478, dynamic)
 # instead of Sofia's. Basket's worker uses it for Sources set to egress london
 # (stacks/basket worker.tf, LONDON_PROXY_URL). It answers only the Kubernetes
 # VLAN, which is the address pod traffic arrives from over the tunnel (Calico
