@@ -114,6 +114,7 @@ Ranked by ops saved on sdc+sdd.
 | 5 | Registry VM 220: raise RAM from 4 to 8 GB, so the guest page cache holds hot blobs (the host disk uses cache=none) | Under 2 ops/s on normal days, more on node-rebuild days (12-28: 17 r/s). Not measured | Small | 4 GB of host RAM (MemAvailable is 49 GB) | Low priority |
 | 6 | Give agents per-tree sizes so they need not walk /mnt/backup. nfs-mirror and daily-backup already count them; publish the counts to a file or Pushgateway, and add a memory note | 0 on sdc+sdd. About 2.5 M sda reads on 12-28 and 12-29 | Small | None | Matters only if guest disks move to sda (memory #23384) |
 | 7 | Turn off thin-pool zeroing (`lvchange --zero n`) | Part of the 1-7 w/s of 64 KiB writes per pool | Trivial | New volumes could read stale blocks of deleted volumes, including other users' Cloud projects | Not recommended |
+| 8 | Stop the daily snapshot of the volumes daily-backup already skips, because another backup covers them (follow-up measurement below) | About 3 ops/s (2-5), most of it on sas; frees roughly 25-30 GB of the sas pool held by 3 days of snapshots | Small: one shared list for `lvm-pvc-snapshot` and `daily-backup` | Those volumes lose the instant 3-day rollback and are restored from their own backups | **Applied 2026-12-29** for 13 volumes; Viktor kept Garage's two (`scripts/pvc-backup-policy.sh`) |
 
 Not worth cutting:
 - The steady tmeta writes. They follow block allocation by guests, so the node and devvm cuts lower them.
@@ -123,12 +124,25 @@ Not worth cutting:
 - nfs-change-tracker: it writes sda only.
 - swap, e2scrub, vzdump: no IO.
 
+### Follow-up: what the daily volume snapshots cost (measured 2026-12-29)
+
+Window 12-12 to 12-29; snapshot and prune ran daily at 01:00-01:50 UTC until 12-25. Retention is 3 days, and dbaas and monitoring were already excluded.
+
+| Cost | pve pool (sdc) | sas pool (sdd) |
+|---|---:|---:|
+| Copy-on-write 64 KiB copies (tdata read bytes minus thin-LV read bytes, / 64 KiB), daily mean | 0.2-0.4/s | 0.4-1.7/s; 2-7/s for about 3 h after a snapshot |
+| Metadata writes per copy (regression of tmeta writes on copies, R² 0.7) | 3.2 | 3.0 |
+| Create and prune spike per run (tmeta writes) | 16-50 k | 3-16 k |
+| Space one day's snapshots hold (pool drop at the 12-26 and 12-27 prunes) | 3.5 GB | 10-17 GB |
+
+Together about 4-7 ops/s on the two pools, about 1% of HDD operations. A 10-minute trace of dm-thin sharing breaks (`schedule_copy`, 16:29-16:39 UTC, 16 h after the snapshot) put 99% of sas copies and 22% of pve copies on the 15 volumes that daily-backup skips (claude-sessions, Immich Postgres, garage-data and the Vault audit volumes the most). Redis caused 404 of the 1,118 sas sharing breaks, all full-chunk overwrites with no data copy; it stays snapshotted, because daily-backup copies it. The per-volume split comes from that one window; the split of the post-snapshot burst is inferred from per-volume writes.
+
 ## What I could not measure
 
 - **The 02:50-03:40 nfs-data write burst (27-30 k writes a day).** Neither NFS clients nor any host command wrote at that time. To settle it, run a `block:block_bio_queue` trace on 252:39 from 02:45 to 03:45, and map sectors to inodes with `debugfs`.
 - **The Postgres-primary read burst at 00:03-00:09 on 12-29 (220 k reads).** This belongs to the Postgres investigation and pg_stat_statements.
 - **Which clients send Loki its 216 k queries a day, and what causes the 06:00 read burst.**
-- **The thin-pool CoW and zeroing split.** It is inferred from tdata-minus-LV differences, not traced.
+- **The thin-pool CoW and zeroing split.** It is inferred from tdata-minus-LV differences. The follow-up above traced the copy-on-write side per volume for one 10-minute window.
 - **A normal week's fstrim cost.**
 - **The Sunday chain on the new schedule.**
 - The trace window (08:49:40-08:59:47) caught the devvm reading 744 r/s and a shutdown of VM 204. Neither is in my scope, and neither changes the host-LV numbers.

@@ -17,6 +17,10 @@ export KUBECONFIG
 # The snapshot run's inventory (format in lvm-pvc-snapshot). Step 1 copies
 # exactly the snapshots it lists, and nothing from an older run.
 SNAP_INVENTORY="${PVC_SNAP_INVENTORY:-/var/lib/lvm-pvc-snapshot/inventory}"
+# The volumes Step 1 does not copy, because another backup covers them:
+# scripts/pvc-backup-policy.sh, shared with lvm-pvc-snapshot so the two
+# lists cannot drift apart.
+PVC_BACKUP_POLICY="${PVC_BACKUP_POLICY:-/usr/local/bin/pvc-backup-policy}"
 # 20 h: a daytime rerun still copies last night's snapshots, but the next
 # night never copies the night before's when its own snapshot run failed.
 SNAP_MAX_AGE="${DAILY_BACKUP_SNAP_MAX_AGE:-72000}"
@@ -454,7 +458,14 @@ fi
 if [ ! -f "${MAPPING_CACHE}" ]; then
     warn "No PV mapping cache and kubectl unavailable — skipping PVC copy"
     STATUS=1
+elif [ ! -r "${PVC_BACKUP_POLICY}" ]; then
+    # Without the list this step would copy the raw database and
+    # object-store volumes their own jobs cover, so it copies nothing.
+    warn "pvc-backup-policy not found at ${PVC_BACKUP_POLICY}: no PVC is copied. Earlier copies are kept."
+    STATUS=1
 else
+    # shellcheck source=pvc-backup-policy.sh
+    . "${PVC_BACKUP_POLICY}"
     mkdir -p "${PVC_MOUNT}"
 
     # Copy exactly the volumes in the last snapshot run's inventory, every VG
@@ -494,119 +505,14 @@ else
             continue
         fi
 
-        # Skip-list: PVCs we deliberately don't copy to sda or the Synology.
-        #   nextcloud-data-proxmox — orphaned pre-encryption PV (Released,
-        #   Retain). Nextcloud moved to nextcloud-data-encrypted on 2026-04-13;
-        #   this old unencrypted PV lingers (Retain) and was still being backed
-        #   up weekly, filling the Synology. Stop copying it (2026-06-01).
-        #   repowise/repowise-workspace — the Corpus: git clones of every
-        #   Forgejo repo plus their derived SQLite indexes. Entirely
-        #   regenerable (the reconciler re-clones and reindexes from scratch),
-        #   and every byte of it already lives in Forgejo, which is backed up.
-        #   LVM snapshots are kept for 7-day rollback; only the sda and Synology
-        #   legs are skipped. Same rationale as ollama / prometheus-backup.
-        case "${ns_pvc}" in
-            nextcloud/nextcloud-data-proxmox)
-                log "  skip ${ns_pvc} (orphaned pre-encryption PVC)"
-                continue ;;
-            repowise/repowise-workspace)
-                log "  skip ${ns_pvc} (regenerable index, live-only)"
-                continue ;;
-            # Database and object-store volumes whose own backup job already
-            # writes a restorable copy to /srv/nfs, which nfs-mirror (or, for
-            # Immich, offsite-sync Step 2) carries to sda and the Synology.
-            # Copying their raw files here as well sent the same data to the
-            # Synology twice: on 2026-12-05 these five were 72.7k of the 75.2k changed
-            # files and 11.6 of the 17.5 GB, and garage-data hit the 30-minute
-            # rsync timeout three nights running (12-03..12-05), which failed
-            # the whole backup. Raw database files copied from a live snapshot
-            # are also a worse restore source than the dumps. Before each was
-            # added (2026-12-05) its job had succeeded on the two previous
-            # nights and its newest copy was on the Synology. Their LVM
-            # snapshots (lvm-pvc-snapshot, 3 days) are unchanged. Copies
-            # already in pvc-data/<week>/ age out with the 4-week prune.
-            immich/immich-postgresql-data-encrypted)
-                # immich/postgresql-backup: pg_dumpall to
-                # /srv/nfs/immich/postgresql/dump_<date>.sql.gz, 14 kept;
-                # to the Synology by Step 2 (immich bypasses sda).
-                log "  skip ${ns_pvc} (covered by immich/postgresql-backup dumps)"
-                continue ;;
-            rybbit/rybbit-clickhouse-data-proxmox)
-                # rybbit/clickhouse-backup: chunked native export to
-                # /srv/nfs/clickhouse-backup/<date>/.
-                log "  skip ${ns_pvc} (covered by rybbit/clickhouse-backup)"
-                continue ;;
-            garage/garage-data-encrypted)
-                # garage/garage-backup: rclone sync of every bucket to
-                # /srv/nfs/cloud-buckets/{current,<date>}/, 7 nights. The
-                # data blocks are useless without garage-meta anyway, and
-                # garage-meta stays in this backup.
-                log "  skip ${ns_pvc} (covered by garage/garage-backup)"
-                continue ;;
-            agent-pool/agent-pool-data-encrypted)
-                # agent-pool/agent-pool-auths-backup: the Pool's sign-ins go to
-                # Vault secret/agent-pool-auths every hour. A plaintext copy on
-                # sda and the Synology would hold live refresh tokens, and a
-                # restored stale Codex token signs the account out (spec 003,
-                # sub.backup). The config is rebuilt from Vault on each start.
-                log "  skip ${ns_pvc} (covered by agent-pool/agent-pool-auths-backup to Vault)"
-                continue ;;
-            claude-sessions/claude-sessions-data-encrypted)
-                # claude-sessions/clickhouse-backup: a nightly clickhouse-backup
-                # snapshot of every table, raw netsec included, to
-                # /srv/nfs/claude-sessions-backup/snap-* (files/snapshot.sh in
-                # stacks/claude-sessions, ADR-0063).
-                log "  skip ${ns_pvc} (covered by claude-sessions/clickhouse-backup)"
-                continue ;;
-            garage/garage-meta-encrypted)
-                # Garage's metadata indexes the data blocks of
-                # garage-data-encrypted, which no copy outside the host holds
-                # (skipped above), so a copy of it restores nothing. A Garage
-                # restore re-uploads the objects from garage-backup's bucket
-                # copies (docs/runbooks/garage.md). Its LMDB file is rewritten
-                # all day: 4.3 GB and 357 s a night on 2026-12-28. The LVM
-                # snapshots keep it together with the data for 3 days.
-                log "  skip ${ns_pvc} (its data blocks are not copied; covered by garage/garage-backup)"
-                continue ;;
-            mailserver/mailserver-data-encrypted)
-                # mailserver/mailserver-backup: rsync --link-dest of the mail
-                # and its state to /srv/nfs/mailserver-backup/<week>/. Only
-                # the container logs are left out of that copy.
-                log "  skip ${ns_pvc} (covered by mailserver/mailserver-backup)"
-                continue ;;
-            # Volumes that hold a second copy of data another backup already
-            # covers (added 2026-12-28; each claim was checked live that day).
-            # Their LVM snapshots are unchanged.
-            vault/audit-vault-0|vault/audit-vault-1|vault/audit-vault-2)
-                # Vault's audit log. The audit-tail sidecar ships every line
-                # to Loki ({job="vault/audit-tail"}, 26 weeks), and
-                # vault-audit-rotate gzips the log to
-                # /srv/nfs/vault-backup/audit/ (30 days) before truncating it.
-                log "  skip ${ns_pvc} (audit log is in Loki and vault-audit-rotate's archives)"
-                continue ;;
-            vault/data-vault-1|vault/data-vault-2)
-                # Raft followers: the same data as data-vault-0, which stays
-                # in this backup (all three voters at one index on
-                # 2026-12-28). A restore uses a raft snapshot from
-                # vault-raft-backup (/srv/nfs/vault-backup, 30 days) or
-                # data-vault-0; the followers rejoin and replicate.
-                log "  skip ${ns_pvc} (Raft follower of data-vault-0; covered by vault-raft-backup)"
-                continue ;;
-            technitium/technitium-secondary-config-encrypted|technitium/technitium-tertiary-config-encrypted)
-                # Replicas: their zones come from the primary by catalog
-                # zone and AXFR, and the technitium-config Job sets their
-                # per-instance settings again on a rebuilt volume
-                # (stacks/technitium, config.tf). The primary's volume stays
-                # in this backup.
-                log "  skip ${ns_pvc} (replica of technitium-primary-config-encrypted)"
-                continue ;;
-            chrome-service/chrome-service-profile-encrypted)
-                # chrome-service/chrome-service-backup: rsync --link-dest of
-                # the profile to /srv/nfs/chrome-service-backup/<date>/ daily,
-                # 14 generations, which nfs-mirror carries to sda.
-                log "  skip ${ns_pvc} (covered by chrome-service/chrome-service-backup)"
-                continue ;;
-        esac
+        # Volumes another backup covers, each with the job that does
+        # (scripts/pvc-backup-policy.sh). Those with snapshot "no" are not
+        # in the inventory at all; the rest (Garage) are snapshotted but
+        # not copied.
+        if skip_why=$(pvc_copy_skip_reason "${ns_pvc}"); then
+            log "  skip ${ns_pvc} (${skip_why})"
+            continue
+        fi
 
         if [ "${state}" != snap ]; then
             warn "missing: ${ns_pvc} (${vg}/${origin_lv}) has no snapshot from run ${INV_RUN} (${state}); its earlier copies are kept"
