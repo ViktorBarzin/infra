@@ -11,7 +11,7 @@ not the host.
 ```
 devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC (192.168.1.4)
   pre-flight, baseline              power watchdog, DSM task every 5 min
-  hold groups 2-4
+  quiet mode on
   GracefulShutdown POST ───────────────────────────────────────────────> ACPI power button
   (devvm stops after the cluster)    sees PowerState Off: "power Off",
                                      the first post of the boot's thread
@@ -19,9 +19,10 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
                                      boot window: Proxmox up, VMs up,
                                      nodes Ready, apps released; heals
                                      what stays down, once each
-  devvm boots after OPNsense;
-  its timer releases the apps,
-  the agent's thread resumes for the done checks
+  devvm boots after OPNsense;       cluster (k8s-master): the Cold-start
+  the agent's thread resumes,       controller holds groups 2 and 3 when
+  watches `homelab restart status`  the API server answers, then releases
+  and runs the done checks          them in dependency order
 ```
 
 - **Shutdown**: the iDRAC GracefulShutdown is the same Redfish call the
@@ -44,16 +45,18 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
   OPNsense, wait 30 s, the devvm, k8s-master, wait 180 s, the five
   workers, wait 60 s, docker-registry, wait 120 s, then Home Assistant and
-  Windows10, about 7 min in all. The devvm comes first so its auto-release
-  timer and the agent are back before the cluster. Every VM disk is on the
+  Windows10, about 7 min in all. The devvm comes first so the agent is
+  back before the cluster. Every VM disk is on the
   same HDD mirror, so the gaps give k8s-master, then the workers, the disk
   before the rest (infra#329). docker-registry can start late because each
   node's image mirror falls back to the upstream registry.
-- **Apps come back in waves**: `homelab restart hold` holds the apps of
-  restart groups 2 and 3 at 0 before the shutdown, so they do not start
-  with the host and group 1 gets the disk first. After the boot,
-  `homelab restart release` waits for group 1, then brings back groups 2,
-  3 and 4 in batches. Design: `docs/architecture/restart-waves.md`.
+- **Apps come back in waves**: when the API server answers after the boot,
+  the Cold-start controller in the cluster sees that every Kubernetes VM
+  restarted and holds the apps of restart groups 2 and 3 at 0, so group 1
+  gets the disk first. When group 1 is Ready, it releases group 2, then
+  group 3, in dependency order at the pace the disk allows. Nothing runs
+  before the shutdown, and a power cut gets the same treatment. Design:
+  `docs/architecture/cold-start.md` and `docs/architecture/restart-waves.md`.
 - BIOS `AcPwrRcvry` is `Last` on purpose: after a power cut the watchdog
   powers the host on only when the UPS battery is safe.
 
@@ -61,8 +64,8 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 
 | Role | Does |
 |---|---|
-| Agent on the devvm | Pre-flight, baseline, quiet mode, holds the apps with auto-release, sends the shutdown. When the devvm is back, runs the done checks |
-| devvm timer `homelab-restart-auto` | Releases the apps once every node has booted again |
+| Agent on the devvm | Pre-flight, baseline, quiet mode, sends the shutdown. When the devvm is back, watches `homelab restart status` and runs the done checks |
+| Cold-start controller (in the cluster, on k8s-master) | Holds the apps of groups 2 and 3 after the boot and releases them |
 | NAS power watchdog (DSM task, every 5 min) | Power-on, the boot's #alerts thread, one heal per problem inside the boot window, a Forgejo issue for each heal and each "needs a human" |
 | Viktor | Watches the thread and, on site, the iDRAC virtual console. Acts on "needs a human" and on a host still On 15 min after the shutdown. Nothing forces the power off |
 
@@ -78,10 +81,10 @@ powers an Off host on after the 10 min mains dwell. So:
   The boot watchdog pauses too: when the host comes back On, its window
   opens and posts only "would" lines, and it files no issue, until the
   file is gone (pause.file).
-- Add the length of the work to the hold. Quiet mode ends with it. For
-  4 h of work, run `homelab restart hold --auto-release --for 10h`.
-  A hold lasts at most 24 h. A hold that ends while the host is off holds
-  nothing at the boot, so every app starts with the host.
+- Add the length of the work to quiet mode. For 4 h of work, run
+  `homelab restart quiet on --for 10h` in section 2. Quiet mode lasts at
+  most 24 h. The apps need nothing: the controller holds them after the
+  boot, however long the host was off.
 - Unplugging the power cords is safe: `AcPwrRcvry` is `Last`, and the last
   state is Off, so the host stays off when they go back in.
 - When the work is done, press the front power button. The boot's thread
@@ -145,83 +148,68 @@ powers an Off host on after the 10 min mains dwell. So:
    ```sh
    ssh Administrator@nas 'cd ~/server-power-cycle; grep "boot:" logs/powercheck-armv8.INFO | tail -1; ls powercheck.disable 2>/dev/null'
    ```
-7. Check the restart groups. It changes nothing:
+7. Check the restart groups and the controller. They change nothing:
    ```sh
    homelab restart check
+   homelab restart status
    ```
-   It lists each group with its namespaces and workload counts, and must
-   exit 0 outside a maintenance window. It names each namespace with no
-   `restart-group` label or an unknown value: that namespace would start
+   `check` lists each group with its namespaces and workload counts, and
+   must exit 0 outside a maintenance window. It names each namespace with
+   no `restart-group` label or an unknown value: that namespace would start
    with the host. Add the label in the stack that creates the namespace
    and apply it. It also fails when the operator,
    `deploy/go-kube-downscaler` in `kube-downscaler`, is missing or not
-   Ready. When it exits 0, save the baseline for the done checks:
-   `homelab restart status > baseline-restart.txt`.
+   Ready. `status` must show the controller's phase `idle`. If it cannot
+   read the controller's state, or `ColdStartControllerDown`,
+   `ColdStartProxmoxUnreadable` or `ColdStartGraphStale` fires, fix that
+   first: without the controller, every app starts with the host.
 
-   During a maintenance window it also fails with "a maintenance window is
-   open": each Twin is a Deployment labelled `island-twin=true`. That is
-   expected. Go on with the restart, and skip `hold` in step 3.1 and
-   `release` in section 5.
+   During a maintenance window `check` also fails with "a maintenance
+   window is open": each Twin is a Deployment labelled `island-twin=true`.
+   The controller does not look for a window at a Cold start, so it would
+   hold the Twins of groups 2 and 3 with the other apps
+   (`docs/architecture/cold-start.md`, "Known limits"). Do not restart the
+   host during a window until that is settled.
 
 ## 2. Quiet mode (agent)
 
-Quiet mode is automatic: `homelab restart hold --auto-release` in step 3.1
-starts it before it holds anything, and the release lifts it (spec 007,
-`quiet.*`; infra#330). It has three pieces, and each ends by itself at the
-hold's end time on its own system, because in a hung boot the devvm is
-down too:
+Start quiet mode right before the shutdown (spec 014 runbook.steps, spec
+007 `quiet.*`, infra#330). Nothing starts it for you:
+
+```sh
+homelab restart quiet on
+```
+
+It lasts 6 h by default; `--for` takes 1 min to 24 h. 6 h covers the
+shutdown, the boot and the Release, which ends at most 90 min after the
+API server starts, with room for a slow boot. Add the length of any
+hardware work. The done checks lift it early.
+
+Quiet mode has three pieces, and each ends by itself at the end time on
+its own system, because in a hung boot the devvm is down too:
 
 | Piece | Set up | Ends by itself | Lifted early by |
 |---|---|---|---|
-| Alertmanager | a silence `alertname=~".+"`, made before the hold stops Alertmanager (group 2); it lives on the PVC through the restart | its endsAt | expire |
+| Alertmanager | a silence `alertname=~".+"`; it lives on Alertmanager's PVC through the restart | its endsAt | expire |
 | HetrixTools | one scheduled maintenance window without notifications per uptime monitor (10), from the next minute | the window's end, rounded up to the minute | delete the window, then take the monitor out of maintenance |
 | rpi-sofia uplink watcher | `homelab-quiet-resume.timer` on the Pi set to start `home-uplink-watch.timer` at the end time, then the watcher stopped | the resume timer fires | stop the resume timer, start the watcher |
 
-- `hold` prints each piece. A piece that fails is named as `WARNING, not
-  quiet: ...`, and the hold goes on. To try the failed pieces again before
-  the shutdown, run `homelab restart quiet on --for <time left in the hold>`.
+- `quiet on` prints each piece. A piece that fails is named, and the
+  command exits non-zero. Run it again to retry the failed pieces.
 - What was set up is recorded in `~/.local/state/homelab/restart-quiet.json`,
-  so the release lifts exactly those. A full release, by hand or by
-  `homelab restart auto`, lifts quiet mode once no namespace is held. A
-  release that leaves a namespace held keeps it and says so.
+  so `quiet off` lifts exactly those.
 - `homelab restart quiet status` shows the record and each piece live, and
-  `homelab restart quiet off` lifts it by hand.
-- For hardware work, the hold's `--for` sets quiet mode's end too.
+  `homelab restart quiet off` lifts it in the done checks.
 - Gatus on mx2 is outside quiet mode. It posts "homelab unreachable" and
   its recovery to #alerts. That is expected, and it is a second view from
   outside.
 
-## 3. Hold and shut down (agent)
+## 3. Shut down (agent)
 
-1. Hold the apps of restart groups 2 and 3 at 0. Run it right before the
-   shutdown: the apps are down for their users from here.
-   ```sh
-   homelab restart hold --auto-release
-   ```
-   `--auto-release` then saves each node's boot ID and the hold's end time
-   in `~/.local/state/homelab/restart-auto-release.json`. The devvm timer
-   `homelab-restart-auto` starts `release` by itself once every node has
-   booted again and is Ready, or 15 min after it first sees a node with a new
-   boot ID, if one never returns (section 5). A hold without `--auto-release` removes
-   the marker.
-   Before it annotates anything, it starts quiet mode until the hold's
-   end time (section 2).
-   It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
-   namespace in groups 2 and 3. Within 30 s the operator scales each
-   Deployment and StatefulSet there to 0, suspends each CronJob, and
-   records each count on the workload. `hold` waits up to 5 min for that.
-   If it names workloads that are not at 0, those start with the host as
-   before, and the shutdown can go on. The hold ends by itself after 6 h,
-   so a missed `release` still brings every app back. For hardware work,
-   set `--for` as "Hardware work: the host stays off" says.
-   `hold` may end with `presence: warning: dolt unreachable (...); continuing`.
-   That is expected: presence keeps its claims in `beads-server`, a
-   group 2 namespace that the hold has just scaled to 0.
+There is no hold to run: the controller holds the apps after the boot.
+Pods of groups 2 and 3 that start before the hold lands are stopped by it.
 
-   `hold` refuses while a maintenance window is open. Each Twin is a
-   Deployment in its app's namespace, so the operator would scale the
-   Twins to 0 too. Skip `hold` and `release` for that restart.
-2. Send the shutdown. The devvm stops after the cluster, so this is about
+1. Send the shutdown. The devvm stops after the cluster, so this is about
    the last command it runs. Note the time for section 7:
    ```sh
    date -u
@@ -247,69 +235,45 @@ released" the app check. A heal, a heal it would make while paused, and
   issue holds the timeline, the journal excerpt and the iDRAC log. See
   "The host boots, but Proxmox never starts" below.
 
-## 5. Release the apps (agent, when the devvm is back)
+## 5. Follow the release (agent, when the devvm is back)
 
-With `hold --auto-release`, nobody starts it: the devvm timer
-`homelab-restart-auto` runs `homelab restart auto` every minute, and that
-starts `release` once every node has a new boot ID and is Ready. Follow it
-with `journalctl -u homelab-restart-auto -f`. A release that fails runs
-again on the next tick. One that failed only because workloads were not
-Ready finds nothing held on that tick, exits 0 and removes the marker; one
-that left a namespace held retries until the hold's end time removes it. A
-release you start by hand while the timer's runs fails at once with
-"another homelab restart hold or release is running"; the timer waits for
-yours. Both take one lock in `~/.local/state/homelab/restart.lock`, and
-the timer's holds it for its whole release. To take over by hand, stop it
-first: `sudo systemctl stop homelab-restart-auto.timer
-homelab-restart-auto.service` (SIGTERM ends the release cleanly), and start
-the timer again afterwards. Start it by hand only after a hold without
-`--auto-release`, when the boot's thread posts "nodes Ready", so
-the group 1 checks read fresh status, not the status from before the
-shutdown. It can run for over an hour: up to 30 min for group 1, then
-about 10 batches of up to 5 min each. A rehearsal with the VMs up took
-59 min, and groups 2 and 3 were back after 12 min. Start it so that a
-closed shell does not stop it, and follow the log:
+Nobody starts anything: the Cold-start controller holds and releases the
+apps by itself (`docs/architecture/cold-start.md`). Follow it:
 
 ```sh
-setsid nohup homelab restart release > ~/restart-release.log 2>&1 &
-tail -f ~/restart-release.log
+homelab restart status
 ```
 
-`homelab restart status` shows where it is at any time. Its
-first line is `presence: warning: dolt unreachable (...); continuing`.
-That is expected until the group 2 batch with `beads-server` is Ready,
-because presence keeps its claims there.
+It prints the phase, the Cold start time, the budget, each group's
+released and Ready counts, and the next namespaces in the queue.
 
-1. It waits up to 30 min for group 1: the operator, a Vault pod with
-   `vault-active=true`, the dbaas Postgres cluster and its primary, the
-   dbaas MySQL StatefulSet, and the Technitium, Traefik and Authentik
-   server Deployments, all Ready. It prints the checks that still fail.
-   The 30 min starts when `release` starts, so it also covers the wait for
-   the API server to answer.
-2. Before the first check and on each retry, it looks on every node for
-   the stuck `fstrim` described under "When the recovery stalls". It kills
-   one that runs over 1 min on a path that is not a mount point, and
-   prints the node, PID and path.
-3. Then it releases group 2, then 3, in batches of at most 40
-   workloads, `forgejo` first in its group and `uptime-kuma` last. Each
-   batch waits up to 5 min until
-   its Deployments and StatefulSets are Ready. It names the late ones and
-   starts the next batch.
-4. It ends with the workloads that are not Ready, and exits non-zero when
-   there are any. When it cannot remove a hold, it tries again for 2 min,
-   then goes on with the next batch. It ends by naming each namespace it
-   could not release, and exits non-zero. Run it again to finish them.
+1. **Hold.** When the API server answers and every Kubernetes VM has
+   restarted, the controller records the Cold start and holds groups 2
+   and 3 within 60 s, until 90 min after the API server started. Phase
+   `holding`.
+2. **Infra gate.** It waits until every Deployment and StatefulSet of
+   group 1 is Ready, or 30 min after the hold.
+3. **Release.** Phase `releasing`. It releases group 2, then group 3,
+   each namespace after the namespaces it depends on are Ready, or after
+   30 min. The budget doubles while etcd and the host disk are quiet and
+   halves when they are busy. A namespace released on the 30 min deadline
+   fires `ColdStartDeadlineRelease` once monitoring is back.
+4. **Idle.** Every held namespace is released.
 
-If it does not finish:
+If it does not go that way:
 
-- **Group 1 still fails at 30 min**: `release` stops, releases nothing and
-  exits non-zero. Read the failing checks and "When the recovery stalls"
-  below, then run `release` again. `homelab restart release --force` skips
-  the wait. Use it only when you decide the failing check can wait.
-- **It stopped part way**: run it again. It skips the namespaces that are
-  no longer held.
-- **Nobody runs it**: the hold ends at its end time, 6 h after `hold` by
-  default, and the operator brings every held app back at once.
+- **Phase stays `idle` after the boot**: the controller saw no Cold start.
+  Read its log, `kubectl logs -n cold-start-controller deploy/cold-start-controller`.
+  It names a Node with no running Proxmox VM, a VM up for 20 min or more,
+  or a Proxmox read that failed. With no hold, the apps started with the
+  host, as before spec 007.
+- **The controller is not running**: the hold ends by itself 90 min after
+  the Cold start, and GoKubeDownscaler brings every held app back at once.
+- **One app must come back now**: removing a namespace's hold releases
+  it, and the operator restores it within 30 s:
+  `kubectl annotate namespace <ns> downscaler/force-downtime-`. The
+  controller applies the hold once per Cold start, so it does not put it
+  back.
 
 ## 6. Done checks (agent)
 
@@ -318,8 +282,9 @@ The restart is done when nothing that was green in the baseline is red:
 1. `qm list` shows every guest from `baseline-qm.txt` running. Start the
    `onboot: 0` guests noted in step 1.5 with `qm start <vmid>`.
 2. All 6 nodes `Ready`.
-3. `homelab restart status` shows no held namespace, and each group has at
-   least as many Ready workloads as in `baseline-restart.txt`.
+3. `homelab restart status` shows phase `idle`, and no namespace is still
+   held. This prints nothing:
+   `kubectl get ns -o json | jq -r '.items[] | select(.metadata.annotations["downscaler/force-downtime"]) | .metadata.name'`
 4. `scripts/cluster_healthcheck.sh --json` has no check that is green in
    `baseline-health.json` and red now.
 5. No pod is Pending or CrashLoopBackOff for more than 10 min, except the
@@ -340,9 +305,7 @@ etcd could not start until +600 s. OPNsense booted from the same `sdc`
 mirror as every other guest, and its boot reaches Kea last. Since
 2026-12-27 its disk is on the SAS mirror (`sas-lvm`, `stacks/opnsense`),
 which is idle while the host boots. Three faults turn that slow start into
-a stall. `homelab restart release` finds
-and kills the stuck `fstrim` itself while it waits for group 1. Check for
-the others:
+a stall. Check for each:
 
 - **The host boots, but Proxmox never starts.** On 2026-12-26 the OS came
   up 1.5 min after the power-on and answered ping, but the web UI on
@@ -366,24 +329,10 @@ the others:
   `NIC100 ... network link is down` on the host's ports, and the switch.
   If the links are up and the iDRAC virtual console shows a frozen host,
   power-cycle it by hand as below.
-  The next boot on 2026-12-26 was normal. `homelab restart auto` waits
-  through all of this, but the hold's end time does not: once it passes,
-  the operator starts every app at once as soon as it runs. Move the end
-  time before that, on the devvm:
-  ```sh
-  homelab restart hold --auto-release --for 2h
-  ```
-  While the operator is not Ready, `hold` moves the end time of each
-  namespace that already carries a hold, ended or not, and holds no other.
-  It does not wait for workloads to stop, and says so in one line. With
-  `--auto-release` the marker keeps its boot IDs and takes the new end
-  time. Without the flag, `hold` removes the marker, and you run `release`
-  yourself. `hold` names each namespace in groups 2 and 3 that carries no
-  hold, and then exits non-zero. If the timer is already running
-  `release`, `hold` fails with "another homelab restart hold or release is
-  running": stop the timer as section 5 says, run `hold`, then start the
-  timer again. On 2026-12-26 the hold was moved from 07:58 to 09:58 at
-  07:46, 12 min before the operator came up.
+  The next boot on 2026-12-26 was normal. A hung boot needs nothing for
+  the apps: the controller holds them only once the API server answers,
+  and the hold's 90 min count starts then. If quiet mode ends during a
+  long hung boot, run `homelab restart quiet on --for <time>` again.
 
 - **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
   runs `fstrim` on the staging path in `NodeUnstageVolume` before it
@@ -392,9 +341,7 @@ the others:
   node's root disk instead, and every volume mount on that node waits
   behind it. On 2026-12-23 this held k8s-node2 for 60 min: vault-1, MySQL
   (and through it Forgejo and every pod that clones from Forgejo) and
-  Loki. While `homelab restart release` waits for group 1, it looks for
-  this on every node before each health check and kills the trim itself.
-  Without `release`, find it by hand with
+  Loki. Find it by hand with
   `for n in 100 101 102 103 104 105; do ssh wizard@10.0.20.$n 'ps -eo pid,etime,args | grep [f]strim'; done`.
   A trim that runs for more than 1 min on a path that `mountpoint` says is
   not a mount is this fault. `sudo kill -9` it: trim only frees unused
@@ -405,8 +352,8 @@ the others:
   on the blocked node itself, so do not wait for the alert.
   Since 2026-12-26 the node plugin runs the upstream `edge` build, which
   skips the trim when the staging path is not a mount (infra#332), so this
-  should no longer happen. The kill in `release` and the alert stay until
-  the v0.23.1 release replaces `edge`.
+  should no longer happen. The alert stays until the v0.23.1 release
+  replaces `edge`.
 - **The registry cache stack did not start.** `docker-compose-registry` on
   the docker-registry VM is a oneshot `docker compose up` that waits for
   every backend to report healthy. In the boot storm that takes longer
@@ -415,11 +362,11 @@ the others:
   retries it every 30 s until it starts. If nginx is still not `Up`, look
   at `systemctl status docker-compose-registry` on 10.0.20.10.
 
-Then check that quiet mode is off and clean up. The release lifts it;
-`homelab restart quiet status` prints `Quiet mode is off` once it has, and
-`homelab restart quiet off` lifts what is left:
+Then lift quiet mode and clean up. `homelab restart quiet status` prints
+`Quiet mode is off` once it is lifted:
 
 ```sh
+homelab restart quiet off
 homelab restart quiet status
 ssh Administrator@nas 'rm -f ~/server-power-cycle/powercheck.disable'
 presence release host:proxmox-1
@@ -438,7 +385,10 @@ POST to the last done check.
 - Rows up to 2026-12-26 come from the retired restart watcher, whose
   "all targets back" meant group 1 was back. From then on, read "nodes
   Ready" and "apps released" from the thread. The apps of groups 2 and 3
-  are back at "Done checks green".
+  are back at "Done checks green". `kubectl get configmap -n
+  cold-start-controller cold-start-state -o yaml` holds the controller's
+  times: the Cold start, the hold, group 1 Ready, the start of the
+  release, and each namespace's release and Ready time.
 
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
 |---|---|---|---|---|---|---|---|
@@ -447,53 +397,59 @@ POST to the last done check.
 
 ## Rehearse without a restart
 
-`hold` and `release` work the same with the host up, so a rehearsal tests
-them and the start order of the apps. It does not test the VM boot, the
-group 1 checks on cold nodes, or the stuck `fstrim`, which needs a node
-reboot. The apps of groups 2 and 3 are down for about an hour, so run it at
-night.
+A **Rehearsal** runs the controller's hold and release with every VM up
+(spec 014 rehearsal.trigger). It tests the hold, the release order and the
+pace. It does not test detection, the VM boot, group 1 on cold nodes or
+the stuck `fstrim`.
+
+Start with one namespace:
+
+```sh
+homelab restart rehearse --namespace echo
+```
+
+`rehearse` creates ConfigMap `rehearsal` in `cold-start-controller`,
+follows `cold-start-state` until the Rehearsal ends, and prints the
+result. The controller does the work, so the Rehearsal goes on if the
+command stops; `homelab restart status` shows where it is.
+`--namespace` is repeatable.
+
+A full Rehearsal, with no `--namespace`, holds every app of groups 2 and
+3, so run it at night:
 
 1. Run `homelab restart check`, and save `homelab restart status`.
-2. Start quiet mode for 2 h: `homelab restart quiet on --for 2h`. The
-   rehearsal's hold has no `--auto-release`, so it starts none.
-3. Run `hold` and `release` from one detached shell, so the release runs
-   even when the agent that started it stops. `release` runs even when
-   `hold` exits non-zero, and prints `Nothing is held.` if it held nothing:
-   ```sh
-   setsid nohup sh -c 'homelab restart hold --for 2h; homelab restart release' \
-     > ~/restart-rehearsal.log 2>&1 &
-   ```
-   Set `--for` longer than the release. With `--for 1h`, the hold ended
-   during the last batches, and the operator brought those back at once.
-4. When the log ends with `Every released workload is Ready.`, compare
-   `homelab restart status` with the saved one. The release has lifted
-   quiet mode; `homelab restart quiet status` confirms it.
+2. Start quiet mode for 2 h: `homelab restart quiet on --for 2h`.
+3. Run `homelab restart rehearse`.
+4. When it prints the result, compare `homelab restart status` with the
+   saved one, read the deadline releases, and lift quiet mode with
+   `homelab restart quiet off`.
+
+The controller refuses a Rehearsal while a maintenance window is open (any
+Deployment labelled `island-twin=true`), deletes the trigger and records
+why (rehearsal.window).
 
 ### Guest restart
 
 The closest test without restarting the host: Proxmox stops and starts
 every VM with the calls `pve-guests` makes at a host shutdown and boot, so
-the order, the timeouts, the VM boot, group 1 on cold nodes, the stuck
-`fstrim` and auto-release all run for real. The host's own POST, kernel and
-services do not, and that is where the 2026-12-26 restart hung. Every app
-is down for about 80 min, so run it at night, with quiet mode as for a
+the order, the timeouts, the VM boot, detection, group 1 on cold nodes and
+the controller's hold and release all run for real
+(outcome.guest-restart). The host's own POST, kernel and services do not,
+and that is where the 2026-12-26 restart hung. Every app is down for over
+an hour, so run it at night, planned with Viktor, with quiet mode as for a
 restart:
 
 ```sh
-homelab restart hold --auto-release
+homelab restart quiet on
 ssh root@192.168.1.127 "systemd-run --unit=guest-restart-test /bin/sh -c \
   'pvesh --nooutput create /nodes/localhost/stopall; pvesh --nooutput create /nodes/localhost/startall'"
 ```
 
-The devvm stops too. Its timer releases the apps after the boot. On
-2026-12-26 the stop took 7 min 46 s and the start 1.5 min; the API server
-answered 5 min after the master started, auto-release began 16 min after
-the start, group 1 was healthy after 29 min, and every app was back after
-76 min.
-
-A batch that waits the full 5 min names its late workloads. Read them:
-an app that waits for an app in a later batch needs a change to the
-release order, as Forgejo needed.
+The devvm stops too. Nothing on it needs to run: when the devvm is back,
+follow section 5. On 2026-12-26, with spec 007's devvm release, the stop
+took 7 min 46 s and the start 1.5 min; the API server answered 5 min after
+the master started, group 1 was healthy after 29 min, and every app was
+back after 76 min.
 
 ## The NAS watchdog
 

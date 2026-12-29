@@ -2709,8 +2709,6 @@
         - devvm-cleanup.timer
         - networkd-dhcp-watchdog.service
         - networkd-dhcp-watchdog.timer
-        - homelab-restart-auto.service
-        - homelab-restart-auto.timer
       notify: reload systemd
 
     - name: Enable the adopted timers and paths
@@ -2724,9 +2722,25 @@
         - codex-auth-backup.path
         - devvm-cleanup.timer
         - networkd-dhcp-watchdog.timer
-        # Releases held apps after a host restart, with no person or agent
-        # (spec 007, release.auto). Idle without a hold --auto-release marker.
-        - homelab-restart-auto.timer
+
+    # homelab-restart-auto (spec 007, release.auto) is retired: the
+    # Cold-start controller in the cluster holds and releases after every
+    # cold start (spec 014, ADR-0068), so the devvm runs nothing for it.
+    - name: Stop the retired homelab-restart-auto timer
+      ansible.builtin.systemd_service:
+        name: homelab-restart-auto.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove homelab-restart-auto
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/homelab-restart-auto.service
+        - /etc/systemd/system/homelab-restart-auto.timer
+      notify: reload systemd
 
     # docker-disk-gc is folded into devvm-cleanup, 2026-09-15. It pruned
     # containers, images and the builder cache and left VOLUMES alone, so

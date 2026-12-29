@@ -17,7 +17,14 @@
 #                    marker with the maintenance flag as it is now
 #   post-upgrade     `occ upgrade` succeeded: finish
 #   before-starting  every start, before Apache: a marker left here means the
-#                    last upgrade never reached post-upgrade, so finish it
+#                    last upgrade never reached post-upgrade, so finish it.
+#                    With no marker, an upgrade still due is an app-only one
+#                    (the entrypoint upgrades only when the core is newer):
+#                    an app's code is newer than its installed_version, as
+#                    when a new eurooffice image is mounted (main.tf
+#                    local.connector_image). Nextcloud answers "update needed"
+#                    to every request until it runs, so record the
+#                    maintenance flag as pre-upgrade does, then finish.
 # finish: run `occ upgrade` if one is still due, put the maintenance flag back
 # to what it was before the upgrade, remove the marker. A failure exits non-zero,
 # so the entrypoint stops, the container restarts and tries again.
@@ -40,19 +47,23 @@ finish() {
   rm -f "$marker"
 }
 
+# A marker already here belongs to an upgrade that never finished, and it
+# holds the flag from before that one: keep it. Otherwise record "off" only
+# when Nextcloud says so; an unreadable status counts as "on", so a deliberate
+# maintenance window is never ended by this hook.
+record() {
+  if [ ! -e "$marker" ]; then
+    case $1 in
+      *'"maintenance":false'*) echo off ;;
+      *) echo on ;;
+    esac > "$marker"
+  fi
+}
+
 case $(basename "$(dirname "$0")") in
   pre-upgrade)
-    # A marker already here belongs to an upgrade that never finished, and it
-    # holds the flag from before that one: keep it. Otherwise record "off" only
-    # when Nextcloud says so; an unreadable status counts as "on", so a
-    # deliberate maintenance window is never ended by this hook.
-    if [ ! -e "$marker" ]; then
-      status=$(occ status --output=json) || status=
-      case $status in
-        *'"maintenance":false'*) echo off ;;
-        *) echo on ;;
-      esac > "$marker"
-    fi
+    status=$(occ status --output=json) || status=
+    record "$status"
     ;;
   post-upgrade)
     finish
@@ -61,6 +72,15 @@ case $(basename "$(dirname "$0")") in
     if [ -e "$marker" ]; then
       echo "upgrade-hook: the last upgrade did not finish, finishing it now"
       finish
+    else
+      status=$(occ status --output=json)
+      case $status in
+        *'"needsDbUpgrade":true'*)
+          echo "upgrade-hook: an app upgrade is due, running it now"
+          record "$status"
+          finish
+          ;;
+      esac
     fi
     ;;
   *)

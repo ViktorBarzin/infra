@@ -233,3 +233,38 @@ func TestPlanDrainUsesTheClassARecreatedPodGets(t *testing.T) {
 		}
 	}
 }
+
+// A pod in a critical namespace annotated cold-start.viktorbarzin.me/hub=true
+// comes back at critical-hub when its template names no class (ADR-0068), so
+// it preempts a critical pod that an ordinary critical pod could not.
+func TestPlanDrainHubNamespaceGetsCriticalHub(t *testing.T) {
+	yes := true
+	vault := tPrio(tPod("vault", "vault-x", "node4", "ReplicaSet", 2048), 1000000, false)
+	vault.OwnerReferences[0].Name = "vault"
+	vault.OwnerReferences[0].Controller = &yes
+	in := ndInput{
+		Nodes: []corev1.Node{tNode("node4", 32), tNode("node2", 4)},
+		Pods: []corev1.Pod{
+			vault,
+			tPrio(tPod("dbaas", "mysql-0", "node2", "StatefulSet", 3072), 1000000, false),
+		},
+		Groups:        map[string]string{"vault": "1-critical", "dbaas": "1-critical"},
+		Hubs:          ndNamespaceHubs([]corev1.Namespace{tHubNS("vault")}),
+		TemplateClass: map[string]string{"ReplicaSet/vault/vault": ""},
+		Classes: map[string]ndClass{
+			"critical":     {Value: 1000000},
+			"critical-hub": {Value: 1100000},
+		},
+	}
+	plan := ndPlanDrain("node4", in)
+	if len(plan.Moves) != 1 || plan.Moves[0].Pod != "vault/vault-x" || len(plan.Moves[0].Preempts) != 1 || plan.Moves[0].Preempts[0] != "dbaas/mysql-0" {
+		t.Fatalf("moves=%+v pending=%+v, want vault at critical-hub preempting dbaas/mysql-0", plan.Moves, plan.Pending)
+	}
+}
+
+func tHubNS(name string) corev1.Namespace {
+	var ns corev1.Namespace
+	ns.Name = name
+	ns.Annotations = map[string]string{"cold-start.viktorbarzin.me/hub": "true"}
+	return ns
+}

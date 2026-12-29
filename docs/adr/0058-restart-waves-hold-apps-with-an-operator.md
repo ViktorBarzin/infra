@@ -1,6 +1,6 @@
 # ADR-0058: After a host restart, apps come back in waves, held by GoKubeDownscaler
 
-- Status: accepted
+- Status: accepted; superseded in part by ADR-0068 (2026-12-29)
 - Date: 2026-12-23
 - Related: `specs/007-restart-waves/spec.md` (group.label, hold.annotate, hold.expiry, release.gate, release.order, operator.settings, tf.ignore), `docs/plans/2026-12-23-restart-boot-waves.md`
 
@@ -23,3 +23,12 @@ On 2026-12-23 the Proxmox host restarted after a cleaning. All VM disks sit on o
 - **Our own scale-and-record code in the CLI**, as `homelab maintenance` does. Rejected for state: a crash between scale and record loses counts, and Viktor asked for an operator.
 - **One central file of groups.** Rejected for the label: a new app's group is decided where the app is written.
 - **Hold Cloud `p-*` namespaces too.** Rejected: Cloud owns them and its admission policy refuses an edge Deployment at 0.
+
+## Amendment, 2026-12-29: the devvm orchestration is superseded by ADR-0068
+
+The restart groups, the `restart-group` label, GoKubeDownscaler as the keeper of the state, the end time on every hold and the Terraform ignore stand. These parts are superseded by ADR-0068 and spec 014:
+
+- `homelab restart hold`, `release` and `auto`, the auto-release marker and the devvm timer are gone. The Cold-start controller in the cluster applies the hold after the boot of every Cold start, planned or not.
+- The end time is 90 min after the Cold start, not 6 h after `hold`.
+- The release no longer waits for named group 1 checks or goes in fixed batches. It waits for every Deployment and StatefulSet of group 1, then releases namespaces in dependency order at the pace the disk allows.
+- The controller scales workloads to 0 itself when it applies a hold, so "our own scale-and-record code" is back in a narrow form. The reason for rejecting it no longer holds: one patch per workload sets the 0 and writes the operator's own record together, so a crash cannot lose a count, and the namespace annotation is written first, so the operator holds and restores the namespace whatever happens to the controller.

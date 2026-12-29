@@ -35,10 +35,11 @@
       # boots first. Its onboot/startup are owned here, not by stacks/opnsense
       # (PVE needs Sys.Modify on / to set startup, which that stack's token lacks).
       - { vmid: 100,  name: opnsense,        state: active,   order: 1,  up: 30, down: 60 }
-      # The devvm boots right after OPNsense, so its homelab-restart-auto timer
-      # and the agent that drives a planned restart are back before the
-      # cluster (decided with Viktor 2026-12-26). It also stops after the
-      # cluster, so the agent watches the shutdown longer.
+      # The devvm boots right after OPNsense, so the agent that drives a
+      # planned restart is back before the cluster (decided with Viktor
+      # 2026-12-26). It also stops after the cluster, so the agent watches
+      # the shutdown longer. The hold and release after the boot run in the
+      # cluster: docs/architecture/cold-start.md.
       - { vmid: 102,  name: devvm,           state: active,   order: 2,  up: 0,  down: 120 }
       # k8s nodes use down=180 (not 120): kubelet graceful-node-shutdown drains
       # pods lowest-priority-tier first, and 180s gives it headroom to reach and

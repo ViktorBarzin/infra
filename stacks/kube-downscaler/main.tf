@@ -1,10 +1,10 @@
-# GoKubeDownscaler holds apps at 0 through a Proxmox host restart, so they come
-# back in waves instead of all at once (ADR-0058, specs/007-restart-waves).
-# `homelab restart hold` annotates the namespaces of restart groups 2-4 with
-# `downscaler/force-downtime: until <time>`; the operator scales their
+# GoKubeDownscaler holds apps at 0 after a Cold start, so they come back in
+# waves instead of all at once (ADR-0058, ADR-0068, specs/014-cold-start).
+# The Cold-start controller annotates the namespaces of restart groups 2 and 3
+# with `downscaler/force-downtime: until <time>`; the operator scales their
 # Deployments, StatefulSets and CronJobs to 0 and records each count in
-# `downscaler/original-replicas`. `homelab restart release` removes the
-# annotations group by group, and the operator restores the counts.
+# `downscaler/original-replicas`. The controller removes the annotations in
+# dependency order, and the operator restores the counts.
 #
 # --default-uptime=always is load-bearing: in 1.4.4, removing force-downtime
 # with no uptime set restores nothing ("scaling is not set by any scope").

@@ -145,4 +145,18 @@ rewind file-only
 start; [ "$state" = ready ] || fail "start with a newer image did not come up"
 expect false false none "two upgrades in a row"
 
+# 5. An app-only upgrade: the core is current, but an app's code is newer than
+# its installed_version (a new eurooffice image mounted over custom_apps). The
+# entrypoint runs no upgrade, and Nextcloud would answer "update needed" to
+# every request; the before-starting hook runs it.
+app=dashboard
+want=$(occ config:app:get "$app" installed_version)
+occ config:app:set "$app" installed_version --value=0.0.1 >/dev/null
+[ "$(field needsDbUpgrade)" = true ] || fail "an older installed_version did not make an upgrade due"
+start; [ "$state" = ready ] || fail "start with an app upgrade due did not come up"
+expect false false none "app-only upgrade run on start"
+got=$(occ config:app:get "$app" installed_version)
+[ "$got" = "$want" ] || fail "app-only upgrade: want $app installed_version $want, got $got"
+echo "ok: $app back at $want"
+
 echo "PASS: upgrade-hook"

@@ -25,7 +25,7 @@ resource "terraform_data" "rds_licensing" {
 
   lifecycle {
     replace_triggered_by = [
-      proxmox_virtual_environment_vm.eval.id,
+      proxmox_virtual_environment_vm.winsrv.id,
       terraform_data.rds.id,
     ]
   }
@@ -42,7 +42,7 @@ resource "terraform_data" "rds_licensing" {
   provisioner "remote-exec" {
     inline = [<<-SH
       set -e
-      result=$(qm guest exec ${proxmox_virtual_environment_vm.eval.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
+      result=$(qm guest exec ${proxmox_virtual_environment_vm.winsrv.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
         $ErrorActionPreference = "Stop"
         if ($env:COMPUTERNAME -ne "WINSRV") { throw "Unexpected guest $env:COMPUTERNAME" }
 

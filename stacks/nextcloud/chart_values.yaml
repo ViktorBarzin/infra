@@ -151,6 +151,13 @@ nextcloud:
             path: appinfo/routes.php
           - key: NewController.php
             path: lib/Controller/NewController.php
+    # The eurooffice app, built with our patches (main.tf local.connector_image,
+    # images/eurooffice-nextcloud). It hides the app-store copy in the PVC's
+    # custom_apps/eurooffice, which stays on disk and returns when this goes.
+    - name: eurooffice-app
+      image:
+        reference: ${connector_image}
+        pullPolicy: IfNotPresent
   extraVolumeMounts:
     - name: apache-tuning
       mountPath: /etc/apache2/mods-available/mpm_prefork.conf
@@ -161,6 +168,9 @@ nextcloud:
       mountPath: /mnt/pve-nfs-ssd
     - name: office-hosts-app
       mountPath: /var/www/html/custom_apps/office_hosts
+      readOnly: true
+    - name: eurooffice-app
+      mountPath: /var/www/html/custom_apps/eurooffice
       readOnly: true
 
 internalDatabase:

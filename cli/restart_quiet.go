@@ -11,22 +11,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // Quiet mode for a planned host restart (spec 007, quiet.*, infra#330).
-// Three pieces, each set up to end by itself at the hold's end time on its
-// own system, because in a hung boot the devvm is down too:
+// Three pieces, each set up to end by itself at the end time on its own
+// system, because in a hung boot the devvm is down too:
 //
 //   - an Alertmanager silence, whose endsAt is the end time;
 //   - a HetrixTools scheduled maintenance window per uptime monitor;
 //   - the rpi-sofia uplink watcher stopped, with a transient systemd timer
 //     on the Pi that starts it again at the end time.
 //
-// `hold --auto-release` starts it, a release that leaves nothing held
-// lifts it, and `homelab restart quiet on|off|status` drives it by hand.
-// Gatus is left alone (quiet.gatus). Each piece is best-effort: one that
-// fails is named, and the others still go ahead.
+// `homelab restart quiet on|off|status` drives it by hand: on before a
+// planned restart (runbook.steps), and each piece ends by itself, or off
+// lifts them. Gatus is left alone (quiet.gatus). Each piece is
+// best-effort: one that fails is named, and the others still go ahead.
 
 const (
 	rsQuietComment = "homelab restart quiet mode (planned host restart)"
@@ -97,12 +98,70 @@ func (r rsQuietRecord) empty() bool {
 	return len(r.Silences) == 0 && len(r.Windows) == 0 && r.Uplink == ""
 }
 
-func rsQuietPath() (string, error) {
-	p, err := rsAutoMarkerPath()
+// rsStateDir is where quiet mode keeps its record and its lock on this
+// machine: ~/.local/state/homelab, or HOMELAB_RESTART_STATE_DIR.
+func rsStateDir() (string, error) {
+	if d := os.Getenv("HOMELAB_RESTART_STATE_DIR"); d != "" {
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(p), "restart-quiet.json"), nil
+	return filepath.Join(home, ".local", "state", "homelab"), nil
+}
+
+func rsQuietPath() (string, error) {
+	d, err := rsStateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "restart-quiet.json"), nil
+}
+
+func rsRemoveFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// errRsBusy is another quiet on or off of this user that is running.
+var errRsBusy = errors.New("another homelab restart quiet on or off is running")
+
+// rsLock keeps two quiet on or off runs of this user from writing the
+// record at the same time.
+func rsLock() (func(), error) {
+	dir, err := rsStateDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "restart.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errRsBusy
+		}
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func rsSleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // rsReadQuiet reads the record. A record past its end time is returned
@@ -123,7 +182,7 @@ func rsReadQuiet(path string, now time.Time) (rec rsQuietRecord, exists, live bo
 
 func rsSaveQuiet(path string, rec rsQuietRecord) error {
 	if rec.empty() {
-		return rsRemoveAutoMarker(path)
+		return rsRemoveFile(path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -255,7 +314,7 @@ func rsQuietOff(ctx context.Context, env rsQuietEnv) []string {
 	}
 	if !live {
 		fmt.Fprintf(out, "Quiet mode ended by itself at %s; the record is removed.\n", rec.Until.Format(time.RFC3339))
-		if err := rsRemoveAutoMarker(env.Path); err != nil {
+		if err := rsRemoveFile(env.Path); err != nil {
 			return []string{"quiet record: " + err.Error()}
 		}
 		return nil
@@ -383,38 +442,6 @@ func rsIndent(s, pre string) string {
 		b.WriteString(pre + l + "\n")
 	}
 	return b.String()
-}
-
-// rsQuietAfterRelease lifts quiet mode after a full release that leaves
-// no namespace held (quiet.off). Its error is a piece it could not lift,
-// or a read that could not say whether anything is held.
-func rsQuietAfterRelease(ctx context.Context, kube rsKube, env rsQuietEnv) error {
-	rec, exists, live, err := rsReadQuiet(env.Path, env.Now())
-	if err != nil || !exists {
-		return err
-	}
-	if live {
-		st, err := rsRead(ctx, kube)
-		if err != nil {
-			fmt.Fprintf(env.Out, "Quiet mode stays on until %s: cannot read whether a namespace is still held: %v\n", rec.Until.Format(time.RFC3339), err)
-			return fmt.Errorf("quiet mode not lifted: %w", err)
-		}
-		held := 0
-		for _, n := range st.Namespaces {
-			if n.Held {
-				held++
-			}
-		}
-		if held > 0 {
-			fmt.Fprintf(env.Out, "Quiet mode stays on until %s: %s still held.\n", rec.Until.Format(time.RFC3339), rsPlural(held, "namespace is", "namespaces are"))
-			return nil
-		}
-	}
-	if problems := rsQuietOff(ctx, env); len(problems) > 0 {
-		rsPrintQuietProblems(env.Out, problems)
-		return fmt.Errorf("quiet mode: %d piece(s) not lifted", len(problems))
-	}
-	return nil
 }
 
 func rsPrintQuietProblems(out io.Writer, problems []string) {

@@ -2,6 +2,8 @@
 
 **Branch**: `wizard/restart-waves` | **Date**: 2026-12-23 | **Spec**: [spec.md](./spec.md)
 
+**Amended**: 2026-12-29, the CLI's `hold`, `release` and `auto`, the auto-release marker, the presence claim and the batch order are superseded by spec 014 (`specs/014-cold-start/plan.md`, ADR-0068). The operator settings, the provider setting, the label sweep and quiet mode stand.
+
 ## Summary
 
 An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace annotation holds its workloads at 0 until a time, and each workload it scales keeps its count in an annotation. `homelab restart check|hold|release|status` decides which namespaces to hold from a `restart-group` label set in each stack's Terraform, and releases them in batches that wait for Ready. Terraform ignores `downscaler/*` annotations.

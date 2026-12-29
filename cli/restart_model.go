@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -15,43 +13,35 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// `homelab restart` (spec 007-restart-waves, ADR-0058): after a Proxmox
-// host restart the apps come back in waves. GoKubeDownscaler keeps the
-// state. A namespace annotation holds its workloads at 0 until a time, and
-// the operator records each workload's count on the workload. These verbs
-// read the cluster, and hold and release write only that one namespace
-// annotation.
+// `homelab restart` (spec 014-cold-start, ADR-0068; the groups and the
+// operator from spec 007, ADR-0058): after a Cold start the apps come back
+// in waves. The Cold-start controller in the cluster holds groups 2 and 3
+// and releases them; GoKubeDownscaler keeps each workload's count on the
+// workload and restores it. These verbs read the cluster and the
+// controller's state, and `rehearse` writes only the controller's trigger
+// ConfigMap.
 
 const (
-	rsGroupLabel  = "restart-group"
-	rsHoldKey     = "downscaler/force-downtime"
-	rsRecordKey   = "downscaler/original-replicas"
-	rsHoldPrefix  = "until "
-	rsPresence    = "infra:restart-waves"
-	rsLastRelease = "uptime-kuma" // released alone, after group 3 (release.order)
-	// First in its group: claude-agent and ha-fleet-ops clone from Forgejo
-	// when they start (release.order).
-	rsFirstRelease = "forgejo"
-	rsBatchMax     = 40
-	rsNodeUser     = "wizard"
+	rsGroupLabel = "restart-group"
+	rsHoldKey    = "downscaler/force-downtime"
+	rsRecordKey  = "downscaler/original-replicas"
+	rsHoldPrefix = "until "
+	rsPresence   = "infra:restart-waves"
 
 	rsOperatorNamespace  = "kube-downscaler"
 	rsOperatorDeployment = "go-kube-downscaler"
 
-	rsDefaultFor   = 6 * time.Hour
-	rsMinFor       = time.Minute
-	rsMaxFor       = 24 * time.Hour
-	rsHoldTimeout  = 5 * time.Minute
-	rsGateTimeout  = 30 * time.Minute
-	rsBatchTimeout = 5 * time.Minute
-	rsPollEvery    = 10 * time.Second
-	rsReportEvery  = time.Minute
-	// rsRetryFor is how long release tries a failed write or read again
-	// before it goes on: an API server slowed by etcd answers some calls
-	// with a timeout (docs/agents/known-issues.md).
-	rsRetryFor = 2 * time.Minute
-	// rsTrimMaxAge is how many seconds a trim may run before release kills it.
-	rsTrimMaxAge = 60
+	// The Cold-start controller (spec 014). It writes rsStateConfigMap; the
+	// CLI creates rsTriggerConfigMap and the controller deletes it.
+	rsControllerNamespace  = "cold-start-controller"
+	rsControllerDeployment = "cold-start-controller"
+	rsStateConfigMap       = "cold-start-state"
+	rsTriggerConfigMap     = "rehearsal"
+
+	rsDefaultFor = 6 * time.Hour
+	rsMinFor     = time.Minute
+	rsMaxFor     = 24 * time.Hour
+	rsPollEvery  = 10 * time.Second
 )
 
 // rsGroup is a namespace's restart group. rsNoGroup is a namespace whose
@@ -114,36 +104,13 @@ type rsWorkload struct {
 
 func (w rsWorkload) String() string { return fmt.Sprintf("%s %s/%s", w.Kind, w.Namespace, w.Name) }
 
-// stopped is the hold.wait test: a Deployment or StatefulSet asks for 0
-// replicas and has none left, a CronJob is suspended.
-func (w rsWorkload) stopped() bool {
-	if w.Kind == rsCronJob {
-		return w.Suspended
-	}
-	return w.Replicas == 0 && w.Current == 0
-}
-
-// ready is the release.wait test for a Deployment or StatefulSet: as many
+// ready is the Ready test for a Deployment or StatefulSet: as many
 // replicas Ready as it asks for, one at 0 included. A workload that still
 // has a record is not Ready: the operator has not given its count back.
 func (w rsWorkload) ready() bool { return !w.HasRecord && w.Ready >= w.Replicas }
 
-// waited says whether release waits for it: CronJobs have nothing to be Ready.
+// waited says whether it counts towards Ready: CronJobs have nothing to be Ready.
 func (w rsWorkload) waited() bool { return w.Kind != rsCronJob }
-
-func (w rsWorkload) readiness() string {
-	if w.HasRecord {
-		return "the operator still holds it at 0 (record " + w.Record + ")"
-	}
-	return fmt.Sprintf("%d/%d Ready", w.Ready, w.Replicas)
-}
-
-func (w rsWorkload) stopState() string {
-	if w.Kind == rsCronJob {
-		return "not suspended"
-	}
-	return fmt.Sprintf("%d replicas wanted, %d left", w.Replicas, w.Current)
-}
 
 type rsNamespace struct {
 	Name     string
@@ -156,10 +123,8 @@ type rsNamespace struct {
 	Workloads []rsWorkload
 }
 
-// holdable says whether a full hold annotates it (hold.annotate).
-func (n rsNamespace) holdable() bool { return n.Group >= rsUserFacing && !rsCloudNamespace(n.Name) }
-
-// refusal is why hold and release refuse it by name (cli.namespace), or "".
+// refusal is why rehearse refuses it by name, or "": the controller holds
+// only groups 2 and 3 (hold.targets).
 func (n rsNamespace) refusal() string {
 	switch {
 	case rsCloudNamespace(n.Name):
@@ -180,14 +145,14 @@ type rsState struct {
 	Twins []string
 }
 
-// windowProblem is why hold refuses while a maintenance window is open,
-// or "". Each Twin is a Deployment in its app's namespace, so the operator
-// would scale it to 0 with the rest.
+// windowProblem is the open maintenance window, or "". Each Twin is a
+// Deployment in its app's namespace, so a Hold would scale it to 0 with
+// the rest, and the controller refuses a Rehearsal (rehearsal.window).
 func (s rsState) windowProblem() string {
 	if len(s.Twins) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("a maintenance window is open: %s %s=true, %s first. A hold would scale a Twin to 0 like any Deployment",
+	return fmt.Sprintf("a maintenance window is open: %s %s=true, %s first. The controller refuses a Rehearsal, and a Hold would scale a Twin to 0 like any Deployment",
 		rsPlural(len(s.Twins), "Deployment carries", "Deployments carry"), mtTwinLabel, s.Twins[0])
 }
 
@@ -197,17 +162,6 @@ func (s rsState) find(name string) (rsNamespace, bool) {
 		return s.Namespaces[i], true
 	}
 	return rsNamespace{}, false
-}
-
-// workloads returns the workloads of the named namespaces.
-func (s rsState) workloads(names map[string]bool) []rsWorkload {
-	var out []rsWorkload
-	for _, n := range s.Namespaces {
-		if names[n.Name] {
-			out = append(out, n.Workloads...)
-		}
-	}
-	return out
 }
 
 // rsClassify reads a namespace's group from its label (group.label,
@@ -317,8 +271,6 @@ func rsShortDuration(d time.Duration) string {
 	return fmt.Sprintf("%ds", int(d.Seconds()))
 }
 
-func rsSeconds(d time.Duration) int { return int(d.Round(time.Second).Seconds()) }
-
 // rsWrap joins items with ", " into lines of at most width columns, each
 // starting with indent.
 func rsWrap(items []string, indent string, width int) string {
@@ -352,7 +304,7 @@ func rsWrapWords(words []string, indent string, width int) string {
 	return b.String()
 }
 
-// ---- the group 1 checks (release.gate, check.operator) ------------------------------
+// ---- the Deployment checks (check.operator, check.controller) ------------------------
 
 type rsCheck struct {
 	Name   string
@@ -360,17 +312,8 @@ type rsCheck struct {
 	Detail string
 }
 
-type rsCNPGCluster struct {
-	Status struct {
-		Phase          string `json:"phase"`
-		CurrentPrimary string `json:"currentPrimary"`
-	} `json:"status"`
-}
-
-const rsCNPGHealthy = "Cluster in healthy state"
-
 // rsReplicaCheck passes when at least one replica is wanted and all are
-// Ready. A gate target at 0 is down, unlike a released workload at 0.
+// Ready. A Deployment the checks need at 0 is down.
 func rsReplicaCheck(name, where string, want, ready int32) rsCheck {
 	return rsCheck{Name: name, OK: want > 0 && ready >= want, Detail: fmt.Sprintf("%s: %d/%d Ready", where, ready, want)}
 }
@@ -384,15 +327,6 @@ func rsDeploymentCheck(ctx context.Context, kube mtKubeReader, name, ns, deploy 
 	return rsReplicaCheck(name, where, mtSpecReplicas(d), d.Status.ReadyReplicas)
 }
 
-func rsStatefulSetCheck(ctx context.Context, kube mtKubeReader, name, ns, sts string) rsCheck {
-	where := fmt.Sprintf("sts/%s in %s", sts, ns)
-	s, err := mtGetInto[appsv1.StatefulSet](ctx, kube, ns, "statefulsets", sts)
-	if err != nil {
-		return rsMissing(name, where, err)
-	}
-	return rsReplicaCheck(name, where, rsStatefulSetReplicas(s), s.Status.ReadyReplicas)
-}
-
 func rsMissing(name, where string, err error) rsCheck {
 	if mtIsNotFound(err) {
 		return rsCheck{Name: name, Detail: where + " does not exist"}
@@ -400,128 +334,12 @@ func rsMissing(name, where string, err error) rsCheck {
 	return rsCheck{Name: name, Detail: fmt.Sprintf("%s: %v", where, err)}
 }
 
-func rsPodReady(p corev1.Pod) bool {
-	for _, c := range p.Status.Conditions {
-		if c.Type == corev1.PodReady {
-			return c.Status == corev1.ConditionTrue
-		}
-	}
-	return false
-}
-
+// rsOperatorCheck: GoKubeDownscaler keeps held workloads at 0 and restores them.
 func rsOperatorCheck(ctx context.Context, kube mtKubeReader) rsCheck {
 	return rsDeploymentCheck(ctx, kube, "operator", rsOperatorNamespace, rsOperatorDeployment)
 }
 
-func rsVaultCheck(ctx context.Context, kube mtKubeReader) rsCheck {
-	c := rsCheck{Name: "vault"}
-	pods, err := mtListInto[corev1.Pod](ctx, kube, "vault", "pods", "vault-active=true")
-	if err != nil {
-		c.Detail = err.Error()
-		return c
-	}
-	for _, p := range pods {
-		if rsPodReady(p) {
-			c.OK, c.Detail = true, fmt.Sprintf("pod %s is active and Ready", p.Name)
-			return c
-		}
-	}
-	c.Detail = "no Ready pod with label vault-active=true in vault"
-	return c
-}
-
-func rsPostgresCheck(ctx context.Context, kube mtKubeReader) rsCheck {
-	const where = "cluster dbaas/pg-cluster-v18"
-	c := rsCheck{Name: "postgres"}
-	cl, err := mtGetInto[rsCNPGCluster](ctx, kube, "dbaas", "clusters.postgresql.cnpg.io", "pg-cluster-v18")
-	if err != nil {
-		return rsMissing(c.Name, where, err)
-	}
-	if cl.Status.Phase != rsCNPGHealthy {
-		c.Detail = fmt.Sprintf("%s is in phase %q", where, cl.Status.Phase)
-		return c
-	}
-	primary := cl.Status.CurrentPrimary
-	p, err := mtGetInto[corev1.Pod](ctx, kube, "dbaas", "pods", primary)
-	switch {
-	case err != nil:
-		return rsMissing(c.Name, fmt.Sprintf("%s primary pod %s", where, primary), err)
-	case !rsPodReady(p):
-		c.Detail = fmt.Sprintf("%s is healthy, but its primary pod %s is not Ready", where, primary)
-		return c
-	}
-	c.OK, c.Detail = true, fmt.Sprintf("%s is healthy and its primary pod %s is Ready", where, primary)
-	return c
-}
-
-// rsGate runs the group 1 checks of release.gate, in plan.md's order.
-func rsGate(ctx context.Context, kube mtKubeReader) []rsCheck {
-	return []rsCheck{
-		rsOperatorCheck(ctx, kube),
-		rsVaultCheck(ctx, kube),
-		rsPostgresCheck(ctx, kube),
-		rsStatefulSetCheck(ctx, kube, "mysql", "dbaas", "mysql-v26"),
-		rsDeploymentCheck(ctx, kube, "technitium", "technitium", "technitium"),
-		rsDeploymentCheck(ctx, kube, "traefik", "traefik", "traefik"),
-		rsDeploymentCheck(ctx, kube, "authentik", "authentik", "goauthentik-server"),
-	}
-}
-
-func rsFailing(checks []rsCheck) []rsCheck {
-	var out []rsCheck
-	for _, c := range checks {
-		if !c.OK {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func rsCheckNames(checks []rsCheck) string {
-	var names []string
-	for _, c := range checks {
-		names = append(names, c.Name)
-	}
-	return strings.Join(names, ", ")
-}
-
-func rsPrintChecks(w io.Writer, indent string, checks []rsCheck) {
-	for _, c := range checks {
-		mark := "FAIL"
-		if c.OK {
-			mark = "ok"
-		}
-		fmt.Fprintf(w, "%s%-6s%s: %s\n", indent, mark, c.Name, c.Detail)
-	}
-}
-
-// ---- nodes ------------------------------------------------------------------
-
-type rsNodeAddr struct{ Name, IP string }
-
-// rsNodes lists each node with its InternalIP, IPv4 first: the nodes
-// report an IPv6 InternalIP too, and ssh takes either.
-func rsNodes(ctx context.Context, kube mtKubeReader) ([]rsNodeAddr, error) {
-	nodes, err := mtListInto[corev1.Node](ctx, kube, "", "nodes", "")
-	if err != nil {
-		return nil, err
-	}
-	var out []rsNodeAddr
-	for _, n := range nodes {
-		a := rsNodeAddr{Name: n.Name}
-		for _, addr := range n.Status.Addresses {
-			if addr.Type != corev1.NodeInternalIP {
-				continue
-			}
-			if ip := net.ParseIP(addr.Address); ip != nil && ip.To4() != nil {
-				a.IP = addr.Address
-				break
-			}
-			if a.IP == "" {
-				a.IP = addr.Address
-			}
-		}
-		out = append(out, a)
-	}
-	return out, nil
+// rsControllerCheck: the Cold-start controller detects, holds and releases.
+func rsControllerCheck(ctx context.Context, kube mtKubeReader) rsCheck {
+	return rsDeploymentCheck(ctx, kube, "controller", rsControllerNamespace, rsControllerDeployment)
 }

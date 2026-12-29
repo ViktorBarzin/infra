@@ -105,13 +105,18 @@ resource "kubernetes_cron_job_v1" "log_purge" {
                 name       = "tools"
                 mount_path = "/tools"
               }
+              # cp writes the ~40 MB binary into the emptyDir, and on cgroup v2
+              # the dirty page cache is charged to this container's memcg. At
+              # 32Mi the copy was OOMKilled on the 2026-12-28 and 12-29 runs
+              # (KernelOOMKiller proc=cp). The pod already requests 64Mi for
+              # the purge container, so matching it here costs nothing.
               resources {
                 requests = {
                   cpu    = "10m"
-                  memory = "16Mi"
+                  memory = "64Mi"
                 }
                 limits = {
-                  memory = "32Mi"
+                  memory = "128Mi"
                 }
               }
             }
