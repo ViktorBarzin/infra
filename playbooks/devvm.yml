@@ -5992,6 +5992,7 @@
       loop:
         - claude-sessions-ingest.service
         - claude-sessions-ingest.timer
+        - claude-sessions-mcp-capture.service
       notify: reload systemd
 
     - name: Enable the claude-sessions ingest timer

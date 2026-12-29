@@ -251,10 +251,11 @@ and box; a restored entry that no longer matches the Vault copy, or one Vault
 keeps that the file lacks, is named in a `WARN` line, fill it by hand). Step
 4a3 installs the home-local programs the restored MCP config starts (uv,
 `workspace-mcp` as a pinned uv tool, the phpipam venv). Those secrets reach
-Vault only through `mcp-secrets capture`, run by an admin after adding or
-rotating an MCP server; the ingest logs a `WARN` and the alert
-`ClaudeSessionsMCPSecretsUncaptured` fires when a live entry changed since the
-last capture, and `ClaudeSessionsMCPSecretsUnfilled` fires when an entry the
+Vault through `mcp-secrets capture`, which
+`claude-sessions-mcp-capture.service` runs after each ingest for every user
+with a new or changed entry; the ingest logs a `WARN` and the alert
+`ClaudeSessionsMCPSecretsUncaptured` fires when a live entry stays uncaptured
+for 6 hours (the auto-capture failed or has no token), and `ClaudeSessionsMCPSecretsUnfilled` fires when an entry the
 capture recorded is missing from the files or still redacted, such as a
 rebuild where fill never ran or named an entry to fill by hand
 ([devvm-credentials.md](devvm-credentials.md), "MCP server secrets"). Any other
