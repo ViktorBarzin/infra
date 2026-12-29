@@ -1,6 +1,6 @@
 # Flatcar workers
 
-A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
+A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in 30 to 50 s. Ready does not yet mean it takes pods: the node keeps the `node.kubernetes.io/network-unavailable` taint until calico-node is up, and Calico's init containers read their image from the HDD data disk. On a loaded worker with the HDD busy that took 3 min 44 s (k8s-node4, below).
 
 Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
@@ -101,6 +101,23 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 - **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
 - **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
 - **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
+
+## Measured on k8s-node4, a loaded worker (2026-12-29)
+
+A clean `qm shutdown` and `qm start` with its 83 running pods left on it, as a host restart does.
+
+| Event | Time from `qm start` |
+|---|---|
+| `qm shutdown` (the kubelet stops every pod first; their controllers start replacements elsewhere) | 106 s before |
+| PVE writes the cloud-init ISO, VM starts | 8 s |
+| OS booted (kernel 5.3 s, initrd 6.3 s, userspace 15.6 s) | 36 s |
+| Node Ready | 50 s |
+| calico-node `ebpf-bootstrap` runs (65 s from container start to its first log line) | 2 min 11 s |
+| `install-cni` done (18 to 43 s per CNI binary: it checksums each one from the image) | 3 min 29 s |
+| `network-unavailable` taint gone, node takes pods | 3 min 44 s |
+| Cluster down to 3 Pending pods, all slow app starts | 5 min 33 s |
+
+The data disk read 4 to 7 MB/s at 29 to 63 ms per read, far under its 60 MB/s cap: seeks on the shared HDD were the limit, with the host's HDD 72 to 79% busy while the cluster restarted the displaced pods. The pods that moved stay where they went (k8s-node2 reached its 110-pod limit, node4 came back with 28); the hourly descheduler spreads them again. The test fires `KubeletRunningContainersDrop` (critical) and `RecentNodeReboot` (info).
 
 ## Measured on the pilot k8s-node6 (2026-12-28)
 
