@@ -20,7 +20,7 @@ scripts/proxmox-csi-discard-volume.sh <ns> sts:<name> <pvc>
 scripts/proxmox-csi-discard-volume.sh dbaas cnpg:pg-cluster-v18/<instance pod> <instance pvc>
 ```
 
-It needs `ssh root@192.168.1.127` (it reads the LUKS key `/root/.luks-backup-key` there and pipes it to `cryptsetup` in the CSI node pod, never to disk) and a volume that is attached. The restart is about 30-60 s of downtime. For a CNPG instance it sets `cnpg.io/reconciliationLoop=disabled` on the Cluster, deletes the pod, waits for the disk to detach and removes the annotation, so the instance comes back in its old role without a switchover or a new timeline. A switchover would start a new timeline, and each new timeline gets a full base backup in Garage.
+It needs `ssh root@192.168.1.127` (it reads the LUKS key `/root/.luks-backup-key` there and pipes it to `cryptsetup` in the CSI node pod, never to disk) and a volume that is attached. The restart is about 30-60 s of downtime. For a CNPG instance it sets `cnpg.io/reconciliationLoop=disabled` on the Cluster, deletes the pod, waits for the disk to detach and removes the annotation; without the pause the operator recreates the pod before the disk detaches, and the attach keeps its old options. A replica comes back as a replica. A primary does not: once the annotation is gone the operator sees no primary and promotes the replica before the old pod returns, so the run is a failover with a new timeline (on 2026-12-29, about 25 s without a primary), and the new timeline gets a full base backup in Garage. Do replicas first and the primary last.
 
 Check one volume by hand:
 
