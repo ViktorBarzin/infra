@@ -11,5 +11,6 @@ These notes were measured on 2026-12-26 and 27, before the IOPS programme (`docs
 | `pg-reads.md`, `pg-memory.md` | the shared Postgres primary's disk reads and memory |
 | `pooler-facts.md`, `pooler-reeval.md` | Postgres connections and the pooler options |
 | `ci-waste.md`, `ci-design-facts.md`, `ci-volume-options.md` | CI pods, the relay pipelines and CI scratch volumes, which led to ci-route |
+| `result-2026-12-29.md` | the programme measured against this baseline, one night after its last unit |
 
 They lived in /tmp/node-iops while the programme ran; the capture scripts and raw data there were not kept. The follow-up after the programme is `docs/research/2026-12-29-r730-host-io/`.
