@@ -544,7 +544,7 @@ Separate from the in-cluster namespace-owner model above, the **devvm** (`10.0.1
 | os user | repo | roster |
 |---|---|---|
 | emo | `ebarzin/agents` | `agents_repo: ebarzin/agents`, also in `repos`, so he has a clone at `~/code/agents` |
-| ancamilea | `anca/agents` | on her commented-out row, so nothing is installed until the row is restored |
+| ancamilea | `anca/agents` | installed since her row came back on 2026-12-29 |
 
 Step 5d-bis of the provisioner runs `fetch_user_agents` for every account with an `agents_repo`. It fetches that repo's `master` into a bare repository at `/var/lib/t3-provision/agent-repos/<user>.git`, as the owner of the admin infra checkout (wizard) and with that owner's Forgejo credential, then writes `git show master:AGENTS.md` into the root-only `/var/lib/t3-provision/agents/<user>.md`. `install_user_agents` installs that byte for byte as `~/.agents/AGENTS.md` (mode 0444, written as the user through `runuser`, refusing a symlinked `~/.agents`, `~/.claude` or `~/.claude/rules`). Only committed `master` is read. A failed fetch, or a `master` without `AGENTS.md`, keeps the last good copy and logs a `WARN`; a successful run logs `agent instructions for <user>: <repo> master (<sha>)`. A user whose row loses `agents_repo` stops being managed: `prune_user_agents` drops the cached copy and the fetch, and the home keeps the last file it received.
 

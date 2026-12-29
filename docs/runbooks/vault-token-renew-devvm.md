@@ -46,7 +46,7 @@ Since 2026-11-11 the provisioner does this (`install_vault_token_renew` in
 `~/.config/systemd/user/` (from infra `origin/master`, rewritten only when
 they differ), turns on linger, and enables the timer. A user without a case
 arm gets nothing and a log line, and a user outside the roster is not looked
-at: ancamilea, offboarded 2026-08-17, gets no renewer on a rebuilt box. When `~/.vault-token` is absent and the run
+at. ancamilea, back in the roster since 2026-12-29, has no case arm, so she gets no renewer. When `~/.vault-token` is absent and the run
 holds an admin Vault token, it also mints the token below with that user's
 policies; the hourly run has no Vault token, so on a new box run it once with
 one (see [devvm-credentials](devvm-credentials.md)):

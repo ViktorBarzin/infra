@@ -26,7 +26,7 @@ locals {
   # One Client key per OS user and per in-cluster agent (key.per-principal).
   # Each is secret/agent-pool#client_key_<name with _>, value pool-<name>-<40 hex>.
   clients = [
-    "wizard", "emo", "ivanpetrov",
+    "wizard", "emo", "ivanpetrov", "ancamilea",
     "claude-agent-service", "t3-afk", "trading-bot", "orchestrator-sandbox",
   ]
   # Simulated subscription limits (spec 003, limits.*): what a client's

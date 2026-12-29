@@ -215,27 +215,22 @@ users:
   #  place, and docker was his by hand, which a rebuild dropped. Viktor decided
   #  he keeps docker. Replaced 2026-11-15 by rootless Docker (enforced-identity
   #  plan): the docker group is root on the box, his own dockerd is not.
-# ancamilea: {authentik_user: ancaelena98, k8s_user: anca,   tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [tripit, anca/agents], agents_repo: anca/agents, parked: true}
-  #  REMOVED 2026-08-17 (Viktor: "remove anca from t3 users") -- the reversible
-  #  cut from docs/runbooks/offboard-user.md part A1, one step past the parking of
-  #  2026-08-16. She had an account here, never used it, and never completed the
-  #  one-time Claude SSO. Her line is left COMMENTED rather than deleted so
-  #  bringing her back is one edit; the reconcile treats commented and absent
-  #  identically.
-  #
-  #  What this removal does, automatically, on the next reconcile: drops her from
-  #  /etc/ttyd-user-map + /etc/t3-serve/dispatch.json, so t3-dispatch answers 403
-  #  and the web terminal no longer knows the identity. Her Authentik "T3 Users"
-  #  membership went in the same commit (stacks/authentik/t3-users.tf) -- that
-  #  group was her only door to this box, since she is not in "Home Server
-  #  Admins". Her idle `test` tmux session was killed and dropped from the
-  #  restore manifest.
-  #
-  #  What is deliberately NOT done (the destructive half, still available):
-  #  the account, /home/ancamilea, both workspace clones, her sticky T3 port and
-  #  her scoped Vault token/policy all STAY; login is not locked and her Forgejo
-  #  access is untouched. roster_engine.offboard_plan computes `userdel_archive`
-  #  for a user who leaves this file, and the provisioner NEVER applies it.
-  #  Her cluster side is separate and unchanged: k8s_user `anca`, tier
-  #  namespace-owner, namespace plotting-book, still in Vault k8s_users.
+  ancamilea: {authentik_user: ancaelena98, k8s_user: anca, full_name: Anca Milea, tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [app-stack, anca/agents], agents_repo: anca/agents, t3_port: 3775, t3_host: t3-ancamilea, t3_guests: [wizard], agent_pool: true, claude_auth: false, session_viewer: true}
+  #  BACK 2026-12-29 (Viktor: "add her again to t3 code so she can start
+  #  developing her book app and others"). Removed 2026-08-17 after she never
+  #  used the account; the account, home and clones had stayed. She is back in
+  #  Authentik "T3 Users" and has her own T3 host, set up as for Ivan, with T3
+  #  her lobby default (terminal-lobby TL_T3_DEFAULT_USERS).
+  #  Her book app, Plotting-Your-Dream-Book, stays on GitHub
+  #  (PassionProjectsAnca org, her own GHA builds the ghcr image), so it is not
+  #  a roster repo: her clone in ~/code uses her own gh login. app-stack is
+  #  here for new apps, which she ships on Cloud with `cloud new` (she is a
+  #  Cloud User). tripit left her repos; its old clone stays in ~/code.
+  #  Claude runs through the agent pool on her own Client key
+  #  (secret/agent-pool#client_key_ancamilea). claude_auth is false because
+  #  she has no setup-token of her own; mint one into
+  #  secret/workstation/claude-users/ancamilea#setup_token and set it true if
+  #  she should keep working while the pool is down.
+  #  Her cluster side never changed: k8s_user `anca`, namespace-owner of
+  #  plotting-book, in Vault k8s_users.
 # gheorghe:  {authentik_user: vabbit81,    k8s_user: vabbit81, tier: namespace-owner, namespaces: [vabbit81]}      # already a cluster ns-owner; uncomment to give him a devvm workstation
