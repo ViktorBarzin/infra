@@ -5,7 +5,7 @@ Each T3 user's database lives on its own HDD volume, separate from the devvm roo
 | Piece | Where |
 |---|---|
 | T3 data disk | VM 102 `scsi2`, storage `local-lvm` (HDD), serial `devvm-t3data`, same 60 MB/s caps as `scsi0`, ext4 label `t3data` on the whole disk, mounted at `/srv/t3-data` |
-| T3 data | `/srv/t3-data/<user>`, bind-mounted at `/home/<user>/.t3/userdata` for the users in `devvm_t3_data_users` (`playbooks/devvm.yml`) |
+| T3 data | `/srv/t3-data/<user>`, bind-mounted at `/home/<user>/.t3/userdata` for every roster user with a `t3_port` (`devvm_t3_data_users` in `playbooks/devvm.yml`, derived from `scripts/workstation/roster.yaml`) |
 | T3 runtime | `/srv/t3-data/<user>/runtime`, bind-mounted at `/home/<user>/.t3/runtime` for the same users: the releases T3's launcher stages and the database copy it takes before each update (`docs/architecture/t3-user-service.md`). Until it is moved (below) the playbook reports it "unmoved" and skips the bind |
 | T3 memory floors | `devvm_t3_memory_low` (`playbooks/devvm.yml`): `MemoryLow` on each listed user's manager (`user@<uid>.service`) and the `app.slice` and `t3code.service` under it, so each T3 database stays in the page cache. Its reads are small random pages that the HDD serves slowly |
 
@@ -27,7 +27,7 @@ Then apply the playbook with `--tags t3-data`. It formats the disk once (label `
 
 ## Move a user's T3 data
 
-Do this before the user's bind mount goes into `devvm_t3_data_users`. It stops that user's T3 for a few minutes and interrupts their running threads.
+A new user's empty `~/.t3/userdata` is bound with no move. A user whose `~/.t3/userdata` already holds data (one coming back) is skipped until it is moved: do this before the next playbook run after their roster row gets a `t3_port`. It stops that user's T3 for a few minutes and interrupts their running threads.
 
 ```sh
 u=<user>
@@ -51,4 +51,4 @@ flock -u 9
 
 Then apply the playbook with the `t3-data` tag. It adds the fstab bind mounts. It skips a user whose userdata directory still holds data, so it never hides data that has not moved. T3 re-runs interrupted turns a few minutes after it starts. Check with `t3 thread show <id>`, and if a thread stays idle, send it a message with `t3 thread send <id> "<message>"`. Delete `userdata.pre-move-*` and `runtime.pre-move-*` once the move has run for a week.
 
-To undo: stop T3, `umount /home/$u/.t3/userdata`, rsync `/srv/t3-data/$u/` back into `~/.t3/userdata`, remove the user from `devvm_t3_data_users` and the fstab line, start T3.
+To undo: stop T3, `umount /home/$u/.t3/userdata`, rsync `/srv/t3-data/$u/` back into `~/.t3/userdata`, remove the fstab line (the playbook binds every roster user with a `t3_port`, so it adds the line back while their row has one), start T3.

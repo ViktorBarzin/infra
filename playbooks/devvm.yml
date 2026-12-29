@@ -232,7 +232,10 @@
     # below) and their volume directory waits empty. The same users get ~/.t3/runtime bound onto /srv/t3-data/<user>/runtime, where
     # T3's launcher keeps its staged releases and the database copy it takes
     # before each update (a full copy: ext4 has no reflink).
-    devvm_t3_data_users: [wizard, ivanpetrov, emo]
+    # Every roster user with a T3 server (a t3_port), derived since 2026-12-29:
+    # the hand-kept list had missed Anca when she came back, so her T3 refused
+    # to start on an unmounted ~/.t3/userdata.
+    devvm_t3_data_users: "{{ (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users | dict2items | selectattr('value.t3_port', 'defined') | map(attribute='key') | list | sort }}"
     # Memory floors, in GiB, that keep each T3 server's database in the page
     # cache. Its reads are small random SQLite pages: on 2026-12-16 wizard's
     # T3 server made 45% of the root disk's reads in 6 h while only 1 GiB of
