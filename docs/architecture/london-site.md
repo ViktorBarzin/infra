@@ -21,7 +21,8 @@ flowchart TD
 
 Since 2026-10-02 the Flint takes the Hyperoptic line directly; the Hyperoptic
 router is gone. The WAN gets 100.67.94.6/18 by DHCP, a carrier-grade NAT range
-(RFC 6598), and leaves the internet as 137.220.71.46 (AS56478). That address is
+(RFC 6598), and leaves the internet from a Hyperoptic address (AS56478) that changes (137.220.71.46 in
+2026-10, 140.228.95.20 on 2026-12-29). That address is
 most likely shared with other Hyperoptic customers, so it is not ours to
 allowlist. IPv6 is native: Hyperoptic delegates 2a01:4b00:ab23:1200::/56 and the
 LAN gets real addresses from it.
