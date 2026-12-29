@@ -100,6 +100,7 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - An AlaBala release is a season pack: it is not taken, since the whole pack would owe seeding.
 - Files in the title folder that belong to another qBittorrent category (such as Viktor's own AlaBala torrents): shown and played, never stopped or deleted.
 - An AlaBala or Internet Archive copy can play only about a minute after its first and last pieces arrive, until our share has the bytes; a tap in that minute plays the "Saving" clip.
+- A server copy's torrent has no seeders: after 6 hours without a byte it is dropped and the save picks another release (found 2026-12-29: three saves sat at 0% for up to 23 days).
 - Two accounts want different releases of one title (a Bulgarian dub and the original): each has its own copy.
 
 ## Requirements *(mandatory)*
@@ -127,6 +128,7 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - **pick.alabala-no-packs**: An AlaBala episode MUST come from a single-episode release, never a season pack.
 - **copy.rd-ready-first**: A release ready on Real-Debrid MUST play from Real-Debrid at once.
 - **copy.both-at-once**: When no ready Real-Debrid release exists, the picked torrent MUST go to Real-Debrid and to our server at the same time.
+- **copy.server-stall-repick**: A server copy that gains no bytes for 6 hours MUST be dropped and its release never picked again for that video; when no other copy of the save is on its way, the save MUST pick again at once. An AlaBala copy that has downloaded anything is excepted (dropping it would miss its seeding).
 - **copy.prowlarr-server-only**: A release from AlaBala or Internet Archive MUST go to our server only (AlaBala must seed; Internet Archive torrents rely on archive.org's own seeding, and Real-Debrid adds little for them).
 - **watch.while-saving**: A copy on our server MUST be playable while it downloads, including seeks past the downloaded part, which fetch that part first.
 - **watch.prowlarr-in-order**: A copy from AlaBala or Internet Archive that is downloading MUST play in download order, and a seek past the downloaded part waits for it.

@@ -89,3 +89,7 @@ stacks/stremio/
 - emo (`rows.state-emo-short`): line 1 stays quality, language and size; line 2 becomes one coloured state line in Bulgarian (🟢 plays now, 🟡 plays while saving with percent and time left, 🔴 waits).
 
 Work order: 7. live copy state with its 15 s cache; 8. Viktor's row lines; 9. emo's line; 10. stream answer cache rule. Tests name the IDs.
+
+## Server copy stall (copy.server-stall-repick, added 2026-12-29)
+
+`advance_qb` drops a server copy whose `progress_at` is 6 h old (SERVER_STALL): the torrent is deleted from qBittorrent unless another copy uses it, the copy's status becomes `dead`, and its savers are detached. A `dead` copy's `release_key` is excluded from later picks for that video. When the save has no other live copy (an RD copy still adding counts), its `last_try` is cleared so the next cycle picks again. AlaBala copies with any downloaded bytes are skipped. Work order: 11.
