@@ -1,202 +1,124 @@
-This repo contains my infra-as-code sources.
+# infra
 
-My infrastructure is built using Terraform, Kubernetes and CI/CD is done using Woodpecker CI.
+My homelab, as code. It runs 100+ self-hosted services on a 6-node Kubernetes cluster. The cluster runs on Proxmox VMs on a Dell R730 in Sofia, and a London site joins over WireGuard. Everything is declared here:
 
-Read more by visiting my website:
-https://viktorbarzin.me
+- **OpenTofu through Terragrunt**, one encrypted state per stack in `stacks/`.
+- **Vault** holds every secret; External Secrets copies them into the cluster.
+- **Authentik** is the sign-in for every app.
+- **CrowdSec** blocks bad traffic at the edge, in Traefik and in nftables on each node.
+- **GitHub Actions** builds and tests every image; **Woodpecker** applies this repo and deploys apps.
+- **Agents** operate it: an alert fixer that works firing alerts, an issue responder that works Forgejo issues, and the `homelab` CLI they and I use.
 
-## Documentation
+This repo is built for this homelab, not as a turnkey product. Read it for the patterns and copy what fits. The canonical repo is on my Forgejo; GitHub has a mirror.
 
-Full architecture documentation is available in [`docs/`](docs/README.md) — covering networking, storage, security, monitoring, secrets, CI/CD, databases, and more.
+## How it works
 
-## Adding a New User (Admin)
+### Sites and layers
 
-Adding a new namespace-owner to the cluster requires three steps — no code changes needed.
-
-### 1. Authentik Group Assignment
-
-In the [Authentik admin UI](https://authentik.viktorbarzin.me), add the user to:
-- `kubernetes-namespace-owners` group (grants OIDC group claim for K8s RBAC)
-- `Headscale Users` group (if they need VPN access)
-
-### 2. Vault KV Entry
-
-Add a JSON entry to `secret/platform` → `k8s_users` key in [Vault](https://vault.viktorbarzin.me):
-
-```json
-"username": {
-  "role": "namespace-owner",
-  "email": "user@example.com",
-  "namespaces": ["username"],
-  "domains": ["myapp"],
-  "quota": {
-    "cpu_requests": "2",
-    "memory_requests": "4Gi",
-    "memory_limits": "8Gi",
-    "pods": "20"
-  }
-}
+```mermaid
+flowchart TB
+  subgraph sofia["Sofia"]
+    r730["Dell R730<br/>Proxmox VE"]
+    r730 --> opn["OPNsense VM<br/>firewall between VLANs"]
+    r730 --> k8s["Kubernetes, 6 VM nodes<br/>one with a Tesla T4 GPU"]
+    r730 --> nfs["NFS and block storage"]
+  end
+  subgraph london["London"]
+    flint["Router"]
+    precision["Dell Precision<br/>standby node"]
+  end
+  flint <-- WireGuard --> opn
+  k8s --> platform["Platform: Traefik, CrowdSec, Authentik,<br/>Vault, Postgres (CNPG), Kyverno,<br/>Prometheus, Loki"]
+  platform --> apps["100+ apps"]
+  cf["Cloudflare"] -- tunnels --> platform
 ```
 
-- `username` key must match the user's Forgejo username (for Woodpecker admin access)
-- `namespaces` — K8s namespaces to create and grant admin access to
-- `domains` — subdomains under `viktorbarzin.me` for Cloudflare DNS records
-- `quota` — resource limits per namespace (defaults shown above)
+One server carries the cluster; the London node runs selected apps while the R730 is off for maintenance.
 
-### 3. Apply Stacks
+### Change flow
 
-```bash
+```mermaid
+flowchart LR
+  subgraph infra_change["Infra change"]
+    commit["Commit on<br/>Forgejo master"] --> wp["Woodpecker<br/>hourly run"]
+    wp --> tg["scripts/tg<br/>Terragrunt + OpenTofu"]
+    tg --> cluster["Cluster"]
+  end
+  subgraph app_change["App change"]
+    code["App repo on Forgejo"] --> mirror["GitHub mirror"]
+    mirror --> gha["GitHub Actions<br/>lint, test, build"]
+    gha --> ghcr["Image on ghcr.io"]
+    ghcr --> deploy["Woodpecker<br/>deploy"]
+    deploy --> cluster
+  end
+```
+
+A push to master starts nothing; the hourly run (or an on-demand run) applies every stack that changed. Builds run off the cluster.
+
+### Self-healing loop
+
+```mermaid
+flowchart LR
+  alerts["Prometheus and Loki alerts"] --> fixer["Alert fixer agent"]
+  issues["Forgejo issues"] --> responder["Issue responder agent"]
+  fixer --> fix["Fix in Terraform,<br/>pushed to master"]
+  responder --> fix
+  fix --> apply["Woodpecker applies"]
+  apply --> alerts
+  fixer -. "outside cause" .-> silence["Silence"]
+  fixer -. "needs a decision" .-> me["Question to me"]
+  responder -. "too complex" .-> me
+```
+
+Agents fix the root cause in code, never by hand in the cluster, so every fix goes through the same apply path.
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| `stacks/` | One directory per service or platform component, each a Terragrunt stack with its own state |
+| `modules/` | Shared modules, such as `kubernetes/ingress_factory` (ingress, auth, DNS), `kubernetes/nfs_volume` and `kubernetes/tanstack_app` |
+| `terragrunt.hcl` | Root config: providers, state backend, state encryption |
+| `cli/` | The `homelab` CLI (Go) |
+| `scripts/` | `tg` (the Terragrunt wrapper), the cluster health check, router and host scripts |
+| `playbooks/` | Ansible for the Proxmox host, the dev VM and other machines outside Kubernetes |
+| `docs/architecture/` | How each system works |
+| `docs/runbooks/` | How to run and recover it |
+| `docs/adr/` | Decisions and their reasons |
+| `AGENTS.md` | Rules every agent, and every human, follows here |
+
+## Getting started
+
+### Reading it
+
+1. Start with [`docs/architecture/overview.md`](docs/architecture/overview.md), then [`networking.md`](docs/architecture/networking.md), [`security.md`](docs/architecture/security.md) and [`ci-cd.md`](docs/architecture/ci-cd.md).
+2. Read [`terragrunt.hcl`](terragrunt.hcl) to see how every stack gets its providers and encrypted state.
+3. Read one small stack end to end. [`stacks/cyberchef/`](stacks/cyberchef/) is a namespace, a deployment, a service and an `ingress_factory` call; most app stacks follow that shape.
+4. [`stacks/_template/`](stacks/_template/) is the starting point for a new stack.
+
+A stack is a directory with a `terragrunt.hcl` that includes the root config and a `main.tf` with the resources. Values shared across stacks come from `config.tfvars` and are passed as variables, such as `var.nfs_server` and `var.postgresql_host`.
+
+### Reusing it
+
+You cannot apply this repo as is. The states are encrypted, the secrets are in my Vault, and secret files in the repo are encrypted with git-crypt. Copy a module or a stack into your own setup and replace the variables and secret paths.
+
+### Running it, with access
+
+Contributors with an account start at [`docs/agents/contributor-onboarding.md`](docs/agents/contributor-onboarding.md). Then:
+
+```sh
 vault login -method=oidc
-
-homelab tf apply vault
-# Creates: namespace, Vault policy, identity entity, K8s deployer role
-
-homelab tf apply platform
-# Creates: RBAC bindings, ResourceQuota, TLS secret, DNS records
-
-homelab tf apply woodpecker
-# Adds user to Woodpecker admin list
+homelab tf plan <stack>
+homelab tf apply <stack>
 ```
 
-### What Gets Auto-Generated
+`homelab tf` wraps `scripts/tg`, which passes the state encryption key and the database connection to OpenTofu. Never run bare `terragrunt`, `tofu` or `terraform`: they cannot read the states. Every change goes through Terraform; `kubectl` is for reads and debugging.
 
-| Resource | Stack |
-|----------|-------|
-| Kubernetes namespace | vault |
-| Vault policy (`namespace-owner-{user}`) | vault |
-| Vault identity entity + OIDC alias | vault |
-| K8s deployer Role + Vault K8s role | vault |
-| RBAC RoleBinding (namespace admin) | platform |
-| RBAC ClusterRoleBinding (cluster read-only) | platform |
-| ResourceQuota | platform |
-| TLS secret in namespace | platform |
-| Cloudflare DNS records | platform |
-| Woodpecker admin access | woodpecker |
+## Further reading
 
-## New User Onboarding
-
-If you've been added as a namespace-owner, follow these steps to get started.
-
-### 1. Join the VPN
-
-```bash
-# Install Tailscale: https://tailscale.com/download
-tailscale login --login-server https://headscale.viktorbarzin.me
-# Send the registration URL to Viktor, wait for approval
-ping 10.0.20.100  # verify connectivity
-```
-
-### 2. Install Tools
-
-Run the setup script to install kubectl, kubelogin, Vault CLI, Terraform, and Terragrunt:
-
-```bash
-# macOS
-bash <(curl -fsSL https://k8s-portal.viktorbarzin.me/setup/script?os=mac)
-
-# Linux
-bash <(curl -fsSL https://k8s-portal.viktorbarzin.me/setup/script?os=linux)
-```
-
-### 3. Authenticate
-
-```bash
-# Log into Vault (opens browser for SSO)
-vault login -method=oidc
-
-# Test kubectl (opens browser for OIDC login)
-kubectl get pods -n YOUR_NAMESPACE
-```
-
-### 4. Deploy Your First App
-
-```bash
-# Clone the infra repo
-git clone https://github.com/ViktorBarzin/infra.git && cd infra
-
-# Copy the stack template
-cp -r stacks/_template stacks/myapp
-mv stacks/myapp/main.tf.example stacks/myapp/main.tf
-
-# Edit main.tf — replace all <placeholders>
-
-# Store secrets in Vault
-vault kv put secret/YOUR_USERNAME/myapp DB_PASSWORD=secret123
-
-# Submit a PR
-git checkout -b feat/myapp
-git add stacks/myapp/
-git commit -m "add myapp stack"
-git push -u origin feat/myapp
-```
-
-After review and merge, an admin runs `homelab tf apply myapp`.
-
-### 5. Set Up CI/CD (Optional)
-
-Create `.woodpecker.yml` in your app's Forgejo repo:
-
-```yaml
-steps:
-  - name: build
-    image: woodpeckerci/plugin-docker-buildx
-    settings:
-      repo: YOUR_DOCKERHUB_USER/myapp
-      tag: ["${CI_PIPELINE_NUMBER}", "latest"]
-      username:
-        from_secret: dockerhub-username
-      password:
-        from_secret: dockerhub-token
-      platforms: linux/amd64
-
-  - name: deploy
-    image: hashicorp/vault:2.1.2
-    commands:
-      - export VAULT_ADDR=http://vault-active.vault.svc.cluster.local:8200
-      - export VAULT_TOKEN=$(vault write -field=token auth/kubernetes/login
-          role=ci jwt=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token))
-      - KUBE_TOKEN=$(vault write -field=service_account_token
-          kubernetes/creds/YOUR_NAMESPACE-deployer
-          kubernetes_namespace=YOUR_NAMESPACE)
-      - kubectl --server=https://kubernetes.default.svc
-          --token=$KUBE_TOKEN
-          --certificate-authority=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-          -n YOUR_NAMESPACE set image deployment/myapp
-          myapp=YOUR_DOCKERHUB_USER/myapp:${CI_PIPELINE_NUMBER}
-```
-
-### Useful Commands
-
-```bash
-# Check your pods
-kubectl get pods -n YOUR_NAMESPACE
-
-# View quota usage
-kubectl describe resourcequota -n YOUR_NAMESPACE
-
-# Store/read secrets
-vault kv put secret/YOUR_USERNAME/myapp KEY=value
-vault kv get secret/YOUR_USERNAME/myapp
-
-# Get a short-lived K8s deploy token
-vault write kubernetes/creds/YOUR_NAMESPACE-deployer \
-  kubernetes_namespace=YOUR_NAMESPACE
-```
-
-### Important Rules
-
-- **All changes go through Terraform** — never `kubectl apply/edit/patch` directly
-- **Never put secrets in code** — use Vault: `vault kv put secret/YOUR_USERNAME/...`
-- **Always use a PR** — never push directly to master
-- **Docker images**: build for `linux/amd64`, use versioned tags (not `:latest`)
-
-## git-crypt setup
-
-To decrypt the secrets, you need to setup [git-crypt](https://github.com/AGWA/git-crypt).
-
-1. Install [git-crypt](https://github.com/AGWA/git-crypt).
-2. Setup gpg keys on the machine
-3. `git-crypt unlock`
-
-This will unlock the secrets and will lock them on commit
-
+- [`docs/README.md`](docs/README.md): index of the architecture docs
+- [`docs/architecture/`](docs/architecture/): how each system works
+- [`docs/runbooks/`](docs/runbooks/): operating and recovery steps
+- [`docs/adr/`](docs/adr/): architecture decisions
+- [`AGENTS.md`](AGENTS.md): the working rules for this repo
+- [`cli/README.md`](cli/README.md): the `homelab` CLI
