@@ -1,0 +1,6 @@
+192.168.8.20 dev br-lan lladdr 48:89:e7:18:0e:66 REACHABLE
+192.168.8.199 dev br-lan lladdr 46:ae:bb:74:a8:e6 STALE
+192.168.8.103 dev br-lan lladdr c4:e9:84:10:52:c8 DELAY
+192.168.8.208 dev br-lan INCOMPLETE
+192.168.8.77 dev br-lan lladdr aa:bb:cc:dd:ee:04 STALE
+100.67.64.2 dev eth1 lladdr be:ab:cd:ef:22:08 REACHABLE

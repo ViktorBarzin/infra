@@ -133,10 +133,12 @@ How to read it
   dns_queries  pod DNS lookups logged by node-local-dns, sent by Alloy over OTLP.
                client_ip is the pod; name it with kube_pod_info.
   tetragon     process starts and outbound connects from k8s nodes.
-  technitium   every Sofia DNS lookup Technitium answered: home LAN (192.168.1.x),
-               VLAN 10 and 20, pods via CoreDNS. response and blocked say whether
-               it was blocked. The only source for the home LAN and VLAN 20
-               hosts. Copied from Technitium's Postgres every 5 minutes.
+  technitium   every Sofia DNS lookup: Technitium's (VLAN 10 and 20, pods via
+               CoreDNS, copied from its Postgres every 15 minutes) and, since
+               2026-12-26, the home LAN's from AdGuard Home on the Flint
+               (instance = 'agh', copied every minute; reason holds AdGuard's
+               filtering reason and rule). response and blocked say whether
+               it was blocked. The only source for the home LAN and VLAN 20.
   london_*     the London Flint, which none of the Sofia tables see. mac is the
                device's real MAC (names: homelab k8s db wifi -- "SELECT mac,
                name FROM device_names"). london_flows: one row per connection

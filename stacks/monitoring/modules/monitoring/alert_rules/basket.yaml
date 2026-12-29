@@ -1,0 +1,40 @@
+groups:
+  - name: Basket
+    # The Basket app (Forgejo viktor/basket, stacks/basket): daily grocery
+    # Prices from UK and Bulgarian Chains, one Source per Chain route. The
+    # web pod reads these gauges from Postgres when Prometheus scrapes it
+    # (basket specs/001-prices/contracts/metrics-and-alerts.md), so they
+    # hold across restarts; each rule takes the max over pods. A Source
+    # counts only while basket_source_active is 1: enabled, not retired,
+    # and with a route. Viktor switches this group on at
+    # notify.viktorbarzin.me; until then it reaches no one.
+    rules:
+      - alert: BasketSourceStopped
+        # The newest finished Run of an active Source ended blocked (the
+        # site answered 401, 403 or 429 and the Run sent nothing more),
+        # failed, or empty (no Price seen). The value holds until that
+        # Source's next Run finishes, so a daily Source that keeps
+        # stopping is one alert, raised the day it stops.
+        expr: |
+          max by (source) (basket_source_last_run_outcome{outcome=~"blocked|failed|empty"}) == 1
+            and on (source) max by (source) (basket_source_active) == 1
+        labels:
+          severity: warning
+          subsystem: basket
+        annotations:
+          summary: "Basket's last {{ $labels.source }} run stopped without Prices"
+          description: "The newest finished Run of Basket Source {{ $labels.source }} ended blocked, failed or empty. Read its last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_status, r.stop_reason, r.prices_seen, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = '{{ $labels.source }}' order by r.started_at desc limit 5\". stop_status 401, 403 or 429 is a real block by the site; stop_reason transport_unavailable or egress_unavailable means the fetch sidecar, chrome-service or the London proxy was missing, not the site; parse_error means the site changed its answer. Worker logs: homelab logs query '{namespace=\"basket\", container=\"worker\"}'. Do not retry the site by hand from the devvm, which shares the home address: the Source runs again on its own schedule."
+      - alert: BasketSourceStale
+        # The newest ok Run of an active Source is older than that
+        # Source's freshness limit (freshness_days, 2 for most), so its
+        # Prices no longer count as current in comparisons.
+        expr: |
+          time() - max by (source) (basket_source_last_good_run_timestamp_seconds) > max by (source) (basket_source_freshness_seconds)
+            and on (source) max by (source) (basket_source_active) == 1
+        for: 30m
+        labels:
+          severity: warning
+          subsystem: basket
+        annotations:
+          summary: "Basket has no fresh {{ $labels.source }} Prices"
+          description: "The newest ok Run of Basket Source {{ $labels.source }} is older than its freshness limit, so its Prices show as stale and are not ranked. If BasketSourceStopped also fires for it, start there. Otherwise its Runs did not happen: check the worker is up (kubectl -n basket get pods) and read the Source's last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_reason from run r join source s on s.id = r.source_id where s.slug = '{{ $labels.source }}' order by r.started_at desc limit 5\". Do not retry the site by hand from the devvm, which shares the home address."

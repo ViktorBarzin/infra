@@ -42,7 +42,7 @@ graph TB
 |-----------|---------|----------|---------|
 | Authentik Server | 2026.8.3 | `stacks/authentik/` | Core IdP application servers (3 replicas) |
 | Authentik Worker | 2026.8.3 | `stacks/authentik/` | Background task processors (2 replicas) |
-| PgBouncer | v1.25.2-p0 (Renovate proposes bumps) | `stacks/authentik/` | PostgreSQL connection pooler (3 replicas) |
+| PgBouncer | v1.26.2-p0 (Renovate proposes bumps) | `stacks/authentik/` | PostgreSQL connection pooler (3 replicas) |
 | Embedded Outpost | - | Standalone deployment, managed by Authentik | Forward auth endpoint for Traefik (2 replicas, PG-backed sessions) |
 | Public Outpost | - | `stacks/authentik/guest.tf` | Anonymous-binding outpost backing `auth = "public"` (1 replica) |
 | LDAP Outpost | - | `stacks/authentik/postgres-ldap.tf` | Prepared for Postgres `ldap` auth. **0 replicas, inert** |
@@ -93,8 +93,20 @@ Signin latency is dominated by screen count and round trips, not server time
   are inert due to `existingSecret`): 3 gunicorn workers, 30m flow-plan cache,
   15m policy cache, gunicorn `max_requests=10000`/jitter=1000 (recycle
   hardening — decorrelates the 9 workers' recycles from PG blips). **No
-  `CONN_MAX_AGE`** — persistent Django connections pin a PgBouncer server conn
-  1:1 and saturate the session-mode pool (reverted 2026-06-10).
+  `CONN_MAX_AGE`**, as Authentik documents for a transaction pool (in the
+  session mode used until 2026-12-28, persistent connections pinned server
+  connections 1:1 and saturated the pool, reverted 2026-06-10).
+- **Database path** (2026-12-28): Authentik's own PgBouncer
+  (`modules/authentik/pgbouncer.ini`, 3 pods) runs in **transaction mode**
+  with `server_idle_timeout=60`, so it holds a server connection only for
+  the length of a transaction. What needs one backend across statements
+  takes the **direct path** to the primary (`var.postgresql_host`, port
+  5432) through `AUTHENTIK_POSTGRESQL__DIRECT__HOST`/`PORT` on server and
+  worker: the channel layer's pool and its `LISTEN channels_messages`, the
+  worker's dramatiq LISTEN and advisory locks, and the startup migration
+  lock. `AUTHENTIK_POSTGRESQL__DISABLE_SERVER_SIDE_CURSORS=true`. Rollback:
+  revert the commit that set `pool_mode = transaction` and apply the stack;
+  the direct path also works with session mode.
 - **Static assets cached immutable**: `/static` ingress carve-out adds
   `Cache-Control: public, max-age=31536000, immutable` (entry points carry
   the version, `chunks/` a content hash; authentik itself sends no max-age).
@@ -463,12 +475,10 @@ system settings there, not in the admin UI.
 - **authentik Admins** - Full Authentik admin UI access
 - **Headscale Users** - Can access Headscale control plane
 - **Home Server Admins** - Admin access to homelab services
-- **Wrongmove Users** - Access to Wrongmove real estate app. Adding someone here
-  is two steps: the group, plus reserving their row in the app database — see
-  `docs/runbooks/wrongmove-user-onboarding.md`. Wrongmove signup is open to
-  anyone, and it matches accounts by email whichever issuer vouched for them, so
-  an SSO member with no row yet can have their address registered by someone
-  else first.
+- **Wrongmove Users** - Access to Wrongmove real estate app. Sign-up and
+  sign-in from an account outside the group file an access request that the app
+  approves at once, so nobody needs adding by hand — see
+  `docs/runbooks/wrongmove-user-onboarding.md`.
 - **kubernetes-admins** - K8s cluster-admin role
 - **kubernetes-power-users** - K8s read-mostly access
 - **kubernetes-namespace-owners** - K8s namespace-scoped admin
@@ -487,7 +497,6 @@ system settings there, not in the admin UI.
 - Vault K8s secrets engine roles:
   - `dashboard-admin` - K8s dashboard admin token
   - `ci-deployer` - Deploy workloads via CI/CD
-  - `openclaw` - AI assistant cluster access
   - `local-admin` - Local development access
 
 ## Configuration

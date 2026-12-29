@@ -6,8 +6,9 @@ automation on Viktor's iPhone ("When I get a message", Run Immediately) runs it
 for every incoming text. Design and setup: docs/architecture/sms-forward.md.
 
 The phone token (Vault secret/sms-forward#phone_token, write-only on topic sms)
-is baked into the file, so the signed file goes to the Mac's iCloud Drive and
-nowhere public. Rotating the token means re-running this and reinstalling.
+is baked into the file, so it is never published: the Mac serves it on the home
+LAN for a few minutes at a random path, and the phone downloads it from there.
+Rotating the token means re-running this and reinstalling.
 
 Format lessons carried over from book-search tools/build_shortcut.py, learned
 on a real phone: a variable embedded inside a text string arrives EMPTY, and in
@@ -16,20 +17,24 @@ in the static URL (ntfy reads ?auth=), the sender is the one header, and the
 text is the whole request body.
 
 Signing needs macOS (`shortcuts sign`), so this runs it on the Mac over ssh.
+Find the Mac's address in the site router's DHCP leases; its DNS name can be
+stale (2026-12-23: viktorbarzin-mac.viktorbarzin.lan named an old lease).
 
-Run:  scripts/sms-forward-shortcut.py [--mac viktorbarzin@mbp-london.viktorbarzin.lan] [--unsigned-only out.shortcut]
+Run:  scripts/sms-forward-shortcut.py --mac viktorbarzin@<mac-lan-ip> [--minutes 20]
+      scripts/sms-forward-shortcut.py --unsigned-only out.shortcut
 """
 
 import argparse
 import base64
 import plistlib
+import secrets
 import subprocess
 import sys
 import uuid
 
-NAME = "SMS to lab"
+# iOS names an imported shortcut after the FILE, so the file carries this name.
+NAME = "SMS-to-lab"
 NTFY = "https://ntfy.viktorbarzin.me/sms"
-ICLOUD = "~/Library/Mobile Documents/com~apple~CloudDocs"
 PLACEHOLDER = "\ufffc"
 # What a new shortcut accepts by default in the Shortcuts app. The Messages
 # automation hands over a message; listing the generic classes lets
@@ -122,7 +127,8 @@ def ssh(mac: str, command: str, stdin: bytes = b"") -> bytes:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mac", default="viktorbarzin@mbp-london.viktorbarzin.lan")
+    ap.add_argument("--mac", help="ssh target on the phone's LAN, such as viktorbarzin@192.168.1.207")
+    ap.add_argument("--minutes", type=int, default=20, help="how long the Mac serves the file")
     ap.add_argument("--unsigned-only", metavar="OUT", help="write the unsigned file here and stop")
     args = ap.parse_args()
 
@@ -135,16 +141,28 @@ def main() -> int:
         print(f"wrote {args.unsigned_only} (unsigned, {len(unsigned)} bytes)")
         return 0
 
+    if not args.mac:
+        ap.error("--mac is required unless --unsigned-only is given")
+    host = args.mac.split("@")[-1]
+    path = secrets.token_hex(8)
+    work = "/tmp/sms-lab"
     # base64 over the ssh channel; macOS base64 wants -i/-o.
-    ssh(args.mac, "cat > /tmp/sms-lab.b64 && /usr/bin/base64 -d -i /tmp/sms-lab.b64 -o /tmp/sms-lab-unsigned.shortcut",
-        base64.b64encode(unsigned))
-    dest = f'{ICLOUD}/{NAME}.shortcut'
-    ssh(args.mac, "rm -f /tmp/sms-lab-signed.shortcut && "
-        "shortcuts sign --mode anyone --input /tmp/sms-lab-unsigned.shortcut --output /tmp/sms-lab-signed.shortcut && "
-        "head -c 4 /tmp/sms-lab-signed.shortcut | grep -q AEA1 && "
-        f'cp /tmp/sms-lab-signed.shortcut "{dest.replace("~", "$HOME", 1)}" && '
-        "rm -f /tmp/sms-lab.b64 /tmp/sms-lab-unsigned.shortcut /tmp/sms-lab-signed.shortcut")
-    print(f"signed; saved to iCloud Drive as '{NAME}.shortcut' on {args.mac}")
+    # A rerun replaces the previous server, which still holds the port.
+    ssh(args.mac, f"[ -f {work}.pid ] && kill $(cat {work}.pid) 2>/dev/null; "
+        f"rm -rf {work} {work}.pid && mkdir -p {work}/{path} && cat > {work}/u.b64 && "
+        f"/usr/bin/base64 -d -i {work}/u.b64 -o {work}/u.shortcut", base64.b64encode(unsigned))
+    signed = f"{work}/{path}/{NAME}.shortcut"
+    ssh(args.mac, f"shortcuts sign --mode anyone --input {work}/u.shortcut --output {signed} && "
+        f"head -c 4 {signed} | grep -q AEA1 && rm -f {work}/u.b64 {work}/u.shortcut && "
+        f"touch {work}/index.html && chmod -R a+rX {work}")
+    # A plain index.html stops the server listing the random directory.
+    ssh(args.mac, f"(nohup python3 -m http.server 8765 --bind {host} --directory {work} >/dev/null 2>&1 & "
+        f"echo $! > {work}.pid; (sleep {args.minutes * 60}; kill $(cat {work}.pid); rm -rf {work} {work}.pid) "
+        ">/dev/null 2>&1 &)")
+    # The server starts in the background; print the link only once it answers.
+    ssh(args.mac, f"for i in $(seq 20); do curl -fs -o /dev/null http://{host}:8765/ && exit 0; sleep 0.5; done; exit 1")
+    print(f"open in Safari on the phone, same Wi-Fi, within {args.minutes} min:")
+    print(f"  http://{host}:8765/{path}/{NAME}.shortcut")
     return 0
 
 

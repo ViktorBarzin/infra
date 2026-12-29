@@ -1,7 +1,7 @@
 # tanstack_app
 
 One first-party app on the default stack from ADR-0001
-(app-kit `docs/adr/0001-default-app-stack.md`): TanStack Start on Bun, Drizzle
+(app-stack `docs/adr/0001-default-app-stack.md`): TanStack Start on Bun, Drizzle
 on the shared CNPG Postgres, sign-in through an Authentik OAuth2 application.
 `stacks/tasks` is the first caller. The checklist for a new app is in
 `docs/agents/new-app.md`.
@@ -103,6 +103,7 @@ module "app" {
 | `ingress.anti_ai_scraping` | `false` | Every page past the sign-in wall needs a session, so there is nothing to mine, and the bot-block forwardAuth would sit on every API call. |
 | `ingress.turnstile` | `false` | Installed PWAs run in a standalone webview, and a Turnstile pass is tied to the network that solved it, so a phone changing networks would meet the challenge page mid-session. |
 | `namespace_labels` | `{}` | Extra namespace labels. A caller of chrome-service's CDP port needs `chrome-service.viktorbarzin.me/client = "true"`, because chrome-service's NetworkPolicy admits port 9222 only from labelled namespaces. |
+| `restart_group` | `"3-nice-to-have"` | The namespace's `restart-group` label, which `homelab restart` uses to bring apps back in waves after a host restart (ADR-0058) and Kyverno uses to pick the pods' priority class (ADR-0066). Pass `"2-user-facing"` for an app with real users, as `tatkovagradina` and `cloud` do. Overrides a `restart-group` key in `namespace_labels`. |
 | `strategy` | `Recreate` | One realtime LISTEN connection and one writer during a rollout. `RollingUpdate` surges one pod and removes none until it is Ready (maxSurge 1, maxUnavailable 0); use it only when the app keeps no state that one process alone may hold. |
 | `replicas` | `1` | Each pod uses 5 connections of the shared Postgres (pool 4 + LISTEN 1), plus 1 for the `migrate` init container while it runs. Above 1, the pods prefer different nodes (soft anti-affinity on `kubernetes.io/hostname`). |
 | `pre_stop_sleep_seconds` | `0` | Seconds a stopping pod keeps serving before SIGTERM, so Traefik drops it first. Runs `/usr/local/bin/bun -e` (distroless has no `sleep`). 0 to 25. |
@@ -166,11 +167,11 @@ module refuses `SENTRY_DSN` and `SENTRY_BROWSER_DSN` in `extra_env`,
 `secret_env` and `app_secret_env`; `error_reports = false` is for an app
 that wires its own (`stacks/real-estate-crawler`, wrongmove).
 
-Product telemetry (infra ADR-0041, app-kit ADR-0002) uses `secret_env`: the
+Product telemetry (infra ADR-0041, app-stack ADR-0002) uses `secret_env`: the
 stack's `telemetry.tf` writes a `<name>-telemetry` Secret from
 `secret/rybbit` `write_keys` and passes `TELEMETRY_WRITE_KEY` through it, with
 `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env`. `stacks/tasks`
-and `stacks/alexa-assistant` show the shape.
+shows the shape.
 
 The `migrate` init container gets `DATABASE_URL` and `DATABASE_PASSWORD_FILE`
 and runs `entrypoints/migrate.js`. `DEV_USER` is never set.

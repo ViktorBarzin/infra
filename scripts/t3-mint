@@ -9,5 +9,8 @@ os_user="${1:-}"
 # Must be a mapped t3 OS user (RHS of a non-comment "authentik=os" line).
 awk -F= '!/^[[:space:]]*#/ && NF==2 { gsub(/[[:space:]]/, "", $2); print $2 }' /etc/ttyd-user-map \
   | grep -qxF "$os_user" || { echo "user not mapped" >&2; exit 3; }
-exec runuser -u "$os_user" -- /usr/bin/t3 auth pairing create \
+# The user's own CLI, so the token is minted by the release their server runs.
+bin="/home/${os_user}/.local/bin/t3"
+[ -x "$bin" ] || { echo "no t3 CLI for $os_user" >&2; exit 4; }
+exec runuser -u "$os_user" -- "$bin" auth pairing create \
   --base-dir "/home/${os_user}/.t3" --ttl 5m --json

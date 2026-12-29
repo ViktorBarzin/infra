@@ -1,8 +1,8 @@
 # Renovate: lands third-party version bumps on viktor/infra master, one per run,
-# every 2 hours (skipped while an infra pipeline runs).
+# every 3 hours (skipped while the rails have not handled the last bump).
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
-# repos: bun.lock dependencies on the default app stack (app-kit
+# repos: bun.lock dependencies on the default app stack (app-stack
 # docs/adr/0001-default-app-stack.md, "Delivery") and, since 2026-12-08, the
 # Dockerfile FROM lines of every first-party image repo. Its own config
 # (files/config-apps.js), repo list, run limit and cache. It shares the renovate-bot account, the renovate-env Secret and the
@@ -49,8 +49,9 @@ variable "apps_suspended" {
 
 variable "apps_schedule" {
   type = string
-  # Every 6 hours, at :47, 30 minutes after the hourly infra job starts. The
-  # two can overlap; both fit the namespace's 3Gi request quota.
+  # Every 6 hours at :47, the same minute as the 3-hourly infra job, so every
+  # other infra run starts beside it. Both fit the namespace's 3Gi request
+  # quota.
   default = "47 */6 * * *"
 }
 
@@ -75,12 +76,26 @@ variable "cloud_apps_schedule" {
 
 variable "schedule" {
   type = string
+  # Every 3 hours at :47 (2026-12-29, Viktor, the R730 SAS IO cuts). Each
+  # run's fresh pod mounts renovate-cache with a cold page cache and a full
+  # run reads about 62k small blocks: 12.5 reads/s on the SAS mirror at
+  # hourly, about 4 at 3-hourly (docs/research/2026-12-29-r730-host-io/sas.md).
+  # Cost: the ceiling falls from 24 to 8 bumps a day; 1 to 9 landed a day
+  # from 2026-12-22 to 2026-12-29. The :47 minute and the marker check below
+  # are unchanged.
+  #
+  # Every hour at :47 (2026-12-27, ADR-0064). An infra push starts nothing:
+  # the Scheduled run at :00 applies the bump, and the rails hand it to its
+  # verify pipeline and move their marker by about :25. run-renovate.sh skips
+  # a run while the last bump is not handled yet (RAILS_MARKER_CHECK), so a
+  # run soon after :00 would skip whenever that run took longer, and land a
+  # bump every two hours. At :47 the run has had 47 minutes.
+  #
   # Every hour (2026-11-05). At every 2 hours the queue held 29 to 34 updates
   # from 2026-10-21 to 2026-11-05 while landing 11 to 12 a day, the ceiling,
   # so it never drained and majors never reached the front. Hourly doubles the
-  # ceiling to about 24 a day; RENOVATE_MIN_GAP (20 minutes after the last
-  # Renovate pipeline), the calm gate and the busy-pipeline skip still hold
-  # each bump to its own pipeline, so a run whose predecessor is still
+  # ceiling to about 24 a day; the calm gate and the wait for the last bump
+  # still hold each bump to its own apply, so a run whose predecessor is still
   # settling lands nothing. Viktor chose this over grouping shared base images
   # across stacks, which would verify ~20 stacks per commit and revert them
   # all on one failing check.
@@ -96,7 +111,7 @@ variable "schedule" {
   # chose this over raising prCommitsPerRunLimit, which would push several
   # bumps per run and let their pipelines cancel each other. The wrapper still
   # skips a run while an infra pipeline is running or queued.
-  default = "17 * * * *"
+  default = "47 */3 * * *"
 }
 
 locals {
@@ -104,7 +119,7 @@ locals {
   # Slim image: datasource lookups are plain HTTP inside Node, and infra has
   # no lock files, so the 2.6 GB -full image adds nothing. Renovate bumps this
   # pin itself, at most once a week (renovate.json5).
-  image = "docker.io/renovate/renovate:45.44.5@sha256:cd8c4b60e1fd612ad9d571919d31b55c8c628c1535fb3bd3801a8a105cf25d51"
+  image = "docker.io/renovate/renovate:45.56.3@sha256:84a8f1b50ce8b643aa1656d49ae5ef7183d7d887bc00f1d1e8fa7152c0a1a432"
   labels = {
     app = "renovate"
   }
@@ -114,8 +129,9 @@ resource "kubernetes_namespace" "renovate" {
   metadata {
     name = local.namespace
     labels = {
-      # Aux tier: tier-4-aux priority, aux quota (2 CPU / 3Gi requests).
-      tier = local.tiers.aux
+      # Aux tier: aux quota (2 CPU / 3Gi requests).
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -124,19 +140,11 @@ resource "kubernetes_namespace" "renovate" {
   }
 }
 
-# Same value as tier-3-edge, so the Woodpecker step pods a Renovate push starts
-# (tier-3-edge) cannot preempt this pod mid-run, which happened twice on
-# 2026-10-11 at tier-4-aux. preemption_policy Never: Renovate itself never
-# evicts another pod to get scheduled; it waits for room instead.
-resource "kubernetes_priority_class_v1" "renovate" {
-  metadata {
-    name = "renovate"
-  }
-  value             = 400000
-  preemption_policy = "Never"
-  global_default    = false
-  description       = "Renovate CronJob: tier-3-edge value, never preempts (stacks/renovate)."
-}
+# The CronJob sets no priority class. Its pod takes the namespace's class,
+# nice-to-have, which ci step pods can preempt; Viktor chose that on
+# 2026-12-27 (ADR-0066). files/run-renovate.sh says what to do if
+# preemptions mid-run return. From 2026-10-11 to 2026-12-27 it had its own
+# renovate class (400000, never preempts).
 
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
@@ -238,6 +246,48 @@ resource "kubernetes_persistent_volume_claim" "cache" {
   }
 }
 
+# The infra CronJob reads the Renovate rails marker, ConfigMap
+# woodpecker/renovate-rails, to skip a run while the last bump is not handled
+# (files/run-renovate.sh, RAILS_MARKER_CHECK). This account may read that one
+# ConfigMap and nothing else; the apps and cloud-apps CronJobs keep the
+# namespace's default account.
+resource "kubernetes_service_account" "renovate" {
+  metadata {
+    name      = "renovate"
+    namespace = kubernetes_namespace.renovate.metadata[0].name
+  }
+}
+
+resource "kubernetes_role" "rails_marker_reader" {
+  metadata {
+    name      = "renovate-rails-marker-reader"
+    namespace = "woodpecker"
+  }
+  rule {
+    api_groups     = [""]
+    resources      = ["configmaps"]
+    resource_names = ["renovate-rails"]
+    verbs          = ["get"]
+  }
+}
+
+resource "kubernetes_role_binding" "rails_marker_reader" {
+  metadata {
+    name      = "renovate-rails-marker-reader"
+    namespace = "woodpecker"
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.rails_marker_reader.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.renovate.metadata[0].name
+    namespace = kubernetes_namespace.renovate.metadata[0].name
+  }
+}
+
 resource "kubernetes_cron_job_v1" "renovate" {
   metadata {
     name      = "renovate"
@@ -264,8 +314,8 @@ resource "kubernetes_cron_job_v1" "renovate" {
             labels = local.labels
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy       = "Never"
+            service_account_name = kubernetes_service_account.renovate.metadata[0].name
             security_context {
               # The image runs as uid 12021; fsGroup makes the cache PVC writable.
               fs_group = 12021
@@ -295,9 +345,10 @@ resource "kubernetes_cron_job_v1" "renovate" {
                 value = "info"
               }
               env {
-                # Skip the run while an infra pipeline is running or queued.
-                name  = "WOODPECKER_REPO_ID"
-                value = "82"
+                # Skip the run while the last Renovate bump is not handled by
+                # the rails yet (files/run-renovate.sh).
+                name  = "RAILS_MARKER_CHECK"
+                value = "1"
               }
               env {
                 name  = "RENOVATE_INSTANCE"
@@ -447,8 +498,7 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
             labels = { app = "renovate-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"
@@ -477,8 +527,8 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
                 value = "apps"
               }
               # The rails hold cool-down is about infra bumps; app repos do not
-              # wait on it. No WOODPECKER_REPO_ID either: app builds run on
-              # GitHub Actions, and the infra pipeline guard does not apply.
+              # wait on it. No RAILS_MARKER_CHECK either: app bumps do not go
+              # through the infra rails.
               # The etcd calm gate stays on.
               env {
                 name  = "RAILS_HOLD_COOLDOWN"
@@ -642,8 +692,7 @@ resource "kubernetes_cron_job_v1" "renovate_cloud_apps" {
             labels = { app = "renovate-cloud-apps" }
           }
           spec {
-            restart_policy      = "Never"
-            priority_class_name = kubernetes_priority_class_v1.renovate.metadata[0].name
+            restart_policy = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"

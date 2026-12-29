@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "wealthfolio" {
     name = "wealthfolio"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -106,6 +107,7 @@ resource "random_string" "random" {
 resource "kubernetes_deployment" "wealthfolio" {
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -260,72 +262,72 @@ resource "kubernetes_deployment" "wealthfolio" {
           }
         }
 
-        # pg-sync sidecar — mirrors a small subset of SQLite into PG every hour
-        # so Grafana can chart net worth / contributions / growth via the
-        # `wealthfolio_sync` database. Mounts /data RO; writes to a tmp dir
-        # for the sqlite3 .backup snapshot to avoid blocking writers. Bootstrap
-        # DDL runs each iteration (CREATE TABLE IF NOT EXISTS — idempotent).
+        # pg-sync sidecar: runs the wealthfolio chain (chain.tf, ADR-0034) from
+        # busybox crond. Each run copies a small subset of SQLite into the
+        # `wealthfolio_sync` Postgres database (Grafana's wealth dashboard,
+        # the watch), after asking Wealthfolio for fresh prices in market
+        # hours, and then posts net worth to ha-sofia when it changed.
+        # Mounts /data RO; writes to a tmp dir for the sqlite3 .backup
+        # snapshot to avoid blocking writers. Bootstrap DDL runs each
+        # iteration (CREATE TABLE IF NOT EXISTS — idempotent).
         # Truncate-and-reload pattern: tables are small (~10k DAV rows, ~500
-        # activities, 6 accounts), so a full reload each hour is simpler than
+        # activities, 6 accounts), so a full reload each run is simpler than
         # incremental upserts and gives clean cold-start behaviour.
         container {
-          name  = "pg-sync"
-          image = "library/alpine:3.25.0"
+          name = "pg-sync"
+          # job-runtime (images/job-runtime) carries python3, psql, sqlite3,
+          # curl and busybox crond, so the container installs nothing on start.
+          image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+          env_from {
+            secret_ref {
+              name = "wealthfolio-sync-db-creds"
+            }
+          }
+          env_from {
+            secret_ref {
+              name = "ha-sofia-token" # HA_TOKEN, chain.tf
+            }
+          }
           env {
-            name = "PGHOST"
+            name = "WF_PASSWORD"
             value_from {
               secret_key_ref {
-                name = "wealthfolio-sync-db-creds"
-                key  = "PGHOST"
+                name = "wealthfolio-secrets"
+                key  = "web_password"
               }
             }
           }
           env {
-            name = "PGPORT"
-            value_from {
-              secret_key_ref {
-                name = "wealthfolio-sync-db-creds"
-                key  = "PGPORT"
-              }
-            }
+            name  = "WF_URL"
+            value = "http://localhost:8080"
           }
           env {
-            name = "PGDATABASE"
-            value_from {
-              secret_key_ref {
-                name = "wealthfolio-sync-db-creds"
-                key  = "PGDATABASE"
-              }
-            }
+            name  = "HA_URL"
+            value = "https://ha-sofia.viktorbarzin.me"
           }
           env {
-            name = "PGUSER"
-            value_from {
-              secret_key_ref {
-                name = "wealthfolio-sync-db-creds"
-                key  = "PGUSER"
-              }
-            }
+            name  = "PUSHGATEWAY_URL"
+            value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
           }
           env {
-            name = "PGPASSWORD"
-            value_from {
-              secret_key_ref {
-                name = "wealthfolio-sync-db-creds"
-                key  = "PGPASSWORD"
-              }
-            }
+            # A Postgres that does not answer fails the run instead of
+            # holding the chain's lock until the pod restarts.
+            name  = "PGCONNECT_TIMEOUT"
+            value = "10"
           }
           command = ["/bin/sh", "-c", <<-EOT
           set -eu
-          apk add --no-cache --quiet sqlite postgresql-client busybox-suid
           mkdir -p /etc/crontabs /scripts /tmp/wf-sync
           cat >/etc/crontabs/root <<'CRON'
-          # Hourly: snapshot SQLite, reload PG mirror.
-          7 * * * * /scripts/sync.sh >>/proc/1/fd/1 2>&1
-          # Market hours: 2 min after each wealthfolio-daily-sync run, so the
-          # watch (net-worth-to-ha, 2 min later) sees intraday prices.
-          2,17,32,47 7-21 * * 1-5 /scripts/sync.sh >>/proc/1/fd/1 2>&1
+          # The wealthfolio chain (files/chain.sh). Weekdays 07:00-21:45 UTC,
+          # from the LSE open to the US close: fresh prices, then the copy,
+          # then net worth to HA. 15 min is how often the HA Companion app
+          # refreshes watch complications.
+          0,15,30,45 7-21 * * 1-5 /chain/chain.sh prices >>/proc/1/fd/1 2>&1
+          # Other hours, hourly: the copy and net worth. Wealthfolio's own
+          # 6-hourly recalculation moves prices then.
+          7 0-6,22-23 * * 1-5 /chain/chain.sh >>/proc/1/fd/1 2>&1
+          7 * * * 0,6 /chain/chain.sh >>/proc/1/fd/1 2>&1
           CRON
           cat >/scripts/sync.sh <<'SCRIPT'
           #!/bin/sh
@@ -667,14 +669,19 @@ resource "kubernetes_deployment" "wealthfolio" {
           rm -f /tmp/wf-sync/*.tsv /tmp/wf-sync/snapshot.db
           SCRIPT
           chmod +x /scripts/sync.sh
-          echo "wealthfolio-pg-sync sidecar ready; running initial sync, then hourly at :07"
-          /scripts/sync.sh || echo "initial sync failed (will retry on next cron tick)"
+          echo "wealthfolio-chain sidecar ready; running one chain now, then on the crontab"
+          /chain/chain.sh || echo "initial chain failed (will retry on next cron tick)"
           exec crond -f -l 8
           EOT
           ]
           volume_mount {
             name       = "data"
             mount_path = "/data"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "chain"
+            mount_path = "/chain"
             read_only  = true
           }
           resources {
@@ -686,6 +693,13 @@ resource "kubernetes_deployment" "wealthfolio" {
           name = "data"
           persistent_volume_claim {
             claim_name = "wealthfolio-data-encrypted"
+          }
+        }
+        volume {
+          name = "chain"
+          config_map {
+            name         = kubernetes_config_map_v1.chain.metadata[0].name
+            default_mode = "0555"
           }
         }
         volume {
@@ -972,100 +986,5 @@ resource "kubernetes_config_map" "grafana_wealth_datasource" {
 # See `resource "kubernetes_deployment" "wealthfolio"` above — the sidecar
 # is wired in via the deployment's container/volume blocks.
 ############################################################################
-
-############################################################################
-# Market-hours portfolio-recalc CronJob — keeps the wealth dashboard and the
-# watch (net-worth-to-ha, ADR-0034) on intraday prices.
-#
-# Wealthfolio's internal schedulers run a quote sync and valuation recalc
-# about every 6h (02:02, 08:02, 14:02, 20:02 UTC on 2026-10-28). The 08:02
-# run lands before the LSE has a bar for the day, so until 14:02 the day's
-# row carried yesterday's ETF closes and moved only by FX.
-#
-# This CronJob mimics the UI: login → POST /api/v1/market-data/sync. The
-# server runs Incremental quote sync + IncrementalFromLast valuation recalc,
-# which writes the current Yahoo price as today's quote and recalculates
-# today's daily_account_valuation rows in under a second (measured
-# 2026-10-28 11:25 UTC: VUAG got its intraday 2026-10-28 quote).
-#
-# Schedule every 15 min, 07:00-21:45 UTC on weekdays: covers the LSE session
-# (07:00/08:00 UTC open) through the US close (20:00/21:00 UTC). The pg-sync
-# sidecar mirrors to PG at :02/:17/:32/:47 in the same window, and
-# net-worth-to-ha pushes to HA at :04/:19/:34/:49. 15 min matches how often
-# the HA Companion app refreshes watch complications. Nights and weekends are
-# left to the internal 6h scheduler.
-#
-# Plaintext password lives at Vault `secret/wealthfolio.web_password`,
-# pulled into the existing `wealthfolio-secrets` K8s Secret by the
-# `dataFrom.extract` ExternalSecret above (no extra ESO wiring needed —
-# the new key flows through automatically).
-############################################################################
-resource "kubernetes_cron_job_v1" "wealthfolio_daily_sync" {
-  metadata {
-    name      = "wealthfolio-daily-sync"
-    namespace = kubernetes_namespace.wealthfolio.metadata[0].name
-  }
-
-  spec {
-    schedule                      = "*/15 7-21 * * 1-5"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    concurrency_policy            = "Forbid"
-
-    job_template {
-      metadata {}
-      spec {
-        active_deadline_seconds = 180
-        backoff_limit           = 1
-        template {
-          metadata {}
-          spec {
-            restart_policy = "Never"
-
-            container {
-              name  = "curl"
-              image = "curlimages/curl:8.24.0"
-              env {
-                name = "WF_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "wealthfolio-secrets"
-                    key  = "web_password"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c"]
-              args = [
-                <<-EOT
-                set -eu
-                BASE=http://wealthfolio.wealthfolio.svc.cluster.local
-                JAR=$(mktemp)
-                trap 'rm -f "$JAR"' EXIT
-
-                echo "[$(date -u +%FT%TZ)] login"
-                curl -sS --max-time 15 --fail -X POST "$BASE/api/v1/auth/login" \
-                  -H "Content-Type: application/json" \
-                  -d "{\"password\":\"$WF_PASSWORD\"}" \
-                  -c "$JAR" -o /dev/null
-
-                echo "[$(date -u +%FT%TZ)] POST /api/v1/market-data/sync"
-                curl -sS --max-time 60 --fail -X POST "$BASE/api/v1/market-data/sync" \
-                  -H "Content-Type: application/json" \
-                  -b "$JAR" \
-                  -d '{"refetchAll":false}' -o /dev/null
-                echo "[$(date -u +%FT%TZ)] sync queued (204) — portfolio job runs async"
-                EOT
-              ]
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
 
 # rightsizing reconcile 2026-06-29: re-trigger CI apply (memory limit committed in batch 2/3 but #427 was killed mid-apply; local apply blocked on stale backend-init).

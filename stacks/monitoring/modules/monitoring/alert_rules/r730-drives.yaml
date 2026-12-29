@@ -1,0 +1,230 @@
+groups:
+  # SMART data for every physical drive behind the R730's PERC, written by
+  # disk-smart-status on the PVE host (playbooks/pve-host.yml, tag smart)
+  # hourly. "Increased" rules compare max_over_time with
+  # min_over_time over 24h: no counter extrapolation, and one event keeps
+  # the alert up for a day. Thresholds chosen by Viktor on 2026-11-09.
+  # Runbook: docs/runbooks/proxmox-host.md, "Drive health".
+  - name: R730 Drives
+    rules:
+      - alert: DiskSmartHealthFailed
+        expr: smart_healthy{job="proxmox-host"} == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }} {{ $labels.serial }}) reports SMART health FAILED"
+          description: "The drive's own verdict is that it is failing. Order a replacement. Check: ssh root@192.168.1.127 smartctl -a -d megaraid,{{ $labels.bay }} /dev/bus/0"
+      - alert: DiskUncorrectedErrors
+        expr: max_over_time(smart_uncorrected_errors_total{job="proxmox-host"}[24h]) > min_over_time(smart_uncorrected_errors_total{job="proxmox-host"}[24h])
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }} {{ $labels.serial }}) logged a new uncorrected {{ $labels.op }} error in the last 24h"
+          description: "The drive could not recover data it was asked for. RAID1 hides it from the host, but the mirror copy is now the only good one for that block. Check: ssh root@192.168.1.127 smartctl -a -d megaraid,{{ $labels.bay }} /dev/bus/0"
+      - alert: DiskGrownDefectsIncreased
+        expr: max_over_time(smart_grown_defects{job="proxmox-host"}[24h]) > min_over_time(smart_grown_defects{job="proxmox-host"}[24h])
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }} {{ $labels.serial }}) reassigned new bad sectors in the last 24h (grown defects now {{ $value }})"
+          description: "The grown defect list grows when the drive retires sectors it can no longer use. A steady climb usually precedes failure. Check: ssh root@192.168.1.127 smartctl -a -d megaraid,{{ $labels.bay }} /dev/bus/0"
+      - alert: DiskPendingDefects
+        expr: smart_pending_defects{job="proxmox-host"} > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }} {{ $labels.serial }}) has {{ $value }} sectors waiting to be reassigned"
+      - alert: DiskSSDMediaErrors
+        expr: max_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute=~"Reallocated_Sector_Ct|Used_Rsvd_Blk_Cnt_Tot|Runtime_Bad_Block|Program_Fail_Cnt_Total|Erase_Fail_Count_Total|Uncorrectable_Error_Cnt|Reported_Uncorrect|CRC_Error_Count|UDMA_CRC_Error_Count"}[24h]) > min_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute=~"Reallocated_Sector_Ct|Used_Rsvd_Blk_Cnt_Tot|Runtime_Bad_Block|Program_Fail_Cnt_Total|Erase_Fail_Count_Total|Uncorrectable_Error_Cnt|Reported_Uncorrect|CRC_Error_Count|UDMA_CRC_Error_Count"}[24h])
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 SSD in bay {{ $labels.bay }} ({{ $labels.model }}): {{ $labels.attribute }} rose in the last 24h (now {{ $value }})"
+          description: "The SSD (VG ssd, a single-drive RAID-0, so no mirror) retired blocks or hit errors. Back up what lives on it. A CRC error rise points at the cable or backplane rather than the flash. Check: ssh root@192.168.1.127 smartctl -a -d megaraid,{{ $labels.bay }} /dev/bus/0"
+      - alert: DiskSSDWearHigh
+        expr: smart_ata_attribute_normalized{job="proxmox-host",attribute="Wear_Leveling_Count"} < 20
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD in bay {{ $labels.bay }} ({{ $labels.model }}) wear indicator is at {{ $value }} of 100"
+      - alert: DiskTemperatureHigh
+        expr: |
+          smart_temperature_celsius{job="proxmox-host"} >= smart_temperature_trip_celsius{job="proxmox-host"} - 5
+          or (smart_temperature_celsius{job="proxmox-host"} >= 60 unless smart_temperature_trip_celsius{job="proxmox-host"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }}) is at {{ $value }} C, within 5 C of its own limit"
+          description: "Each SAS drive reports the temperature it treats as its limit (Exos 50 C, the older SAS drives 60 C); the SSD, which reports none, uses 60 C. Check the fans: the IPMI fan actuator follows Home Assistant (docs/runbooks/fan-control.md)."
+      - alert: DiskTemperatureCritical
+        expr: |
+          smart_temperature_celsius{job="proxmox-host"} >= smart_temperature_trip_celsius{job="proxmox-host"}
+          or (smart_temperature_celsius{job="proxmox-host"} >= 70 unless smart_temperature_trip_celsius{job="proxmox-host"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "R730 drive in bay {{ $labels.bay }} ({{ $labels.model }}) is at {{ $value }} C, at or past its own limit"
+          description: "Check the fans first (docs/runbooks/fan-control.md); a drive running past its limit wears fast and may start logging errors."
+      - alert: DiskSmartUnreadable
+        expr: smart_read_ok{job="proxmox-host"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "smartctl cannot read the R730 drive in bay {{ $labels.bay }} (exit status bits 0/1 set)"
+          description: "The PERC still lists the drive but SMART reads fail. Check: ssh root@192.168.1.127 smartctl -a -d megaraid,{{ $labels.bay }} /dev/bus/0"
+      - alert: DiskSmartDriveMissing
+        expr: count(smart_read_ok{job="proxmox-host"}) < count(r730_idrac_physicalDiskComponentStatus)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "disk-smart-status sees {{ $value }} drives behind the PERC, fewer than the iDRAC reports"
+          description: "A drive dropped off the controller's passthrough, or smartctl --scan stopped listing it. Compare: ssh root@192.168.1.127 smartctl --scan, and the iDRAC storage page."
+      - alert: DiskSmartCollectorStale
+        expr: (time() - smart_collector_last_run_timestamp_seconds{job="proxmox-host"}) > 7200 or absent(smart_collector_last_run_timestamp_seconds{job="proxmox-host"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "disk-smart-status has not run on the Proxmox host for 2 hours, so no drive alert can fire"
+          description: "Check: systemctl status disk-smart-status.timer disk-smart-status.service on 192.168.1.127"
+      # Wear pace (Viktor, 2026-11-09): tell us when a workload, possibly
+      # one started by accident, wears a drive faster than intended.
+      # 31557600 = seconds per year.
+      #
+      # SSD: the 850 EVO is rated for 150 TB written (Samsung). Fires when
+      # the 7-day write pace would use up what is left of that within 10
+      # years. On 2026-11-09 that line was ~29 GB/day; the android
+      # emulator's file-backed RAM had pushed the week to 50 GB/day.
+      - alert: DiskSSDWearPace
+        expr: |
+          (150e12 - smart_logical_written_bytes_total{job="proxmox-host",source="ata",model="Samsung SSD 850 EVO 1TB"})
+            / (rate(smart_logical_written_bytes_total{job="proxmox-host",source="ata",model="Samsung SSD 850 EVO 1TB"}[7d]) * 31557600)
+          < 10
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD: at this week's write pace its remaining rated writes last {{ $value | printf \"%.1f\" }} years (target: 10+)"
+          description: "Something is writing to the SSD (VG ssd) more than usual: a worker build writes about 15 GB, so a rollout of several workers fires this for a week. Writes per volume: sum by (lv_name) (rate(node_disk_written_bytes_total{job=\"proxmox-host\",device=~\"dm-.*\"}[6h]) * on(device, instance) group_left(lv_name) node_disk_device_mapper_info{job=\"proxmox-host\",vg_name=\"ssd\"}) * 86400. Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # Per volume (2026-12-29): which volume on the SSD writes, from the
+      # host's dm devices joined to their LV names. Measured over the 30 days
+      # to 2026-12-29 (2 h rate): HA Sofia (vm-103-disk-0) median 10.8 GB/day,
+      # p90 18.7, peaks to 142 that never stayed above 20 for more than 2.5 h;
+      # the PVCs and nfs-ssd-data stay under 1.5 except short bursts. The 2 h
+      # rate must stay above the line for 6 h, so a one-off burst (a worker
+      # build writes ~15 GB in an hour) does not fire, but a writer that keeps
+      # going does, within about 8 h. A host boot or VM build renumbers the dm
+      # devices, which can charge one volume's writes to another for up to
+      # 2 h; the 6 h hold rides over that too. Flatcar worker OS disks also
+      # have their own, finer rule (FlatcarWorkerSSDWrites, 64 KiB/s).
+      - alert: DiskSSDVolumeWrites
+        expr: |
+          sum by (lv_name) (
+            rate(node_disk_written_bytes_total{job="proxmox-host",device=~"dm-.*"}[2h])
+            * on(device, instance) group_left(lv_name)
+            node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"}
+          ) * 86400 > 20e9
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD: volume {{ $labels.lv_name }} has written {{ $value | humanize }}B/day for 6 hours (line: 20 GB/day; the whole SSD's 10-year budget is ~29 GB/day)"
+          description: "One volume alone would use most of the SSD's write budget. vm-<id>-disk-N belongs to VM <id> (qm config <id> on 192.168.1.127), vm-9999-pvc-* to a Proxmox CSI PVC (kubectl get pv -o wide | grep <pvc id>). Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # Flash wear as the drive counts it (2026-12-29). The TBW pace above
+      # counts what the host writes; the flash erases more than that when
+      # write amplification grows, and no TRIM reaches the SSD through the
+      # PERC. Wear_Leveling_Count's raw value is the average erase count per
+      # block and the normalized value falls from 100 as it climbs, so
+      # raw / (1 - normalized/100) is the cycle budget the drive assumes
+      # (64 / 0.04 = 1600 on 2026-12-29). Fires when the last 30 days' climb
+      # would use what is left within 10 years: more than ~12 cycles a month,
+      # against 1 a month through November and December 2026. The counter
+      # moves in whole steps, so it reads max - min over the window, as the
+      # error rules above do.
+      - alert: DiskSSDWearLevelingPace
+        expr: |
+          (
+            smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}
+              / (1 - smart_ata_attribute_normalized{job="proxmox-host",attribute="Wear_Leveling_Count"} / 100)
+            - smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}
+          )
+          / (
+            (max_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}[30d])
+              - min_over_time(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"}[30d]))
+            * 365.25 / 30
+          )
+          < 10
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD in bay {{ $labels.bay }} ({{ $labels.model }}): at the last 30 days' erase pace its flash lasts {{ $value | printf \"%.1f\" }} more years (target: 10+)"
+          description: "The flash is erasing faster than the host writes explain, or the host writes much more. Compare DiskSSDWearPace (host writes): if that is quiet, write amplification grew, for example as the drive filled with blocks it cannot know are free. Check: ssh root@192.168.1.127 smartctl -A -d megaraid,{{ $labels.bay }} /dev/bus/0. Runbook: docs/runbooks/proxmox-host.md, Drive health."
+      # The SSD rules above read three series. If one stops (smartctl
+      # output changes, the SSD is replaced by another model, the host's
+      # node_exporter loses device-mapper info), those rules go silent
+      # without failing. DiskSmartCollectorStale covers only the collector
+      # itself. A replacement SSD also needs its rated TBW in
+      # DiskSSDWearPace, which names the model.
+      - alert: DiskSSDWearMetricsMissing
+        expr: |
+          absent(smart_logical_written_bytes_total{job="proxmox-host",source="ata",model="Samsung SSD 850 EVO 1TB"})
+          or absent(smart_ata_attribute_raw{job="proxmox-host",attribute="Wear_Leveling_Count"})
+          or absent(smart_ata_attribute_normalized{job="proxmox-host",attribute="Wear_Leveling_Count"})
+          or absent(node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"})
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 SSD wear alerts are blind: a series they read is missing ({{ $labels }})"
+          description: "DiskSSDWearPace, DiskSSDWearLevelingPace and DiskSSDVolumeWrites cannot fire while this lasts. Check disk-smart-status on 192.168.1.127 (systemctl status disk-smart-status.service; its .prom file in /var/lib/node_exporter/textfile) and, if the SSD was replaced, its model and rated TBW in alert_rules/r730-drives.yaml."
+      # HDDs have no write budget; wear follows mechanical duty, which
+      # Seagate states as a workload rating counting reads and writes:
+      # 550 TB/yr for the Exos X24 and the 10K SAS drives (figure from
+      # reseller listings of Seagate's spec, not confirmed in a Seagate
+      # datasheet). Per drive of a RAID1 pair: every write lands on both
+      # drives, reads are shared, so writes + reads/2 of the virtual disk.
+      - alert: DiskHDDWorkloadAboveRating
+        expr: |
+          (rate(node_disk_written_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d])
+            + rate(node_disk_read_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d]) / 2) * 31557600
+          > 550e12
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 {{ $labels.device }}: each drive ran {{ $value | humanize }}B/yr over the last 7 days, above the 550 TB/yr rating"
+          description: "Above its workload rating a drive's failure rate is no longer what Seagate specifies. Find what grew: docs/runbooks/disk-wear.md walks host -> VM -> pod."
+      # The early warning: a drive doing real work whose last 7 days ran
+      # 1.5x the 4 weeks before. Backtested over 90 days to 2026-11-09 it
+      # would have fired once, for sdc on 2026-10-13..19 (up to 1.95x).
+      # The 200 GB/day per drive floor (~13% of rating) keeps the light
+      # backup pair (sda, ~64 GB/day) from firing on small swings.
+      - alert: DiskWorkloadJump
+        expr: |
+          (
+            rate(node_disk_written_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d])
+              + rate(node_disk_read_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d]) / 2
+          )
+          / (
+            rate(node_disk_written_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[28d] offset 7d)
+              + rate(node_disk_read_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[28d] offset 7d) / 2
+          ) > 1.5
+          and on(device, instance)
+          (
+            rate(node_disk_written_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d])
+              + rate(node_disk_read_bytes_total{job="proxmox-host",device=~"sda|sdc|sdd"}[7d]) / 2
+          ) * 86400 > 200e9
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "R730 {{ $labels.device }}: this week's load per drive is {{ $value | printf \"%.1f\" }}x the previous 4 weeks"
+          description: "A workload started or grew and is wearing the drives faster. Find it: docs/runbooks/disk-wear.md walks host -> VM -> pod. If the load is intended, the alert clears once the 4-week baseline catches up."

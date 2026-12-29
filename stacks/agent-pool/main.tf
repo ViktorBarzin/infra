@@ -21,7 +21,7 @@ variable "tls_secret_name" {
 
 locals {
   namespace = "agent-pool"
-  image     = "docker.io/eceasy/cli-proxy-api:v8.1.34"
+  image     = "docker.io/eceasy/cli-proxy-api:v8.1.39"
   python    = "docker.io/library/python:3.15.3-alpine"
   # One Client key per OS user and per in-cluster agent (key.per-principal).
   # Each is secret/agent-pool#client_key_<name with _>, value pool-<name>-<40 hex>.
@@ -49,43 +49,29 @@ locals {
   )
   # The models the config-held Claude key serves. A `models` list REPLACES
   # CLIProxyAPI's built-in Claude catalogue for that key, so it names every
-  # model the catalogue had (v8.1.34) plus the ones it does not know yet.
-  # Known models keep the catalogue's thinking metadata; a new one needs its
-  # own `thinking` block. Drop a row once the image's catalogue has it.
-  claude_models = concat(
-    [for m in [
-      "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
-      "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
-      "claude-opus-4-6", "claude-opus-4-5-20251101", "claude-opus-4-1-20250805",
-      "claude-opus-4-20250514",
-      "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
-      "claude-sonnet-4-5-20250929", "claude-sonnet-4-20250514",
-      "claude-3-7-sonnet-20250219",
-      "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022",
-    ] : { name = m }],
-    [
-      # Released 2026-12-21, not in the catalogue of v8.1.35. Same thinking
-      # shape as claude-opus-5-5: adaptive only, cannot be turned off.
-      {
-        name           = "claude-opus-5-6"
-        "display-name" = "Claude Opus 5.6"
-        thinking = {
-          "dynamic-allowed" = true
-          levels            = ["low", "medium", "high", "xhigh", "max"]
-        }
-      },
-      # Released with Opus 5.6 and missing from the same catalogue; same
-      # thinking shape: adaptive only, effort low to max, default medium.
-      {
-        name           = "claude-sonnet-5-6"
-        "display-name" = "Claude Sonnet 5.6"
-        thinking = {
-          "dynamic-allowed" = true
-          levels            = ["low", "medium", "high", "xhigh", "max"]
-        }
-      },
-    ],
-  )
+  # model the catalogue had (v8.1.34). A model goes on this list only once the
+  # Agent subscription answers it: Claude Code and claude-agent-service
+  # resolve a bare "opus" or "sonnet" to the newest model the Pool lists, so a
+  # listed model that fails upstream breaks every caller of that alias, and a
+  # request for an unlisted model fails at the Pool with "unknown provider".
+  claude_models = [for m in [
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+    "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+    "claude-opus-4-6", "claude-opus-4-5-20251101", "claude-opus-4-1-20250805",
+    "claude-opus-4-20250514",
+    "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+    "claude-sonnet-4-5-20250929", "claude-sonnet-4-20250514",
+    "claude-3-7-sonnet-20250219",
+    "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022",
+  ] : { name = m }]
+  # Released models the Agent subscription does not answer yet. The daily
+  # model-watch CronJob asks Anthropic for each one with the Pool's setup
+  # token; AgentPoolModelAvailable fires once one answers. Then move it to
+  # claude_models (a model the image's catalogue does not know needs its own
+  # entry: name, "display-name" and, for the 5.6 models, thinking =
+  # { "dynamic-allowed" = true, levels = ["low", "medium", "high", "xhigh",
+  # "max"] }) and drop it here.
+  watch_models = ["claude-opus-5-6", "claude-sonnet-5-6"]
   config = yamlencode({
     "config-version" = 8
     server = {
@@ -153,8 +139,11 @@ locals {
 resource "kubernetes_namespace" "agent_pool" {
   metadata {
     name = local.namespace
+    # group.agent-gateway (spec 007): never held, because the agent that runs
+    # `homelab restart release` reaches its model through this Pool.
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -247,8 +236,9 @@ resource "kubernetes_config_map" "scripts" {
     namespace = kubernetes_namespace.agent_pool.metadata[0].name
   }
   data = {
-    "collector.py"  = file("${path.module}/files/collector.py")
-    "pool_auths.py" = file("${path.module}/files/pool_auths.py")
+    "collector.py"   = file("${path.module}/files/collector.py")
+    "pool_auths.py"  = file("${path.module}/files/pool_auths.py")
+    "model_watch.py" = file("${path.module}/files/model_watch.py")
   }
 }
 
@@ -385,6 +375,14 @@ resource "kubernetes_deployment" "pool" {
             name  = "CH_USER"
             value = "pool_writer"
           }
+          # One insert a minute, the slowest usage.table allows. Every insert
+          # is a ClickHouse part that is merged straight into the month's
+          # part; at the code's 15 s default that rewrote about 1 MB four
+          # times a minute on the R730's SAS disk.
+          env {
+            name  = "INTERVAL_SECONDS"
+            value = "60"
+          }
           env {
             name  = "METRICS_PORT"
             value = "9108"
@@ -463,7 +461,8 @@ resource "kubernetes_deployment" "pool" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -523,7 +522,6 @@ module "ingress_ai" {
   dns_type                = "internal"
   external_monitor        = false
   skip_default_rate_limit = true
-  skip_error_pages        = true
   homepage_enabled        = false
 }
 
@@ -589,9 +587,7 @@ module "ingress_api" {
   external_monitor        = false
   # Every agent request goes through here; the default limit is sized for browsers.
   skip_default_rate_limit = true
-  # Clients need the upstream error body (a 429 with its reset time).
-  skip_error_pages = true
-  homepage_enabled = false
+  homepage_enabled        = false
 }
 
 # Old admin host, kept for bookmarks.
@@ -688,6 +684,104 @@ resource "kubernetes_cron_job_v1" "backup" {
       spec[0].job_template[0].spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
     ]
   }
+}
+
+# The setup token alone, for the model-watch job. A secret of its own keeps the
+# Pool's config secret, and so the Pool pod, untouched.
+resource "kubernetes_manifest" "model_watch_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "agent-pool-model-watch"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target          = { name = "agent-pool-model-watch" }
+      data = [{
+        secretKey = "claude_setup_token"
+        remoteRef = { key = "agent-pool", property = "claude_setup_token" }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.agent_pool]
+}
+
+# Daily: one 1-token request per local.watch_models model, straight to
+# Anthropic with the Pool's setup token (files/model_watch.py). Pushes
+# agent_pool_model_available; AgentPoolModelAvailable fires once one answers.
+resource "kubernetes_cron_job_v1" "model_watch" {
+  metadata {
+    name      = "agent-pool-model-watch"
+    namespace = kubernetes_namespace.agent_pool.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "40 7 * * *"
+    starting_deadline_seconds     = 3600
+    successful_jobs_history_limit = 1
+    failed_jobs_history_limit     = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit = 0
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            container {
+              name    = "model-watch"
+              image   = local.python
+              command = ["python3", "/scripts/model_watch.py"]
+              env {
+                name  = "WATCH_MODELS"
+                value = join(" ", local.watch_models)
+              }
+              env {
+                name  = "PUSHGATEWAY_URL"
+                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+              }
+              env {
+                name = "CLAUDE_SETUP_TOKEN"
+                value_from {
+                  secret_key_ref {
+                    name = "agent-pool-model-watch"
+                    key  = "claude_setup_token"
+                  }
+                }
+              }
+              volume_mount {
+                name       = "scripts"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              resources {
+                requests = { cpu = "10m", memory = "32Mi" }
+                limits   = { memory = "64Mi" }
+              }
+            }
+            volume {
+              name = "scripts"
+              config_map {
+                name = kubernetes_config_map.scripts.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+    ]
+  }
+  depends_on = [kubernetes_manifest.model_watch_secret]
 }
 
 # The fence around port 8317, which serves the model API, the management API

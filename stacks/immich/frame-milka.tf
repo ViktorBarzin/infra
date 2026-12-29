@@ -155,7 +155,7 @@ resource "kubernetes_deployment" "immich-frame-milka" {
         container {
           # Pinned: releases <= v1.0.33.0 crash on Immich v3 API responses, and
           # album filtering needs >= v1.0.34.0.
-          image = "ghcr.io/immichframe/immichframe:v1.0.40.0"
+          image = "ghcr.io/immichframe/immichframe:v1.0.41.0"
           # IfNotPresent, deliberately NOT "Always" like frame-emo: the Kyverno
           # set-image-pull-policy ClusterPolicy rewrites pinned tags to
           # IfNotPresent at admission, so declaring "Always" makes Terraform
@@ -315,9 +315,8 @@ module "ingress_milka" {
   # auth = "none": kiosk WebView, no user auth by design; gated by the home-lans-only ipAllowList instead.
   auth     = "none"
   dns_type = "internal"
-  # Ordering matters: error-pages-403 only intercepts what is downstream of
-  # it, so it must precede the allowlist. Same as frame.tf / frame-emo.tf.
-  extra_middlewares = ["traefik-error-pages-403@kubernetescrd", "traefik-home-lans-only@kubernetescrd"]
+  # The network-block Error page comes from the entrypoint plugin, as in frame.tf.
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
   # Not externally reachable — explicit opt-out so external-monitor-sync does
   # not opt it back in.
   external_monitor = false

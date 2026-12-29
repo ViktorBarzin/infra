@@ -1,11 +1,16 @@
-# A third Woodpecker agent with one workflow slot and the label builder=true.
+# A third Woodpecker agent with two workflow slots and the label builder=true.
 #
-# The gha-runner pipeline (.woodpecker/gha-runner.yml) asks for this label, so
-# cluster builds run one at a time: their Docker-in-Docker IO lands on the sdc
-# spindle that also holds etcd. The two chart agents never carry the label, so
-# they never take a gha-runner workflow. This agent also takes ordinary
-# unlabelled workflows when it is idle. Plan:
-# docs/plans/2026-11-26-gha-quota-fallback.md.
+# The gha-runner pipeline (viktor/gha-runner's .woodpecker/gha-runner.yml) asks for this label.
+# The two chart agents never carry the label, so they never take a gha-runner
+# workflow. This agent also takes ordinary unlabelled workflows when it is
+# idle. Plan: docs/plans/2026-11-26-gha-quota-fallback.md.
+#
+# Until 2026-12-26 it had one slot, because Docker-in-Docker IO landed on the
+# sdc spindle that also holds etcd, and fallback builds queued behind it (p90
+# 33 minutes, 2026-12-23..26). Now image builds go to buildkitd
+# (buildkitd.tf) and the gha-runner pipeline keeps the runner's work folder
+# and Docker-in-Docker's data in memory (gha_runner_scratch.tf), so two run at
+# once and the pipeline volume holds little more than a checkout.
 #
 # The chart (3.7.5) renders one agent StatefulSet with one set of env, so this
 # agent is its own resource with the same settings as the chart agents.
@@ -73,6 +78,21 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             name  = "WOODPECKER_BACKEND_K8S_STORAGE_RWX"
             value = "false"
           }
+          # The workspace of every workflow this agent runs: ci-scratch
+          # (stacks/openebs-hostpath), a folder on the CI node that the
+          # node's provisioner pod makes and deletes itself. On local-path
+          # each claim started two helper pods. A gha-runner pipeline writes
+          # about 2 MB here; the infra pipelines it also takes clone here.
+          # From 2026-12-26 to 27 it was proxmox-lvm-sas, and that cost more
+          # than it saved: formatting each new 40G volume wrote about 0.9 GB
+          # to the SAS disk, and that class keeps a volume after its claim is
+          # deleted (reclaimPolicy Retain), so every pipeline left one behind,
+          # 53 in 4 hours. The size is a claim figure only; ci-scratch
+          # enforces no quota.
+          env {
+            name  = "WOODPECKER_BACKEND_K8S_STORAGE_CLASS"
+            value = "ci-scratch"
+          }
           env {
             name  = "WOODPECKER_BACKEND_K8S_VOLUME_SIZE"
             value = "10G"
@@ -87,7 +107,7 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
           }
           env {
             name  = "WOODPECKER_MAX_WORKFLOWS"
-            value = "1"
+            value = "2"
           }
           env {
             name  = "WOODPECKER_AGENT_LABELS"
@@ -122,6 +142,9 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
   depends_on = [helm_release.woodpecker]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }

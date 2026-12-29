@@ -13,7 +13,7 @@
 # (docs/architecture/backup-dr.md, "T3 snapshots").
 #
 # --if-missing  restore only when the user has no state DB at all. This is the
-#               form t3-provision-users calls before it starts t3-serve@<user>,
+#               form t3-provision-users calls before it starts the user's T3,
 #               so a live database is never replaced by an automatic run.
 #               Exit 3 means "hold": the hold file (T3_RESTORE_HOLD) is there,
 #               left by a first-boot build that could not copy the snapshots,
@@ -21,7 +21,8 @@
 #               provisioning must not start an empty T3 for them yet.
 # Without it, the live database (and its -wal/-shm) is moved aside to
 # statev2.sqlite.before-restore-<ts>, never deleted, and a running
-# t3-serve@<user> is stopped for the swap and started again.
+# T3 server (t3code.service in the user's systemd) is stopped for the swap and
+# started again.
 #
 # A snapshot must pass `PRAGMA quick_check` before anything is stopped or
 # moved. Root decompresses and checks it in a root-only work directory and
@@ -112,9 +113,11 @@ restore_user() {
   fi
   rm -rf "$wd"
 
-  if $SYSTEMCTL is-active --quiet "t3-serve@$u.service"; then
+  # The user's T3: t3code.service in their own systemd.
+  local unit=t3code.service ctl=($SYSTEMCTL --user -M "$u@")
+  if "${ctl[@]}" is-active --quiet "$unit"; then
     was_active=1
-    $SYSTEMCTL stop "t3-serve@$u.service" || { as_user "$u" rm -f "$live.restore-tmp"; die "$u: could not stop t3-serve@$u"; return; }
+    "${ctl[@]}" stop "$unit" || { as_user "$u" rm -f "$live.restore-tmp"; die "$u: could not stop $unit"; return; }
   fi
   if [ -e "$live" ]; then
     ts=$(date +%Y%m%d-%H%M%S)
@@ -126,7 +129,7 @@ restore_user() {
   as_user "$u" mv -f "$live.restore-tmp" "$live" || { die "$u: could not move the restored database into place"; return; }
   log "$u: restored $snap -> $live"
   if [ "$was_active" = 1 ]; then
-    $SYSTEMCTL start "t3-serve@$u.service" || log "WARN: $u: t3-serve@$u did not start; check journalctl -u t3-serve@$u"
+    "${ctl[@]}" start "$unit" || log "WARN: $u: $unit did not start; check ${ctl[*]} status $unit"
   fi
   return 0
 }

@@ -1,0 +1,116 @@
+groups:
+  # HA fleet manager (stacks/ha-fleet-manager). The web app has its
+  # external Uptime Kuma monitor from the ingress; the worker has no
+  # ingress, and while it is down Requests stay queued and no Box status
+  # is polled, so its health comes from kube-state.
+  - name: HA fleet manager
+    rules:
+      - alert: HAFleetWorkerDown
+        expr: |
+          (kube_deployment_status_replicas_available{namespace="ha-fleet-ops",deployment="ha-fleet-worker"} or on() vector(0)) < 1
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA fleet manager worker has no available replica: Requests stay queued and Box status is not polled"
+          description: "The worker in namespace ha-fleet-ops runs every Request the fleet manager web app writes and polls the Boxes every 10 minutes. `kubectl -n ha-fleet-ops describe deploy ha-fleet-worker`; logs of the infra-checkout init container, the worker and the tailscale container. docs/architecture/ha-fleet.md."
+      # The backup store (stacks/ha-fleet-backups). The worker reads it
+      # every 10 minutes into backup_status, and every web pod exports
+      # that table on /metrics, so each series is taken once with max.
+      # backup.alert-near-quota: the store refuses writes past 10 GiB.
+      - alert: HAFleetBackupStoreNearFull
+        expr: |
+          max(ha_fleet_backup_store_bytes) / max(ha_fleet_backup_store_quota_bytes) > 0.8
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The HA fleet backup store is {{ $value | humanizePercentage }} full"
+          description: "The bucket ha-fleet-backups holds the weekly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
+      # backup.alert-stale: a Site's newest backup, or its provisioning
+      # time while it has none, is over 8 days old (the backup is weekly).
+      - alert: HAFleetSiteBackupStale
+        expr: |
+          time() - max by (site) (ha_fleet_site_backup_newest_seconds) > 8 * 24 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA fleet Site {{ $labels.site }} has no backup in the store from the last 8 days"
+          description: "Home Assistant on the Site's Box makes a backup to the store every Sunday at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
+      # The two above go quiet when the worker stops reading the store:
+      # its last read is over an hour old, or no web pod has exported it
+      # for an hour.
+      # for: 15m because a prometheus-server restart empties the head (WAL
+      # on tmpfs, docs/agents/monitoring.md): the first evaluation after
+      # the 13:24Z restart of 2026-12-15 saw no sample since 11:58Z, so the
+      # absent branch fired once and cleared at the next scrape. The
+      # series is scraped every 2 min, so a real stall still pages
+      # 75 min after the last read.
+      - alert: HAFleetBackupStatusStale
+        expr: |
+          time() - max(ha_fleet_backup_status_read_seconds) > 3600
+          or on() absent_over_time(ha_fleet_backup_status_read_seconds[1h])
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The HA fleet manager has not read the backup store for over an hour"
+          description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
+      # backup.alert-upload-refused: a PUT to the store's /sites/ router
+      # answered other than 2xx in the last hour. From 2026-12-22 to
+      # 2026-12-24 CrowdSec's CRS answered 403 to every backup upload of a
+      # Site, and only the 8-day stale alert could notice. Traefik's count
+      # names no Site, so the rule covers the whole fleet.
+      # Traefik makes a series at 1 on its first refusal on each of its
+      # pods, and increase() needs two samples, so the second branch
+      # catches a series that had no sample in the hour before the last
+      # hour. It looks back over that whole hour, not an instant an hour
+      # ago, so a scrape gap does not make an old series look new. A Prometheus
+      # restart empties the head (WAL on tmpfs), which makes every series
+      # look new; the guard waits 65 minutes after a restart. No for: one
+      # refused upload is a failed backup.
+      - alert: HAFleetBackupUploadRefused
+        expr: |
+          sum(increase(traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}[1h])) > 0
+          or on() (
+            count(
+              traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}
+              unless last_over_time(traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}[1h] offset 1h)
+            )
+            and on() (time() - max(process_start_time_seconds{job="prometheus"})) > 3900
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+          description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+      # config.alert-stale: every provisioned Box commits last-export to
+      # its Site repo every night; the worker reads that commit's time
+      # into repo_status (the provisioning time while there is none), and
+      # every web pod exports it. A stalled worker ages it into firing.
+      - alert: HAFleetConfigExportStale
+        expr: |
+          time() - max by (site) (ha_fleet_site_config_export_seconds) > 48 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA fleet Site {{ $labels.site }} has had no config export for over 48 hours"
+          description: "Every night each provisioned Box exports Home Assistant's configuration to its Site repo ha-fleet/site-<slug> and commits the file last-export, even when nothing else changed; the worker reads that commit's time into repo_status. Check whether the Box is online, the Box's History for config_export_failed and its reason, and on the Box `systemctl status fleet-config-export.timer fleet-config-export`. A Site whose address CrowdSec banned cannot push either: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>`. `homelab fleet mirror <slug> --check` prints the newest export Forgejo has. docs/architecture/ha-fleet.md, \"GitHub copies\"."
+      # mirror.alert-broken: the newest push mirror sync with no error of
+      # each fleet repo (repo_status.mirror_ok_at). A repo with no GitHub
+      # copy exports 0, so the second line makes it wait until the series
+      # is 24 hours old, as the spec asks; its 4-hour window rides out
+      # the 1 to 3 hours a Prometheus restart loses.
+      - alert: HAFleetRepoMirrorBroken
+        expr: |
+          time() - max by (repo) (ha_fleet_repo_mirror_ok_seconds) > 24 * 3600
+          and on (repo) max by (repo) (max_over_time(ha_fleet_repo_mirror_ok_seconds[4h] offset 24h))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA fleet repo {{ $labels.repo }} has had no good push to its GitHub copy for over 24 hours"
+          description: "Forgejo pushes every commit of each fleet repo (ha-fleet/fleet, viktor/fleet-boot and every ha-fleet/site-<slug>) to a private copy of the same name on github.com/ViktorBarzin. This repo has no copy, or its push mirror has had no sync without an error for 24 hours. `homelab fleet mirror --all --check` prints each repo's copy, last_update and last_error. `homelab fleet mirror <slug>`, or `homelab fleet mirror --all` for ha-fleet/fleet and viktor/fleet-boot, makes a missing copy and fixes a broken one. A 401 or 403 in last_error means GitHub refused the token in Vault secret/ha-fleet/_github: write a new one there first. docs/architecture/ha-fleet.md, \"GitHub copies\"."

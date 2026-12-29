@@ -404,12 +404,16 @@ func TestMapPhrasingsFindTheMapVerb(t *testing.T) {
 
 // ClickHouse netsec is the source of truth for questions about what devices
 // looked up or connected to (Viktor, 2026-11-11), so `homelab how` must send
-// those questions there first, ahead of Technitium's Postgres or Loki.
+// those questions there first, ahead of Technitium's Postgres or Loki. Since
+// ADR-0062 Technitium's Postgres log keeps only 14 days, so a question that
+// names that table must not land on `homelab k8s db` either.
 func TestHowRoutesTrafficAndDNSHistoryToNetsec(t *testing.T) {
 	for _, task := range []string{
 		"which device looked up a domain last month",
 		"dns lookups from the home lan",
 		"technitium query log history",
+		"query technitium dns_logs in postgres",
+		"dns lookups older than two weeks",
 		"traffic patterns over the last year",
 		"was this domain blocked for a client",
 	} {
@@ -420,6 +424,37 @@ func TestHowRoutesTrafficAndDNSHistoryToNetsec(t *testing.T) {
 				first = got[0].Use
 			}
 			t.Errorf("homelab how %q: first match is %s, want homelab netsec", task, first)
+		}
+	}
+}
+
+// docs.how: the service graph row answers blast-radius questions only
+// (TestHowRoutesBlastRadiusToDependents). Its first draft carried generic words
+// (down, outage, uses, restart, migrate) and took "my service is down" away
+// from the net check row.
+func TestServiceGraphRowLeavesGeneralQuestionsAlone(t *testing.T) {
+	const edges = "homelab edges --dependents"
+	pinned := []struct{ task, want string }{
+		{"my service is down", "homelab net check"},
+	}
+	for _, p := range pinned {
+		hits := matchCapabilities(capabilities(), p.task)
+		if len(hits) == 0 || !strings.Contains(hits[0].Use, p.want) {
+			got := "nothing"
+			if len(hits) > 0 {
+				got = hits[0].Use
+			}
+			t.Errorf("task %q -> %q, want %q", p.task, got, p.want)
+		}
+	}
+	for _, task := range []string{
+		"my service is down",
+		"restart a service",
+		"migrate a service to another node",
+	} {
+		hits := matchCapabilities(capabilities(), task)
+		if len(hits) > 0 && strings.Contains(hits[0].Use, edges) {
+			t.Errorf("task %q should not route to %q first", task, edges)
 		}
 	}
 }

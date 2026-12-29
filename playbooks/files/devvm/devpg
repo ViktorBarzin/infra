@@ -17,9 +17,18 @@
 # databases. `start` is idempotent: it reuses a running container of the same
 # name and image, and never replaces one, because another agent may be using
 # it. Containers are devpg-<user>-<name>, bound to 127.0.0.1 on a free port.
+#
+# `start` and `url` called from an agent conversation's scope (claude-<id> or
+# pi-<id>, made by agent-scope) add that scope to
+# $XDG_RUNTIME_DIR/devpg/<container>.owners. devpg-reaper removes the
+# container once every scope listed there has ended, so a database does not
+# outlive the agents that used it. One started from a person's pane lists no
+# scope and stays until `devpg stop`.
 set -euo pipefail
 
 DOCKER="${DEVPG_DOCKER:-docker}"
+CGROUP="${DEVPG_CGROUP:-/proc/$$/cgroup}"
+RUN_DIR="${DEVPG_RUN_DIR:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/devpg}"
 PASSWORD=dev
 
 die() { echo "devpg: $*" >&2; exit 1; }
@@ -41,6 +50,31 @@ check_name() {
 }
 
 container() { echo "devpg-${USER:-$(id -un)}-$1"; }
+
+# The caller's agent conversation scope as a cgroup path, cut below any child
+# cgroup (build-gate holds), or nothing outside a conversation.
+conversation_scope() {
+  local path part out=""
+  path=$(sed -n 's/^0:://p' "$CGROUP" 2>/dev/null) || return 0
+  local IFS=/
+  for part in $path; do
+    [[ -n "$part" ]] || continue
+    out="$out/$part"
+    if [[ "$part" =~ ^(claude|pi)-[0-9A-Za-z-]+\.scope$ ]]; then
+      echo "$out"; return
+    fi
+  done
+}
+
+# Adds the caller's conversation scope to the container's owners file.
+record_owner() { # container
+  local scope f
+  scope=$(conversation_scope)
+  [[ -n "$scope" ]] || return 0
+  f="$RUN_DIR/$1.owners"
+  mkdir -p "$RUN_DIR"
+  grep -qxF "$scope" "$f" 2>/dev/null || echo "$scope" >> "$f"
+}
 
 # Prints "true <image>" for a running container, nothing otherwise.
 state() { "$DOCKER" container inspect -f '{{.State.Running}} {{.Config.Image}}' "$1" 2>/dev/null || true; }
@@ -100,6 +134,7 @@ cmd_start() {
   if [[ "$st" == "true "* ]]; then
     [[ "${st#true }" == "$image" ]] \
       || die "$c already runs ${st#true }, not $image; stop it with 'devpg stop $name' or pick another name"
+    record_owner "$c"
     url "$c" "$(db_of "$c")"
     return
   fi
@@ -112,7 +147,10 @@ cmd_start() {
     args+=(--tmpfs "$d:rw,size=$size")
   done < <(ram_dirs "$image")
   args+=("$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off "${extra[@]}")
+  # A new container starts with a fresh owner list.
+  rm -f "$RUN_DIR/$c.owners"
   "$DOCKER" "${args[@]}" >/dev/null
+  record_owner "$c"
 
   # The entrypoint's first server listens on the socket only, so a TCP check
   # waits for the real one.
@@ -129,12 +167,15 @@ cmd_url() {
   local name="${1:-$(default_name)}"; check_name "$name"
   local c; c=$(container "$name")
   [[ "$(state "$c")" == "true "* ]] || die "$c is not running; 'devpg start $name' starts it"
+  record_owner "$c"
   url "$c" "$(db_of "$c")"
 }
 
 cmd_stop() {
   local name="${1:-$(default_name)}"; check_name "$name"
-  "$DOCKER" rm -f -v "$(container "$name")" >/dev/null
+  local c; c=$(container "$name")
+  "$DOCKER" rm -f -v "$c" >/dev/null
+  rm -f "$RUN_DIR/$c.owners"
 }
 
 cmd_list() {

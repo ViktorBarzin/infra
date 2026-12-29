@@ -32,7 +32,7 @@ locals {
   # (claude-agent-service only, no-tools mode; tripit ADR-0067) so the Deployment can run
   # real extraction for in-app reel-URL paste (#120) and booking share; the reel
   # route uses REEL_GEOCODER_PROVIDER=nominatim. MAIL_INGEST_ENABLED=false here
-  # (the ingest-plans CronJob overrides it to true).
+  # (the mail listener overrides it to true through local.mail_ingest_env).
   # AUTH_MODE=normal (tripit ADR-0028, #96): the backend authenticates ONLY its
   # own TripIt session (cookie or Bearer JWT) — the legacy Authentik OIDC-bearer
   # and forward-auth arms were removed once the Shell moved onto TripIt sessions
@@ -141,7 +141,7 @@ locals {
     # api.frankfurter.app now 301s here and the adapter does not follow redirects.
     FX_PROVIDER          = "frankfurter"
     FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1"
-    FARE_CDP_URL  = "http://chrome-service.chrome-service.svc.cluster.local:9222"
+    FARE_CDP_URL         = "http://chrome-service.chrome-service.svc.cluster.local:9222"
     # Live flight-Offer search (tripit ADR-0046): concrete flights (airline,
     # times, stops, price, fare brand, cabin/checked bag counts) scraped from
     # Momondo via the SHARED in-cluster FlareSolverr in ns servarr — the *arr
@@ -259,6 +259,7 @@ resource "kubernetes_namespace" "tripit" {
       # (chrome-service-ws-ingress) — the fare scrape (#18) drives the
       # shared browser on :9222.
       "chrome-service.viktorbarzin.me/client" = "true"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -324,7 +325,7 @@ resource "kubernetes_manifest" "external_secret" {
         { secretKey = "BUNDLE_TOKEN_SECRET", remoteRef = { key = "tripit", property = "BUNDLE_TOKEN_SECRET" } },
         { secretKey = "DOCUMENT_ENCRYPTION_KEY", remoteRef = { key = "tripit", property = "DOCUMENT_ENCRYPTION_KEY" } },
         { secretKey = "IMAP_PASSWORD", remoteRef = { key = "tripit", property = "IMAP_PASSWORD" } },
-        # spam@viktorbarzin.me password — used only by the ingest-plans CronJob
+        # spam@viktorbarzin.me password — used only by the mail listener
         # (forward-to-parse via the @viktorbarzin.me -> spam@ catch-all).
         { secretKey = "PLANS_IMAP_PASSWORD", remoteRef = { key = "tripit", property = "PLANS_IMAP_PASSWORD" } },
         # Proactive nudges (travel-agent merged into tripit): Slack bot token for
@@ -495,8 +496,8 @@ resource "kubernetes_deployment" "tripit" {
   }
 
   spec {
-    # Single leader: APScheduler-style reminders + the RWX document store want
-    # one writer. Recreate avoids two pods racing the same NFS volume.
+    # Single leader: the in-process sweeps (tripit ADR-0081) + the RWX document
+    # store want one writer. Recreate avoids two pods racing the same NFS volume.
     replicas = 1
     strategy {
       type = "Recreate"
@@ -589,6 +590,17 @@ resource "kubernetes_deployment" "tripit" {
             }
           }
 
+          # The reminders, flight poller, Watcher sync and Local sound
+          # auto-fill run in this process (tripit ADR-0081): when a commit
+          # here writes what they read, at the next reminder's fire_at, and at
+          # least every 30 min (reminders) or hour (the rest). Five CronJobs
+          # ran them, 144 pods a day, until 2026-12-28. Heartbeat:
+          # tripit_worker_last_success_timestamp_seconds, TripitWorkerStale.
+          env {
+            name  = "BACKGROUND_WORKERS"
+            value = "true"
+          }
+
           volume_mount {
             name       = "documents"
             mount_path = "/data/documents"
@@ -641,9 +653,10 @@ resource "kubernetes_deployment" "tripit" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,              # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image,      # CI_SETS_IMAGE: first-party image, deployed by its own CI
-      spec[0].template[0].spec[0].init_container[0].image, # CI_SETS_IMAGE: alembic-migrate, set with the app image
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].spec[0].init_container[0].image,                              # CI_SETS_IMAGE: alembic-migrate, set with the app image
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -657,10 +670,13 @@ resource "kubernetes_deployment" "tripit" {
 }
 
 # Realtime email trigger (#134): Dovecot IMAP IDLE wakes this dedicated worker,
-# which runs the SAME reconciliation as ingest-plans. Distinct labels are
-# load-bearing: service/tripit selects app=tripit and must never route HTTP to
-# this non-HTTP pod. Recreate keeps one listener; the PostgreSQL advisory lease
-# still serializes it against the repair CronJob.
+# which reconciles plans@ on each arrival. With BACKGROUND_WORKERS it also runs
+# the hourly plans@ repair and Mailbox link scan (tripit ADR-0081), which the
+# ingest-plans CronJob ran until 2026-12-28, and serves that pass's heartbeat
+# on METRICS_PORT. Distinct labels are load-bearing: service/tripit selects
+# app=tripit and must never route HTTP to this non-HTTP pod. Recreate keeps one
+# listener; the PostgreSQL advisory lease serializes it against a run by hand
+# (`python -m tripit_api ingest-mail`).
 resource "kubernetes_deployment" "mail_listener" {
   metadata {
     name      = "tripit-mail-listener"
@@ -687,6 +703,11 @@ resource "kubernetes_deployment" "mail_listener" {
     template {
       metadata {
         labels = local.mail_listener_labels
+        annotations = {
+          "prometheus.io/scrape" = "true"
+          "prometheus.io/path"   = "/metrics"
+          "prometheus.io/port"   = "9464"
+        }
       }
 
       spec {
@@ -724,6 +745,15 @@ resource "kubernetes_deployment" "mail_listener" {
               name  = env.key
               value = env.value
             }
+          }
+
+          env {
+            name  = "BACKGROUND_WORKERS"
+            value = "true"
+          }
+          env {
+            name  = "METRICS_PORT"
+            value = "9464"
           }
 
           # spam@ mailbox password; explicit env overrides the unrelated Gmail
@@ -770,8 +800,9 @@ resource "kubernetes_deployment" "mail_listener" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -786,88 +817,11 @@ resource "kubernetes_deployment" "mail_listener" {
 
 # Worker CronJobs share the app image + secret/env wiring. Defined via a map so
 # the jobs stay identical except for schedule, subcommand, and the suspend flag.
+# Only the nightly sweeps are here: run-reminders, poll-flights, watcher-sync,
+# ingest-plans and sound-autofill run inside the app and the mail listener
+# since 2026-12-28 (tripit ADR-0081).
 locals {
   cronjobs = {
-    # Hourly, which is the fastest tier flight_poller.py will actually spend a
-    # call on. The sweep decides per flight: hourly inside 24h of departure,
-    # two-hourly out to the 48h POLL_HORIZON, nothing beyond it. So the schedule
-    # is the carrier and the pacing in the code is the bill.
-    #
-    # An AeroDataBox call costs 2 units, not 1 — the adapter asks for
-    # withLocation and the position data is billed on top. Measured on the live
-    # plan counter 2026-09-04: 300 requests had spent all 600 units. A flight
-    # therefore costs 36 calls = 72 units end to end, so Viktor's measured rate
-    # (26 flights over the 12 months to 2026-09, peak 5 in a month) spends 360
-    # units in a peak month, 60% of the 600-unit BASIC plan, and only breaks past
-    # ~8 flights in one month. Sweeps with nothing due make no call at all, so
-    # idle weeks cost nothing. Polling every in-window flight on every run, which
-    # is what ran before, cost ~720 units for a single flight and hit 100% of the
-    # quota on 2026-09-04.
-    poll-flights = {
-      schedule  = "0 * * * *"
-      command   = ["python", "-m", "tripit_api", "poll-flights"]
-      suspend   = false
-      extra_env = {}
-    }
-    run-reminders = {
-      schedule  = "*/30 * * * *"
-      command   = ["python", "-m", "tripit_api", "run-reminders"]
-      suspend   = false
-      extra_env = {}
-    }
-    # Segment Watchers (tripit ADR-0059): re-send the iTIP invitation for every
-    # Watcher whose Segment moved or whose flight was delayed, and cancel the
-    # ones that are gone. Without this the feature only ever sends the FIRST
-    # invitation, and the promise in that mail ("if the flight changes, you will
-    # get an updated copy") is not kept.
-    #
-    # Every 15 minutes, matching run-reminders: a Watcher is typically someone
-    # collecting the traveller, so a delay reaches them in the same quarter-hour
-    # the poller sees it. Cost is bounded by the standing Watcher population
-    # rather than by traffic, and a sweep with nothing to say sends nothing --
-    # the worker compares a fingerprint of the rendered event, so an edit to a
-    # field the event does not carry is silent.
-    #
-    # SMTP_* and EMAIL_PROVIDER come from app_env, SMTP_PASSWORD from the
-    # tripit-secrets ES, exactly as the API's own send path uses them, so a
-    # correction leaves by the route the first invitation did.
-    watcher-sync = {
-      schedule  = "5 * * * *"
-      command   = ["python", "-m", "tripit_api", "watcher-sync"]
-      suspend   = false
-      extra_env = {}
-      # A sweep is seconds; bound it so a hung run cannot block later ones
-      # under concurrency_policy=Forbid (same reasoning as ingest-plans).
-      active_deadline_seconds = 600
-    }
-    # Forward-to-parse — the SOLE ingest channel: forward any booking
-    # confirmation to plans@viktorbarzin.me (which the @viktorbarzin.me catch-all
-    # delivers into the spam@ mailbox). The realtime listener is the normal
-    # trigger; this remains the independent 15-minute repair path. Both poll
-    # spam@ read-only, filtered by IMAP SEARCH to mail addressed To plans@, so only
-    # deliberate forwards are processed, not the rest of the catch-all junk. The
-    # sender is routed to a registered user (primary email or a verified linked
-    # address); mail from anyone else is ignored — there is no default-owner
-    # fallback. On a parsed/failed outcome the sender is emailed an "Added to
-    # trip" / "Couldn't import" notice (EMAIL_PROVIDER/SMTP_* from app_env;
-    # SMTP_PASSWORD via the tripit-secrets ES). IMAP_PASSWORD is overridden to
-    # spam@'s password via imap_pw_secret_key (secret/tripit PLANS_IMAP_PASSWORD),
-    # because env_from otherwise injects the Gmail app-password. (The old
-    # Gmail-scrape ingest-mail CronJob was removed 2026-06-05.) Since tripit
-    # ADR-0069 the same pass also scans each user's Mailbox links: IMAP accounts
-    # users connect in Settings, with their app passwords sealed in the
-    # mailbox_links table (decrypted with DOCUMENT_ENCRYPTION_KEY from
-    # tripit-secrets). That scan has a 300 s budget inside the 600 s deadline.
-    ingest-plans = {
-      schedule           = "20 * * * *"
-      command            = ["python", "-m", "tripit_api", "ingest-mail"]
-      suspend            = false
-      imap_pw_secret_key = "PLANS_IMAP_PASSWORD"
-      # A sweep is normally <90s; with concurrency_policy=Forbid a hung run would
-      # block every future sweep, so bound it (2026-07-15 ingest resilience).
-      active_deadline_seconds = 600
-      extra_env               = local.mail_ingest_env
-    }
     # Proactive nudges (travel-agent merged into tripit, beads code-muqi).
     # London-local schedules (timeZone honoured by K8s 1.27+). NUDGES_ENABLED
     # gates the workers. Delivery is PWA web-push ONLY — Slack nudge fan-out was
@@ -952,19 +906,6 @@ locals {
       suspend   = false
       extra_env = {}
     }
-    # Local sound auto-fill (tripit ADR-0075). Hourly: for each user's Auto-fill
-    # playlist, add songs when they are on a trip, 50 km or more from home, and
-    # have reached a place 25 km from the trip's earlier picks. Most runs read one
-    # Dawarich point and stop. A pick that runs is one Claude curation through
-    # claude-agent-service (about a minute) plus Spotify search, so the deadline
-    # leaves room for a slow curation (the curator's own timeout is 14 minutes).
-    sound-autofill = {
-      schedule                = "7 * * * *"
-      command                 = ["python", "-m", "tripit_api", "sound-autofill"]
-      suspend                 = false
-      active_deadline_seconds = 1800
-      extra_env               = {}
-    }
   }
 }
 
@@ -1046,23 +987,6 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
                 content {
                   name  = env.key
                   value = env.value
-                }
-              }
-
-              # Per-job IMAP_PASSWORD override from a secret key. An explicit env
-              # takes precedence over env_from, so a job that polls a different
-              # mailbox (ingest-plans -> spam@) gets its own password instead of
-              # the default IMAP_PASSWORD (vbarzin@gmail.com) from tripit-secrets.
-              dynamic "env" {
-                for_each = lookup(each.value, "imap_pw_secret_key", null) != null ? [1] : []
-                content {
-                  name = "IMAP_PASSWORD"
-                  value_from {
-                    secret_key_ref {
-                      name = "tripit-secrets"
-                      key  = each.value.imap_pw_secret_key
-                    }
-                  }
                 }
               }
 

@@ -8,6 +8,8 @@ Documentation=file:/usr/local/bin/devvm-session-stop
 # and leaves the result in /run/devvm-session-stop-%i/result.json.
 Type=oneshot
 User=%i
+# The user's own t3 CLI (`t3 install`), the release their server runs.
+Environment=PATH=/home/%i/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/devvm-session-stop /run/devvm-io-guard/stop-%i.json
 RuntimeDirectory=devvm-session-stop-%i
 RuntimeDirectoryPreserve=yes

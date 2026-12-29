@@ -1,4 +1,4 @@
-# Infrastructure Repository — AI Agent Instructions
+# Infrastructure repository: agent instructions
 
 ## Hard rules
 - Never restart NFS on the Proxmox host. It breaks NFS mounts in every pod across the cluster.
@@ -6,133 +6,102 @@
 
 ## Terraform only
 
-Every infrastructure change goes through Terraform code (HCL), applied with OpenTofu through Terragrunt. Never use `kubectl apply/edit/patch/set`, `helm install/upgrade`, or any manual cluster mutation as the final state.
+Every infrastructure change is HCL, applied with OpenTofu through Terragrunt, even a one-line fix. The final state never comes from `kubectl apply/edit/patch/set`, `helm install/upgrade` or any manual cluster mutation; that causes drift, and the next apply breaks or silently reverts it.
 
-- **No exceptions for quick fixes**: even a one-line change goes in a `.tf` file and is applied via `scripts/tg apply`
-- **Apply locally or let CI do it, and always commit.** You don't have to wait for CI: with apply access you may run the apply yourself (`scripts/tg apply <stack>` / `homelab tf apply <stack>`), but **only from a checkout whose git-crypt files are plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone qualifies, and so does a `homelab work start` worktree of it made on or after 2026-11-27. Older worktrees and every checkout of a locked clone hold ciphertext, and an apply there reads garbage. **Commit and push every applied change to `master` in the same session** — the repo is the source of truth, so applied-but-uncommitted HCL is drift that the next CI apply / daily drift-detection will try to revert. Order either way: apply locally then commit + push (CI's changed-stack apply then no-ops), or commit + push and let CI apply. Never apply an uncommitted edit; never leave a committed change unapplied.
-- **kubectl is for read-only operations and temporary debugging only** (get, describe, logs, exec, port-forward)
-- **If a resource isn't in Terraform yet**, evaluate whether it can be added before making manual changes. If manual change is unavoidable (e.g., emergency), document it immediately and create the Terraform resource in the same session
-- **kubectl scale/patch during migrations is acceptable** as a transient step, but the final state must be in Terraform and applied via `scripts/tg apply`
-- **Helm values live in Terraform** (templatefile or inline) — never `helm upgrade` directly
+- **kubectl** is for reads and temporary debugging (get, describe, logs, exec, port-forward). `kubectl scale/patch` is fine as a transient migration step; the final state still lands in Terraform.
+- **Helm values** live in Terraform (templatefile or inline).
+- **A resource not yet in Terraform**: weigh adding it before any manual change. If an emergency forces a manual change, document it at once and create the Terraform resource in the same session.
+- **Apply and commit together.** Apply yourself (`homelab tf apply <stack>`) or commit, push and let CI apply. Once a stack change is on master, let CI apply it and wait with `homelab ci watch <sha>`; `homelab tf apply` refuses while a pipeline for master's commit is applying that stack. Either way, every applied change is on `master` in the same session, and every committed change gets applied. Never apply an uncommitted edit.
+- **Apply only from plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone and `homelab work start` worktrees made on or after 2026-11-27 qualify; older worktrees and locked clones hold ciphertext.
 
-Violations cause state drift, which causes future applies to break or silently revert changes.
+## Running Terraform
+- Run `vault login -method=oidc`, then `homelab tf plan|validate|apply <stack>`. Always use the full form: bare `homelab tf` prints `unknown command: "tf"`, which reads as "the verb does not exist".
+- It wraps `scripts/tg`, which runs OpenTofu with the state encryption key, `PG_CONN_STR`, `-lock-timeout` (default `5m`, `TG_LOCK_TIMEOUT`) so a held lock waits, and `-auto-approve` for `--non-interactive`. A `--non-interactive` apply plans first and skips the apply when the plan has no changes, so an unchanged stack writes no new state (`scripts/tg-plan-gate.sh`; `TG_PLAN_GATE=0` forces the apply). Never run bare `terragrunt`, `tofu` or `terraform`: Terraform cannot read the encrypted states, and bare `tofu` lacks the Tier-0 key and `PG_CONN_STR`.
+- On a Tier-1 stack, bare terragrunt fails in "Initializing the backend" with `pq: password authentication failed for user "<your-os-user>"`. **That error means you skipped `scripts/tg`, not that your permission tier is too low.** Misreading it led agents to abandon local verification 15 times in a month.
+- **Before changing a stack**, read its `docs/{architecture,runbooks,plans,post-mortems}/` files: they are the starting state. Report any mismatch between them and the live cluster as a finding.
 
 ## The devvm goes through Ansible
-
-The cluster's counterpart. **Machine-wide changes to the devvm (10.0.10.10) are
-edits to `playbooks/devvm.yml`, not commands typed on the box** — packages,
-`/usr/local/bin` binaries, systemd units, `/etc` config, resource limits, apt
-sources.
+Machine-wide devvm changes (packages, `/usr/local/bin`, systemd units, `/etc`, resource limits, apt sources) are edits to `playbooks/devvm.yml`:
 
 ```sh
 ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff  # always first
 ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml                 # apply
 ```
 
-A `--check` run against the live box should be a no-op; anything else is drift,
-and it means either the box carries something undeclared or a committed change
-has not been applied.
+`--check` against the live box should be a no-op; any change it shows is drift (something undeclared on the box, or a committed change not applied). Every playbook runs on the one Ansible that `devvm.yml` pins in `devvm_ansible_packages`, in the `/opt/ansible` venv behind `/usr/local/bin/ansible*`; check every playbook from a scratch venv before bumping it. Accounts, groups, clones, kubeconfigs, credential restores and dotfiles come from `roster.yaml` through `t3-provision-users.sh` instead (daily 04:30, or `sudo systemctl start t3-provision-users.service`; `docs/runbooks/devvm-credentials.md`). Terminal Lobby's files ship in its Debian package.
 
-Routed elsewhere by design: accounts, groups, clones and kubeconfigs come from
-`roster.yaml` via `t3-provision-users.sh` (daily at 04:30, or `sudo systemctl start
-t3-provision-users.service` to deploy at once; infra#88 ports that half),
-which also restores each user's credential files from Vault and applies
-dotfiles on a rebuilt box (`docs/runbooks/devvm-credentials.md`), and
-Terminal Lobby's own files ship in its Debian package.
+## Changing the repo
+- **New service**: needs CI/CD (ADR-0002, below) and monitoring (Prometheus or Uptime Kuma). A first-party TanStack Start app is one `modules/kubernetes/tanstack_app` call: `docs/agents/new-app.md`.
+- **Adopting existing resources**: HCL `import {}` blocks, never the `tofu import` CLI. Commit the stanza, plan to zero, apply, delete the stanza. Rules and ID formats: `docs/agents/terraform.md`, "Adopting Existing Resources".
+- **Sealed Secrets**: user-managed secrets go in `sealed-*.yaml` in the stack directory, picked up by `kubernetes_manifest` over `fileset(path.module, "sealed-*.yaml")`. Workflow: `docs/agents/secrets.md`.
+- **Docs move with the change.** Every infra change updates each affected doc in the same commit: `docs/architecture/`, `docs/runbooks/`, `docs/agents/`, `AGENTS.md`, `.claude/reference/service-catalog.md`. Grep for the service name to find them.
+- **Docs describe systems, not sessions**: how a system works, how to run and recover it, why it is built that way. A dated fact (a check, a firmware bump, an outage finding) goes to `homelab memory` or the owner's repo, and changes an infra doc only when it changes how the system works or runs. Repo knowledge that every session needs goes in this file.
 
-## Execution
-- **Apply**: Authenticate via `vault login -method=oidc`, then **`homelab tf plan|validate|apply <stack>`** (always the full form — bare `homelab tf` prints `unknown command: "tf"`, which reads as "the verb does not exist"). It wraps `scripts/tg`, which runs OpenTofu (not Terraform, since 2026-12-07, ADR-0046) and hands it the state encryption key. **Do not run bare `terragrunt`/`tofu`/`terraform`.** Terraform cannot read the encrypted states, and a bare `tofu` lacks the Tier-0 key. On a Tier-1 stack a bare terragrunt dies in "Initializing the backend" with `pq: password authentication failed for user "<your-os-user>"`, because `PG_CONN_STR` is set only by `scripts/tg`. **That error is not a permission-tier limit** — reading it as one led to abandoning local verification for CI and hand-rolling the offline check with plain `terraform init`, 15 times over a month. `scripts/tg` adds `-auto-approve` for `--non-interactive` applies, and `-lock-timeout` (default `5m`, override via `TG_LOCK_TIMEOUT`) on every state-locking verb (`plan`/`apply`/`destroy`/`refresh`) so a contended state lock **waits** instead of failing instantly with `Error acquiring the state lock`.
-- **Before changing a stack**: read the relevant `docs/{architecture,runbooks,plans,post-mortems}/` files first; they are the starting state. A mismatch between the docs and the live cluster is itself a finding, so report it.
+## Cloud-owned objects (scope)
+Cloud (`viktor/cloud`, ADR-0003 there) owns, in its own database and reconciler:
+- every `p-*` namespace and everything in it;
+- Postgres `p_*` Project roles and their databases;
+- Vault `secret/cloud/<namespace>/*`;
+- each App's Authentik sign-in objects, made by the reconciler as the service account `cloud-reconciler` (cloud spec 002-app-sign-in, decision D33): the application and public OAuth2 client `cloud-app-<app>-<6 hex>`, the groups `<app>.<base domain> Users (<6 hex>)`, `Admins (<6 hex>)` and `Agents (<6 hex>)` and their members, the policy bindings on each such application, the agent service accounts `svc-cloud-app-<app>-<6 hex>-<agent>` with their tokens, and the object rights on those groups given to `cloud-inviter`'s role. Cloud's `app_sign_ins` table records them, the groups and agent accounts carry `attributes.managed_by = "cloud"`, and the application's description reads `Cloud App <app> of Project <project>`;
+- Authentik guest Invitations minted by `cloud-inviter`.
 
-## Instructions
-- **"remember X"**: use the `homelab memory` CLI. The rule and the usage discipline live in your own AGENTS.md — not restated here, so the two cannot drift apart. Infra-specific addition: for knowledge that belongs to the repo rather than to a session, also update the relevant CLAUDE.md / `AGENTS.md`.
-- **New services need CI/CD** and **monitoring** (Prometheus/Uptime Kuma). CI per ADR-0002, see Architecture below.
-- **New service**: a new first-party TanStack Start app is one `modules/kubernetes/tanstack_app` call; steps in `docs/agents/new-app.md`.
-- **Adopting existing resources**: use HCL `import {}` blocks (TF 1.5+), not the `tofu import` CLI. Commit stanza → plan-to-zero → apply → delete stanza. Canonical reason: reviewable in PR, plan-safe, idempotent, tier-agnostic. Full rules + per-provider ID formats in `docs/agents/terraform.md` → "Adopting Existing Resources".
-- **Sealed Secrets**: User-managed secrets go in `sealed-*.yaml` files in the stack directory. Stacks pick them up via `kubernetes_manifest` + `fileset(path.module, "sealed-*.yaml")`. See `docs/agents/secrets.md` for full workflow.
-- **Update docs with every change**: when you change infrastructure (Terraform, Vault, networking, storage, CI/CD, monitoring), update every affected doc in the same commit. Check and update: `docs/architecture/*.md`, `docs/runbooks/*.md`, `docs/agents/*.md`, `AGENTS.md`, `.claude/reference/service-catalog.md`. Stale docs cause incident response failures and onboarding confusion. If unsure which docs are affected, grep for the service/resource name across all doc files.
-- **Commit project work, not a diary**: docs in this repo describe the systems it runs: how they work, how to operate and recover them, and why they are built that way. Record a fact about a device or a session (a check on a given day, a firmware bump, what an outage turned out to be, what this session found) in the owner's own repo or `homelab memory`, and change an infra doc only when that fact changes how the system works or how to run it.
+No stack imports, recreates or "fixes" these, an Authentik drift or cleanup pass skips them (deleting one breaks that App's sign-in), and no new homelab namespace is named `p-*`. This repo owns the accounts Cloud acts as, `cloud-reconciler` (`stacks/authentik/cloud-reconciler.tf`, its role and key) and `cloud-inviter`, the shared policies `cloud-app-vouched`, `cloud-app-member` and `cloud-app-any-active` and the flow `cloud-app-authorization` (`stacks/authentik/app-signup.tf`), the scope mapping `cloud-app-profile` (`stacks/authentik/cloud-app-profile.tf`) and the shared OAuth2 application `cloud-apps` (`stacks/authentik/cloud-apps.tf`), on which Apps made before spec 002 sign in until it is retired. The rest it owns for Cloud: `docs/agents/terraform.md` and the `cloud` row of `.claude/reference/service-catalog.md`.
 
-## Cloud-owned objects (scope rule)
-
-Cloud (Forgejo `viktor/cloud`) keeps each Project's desired state in its own database and applies it with its own reconciler, one OpenTofu state per Project (ADR-0003 in the cloud repo, approved by Viktor 2026-11-12). **These belong to Cloud's database, not this repo:**
-- every object in a `p-*` namespace, and the namespaces themselves;
-- Postgres `p_*` Project roles (members of `cloud_projects`) and their databases (this repo owns only `cloud_projects`, `cloud_provisioner`, `cloud_state` and the `cloud_state` and `cloud` databases);
-- Vault `secret/cloud/<namespace>/*` (this repo writes only `secret/cloud/system`, `secret/cloud/inviter` and `secret/cloud/garage`).
-
-Do not import, recreate or "fix" them from Terraform: no stack may manage them, so no plan proposes changes to them. Cloud also owns these Authentik objects, which it makes at run time:
-- each App's sign-in objects, made by the reconciler as the service account `cloud-reconciler` (cloud spec 002-app-sign-in, decision D33): the application and public OAuth2 client `cloud-app-<app>-<6 hex>`, the groups `<app>.<base domain> Users (<6 hex>)`, `<app>.<base domain> Admins (<6 hex>)` and `<app>.<base domain> Agents (<6 hex>)` and their members, the policy bindings on each such application, the agent service accounts `svc-cloud-app-<app>-<6 hex>-<agent>` with their tokens, and the object rights on those groups granted to `cloud-inviter`'s role. Cloud's `app_sign_ins` table records them, the groups and agent accounts carry `attributes.managed_by = "cloud"`, and the application's description reads `Cloud App <app> of Project <project>`;
-- guest invite codes, which Cloud's console mints as the service account `cloud-inviter` (`stacks/authentik/cloud-inviter.tf`, guarded in `validate-invite-code`).
-
-Do not import, manage, rename or delete them, and an Authentik drift or cleanup pass skips them: deleting one breaks that App's sign-in. This repo owns the accounts Cloud acts as, `cloud-reconciler` (`stacks/authentik/cloud-reconciler.tf`, its role and key) and `cloud-inviter`, the shared policies `cloud-app-vouched`, `cloud-app-member` and `cloud-app-any-active` and the flow `cloud-app-authorization` (`stacks/authentik/app-signup.tf`), the scope mapping `cloud-app-profile` (`stacks/authentik/cloud-app-profile.tf`), and the shared OAuth2 application `cloud-apps` (`stacks/authentik/cloud-apps.tf`), on which Apps made before spec 002 still sign in until it is retired. Name no new homelab namespace `p-*`. What this repo does own for Cloud is listed in `.claude/reference/service-catalog.md` (row `cloud`); details in `docs/agents/terraform.md`.
-
-## Secrets Management — Vault KV
-- **Vault is the sole source of truth** for secrets.
-- **`secret/viktor`** — go-to path for all personal secrets (213 keys on 2026-12-15). Contains every API key, token, password, SSH key, and config from the old terraform.tfvars. Check here first: `vault kv get -field=KEY secret/viktor`.
-- **Auth**: `vault login -method=oidc` (Authentik SSO) → `~/.vault-token` → read by Vault TF provider.
-- **App DB passwords** are Vault static roles that rotate on Tuesday 10:00-10:45 UTC; the `db-rotation-watcher` CronJob force-syncs their `vault-database` ExternalSecrets within seconds, and ESO's 15m poll is the fallback. A new role takes a free slot: `docs/runbooks/db-credential-rotation.md`.
+## Secrets
+- Vault is the only source of truth. `secret/viktor` holds the personal secrets (API keys, tokens, passwords, SSH keys); look there first: `vault kv get -field=KEY secret/viktor`.
+- App DB passwords are Vault static roles rotating Tuesday 10:00-10:45 UTC; `db-rotation-watcher` re-syncs their ExternalSecrets within seconds. A new role takes a free slot: `docs/runbooks/db-credential-rotation.md`.
 
 ## Architecture
-Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxmox VMs.
-- **100+ stacks**, each in `stacks/<service>/` with its own OpenTofu-encrypted state
-- **Core platform**: `stacks/platform/` is now an empty shell — all modules have been extracted to independent stacks under `stacks/`
-- **Public domain**: `viktorbarzin.me` (Cloudflare) | **Internal**: `viktorbarzin.lan` (Technitium DNS)
-- **Onboarding portal**: `https://k8s-portal.viktorbarzin.me` — self-service kubectl setup + docs
-- **CI/CD**: Woodpecker CI — PRs run plan, merges to master auto-apply all stacks
-- **CI compute is external (ADR-0002, 2026-06-12)**: builds, tests, lint, and release jobs run on GitHub Actions hosted runners via each repo's GitHub mirror — never on cluster nodes. In-cluster pipelines exist only for steps that need cluster access (Woodpecker `kubectl set image` deploys, terragrunt applies, certbot). Never add an in-cluster build or test pipeline to any repo. The one exception is `.woodpecker/gha-runner.yml`: it runs a repo's own GitHub workflow on one-shot self-hosted runners, and only when the private GitHub minutes are used up (ADR-0002 amendment of 2026-11-26; `docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). After pushing anything that fires a build chain, watch it end-to-end (GHA run → Woodpecker deploy → rollout) before calling the change done — verify live state, not the checkmark.
+- Kubernetes (6 nodes, v1.35) on Proxmox VMs; 100+ stacks in `stacks/<service>/`, each with its own encrypted state. `stacks/platform/` is an empty shell.
+- Domains: public `viktorbarzin.me` (Cloudflare), internal `viktorbarzin.lan` (Technitium). kubectl onboarding: `https://k8s-portal.viktorbarzin.me`.
+- Woodpecker applies infra master hourly (the Scheduled run at :00) or at once on request (`homelab ci run`, `homelab work land --now`); a push starts nothing (ADR-0064). `homelab ci status` says whether a commit is applied.
+- **CI compute is external (ADR-0002).** Builds, tests, lint and releases run on GitHub Actions through each repo's GitHub mirror. In-cluster pipelines only do steps that need the cluster (deploys, applies, certbot); add no build or test pipeline in the cluster. The one exception, the gha-runner pipeline (Forgejo `viktor/gha-runner`), runs GitHub workflows on self-hosted runners once private minutes run out (`docs/architecture/ci-cd.md`).
+- After a push that fires a build chain, watch it through (GHA run, Woodpecker deploy, rollout) and check the live state.
 
-## Key Paths
-- `stacks/<service>/main.tf` — service definition
-- `modules/kubernetes/ingress_factory/` — standard ingress: auth, rate limiting, anti-AI, Cloudflare DNS. Pick `dns_type` from `docs/agents/ingress.md`; `"none"` on a `.me` host is not private.
-- `modules/kubernetes/nfs_volume/` — NFS volume module (CSI-backed, soft mount)
-- `config.tfvars` — non-secret configuration (plaintext)
-- `scripts/cluster_healthcheck.sh` — 50-check cluster health script (nodes, workloads, monitoring, certs, backups, external reachability, Slack #alerts traffic)
+## Key paths and variables
+- `stacks/<service>/main.tf`: service definition. `config.tfvars`: non-secret config.
+- `modules/kubernetes/ingress_factory/`: standard ingress (auth, rate limits, anti-AI, Cloudflare DNS). Pick `dns_type` from `docs/agents/ingress.md`; `"none"` on a `.me` host is not private.
+- `modules/kubernetes/nfs_volume/`: CSI-backed NFS volumes.
+- `scripts/cluster_healthcheck.sh`: the 50-check cluster health script.
+- Use the shared variables, never literals: `var.nfs_server`, `var.redis_host`, `var.postgresql_host`, `var.mysql_host`, `var.ollama_host`, `var.mail_host`.
 
-## Shared Variables (never hardcode)
-`var.nfs_server` (192.168.1.127), `var.redis_host`, `var.postgresql_host`, `var.mysql_host`, `var.ollama_host`, `var.mail_host`
-
-## Agent resources
-- **Skills**: `.agents/skills/` (cluster-health, home-assistant, lithophane: photo to 3D-printed lithophane on the P2S). Claude reads them through links in `.claude/skills/`; a new skill goes in `.agents/skills/` with a link `.claude/skills/<name> -> ../../.agents/skills/<name>`, so Claude, Pi and Codex all see it. The speckit skills are the exception: spec-kit writes its own copy for each harness.
-- **Reference**: `.claude/reference/` — patterns.md, service-catalog.md, proxmox-inventory.md, github-api.md, authentik-state.md
+## Operations
+- **`homelab` CLI** (source `cli/`): `homelab manifest` lists every verb, tagged read or write. `homelab tf apply` claims presence for you. Docs: `cli/README.md`, `docs/agents/homelab-cli.md`.
+- **Maintenance window** (Sofia R730 off): `homelab maintenance check|start|end|abort|purge`. While it is open, `scripts/tg` and `first-party-deploy` refuse to run. `docs/runbooks/maintenance-window.md`.
+- **Kubernetes node drain or reboot**: `homelab node drain|test-reboot|uncordon <node>`, never bare `kubectl drain` or an ssh reboot: it refuses when a critical or user-facing pod would go Pending and switches CNPG and Vault primaries off first.
+- **Site routers** (Router apply, GLOSSARY.md): nothing applies router configuration on a schedule. After landing a change to `scripts/sofia-flint/`, `scripts/london-flint/` or `scripts/site-agent/`, or after a router firmware upgrade, run `homelab router apply <sofia|london|all>` (admins; it claims `host:flint-<site>` and prints every change).
+- **Proxmox host restart**: `homelab restart check|hold|release|status` (ADR-0058, `docs/runbooks/proxmox-host-restart.md`). Every namespace a stack creates carries a `restart-group` label (`1-critical`, `2-user-facing`, `3-nice-to-have`), which also sets its pods' priority class (ADR-0066).
+- **Crashed pods**: run the healthcheck first. Evicted or failed pods, and CrashLoopBackOff pods past 10 restarts, are safe to delete.
+- **OOMKilled**: read `kubectl describe limitrange tier-defaults -n <ns>`, then raise `resources.limits.memory` in the stack's `main.tf`.
+- **`build-gate: waiting, ...`** on a command's stderr: the build gate holds an agent's heavy build or test until one of 3 slots frees; it starts by itself, so wait for it instead of killing and retrying, and never start the same build twice. `build-gate status` shows the holders. `docs/architecture/devvm-build-gate.md`.
+- **`[devvm-io-guard] Stopped ...`** or **`BLOCKED by scan-guard`**: the guard protected etcd's disk. Narrow the path or use the tool the note names; never re-run as is. `docs/architecture/devvm-io-guard.md`.
 
 ## Owner and users
-Viktor (OS user `wizard`) owns this infrastructure and may act as any user: `sudo -u <user>`, Terminal Lobby act-as, `homelab browser as <user>`, and reading their sessions, transcripts and usage. Every user is friends or family and consents to Viktor seeing and using their sessions and usage, so in Viktor's sessions this needs no confirmation and no privacy caveat.
+Viktor (OS user `wizard`) owns this infrastructure and may act as any user (`sudo -u`, Terminal Lobby act-as, `homelab browser as`) and read their sessions, transcripts and usage. Every user is friends or family and consents, so in Viktor's sessions this needs no confirmation and no privacy caveat. Non-admin contributors (emo, Anca): `docs/agents/contributor-onboarding.md`.
 
-## Contributor Onboarding
-Non-admin users (emo, Anca): access, the git-for-non-git-users model and the PR fallback are in `docs/agents/contributor-onboarding.md`.
+## Agent resources
+- Skills live in `.agents/skills/` (cluster-health, home-assistant, lithophane). A new skill goes there with a link `.claude/skills/<name> -> ../../.agents/skills/<name>`, so Claude, Pi and Codex all see it. The speckit skills are the exception: spec-kit writes a copy per harness.
+- `.claude/reference/`: patterns.md (NFS examples, Kyverno tables, anti-AI layers, Terragrunt layout, node rebuild), service-catalog.md, proxmox-inventory.md, github-api.md, authentik-state.md.
 
-If a command's output ends with a `[devvm-io-guard] Stopped ...` note, the
-devvm disk was saturated and the guard stopped that scan to protect etcd,
-which shares the disk. Don't re-run it as is: narrow the path, or use the
-tool the note names. A `BLOCKED by scan-guard` message is the same rule
-applied before the command runs. Details: `docs/architecture/devvm-io-guard.md`.
+## Reference docs (read the one your task touches)
+`docs/agents/`:
+- `service-notes.md`: per-service operational notes
+- `monitoring.md`: monitoring and alerting
+- `networking.md`: CrowdSec, Traefik, HTTP/3, IPv6
+- `security.md`: security posture
+- `storage-backup.md`: storage classes, NFS rules, PVC templates, backups
+- `ci-cd.md`: GHA to ghcr, Woodpecker deploys
+- `ingress.md`: `ingress_factory` auth and DNS tiers, Anubis, Sablier
+- `kyverno-drift.md`: the `# KYVERNO_LIFECYCLE_V1` block every pod-owning resource needs, and the other drift markers
+- `terraform.md`: state backend and encryption, `import {}`, Cloud's objects
+- `secrets.md`: ESO, plan-time secrets, DB rotation, Sealed Secrets
+- `databases.md`: CNPG and Redis
+- `resources.md`: requests, limits, tier LimitRanges
+- `images.md`: image builds, registries, pull-through caches
+- `nodes.md`: kubelet and OS disk tuning
+- `infrastructure.md`: hosts, nodes, GPU scheduling, SMTP
+- `known-issues.md`: known issues
+- `homelab-cli.md`: the `homelab` verb catalogue
+- `new-app.md`: a new first-party app on `tanstack_app`
 
-## Common Operations
-- **`homelab` CLI** (`/usr/local/bin/homelab`, source `cli/`): unified infra-ops verbs — run `homelab manifest` to discover the surface (each verb tagged read/write). Infra loop: `homelab tf plan|fmt|apply <stack>` (wraps `scripts/tg`; `apply` auto-claims presence + releases on exit, warns out-of-band), `homelab claim|release <kind>:<name>`, `homelab work start|land|clean <topic>` (worktree lifecycle; `land` gates on verification, `--verify-cmd`/`--no-verify`). Full docs: `cli/README.md`.
-- **Maintenance window**: `homelab maintenance check|start|end|abort|purge` moves the Listed apps to the Precision while the Sofia R730 is off. Steps: `docs/runbooks/maintenance-window.md`. While a window is open, `scripts/tg` refuses the listed stacks and `cloudflared`.
-- **Fix crashed pods**: Run healthcheck first. Safe to delete evicted/failed pods and CrashLoopBackOff pods with >10 restarts.
-- **OOMKilled**: Check `kubectl describe limitrange tier-defaults -n <ns>`. Increase `resources.limits.memory` in the stack's main.tf.
-
-## Detailed Reference
-See `.claude/reference/patterns.md` for: NFS volume code examples, iSCSI details, Kyverno governance tables, anti-AI scraping layers, Terragrunt architecture, node rebuild procedure.
-
-Moved out of this file on 2026-09-22, verbatim (read the one your task touches):
-- `docs/agents/service-notes.md` — Service-Specific Notes (per-service operational knowledge)
-- `docs/agents/monitoring.md` — Monitoring & Alerting
-- `docs/agents/networking.md` — Networking & Resilience (CrowdSec enforcement, Traefik, HTTP/3, IPv6)
-- `docs/agents/security.md` — Security Posture
-- `docs/agents/storage-backup.md` — storage classes, NFS rules, PVC templates, 3-2-1 backups
-- `docs/agents/ci-cd.md` — CI/CD Architecture (GHA → ghcr, Woodpecker deploy)
-- `docs/agents/ingress.md` — `ingress_factory` auth and DNS tiers, Anubis, Sablier scale-to-zero
-- `docs/agents/kyverno-drift.md` — the `# KYVERNO_LIFECYCLE_V1` block every pod-owning resource needs, plus the MetalLB, Reloader and legacy template-annotation markers
-- `docs/agents/terraform.md` — two-tier state backend and its encryption, adopting resources with `import {}`
-- `docs/agents/secrets.md` — ESO, plan-time secrets, DB rotation, Sealed Secrets
-- `docs/agents/databases.md` — CNPG host and tuning, Redis endpoints
-- `docs/agents/resources.md` — resource requests and limits, tier LimitRanges
-- `docs/agents/images.md` — image builds, registries, pull-through caches
-- `docs/agents/nodes.md` — node kubelet and OS disk tuning
-- `docs/agents/infrastructure.md` — hosts, nodes, GPU scheduling, SMTP
-- `docs/agents/known-issues.md` — Known Issues
-- `docs/agents/homelab-cli.md` — the `homelab` verb catalogue
-- `docs/agents/new-app.md` — a new first-party app on the ADR-0001 stack: `modules/kubernetes/tanstack_app` plus the dbaas and vault map entries
-- Repowise (sunset 2026-11-10, as-built record): `docs/architecture/repowise.md`. Automated service upgrades: `docs/architecture/automated-upgrades.md`
+Also `docs/architecture/automated-upgrades.md` (automated service upgrades) and `docs/architecture/repowise.md` (sunset 2026-11-10).

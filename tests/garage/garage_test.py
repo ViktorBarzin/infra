@@ -38,6 +38,10 @@ GARAGE = f"garage-test-{SUFFIX}"
 PGW = f"garage-test-pgw-{SUFFIX}"
 UID = f"{os.getuid()}:{os.getgid()}"
 BUCKET = "p-demo-files-0123456789"
+# A bucket synced without dated history (NO_HISTORY_BUCKETS), like the WAL
+# archive pg-cluster-v18-wal: its objects never change, and what its owner
+# deletes is meant to go.
+NO_HISTORY = "pg-demo-wal"
 
 
 def docker(*args, check=True, capture=True):
@@ -160,6 +164,7 @@ class Garage(unittest.TestCase):
             "run", "--rm", "--network", NET, "--user", UID, "--entrypoint", "/bin/sh",
             "-e", "BACKUP_ROOT=/backup", "-e", "KEEP=7", "-e", f"BACKUP_DATE={date}",
             "-e", f"PUSHGATEWAY=http://{PGW}:9091", "-e", "HOME=/tmp",
+            "-e", f"NO_HISTORY_BUCKETS={NO_HISTORY}",
             "-v", f"{STACK}/files:/scripts:ro", "-v", f"{self.tmp}/work:/work:ro",
             "-v", f"{self.tmp}/backup:/backup",
             RCLONE_IMAGE, "/scripts/backup_sync.sh", check=False,
@@ -270,6 +275,88 @@ class Garage(unittest.TestCase):
         info = self.api("GET", f"/v2/GetKeyInfo?id={keys[0]['id']}")
         self.assertEqual({(x["permissions"].get("read"), x["permissions"].get("write")) for x in info["buckets"]}, {(True, False)})
 
+    def test_4b_no_history_bucket(self):
+        b = self.api("POST", "/v2/CreateBucket", {"globalAlias": NO_HISTORY})
+        env = self.app_key(b["id"], "app:" + NO_HISTORY)
+        self.put(env, NO_HISTORY, "wals/000001", "w1")
+        self.put(env, NO_HISTORY, "base/b1", "b1")
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read("current", NO_HISTORY, "wals", "000001"), "w1")
+
+        # Retention deletes the old base and its WAL; a new base arrives.
+        self.rclone(env, "deletefile", f"g:{NO_HISTORY}/wals/000001")
+        self.rclone(env, "deletefile", f"g:{NO_HISTORY}/base/b1")
+        self.put(env, NO_HISTORY, "base/b2", "b2")
+        time.sleep(1)
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read("current", NO_HISTORY, "base", "b2"), "b2")
+        self.assertFalse(self.exists("current", NO_HISTORY, "wals", "000001"))
+        self.assertFalse(self.exists("current", NO_HISTORY, "base", "b1"))
+        self.assertFalse(self.exists("2026-01-02", NO_HISTORY))
+        self.assertFalse(self.exists(".staging"))
+
+    def test_4c_bucket_size_metrics(self):
+        """garage_bucket_bytes and garage_bucket_quota_bytes per bucket, for the
+        WAL archive's quota alert (PGWalArchiveBucketNearQuota)."""
+        info = self.api("GET", f"/v2/GetBucketInfo?globalAlias={NO_HISTORY}")
+        self.api("POST", f"/v2/UpdateBucket?id={info['id']}", {"quotas": {"maxSize": 10 * 1024 * 1024, "maxObjects": None}})
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with urllib.request.urlopen(self.pgw + "/metrics", timeout=5) as resp:
+            text = resp.read().decode()
+        def series(name, bucket):
+            m = re.search(r'^%s\{[^}]*bucket="%s"[^}]*job="garage-backup"[^}]*\} (\S+)$' % (name, re.escape(bucket)), text, re.M)
+            self.assertIsNotNone(m, f"{name}{{bucket={bucket}}} not pushed")
+            return float(m.group(1))
+        self.assertEqual(series("garage_bucket_quota_bytes", NO_HISTORY), 10 * 1024 * 1024)
+        self.assertGreater(series("garage_bucket_bytes", NO_HISTORY), 0)
+        self.assertGreater(series("garage_bucket_objects", NO_HISTORY), 0)
+        # A bucket without a size quota reports 0, not a missing series.
+        self.assertEqual(series("garage_bucket_quota_bytes", BUCKET), 0)
+
+    def test_9_image_inventory(self):
+        bucket = "wrongmove"
+        b = self.api("POST", "/v2/CreateBucket", {"globalAlias": bucket})
+        env = self.app_key(b["id"], "app:images")
+        a, bkey, c = ("images/" + key * 64 for key in "abc")
+        self.put(env, bucket, a, "same")
+        self.put(env, bucket, bkey, "kept")
+        self.put(env, bucket, c, "gone")
+        self.put(env, bucket, "other/object", "normal")
+        first = self.night("2026-02-02")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.put(env, bucket, a, "edit")
+        self.rclone(env, "deletefile", f"g:{bucket}/{c}")
+        second = self.night("2026-02-03")
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn("image delta: copy=1 move=1 reuse=1", second.stdout)
+        self.assertEqual(self.read("current", bucket, a), "edit")
+        self.assertEqual(self.read("current", bucket, bkey), "kept")
+        self.assertEqual(self.read("current", bucket, "other/object"), "normal")
+        self.assertEqual(self.read("2026-02-03", bucket, a), "same")
+        self.assertEqual(self.read("2026-02-03", bucket, c), "gone")
+        self.assertFalse(self.exists("current", bucket, c))
+        os.unlink(os.path.join(self.tmp, "backup", "current", bucket, bkey))
+        third = self.night("2026-02-03")
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertIn("image delta: copy=1 move=0 reuse=1", third.stdout)
+        self.assertEqual(self.read("current", bucket, bkey), "kept")
+        self.assertEqual(self.read("2026-02-03", bucket, a), "same")
+        # The receipt after a copy holds the copied files' own stamps (the
+        # share is not listed again), so an unchanged night reuses them all.
+        fourth = self.night("2026-02-04")
+        self.assertEqual(fourth.returncode, 0, fourth.stderr)
+        self.assertIn("image delta: copy=0 move=0 reuse=2", fourth.stdout)
+        # A stamp from the receipt must still match the share: a file
+        # touched on the share since is copied again.
+        os.utime(os.path.join(self.tmp, "backup", "current", bucket, a), (1, 1))
+        fifth = self.night("2026-02-05")
+        self.assertEqual(fifth.returncode, 0, fifth.stderr)
+        self.assertIn("image delta: copy=1 move=0 reuse=1", fifth.stdout)
+        self.assertEqual(self.read("current", bucket, a), "edit")
+
     def test_5_deleted_bucket_ages_out(self):
         b = self.api("POST", "/v2/CreateBucket", {"globalAlias": "p-gone-files"})
         env = self.app_key(b["id"], "cloud:gone/files")
@@ -311,7 +398,7 @@ class Garage(unittest.TestCase):
         key_id, secret = "GK" + secrets.token_hex(12), secrets.token_hex(32)
         conf = os.path.join(self.tmp, "app_buckets.json")
         with open(conf, "w") as f:
-            json.dump({"app-test": {"quota_bytes": 1000}}, f)
+            json.dump({"app-test": {"quota_bytes": 1000, "abort_incomplete_upload_days": 1}}, f)
         env_file = os.path.join(self.tmp, "app-keys.env")
         fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -331,6 +418,11 @@ class Garage(unittest.TestCase):
         self.assertNotIn(secret, r.stdout + r.stderr)
         info = self.api("GET", "/v2/GetBucketInfo?globalAlias=app-test")
         self.assertEqual(info["quotas"], {"maxSize": 1000, "maxObjects": None})
+        # The admin API answers the rule in the same JSON shape the script sends.
+        self.assertEqual(
+            info["lifecycleRules"],
+            [{"ID": "abort-incomplete-multipart-uploads", "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}],
+        )
         self.assertEqual(
             [(k["accessKeyId"], k["name"], k["permissions"]) for k in info["keys"]],
             [(key_id, "app:app-test", {"read": True, "write": True, "owner": False})],

@@ -717,6 +717,7 @@ resource "kubernetes_deployment" "anubis" {
     # local.labels still seeds them on create, and spec.selector.match_labels is
     # a separate attribute, so pod selection is unaffected.
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       metadata[0].annotations,
       metadata[0].labels,

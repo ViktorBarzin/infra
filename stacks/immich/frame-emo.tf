@@ -98,7 +98,7 @@ resource "kubernetes_deployment" "immich-frame-emo" {
         container {
           # immich_v3: upstream compat tag for Immich v3 — see frame.tf for the
           # full story; repin to a versioned tag once upstream releases v3 support.
-          image = "ghcr.io/immichframe/immichframe:v1.0.40.0"
+          image = "ghcr.io/immichframe/immichframe:v1.0.41.0"
           # Always-pull: nodes had a STALE cached immich_v3 (pre-v1.0.34,
           # before Immich-v3 album loading was fixed) and IfNotPresent kept
           # reusing it, breaking ExcludedAlbums. Force a fresh pull.
@@ -155,7 +155,8 @@ resource "kubernetes_deployment" "immich-frame-emo" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -194,9 +195,8 @@ module "ingress_emo" {
   # auth = "none": kiosk WebView, no user auth by design; gated by the home-lans-only ipAllowList instead.
   auth     = "none"
   dns_type = "internal"
-  # Ordering rationale in frame.tf / the middleware definition: error-pages-403
-  # only intercepts what is downstream of it, so it must precede the allowlist.
-  extra_middlewares = ["traefik-error-pages-403@kubernetescrd", "traefik-home-lans-only@kubernetescrd"]
+  # The network-block Error page comes from the entrypoint plugin, as in frame.tf.
+  extra_middlewares = ["traefik-home-lans-only@kubernetescrd"]
   # Not externally reachable — explicit opt-out so external-monitor-sync
   # drops the old [External] monitor instead of default-opting it back in.
   external_monitor = false

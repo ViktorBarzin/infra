@@ -1,0 +1,227 @@
+groups:
+  - name: Immich Smart Search
+    rules:
+      # Context (smart) search latency. The vchord clip_index must stay
+      # resident in PG shared_buffers; if it decays out of cache an ANN
+      # probe pays a ~1.8s cold storage read vs ~4ms warm. Since 2026-08-16
+      # ONE CronJob does both: immich-search-probe (immich ns, every 4 hours
+      # since 2026-12-27) prewarms the index, then measures a representative
+      # ANN query and pushes these gauges to the Pushgateway. A gauge holds its
+      # value until the next run, so a slow or cold reading fires 15 minutes
+      # after the run and stays until a better one. The CLIP model is kept
+      # resident by the clip-keepalive sidecar of immich-machine-learning.
+      # keep_firing_for: probe latency straddles the 1s line while the
+      # clip_index is partially evicted — 6 fire/resolve pairs in 7 days for
+      # one cache-cold episode (measured 2026-08-10).
+      - alert: ImmichSmartSearchSlow
+        # Threshold moved 1s -> 3s on 2026-09-06, because the series changed
+        # meaning. db_seconds now times Immich's REAL searchSmart query
+        # (asset join, owner filter, and the asset.id tiebreaker that makes the
+        # vchordrq index unusable) instead of a bare indexed ANN scan nobody
+        # issues. Measured baseline on the largest library: 834-1088 ms over 10
+        # samples, median 971 ms. A 1s threshold against that would fire
+        # permanently. 3s leaves headroom over the normal range while still
+        # catching the cold-TOAST case, which reached 19s.
+        expr: immich_smart_search_db_seconds{job="immich-search-probe"} > 3
+        for: 15m
+        # 2h -> 15m. keep_firing_for is RE-ARMED by every single sample over
+        # the threshold, so isolated spikes kept this alert lit for hours after
+        # the slowness ended: measured 2026-09-06, fired 00:26 and still firing
+        # at 09:06 while the real slowness stopped at 02:32, extended by three
+        # daytime samples of 1.05s, 1.17s and 2.91s. 15m bridges a gap between
+        # 5-minutely probe runs without turning one spike into a half-day alert.
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich context search slow: {{ $value | printf \"%.2f\" }}s (>3s). Check BOTH residency gauges, not just clip_index: immich_clip_index_cached_pct (quantized codes) and immich_smart_search_toast_cached_pct (the full-precision vectors the re-rank reads). A hot clip_index next to a cold TOAST is the known shape. Prewarm runs in the immich-search-probe CronJob."
+      - alert: ImmichSmartSearchIndexSlow
+        # The old ImmichSmartSearchSlow semantic, now pointed at the series it
+        # was always describing: a bare ANN scan that DOES use the vchordrq
+        # index. Normal is 70-95 ms. This firing means the index or the buffer
+        # cache is unhealthy. If this is quiet while ImmichSmartSearchSlow
+        # fires, the index is fine and the cost is the query plan.
+        expr: immich_smart_search_index_seconds{job="immich-search-probe"} >= 0 and immich_smart_search_index_seconds{job="immich-search-probe"} > 1
+        for: 15m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich indexed ANN scan slow: {{ $value | printf \"%.2f\" }}s (>1s, normal 0.07-0.095s) — the vchordrq index path itself is degraded, check clip_index and smart_search TOAST residency"
+      - alert: ImmichSmartSearchToastColdCache
+        # Gauge is emitted by the immich-search-probe CronJob defined in
+        # stacks/immich/main.tf — the two move together.
+        # Backstop for the half of the read path that went unmeasured until
+        # 2026-09-06. pg_prewarm does not descend into TOAST, so warming
+        # smart_search warmed a 13MB stub and left ~706MB of vectors cold
+        # while immich_clip_index_cached_pct still read 100%.
+        # Despite the name, the gauge covers the smart_search heap AND its
+        # TOAST: Immich v4.0.0 stores the vectors inline as halfvec, the
+        # TOAST is empty, and a TOAST-only gauge read 0% (fired 2026-12-19).
+        expr: immich_smart_search_toast_cached_pct{job="immich-search-probe"} >= 0 and immich_smart_search_toast_cached_pct{job="immich-search-probe"} < 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich smart_search TOAST only {{ $value | printf \"%.1f\" }}% resident (<50%) — the vchordrq re-rank vectors are cold, expect slow context search even if clip_index reads 100%"
+      - alert: ImmichClipIndexColdCache
+        expr: immich_clip_index_cached_pct{job="immich-search-probe"} >= 0 and immich_clip_index_cached_pct{job="immich-search-probe"} < 50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich clip_index only {{ $value | printf \"%.0f\" }}% resident in PG shared_buffers — smart search will be slow (the prewarm step of immich-search-probe may be failing)"
+      - alert: ImmichSearchProbeStale
+        # Runs every 4 hours (23 */4); 9 h is two missed runs plus slack.
+        expr: time() - immich_smart_search_probe_last_run_timestamp{job="immich-search-probe"} > 32400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich search probe has not reported in {{ $value | printf \"%.0f\" }}s (>9h, runs every 4h) — immich-search-probe CronJob may be broken"
+      # The shared Stremio account must carry no raw torrent rows: a London
+      # device would torrent from the flat's line, which the ISP objects to.
+      # Torrent rows play only through "P2P via Sofia" (stacks/servarr/aiostreams,
+      # files/p2p_row.py). The stremio-torrent-guard CronJob (aiostreams ns,
+      # hourly, files/torrent_row_guard.py) counts infoHash rows per addon.
+      - alert: StremioTorrentRowsOnAccount
+        expr: max by (addon) (stremio_torrent_rows{job="stremio-torrent-guard"}) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Stremio addon {{ $labels.addon }} gives the shared account raw torrent rows, so London devices would torrent on the flat's line. Remove the addon, or turn P2P off in Viktor's main AIOStreams config (only variant p2p may have it)."
+      - alert: StremioTorrentGuardStale
+        expr: (time() - stremio_torrent_guard_last_run_timestamp{job="stremio-torrent-guard"}) > 3 * 3600 or stremio_torrent_guard_success{job="stremio-torrent-guard"} == 0 or absent(stremio_torrent_guard_last_run_timestamp{job="stremio-torrent-guard"})
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "stremio-torrent-guard has not checked the shared Stremio account for torrent rows in 3 hours, or its session key stopped working (Vault secret/viktor stremio_guard_authkey). kubectl logs -n aiostreams job/<latest stremio-torrent-guard job>"
+      # Photos the job pipeline dropped. Immich chains metadataExtraction ->
+      # thumbnailGeneration through BullMQ; a job that exhausts its retries or
+      # was never enqueued (server died between saving the asset and queueing)
+      # is never looked at again, and the photo shows a grey tile forever. The
+      # immich-thumbnail-reconcile CronJob (immich ns, 04:40) re-enqueues those
+      # nightly, so these alerts fire only when it CANNOT fix something.
+      #
+      # Repairable = readable original, so a sustained non-zero means the
+      # reconciler ran and the repair did not take. Damaged originals are
+      # excluded by design (immich_thumbnail_unrepairable_assets tracks those
+      # separately and is deliberately NOT alerted — 110 assets lost their
+      # bytes in the NFS-migration era and no retry brings them back).
+      - alert: ImmichThumbnailRepairNotTaking
+        expr: immich_thumbnail_repairable_assets{job="immich-thumbnail-reconcile"} > 0
+        for: 26h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} Immich photos still have no thumbnail after a reconcile run — readable originals, so regenerate-thumbnail is failing; check the immich-thumbnail-reconcile Job logs"
+      # An owner we hold no API key for. POST /api/assets/jobs enforces
+      # asset.update per asset and admin does not cross users, so the
+      # reconciler can only repair owners whose key is in Vault secret/immich
+      # (viktor_api_key, anca_api_key). Add one to fix.
+      - alert: ImmichThumbnailRepairUnowned
+        expr: immich_thumbnail_repair_unowned{job="immich-thumbnail-reconcile"} > 0
+        for: 26h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} repairable Immich photos belong to a user with no API key in Vault — add <user>_api_key to secret/immich so the reconciler can reach them"
+      - alert: ImmichThumbnailReconcileStale
+        expr: time() - immich_thumbnail_reconcile_last_run_timestamp{job="immich-thumbnail-reconcile"} > 172800
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich thumbnail reconciler has not reported in {{ $value | printf \"%.0f\" }}s (>48h) — the self-heal for dropped thumbnail jobs is not running"
+      # Outcome check for the upload -> thumbnail pipeline (added 2026-11-02),
+      # fed hourly (since 2026-12-27) by the immich-thumbnail-freshness CronJob. From
+      # 2026-10-23 to 2026-11-02 uploads waited 3-21 hours for a thumbnail
+      # (a hung NFS 4.2 copy jammed the storage-template queue, then the
+      # worker died) and no existing alert fired. Counts uploads from the
+      # last 6h that are older than 15 min and still have no thumbnail; a
+      # healthy upload gets one in 2-3 s. Gated on jobs still queued in the
+      # upload pipeline (2026-11-03): an undecodable file leaves an upload
+      # without a thumbnail but every queue empty, and held this alert 47
+      # min after the backlog cleared. Every real delay so far left jobs
+      # queued (dead worker, hung move, backlog).
+      - alert: ImmichThumbnailsLagging
+        expr: |
+          immich_thumbnail_pending_assets{job="immich-thumbnail-freshness"} > 0
+          and on()
+          sum(immich_job_queue_jobs{job="immich-thumbnail-freshness"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} Immich uploads are over 15 min old with no thumbnail — check queue depths in Redis (immich_bull:<queue>:wait/active) and the immich-worker log"
+      - alert: ImmichThumbnailFreshnessStale
+        # Hourly (37 * * * *); 2 h is one missed run.
+        expr: time() - immich_thumbnail_freshness_last_run_timestamp{job="immich-thumbnail-freshness"} > 7200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich thumbnail freshness check has not reported in {{ $value | printf \"%.0f\" }}s — ImmichThumbnailsLagging is blind until it does"
+      # Immich HTTP error volume — ABSOLUTE RATES, not ratios (added 2026-09-01).
+      #
+      # Immich is already covered by HighService4xxRate (>30%),
+      # HighServiceErrorRate (>10%) and IngressErrorRate5xxHigh (>5%), and it
+      # is excluded from none of them. Over the 7 days around the 2026-08-31
+      # missing-thumbnail incident all three only ever reached `pending` and
+      # none fired, so the event that put 1,139 thumbnail 404s in the access
+      # log was invisible to alerting.
+      #
+      # A ratio does not work for this service. Immich's traffic is bursty and
+      # mostly idle (about 5 req/min overnight), so a handful of 404s from
+      # someone scrolling past the 110 known-dead photos takes the 4xx ratio to
+      # 93% on a 5m window and still 76% on 30m. Raising the traffic floor does
+      # not fix it: the ratio is meaningless whenever the denominator is small,
+      # which here is most of the day. Absolute rate asks the question actually
+      # worth asking — "are errors happening at a rate a person would notice?"
+      #
+      # 499 is EXCLUDED from the 4xx rule, and that exclusion is what makes the
+      # threshold usable. Traefik logs a browser cancelling an in-flight image
+      # as 499, which is ordinary behaviour when scrolling a photo grid (718 of
+      # them in one day here, and every routine "burst" over 7 days turned out
+      # to be scroll-cancels). Counting them made ordinary browsing look like
+      # an incident.
+      #
+      # Thresholds from 7 days of measurement (15m windows):
+      #   real 4xx  median 0/min, p95 0.08, p99 0.74, max 63.8
+      #             above 5/min in exactly 4 windows, all of them the incident
+      #   5xx       median 0/min, p95 0, max 1.17, only one window above 1/min
+      # So both fire on the incident and on nothing else in that week.
+      #
+      # Known permanent contributors, deliberately left inside the numbers
+      # because they are small and their absence would be its own signal: the
+      # 110 photos with destroyed originals (see the reconciler alerts above),
+      # the /share/<key>/photos/<id> deep-link 404 (upstream immich #27786),
+      # and about 900/day of `GET /api/map/markers?...&fileCreatedBefore=` 400s
+      # from the web UI sending an empty date. Together those are ~0.6/min,
+      # well under the 5/min floor.
+      - alert: ImmichHTTP4xxElevated
+        expr: |
+          sum by (service) (
+            rate(traefik_service_requests_total{service=~"immich-immich-server-.*",code=~"4..",code!="499"}[15m])
+          ) * 60 > 5
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich 4xx at {{ $value | printf \"%.1f\" }}/min (threshold 5/min, excludes 499 scroll-cancels) — baseline is 0"
+          description: "Sustained client errors on immich-server. Find the shape with: homelab logs query '{namespace=\"traefik\"} |= \"immich-immich-immich-viktorbarzin-me@kubernetes\" |~ \"HTTP/[0-9.]+\\\" 4[0-9][0-9] \"' --since 1h — then group by path. A wall of /api/assets/<id>/thumbnail 404s means the generation pipeline dropped work; check immich_thumbnail_stuck_assets and the immich-thumbnail-reconcile CronJob."
+      - alert: ImmichHTTP5xxElevated
+        expr: |
+          sum by (service) (
+            rate(traefik_service_requests_total{service=~"immich-immich-server-.*",code=~"5.."}[15m])
+          ) * 60 > 1
+          and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Immich 5xx at {{ $value | printf \"%.1f\" }}/min (threshold 1/min) — baseline is zero"
+          description: "Server-side errors on immich-server, which normally emits none. Fires well below IngressErrorRate5xxHigh's 5% ratio, so treat it as the early warning. Check `kubectl -n immich get pods` and the immich-api logs; a Keel minor-version roll can produce a brief 502 burst, which should clear inside the 10m hold."

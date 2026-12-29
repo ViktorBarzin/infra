@@ -1,11 +1,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // `homelab work clean` printed "removed worktree ... and branch ..." even when
@@ -73,5 +76,82 @@ func TestWorkCleanDoesNotClaimItRemovedAnUnmergedBranch(t *testing.T) {
 	}
 	if !strings.Contains(out, "removed worktree .worktrees/wip") || !strings.Contains(out, "kept branch "+branch) {
 		t.Fatalf("summary = %q", out)
+	}
+}
+
+// On 2026-12-29 a `bun` dev server ran for 4 hours on the devvm with its cwd
+// in a worktree that `work clean` had already removed. These start real
+// processes inside a worktree and check that clean stops them first.
+
+func startIn(t *testing.T, dir string, script string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go cmd.Wait()
+	t.Cleanup(func() { cmd.Process.Kill() })
+	return cmd
+}
+
+func running(pid int) bool {
+	// A stopped child the test has not reaped yet is a zombie with no cwd.
+	_, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "cwd"))
+	return err == nil
+}
+
+func TestWorkCleanStopsProcessesRunningInTheWorktree(t *testing.T) {
+	repo, _ := workCleanRepo(t, "srv", false)
+	wt := filepath.Join(repo, ".worktrees", "srv")
+	if err := os.MkdirAll(filepath.Join(wt, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := startIn(t, wt, "exec sleep 300")
+	nested := startIn(t, filepath.Join(wt, "sub"), "exec sleep 300")
+	// Ignores SIGTERM, so only the SIGKILL after the grace period stops it.
+	stubborn := startIn(t, wt, "trap '' TERM; while :; do sleep 1; done")
+	outside := startIn(t, repo, "exec sleep 300")
+	time.Sleep(200 * time.Millisecond)
+
+	old := workCleanGrace
+	workCleanGrace = 500 * time.Millisecond
+	defer func() { workCleanGrace = old }()
+	out := runWorkClean(t, repo, "srv")
+
+	for name, c := range map[string]*exec.Cmd{"plain": plain, "nested": nested, "stubborn": stubborn} {
+		if running(c.Process.Pid) {
+			t.Errorf("%s process %d still runs in the removed worktree", name, c.Process.Pid)
+		}
+		if !strings.Contains(out, fmt.Sprintf("pid %d", c.Process.Pid)) {
+			t.Errorf("output does not name %s process %d: %q", name, c.Process.Pid, out)
+		}
+	}
+	if !running(outside.Process.Pid) {
+		t.Errorf("a process outside the worktree was stopped")
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("worktree still exists: %v", err)
+	}
+}
+
+func TestWorkCleanFindsAProcessWhoseCwdWasAlreadyDeleted(t *testing.T) {
+	repo, _ := workCleanRepo(t, "gone", false)
+	wt := filepath.Join(repo, ".worktrees", "gone")
+	dir := filepath.Join(wt, "tmp-build")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := startIn(t, dir, "exec sleep 300")
+	time.Sleep(200 * time.Millisecond)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	out := runWorkClean(t, repo, "gone")
+	if running(c.Process.Pid) {
+		t.Errorf("process %d with a deleted cwd inside the worktree still runs", c.Process.Pid)
+	}
+	if !strings.Contains(out, fmt.Sprintf("pid %d", c.Process.Pid)) {
+		t.Errorf("output does not name process %d: %q", c.Process.Pid, out)
 	}
 }

@@ -16,7 +16,7 @@ import (
 func fleetCommands() []Command {
 	return []Command{
 		{Path: []string{"fleet"}, Tier: TierRead,
-			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, reset, golden, tunnel, domain, exempt, rename, remove (run `homelab fleet` for help)",
+			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, reset, golden, tunnel, domain, exempt, mirror, rename, remove (run `homelab fleet` for help)",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "add"}, Tier: TierWrite,
 			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--domain D [--host-prefix P]] [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
@@ -60,6 +60,9 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "exempt"}, Tier: TierWrite,
 			Summary: "a device the Box's guard never blocks: fleet exempt <slug> <IPv4 address | IPv6 /64> [--remove] (site list, apply)",
 			Run:     fleetExemptCmd},
+		{Path: []string{"fleet", "mirror"}, Tier: TierWrite,
+			Summary: "the fleet repos' private GitHub copies: fleet mirror <slug>|--all makes or fixes them; --check [--json] only reads their state",
+			Run:     fleetMirrorCmd},
 		{Path: []string{"fleet", "rename"}, Tier: TierWrite,
 			Summary: "give a Site a new slug end to end: fleet rename <old> <new> (Box names, tailnet node, state, site list, apply, boot entry, Recovery key); rerun to finish one that stopped",
 			Run:     fleetRenameCmd},
@@ -86,8 +89,11 @@ func fleetHelp() string {
       the sealed bundle and the Recovery key on the boot server, and stores the site's admin login, with the box's console password
       as a field, in your Vaultwarden (not with
       --no-vaultwarden: the fleet manager shows them from
-      secret/ha-fleet-login/<slug>). Prints the URL, service tag, expiry and
-      the Installer's instructions. Refused with no fleet default and no
+      secret/ha-fleet-login/<slug>). After the apply it makes the site
+      repo's private GitHub copy, as fleet mirror <slug> does; when that
+      fails it prints "warning: mirror missing (<reason>); run homelab
+      fleet mirror <slug>" and the add goes on. Prints the URL, service tag,
+      expiry and the Installer's instructions. Refused with no fleet default and no
       --domain. Safe to rerun: on an existing slug with the same service tag
       it re-arms the box (new install token, new Headscale key, same
       Recovery key); omitted flags keep the
@@ -202,6 +208,31 @@ func fleetHelp() string {
       link-local, multicast and unspecified addresses. The same command
       again writes nothing and applies again.
 
+  homelab fleet mirror <slug>|--all
+      Makes or fixes the private GitHub copy of ha-fleet/site-<slug>, or with
+      --all of ha-fleet/fleet, viktor/fleet-boot and every site repo. For
+      each repo: reads its Forgejo push mirrors; makes the GitHub repo
+      ViktorBarzin/<name> private, creates it when missing, or renames the
+      copy a push mirror still names after a site rename; refuses an
+      archived copy, which keeps a removed site's config; replaces a push
+      mirror whose last push failed or that names another copy, then adds
+      https://github.com/ViktorBarzin/<name>.git (every commit and every
+      8h0m0s) and starts its first push. A push mirror in place with no
+      error is left alone. Prints one line per step and "<repo>: mirror:
+      ok", "mirror: ok, nothing changed" or "mirror: missing (<reason>)";
+      --all goes on past a repo it cannot fix and exits 1 if any copy is
+      missing. The GitHub token is the fleet's own,
+      secret/ha-fleet/_github#token.
+
+  homelab fleet mirror <slug>|--all --check [--json]
+      Only reads Forgejo, with no GitHub token: per repo, the push mirror
+      to its GitHub copy and, for site repos, the newest commit of the
+      nightly last-export stamp. --json prints [{repo, slug, github,
+      last_update, last_error, export_at}], null when unknown; a repo it
+      cannot read has github null and the reason in last_error. Exits 0
+      whenever it prints rows. The fleet manager's worker runs
+      --all --check --json with each status poll.
+
   homelab fleet rename <old> <new>
       Gives a Site a new slug end to end, in 11 steps, each skipped when it
       is already done: (1) checks the Box answers fleet-ops status over the
@@ -235,14 +266,21 @@ func fleetHelp() string {
       for one its 10-minute poll sees unfinished (renamed_from set); a
       rename run by hand that finishes between two polls looks like a
       removed Site there. Start renames from the Site page's Rename card.
+      After step 11 the GitHub copy follows: ViktorBarzin/site-<old> is
+      renamed to site-<new> and the push mirror replaced. A failure there
+      prints "warning: mirror missing (<reason>); run homelab fleet mirror
+      <new>", which finishes it; the rename still succeeds.
 
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
       entry and the site's Headscale nodes (fleet-<slug>, tag:fleet), removes
       the site from _sites and applies ha-fleet, which destroys its tunnels,
       DNS names, site repo (with the box's configuration exports) and
-      secrets, then destroys the Recovery keys. Asks you to type the slug, or pass --yes. A Vaultwarden item
-      stays: homelab vault has no delete verb. Safe to rerun after a failure.
+      secrets, then archives the site repo's GitHub copy, which keeps the
+      site's config history (a failure there is a warning), and destroys
+      the Recovery keys. Asks you to type the slug, or pass --yes. A
+      Vaultwarden item stays: homelab vault has no delete verb. Safe to
+      rerun after a failure.
 
 Slug: ^[a-z0-9][a-z0-9-]{1,30}$. A neutral code is advised: CI logs and
 resource names show it. fleet rename changes it later.
@@ -265,6 +303,7 @@ func fleetRealEnv(infraRoot string) fleetEnv {
 		profileURL: "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/branch/main/profiles/",
 		cfURL:      fleetCloudflareAPI,
 		forgejoURL: "https://forgejo.viktorbarzin.me",
+		githubURL:  "https://api.github.com",
 		homelab:    selfHomelab(infraRoot, os.Stderr),
 		ssh:        realFleetSSH,
 		public:     realFleetPublic,
@@ -438,6 +477,19 @@ func fleetExemptCmd(args []string) error {
 		return err
 	}
 	return fleetExempt(e, o)
+}
+
+func fleetMirrorCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	o, err := parseFleetMirrorArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	return fleetMirror(fleetRealEnv(""), o)
 }
 
 func fleetRenameCmd(args []string) error {

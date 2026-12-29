@@ -12,8 +12,8 @@
 # serves files. What is public is the allowlist files/setup/public-setup.json,
 # and `node --test stacks/stremio/files/setup/logic.test.mjs` fails on a key or private host.
 #
-# Own path on the stremio host because the stremio-nvenc image puts basic-auth
-# on every path. Traefik picks the longer /setup prefix over the main ingress's /.
+# Own path on the stremio host because the main ingress puts Authentik on
+# every path. Traefik picks the longer /setup prefix over the main ingress's /.
 locals {
   setup_files = {
     for f in ["index.html", "app.mjs", "logic.mjs", "i18n.mjs", "public-setup.json", "aiostreams-template.json", "aiostreams-template-bg.json"] :
@@ -129,7 +129,8 @@ resource "kubernetes_deployment" "setup" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
 }

@@ -1,0 +1,209 @@
+groups:
+  - name: Critical Services
+    rules:
+      - alert: PostgreSQLDown
+        expr: kube_pod_status_ready{namespace="dbaas", pod=~"pg-cluster-.*", condition="true"} != 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL pod {{ $labels.pod }} is not ready"
+      - alert: RedisDown
+        expr: (kube_statefulset_status_replicas_ready{namespace="redis", statefulset="redis-v2"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down — statefulset redis-v2 has no ready pod"
+      - alert: RedisMemoryPressure
+        # Single instance, volatile-lru (2026-05-30): at maxmemory, TTL'd
+        # (cache) keys are evicted but TTL-less keys (Immich BullMQ + Celery
+        # jobs) are NOT — so once cache headroom is gone, queue writes start
+        # erroring. 80% is the backstop to intervene (bump maxmemory) first.
+        expr: redis_memory_used_bytes{namespace="redis"} / redis_memory_max_bytes{namespace="redis"} > 0.80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis pod {{ $labels.pod }} using {{ $value | humanizePercentage }} of maxmemory — volatile-lru evicting cache keys; queue writes at risk"
+      - alert: RedisEvictions
+        # volatile-lru evicts only TTL'd (cache) keys under pressure — an
+        # occasional eviction is by design, but a sustained rate means we're
+        # near maxmemory and should raise it before queue writes error.
+        expr: rate(redis_evicted_keys_total{namespace="redis"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis pod {{ $labels.pod }} evicting keys ({{ $value }} keys/s) — near maxmemory"
+      - alert: RedisForkLatencyHigh
+        # A fork over 500ms means BGSAVE / AOF rewrite is stalling the main
+        # thread long enough to delay client requests. COW pressure or
+        # constrained memory headroom are the usual causes. redis_exporter
+        # publishes Redis's latest_fork_usec as redis_latest_fork_seconds
+        # (seconds); the rule used to query redis_latest_fork_usec, which
+        # does not exist, so it could never fire (fixed 2026-10-10). The
+        # gauge holds the last fork's duration until the next fork, so one
+        # slow fork fires once and clears at the next normal one. Over the
+        # 26 weeks to 2026-10-10 five pod lifetimes peaked above 0.5s.
+        expr: redis_latest_fork_seconds{namespace="redis"} > 0.5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis pod {{ $labels.pod }} fork took {{ $value | humanizeDuration }} (>500ms) — investigate memory headroom"
+      - alert: RedisAOFRewriteLong
+        expr: redis_aof_rewrite_in_progress{namespace="redis"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis pod {{ $labels.pod }} AOF rewrite running >10m — COW memory risk, investigate"
+      - alert: RedisAclSyncFailed
+        # redis-acl-sync (stacks/redis/modules/redis/acl.tf, B40) runs once
+        # per change of its input, from the redis stack's apply; no timer
+        # runs it, so its last success can be weeks old. It fails closed, so
+        # a failed last run means a user change has not reached Redis; no
+        # client loses access. The apply that ran it failed too. Its log
+        # names the reason: docs/runbooks/redis-acl.md.
+        expr: redis_acl_sync_last_run_ok{job="redis-acl-sync"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The last redis-acl-sync run failed; a Redis ACL user change has not reached Redis (docs/runbooks/redis-acl.md)"
+      - alert: RedisAclSyncNeverSucceeded
+        expr: absent(redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "redis-acl-sync has never pushed a success to the pushgateway; check the redis-acl-sync Job in namespace redis (docs/runbooks/redis-acl.md)"
+      - alert: HeadscaleReplicasMismatch
+        expr: (kube_deployment_status_replicas_available{namespace="headscale"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Headscale VPN has no available replicas"
+      - alert: AuthentikDown
+        expr: (kube_deployment_status_replicas_available{namespace="authentik", deployment="goauthentik-server"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Authentik auth server has no available replicas"
+      - alert: AuthentikSignInAddressDown
+        expr: (kube_deployment_status_replicas_available{namespace="authentik", deployment="authentik-sign-in"} or on() vector(0)) < 1
+        # Authentik's own in-cluster address for Cloud Apps' sign-in (cloud
+        # spec 002-app-sign-in, stacks/authentik sign-in-address.tf). Every
+        # App that signs people in reaches Authentik only here, and
+        # AuthentikDown stays green while this Deployment is down.
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Authentik's sign-in address for Cloud Apps has no available pod: Apps cannot sign anyone in"
+          description: "Deployment authentik-sign-in (Service authentik-sign-in at 10.101.169.237 in namespace authentik) has no available pod, so no Cloud App, oauth2-proxy or job can reach authentik.viktorbarzin.me. Usual causes: Secret tls-secret is missing in namespace authentik (Kyverno copies it; the pods cannot mount it), or the Caddy config fails after an image bump (kubectl -n authentik logs deploy/authentik-sign-in). Runbook: docs/runbooks/cloud.md, \"An App's sign-in\"."
+      - alert: PoisonFountainDown
+        expr: |
+          kube_deployment_spec_replicas{namespace="poison-fountain", deployment="poison-fountain"} > 0
+          and (kube_deployment_status_replicas_available{namespace="poison-fountain", deployment="poison-fountain"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Poison Fountain is down - AI bot blocking degraded to fail-open"
+      - alert: PgBouncerDown
+        expr: (kube_deployment_status_replicas_available{namespace="authentik", deployment="pgbouncer"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PgBouncer down — Authentik cannot reach PostgreSQL"
+      - alert: CNPGOperatorDown
+        expr: (kube_deployment_status_replicas_available{namespace="cnpg-system", deployment="cnpg-cloudnative-pg"} or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CNPG operator down — PostgreSQL failover/management degraded"
+      # A CNPG replica whose WAL receiver is down stops receiving changes, but
+      # CNPG still counts it ready ("healthy, 3/3"). pg-cluster-v18-1 sat like
+      # that from ~2026-11-02 to 11-03, stuck on an old timeline asking for a
+      # WAL segment the primary had already removed, and nothing fired. Fix:
+      # rebuild the instance (delete its PVC and pod; CNPG re-clones it).
+      - alert: CNPGReplicaWalReceiverDown
+        expr: cnpg_pg_replication_is_wal_receiver_up{cnpg_role="replica"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CNPG replica {{ $labels.pod }} is not receiving WAL from the primary: its data is going stale while CNPG still reports it ready. Rebuild it (delete its PVC and pod)."
+      - alert: PGConnectionsHigh
+        # Per-cluster connection utilisation. Sums per-database backend
+        # counts on each pod, then takes max across pods (primary holds
+        # the real workload; replicas only have streaming_replica conns).
+        expr: (max by (cnpg_cluster) (sum by (cnpg_cluster, instance) (cnpg_backends_total))) / (max by (cnpg_cluster) (cnpg_pg_settings_setting{name="max_connections"})) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: connection utilisation {{ $value | humanizePercentage }} — approaching max_connections ceiling"
+      - alert: PGConnectionsCritical
+        expr: (max by (cnpg_cluster) (sum by (cnpg_cluster, instance) (cnpg_backends_total))) / (max by (cnpg_cluster) (cnpg_pg_settings_setting{name="max_connections"})) > 0.95
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: connection utilisation {{ $value | humanizePercentage }} — new client connections will be refused soon. Bump max_connections or reap idle backends."
+      - alert: PGNotifyQueueHigh
+        # The NOTIFY queue is one 8 GB queue for every database on a CNPG
+        # cluster. Apps on the default stack (ADR-0001 realtime contract)
+        # relay NOTIFY over SSE; a LISTEN session idling inside an open
+        # transaction pins the queue tail, and at 1.0 every NOTIFY on the
+        # cluster fails at COMMIT. Series from the pg-custom-queries
+        # ConfigMap in stacks/dbaas, primary only.
+        expr: max by (cnpg_cluster) (cnpg_pg_notification_queue_usage) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: NOTIFY queue {{ $value | humanizePercentage }} full. At 100% every NOTIFY on the cluster fails. Find the listener holding it: SELECT pid, datname, usename, application_name, xact_start FROM pg_stat_activity WHERE state LIKE 'idle in transaction%' ORDER BY xact_start;"
+      - alert: CloudProvisionerForeignRole
+        # Cloud's cloud_provisioner (CREATEROLE) administers a role whose
+        # name is not p_*. pg_hba confines only p_* Project roles, so such
+        # a role reaches every database that grants CONNECT to PUBLIC
+        # (stacks/dbaas cloud_postgres_rules.tf, the audit query). Either
+        # the reconciler has a bug or its credential is in someone else's
+        # hands. Series from the pg-custom-queries ConfigMap, primary only.
+        expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_foreign_roles_count) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: cloud_provisioner administers {{ $value }} role(s) not named p_*, which pg_hba does not confine. List them on the primary: WITH RECURSIVE a AS (SELECT roleid FROM pg_auth_members WHERE member='cloud_provisioner'::regrole AND admin_option UNION SELECT m.roleid FROM pg_auth_members m JOIN a ON a.roleid=m.member WHERE m.admin_option) SELECT rolname FROM a JOIN pg_roles r ON r.oid=a.roleid WHERE rolname !~ '^p_' AND rolname != 'cloud_projects'; then rotate pg-cloud-provisioner in Vault and drop them."
+      - alert: CloudProjectRoleUnlimited
+        # A LOGIN role that Cloud's cloud_provisioner administers has no
+        # CONNECTION LIMIT or one above 20, the largest Size's. Cloud never
+        # renders one (MAX_ROLE_CONNECTIONS in the cloud repo), so either
+        # the reconciler has a bug or its credential is in someone else's
+        # hands, and the role can use up the cluster's connection slots
+        # (stacks/dbaas cloud_postgres_rules.tf, the role-limits audit).
+        expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_unlimited) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: {{ $value }} Cloud role(s) with CONNECTION LIMIT -1 or above 20. List them on the primary: WITH RECURSIVE a AS (SELECT roleid FROM pg_auth_members WHERE member='cloud_provisioner'::regrole AND admin_option UNION SELECT m.roleid FROM pg_auth_members m JOIN a ON a.roleid=m.member WHERE m.admin_option) SELECT rolname, rolconnlimit FROM a JOIN pg_roles r ON r.oid=a.roleid WHERE rolcanlogin AND (rolconnlimit < 0 OR rolconnlimit > 20); set a limit (ALTER ROLE ... CONNECTION LIMIT 4) and rotate pg-cloud-provisioner in Vault if Cloud did not make it."
+      - alert: CloudProjectConnectionsOverCeiling
+        # The CONNECTION LIMITs of Cloud's roles add up to more than the
+        # Cloud-wide ceiling of 68 (POSTGRES_CONNECTION_CEILING in the
+        # cloud repo; change both together). Postgres cannot enforce a sum,
+        # so the reconciler does and this checks it.
+        expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_connlimit_sum) > 68
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL {{ $labels.cnpg_cluster }}: Cloud's roles may hold {{ $value }} connections, above the ceiling of 68. Either the reconciler let a Plan through it should have refused, or its provisioner credential is in someone else's hands. List them: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname ~ '^p_' ORDER BY rolconnlimit DESC;"

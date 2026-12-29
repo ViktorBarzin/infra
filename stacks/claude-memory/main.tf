@@ -9,6 +9,9 @@ resource "kubernetes_namespace" "claude-memory" {
     name = "claude-memory"
     labels = {
       tier = local.tiers.aux
+      # User-facing since 2026-12-26: every agent session recalls from it,
+      # and as nice-to-have it was released 55 min after the host power cycle.
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -223,10 +226,9 @@ resource "kubernetes_deployment" "claude-memory" {
         # no memories at all. onnxruntime serves the same work on the T4.
         #
         # Requesting nvidia.com/gpu is a hard scheduling constraint, so this pins the pod
-        # to k8s-node1, the only GPU node. Accepted deliberately: the Kyverno
-        # inject-gpu-workload-priority policy stamps gpu-workload (1,200,000) on any
-        # nvidia.com/gpu pod outside its exclude list, and claude-memory is not excluded,
-        # so under node1 pressure it preempts the non-GPU workloads that left GPU pods
+        # to k8s-node1, the only GPU node. Accepted deliberately: Kyverno gives a GPU pod
+        # its restart group's -gpu class (ADR-0066), here user-facing-gpu, so under node1
+        # pressure it preempts the user-facing and lower non-GPU pods that left GPU pods
         # Pending after the 2026-07-18 reboot (code-j3tx) rather than queueing behind them.
         node_selector = { "nvidia.com/gpu.present" = "true" }
         toleration {
@@ -529,6 +531,7 @@ resource "kubernetes_deployment" "claude-memory" {
   lifecycle {
     # DRIFT_WORKAROUND: CI pipeline owns image tag (kubectl set image from Woodpecker/GHA). Reviewed 2026-04-18.
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].container[0].image,
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
       metadata[0].annotations["kubernetes.io/change-cause"],

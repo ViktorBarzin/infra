@@ -12,7 +12,7 @@ Proxmox host even if the Anthropic API is down.
 
 This is NOT the cold breakglass. If the **cluster or PVE host** is down, this UI
 is down too (it's a cluster workload). For that case use the cold path:
-- `ssh -p 52222 root@<wan>` → `qm stop 102 && qm start 102` (`docs/runbooks/breakglass-ssh.md`)
+- break-glass WireGuard to the Flint, then `ssh -p 52222 root@192.168.1.127` → `qm stop 102 && qm start 102` (`docs/runbooks/breakglass-ssh.md`)
 - `server-lifecycle` iDRAC CLI (192.168.1.4) to power-cycle the whole host.
 
 ## Architecture
@@ -71,8 +71,8 @@ Discovered during bring-up — both verified from a real in-cluster pod:
   (10.0.20.3), so the PVE key allows `10.0.20.0/24`. Until ADR-0049
   (2026-12-16) the edge firewall source-NATed inter-VLAN traffic to the home LAN
   to `192.168.1.2` (pfSense at bring-up, then OPNsense), so PVE saw that address
-  for all cluster and devvm SSH; the `192.168.1.2` entry goes in step 7 of
-  `docs/plans/2026-12-15-sofia-network-simplification.md`. The devvm itself is
+  for all cluster and devvm SSH; the `192.168.1.2` entry left on 2026-12-23,
+  step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`. The devvm itself is
   NOT a permitted source (it's the box being recovered).
 - **pod → devvm (10.0.10.10):** the devvm sees the Calico-SNAT **node IP**
   (10.0.20.0/24). Hence the devvm key uses `from="10.0.20.0/24"`.

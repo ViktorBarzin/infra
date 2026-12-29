@@ -1,6 +1,14 @@
 variable "tls_secret_name" { type = string }
 variable "nfs_server" { type = string }
 
+locals {
+  # acl.hujson as canonical JSON for the registry: full-line // comments
+  # removed, then parsed and re-encoded. jsondecode fails the plan if
+  # someone adds an inline comment or a trailing comma, which this strip
+  # does not handle and the registry could not parse.
+  base_policy_json = jsonencode(jsondecode(replace(file("${path.module}/acl.hujson"), "/(?m)^\\s*//.*$/", "")))
+}
+
 module "headscale" {
   source          = "./modules/headscale"
   tls_secret_name = var.tls_secret_name
@@ -26,13 +34,24 @@ module "headscale" {
   #
   # The config lives in Vault, so none of this is visible in the repo.
 
-  # ACL source of truth is acl.hujson in this directory, NOT Vault (moved
-  # 2026-08-03). It is git-crypt encrypted because its group blocks carry family
-  # email addresses and the GitHub mirror is public. Terraform reads it as
-  # plaintext only from the main checkout — a worktree apply would render
-  # ciphertext into the ConfigMap and break every client's policy. The stale
-  # Vault field secret/platform.headscale_acl is retained read-only as a
-  # break-glass copy; do not edit it.
-  headscale_acl = file("${path.module}/acl.hujson")
-  tier          = local.tiers.core
+  # POLICY: headscale keeps its policy in its database (policy.mode
+  # database, set by the HEADSCALE_POLICY_MODE env var in the module). The
+  # live policy is the base below plus the Device roles, and the device
+  # registry (stacks/wifi, ADR-0059) is its only writer.
+  #
+  # The base is acl.hujson in this directory, NOT Vault (moved 2026-08-03).
+  # It is git-crypt encrypted because its group blocks carry family email
+  # addresses and the GitHub mirror is public. Terraform must read it as
+  # plaintext, so apply only where `head -c 9 config.tfvars` does not print
+  # GITCRYPT. This apply puts it in two places:
+  #   - the ConfigMap headscale-acl, which the policy-seed init container
+  #     loads into an empty database, and the break-glass copy for file mode;
+  #   - Vault secret/headscale base_policy as canonical JSON, which the
+  #     registry reads and re-pushes with the roles within about 6 minutes.
+  # The stale Vault field secret/platform.headscale_acl is retained read-only
+  # from before 2026-08-03; do not edit it.
+  # Runbook: docs/runbooks/headscale-policy.md.
+  headscale_acl    = file("${path.module}/acl.hujson")
+  base_policy_json = local.base_policy_json
+  tier             = local.tiers.core
 }

@@ -1,0 +1,270 @@
+/* Phone layout for the stock neko client; paired with touchpad.js. Applies only
+   once touchpad.js has marked the page as a touch device (html.tp-touch). */
+
+html.tp-touch, html.tp-touch body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #000;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Picture only: the app is pinned to the screen and shows the stream alone,
+   inside the notch-safe area; the header, room bar, side panel and the video's
+   own buttons are hidden. "Menus" in the toolbar brings them back, for
+   settings such as the screen resolution. Hooks: neko 3.2's React client. */
+html.tp-touch #neko {
+  position: fixed !important;
+  inset: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  flex-direction: column !important;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
+  background: #000;
+}
+/* Landscape: iOS reports the same safe area on both sides, but only the side
+   with the Dynamic Island needs it (touchpad.js sets the class). */
+html.tp-touch.tp-island-left #neko { padding-right: 0 !important; }
+html.tp-touch.tp-island-right #neko { padding-left: 0 !important; }
+/* Keyboard up: the page keeps the height it had, and the keyboard covers its
+   lower part, instead of the picture shrinking into the space above it. */
+html.tp-touch.tp-kbd #neko {
+  bottom: auto !important;
+  height: var(--tp-frozen-h) !important;
+}
+html.tp-touch #neko > main {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+html.tp-touch:not(.tp-neko-ui) [data-testid="header"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="room-bar"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="side"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="player"] ~ ul {
+  display: none !important;
+}
+html.tp-touch .video-container { background: #000; }
+html.tp-touch [data-testid="player"] { touch-action: none; }
+
+/* An iPhone browser tab: a long page whose scrolling lets the browser hide its
+   bars ("full screen" in touchpad.js), behind the pinned app. */
+html.tp-touch.tp-scroll,
+html.tp-touch.tp-scroll body {
+  height: auto;
+  overflow: visible;
+}
+html.tp-touch.tp-scroll body { min-height: var(--tp-page-h, 800vh); }
+
+/* The remote pointer, drawn by the phone in the player box (touchpad.js). */
+.tp-pointer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 2;
+  display: none;
+  max-width: none;
+}
+/* iPhone: the picture, copied from the hidden <video> into the page. */
+.tp-mirror {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+video.tp-mirrored { opacity: 0 !important; }
+
+/* Connection-bar style toolbar: a small handle at the top centre that opens a
+   row of buttons, like the Windows App session bar. */
+.tp-bar {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 4px);
+  left: 0;
+  right: 0;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  margin: 0 auto;
+  z-index: 2147483001;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font: 14px/1.2 -apple-system, system-ui, sans-serif;
+  touch-action: none;
+}
+.tp-bar button {
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  margin: 0;
+  color: #fff;
+  font: inherit;
+  touch-action: manipulation;
+}
+.tp-handle {
+  width: 56px;
+  height: 22px;
+  border-radius: 11px;
+  background: rgba(30, 34, 50, 0.55) !important;
+  position: relative;
+}
+.tp-handle::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.85);
+}
+.tp-buttons {
+  display: none;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(20, 24, 38, 0.88);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.tp-bar.tp-open .tp-buttons { display: flex; }
+.tp-buttons button {
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #2b3252;
+  white-space: nowrap;
+}
+.tp-buttons button[hidden] { display: none; }
+
+.tp-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 16px);
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(20, 24, 38, 0.92);
+  color: #fff;
+  font: 14px/1.35 -apple-system, system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s;
+  z-index: 2147483001;
+}
+.tp-toast.tp-show { opacity: 1; }
+html.tp-bars .tp-toast,
+html.tp-bars .tp-chip { margin-bottom: 58px; }
+
+/* "Keyboard" button that appears when the remote page has a text box focused
+   but the on-screen keyboard is closed. */
+.tp-chip {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 18px);
+  transform: translate(-50%, 20px);
+  z-index: 2147483001;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  border-radius: 22px;
+  padding: 12px 22px;
+  background: #5b8cff;
+  color: #fff;
+  font: 600 16px/1 -apple-system, system-ui, sans-serif;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+}
+.tp-chip.tp-show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+
+/* "Swipe up for full screen": a dimmed layer over the picture that lets a
+   finger scroll the page, so the browser hides its bars. */
+.tp-swipe {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483002;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  touch-action: pan-y;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+.tp-swipe.tp-show { opacity: 1; pointer-events: auto; }
+.tp-swipe-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font: 16px/1.3 -apple-system, system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+.tp-swipe-card b { font-size: 20px; font-weight: 600; }
+.tp-swipe-card span { font-size: 14px; color: #c7c7cc; }
+.tp-swipe-arrow {
+  width: 34px;
+  height: 34px;
+  margin-bottom: 14px;
+  border-left: 4px solid #fff;
+  border-top: 4px solid #fff;
+  border-radius: 3px;
+  animation: tp-swipe 1.4s ease-in-out infinite;
+}
+@keyframes tp-swipe {
+  0% { transform: translateY(22px) rotate(45deg); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translateY(-22px) rotate(45deg); opacity: 0; }
+}
+
+/* "Swipe up for full screen" pill, shown while the browser's bars are up: a
+   swipe that starts on it scrolls the page, and Brave hides its bars. */
+.tp-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 10px);
+  transform: translateX(-50%);
+  z-index: 2147483001;
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 18px 11px 16px;
+  border-radius: 22px;
+  background: rgba(20, 24, 38, 0.9);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font: 600 15px/1 -apple-system, system-ui, sans-serif;
+  white-space: nowrap;
+  touch-action: pan-y;
+}
+html.tp-bars .tp-pill { display: flex; }
+.tp-pill-arrow {
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-left: 3px solid #fff;
+  border-top: 3px solid #fff;
+  transform: rotate(45deg);
+  animation: tp-pill 1.4s ease-in-out infinite;
+}
+@keyframes tp-pill {
+  0%, 100% { transform: translateY(2px) rotate(45deg); }
+  50% { transform: translateY(-3px) rotate(45deg); }
+}

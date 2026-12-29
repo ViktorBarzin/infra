@@ -293,6 +293,7 @@ resource "kubernetes_deployment" "gate" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       metadata[0].labels["tier"],                                                              # stamped by Kyverno sync-tier-label-from-namespace
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -352,7 +353,7 @@ resource "kubernetes_cron_job_v1" "idle_sleeper" {
             restart_policy       = "Never"
             container {
               name    = "sleeper"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c"]
               args = [<<-EOT
                 set -eu

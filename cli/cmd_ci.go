@@ -10,9 +10,11 @@ import (
 func ciCommands() []Command {
 	return []Command{
 		{Path: []string{"ci", "status"}, Tier: TierRead,
-			Summary: "pipeline status for HEAD/a commit: ci status [commit] [--repo <owner/name>]", Run: ciStatus},
+			Summary: "pipeline status for HEAD/a commit; in infra, whether the last good apply contains it: ci status [commit] [--repo <owner/name>]", Run: ciStatus},
 		{Path: []string{"ci", "watch"}, Tier: TierRead,
-			Summary: "poll the pipeline to terminal, waiting as long as the build takes; non-zero on failure: ci watch [commit] [--repo <owner/name>] [--timeout 45m] [--appear-grace 10m]", Run: ciWatch},
+			Summary: "poll the pipeline to terminal, waiting as long as the build takes; in infra, until the commit is applied; non-zero on failure: ci watch [commit] [--repo <owner/name>] [--timeout 45m] [--appear-grace 10m]", Run: ciWatch},
+		{Path: []string{"ci", "run"}, Tier: TierWrite,
+			Summary: "start an infra Run now (applies master, as the hourly Scheduled run does): ci run [infra] [--wait]", Run: ciRun},
 	}
 }
 
@@ -38,6 +40,9 @@ func currentHEAD() string {
 
 func ciStatus(args []string) error {
 	commit := ciPositionalCommit(args)
+	if targetsInfra(flagValue(args, "--repo")) {
+		return infraCIStatus(commit)
+	}
 	c, err := newWPClient()
 	if err != nil {
 		return err
@@ -56,6 +61,13 @@ func ciStatus(args []string) error {
 
 func ciWatch(args []string) error {
 	commit := ciPositionalCommit(args)
+	if targetsInfra(flagValue(args, "--repo")) {
+		policy, err := parseCIWaitFlags(args)
+		if err != nil {
+			return err
+		}
+		return infraCIWatch(commit, "", policy.runTimeout)
+	}
 	if commit == "" {
 		commit = currentHEAD()
 	}
@@ -64,15 +76,24 @@ func ciWatch(args []string) error {
 	if commit == "" && flagValue(args, "--repo") == "" {
 		return fmt.Errorf("no commit given and not in a git repo (pass a commit, or --repo <owner/name> to watch another repo's latest)")
 	}
+	policy, err := parseCIWaitFlags(args)
+	if err != nil {
+		return err
+	}
+	// A repo that ci-route builds has no Woodpecker pipeline per push: follow
+	// ci-route's record of the commit and its GitHub runs instead.
+	if commit != "" {
+		if repo, rerr := forgejoRepoName(flagValue(args, "--repo")); rerr == nil {
+			if handled, werr := ciRouteWatch(repo, commit, policy); handled {
+				return werr
+			}
+		}
+	}
 	c, err := newWPClient()
 	if err != nil {
 		return err
 	}
 	id, err := c.repoID(flagValue(args, "--repo"))
-	if err != nil {
-		return err
-	}
-	policy, err := parseCIWaitFlags(args)
 	if err != nil {
 		return err
 	}

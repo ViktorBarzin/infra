@@ -1,8 +1,10 @@
 # DNS anomaly monitor: Technitium's last-hour dashboard stats, summed over the
-# primary, secondary and tertiary, pushed to the Pushgateway every 30 minutes.
+# primary, secondary and tertiary, pushed to the Pushgateway hourly (every 30
+# minutes until 2026-12-27; Viktor, R730 disk-operations plan: the stat is
+# already a last-hour window).
 # The alerts on these metrics (DNSQueryRateDropped, DNSHighErrorRate,
 # DNSAnomalyMonitorDown/Stale) live in the monitoring stack's
-# prometheus_chart_values.tpl, group "DNS Anomaly Detection".
+# alert_rules/dns-anomaly-detection.yaml.
 #
 # Moved here from the monitoring stack on 2026-11-04, where it had reported 0
 # for at least 180 days: it called /api/stats/get (removed; the path is now
@@ -21,7 +23,7 @@ resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
     concurrency_policy            = "Replace"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "*/30 * * * *"
+    schedule                      = "25 * * * *"
     job_template {
       metadata {}
       spec {
@@ -34,8 +36,7 @@ resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
             container {
               name = "dns-anomaly-monitor"
               # job-runtime (images/job-runtime) has curl and jq baked in.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               dynamic "env" {
                 for_each = toset(["TECH_USER", "TECH_PASS"])
                 content {

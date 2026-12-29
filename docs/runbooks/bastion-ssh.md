@@ -11,7 +11,7 @@ its own key and then hops to a target with `ProxyJump`.
 - Host key fingerprint: `SHA256:F3sM117CXDAyTKYwbtoj0WxrYmF1NkMUSgRMxB0R6DA` (ED25519)
 
 The Bastion runs in the cluster and is unavailable when the cluster is. For a cluster outage,
-use [break-glass SSH](breakglass-ssh.md) (WAN 52222 to the Proxmox host) or WireGuard.
+use [break-glass SSH](breakglass-ssh.md) (the Flint's break-glass WireGuard, then SSH to the Proxmox host) or WireGuard.
 
 ## Path
 

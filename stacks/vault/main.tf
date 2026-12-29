@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "vault" {
   metadata {
     name = "vault"
     labels = {
-      tier = local.tiers.core
+      tier            = local.tiers.core
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -48,13 +49,10 @@ resource "helm_release" "vault" {
         tag        = local.vault_version
       }
 
-      # Explicit, not left to Kyverno's inject-priority-class-from-tier: that
-      # webhook has failurePolicy Ignore, so a pod created while Kyverno is
-      # unreachable starts with no priority class. vault-1 was created that way
-      # on 2026-09-27 and ran without one, preemptible by any tiered pod.
-      # tier-0-core matches the vault namespace's tier label. The StatefulSet is
-      # OnDelete, so this reaches each pod only when that pod is recreated.
-      priorityClassName = "tier-0-core"
+      # Empty: Kyverno sets the class from the namespace's restart group. The
+      # StatefulSet is OnDelete, so this reaches each pod only when that pod is
+      # recreated.
+      priorityClassName = ""
 
       resources = {
         requests = { memory = "384Mi", cpu = "100m" }
@@ -212,7 +210,7 @@ resource "helm_release" "vault" {
       #   1. auto-unseal — polls every 10s, unseals if sealed
       #   2. audit-tail — tails /vault/audit/vault-audit.log to stdout so Alloy
       #      (the DaemonSet log shipper) picks it up via kubelet log path and
-      #      forwards to Loki with job=vault-audit. Without this sidecar the
+      #      forwards to Loki as {job="vault/audit-tail"}. Without this sidecar the
       #      audit log sits on the audit PVC and never reaches Loki — meaning
       #      V1-V7 alert rules can't fire. See docs/architecture/security.md
       #      "Audit Logging & Anomaly Detection".
@@ -722,7 +720,7 @@ resource "kubernetes_cron_job_v1" "vault_audit_rotate" {
             service_account_name = kubernetes_service_account.audit_rotate.metadata[0].name
             container {
               name    = "rotate"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/sh", "-c"]
               args = [join("", [
                 "set -eu; ",
@@ -790,7 +788,7 @@ resource "kubernetes_cron_job_v1" "vault_audit_rotate" {
 # =============================================================================
 # Kubernetes Auth Method
 # =============================================================================
-# Used by ESO, Woodpecker CI, and OpenClaw to authenticate to Vault.
+# Used by ESO and Woodpecker CI to authenticate to Vault.
 
 resource "vault_auth_backend" "kubernetes" {
   type       = "kubernetes"
@@ -878,6 +876,15 @@ resource "vault_policy" "ci" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/redis/users" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/headscale writes the base tailnet policy here (base_policy,
+    # from acl.hujson; modules/headscale vault_kv_secret_v2.base_policy),
+    # which the device registry reads. Same shape as redis/users above.
+    path "secret/data/headscale" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/headscale" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
     # stacks/garage writes Garage's own credentials (secret/garage) and the
@@ -1372,7 +1379,7 @@ resource "vault_kubernetes_auth_backend_role" "eso" {
   bound_service_account_names      = ["external-secrets"]
   bound_service_account_namespaces = ["external-secrets"]
   token_policies                   = [vault_policy.eso_reader.name]
-  token_ttl                        = 864000 # 10d (staggered from ci/openclaw)
+  token_ttl                        = 864000 # 10d (staggered from ci)
   token_period                     = 864000 # periodic: auto-renews indefinitely
 }
 
@@ -1422,90 +1429,6 @@ resource "vault_kubernetes_auth_backend_role" "woodpecker_sync" {
   token_period                     = 691200 # periodic: auto-renews indefinitely
 }
 
-# --- OpenClaw Policy & Role ---
-
-resource "vault_policy" "openclaw_k8s" {
-  name   = "openclaw-k8s"
-  policy = <<-EOT
-    path "kubernetes/creds/openclaw" {
-      capabilities = ["read"]
-    }
-    path "secret/data/*" {
-      capabilities = ["read", "list"]
-    }
-    # A devvm user's hand-made credential files and loose secrets
-    # (docs/runbooks/devvm-credentials.md): SSH and GPG private keys, the
-    # cluster-admin kubeconfig, Git PATs. Only an admin restores them on a
-    # rebuilt box; no workload reads them, so the secret/data/* grant above
-    # stops short of them (2026-11-11).
-    path "secret/data/workstation/+/files/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/files/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/data/workstation/+/loose/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/loose/*" {
-      capabilities = ["deny"]
-    }
-    # MCP server secrets of ~/.claude.json and ~/.codex/config.toml (the
-    # session store keeps those files redacted), restored the same way.
-    path "secret/data/workstation/+/mcp" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/+/mcp" {
-      capabilities = ["deny"]
-    }
-    # The devvm's own SSH host keys, installed only on the box that replaces
-    # it (devvm-host-identity below).
-    path "secret/data/workstation/devvm/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/workstation/devvm/*" {
-      capabilities = ["deny"]
-    }
-    # Cloud's OpenTofu state key (cloud repo backlog B09): only the
-    # cloud-reconciler policy reads it (cloud_policies.tf), so the
-    # secret/data/* grant above stops short of it.
-    path "secret/data/cloud/state-key" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/cloud/state-key" {
-      capabilities = ["deny"]
-    }
-    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
-    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
-    # grant above stops short of them.
-    path "secret/data/recovery/*" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/recovery/*" {
-      capabilities = ["deny"]
-    }
-    # The Tier-0 OpenTofu state passphrase (ADR-0046): only admins, CI and
-    # the agent apply role read it, so the secret/data/* grant above stops
-    # short of it.
-    path "secret/data/tofu-state" {
-      capabilities = ["deny"]
-    }
-    path "secret/metadata/tofu-state" {
-      capabilities = ["deny"]
-    }
-  EOT
-}
-
-resource "vault_kubernetes_auth_backend_role" "openclaw" {
-  backend                          = vault_auth_backend.kubernetes.path
-  role_name                        = "openclaw"
-  bound_service_account_names      = ["openclaw"]
-  bound_service_account_namespaces = ["openclaw"]
-  token_policies                   = [vault_policy.openclaw_k8s.name]
-  token_ttl                        = 777600 # 9d (staggered from others)
-  token_period                     = 777600 # periodic: auto-renews indefinitely
-}
-
 # --- Terraform State Policy & Role (Claude Agent) ---
 
 resource "vault_policy" "terraform_state" {
@@ -1526,7 +1449,8 @@ resource "vault_policy" "terraform_state" {
   # admin/root secrets are under secret/data/vault — now explicitly DENIED
   # below (2026-06-04, Viktor's choice) so they stay out of the pod's reach.
   # No write/delete on secret/ or database/, except secret/generated/*
-  # (2026-12-07, ADR-0046), where generated secrets live.
+  # (2026-12-07, ADR-0046), where generated secrets live, and the two exact
+  # paths secret/plotting-book/telemetry and secret/headscale below.
   policy = <<-EOT
     path "database/static-creds/*" {
       capabilities = ["read"]
@@ -1628,8 +1552,9 @@ resource "vault_policy" "terraform_state" {
     }
     # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
     # writes ephemeral random values here with data_json_wo, so no state
-    # holds them. One module call owns one path below this prefix. This and
-    # plotting-book/telemetry below are the only KV writes the policy grants;
+    # holds them. One module call owns one path below this prefix. This,
+    # plotting-book/telemetry and headscale below are the only KV writes the
+    # policy grants;
     # delete, so removing a call can destroy its secret instead of failing on
     # 403.
     path "secret/data/generated/*" {
@@ -1645,6 +1570,15 @@ resource "vault_policy" "terraform_state" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/headscale writes the base tailnet policy here (base_policy,
+    # from acl.hujson), which the device registry reads. Same shape as
+    # plotting-book/telemetry above.
+    path "secret/data/headscale" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/headscale" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT
@@ -1663,7 +1597,7 @@ resource "vault_kubernetes_auth_backend_role" "terraform_state" {
   bound_service_account_names      = ["claude-agent", "default"]
   bound_service_account_namespaces = ["claude-agent"]
   token_policies                   = [vault_policy.terraform_state.name]
-  token_ttl                        = 518400 # 6d (staggered from others: ci=7d, eso=10d, woodpecker=8d, openclaw=9d)
+  token_ttl                        = 518400 # 6d (staggered from others: ci=7d, eso=10d, woodpecker=8d)
   token_period                     = 518400 # periodic: auto-renews indefinitely
 }
 
@@ -1690,7 +1624,7 @@ resource "vault_kubernetes_auth_backend_role" "vpn_portal" {
   bound_service_account_names      = ["vpn-portal"]
   bound_service_account_namespaces = ["vpn-portal"]
   token_policies                   = [vault_policy.vpn_portal.name]
-  token_ttl                        = 345600 # 4d (staggered from ci=7d, eso=10d, woodpecker=8d, openclaw=9d, terraform-state=6d, hermes=5d)
+  token_ttl                        = 345600 # 4d (staggered from ci=7d, eso=10d, woodpecker=8d, terraform-state=6d, hermes=5d)
   token_period                     = 345600 # periodic: auto-renews indefinitely
 }
 
@@ -1710,9 +1644,7 @@ resource "vault_database_secret_backend_connection" "mysql" {
   backend = vault_mount.database.path
   name    = "mysql"
   allowed_roles = [
-    "mysql-speedtest", "mysql-wrongmove", "mysql-codimd",
-    "mysql-nextcloud", "mysql-shlink", "mysql-grafana",
-    "mysql-technitium", "mysql-phpipam",
+    "mysql-phpipam",
     "mysql-verify-probe", "mysql-uptimekuma",
     "mysql-phpipam-read",
   ]
@@ -1734,7 +1666,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
   allowed_roles = distinct(concat([
     "pg-trading",
     "pg-health", "pg-linkwarden",
-    "pg-affine", "pg-woodpecker", "pg-claude-memory",
+    "pg-woodpecker", "pg-claude-memory",
     "pg-terraform-state", "pg-payslip-ingest", "pg-job-hunter",
     "pg-wealthfolio-sync",
     "pg-instagram-poster",
@@ -1776,29 +1708,30 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # (docs/runbooks/db-credential-rotation.md).
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
-#   10:02 Grafana and its sources 10:22 mysql-codimd
-#         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
-#                                 10:26 pg-tripit              10:38 pg-recruiter-responder
-#         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
+#   10:02 Grafana and its sources 10:22 pg-roundcubemail (app_db_roles.tf)
+#         (pg-grafana,            10:24 pg-shlink              10:37 pg-nextcloud-todos
+#         pg-wealth-grafana,      10:26 pg-tripit              10:38 pg-recruiter-responder
+#         pg-wealthfolio-sync,                                 10:39 pg-tasks (app_db_roles.tf)
 #         pg-goldmane-edges,      10:30 pg-claude-memory       10:40 pg-trading
-#         pg-wealth-grafana,                                   10:41 pg-alexa-assistant (app_db_roles.tf)
 #                                                              10:42 pg-glitchtip (app_db_roles.tf)
-#                                                              10:43 pg-learning (app_db_roles.tf)
 #                                                              10:44 pg-ntfy (app_db_roles.tf)
 #         pg-job-hunter,          10:32 pg-goodreads-sync      10:45 pg-terraform-state, away
 #         pg-payslip-ingest,      10:34 pg-health                    from the CI-heavy slots
-#         both technitium roles)
+#         pg-technitium)
 #   10:01 pg-bite-to-watch (app_db_roles.tf)
 #   10:03 tatkovagradina: pg-tatkovagradina and pg-listmonk-tatkovagradina
 #         (app_db_roles.tf)
 #   10:04 both verify-probe roles
 #   10:05 pg-basket (app_db_roles.tf; the app and its worker)
-#   10:06 pg-woodpecker   10:08 pg-paperless-ngx   10:10 pg-linkwarden
+#   10:06 pg-woodpecker   10:07 pg-langfuse (app_db_roles.tf; web and worker)
+#   10:08 pg-paperless-ngx   10:09 pg-forgejo (app_db_roles.tf)   10:10 pg-linkwarden
+#   10:11 pg-chess-coach (app_db_roles.tf; web, jobs and engine)
 #   10:12 mysql-uptimekuma   10:13 pg-prowlarr (app_db_roles.tf; owns prowlarr and prowlarr_log)
-#   10:14 mysql-nextcloud   10:15 pg-reels (app_db_roles.tf)   10:16 mysql-speedtest
+#   10:14 pg-nextcloud (app_db_roles.tf)   10:15 pg-reels (app_db_roles.tf)
+#   10:16 pg-speedtest (app_db_roles.tf)
 #   10:17 Cloud: pg-cloud (app_db_roles.tf), pg-cloud-provisioner and
 #         pg-cloud-state (cloud.tf)
-#   10:18 Wrongmove: mysql-wrongmove, pg-wrongmove and pg-wrongmove-readonly
+#   10:18 Wrongmove: pg-wrongmove and pg-wrongmove-readonly
 #         (app_db_roles.tf)
 #   10:19 pg-vermont-access (app_db_roles.tf)
 #   10:21 Infra: pg-infra-map (app_db_roles.tf), pg-goldmane-edges-read and
@@ -1809,6 +1742,8 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:29 pg-wealth (app_db_roles.tf)
 #   10:31 pg-homebox (app_db_roles.tf)
 #   10:33 pg-ha-fleet (app_db_roles.tf; the fleet manager web app and worker)
+#   10:36 pg-jobs (app_db_roles.tf; the app and its worker)
+#   10:43 pg-wardrobe (app_db_roles.tf; api, worker and image-worker)
 #
 # rotation_window = 3600 lets Vault retry a failed slot for an hour, and means a
 # role switched to a schedule outside its window does not rotate at apply.
@@ -1817,83 +1752,13 @@ locals {
   # MySQL keeps the previous password valid alongside the new one (dual
   # password, MySQL 8.0.14+), so a pod still holding it keeps logging in until
   # it restarts. The next rotation replaces the retained password, so an old
-  # one lives at most one week. Applies to users at host '%', which all ten are.
+  # one lives at most one week. Applies to users at host '%', which all of them are.
   mysql_dual_password_rotation = [
     "ALTER USER '{{name}}'@'%' IDENTIFIED BY '{{password}}' RETAIN CURRENT PASSWORD",
   ]
 }
 
 # --- MySQL Static Roles ---
-
-resource "vault_database_secret_backend_static_role" "mysql_speedtest" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-speedtest"
-  username            = "speedtest"
-  rotation_schedule   = "16 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_wrongmove" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-wrongmove"
-  username            = "wrongmove"
-  rotation_schedule   = "18 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_codimd" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-codimd"
-  username            = "codimd"
-  rotation_schedule   = "22 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_nextcloud" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-nextcloud"
-  username            = "nextcloud"
-  rotation_schedule   = "14 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_shlink" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-shlink"
-  username            = "shlink"
-  rotation_schedule   = "24 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_grafana" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-grafana"
-  username            = "grafana"
-  rotation_schedule   = "2 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_technitium" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-technitium"
-  username            = "technitium"
-  rotation_schedule   = "2 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
 
 # Uptime Kuma 2.x keeps its monitors in this MySQL database. Before
 # 2026-11-09 the password was recorded only in db-config.json on the app's
@@ -1966,15 +1831,6 @@ resource "vault_database_secret_backend_static_role" "pg_linkwarden" {
   name              = "pg-linkwarden"
   username          = "linkwarden"
   rotation_schedule = "10 10 * * TUE"
-  rotation_window   = 3600
-}
-
-resource "vault_database_secret_backend_static_role" "pg_affine" {
-  backend           = vault_mount.database.path
-  db_name           = vault_database_secret_backend_connection.postgresql.name
-  name              = "pg-affine"
-  username          = "affine"
-  rotation_schedule = "28 10 * * TUE"
   rotation_window   = 3600
 }
 
@@ -2265,17 +2121,6 @@ resource "vault_kubernetes_secret_backend_role" "ci_deployer" {
   kubernetes_role_name          = kubernetes_cluster_role.ci_deployer.metadata[0].name
 }
 
-# --- OpenClaw — short-lived tokens for existing SA ---
-
-resource "vault_kubernetes_secret_backend_role" "openclaw" {
-  backend                       = vault_kubernetes_secret_backend.k8s.path
-  name                          = "openclaw"
-  allowed_kubernetes_namespaces = ["*"]
-  token_default_ttl             = 3600
-  token_max_ttl                 = 86400
-  service_account_name          = "openclaw"
-}
-
 # --- Local Admin — dynamic kubeconfig tokens ---
 
 resource "vault_kubernetes_secret_backend_role" "local_admin" {
@@ -2328,6 +2173,16 @@ locals {
     ] if user.role == "namespace-owner"
   ])
 
+  # Database logins a namespace-owner may read (database/static-creds/<role>),
+  # appended to their namespace-owner policy. Ivan owns the Tatkova Gradina
+  # shop, so he reads the shop app's own login, which owns the tatkovagradina
+  # database: full read and write, schema included (Viktor, 2026-12-23, after
+  # his agent tried `kubectl exec` psql into dbaas four times and tripped
+  # K8sExecIntoSensitiveNamespace). The nightly pg_dump is the only backup.
+  namespace_owner_db_creds = {
+    ivanpetrov = ["pg-tatkovagradina"]
+  }
+
   # Unique namespaces across all namespace-owners
   user_namespaces = toset(flatten([
     for name, user in local.k8s_users : user.namespaces
@@ -2364,6 +2219,7 @@ resource "kubernetes_namespace" "user_namespace" {
       tier                               = "4-aux"
       "resource-governance/custom-quota" = "true"
       "managed-by"                       = "vault-user-onboarding"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -2398,7 +2254,7 @@ resource "vault_policy" "namespace_owner" {
     path "kubernetes/creds/${ns}-deployer" {
       capabilities = ["read"]
     }
-    %{endfor}
+    %{endfor}${join("", [for role in lookup(local.namespace_owner_db_creds, each.key, []) : "\n# Database login (local.namespace_owner_db_creds)\npath \"database/static-creds/${role}\" {\n  capabilities = [\"read\"]\n}"])}
   EOT
 }
 
@@ -2667,6 +2523,14 @@ resource "vault_policy" "projects_emo" {
     # over per-user credentials; both tokens are copies of Viktor's own, so
     # they act as his on ghcr and Woodpecker.
     path "secret/data/ci/tv-release" {
+      capabilities = ["read"]
+    }
+    # Read ci-route's API token (2026-12-29, Viktor), the bearer `homelab
+    # deploy tv` sends to POST /route to start tv's server-image.yml and
+    # android.yml. It lives alone at secret/ci-route/api so this grant reaches
+    # none of ci-route's GitHub, Forgejo or Woodpecker tokens. It can start a
+    # listed repo's GitHub workflow at a branch tip, nothing more.
+    path "secret/data/ci-route/api" {
       capabilities = ["read"]
     }
     # Read the app onboarding credential for scripts/offinfra-onboard

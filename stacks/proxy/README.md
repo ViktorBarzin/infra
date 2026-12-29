@@ -68,12 +68,13 @@ via NordVPN").
 - **Browser pod** = `gluetun` in **custom-WireGuard** mode dialling its country
   gateway's Service ClusterIP (leak-proof: gluetun's kill-switch) + a single
   **neko** container (upstream `ghcr.io/m1k1o/neko/nvidia-chromium`,
-  DIGEST-pinned via `NEKO_IMAGE` in `main.tf`) serving its UI + signaling
+  DIGEST-pinned as `local.neko_image` in `main.tf`) serving its UI + signaling
   WebSocket on HTTP `:8080`. neko v3 streams **hardware H.264** (NVENC on the T4,
-  `nvcudah264enc` at 8 Mbps — not the legacy `nvh264enc`, whose presets the
+  `nvcudah264enc` at 8 Mbps and 60 fps, pointer left out of the picture (see
+  the phone layer below) — not the legacy `nvh264enc`, whose presets the
   T4's 595.x driver rejects, infra#129) plus **Opus audio** over WebRTC, at
   `NEKO_SCREEN=2560x1440@30` by default — an admin can change the resolution live
-  from the UI. GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
+  from the UI, and a phone resizes it to its own shape (below). GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
   slot (`GPUMEM_MIB`, ~384) pins the pod to node1, and `GPU_BROWSERS_MAX` caps
   concurrent GPU browsers (1 today — the T4 budget is full). An `xorg-glx-fix`
   initContainer disables GLX in the stock image's `xorg.conf`; the GPU is needed
@@ -88,8 +89,108 @@ via NordVPN").
   Each browser still gets its **own subdomain** `proxy-<token>.viktorbarzin.me`,
   which keeps neko's signaling WebSocket and assets at their own root; the token
   doubles as neko's admin password, so `?usr=proxy&pwd=<token>` auto-logs in.
+  neko removes `usr` and `pwd` from the address after it signs in, so a tab
+  opened again after the browser restarted would show neko's sign-in form;
+  `touchpad.js` puts them back from the hostname before the client starts.
   Chromium is neko's single app under openbox; the profile persists on the PVC.
   One per user, keyed on the `X-authentik-username` identity header.
+
+  **Phones and tablets** get a layer on top of neko's stock web client
+  (the shared neko setup in `modules/kubernetes/neko_web/`, which the chrome
+  cluster's browser uses too; ConfigMap `proxy-neko-client`), written for the React
+  client that neko ships since 3.2.0. That client marks no element for it, so
+  the layer finds the player by its test ids (`[data-testid=player]`,
+  `[data-testid=player-overlay]`) and the input `<textarea>` inside it; a neko
+  upgrade can move them. The pod log then shows a client `boot` event with no
+  `attach` after it, and a `no-player` event 30 s later, which fires the Loki
+  alert `ProxyPhoneControlsDetached` (`stacks/monitoring`). The stock client puts
+  the remote pointer wherever a finger lands; the layer works like the "mouse
+  pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
+  from where it is, a tap clicks at the pointer, double-tap-and-drag holds the
+  left button, a long press or a two-finger tap right-clicks, two fingers
+  scroll, and a pinch zooms the picture. neko sends pointer moves only from
+  the session in control, and its client takes control at the first click, so
+  the phone takes it (`/api/room/control/take`) once signed in and whenever a
+  gesture starts after another session took it; otherwise the remote pointer
+  ignores drags. The video leaves the pointer out (`show-pointer=false`), so
+  the pointer never waits for the stream: the layer draws it where the remote
+  pixel its clicks go to appears in the picture, with the remote cursor image
+  that neko's client puts on its input layer as a CSS cursor for the session
+  in control (an arrow until the first one arrives), and neko's client shows
+  it as a local cursor on a computer. The pointer is an element of the player
+  box, so it moves with the picture, zoom included. On an iPhone the picture
+  itself is copied frame by frame into a canvas in the box and the `<video>`
+  is hidden: iOS composites a `<video>` on a layer of its own, and on an
+  iPhone that layer was seen about 31 points below the element, so a pointer
+  placed by the page pointed above what the picture showed. If the hidden
+  video stops delivering frames for 6 s the copy stops and the video shows
+  again (`mirror` events, `ok=0`). The phone logs the decoded and reported
+  sizes (`geo` events). The picture fills the screen, and a
+  handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
+  (neko's own panels). Full screen uses the Fullscreen API where the browser
+  has one. An iPhone browser tab has none, so there the page is made eight
+  screens long (the same height in both orientations) behind the pinned
+  picture and sits scrolled to its middle. Touches on the picture never
+  scroll it, so while the browser's bars are up a "Swipe up for full screen"
+  pill at the bottom takes one native swipe: Safari and Brave then hide their
+  bars, and keep them hidden while the page stays away from its top. Brave
+  shows them again on every turn of the phone and on a tap on the address
+  (`ToolbarVisibilityViewModel.swift` and `BrowserViewController.swift` in
+  brave-core), and the pill comes back with them. Full screen shows a larger
+  hint. A tab always keeps the clock and Brave's one-line address strip; a
+  Home Screen app hides those too: the patched manifest's start URL signs in
+  and opens edge to edge, with a globe icon. In landscape only the side with
+  the Dynamic Island keeps a margin.
+
+  **Screen size**: on a phone the remote screen takes the shape of the
+  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), both
+  sides rounded to a multiple of 16 (H.264 codes 16-pixel blocks; any other
+  size travels padded with a crop, which an iPhone was seen to display scaled
+  against neko's input layer), through
+  neko's `/api/room/screen` with the session the client stored, so the picture
+  fills the screen in either orientation and text is readable without zooming.
+  It follows turns and the browser's bars, not the keyboard, and pauses while
+  Menus is open. Xorg builds each new size with libxcvt, whose pixel clock
+  rounds down, so about one size in six comes out at 29 Hz and neko refuses it
+  at 30 ("unsupported screen rate 30"); the client then asks again at 29 Hz. The phone records the size it set and the first size it
+  replaced at the helper's `/_input/screen` (memory only); a computer that opens
+  the browser later puts the replaced size back if the screen still has the
+  phone's shape. A new pod starts at `NEKO_SCREEN` again.
+
+  **Keyboard**: an iPhone opens its keyboard only when a page focuses an input
+  during the user's own tap. Whenever the pointer comes to rest, the client asks
+  the pod's `input-helper` sidecar (`modules/kubernetes/neko_web/files/input_helper.py`, served
+  at `/_input/` on the browser host, gated by the token) whether the remote
+  element under it takes text (Chromium's address bar, which the page cannot
+  see, is recognised by its place on the screen); the helper evaluates one expression in the
+  visible tab over Chromium's DevTools socket, through the browser endpoint and
+  a flat session. A tap there focuses the client's textarea in the same touch,
+  so the keyboard opens, and it closes when the remote text box loses focus.
+  That answer needs the pointer to rest and a round trip, so a tap that comes
+  sooner is decided from a list of every text field on the remote screen
+  (`/_input/fields`, screen rectangles), which the client refreshes every
+  second while the phone is in use (30 s after the last touch). Both count the
+  small box around a field that holds no other field, such as a search box's
+  padding, because a click there focuses the field. A tap the list gets wrong
+  opens a keyboard that closes once the page reports what has focus; a text
+  box it missed still gets a "Keyboard" button and a `kbd-miss` event. While
+  the keyboard is up it lies over the picture: the page keeps the size it had
+  (iOS would shrink it into the space above the keyboard), the picture keeps
+  its scale, and it slides up only as far as needed to keep the pointer above
+  the keyboard, and back when the keyboard closes. The
+  helper writes client events (`/_input/log`, events and counts, never typed
+  text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
+  initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
+  adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
+  next launch. The layer's URLs carry a checksum of its files
+  (`touchpad.js?v=<cksum>`): Brave on iOS kept running a cached `touchpad.js`
+  after an update without asking the server, despite `Cache-Control: no-cache`,
+  while it did fetch the new `index.html`.
+
+  **Image cache**: the 1.9 GB neko image is kept on the GPU node by the
+  `proxy-neko-image-keeper` DaemonSet (`neko.tf`), a sleeping container on the
+  same image. Without it, kubelet deleted the image after 7 days unused
+  (`imageMaximumGCAge`) and the next launch waited 8m22s for the pull.
 
   This replaced KasmVNC (which itself replaced noVNC) in infra#81: KasmVNC 1.3.3
   has no H.264/WebCodecs support and its Xvnc build carries no audio path at all,
@@ -222,30 +323,26 @@ Two details are what make a failure visible rather than silent:
   There is deliberately **no liveness probe** on the same check: gluetun already
   restarts the VPN itself, and killing the container mid-recovery risks
   NordVPN's ~10-minute over-limit cooldown (memory #10182).
-- **Three alerts.** All inline in
-  `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (this repo
-  has no `alerting_rules.yml`), all `severity: warning` → `#alerts`.
+- **One alert**, in
+  `stacks/monitoring/modules/monitoring/alert_rules/vpn-egress.yaml`,
+  `severity: warning` → `#alerts`.
   - `VPNEgressGatewayDown` — the `proxy-gw-1` Deployment has no available
-    replica for 10m. Endpoint-level metrics are dropped by that file's
-    `metric_relabel_configs`, so deployment availability is how "the Service has
+    replica for 10m. Endpoint-level metrics are dropped by
+    `prometheus_chart_values.tpl`'s `metric_relabel_configs`, so deployment availability is how "the Service has
     no endpoints" is expressed. Both Services select the same single pod, so one
     signal covers both halves.
-  - `ProxyEgressWrongCountry` — the exit lands OUTSIDE the UK (infra#97). The
-    tunnel is healthy and `VPNEgressGatewayDown` stays quiet during this, because
-    only the exit *country* is wrong: gluetun is digest-pinned, so it filters
-    `SERVER_COUNTRIES` against the server list baked into that image, and a
-    server NordVPN has relocated (observed: Rio de Janeiro, AS7738 "V tal") is
-    still labelled United Kingdom in the frozen list. `UPDATER_PERIOD=24h` on the
-    gluetun container (egress.tf) refreshes that list daily to prevent it; this
-    alert is the standing detector. Fed by the `egress-country-probe` CronJob
-    (`egress-country-probe.tf`), which curls two geo sources through
-    `proxy-egress-uk` every 15m and pushes `proxy_egress_*` to Pushgateway. Only
-    fires when a geo lookup succeeded (`proxy_egress_probe_up == 1`) and needs
-    30m (two consecutive non-GB reads) so a single stale geo DB can't page.
+  - The exit landing OUTSIDE the UK (infra#97) does not alert. The tunnel stays
+    healthy then, because only the exit *country* is wrong: gluetun is
+    digest-pinned, so it filters `SERVER_COUNTRIES` against the server list
+    baked into that image, and a server NordVPN has relocated (observed: Rio de
+    Janeiro, AS7738 "V tal") is still labelled United Kingdom in the frozen
+    list. `UPDATER_PERIOD=24h` on the gluetun container (egress.tf) refreshes
+    that list daily and fixed it. The `egress-country-probe` CronJob and its
+    `ProxyEgressWrongCountry` and `ProxyEgressCountryProbeStale` alerts watched
+    for a recurrence until Viktor retired them on 2026-12-27 (R730
+    disk-operations plan). `verify.sh` checks the exit country on a verify run.
     Recover: `kubectl -n proxy rollout restart deploy/proxy-gw-1` re-rolls the
     server pick.
-  - `ProxyEgressCountryProbeStale` — the probe stopped reporting for >90m, so
-    exit-country drift is no longer being watched.
 
 Readiness is per-**pod**, so an unready gluetun removes the pod from *both*
 Services at once. That is the intended fail-closed behaviour, and it is a change
@@ -324,6 +421,12 @@ it has not been retested against neko's `/ws`.)
   yet" rather than handing out a gateway with no endpoint behind its ClusterIP.
 - **Persistence**: profiles are encrypted PVCs (`proxmox-lvm-encrypted`), no
   backup — a rare loss = re-login. Deleting a browser KEEPS its profile.
+- **Recreate** (switch country, re-home): the broker deletes the old pod, waits
+  until it is gone (its shutdown takes about 30 s), then creates the new one
+  once. Each create the apiserver turns away with 409 still charges the
+  namespace quota until the quota controller's next resync, so retrying on 409
+  used up the 28Gi and got the new pod refused. A refused create is an error
+  the page shows, not a 202.
 - **Reaping**: an idle gateway (no browsers for `GW_IDLE_SECONDS=600`) is reaped,
   freeing its tunnel slot; the reaper also re-asserts peers each cycle. The
   permanent gateway at index 1 is **never reaped** — `plan_reaping` skips it and
@@ -342,7 +445,7 @@ it has not been retested against neko's `/ws`.)
 - Health/metrics: `proxy-broker` `/healthz`, `/metrics` (`proxy_gateways_active`,
   `proxy_browsers_active`, `proxy_max_countries`).
 - List: `kubectl get pods -n proxy -l 'app in (proxy-gateway,proxy-browser)'`.
-- Run the broker tests: `cd files/broker && python3 -m unittest pool_test wgkeys_test`.
+- Run the broker tests: `cd files/broker && python3 -m unittest pool_test wgkeys_test && python3 broker_capacity_test.py`.
 - **Check the egress path** from an unrelated pod in another namespace:
   `curl -x http://proxy-egress-uk.proxy.svc.cluster.local:8888 https://ipinfo.io/json`
   and the same through `socks5h://…:1080`. Confirm the address is a NordVPN one

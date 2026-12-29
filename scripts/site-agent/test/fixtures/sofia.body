@@ -1,0 +1,18 @@
+version 5
+mode log
+set ok
+all 10.0.20.215 tcp/443
+role admin 0.0.0.0/0 any
+role infra-ha 10.0.20.201 udp/53
+role infra-ha 10.0.20.100 tcp/30091
+dev 02:00:5e:10:00:08 infra-ha
+dev 02:00:5e:10:00:cf admin
+host 02:00:5e:10:00:08 192.168.1.8 ha-sofia
+host 02:00:5e:10:00:10 192.168.1.10 rpi-sofia
+host 02:00:5e:10:00:16 192.168.1.16 rpi-sofia
+host 02:00:5e:10:00:19 192.168.1.19 sony-tv-hol
+host 02:00:5e:10:00:7c,02:00:5e:10:00:7e 192.168.1.12 nd8006
+host 02:00:5e:10:00:95 192.168.1.95 -
+host 02:00:5e:10:00:c8 192.168.1.200 -
+host 02:00:5e:10:00:cf 192.168.1.207 mbp-london
+own 0b7c6a52-6d3e-4f2c-9a61-2b1d7c0e9f10 mbp-london Viktor 02:00:5e:10:00:cf

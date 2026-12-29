@@ -49,7 +49,7 @@ Success writes no secrets to the journal. The user's private log records `OK` in
 A roster member who has a devvm account but does not use Claude here should carry
 `claude_auth: false` in `scripts/workstation/roster.yaml`. If they are not using
 the devvm **at all**, prefer `parked: true` instead — it covers this timer plus
-`t3-serve@`, `playwright-mcp@` and `playwright-snapshot-refresh@`, which otherwise
+their T3 (`t3code.service`), `playwright-mcp@` and `playwright-snapshot-refresh@`, which otherwise
 keep running for an unused account (`parked` implies `claude_auth: false`). Without it the per-user
 timer validates a credential that was never created, fails every ~6h, and raises
 `WorkstationClaudeAuthInvalid` continuously with nothing anyone can act on —
@@ -57,7 +57,7 @@ timer validates a credential that was never created, fails every ~6h, and raises
 
 The provisioner **disables** the timer while the flag is false rather than merely
 skipping it, because the daily reconcile also runs against users who already have
-it enabled. Nothing else is removed: the account, clone, `t3-serve@` instance,
+it enabled. Nothing else is removed: the account, clone, T3 server,
 scoped Vault token and Vault policy all stay, so setting the flag back to `true`
 re-enables the timer on the next reconcile. A user who then completes the login in
 step 3 above needs no other change.
@@ -106,7 +106,10 @@ A user with roster `agent_pool: true` does not sign in with this token: Claude
 Code's `apiKeyHelper` hands it their Pool Client key, which outranks it
 (ADR-0052, `docs/architecture/agent-pool.md`). Their setup-token is still
 renewed here, because it is the rollback path when the user is switched off
-the Pool.
+the Pool. It is also the direct credential of the user's Fallback proxy, which
+reads it from `~/.config/claude-auth-sync/claude-oauth.env` when the Pool
+cannot be reached; its daily canary (`AgentPoolFallbackCanaryFailed`) is the
+first sign that this token stopped working.
 
 ## Long-lived per-user token (heavy concurrent-agent users)
 
@@ -151,7 +154,7 @@ forbidden shared token, and it never crosses OS users.
    `claude-auth-sync` writes `~/.config/claude-auth-sync/claude-oauth.env`
    (`CLAUDE_CODE_OAUTH_TOKEN=…`, mode 0600) and, while a token is present, **skips**
    the rotating-credential validate/backup/restore (so no false
-   `WorkstationClaudeAuthInvalid`). `start-claude.sh` and `t3-serve@.service` load
+   `WorkstationClaudeAuthInvalid`). `start-claude.sh` and each user's `t3code.service` load
    that env file.
 
    **Already-running sessions cut over WITHOUT a restart.** Processes launched
@@ -178,7 +181,7 @@ forbidden shared token, and it never crosses OS users.
    siblings), (b) versioned by Vault KV v2 with `max_versions=50` on these paths
    (an accidental overwrite is recoverable via `vault kv get -version=<n>` / `kv
    rollback`), and (c) captured in the weekly `vault-raft-backup` snapshot (→ NFS →
-   Synology offsite). Once a `setup_token` is active, `claude-auth-sync` stops the
+   the Synology). Once a `setup_token` is active, `claude-auth-sync` stops the
    6-hourly write to this path, so the token version stays stable.
 
 **Disable it:** clear the field (`vault kv patch -method=rw

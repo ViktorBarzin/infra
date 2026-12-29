@@ -2,6 +2,10 @@
 Description=Daily file-level incremental backup of devvm /home to sda
 Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/main/docs/architecture/backup-dr.md
 After=network-online.target
+# /mnt/backup mounts with nofail since 2026-12-26 (spec 008, mount.backup-guard).
+# When it is missing this unit fails instead of writing into the empty mount
+# point on the root filesystem.
+RequiresMountsFor=/mnt/backup
 
 [Service]
 Type=oneshot

@@ -39,6 +39,10 @@ func TestClassifyHomeFile(t *testing.T) {
 		{".claude/sessions/1217656.10723c.key", homeSkip},
 		{".claude/state/github-token.txt", homeSkip},
 		{".claude/x/client_secret.json", homeSkip},
+		// Session viewer keys (specs/006-session-viewer, sources.per-user-switch)
+		{".claude/langfuse.json", homeSkip},
+		{".codex/langfuse.json", homeSkip},
+		{".pi/agent/langfuse.json", homeSkip},
 		// caches and runtime files
 		{".codex/logs_2.sqlite", homeSkip},
 		{".codex/logs_2.sqlite-wal", homeSkip},
@@ -210,8 +214,8 @@ func TestIngestHomeFiles(t *testing.T) {
 	if lines[".claude/history.jsonl"] != 1 || lines[".codex/sessions/2026/11/01/rollout-x.jsonl"] != 1 {
 		t.Errorf("home lines = %v", lines)
 	}
-	if len(fake.rows("lines")) != 1 {
-		t.Errorf("the transcript must still go to claude.lines, got %v", fake.rows("lines"))
+	if len(fake.rows("lines_in")) != 1 {
+		t.Errorf("the transcript must still go to claude.lines_in, got %v", fake.rows("lines_in"))
 	}
 	if n := len(fake.insertsTo("home_files")); n != 1 {
 		t.Errorf("whole files should share one INSERT, got %d", n)

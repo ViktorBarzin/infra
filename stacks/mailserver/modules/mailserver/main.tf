@@ -12,7 +12,8 @@ resource "kubernetes_namespace" "mailserver" {
   metadata {
     name = "mailserver"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "2-user-facing"
     }
     # connecting via localhost does not seem to work?
     # labels = {
@@ -50,8 +51,21 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     ENABLE_RSPAMD       = "1"
     ENABLE_OPENDKIM     = "0"
     ENABLE_OPENDMARC    = "0"
-    ENABLE_RSPAMD_REDIS = "0"
-    RSPAMD_LEARN        = "1"
+    # Rspamd uses the shared Redis (override.d/redis.conf), so DMS's internal
+    # Valkey stays off. The old name ENABLE_RSPAMD_REDIS is ignored since DMS 17.
+    ENABLE_RSPAMD_VALKEY = "0"
+    RSPAMD_LEARN         = "1"
+    # Daily DMARC aggregate reports to the domains that sent us mail and ask
+    # for them (rua). Rspamd keeps the data in the shared Redis above; a cron
+    # job sends them at 00:30 from POSTMASTER_ADDRESS (postmaster@, the
+    # default) through Brevo. Sending only: our own _dmarc record has no rua,
+    # because Viktor does not want to receive reports (2026-12-21). Viktor
+    # chose to send them on 2026-12-25.
+    RSPAMD_DMARC_REPORTS = "1"
+    # IMAP ACLs: grants come from dovecot-shares.cf in the config map. The
+    # folder separator is "/" with this on (was "."), and the grants live on
+    # the state volume /var/mail-state.
+    ENABLE_SHARED_MAILBOXES = "1"
     # DISABLED 2026-07-08: postsrsd 1.10 deterministically busy-loops at ~100%
     # CPU without binding tcp:10001/10002 on a fresh start (independent of args
     # / secret / node) — so sender_canonical_maps=tcp:10001 makes postfix 451
@@ -65,7 +79,6 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     # building ghcr.io/viktorbarzin/postsrsd + a sidecar), not worth it for ~3
     # forwarding aliases. postsrsd 1.10 stays unused.
     ENABLE_SRS                             = "0"
-    FETCHMAIL_POLL                         = "120"
     ONE_DIR                                = "1"
     OVERRIDE_HOSTNAME                      = "mail.viktorbarzin.me"
     POSTFIX_MESSAGE_SIZE_LIMIT             = 1024 * 1024 * 200 # 200 MB
@@ -76,6 +89,16 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     SSL_TYPE           = "manual"
     SSL_CERT_PATH      = "/tmp/ssl/tls.crt"
     SSL_KEY_PATH       = "/tmp/ssl/tls.key"
+    # DMS's own PROXY protocol listeners (Postfix 12525/10587/10465, Dovecot
+    # 10993) for OPNsense HAProxy, which reaches them through the NodePorts of
+    # Service mailserver-proxy. That Service keeps the source address
+    # (externalTrafficPolicy Local), so only OPNsense's VLAN 20 address may
+    # send a PROXY header. Dovecot drops other sources itself; for Postfix DMS
+    # installs nftables rules (PROXY_PROTOCOL_FIREWALL defaults to 1, needs
+    # NET_ADMIN). Anyone else, LAN devices and pods included, cannot forge a
+    # client IP (a forged 127.0.0.1 used to skip rspamd); their mail goes
+    # through OPNsense like everyone's and is scanned as untrusted.
+    PROXY_PROTOCOL_TRUSTED_NETWORKS = "10.0.20.1/32"
   }
 }
 
@@ -105,6 +128,24 @@ resource "kubernetes_config_map" "mailserver_config" {
     # is wired into smtpd_sender_restrictions.
     "backup-mx-permit.cidr" = "10.3.2.10/32 OK\n"
 
+    # SPOOF_PROTECTION lets an account send only from its own address and its
+    # aliases. me@ may also send from any address of the domain, without
+    # changing where that address's mail goes (2026-12-25).
+    "postfix-senders.cf" = "@viktorbarzin.me me@viktorbarzin.me\n"
+
+    # Shared mailboxes (ENABLE_SHARED_MAILBOXES): me@ sees spam@ (the
+    # catch-all) as shared/spam@viktorbarzin.me/<folder> and may read, flag,
+    # move and delete there, so Viktor's devices need only the me@ login.
+    # Read marks stay private to each user. Rights are per folder and not
+    # inherited. alertmanager@, alarm-valchedrym@ and persona@ were shared
+    # for a few hours on 2026-12-25 and dropped: they hold only old bounces
+    # and test mail.
+    "dovecot-shares.cf" = <<-EOF
+    spam@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
+    spam@viktorbarzin.me|Junk|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
+    spam@viktorbarzin.me|Archive|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
+    EOF
+
     # Per-user Dovecot sieve for the paperless-ngx ingest mailbox: DMS installs
     # any /tmp/docker-mailserver/<login>.dovecot.sieve at startup. ConfigMap
     # keys can't contain '@', so the key is sanitized ("-at-") and the
@@ -114,10 +155,10 @@ resource "kubernetes_config_map" "mailserver_config" {
     # transfer does not notify; Alertmanager's UPSOnBatteryEmail covers real
     # outages (2026-11-10).
     "me-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/me-at-viktorbarzin.me.dovecot.sieve")
+    # spam@ files the E2E probe into its own E2E folder, which is not shared
+    # with me@, so the probe does not notify Viktor's devices (2026-12-27).
+    "spam-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/spam-at-viktorbarzin.me.dovecot.sieve")
 
-    KeyTable     = "mail._domainkey.viktorbarzin.me viktorbarzin.me:mail:/etc/opendkim/keys/viktorbarzin.me-mail.key\n"
-    SigningTable = "*@viktorbarzin.me mail._domainkey.viktorbarzin.me\n"
-    TrustedHosts = "127.0.0.1\nlocalhost\n"
     # Rspamd DKIM signing configuration
     "dkim_signing.conf" = <<-EOF
     enabled = true;
@@ -237,7 +278,7 @@ resource "kubernetes_config_map" "mailserver_config" {
     # +10 takes a fully authenticated mail (about -3) past add_header (6),
     # so it is filed in Junk. force_actions.conf caps it there: a wrong hit
     # is recoverable from Junk, a reject is not.
-    "composites.conf"   = <<-EOF
+    "composites.conf" = <<-EOF
     BRAND_DISPLAY_SPOOF {
       expression = "BRAND_IN_FROM_NAME & !BRAND_OWN_DOMAIN";
       score = 10.0;
@@ -245,8 +286,19 @@ resource "kubernetes_config_map" "mailserver_config" {
       description = "Display name names a brand, From domain is not the brand's";
     }
     EOF
-    "brand_names.map"   = file("${path.module}/extra/rspamd/brand_names.map")
-    "brand_domains.map" = file("${path.module}/extra/rspamd/brand_domains.map")
+    # Authentication-Results header with the DKIM, SPF and DMARC verdicts
+    # rspamd already computes, so mail clients (Thunderbird's DKIM Verifier)
+    # read the result instead of doing their own DNS lookups (2026-12-28).
+    # rspamd strips any Authentication-Results header that arrived with the
+    # message first (remove = 0, the default), so a sender cannot forge one.
+    # extended_spam_headers repeats DMS's local.d setting: override.d
+    # replaces the whole module section.
+    "milter_headers.conf" = <<-EOF
+    extended_spam_headers = true;
+    use = ["authentication-results"];
+    EOF
+    "brand_names.map"     = file("${path.module}/extra/rspamd/brand_names.map")
+    "brand_domains.map"   = file("${path.module}/extra/rspamd/brand_domains.map")
     # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
     # a listed domain). Mounted straight into /etc/rspamd/local.d/maps.d:
     # docker-mailserver copies only override.d, and an override.d
@@ -325,131 +377,14 @@ resource "kubernetes_config_map" "mailserver_config" {
       rrset-cache-size: 32m
     EOF
     # Increase max IMAP connections per user+IP - all Roundcube connections come from same pod IP
-    "dovecot.cf"  = <<-EOF
+    "dovecot.cf" = <<-EOF
     mail_max_userip_connections = 50
     # Throttle IMAP auth brute-force. CrowdSec handles the network-level
     # ban, this adds defense in depth at the auth layer — each failed
     # attempt waits 5s before responding, stretching a 1000-password
     # dictionary attack from <1s to ~85min. Addresses code-9mi.
     auth_failure_delay = 5s
-
-    # code-yiu Phase 5: alt IMAPS listener on :10993 that REQUIRES the
-    # HAProxy PROXY v2 wire format. pfSense HAProxy injects the header
-    # on backend connects via k8s-node:30128 → kube-proxy → pod :10993.
-    # Real client IP recovered from header despite kube-proxy SNAT.
-    # The stock :993 listener stays PROXY-free for internal clients
-    # (Roundcube, email-roundtrip-monitor) on the mailserver ClusterIP.
-    # haproxy_trusted_networks = source IPs allowed to *send* PROXY v2.
-    # Post kube-proxy SNAT the source is the k8s node IP (10.0.20.101-104);
-    # allow-list the whole VLAN 20 node subnet.
-    haproxy_trusted_networks = 10.0.20.0/24
-    service imap-login {
-      inet_listener imaps_proxy {
-        port = 10993
-        ssl = yes
-        haproxy = yes
-      }
-    }
     EOF
-    fail2ban_conf = <<-EOF
-    [DEFAULT]
-
-    #logtarget = /var/log/fail2ban.log
-    logtarget = SYSOUT
-    EOF
-  }
-}
-
-# code-yiu Phase 1a: user-patches.sh appends alt PROXY-speaking listeners to
-# Postfix master.cf at container startup. docker-mailserver runs
-# /tmp/docker-mailserver/user-patches.sh after initial config generation, so
-# our append lands on every fresh pod. Idempotent guard prevents double-append
-# on in-place container restarts. Dovecot extensions are in the dovecot.cf
-# ConfigMap entry (no patches.sh entry needed).
-resource "kubernetes_config_map" "mailserver_user_patches" {
-  metadata {
-    name      = "mailserver-user-patches"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-    labels = {
-      app = "mailserver"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-
-  data = {
-    "user-patches.sh" = <<-EOT
-      #!/bin/bash
-      # code-yiu Phase 5: append PROXY-speaking alt listeners to Postfix master.cf:
-      #   :2525  postscreen (alt :25)   — injected with PROXY v2 by pfSense HAProxy
-      #   :4465  smtpd (alt :465 SMTPS) — ditto, wrappermode TLS
-      #   :5587  smtpd (alt :587 submission) — ditto
-      # Stock :25/:465/:587 stay in parallel (no PROXY required) so internal
-      # Roundcube/probe traffic on mailserver.svc ClusterIP keeps working.
-      # Dovecot alt IMAPS listener on :10993 is configured via dovecot.cf
-      # (not here) because that's a Dovecot config, not a Postfix master.cf.
-      set -euxo pipefail
-      MASTER_CF=/etc/postfix/master.cf
-      SENTINEL='# code-yiu:alt-proxy'
-      if ! grep -qF "$SENTINEL" "$MASTER_CF"; then
-        cat >> "$MASTER_CF" <<'PFXEOF'
-
-      # code-yiu:alt-proxy — PROXY-speaking alt listeners for pfSense HAProxy backend pool.
-      # Mirrors stock docker-mailserver submission/submissions options (incl. SASL via
-      # Dovecot's /dev/shm/sasl-auth.sock) but with PROXY v2 upstream. chroot=n so the
-      # SASL path is readable from the smtpd process (sockets live outside /var/spool).
-      2525      inet  n       -       n       -       1       postscreen
-        -o syslog_name=postfix/smtpd-proxy25
-        -o postscreen_upstream_proxy_protocol=haproxy
-        -o postscreen_upstream_proxy_timeout=5s
-      4465      inet  n       -       n       -       -       smtpd
-        -o syslog_name=postfix/smtpd-proxy465
-        -o smtpd_tls_wrappermode=yes
-        -o smtpd_sasl_auth_enable=yes
-        -o smtpd_sasl_type=dovecot
-        -o smtpd_tls_auth_only=yes
-        -o smtpd_reject_unlisted_recipient=no
-        -o smtpd_sasl_authenticated_header=yes
-        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_sender_restrictions=$mua_sender_restrictions
-        -o smtpd_discard_ehlo_keywords=
-        -o milter_macro_daemon_name=ORIGINATING
-        -o cleanup_service_name=sender-cleanup
-        -o smtpd_upstream_proxy_protocol=haproxy
-        -o smtpd_upstream_proxy_timeout=5s
-      5587      inet  n       -       n       -       -       smtpd
-        -o syslog_name=postfix/smtpd-proxy587
-        -o smtpd_tls_security_level=encrypt
-        -o smtpd_sasl_auth_enable=yes
-        -o smtpd_sasl_type=dovecot
-        -o smtpd_tls_auth_only=yes
-        -o smtpd_reject_unlisted_recipient=no
-        -o smtpd_sasl_authenticated_header=yes
-        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_sender_restrictions=$mua_sender_restrictions
-        -o smtpd_discard_ehlo_keywords=
-        -o milter_macro_daemon_name=ORIGINATING
-        -o cleanup_service_name=sender-cleanup
-        -o smtpd_upstream_proxy_protocol=haproxy
-        -o smtpd_upstream_proxy_timeout=5s
-      PFXEOF
-      fi
-
-      # ADR-0019 backup-mx drain: policyd-spf evaluates SPF against the
-      # CONNECTING IP, which for drained mail is the WireGuard tunnel IP
-      # 10.3.2.10 — any strict-SPF (-all) sender domain gets 550'd at RCPT
-      # and the mail is silently lost (mx2 cannot deliver a DSN). Skip the
-      # tunnel IP; SPF for drained mail is evaluated by rspamd against the
-      # ORIGINAL client IP via external_relay. Found empirically 2026-07-08
-      # (a -all test sender bounced on the drain).
-      SPF_CONF=/etc/postfix-policyd-spf-python/policyd-spf.conf
-      if ! grep -q '10.3.2.10' "$SPF_CONF"; then
-        sed -i 's|^skip_addresses = .*|&,10.3.2.10/32|' "$SPF_CONF"
-      fi
-    EOT
   }
 }
 
@@ -722,28 +657,16 @@ resource "kubernetes_deployment" "mailserver" {
       spec {
         container {
           name              = "docker-mailserver"
-          image             = "mailserver/docker-mailserver:17.0.0"
+          image             = "mailserver/docker-mailserver:18.1.2"
           image_pull_policy = "IfNotPresent"
-          # NET_ADMIN was originally required by docker-mailserver's
-          # Fail2ban (iptables ban actions). Fail2ban is DISABLED in this
-          # stack (ENABLE_FAIL2BAN=0, see above) — CrowdSec owns the
-          # brute-force policy. The capability is therefore unnecessary.
-          # Dropping it 2026-04-19 (code-4mu). If mail flow regresses,
-          # `kubectl logs -n mailserver -l app=mailserver -c docker-mailserver`
-          # will show permission-denied errors — revert if observed.
-          security_context {}
-
-          lifecycle {
-            post_start {
-              exec {
-                command = [
-                  "postmap",
-                  "/etc/postfix/sasl/passwd"
-                  # "/bin/sh",
-                  # "-c",
-                  # "cp -f /tmp/user-patches.sh /tmp/docker-mailserver/user-patches.sh && chown root:root /var/log/mail && chmod 755 /var/log/mail",
-                ]
-              }
+          # NET_ADMIN lets DMS install the nftables rules that restrict its
+          # Postfix PROXY protocol ports to PROXY_PROTOCOL_TRUSTED_NETWORKS. DMS
+          # refuses to start without it while PROXY_PROTOCOL_FIREWALL is 1. The
+          # rules live in the pod's own network namespace. Fail2ban stays off;
+          # CrowdSec owns brute-force bans.
+          security_context {
+            capabilities {
+              add = ["NET_ADMIN"]
             }
           }
 
@@ -778,6 +701,18 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           volume_mount {
+            name       = "config"
+            mount_path = "/tmp/docker-mailserver/postfix-senders.cf"
+            sub_path   = "postfix-senders.cf"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/tmp/docker-mailserver/dovecot-shares.cf"
+            sub_path   = "dovecot-shares.cf"
+            read_only  = true
+          }
+          volume_mount {
             name       = "postfix-secrets"
             mount_path = "/tmp/docker-mailserver/postfix-virtual.cf"
             sub_path   = "postfix-virtual.cf"
@@ -797,49 +732,14 @@ resource "kubernetes_deployment" "mailserver" {
           }
           volume_mount {
             name       = "config"
-            mount_path = "/tmp/docker-mailserver/fetchmail.cf"
-            sub_path   = "fetchmail.cf"
+            mount_path = "/tmp/docker-mailserver/spam@viktorbarzin.me.dovecot.sieve"
+            sub_path   = "spam-at-viktorbarzin.me.dovecot.sieve"
             read_only  = true
           }
           volume_mount {
             name       = "config"
             mount_path = "/tmp/docker-mailserver/dovecot.cf"
             sub_path   = "dovecot.cf"
-            read_only  = true
-          }
-          # volume_mount {
-          #   name       = "user-patches"
-          #   mount_path = "/tmp/user-patches.sh"
-          #   sub_path   = "user-patches.sh"
-          #   read_only  = true
-          # }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/SigningTable"
-            sub_path   = "SigningTable"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/KeyTable"
-            sub_path   = "KeyTable"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/TrustedHosts"
-            sub_path   = "TrustedHosts"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "opendkim-key"
-            mount_path = "/tmp/docker-mailserver/opendkim/keys"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "opendkim-key"
-            mount_path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail.private"
-            sub_path   = "viktorbarzin.me-mail.key"
             read_only  = true
           }
           volume_mount {
@@ -885,7 +785,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           dynamic "volume_mount" {
-            for_each = ["multimap.conf", "composites.conf", "settings.conf", "brand_names.map", "brand_domains.map"]
+            for_each = ["multimap.conf", "composites.conf", "settings.conf", "milter_headers.conf", "brand_names.map", "brand_domains.map"]
             content {
               name       = "config"
               mount_path = "/tmp/docker-mailserver/rspamd/override.d/${volume_mount.value}"
@@ -924,25 +824,21 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "var-run-dovecot"
             mount_path = "/var/run/dovecot"
           }
+          # /tmp in memory: DMS's check-for-changes rewrites
+          # /tmp/docker-mailserver-config-chksum.new every 2 s, 0.5 writes/s
+          # on the node disk otherwise. The config files mounted below /tmp
+          # land on top of it (containerd mounts parents first).
+          volume_mount {
+            name       = "tmp"
+            mount_path = "/tmp"
+          }
+          # Brevo relay credentials. DMS reads this file into a texthash map and
+          # sets the smtp_sasl_* settings for DEFAULT_RELAY_HOST itself, so no
+          # postmap hook or postfix-main.cf lines are needed.
           volume_mount {
             name       = "postfix-secrets"
-            mount_path = "/etc/postfix/sasl/passwd"
+            mount_path = "/tmp/docker-mailserver/postfix-sasl-password.cf"
             sub_path   = "sasl_passwd"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/etc/fail2ban/fail2ban.local"
-            sub_path   = "fail2ban_conf"
-            read_only  = true
-          }
-          # code-yiu Phase 1a: user-patches.sh runs at container startup to
-          # append PROXY-speaking listeners to master.cf (see
-          # kubernetes_config_map.mailserver_user_patches).
-          volume_mount {
-            name       = "user-patches"
-            mount_path = "/tmp/docker-mailserver/user-patches.sh"
-            sub_path   = "user-patches.sh"
             read_only  = true
           }
           port {
@@ -965,22 +861,22 @@ resource "kubernetes_deployment" "mailserver" {
             container_port = 993
             protocol       = "TCP"
           }
-          # code-yiu Phase 5: alt PROXY-speaking listeners.
-          # Postfix: 2525 (postscreen), 4465 (smtps), 5587 (submission).
-          # Dovecot: 10993 (imaps). All require PROXY v2 from pfSense HAProxy.
+          # DMS's PROXY protocol listeners (PROXY_PROTOCOL_TRUSTED_NETWORKS):
+          # Postfix 12525 (postscreen), 10465 (smtps), 10587 (submission),
+          # Dovecot 10993 (imaps). All require PROXY v2 from OPNsense HAProxy.
           port {
             name           = "smtp-proxy"
-            container_port = 2525
+            container_port = 12525
             protocol       = "TCP"
           }
           port {
             name           = "smtps-proxy"
-            container_port = 4465
+            container_port = 10465
             protocol       = "TCP"
           }
           port {
             name           = "sub-proxy"
-            container_port = 5587
+            container_port = 10587
             protocol       = "TCP"
           }
           port {
@@ -1001,8 +897,10 @@ resource "kubernetes_deployment" "mailserver" {
               cpu    = "25m"
               memory = "768Mi"
             }
+            # +64Mi for the in-memory /tmp (its size_limit); it holds about
+            # 60 KB.
             limits = {
-              memory = "1536Mi"
+              memory = "1600Mi"
             }
           }
 
@@ -1014,9 +912,12 @@ resource "kubernetes_deployment" "mailserver" {
             period_seconds        = 10
           }
 
+          # dms-healthcheck fails when a service DMS enabled is not RUNNING
+          # (since DMS 18 a crashing service ends FATAL instead of restarting
+          # forever). The port check catches a Dovecot that runs but hangs.
           liveness_probe {
-            tcp_socket {
-              port = 993
+            exec {
+              command = ["bash", "-c", "dms-healthcheck && timeout 5 bash -c '</dev/tcp/127.0.0.1/993'"]
             }
             initial_delay_seconds = 60
             period_seconds        = 60
@@ -1106,15 +1007,15 @@ resource "kubernetes_deployment" "mailserver" {
         }
         # code-yiu Phase 1a
         volume {
-          name = "user-patches"
-          config_map {
-            name         = kubernetes_config_map.mailserver_user_patches.metadata[0].name
-            default_mode = "0755"
-          }
-        }
-        volume {
           name = "var-run-dovecot"
           empty_dir {}
+        }
+        volume {
+          name = "tmp"
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "64Mi"
+          }
         }
         dns_config {
           option {
@@ -1195,7 +1096,7 @@ resource "kubernetes_service" "mailserver" {
 # the Roundcube host); pfSense forwards ::203 ports 25/465/587/993 to this VIP,
 # ::204. ETP Local keeps the client address, so these target the stock
 # listeners (no PROXY protocol) and Postfix/Dovecot see the real client IPv6.
-# Stock :25 runs the same postscreen as the :2525 PROXY listener. IPv4 mail is
+# Stock :25 runs the same postscreen as the :12525 PROXY listener. IPv4 mail is
 # unchanged (pfSense HAProxy -> mailserver_proxy NodePorts).
 resource "kubernetes_service" "mailserver_v6" {
   lifecycle {
@@ -1259,11 +1160,19 @@ resource "kubernetes_service" "mailserver_v6" {
 # re-introduced, add back: ClusterIP Service exposing port 9166
 # with selector app=mailserver.
 
-# code-yiu Phase 1a: NodePort Service for pfSense HAProxy backend connections.
-# External SMTP flow post-cutover:
-#   Client → pfSense WAN:25 → pfSense HAProxy → k8s-node:30125 (NodePort
-#   targeting container :2525 on any node, ETP: Cluster) → pod postscreen
-#   with PROXY v2 parsing → real client IP in maillog.
+# NodePort Service for OPNsense HAProxy backend connections.
+# External SMTP flow:
+#   Client → OPNsense WAN:25 → HAProxy (send-proxy-v2) → k8s-node:30125
+#   (NodePort targeting DMS's PROXY listener :12525) → pod postscreen with
+#   PROXY v2 parsing → real client IP in maillog.
+# externalTrafficPolicy Local keeps the source address, so the pod sees
+# OPNsense (10.0.20.1) for HAProxy traffic and the real address for anyone
+# else who reaches a NodePort. PROXY_PROTOCOL_TRUSTED_NETWORKS then trusts
+# only 10.0.20.1: LAN devices and pods cannot forge a client IP (a forged
+# 127.0.0.1 used to skip rspamd). Only the node running the pod answers, so
+# HAProxy's checks (the *-check ports below) mark the other nodes down, and
+# every schedulable node must be in the OPNsense pools
+# (playbooks/files/opnsense/haproxy.yml).
 # Internal flow (Roundcube, probe) stays on the mailserver ClusterIP Service
 # hitting container :25 without PROXY — unchanged.
 resource "kubernetes_service" "mailserver_proxy" {
@@ -1276,7 +1185,7 @@ resource "kubernetes_service" "mailserver_proxy" {
   }
   spec {
     type                    = "NodePort"
-    external_traffic_policy = "Cluster"
+    external_traffic_policy = "Local"
     selector = {
       app = "mailserver"
     }
@@ -1284,21 +1193,21 @@ resource "kubernetes_service" "mailserver_proxy" {
       name        = "smtp-proxy"
       protocol    = "TCP"
       port        = 25
-      target_port = 2525
+      target_port = 12525
       node_port   = 30125
     }
     port {
       name        = "smtps-proxy"
       protocol    = "TCP"
       port        = 465
-      target_port = 4465
+      target_port = 10465
       node_port   = 30126
     }
     port {
       name        = "sub-proxy"
       protocol    = "TCP"
       port        = 587
-      target_port = 5587
+      target_port = 10587
       node_port   = 30127
     }
     port {
@@ -1411,7 +1320,10 @@ resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
     concurrency_policy            = "Replace"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "*/20 * * * *"
+    # Hourly since 2026-12-27 (was */20; Viktor, R730 disk-operations plan):
+    # EmailRoundtripFailing already waited an hour. Uptime Kuma's push monitor
+    # "Email Roundtrip E2E" expects a push every 2 h (stacks/uptime-kuma).
+    schedule = "53 * * * *"
     job_template {
       metadata {}
       spec {
@@ -1423,8 +1335,7 @@ resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
             container {
               name = "email-roundtrip"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 -c '
 import requests, imaplib, email, time, os, uuid, sys, ssl, json
@@ -1493,7 +1404,10 @@ try:
         try:
             imap = imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ctx, timeout=10)
             imap.login(IMAP_USER, IMAP_PASS)
-            imap.select("INBOX")
+            # spam@ sieve files probes into E2E, not the INBOX shared with me@.
+            # Before the first probe after the sieve lands the folder does
+            # not exist yet; select then fails and this attempt retries.
+            imap.select("E2E")
             _, msg_ids = imap.search(None, "SUBJECT", marker)
             if msg_ids[0]:
                 found = True
@@ -1628,7 +1542,7 @@ sys.exit(0 if (success and not both_pushes_failed) else 1)
 # Mailserver Backup — Daily rsync of maildirs, mail-state, and log
 # Pattern mirrors vaultwarden-backup (pod_affinity for RWO co-location, /backup
 # write to NFS, Pushgateway metrics). Runs at 03:00 to avoid overlap with
-# mysql-backup (00:30), vaultwarden-backup (*/6h), email-roundtrip (*/20m).
+# mysql-backup (00:30), vaultwarden-backup (*/6h), email-roundtrip (hourly at :53).
 # Total loss of this PVC = all maildirs + DKIM keys gone; regenerating DKIM
 # requires DNS changes, hence backup is critical.
 # =============================================================================
@@ -1687,7 +1601,7 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
             }
             container {
               name  = "mailserver-backup"
-              image = "docker.io/library/alpine"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache rsync
@@ -1797,178 +1711,6 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
 }
 
 # =============================================================================
-# Roundcube Backup — Daily rsync of html + enigma PVCs to NFS
-# Roundcube uses two encrypted RWO PVCs (see roundcubemail.tf):
-#   - roundcubemail-html-encrypted   → /var/www/html (plugins, user sessions, skin overrides)
-#   - roundcubemail-enigma-encrypted → /var/roundcube/enigma (user-uploaded PGP keys)
-# Losing either one = users lose plugin state + have to re-import PGP keys.
-# Mirrors the mailserver-backup pattern but:
-#   - pod_affinity targets app=roundcubemail (both PVCs attach to the
-#     Roundcube pod, not mailserver)
-#   - schedule offset by +10m (03:10) so two NFS-writers don't overlap
-#   - writes to /srv/nfs/roundcube-backup/<YYYY-WW>/{html,enigma}/
-# =============================================================================
-module "nfs_roundcube_backup_host" {
-  source             = "../../../../modules/kubernetes/nfs_volume"
-  name               = "roundcube-backup-host"
-  namespace          = kubernetes_namespace.mailserver.metadata[0].name
-  nfs_server         = var.nfs_server
-  nfs_path           = "/srv/nfs/roundcube-backup"
-  storage_class_name = "nfs-pve"
-}
-
-resource "kubernetes_cron_job_v1" "roundcube-backup" {
-  metadata {
-    name      = "roundcube-backup"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-    # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
-    annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
-    }
-  }
-  spec {
-    concurrency_policy        = "Replace"
-    failed_jobs_history_limit = 5
-    # +10 min offset vs mailserver-backup (03:00) to avoid NFS contention.
-    schedule = "10 3 * * *"
-    # Suspended since 2026-11-10: nightly-chain starts this with
-    # `kubectl create job --from=cronjob/...` after the night's drains and
-    # before nfs-mirror copies /srv/nfs, which still updates
-    # lastSuccessfulTime for the *BackupStale alerts. The schedule is kept
-    # only as documentation of the old time.
-    suspend                       = true
-    starting_deadline_seconds     = 10
-    successful_jobs_history_limit = 10
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 3
-        ttl_seconds_after_finished = 10
-        template {
-          metadata {}
-          spec {
-            # RWO co-location: Roundcube PVCs are ReadWriteOnce; the backup
-            # pod must land on the same node as the Roundcube pod (single
-            # replica, Recreate strategy — see roundcubemail.tf).
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = {
-                      app = "roundcubemail"
-                    }
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name  = "roundcube-backup"
-              image = "docker.io/library/alpine"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -euxo pipefail
-                apk add --no-cache rsync
-                _t0=$(date +%s)
-                _rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-
-                week=$(date +"%Y-%W")
-                prev_week=$(date -d @$(( $(date +%s) - 604800 )) +"%Y-%W")
-                dst=/backup/$week
-                mkdir -p "$dst"
-
-                # Use --link-dest against previous week for space-efficient
-                # incrementals (unchanged files are hardlinked, not re-copied).
-                link_dest_arg=""
-                if [ -n "$prev_week" ] && [ -d "/backup/$prev_week" ]; then
-                  link_dest_arg="--link-dest=/backup/$prev_week"
-                fi
-
-                # Roundcube data layout (from deployment volume mounts in roundcubemail.tf):
-                #   /src/html   -> roundcubemail-html-encrypted   (html PVC)
-                #   /src/enigma -> roundcubemail-enigma-encrypted (enigma PVC, PGP keys)
-                for src in /src/html /src/enigma; do
-                  [ -d "$src" ] || { echo "SKIP missing $src"; continue; }
-                  name=$(basename "$src")
-                  rsync -aH --delete $link_dest_arg "$src/" "$dst/$name/"
-                done
-
-                # Rotate — keep 8 weekly snapshots (~2 months)
-                find /backup -maxdepth 1 -mindepth 1 -type d -regex '.*/[0-9][0-9]*-[0-9][0-9]*$' | sort | head -n -8 | xargs -r rm -rf
-
-                _dur=$(($(date +%s) - _t0))
-                _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                _wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
-                echo "=== Backup IO Stats ==="
-                echo "duration: $${_dur}s"
-                echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
-                echo "output:  $(du -sh "$dst" | awk '{print $1}')"
-
-                _out_bytes=$(du -sb "$dst" | awk '{print $1}')
-                wget -qO- --post-data "backup_duration_seconds $${_dur}
-                backup_read_bytes $(( _rb1 - _rb0 ))
-                backup_written_bytes $(( _wb1 - _wb0 ))
-                backup_output_bytes $${_out_bytes}
-                backup_last_success_timestamp $(date +%s)
-                " "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/roundcube-backup" || true
-              EOT
-              ]
-              volume_mount {
-                name       = "html"
-                mount_path = "/src/html"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "enigma"
-                mount_path = "/src/enigma"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "backup"
-                mount_path = "/backup"
-              }
-            }
-            volume {
-              name = "html"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.roundcube_html_encrypted.metadata[0].name
-                read_only  = true
-              }
-            }
-            volume {
-              name = "enigma"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.roundcube_enigma_encrypted.metadata[0].name
-                read_only  = true
-              }
-            }
-            volume {
-              name = "backup"
-              persistent_volume_claim {
-                claim_name = module.nfs_roundcube_backup_host.claim_name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
-
-
-# =============================================================================
 # Spam mailbox targeted retention (code-oy4)
 #
 # The @viktorbarzin.me catch-all routes to spam@viktorbarzin.me. Unbounded
@@ -1989,8 +1731,8 @@ resource "kubernetes_cron_job_v1" "roundcube-backup" {
 #
 # Implementation: kubectl exec into the mailserver pod because the
 # Maildir lives on a RWO encrypted PVC; a sibling CronJob would fail to
-# attach the volume while the mailserver pod holds it. Pattern mirrors
-# the `nextcloud-watchdog` in stacks/nextcloud/main.tf.
+# attach the volume while the mailserver pod holds it. Pattern: a
+# ServiceAccount whose Role allows pods/exec, used by a kubectl CronJob.
 # =============================================================================
 resource "kubernetes_service_account" "spam_retention" {
   metadata {
@@ -2057,7 +1799,7 @@ resource "kubernetes_cron_job_v1" "spam_retention" {
             restart_policy       = "Never"
             container {
               name  = "spam-retention"
-              image = "bitnami/kubectl:latest"
+              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c", <<-EOF
                 set -euo pipefail
 

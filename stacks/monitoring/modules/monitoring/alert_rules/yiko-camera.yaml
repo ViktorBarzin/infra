@@ -1,0 +1,26 @@
+groups:
+  # London robot vacuum camera (stacks/ecovacs-video-proxy). It sits at 0
+  # replicas; HA London scales it to 1 while someone watches and back after
+  # 10 minutes. YikoCameraLeftOn is the only backstop when HA misses the stop
+  # (the camera-cap CronJob was retired 2026-12-27). An uptime probe would keep
+  # the robot's camera on, so health is read from kube-state.
+  - name: Yiko camera
+    rules:
+      - alert: YikoCameraLeftOn
+        expr: kube_deployment_spec_replicas{namespace="ecovacs-video-proxy",deployment="ecovacs-video-proxy"} > 0
+        for: 25m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yiko's camera bridge has been on for 25m+; the robot's camera and headlights stay on"
+          description: "HA London's 10-minute auto-off did not stop it (HA, its tunnel or automation.yiko_camera failed). Stop it: `kubectl -n ecovacs-video-proxy scale deploy ecovacs-video-proxy --replicas=0`, then check automation.yiko_camera in HA London. Runbook: docs/runbooks/london-yiko.md."
+      - alert: YikoCameraStartFailed
+        expr: |
+          kube_deployment_status_replicas_unavailable{namespace="ecovacs-video-proxy",deployment="ecovacs-video-proxy"} > 0
+          and on(namespace, deployment) kube_deployment_spec_replicas > 0
+        for: 3m
+        labels:
+          severity: info
+        annotations:
+          summary: "Yiko's camera was turned on but the bridge pod is not becoming ready"
+          description: "Usually an image pull problem or a crash at login. `kubectl -n ecovacs-video-proxy logs deploy/ecovacs-video-proxy`. If it says 'Device verification required', re-verify the bridge's Ecovacs device (runbook docs/runbooks/london-yiko.md)."

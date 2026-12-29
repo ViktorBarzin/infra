@@ -362,24 +362,22 @@ sync_tmux_persist() {
 # Codex runs a hook as `$SHELL -c '<command>'` with the session's environment,
 # or as `$SHELL -lc` when the turn has no shell of its own (codex-rs hooks
 # command_runner.rs, build_command). The shell's startup files run first and
-# write to the same stdout as the hook. If one of them prints, the gate's JSON
-# is no longer the whole stdout: Codex then reads the text as model context and
-# runs the prompt, so the gate fails open for that Borrower. Each Borrower's
-# shell is started the same two ways with `true`, and a shell that prints is
-# named in a WARN line. The Owner is exempt from the gate and is not probed.
-# Only the byte count is logged, because startup output can hold anything.
+# write to the same stdout as the hook. If one of them prints, a hook's JSON
+# answer is no longer the whole stdout: Codex then reads the text as model
+# context, so a guard's deny (rm-guard, scan-guard) fails open for that user.
+# Each Codex user's shell is started the same two ways with `true`, and a
+# shell that prints is named in a WARN line. Only the byte count is logged,
+# because startup output can hold anything.
 check_codex_hook_shells() {
-  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] || return 0
-  local owner="${CODEX_BUDGET_OWNER:-ancamilea}" u home sh flag out
+  local u home sh flag out
   for u in $(getent group codex-shared | cut -d: -f4 | tr , ' '); do
-    [[ "$u" == "$owner" ]] && continue
     IFS=: read -r _ _ _ _ _ home sh < <(getent passwd "$u") || continue
     for flag in -c -lc; do
       out="$(cd "$home" 2>/dev/null && timeout 10 runuser -u "$u" -- env -i HOME="$home" USER="$u" \
         LOGNAME="$u" SHELL="$sh" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
         "$sh" "$flag" true </dev/null 2>/dev/null || true)"
       out="${out//[[:space:]]/}"   # Codex trims stdout, so whitespace is harmless
-      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; the Codex budget gate fails open for $u until it is silent"
+      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; Codex hook answers fail open for $u until it is silent"
     done
   done
   return 0
@@ -1763,9 +1761,11 @@ link_claude_skills() {
 }
 
 # Pi's starting model, the same one Claude Code starts every user on: Opus 5.5
-# at high effort (Viktor, 2026-09-25), which pi calls anthropic/claude-opus-5-5
-# at thinking level high. Pi's own default for Anthropic is claude-opus-4-8 at
-# medium. Asked for 2026-09-26.
+# at medium effort, which pi calls anthropic/claude-opus-5-5 at thinking level
+# medium. Asked for 2026-09-26 at high; medium since 2026-12-27 (Viktor), with
+# Claude Code and T3, because the effort eval found medium as good as high at
+# about two thirds of the cost. Pi's own default for Anthropic is
+# claude-opus-4-8 at medium.
 #
 # Pi has no machine-wide settings file, only ~/.pi/agent/settings.json and a
 # project's .pi/settings.json, so this writes the user's file. IF-ABSENT: pi writes these keys itself when someone saves a
@@ -1780,7 +1780,7 @@ install_pi_defaults() {
   home="$(getent passwd "$user" | cut -d: -f6)"
   pi="$home/.pi/agent"
   [[ -n "$home" && -d "$pi" && ! -L "$home/.pi" && ! -L "$pi" ]] || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi defaults (opus 5.5, high) -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi defaults (opus 5.5, medium) -> $user"; return 0; fi
 
   added="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$pi/settings.json" <<'PYEOF'
 import json, os, sys
@@ -1806,7 +1806,7 @@ if "defaultModel" not in data and "defaultProvider" not in data:
     data["defaultModel"] = "claude-opus-5-5"
     added.append("defaultModel")
 if "defaultThinkingLevel" not in data:
-    data["defaultThinkingLevel"] = "high"
+    data["defaultThinkingLevel"] = "medium"
     added.append("defaultThinkingLevel")
 if added:
     tmp = path + ".tmp"
@@ -1819,6 +1819,79 @@ PYEOF
   )" || { log "WARN: pi defaults failed for $user (retries next reconcile)"; return 0; }
 
   [[ -n "$added" ]] && log "pi default set -> $user ($added)"
+  return 0
+}
+
+# install_t3_defaults <user>: the machine's T3 baseline in the user's
+# ~/.t3/userdata/settings.json, so every T3 server on this box starts the same
+# way (Viktor, 2026-12-23). T3 has no machine-wide settings file and watches
+# this one, applying a change live.
+#   - Labs: thread groups and guest sharing on (both off in T3 by default).
+#   - New threads start on Opus 5.5 at medium effort, as Claude Code does.
+#   - Pi offered as a provider. Codex is left out: it runs on one shared
+#     account with a budget (`homelab codex budget`).
+# IF-ABSENT, per key: a value the user set in T3's Settings is theirs and stays,
+# so a later change here reaches only users who never set that key. The model
+# selection and the Pi provider are each one choice, written whole or not at all.
+# Runs before the user's T3 first starts, so a new server starts with the baseline.
+# Best-effort: must return 0 or set -euo pipefail aborts the whole reconcile.
+install_t3_defaults() {
+  local user="$1" home dir added
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  dir="$home/.t3/userdata"
+  [[ -n "$home" && ! -L "$home/.t3" && ! -L "$dir" ]] || return 0
+  # A T3 data volume listed in fstab but not mounted: writing would leave a file
+  # under the mount point (docs/runbooks/devvm-t3-data.md).
+  if findmnt --fstab -n "$dir" >/dev/null 2>&1 && ! mountpoint -q "$dir"; then return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] t3 defaults -> $user"; return 0; fi
+
+  added="$(runuser -u "$user" -- sh -c 'umask 077 && mkdir -p "$1" && exec python3 - "$1/settings.json"' _ "$dir" <<'PYEOF'
+import json, os, sys
+
+path = sys.argv[1]
+if os.path.islink(path):
+    sys.exit(0)
+if os.path.exists(path) and os.path.getsize(path) > 0:
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"ERROR: cannot read {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.exit(0)
+else:
+    data = {}
+
+added = []
+for key in ("threadGroupsEnabled", "guestSharingEnabled"):
+    if key not in data:
+        data[key] = True
+        added.append(key)
+if "defaultModelSelection" not in data:
+    data["defaultModelSelection"] = {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [{"id": "effort", "value": "medium"}],
+    }
+    added.append("defaultModelSelection")
+instances = data.get("providerInstances")
+if instances is None:
+    instances = data["providerInstances"] = {}
+if isinstance(instances, dict) and "pi" not in instances:
+    instances["pi"] = {"driver": "pi", "enabled": True, "config": {"binaryPath": "/usr/bin/pi"}}
+    added.append("providerInstances.pi")
+if added:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+    print(" ".join(added))
+PYEOF
+  )" || { log "WARN: t3 defaults failed for $user (retries next reconcile)"; return 0; }
+
+  [[ -n "$added" ]] && log "t3 defaults set -> $user ($added)"
   return 0
 }
 
@@ -1855,8 +1928,7 @@ install_pi_packages() {
 #
 #   extensions/agent-hooks.js -> $AGENT_HOOKS_DIR/pi-extension.js. It runs the
 #     hooks.json hooks assigned to Pi's extension (the fixer reminder, presence
-#     heartbeat and release, auto-learn, and the Codex budget gate and turn-end
-#     for openai-codex models). Same rule as terminal-lobby's link: a
+#     heartbeat and release, auto-learn). Same rule as terminal-lobby's link: a
 #     link into $AGENT_HOOKS_DIR is ours and is repointed; any other link, or a
 #     file, is the user's and is left alone.
 #   "shellPath": "$AGENT_HOOKS_DIR/agent-shell" in ~/.pi/agent/settings.json.
@@ -2016,23 +2088,43 @@ sync_user_mcp() {
 # secret/agent-pool#client_key_<user> only when the file is missing and the
 # run has an admin token, so the scheduled run never needs one; then
 # agent_pool_client.py points Claude Code (settings.json env + apiKeyHelper)
-# and pi (models.json baseUrl + auth.json key) at the Pool. Off: the helper
-# takes out only what it wrote and the key file goes, so the user's own
+# and pi (models.json baseUrl + auth.json key) at the Pool. With the
+# playbook's agent-pool-fallback@.service installed, the user's Fallback
+# proxy and its daily canary timer are enabled first, and the clients point at
+# the proxy (http://127.0.0.1:<27000+uid>) once it answers /healthz and every
+# listener on that port runs as the user, else at the Pool, so a proxy that is
+# down never cuts a user off (fallback.unit, fallback.clients). The owner
+# check matters because any local user can bind the port while the proxy is
+# down, and the clients would hand that listener the Client key and prompts
+# and run the tool calls it returns. Off: the helper takes out only what it wrote, for either
+# URL, then both units stop, and the key file goes, so the user's own
 # setup-token (CLAUDE_CODE_OAUTH_TOKEN) signs in again. Claude Code reloads
 # settings.json while it runs, so running sessions follow on their next
 # request either way; nothing is restarted. All as the user.
 AGENT_POOL_URL="${AGENT_POOL_URL:-https://ai.viktorbarzin.me}"
 install_agent_pool() {
-  local user="$1" on="$2" home keyfile key helper
+  local user="$1" on="$2" home keyfile key helper uid port local_url url unit=0 listeners
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" && -d "$home" ]] || return 0
   helper="$STATEDIR/agent_pool_client.committed.py"
   [[ -s "$helper" ]] || helper="$WORKSTATION_DIR/agent_pool_client.py"
   keyfile="$home/.config/agent-pool/client-key"
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent pool $on -> $user"; return 0; fi
+  uid="$(id -u "$user")"
+  port=$(( 27000 + uid ))
+  local_url="http://127.0.0.1:$port"
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent pool $on -> $user (and its Fallback proxy units)"; return 0; fi
+  # Before the playbook ships the unit, the user stays on the Pool directly.
+  systemctl cat agent-pool-fallback@.service >/dev/null 2>&1 && unit=1
   if [[ "$on" != true ]]; then
-    runuser -u "$user" -- python3 "$helper" remove "$home" "$AGENT_POOL_URL" \
+    # Settings first, so no running session is left pointing at a stopped proxy.
+    runuser -u "$user" -- python3 "$helper" remove "$home" "$AGENT_POOL_URL" "$local_url" \
       || log "WARN: agent pool settings removal failed for $user (retries next reconcile)"
+    if (( unit )); then
+      systemctl disable --now "agent-pool-fallback@$user.service" >/dev/null 2>&1 \
+        || log "WARN: could not disable agent-pool-fallback@$user.service"
+      systemctl disable --now "agent-pool-fallback-canary@$user.timer" >/dev/null 2>&1 \
+        || log "WARN: could not disable agent-pool-fallback-canary@$user.timer"
+    fi
     if [[ -e "$keyfile" ]]; then
       runuser -u "$user" -- rm -f "$keyfile" && log "agent pool OFF -> $user (Client key removed)"
     fi
@@ -2048,10 +2140,116 @@ install_agent_pool() {
     printf '%s\n' "$key" | write_as "$user" 0600 "$keyfile" || { log "WARN: cannot write $user's Client key"; return 0; }
     log "agent pool Client key written -> $user"
   fi
-  if runuser -u "$user" -- python3 "$helper" apply "$home" "$AGENT_POOL_URL"; then
+  url="$AGENT_POOL_URL"
+  if (( unit )); then
+    systemctl enable --now "agent-pool-fallback@$user.service" >/dev/null 2>&1 \
+      || log "WARN: could not enable agent-pool-fallback@$user.service"
+    systemctl enable --now "agent-pool-fallback-canary@$user.timer" >/dev/null 2>&1 \
+      || log "WARN: could not enable agent-pool-fallback-canary@$user.timer"
+    # A fresh start needs a moment to bind; give it about 5 s.
+    for _ in {1..10}; do
+      if [[ "$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 1 "$local_url/healthz" 2>/dev/null)" == 200 ]]; then
+        url="$local_url"; break
+      fi
+      sleep 0.5
+    done
+    if [[ "$url" != "$local_url" ]]; then
+      log "WARN: Fallback proxy for $user does not answer $local_url/healthz; clients stay on the Pool"
+    else
+      # ss prints uid:N per listener and omits it for root, so a listener
+      # without uid:<uid> (another user's, or root's) sends the clients back
+      # to the Pool.
+      listeners="$(ss -Hltne "sport = :$port" 2>/dev/null)"
+      if [[ -z "$listeners" ]] || grep -qvE "(^| )uid:$uid( |$)" <<<"$listeners"; then
+        url="$AGENT_POOL_URL"
+        log "WARN: a listener on 127.0.0.1:$port is not $user's own Fallback proxy; clients stay on the Pool"
+      fi
+    fi
+  fi
+  if runuser -u "$user" -- python3 "$helper" apply "$home" "$url"; then
     return 0
   fi
   log "WARN: agent pool settings failed for $user (retries next reconcile)"
+  return 0
+}
+
+# install_session_viewer USER true|false (specs/006-session-viewer,
+# sources.per-user-switch and sources.devvm-*; docs/architecture/session-viewer.md).
+# The recorders are machine-wide: managed Claude Code and Codex hooks
+# (agent-hooks/hooks.json, langfuse-*; playbooks/devvm.yml); each sends nothing
+# without the user's keys. On: an admin run reads the user's Langfuse
+# project keys from Vault secret/langfuse#public_key_<user>/secret_key_<user>
+# and session_viewer_client.py writes them for Claude Code
+# (~/.claude/langfuse.json, never the settings.json env), pi
+# (~/.pi/agent/langfuse.json) and Codex (~/.codex/langfuse.json), 0600. Keys that are not in Vault yet are skipped
+# with a log line; a scheduled run has no token and leaves written keys as they
+# are. pi's Langfuse package is installed as the user, pinned, once the keys
+# are written. Off: the helper
+# takes out only what it wrote and the pi package is removed. The Claude Code
+# and Codex hooks read their file on every run, so running sessions follow; pi
+# reads its file at start. All as the user.
+SESSION_VIEWER_URL="${SESSION_VIEWER_URL:-https://langfuse-ingest.viktorbarzin.me}"
+PI_LANGFUSE_PACKAGE="${PI_LANGFUSE_PACKAGE:-npm:@langfuse/pi-observability-plugin@0.1.2}"
+install_session_viewer() {
+  local user="$1" on="$2" home helper pk sk pi f pi_ok=1 listed=1 was_on=1 keyed
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  helper="$STATEDIR/session_viewer_client.committed.py"
+  [[ -s "$helper" ]] || helper="$WORKSTATION_DIR/session_viewer_client.py"
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] session viewer $on -> $user"; return 0; fi
+  # The pi package list is read as root, so a symlinked path is not followed
+  # (install_pi_packages does the same).
+  pi="$home/.pi/agent"
+  [[ -x "$PI_BIN" ]] || pi_ok=0
+  for f in "$home/.pi" "$pi" "$pi/settings.json"; do
+    [[ -L "$f" ]] && { log "WARN: $f is a symlink -> pi Langfuse package for $user skipped"; pi_ok=0; }
+  done
+  if (( pi_ok )); then
+    jq -e --arg s "$PI_LANGFUSE_PACKAGE" \
+      '(.packages // []) | map(if type == "object" then .source else . end) | index($s) != null' \
+      "$pi/settings.json" >/dev/null 2>&1 || listed=0
+  fi
+  runuser -u "$user" -- python3 "$helper" applied "$home" "$SESSION_VIEWER_URL" || was_on=0
+
+  if [[ "$on" != true ]]; then
+    runuser -u "$user" -- python3 "$helper" remove "$home" "$SESSION_VIEWER_URL" \
+      || log "WARN: session viewer settings removal failed for $user (retries next reconcile)"
+    if (( pi_ok && listed )); then
+      runuser -u "$user" -- env HOME="$home" timeout 300 "$PI_BIN" remove "$PI_LANGFUSE_PACKAGE" >/dev/null 2>&1 \
+        || log "WARN: pi remove $PI_LANGFUSE_PACKAGE failed for $user"
+    fi
+    (( was_on || (pi_ok && listed) )) && log "session viewer OFF -> $user"
+    return 0
+  fi
+
+  keyed=$was_on
+  if [[ -n "${ADMIN_VAULT_TOKEN:-}" ]]; then
+    export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+    if pk="$(vault_admin kv get -field="public_key_${user//-/_}" secret/langfuse 2>/dev/null)" && [[ -n "$pk" ]] \
+      && sk="$(vault_admin kv get -field="secret_key_${user//-/_}" secret/langfuse 2>/dev/null)" && [[ -n "$sk" ]]; then
+      if printf '%s\n%s\n' "$pk" "$sk" \
+        | runuser -u "$user" -- python3 "$helper" apply "$home" "$user" "$SESSION_VIEWER_URL"; then
+        keyed=1
+        (( was_on )) || log "session viewer ON -> $user"
+      else
+        log "WARN: session viewer settings failed for $user (retries next reconcile)"
+      fi
+    else
+      log "session viewer for $user waits for keys: none in Vault secret/langfuse (public_key_${user//-/_}, secret_key_${user//-/_})"
+    fi
+  elif (( ! was_on )); then
+    log "session viewer for $user waits for an admin run: its keys are read from Vault only with an admin token"
+  fi
+
+  # The package only once there are keys: without them it shows
+  # "langfuse: off (no keys)" in pi's status line.
+  if (( keyed && pi_ok && ! listed )); then
+    if runuser -u "$user" -- env HOME="$home" timeout 300 "$PI_BIN" install "$PI_LANGFUSE_PACKAGE" >/dev/null 2>&1; then
+      log "pi package $PI_LANGFUSE_PACKAGE installed for $user"
+    else
+      log "WARN: pi install $PI_LANGFUSE_PACKAGE failed for $user"
+    fi
+  fi
   return 0
 }
 
@@ -2242,6 +2440,7 @@ committed scripts/workstation/skel/start-claude.sh "$STATEDIR/start-claude.commi
 committed scripts/workstation/stage-chrome-hubs.sh "$STATEDIR/stage-chrome-hubs.committed.sh" || true
 committed scripts/workstation/chrome-hubs.json "$STATEDIR/chrome-hubs.committed.json" || true
 committed scripts/workstation/agent_pool_client.py "$STATEDIR/agent_pool_client.committed.py" || true
+committed scripts/workstation/session_viewer_client.py "$STATEDIR/session_viewer_client.committed.py" || true
 [[ "$DRY_RUN" == 1 ]] || install -d -m 0755 "$STATEDIR/beads.committed"
 for f in metadata.json config.yaml gitignore README.md; do
   committed "scripts/workstation/beads/$f" "$STATEDIR/beads.committed/$f" || true
@@ -2430,8 +2629,8 @@ python3 "$ENGINE" derive --roster "$ROSTER" --ports-json "$ports_file" --playwri
 jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced invalid JSON" >&2; exit 1; }
 
 # 3b) the org policy and the agent hooks for Claude Code, Codex and Pi are
-#     playbooks/devvm.yml's (2026-12-19). This only warns about a Borrower
-#     shell that would open the Codex budget gate.
+#     playbooks/devvm.yml's (2026-12-19). This only warns about a Codex
+#     user's shell that would corrupt the hooks' answers.
 check_codex_hook_shells
 # 3c) machine-wide tmux-persist binary (repo -> /usr/local/bin; units enabled in step 5b)
 sync_tmux_persist
@@ -2614,17 +2813,27 @@ install_mcp_tools() {  # install_mcp_tools USER
   [[ -n "$home" && -d "$home" ]] || return 0
   agent_state_restored "$user" || return 0
   for f in "$home/.claude.json" "$home/.codex/config.toml"; do [[ -f "$f" && ! -L "$f" ]] && cfgs+=("$f"); done
-  (( ${#cfgs[@]} )) || return 0
+  # The shared servers (agent-mcp-<server>@USER, playbooks/devvm.yml) run the
+  # same programs, and the harness configs name only their URL: the user's
+  # settings file for a server (a restored credential file) calls for it.
+  local shared="$home/.config/agents/mcp" ws_env=0 ipam_env=0
+  [[ -f "$shared/google_workspace.env" ]] && ws_env=1
+  [[ -f "$shared/phpipam.env" ]] && ipam_env=1
+  (( ${#cfgs[@]} || ws_env || ipam_env )) || return 0
+  (( ${#cfgs[@]} )) || cfgs=(/dev/null)
   uv="$home/.local/bin/uvx" ipam="$home/.local/share/phpipam-mcp/bin/phpipam-mcp-server"
   local sane=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$home" LANG=C.UTF-8)
-  local need_uv=0
+  local need_uv=0 need_ipam=0
   [[ ! -x "$uv" ]] && grep -qF '.local/bin/uv' "${cfgs[@]}" 2>/dev/null && need_uv=1
+  [[ ! -x "$ipam" ]] && { (( ipam_env )) || grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; } && need_ipam=1
   # The phpipam venv is made with uv.
-  [[ ! -x "$ipam" && ! -x "$home/.local/bin/uv" ]] && grep -qF '.local/share/phpipam-mcp/' "${cfgs[@]}" 2>/dev/null && need_uv=1
-  # google_workspace: a pinned uv tool, unless uvx already ran it here.
+  (( need_ipam )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
+  # google_workspace: a pinned uv tool, unless uvx already ran it here. The
+  # shared server runs the tool's ~/.local/bin/workspace-mcp, which uvx's
+  # cache does not provide.
   local need_ws=0
-  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
-    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null && need_ws=1
+  [[ ! -d "$home/.local/share/uv/tools/workspace-mcp" ]] && { (( ws_env )) || { grep -qF '"workspace-mcp"' "${cfgs[@]}" 2>/dev/null \
+    && ! compgen -G "$home/.cache/uv/archive-v0/*/lib/python*/site-packages/workspace_mcp-*.dist-info" >/dev/null; }; } && need_ws=1
   (( need_ws )) && [[ ! -x "$home/.local/bin/uv" ]] && need_uv=1
   if (( need_uv )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install uv $MCP_UV_VERSION -> $user ~/.local/bin"
@@ -2650,7 +2859,7 @@ install_mcp_tools() {  # install_mcp_tools USER
       log "WARN: could not install workspace-mcp for $user (google_workspace will resolve the newest release on its first start)"
     fi
   fi
-  if [[ ! -x "$ipam" ]] && grep -qF '.local/share/phpipam-mcp/bin/phpipam-mcp-server' "${cfgs[@]}" 2>/dev/null; then
+  if (( need_ipam )); then
     if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] install phpipam-mcp-server $MCP_PHPIPAM_VERSION -> $user ~/.local/share/phpipam-mcp"
     elif runuser -u "$user" -- "${sane[@]}" sh -c 'set -e; v="$HOME/.local/share/phpipam-mcp"
         "$HOME/.local/bin/uv" venv --quiet --allow-existing --python /usr/bin/python3 "$v"
@@ -2658,8 +2867,21 @@ install_mcp_tools() {  # install_mcp_tools USER
         </dev/null >/dev/null 2>&1; then
       log "$user: installed phpipam-mcp-server $MCP_PHPIPAM_VERSION into ~/.local/share/phpipam-mcp for the restored MCP config"
     else
-      log "WARN: could not install phpipam-mcp-server for $user (the Codex phpipam MCP server will not start)"
+      log "WARN: could not install phpipam-mcp-server for $user (the phpipam MCP server will not start)"
     fi
+  fi
+  # The playbook enables the shared servers; on a box whose credentials were
+  # restored after boot their settings files were absent at boot, so start
+  # them now. `start` leaves a running server alone.
+  local units=() s u
+  for s in google_workspace phpipam; do
+    [[ -f "$shared/$s.env" ]] || continue
+    u="agent-mcp-${s//_/-}@$user.service"
+    systemctl is-enabled --quiet "$u" 2>/dev/null && units+=("$u")
+  done
+  if (( ${#units[@]} )); then
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] start ${units[*]}"
+    else systemctl start "${units[@]}" >/dev/null 2>&1 || log "WARN: could not start ${units[*]}"; fi
   fi
   return 0
 }
@@ -2702,6 +2924,57 @@ while IFS=$'\t' read -r os_user repos_csv; do
 done < <(jq -r '.accounts[] | select(.tier != "admin" and .code_layout == "workspace") | [.os_user, (if (.repos|length)==0 then "-" else (.repos|join(",")) end)] | @tsv' "$desired_file")
 # --- end emo-jobs ---
 
+# --- t3 user service (2026-12-27) ---
+# Each user's T3 runs as upstream's per-user service t3code.service, whose
+# launcher updates, snapshots and rolls back by itself
+# (docs/architecture/t3-user-service.md).
+T3_USER_SERVICE_LIB="${T3_USER_SERVICE_LIB:-/usr/local/lib/t3-user-service.sh}"
+t3_user_service_available() { [[ -r "$T3_USER_SERVICE_LIB" ]]; }
+if t3_user_service_available; then
+  # shellcheck source=scripts/t3-user-service.sh
+  LOG_TAG=t3-provision . "$T3_USER_SERVICE_LIB"
+fi
+# install_t3_user_service USER PORT: the port drop-in, the user's own
+# ~/.local/bin/t3 and `t3 service install`. For a user already on it, only
+# the drop-in is refreshed and the service started if it is stopped; a changed
+# drop-in waits for the service's next restart (an update), never forces one.
+install_t3_user_service() {
+  local u="$1" port="$2" bin changed
+  t3_user_service_available || { log "WARN: $T3_USER_SERVICE_LIB missing (playbooks/devvm.yml installs it); T3 of $u not reconciled"; return 0; }
+  if [[ "$DRY_RUN" == 1 ]]; then log "[dry-run] would reconcile the T3 user service of $u (port $port)"; return 0; fi
+  changed="$(t3u_write_dropin "$u" "$port")" || { log "WARN: could not write the T3 drop-in of $u"; return 0; }
+  if t3u_installed "$u"; then
+    [[ "$changed" == changed ]] && t3u_ctl "$u" daemon-reload >/dev/null 2>&1
+    t3u_ctl "$u" is-active --quiet "$T3U_UNIT" || t3u_ctl "$u" start "$T3U_UNIT" >/dev/null 2>&1 \
+      || log "WARN: t3code.service of $u did not start (systemctl --user -M $u@ status t3code)"
+    t3u_install_cli "$u" "$(t3u_cli "$u")" || true
+    return 0
+  fi
+  # A new user: stage the newest stable release (no service yet, so this only
+  # downloads it), then install the launcher and the service. npm's `latest`
+  # dist-tag is the stable channel; the npm launcher stages that release in
+  # ~/.t3/runtime/versions before it runs, so `update` then finds it current.
+  bin="$(t3u_staged "$u" "")"
+  if [[ -z "$bin" ]]; then
+    t3u_as "$u" npx --yes t3@latest update --yes --channel stable --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 || true
+    bin="$(t3u_staged "$u" "")"
+  fi
+  [[ -n "$bin" ]] || { log "WARN: no staged t3 release for $u; T3 not installed"; return 0; }
+  t3u_manager_oom "$u" || true
+  t3u_install_cli "$u" "$bin" || log "WARN: 't3 install' failed for $u"
+  t3u_as "$u" "$(t3u_cli "$u")" service install --base-dir "$(t3u_home "$u")/.t3" >/dev/null 2>&1 \
+    && log "installed the T3 user service for $u" || log "WARN: 't3 service install' failed for $u"
+}
+# stop_t3 USER: a parked user, or t3_serve: false. Stopped, not uninstalled,
+# so unparking brings back the same instance.
+stop_t3() {
+  local u="$1"
+  if t3_user_service_available && t3u_installed "$u"; then
+    run systemctl --user -M "$u@" disable --now t3code.service >/dev/null 2>&1 || true
+  fi
+}
+# --- end t3 user service ---
+
 # --- t3-snapshot (disposable devvm, 2026-11-11) ---
 # t3_restore_before_serve USER: on a rebuilt devvm, put the user's newest T3
 # snapshot back before the serve first starts (scripts/t3-restore-state.sh).
@@ -2722,7 +2995,7 @@ t3_restore_before_serve() {
 }
 # --- end t3-snapshot ---
 
-# 5) per-user .env (sticky port) + enable t3-serve@
+# 5) per-user .env (sticky port) + start the user's T3 user service
 while IFS=$'\t' read -r os_user port; do
   envf="$ENVDIR/$os_user.env"
   env_set "$envf" T3_PORT "$port"
@@ -2737,12 +3010,8 @@ while IFS=$'\t' read -r os_user port; do
     # on this shared box; stop it (not just skip) so an already-running instance
     # actually goes away. The .env, sticky port and state are left alone, so
     # unparking restores the same instance on the same port.
-    run systemctl disable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    # `t3 serve` exits 130 (SIGINT) when stopped and the unit does not declare
-    # that as success, so a clean stop still lands the unit in `failed` and
-    # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
-    run systemctl reset-failed "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    log "t3-serve DISABLED for $os_user (roster parked: true or t3_serve: false)"
+    stop_t3 "$os_user"
+    log "T3 server DISABLED for $os_user (roster parked: true or t3_serve: false)"
     continue
   fi
   # --- session-store (disposable devvm, 2026-11-11) ---
@@ -2754,7 +3023,9 @@ while IFS=$'\t' read -r os_user port; do
   # --- t3-snapshot (disposable devvm, 2026-11-11) ---
   if id "$os_user" >/dev/null 2>&1 && ! t3_restore_before_serve "$os_user"; then continue; fi
   # --- end t3-snapshot ---
-  id "$os_user" >/dev/null 2>&1 && run systemctl enable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
+  id "$os_user" >/dev/null 2>&1 && install_t3_defaults "$os_user"
+  id "$os_user" >/dev/null 2>&1 || continue
+  install_t3_user_service "$os_user" "$port"
 done < <(jq -r '.ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
 # 5c) per-user playwright-mcp (ALL tiers incl. admin): write the sticky
@@ -2823,13 +3094,17 @@ while IFS=$'\t' read -r os_user agent_pool; do
   install_agent_pool "$os_user" "$agent_pool"
 done < <(jq -r '.accounts[] | [.os_user, (.agent_pool|tostring)] | @tsv' "$desired_file")
 
-# 5b) machine-wide (once, not per-user): keep the t3 gated nightly TRACKER timer enabled (it
-#     follows t3@nightly daily, gated; see t3-autoupdate.sh / docs/runbooks/t3-version-bump.md).
-#     NEVER --now: the tracker installs a NEW build + migrates DBs + restarts serves, so firing
-#     a missed run mid-day with users active is exactly the 2026-06-09 shape. `enable` (no --now)
-#     just arms the 04:00 schedule (the timer also dropped Persistent=true so a boot can't fire a
-#     missed bump). A new box gets its first t3 from playbooks/devvm.yml (t3-autoupdate first install), not here.
-run systemctl enable t3-autoupdate.timer >/dev/null 2>&1 || true
+# 5d-septies) the Session viewer switch (ALL users, specs/006-session-viewer):
+#     roster session_viewer: true writes the user's Langfuse keys for Claude
+#     Code, pi and Codex on an admin run, false takes them out again
+#     (install_session_viewer). After 5d-ter and 5d-quinquies, which create
+#     ~/.claude and ~/.pi/agent.
+while IFS=$'\t' read -r os_user session_viewer; do
+  id "$os_user" >/dev/null 2>&1 || continue
+  install_session_viewer "$os_user" "$session_viewer"
+done < <(jq -r '.accounts[] | [.os_user, (.session_viewer|tostring)] | @tsv' "$desired_file")
+
+# 5b) machine-wide (once, not per-user):
 #     tmux session persistence: periodic snapshot + boot-time restore (reboot
 #     survival for users' named claude sessions). Safe to --now: save is a
 #     read-only snapshot; restore is per-session idempotent.
@@ -2903,13 +3178,19 @@ if [[ -s "$applied_snapshot" ]]; then
     # its output to /dev/null (systemctl is noisy about units that were never
     # enabled), which would take the dry-run echo with it — and a dry run that
     # cannot show what it would do is not worth having.
-    cut_units=("t3-serve@$gone.service" "playwright-mcp@$gone.service"
+    cut_units=("playwright-mcp@$gone.service"
                "playwright-snapshot-refresh@$gone.timer" "claude-auth-sync@$gone.timer"
                "tl-t3-sync@$gone.service")
     log "cut: $gone left the roster — disable ${cut_units[*]}; passwd -l $gone (data untouched)"
     for unit in "${cut_units[@]}"; do
       run systemctl disable --now "$unit" >/dev/null 2>&1 || true
     done
+    # The T3 user service: uninstalled (the unit file only; ~/.t3 is kept), so
+    # a person added back gets it reinstalled by step 5.
+    if t3_user_service_available && t3u_installed "$gone"; then
+      log "cut: $gone — t3 service uninstall"
+      [[ "$DRY_RUN" == 1 ]] || t3u_as "$gone" "$(t3u_cli "$gone")" service uninstall --base-dir "$(t3u_home "$gone")/.t3" >/dev/null 2>&1 || true
+    fi
     run passwd -l "$gone" >/dev/null 2>&1 || true
     log "cut: $gone done — account, home, clones, ports and Vault backups all kept"
   done

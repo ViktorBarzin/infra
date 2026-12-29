@@ -34,6 +34,15 @@ nextcloud:
     # below. Not REDIS_HOST*: the image's entrypoint would act on those and
     # move PHP sessions into Redis. The secretKeyRef is not optional, so a
     # pod started before ESO has written the key waits for it.
+    # The rotating Postgres password (Vault static role pg-nextcloud, Tuesday
+    # 10:14). NC_* env overrides every config file, and extraEnv reaches the
+    # web and cron containers, so config.php's stale copy never matters.
+    # Reloader restarts the pod when the Secret changes.
+    - name: NC_dbpassword
+      valueFrom:
+        secretKeyRef:
+          name: nextcloud-db-creds
+          key: DB_PASSWORD
     - name: NC_REDIS_USER
       value: "nextcloud"
     - name: NC_REDIS_PASSWORD
@@ -41,6 +50,19 @@ nextcloud:
         secretKeyRef:
           name: nextcloud-redis
           key: password
+    # For office-hooks.sh, the office hosts' start hook (main.tf). Not NC_*:
+    # Nextcloud reads every NC_<key> env as config key <key>.
+    - name: OFFICE_OIDC_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: nextcloud-oidc
+          key: client_secret
+    - name: OFFICE_LINKED_UIDS
+      value: "${linked_uids}"
+    - name: OFFICE_OIDC_CLIENT_ID
+      value: "${oidc_client_id}"
+    - name: OFFICE_OIDC_DISCOVERY_URL
+      value: "${oidc_discovery_url}"
     # - name: mail_smtpdebug
     #   value: "true"
     # - name: loglevel
@@ -72,11 +94,28 @@ nextcloud:
         // At 10MB the log rotates to nextcloud.log.1 (1 kept) → ~20MB max.
         'log_rotate_size' => 10485760,
         'mail_smtpdebug' => false,
+        // Keep one Postgres connection per Apache worker (at most
+        // MaxRequestWorkers, 30) instead of a new one per request: a
+        // Postgres connect costs 17-50 ms, and p50 latency doubled when the
+        // database moved from MySQL to Postgres on 2026-12-26. The weekly
+        // password rotation restarts the pod (Reloader), which drops them.
+        'dbpersistent' => true,
+        // Heavy daily background jobs run 01:00-05:00 UTC, not in the day.
+        'maintenance_window_start' => 1,
       );
-    zzz-mysql.config.php: |
+    # The office hosts (docs., sheets.; specs/012-office-hosts) serve this
+    # same Nextcloud. trusted_domains here wins over config.php's copy.
+    # overwritehost stays unset, so pages and share links use the request's
+    # host, while overwrite.cli.url keeps background jobs on nextcloud.
+    # auto_provision off: "Log in with Authentik" (user_oidc) signs in only an
+    # existing account named by the nextcloud_uid claim and creates none.
+    office-hosts.config.php: |
       <?php
       $CONFIG = array(
-        'mysql.utf8mb4' => true,
+        'trusted_domains' => array(${join(", ", [for d in trusted_domains : "'${d}'"])}),
+        'user_oidc' => array(
+          'auto_provision' => false,
+        ),
       );
   phpConfigs:
     zzz-custom.ini: |
@@ -95,26 +134,34 @@ nextcloud:
     - name: apache-tuning
       configMap:
         name: nextcloud-apache-tuning
-    - name: db-password-sync
-      configMap:
-        name: nextcloud-db-password-sync
-        defaultMode: 0755
     - name: pve-nfs
       persistentVolumeClaim:
         claimName: nextcloud-pve-nfs-root
     - name: pve-nfs-ssd
       persistentVolumeClaim:
         claimName: nextcloud-pve-nfs-ssd-root
+    # The office_hosts app (main.tf kubernetes_config_map.office_hosts_app).
+    - name: office-hosts-app
+      configMap:
+        name: nextcloud-office-hosts-app
+        items:
+          - key: info.xml
+            path: appinfo/info.xml
+          - key: routes.php
+            path: appinfo/routes.php
+          - key: NewController.php
+            path: lib/Controller/NewController.php
   extraVolumeMounts:
     - name: apache-tuning
       mountPath: /etc/apache2/mods-available/mpm_prefork.conf
       subPath: mpm_prefork.conf
-    - name: db-password-sync
-      mountPath: /docker-entrypoint-hooks.d/before-starting
     - name: pve-nfs
       mountPath: /mnt/pve-nfs
     - name: pve-nfs-ssd
       mountPath: /mnt/pve-nfs-ssd
+    - name: office-hosts-app
+      mountPath: /var/www/html/custom_apps/office_hosts
+      readOnly: true
 
 internalDatabase:
   enabled: false
@@ -124,8 +171,11 @@ externalRedis:
 
 externalDatabase:
   enabled: true
-  type: mysql
-  host: ${mysql_host}
+  # On the shared Postgres since 2026-12-26 (MySQL until then;
+  # docs/plans/2026-12-26-mysql-to-postgres-plan.md). The chart wants
+  # `postgresql`, not `pgsql`.
+  type: postgresql
+  host: ${postgresql_host}
   user: nextcloud
   database: nextcloud
   existingSecret:
@@ -168,8 +218,9 @@ readinessProbe:
   successThreshold: 1
 
 podAnnotations:
-  dependency.kyverno.io/wait-for: "mysql.dbaas:3306,redis-master.redis:6379"
-  secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis"
+  dependency.kyverno.io/wait-for: "pg-cluster-rw.dbaas:5432,redis-master.redis:6379"
+  secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis,nextcloud-oidc"
+  configmap.reloader.stakater.com/reload: "nextcloud-office-hosts-app,nextcloud-apache-tuning"
 
 # OnRootMismatch: kubelet only recursively chowns the volume to fsGroup if the
 # root dir's GID doesn't already match. Without this, every pod restart triggers
@@ -187,7 +238,8 @@ resources:
   limits:
     memory: 8Gi
   requests:
-    cpu: 50m
+    # Peaks at 1.2 cores; at 50m the pod got a tiny CPU share on a busy node.
+    cpu: 500m
     memory: 256Mi
 
 cronjob:

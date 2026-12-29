@@ -42,6 +42,7 @@ sender ─MX─┬─ pri 1  mail.viktorbarzin.me → OPNsense HAProxy → mails
   external vantage. It serves `status.viktorbarzin.me` and fires edge-unreachable
   Slack alerts. Since 2026-12-21 the edge Worker no longer fetches mx2's
   `/error.html`: its outage page is inlined in the script (ADR-0020 update).
+  Both pages come from the shared template `modules/error_page` (spec 009).
   **Mail keeps priority** on the 1 GB box; the tenants are capped
   (gatus `MemoryMax=128M`). Details + drill in the dedicated section below.
 
@@ -212,11 +213,12 @@ it exists to prevent):
   egress 25 blocked — so a false positive would be SILENT loss). A settings
   rule matching `ip = 10.3.2.10` does NOT work — external_relay rewrites the
   IP before settings match.
-- **policyd-spf `skip_addresses += 10.3.2.10/32`** (user-patches.sh): policyd
-  checks SPF against the CONNECTING IP, so any strict-SPF (`-all`) sender
-  drained through mx2 was 550'd at RCPT — a pre-existing loss bug found by
-  this audit (O3/O5 used `~all` senders and never tripped it). SPF for
-  drained mail is rspamd's job, against the original IP.
+- **No policyd-spf**: policyd checks SPF against the CONNECTING IP, so any
+  strict-SPF (`-all`) sender drained through mx2 was 550'd at RCPT. Until
+  docker-mailserver 18 a user-patches.sh line added 10.3.2.10/32 to its
+  `skip_addresses`; 18 disables policyd-spf by default, and the patch is gone.
+  If `ENABLE_POLICYD_SPF=1` is ever set, restore that skip. SPF for drained
+  mail is rspamd's job, against the original IP.
 - **GTUBE exception**: rspamd handles the GTUBE test-string as a core
   pre-result that bypasses force_actions — a drained GTUBE still bounces.
   Only the literal test pattern does this; treat it as a canary.
@@ -242,7 +244,7 @@ depend on mx2: tearing mx2 down leaves it working.
 | Tenant | Unit(s) | What / where |
 |--------|---------|--------------|
 | gatus | `gatus.service` (`MemoryMax=128M`) | Status page + edge sentinels + Slack alerting. YAML config under `/etc/gatus/` (exact files: cloud-init). Probes public hostnames, plus the public IPv6 ingress by literal address; sentinel group = tunnel path (proxied host ⇔ cloudflared CONNECTED) + direct path (`mail…:993` TCP) + one direct HTTPS host + IPv6 (`tcp://[2001:470:6e:43d::2]:443` and `:993`, 2026-11-02), failure-threshold 3. IPv6 is outbound only: DHCPv6 on `ens3` from `/etc/netplan/60-ipv6.yaml`, address `oci_core_ipv6.mx2`, no IPv6 ingress in the security list. Per-service alerting stays with in-cluster Alertmanager. mx2 pages ONLY for "homelab unreachable from the internet", plus group `pages` (2026-11-12): the pages.viktorbarzin.me `/assets/`, `/p/` and `/c/` paths through Cloudflare, which in-cluster probes cannot see, and group `maintenance` (2026-12-21, below). Live config change = edit `/etc/gatus/config.yaml` over SSH (backup first) and mirror it into `cloud-init.yaml.tftpl` the same day. |
-| nginx | `nginx.service` | TLS for `status.viktorbarzin.me` (cert SANs `mx2`+`status`, certbot **webroot** mode) + serves its own copy of the outage page at `/error.html`. The edge Worker no longer fetches it (2026-12-21). Port 443 world-open (OCI seclist + OS iptables). |
+| nginx | `nginx.service` | TLS for `status.viktorbarzin.me` (cert SANs `mx2`+`status`, certbot **webroot** mode) + serves its own copy of the Outage page at `/error.html`, a static file at `/var/www/failover/error.html`. The page is rendered in HCL from `modules/error_page` (the outage cause, the shared name `viktorbarzin.me`, no description) and written by cloud-init; its small print shows status 503 although nginx answers 200, and its script shows the visitor's local time. After a change to the template, write the new page to that path over SSH (no nginx reload needed) and keep cloud-init in step, as LIVE-CONVERGE below says: `metadata` is in `ignore_changes`, so an apply does not reach the live box. The edge Worker no longer fetches it (2026-12-21). Port 443 world-open (OCI seclist + OS iptables). |
 | WG re-resolve | timer + oneshot pair (names: cloud-init) | Re-resolves `vpn.viktorbarzin.me` and re-sets the `wg0` peer endpoint — WireGuard resolves `Endpoint=` once, so a homelab WAN renumber would otherwise strand the drain forever. The DNS record itself is refreshed homelab-side (bead `code-dvla`); the CF token is never on mx2. |
 | certbot renew | `certbot-bootstrap.timer` + stock renew timer | Webroot renewals through nginx; port 80 stays open (LE is multi-perspective, unscopeable). |
 

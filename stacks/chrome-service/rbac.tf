@@ -8,7 +8,8 @@
 # devvm provisioner (scripts/t3-provision-users.sh install_sa_kubeconfig)
 # looks it up in this namespace and installs its token as emo's DEFAULT kubeconfig
 # context, keeping his personal OIDC login as `oidc@homelab`. What it may do:
-# cluster read-only (below), and pods/portforward ONLY in chrome-emo
+# cluster read-only (below), admin in his own namespace `emo` (stacks/emo,
+# where he runs GPU Jobs), and pods/portforward ONLY in chrome-emo
 # (stacks/chrome-emo), where his hub and his pool workers run. It has NO
 # port-forward in chrome-service any more, so it cannot reach Viktor's master,
 # its CDP, or Viktor's pool workers. The broker is reached over the LAN-only

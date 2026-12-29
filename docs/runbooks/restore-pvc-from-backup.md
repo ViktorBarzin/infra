@@ -1,6 +1,6 @@
 # Runbook: Restore PVC from sda File Backup
 
-Last updated: 2026-12-05
+Last updated: 2026-12-28
 
 ## When to Use
 
@@ -21,18 +21,24 @@ Last updated: 2026-12-05
 **Retention**: 4 weekly versions (weeks 0-3)
 **Deduplication**: `--link-dest` hardlink dedup (unchanged files share inodes across weeks)
 
-**Not here** (skipped by `daily-backup` since 2026-12-05; older weeks may still hold a copy until they age out). Restore these from their own backup:
+**Not here** (skipped by `daily-backup`; older weeks may still hold a copy until they age out). Restore these from their own backup:
 
 | PVC | Restore from |
 |---|---|
 | `immich/immich-postgresql-data-encrypted` | `restore-immich-postgresql.md` (`/srv/nfs/immich/postgresql/dump_*.sql.gz`) |
 | `rybbit/rybbit-clickhouse-data-proxmox` | `restore-clickhouse.md` (`/srv/nfs/clickhouse-backup/`) |
-| `claude-sessions/claude-sessions-data-encrypted` | `restore-claude-sessions.md` (`/srv/nfs/claude-sessions-backup/`; the raw netsec tables are not in that backup, by design) |
-| `garage/garage-data-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`); `garage-meta-encrypted` is still here |
+| `claude-sessions/claude-sessions-data-encrypted` | `restore-claude-sessions.md` (`/srv/nfs/claude-sessions-backup/`: `claude`, `langfuse` and `netsec`) |
+| `garage/garage-data-encrypted`, `garage/garage-meta-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`) |
 | `agent-pool/agent-pool-data-encrypted` | Vault `secret/agent-pool-auths` (hourly); an empty volume refills itself on start, `docs/architecture/agent-pool.md` |
+| `vault/data-vault-1`, `vault/data-vault-2` | Raft followers: restore `data-vault-0` from here, or a raft snapshot (`restore-vault.md`, `/srv/nfs/vault-backup/vault-raft-*.db`); the followers rejoin and replicate |
+| `vault/audit-vault-0`, `-1`, `-2` | The audit log is in Loki, `{job="vault/audit-tail"}` (26 weeks), and in `/srv/nfs/vault-backup/audit/*.log.gz` (30 days). A new empty volume is enough: Vault starts a new log |
+| `technitium/technitium-secondary-config-encrypted`, `technitium-tertiary-config-encrypted` | Replicas: start the replica on an empty volume and apply `stacks/technitium`. The `technitium-config` Job sets the replica up again (its name follows the volume's UID), and the catalog zone transfers every zone from the primary |
+| `chrome-service/chrome-service-profile-encrypted` | `/srv/nfs/chrome-service-backup/<YYYY_MM_DD_HH>/`, 14 daily generations (copy one into the empty volume) |
 | `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`, `log/`). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
 
-The 3-day LVM snapshots still cover all six.
+The 3-day LVM snapshots still cover all of them.
+
+**Partly here**: `nextcloud/nextcloud-data-encrypted` has no `html/`, no `custom_apps/` and no `data/appdata_*/preview/` since 2026-12-28, and this is Nextcloud's only file backup (the `nextcloud-backup` CronJob and its `/srv/nfs/nextcloud-backup` copy were retired that day). Before restoring it, turn on maintenance mode (`kubectl exec -n nextcloud deployment/nextcloud -- php occ maintenance:mode --on`); after it, turn it off. Then install the app-store apps again, one `php occ app:install <app>` each: the enabled apps are the rows of `SELECT appid FROM oc_appconfig WHERE configkey = 'enabled' AND configvalue = 'yes'` in the `nextcloud` database, and an app the image ships answers that it is already installed. Nextcloud's backup guide counts `custom_apps/` as part of a backup; it is left out here because the app store has every app in it, at the cost of this step. The image's entrypoint reinstalls `html/` from the image, and Nextcloud regenerates previews (`occ preview:generate-all` to do it at once).
 
 ## Procedure
 

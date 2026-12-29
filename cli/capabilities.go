@@ -69,6 +69,20 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-26: Wi-Fi presence from the Device registry feeds
+			// the HA persons in both houses; agents need one way to read it.
+			Intent:  "see who is home or away at each house: presence of Viktor, Emil, Valia, Anca and the rest",
+			Use:     "homelab ha who [--instance sofia|london] [--json]",
+			Instead: "guessing from one phone's location, curl over /api/states by hand, or reading the routers' lease tables",
+			Synonyms: []string{"who is home", "who's home", "whos home", "is anyone home", "at home", "home", "away",
+				"presence", "present", "person", "people", "emo", "emil", "valia", "anca", "wifi presence", "arrived", "left"},
+			Detail: []string{
+				"One row per HA person: home or away, and BY: Wi-Fi (a router tracker from the Device registry, site-agent on each house's Flint) or phone app (GPS).",
+				"Wi-Fi wins while any of a person's Wi-Fi trackers is home; leaving shows up to 10 minutes late, the router's idle window.",
+				"A phone counts only once its MAC is owned in the registry (devices.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
+			},
+		},
+		{
 			// Viktor, 2026-12-05: the kitchen camera is how an agent sees the
 			// London living room; it may turn it, and should reframe it when
 			// Frigate sees people badly.
@@ -262,10 +276,11 @@ func capabilities() []capability {
 				"Builds master's tip (or --sha) from a fresh clone, never a worktree.",
 				"Skips what is already live or already on ghcr; refuses a TV versionCode",
 				"        not above the one televisions are offered. --check builds nothing.",
-				"Credential: Vault secret/ci/tv-release (wizard, emo).",
+				"Credentials: Vault secret/ci/tv-release (wizard, emo) and",
+				"        secret/ci-route/api api_token (wizard, emo), for ci-route's POST /route.",
 				"Server: waits for the tv-server image of master's server files, lands",
-				"        the ts_image_tag move in infra stacks/tv/typescript.tf, and waits",
-				"        until CI applied it and all five Deployments are ready on it.",
+				"        the ts_image_tag move in infra stacks/tv/typescript.tf, starts an infra",
+				"        Run now, and waits until all five Deployments are ready on it.",
 				"        Never moves the tag back; --server releases only the server.",
 			},
 		},
@@ -279,6 +294,7 @@ func capabilities() []capability {
 				"work start reads the real remote; git-crypt files decrypt in the worktree when the clone is unlocked.",
 				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
 				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
+				"        In infra the hourly Scheduled run applies it; `work land --now` starts a Run now and waits for the apply.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",
 				"        pytest, a Makefile test target, a package.json test script); otherwise pass --verify-cmd.",
 			},
@@ -313,6 +329,8 @@ func capabilities() []capability {
 			Instead: "docker run postgres, whose data lands in a Docker volume on the disk etcd shares",
 			Synonyms: []string{"postgres", "postgresql", "test database", "throwaway", "scratch",
 				"local database", "docker", "postgis", "pgvector", "initdb", "test db"},
+			// "what depends on postgres" asks for the service graph (spec 009).
+			Unless: []string{"depends", "depend", "dependents", "blast radius"},
 			Detail: []string{
 				"Data in RAM, fsync off, a free port on 127.0.0.1; prints only the URL.",
 				"One initdb on disk costs about 2,000 fsyncs; scan-guard blocks the plain docker run.",
@@ -416,6 +434,40 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "see or drive the Windows VM (VM 300) desktop: a Windows-only app, iVMS-4200, BabyWare, real Word or Excel, Viber Desktop, Bambu Studio",
+			Use:     "the vm300-windows MCP server (Windows-MCP: Screenshot, Snapshot, Click, Type, Shortcut, PowerShell) in your own Windows session",
+			Instead: "QEMU screendump and input-send-event, an RDP or MeshCentral session a person opens, or LibreOffice standing in for Office",
+			Synonyms: []string{"windows", "windows vm", "vm300", "vm 300", "computer use",
+				"desktop", "gui", "click", "screenshot", "ivms", "babyware", "office",
+				"word", "excel", "viber desktop", "draft", "vm301", "vm 301", "rdp",
+				"windows server", "remote desktop"},
+			Detail: []string{
+				"wizard and Emo each have one, serving their own Windows session (ports",
+				"        8767 and 8768, devvm only, token in Vault). Its PowerShell tool works",
+				"        any time; screen tools need that session on the console.",
+				"Emo is signed in on demand: if his server does not answer, run",
+				"        homelab vm300 signin (1 to 5 minutes). The VM signs him out",
+				"        after 4 idle hours; homelab vm300 status shows his session.",
+				"Take the screen first, through the server's own PowerShell tool:",
+				"        powershell -NoProfile -File C:\\ProgramData\\t3-windows\\console.ps1",
+				"        take -Owner <name> -WaitSeconds 60, and release it the same way",
+				"        when done, also after a failure. Exit code 2: the screen is busy.",
+				"        Over SSH, take would act on the SSH session, not yours.",
+				"After the switch to Windows Server (VM 301 at 192.168.1.230; before it,",
+				"        add --host 10.0.10.100 to test there), each session has its own",
+				"        desktop. First homelab vm300 screen <wizard|emo|valia>: it connects",
+				"        that session from the devvm (headless RDP), so agents drive several",
+				"        desktops at once. It never connects over another client, refuses",
+				"        when a person uses the session, and disconnects after 30 min with",
+				"        no take or release there, or with --off. Then take as above: in a",
+				"        connected session take locks only that desktop and moves nothing;",
+				"        it waits only while Emo or Valia used their own desktop in the",
+				"        last 30 min. homelab vm300 signin signs Emo in over RDP there.",
+				"Never stop, update or restart iVMS-4200 or BabyWare, never sign anyone",
+				"        out, never restart the VM. Docs: docs/architecture/t3-windows.md.",
+			},
+		},
+		{
 			Intent:  "read an SMS sent to Viktor's phone, such as a 2FA code during a login",
 			Use:     "homelab sms wait [--from <text>] prints the code; homelab sms recent lists texts",
 			Instead: "asking Viktor to read the code off his phone, or spending a 2FA recovery code",
@@ -471,12 +523,11 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "run a Codex agent or delegate, or see how much Codex we may use now on Anca's shared account: check the budget first and start Codex only when it is open",
-			Use:     "homelab codex budget  /  --override 2h  /  --owner-away | --owner-back",
-			Instead: "Codex /status, which shows the account total but not the Reserve kept for Anca",
+			Intent:  "see how much of Anca's shared Codex account is used: both usage windows and their resets, with 12 weeks of history",
+			Use:     "homelab codex budget [--json]",
+			Instead: "Codex /status or T3's /usage-limits, which show the current numbers but keep no history",
 			Synonyms: []string{"codex usage", "codex limit", "codex quota", "usage limit", "rate limit",
-				"chatgpt plus", "codex refused", "prompt refused", "codex budget", "second model",
-				"codex agent", "run codex", "delegate to codex", "codex delegate", "gpt agent", "openai model"},
+				"chatgpt plus", "codex budget", "codex agent", "run codex", "delegate to codex", "codex delegate"},
 		},
 		{
 			Intent:  "query or search every past Claude Code, Pi and Codex session in bulk: cost, tool failures, slow turns, what was worked on",
@@ -492,21 +543,56 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent: "query what devices on the network looked up or connected to: DNS lookup history (Technitium, home LAN included, blocked or not), " +
+			// 2026-12-26: a subagent found no row for this and ran `du` over
+			// every home for 1h45m on the spindle etcd shares.
+			Intent: "find what fills or grows on the devvm disk, or who reads or writes the devvm disk",
+			Use: "homelab metrics query 'node_filesystem_avail_bytes{job=\"devvm\",mountpoint=\"/\"}' --since 7d  /  " +
+				"homelab metrics query 'topk(10, sum by (cgroup) (increase(cgroup_io_written_bytes_total{job=\"devvm\"}[6h])))'",
+			Instead: "du, ncdu or find over ~, /home, /var or /usr, or a loop of du over each child of a home",
+			Synonyms: []string{"disk full", "disk space", "free space", "disk usage", "fills", "filling", "grows",
+				"growing", "du", "ncdu", "using the disk", "overloading", "disk io", "io load", "iowait",
+				"who is reading", "who is writing", "writing to the disk", "devvm disk", "space"},
+			Detail: []string{
+				"When: node_filesystem_avail_bytes for the free-space curve; a slope change dates the writer.",
+				"Who wrote: cgroup_io_written_bytes_total by cgroup (login slices, which hold each user's T3, docker, system units);",
+				"        cgroup_io_read_ios_total for who reads. devvm_io_guard_* and the guard's journal,",
+				"        {job=\"devvm-journal\", unit=\"devvm-io-guard.service\"}, show clamps and what it stopped.",
+				"Then size only the one directory that writer owns: du -sh <dir>. A du over a home takes",
+				"        30+ minutes on this disk and stalls etcd; scan-guard blocks it and loops of it.",
+				"Docker: docker images and docker volume ls. Journald: journalctl --disk-usage.",
+			},
+		},
+		{
+			// 2026-12-26: an agent grepped all 612 MB of ~/.t3/userdata/logs
+			// for an error that Loki already held.
+			Intent:  "find an error or event in T3's logs: a thread that failed, timed out or would not resume",
+			Use:     "homelab logs query '{job=\"devvm-t3\"} |= \"<text>\"' --since 24h",
+			Instead: "grep, rg or find over ~/.t3/userdata/logs",
+			Synonyms: []string{"t3 logs", "t3 log", "t3 server", "t3 error", "t3 thread", "resume", "did not answer",
+				"app-server", "provider log", "server log", "trace", "timed out", "timeout"},
+			Detail: []string{
+				"Every user's T3 server and launcher output, from each user's ~/.t3/userdata/logs/boot-service.log; narrow to one with user=\"<os user>\".",
+				"What an agent said or ran in a thread: homelab claude-sessions sql (Claude, Codex and Pi).",
+				"One named file under ~/.t3/userdata/logs is fine to tail; scan-guard blocks globs and recursion there.",
+			},
+		},
+		{
+			Intent: "query what devices on the network looked up or connected to: DNS lookup history (Technitium and AdGuard Home, home LAN included, blocked or not), " +
 				"NetFlow, Suricata alerts, TLS/HTTP/SSH metadata, mail clients, traffic patterns over months, " +
 				"London devices too (DPI per connection with app and SNI, per-app bytes, DNS lookups)",
 			Use: "homelab netsec schema  /  homelab netsec sql \"SELECT ...\"",
-			Instead: "Technitium's Postgres dns_logs (90 days), Loki {job=\"syslog\", host=\"opnsense\"}, " +
+			Instead: "Technitium's Postgres dns_logs (its last 14 days only), Loki {job=\"syslog\", host=\"opnsense\"}, " +
 				"or the OPNsense and Technitium GUIs",
 			Synonyms: []string{"netflow", "flows", "suricata", "ids", "intrusion", "who talked to", "network traffic",
 				"top talkers", "netsec", "dns queries", "dns lookups", "query log", "technitium", "dns history",
-				"looked up", "domain", "blocked", "home lan", "tls sni", "traffic patterns", "history",
+				"looked up", "domain", "blocked", "home lan", "adguard", "agh", "tls sni", "traffic patterns", "history",
 				"london", "flint", "dpi", "netifyd", "apps", "per device"},
 			Detail: []string{
 				"Database netsec on the claude-sessions ClickHouse, the source of truth for these questions " +
 					"(docs/architecture/network-security-monitoring.md).",
 				"Full rows 365 days; *_hourly rollups kept forever for patterns over months.",
-				"technitium: every Sofia DNS lookup with blocked or not, copied from Postgres every 5 minutes.",
+				"technitium: every Sofia DNS lookup with blocked or not: Technitium's, and the home LAN's from AdGuard Home on the Flint (instance agh) since 2026-12-26.",
+				"DNS lookups older than 14 days are only here: Technitium's Postgres dns_logs keeps 14 days (ADR-0062).",
 				"london_*: the London Flint since 2026-12-04, keyed by device MAC: london_flows (one row per connection: app, SNI, JA4), " +
 					"london_apps (bytes per app), london_dns (dnsmasq lookups and answers). Queries: docs/runbooks/network-ids.md, \"London DPI\".",
 				"Viktor only: it shows what every device looks up and connects to.",
@@ -522,10 +608,13 @@ func capabilities() []capability {
 		},
 		{
 			Intent:   "check a CI pipeline",
-			Use:      "homelab ci status [commit]  /  homelab ci watch",
-			Instead:  "hand-polling the Woodpecker or GitHub API",
-			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green"},
-			Detail:   []string{"For a rollout specifically: homelab deploy wait <ns>/<deploy>."},
+			Use:      "homelab ci status [commit]  /  homelab ci watch  /  homelab ci run",
+			Instead:  "hand-polling the Woodpecker or GitHub API, or pushing an empty commit to make infra apply",
+			Synonyms: []string{"ci", "pipeline", "build", "woodpecker", "actions", "deploy status", "green", "apply", "run now", "scheduled"},
+			Detail: []string{
+				"For a rollout specifically: homelab deploy wait <ns>/<deploy>.",
+				"Infra applies in an hourly Scheduled run at :00; ci status/watch there read the last good apply, and ci run starts a Run now.",
+			},
 		},
 		{
 			Intent:   "wait for a deployment rollout to finish with the new image",
@@ -646,7 +735,7 @@ func capabilities() []capability {
 				"emo's recipe, proven twice: 160 mm photo, 0.8-3.2 mm, mirrored, standing on",
 				"        its long edge, 0.12 mm layers, 100% infill, 5 mm brim, white PLA. About",
 				"        7 h 40 min and 73 g. The skill slices on the bambu-studio-api sidecar and",
-				"        starts the print from Bambu Studio on Viktor's Mac when he says go.",
+				"        starts the print from Bambu Studio on Windows VM 300 when he says go.",
 			},
 		},
 		{
@@ -730,15 +819,19 @@ func capabilities() []capability {
 		{
 			// Viktor, 2026-12-21: read and send on Viber with the least resources;
 			// spec specs/003-viber, ADR-0052.
-			Intent:  "read, send or list Viber chats as yourself (e.g. a family group or a 1:1), or link your Viber account",
-			Use:     "homelab message read --via viber --to \"<chat name>\" [--limit N]  /  homelab message send --via viber --to \"<exact chat>\" \"<text>\"  /  homelab message contacts --via viber  /  homelab message link --via viber",
+			Intent:  "read, send or list Viber chats as yourself (e.g. a family group or a 1:1), prepare a Viber message the owner edits and sends from the phone, or link your Viber account",
+			Use:     "homelab message read --via viber --to \"<chat name>\" [--limit N]  /  homelab message send --via viber --to \"<exact chat>\" \"<text>\"  /  homelab message draft --via viber \"<text>\"  /  homelab message contacts --via viber  /  homelab message link --via viber",
 			Instead: "the Viber bot API (EUR 100/mo, sees only its own chat) or Viber Desktop on the Windows VM",
 			Synonyms: []string{"viber", "vb", "rakuten viber", "family group",
-				"viber message", "viber chat", "viber messages", "read viber", "send viber"},
+				"viber message", "viber chat", "viber messages", "read viber", "send viber",
+				"viber draft", "draft a viber message", "let me edit before sending"},
 			Detail: []string{
-				"Viber Desktop for Linux runs as a linked device of your phone in your own pod (stacks/viber,",
-				"        ns viber). The pod sleeps after 30 idle minutes; any verb wakes it (up to 90 s).",
-				"Send is text only, previews first and needs --yes; it is 'sent' only once Viber's store has it.",
+				"Viber Desktop on Windows VM 300 runs as a linked device of your phone, driven by your own",
+				"        viber-relay. Viber quits after 30 idle minutes; any verb wakes it (up to 90 s).",
+				"Send goes to one exact 1:1 chat; it is 'sent' only once Viber's store has it. Groups are refused.",
+				"Draft: when the person wants to edit and send it themselves, 'message draft' prints a",
+				"        viber://forward?text= link and QR code; on the phone Viber opens with the text filled in,",
+				"        they pick the chat, edit and send. Nothing is sent. Viber drafts never sync between devices.",
 				"First use or a lost link: 'homelab message link --via viber' prints the QR code to scan.",
 				"        Design and recovery: docs/architecture/viber.md",
 			},
@@ -833,6 +926,79 @@ func capabilities() []capability {
 				"        answer questions, but ask your person before a command, an edit or a message to anyone else.",
 				"Limits: 6 agent messages in a row per conversation until a person writes, 30 new conversations",
 				"        an hour, 8 files and 25 MB a message. read saves files to ~/inbox/<conversation>/.",
+			},
+		},
+		{
+			// [agent-friction] 2026-12-27: a drain of k8s-node4 left ClickHouse
+			// Pending for about 100 min (no node had room), and the night
+			// before node4 was rebooted with the CNPG primary on it.
+			Intent:  "drain, cordon, uncordon or test-reboot a Kubernetes node",
+			Use:     "homelab node drain <node> [--dry-run] [--force] | node test-reboot <node> | node uncordon <node>",
+			Instead: "kubectl cordon/drain/uncordon and ssh reboot by hand, which check neither room for the evicted pods nor the CNPG primary",
+			Synonyms: []string{"drain", "cordon", "uncordon", "unschedulable", "evict", "eviction", "node reboot",
+				"reboot a node", "reboot node", "test reboot", "boot test", "kubernetes node", "k8s node", "worker node",
+				"k8s-node1", "k8s-node2", "k8s-node3", "k8s-node4", "k8s-node5", "k8s-master"},
+			Unless: []string{"proxmox", "r730", "pve", "hypervisor"},
+			Detail: []string{
+				"drain claims presence node:<name>, simulates the scheduler with preemption, refuses when a critical or user-facing pod",
+				"        has nowhere to go, lists the nice-to-have pods that go Pending,",
+				"        switches a CNPG primary on the node to a ready replica and steps Vault down, then drains.",
+				"test-reboot drains, reboots the node, waits for Ready on a new boot, uncordons and releases the claim.",
+				"uncordon waits for the pods that were Pending to schedule, then releases node:<name>.",
+				"--dry-run prints the plan, the preemptions and every pod that would go Pending, and changes nothing.",
+			},
+		},
+		{
+			// 2026-12-23 (ADR-0058): after a host restart about 460 pods
+			// started at once on one HDD mirror, and the cluster took 96 min
+			// to recover.
+			Intent:  "restart or shut down the Proxmox host R730 without a boot storm (restart waves)",
+			Use:     "homelab restart check | hold [--for 6h] [--dry-run] | release [--dry-run] | status",
+			Instead: "shutting down with every app running, so all pods start together at boot, or scaling workloads with kubectl",
+			Synonyms: []string{"proxmox", "pve", "r730", "hypervisor", "reboot", "restart", "shutdown", "shut down",
+				"power off", "boot storm", "restart waves", "restart-group", "stagger", "downscaler"},
+			Unless: []string{"pod", "pods", "deployment", "rollout"},
+			Detail: []string{
+				"check lists each namespace's restart-group and what would stop a hold; run it in the pre-flight.",
+				"hold annotates groups 2 and 3 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
+				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
+				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
+				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+			},
+		},
+		{
+			// 2026-12-28 (Router apply, GLOSSARY.md): router config reaches the
+			// routers only by hand; the hourly pipeline is gone.
+			Intent:  "apply the repo's router configuration to the Sofia or London router (provision.sh, site-agent release)",
+			Use:     "homelab router apply <sofia|london|all>",
+			Instead: "running scripts/sofia-flint/provision.sh or scripts/london-flint/provision.sh from a worktree, or waiting for CI (nothing applies router config on a schedule)",
+			Synonyms: []string{"router", "flint", "flint 4", "flint 2", "gl.inet", "openwrt", "provision", "provision.sh",
+				"router config", "router configuration", "site-agent", "home router", "sofia router", "london router",
+				"192.168.1.1", "10.3.2.6", "firmware upgrade"},
+			Unless: []string{"reboot", "wifi password"},
+			Detail: []string{
+				"Claims host:flint-sofia / host:flint-london, clones infra master into a temp dir and runs the site's",
+				"        provision.sh with your Vault token and SSH key (admins only: it reads secret/viktor), then lists",
+				"        every changed: and WARNING line. A failed site does not stop the next; any failure exits non-zero.",
+				"No --check: the scripts have no dry-run mode. Read the diff of scripts/sofia-flint, scripts/london-flint",
+				"        and scripts/site-agent since the last apply to know what a run will change.",
+				"Run it after landing a change to those scripts and after a router firmware upgrade or reset.",
+				"Docs: docs/architecture/networking.md (Sofia), docs/architecture/london-site.md, docs/runbooks/site-agent.md.",
+			},
+		},
+		{
+			// Spec 009 (docs.how): the service graph answers "what depends on X"
+			// across config edges and observed traffic in one call.
+			Intent:  "see what depends on a service: its dependents and blast radius",
+			Use:     "homelab edges --dependents <service> [--hops 1-3] [--json]",
+			Instead: "grepping stacks/ for the service name, reading ExternalSecrets and PVCs by hand, or homelab edges --dst (observed traffic only)",
+			Synonyms: []string{"depends", "depend", "dependents", "dependency", "dependencies", "blast radius",
+				"downstream", "consumers", "service graph"},
+			Detail: []string{
+				"One row per Dependent: SERVICE HOP KINDS VIA. Kinds: declared (Terraform plan), live (cluster objects), observed (Goldmane traffic).",
+				"via names the shared dependency: database (dbaas), vault, authentik or nfs. Outside dependencies are keyed nfs:<server>, e.g. nfs:192.168.1.127.",
+				"Declared and Live Edges refresh on each CI apply and nightly drift detection; the footer prints the graph's age.",
+				"Docs: ADR-0065, specs/009-service-graph/spec.md.",
 			},
 		},
 	}

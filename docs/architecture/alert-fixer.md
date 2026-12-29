@@ -20,6 +20,7 @@ notify-adapter         --GET /agent-off-->          |
 4. The run uses `.claude/agents/alert-fixer.md`. It gets alertnames, severities and labels, never annotations, plus the last 3 records per alertname. It ends with one `alert-fixer-verdict` JSON block: `fixed`, `silenced`, `cleared`, `deferred` or `stuck` per alertname.
 5. The fixer acts on the verdicts: it watches a `fixed` alert until the time the agent gave (at most 8 days), creates a proposed silence after checking its matchers, and escalates as the plan's "Escalate" rule says.
 6. While the disk breaker is open, the fixer starts no run and sends no escalation. Polls, job reads and silences go on.
+7. A run plans and applies stacks inside the claude-agent-service container, so that container needs the memory of the largest plan. `stacks/monitoring`, where most alert rules live, takes about 3.3 GB, so the container limit is 6Gi, the same as the Woodpecker apply step. At 3Gi (until 2026-12-26) each plan of that stack OOM-killed the container, and the fixer recorded the run as "the job was lost".
 
 ## Disk breaker
 
@@ -47,7 +48,7 @@ Escalations also have a budget: at most 3 in 24 hours. The rest wait in `pending
 | Off switch per alert | `stacks/notify/files/agent.py`, the page's **Agent** button |
 | Thread opener | `scripts/t3-escalate`, installed by `playbooks/devvm.yml` (tag `alert-fixer`) |
 | GitGuardian incidents | `GitGuardianIncidentOpen`, one instance per open incident, closed through the GitGuardian API; `docs/runbooks/gitguardian.md` |
-| Alerts on the fixer | `AlertFixerPollStale`, `AlertFixerBacklogStuck` in `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`, group "Application Health" |
+| Alerts on the fixer | `AlertFixerPollStale`, `AlertFixerBacklogStuck` in `stacks/monitoring/modules/monitoring/alert_rules/application-health.yaml` (group "Application Health") |
 
 The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://notify-adapter.notify.svc.cluster.local:8080`, the Prometheus, Loki and Alertmanager URLs, and `ALERT_FIXER_SSH_KEY`, `ALERT_FIXER_SSH_KNOWN_HOSTS`, `ALERT_FIXER_SSH_TARGET` (files under `/secrets/alert-fixer-ssh`).
 
@@ -63,7 +64,7 @@ The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://n
 
 - **One alert**: an admin switches it off with its **Agent** button at https://notify.viktorbarzin.me (or `/a/<alertname>`). It takes effect at the next poll.
 - **Everything**: set `ALERT_FIXER_ENABLED` to `0` in `stacks/claude-agent-service/main.tf` and apply. The pod restarts, which ends a running agent run.
-- **Every automated agent at once**: `ALERT_FIXER_ENABLED=0` as above, plus `AFK_KILL_SWITCH=true` on the deployment and on the `fixer-tick` CronJob, and `suspend = true` on `fixer-tick`, then apply. Revert the four values to start them again.
+- **Every automated agent at once**: `ALERT_FIXER_ENABLED=0` as above, plus `AFK_KILL_SWITCH=true` on the deployment, then apply. The issue fixer's webhook and its ticks both read the kill switch. Revert the two values to start them again.
 - **One alert for a while**: an Alertmanager silence. A silenced alert is not eligible.
 
 ## Escalation

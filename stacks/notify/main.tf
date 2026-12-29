@@ -41,7 +41,8 @@ resource "kubernetes_namespace" "notify" {
       # 2026-12-14 kured drain of k8s-node4 the adapter was down 03:39-03:45,
       # Alertmanager dropped a notification after 16 attempts
       # (NotifyDeliveryFailing), and at 04:00 the adapter was preempted again.
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -257,6 +258,7 @@ resource "kubernetes_deployment" "apprise" {
   depends_on = [kubernetes_manifest.apprise_templates]
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -536,7 +538,10 @@ resource "kubernetes_deployment" "adapter" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }
 

@@ -4,7 +4,6 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import p2p_row
@@ -137,24 +136,14 @@ class Route(unittest.TestCase):
 
 
 class FakeStremio(BaseHTTPRequestHandler):
-    """The Sofia streaming server: basic auth, Range on /<hash>/<idx>, create and stats."""
+    """The Sofia streaming server: no login, Range on /<hash>/<idx>, create and stats."""
     body = bytes(range(256)) * 400  # 102400 bytes
-    auth = "Basic " + b64encode(b"user:pass").decode()
     created = []
 
     def log_message(self, *a):
         pass
 
-    def _ok(self):
-        if self.headers.get("Authorization") != self.auth:
-            self.send_response(401)
-            self.end_headers()
-            return False
-        return True
-
     def do_POST(self):
-        if not self._ok():
-            return
         self.created.append(self.path)
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.send_response(200)
@@ -162,8 +151,6 @@ class FakeStremio(BaseHTTPRequestHandler):
         self.wfile.write(b"{}")
 
     def do_GET(self):
-        if not self._ok():
-            return
         if self.path.endswith("/stats.json"):
             data = json.dumps({"files": [{"name": "x.S06E02.mkv", "length": 9}, {"name": "big.mkv", "length": 99}]}).encode()
             self.send_response(200)
@@ -198,7 +185,6 @@ class Play(unittest.TestCase):
         threading.Thread(target=cls.upstream.serve_forever, daemon=True).start()
         a, _ = addon([])
         a.stremio = f"http://127.0.0.1:{cls.upstream.server_port}"
-        a.stremio_auth = ("user", "pass")
         cls.addon = a
         cls.front = ThreadingHTTPServer(("127.0.0.1", 0), p2p_row.make_handler(a, TOKEN))
         threading.Thread(target=cls.front.serve_forever, daemon=True).start()

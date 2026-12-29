@@ -1,0 +1,24 @@
+groups:
+  - name: Chess Coach
+    # Chess Coach (stacks/chess-coach). Its jobs pod sends the daily reminder
+    # pushes and counts each one in chess_coach_reminder_pushes_total by what
+    # the push service answered (src/server/metrics.server.ts in the
+    # chess-coach repo). Prometheus scrapes the jobs pod on 9090 through the
+    # kubernetes-service-endpoints job; chess_coach_.+ is on the keep list in
+    # prometheus_chart_values.tpl.
+    rules:
+      - alert: ChessCoachReminderPushFailing
+        # refused: the push service answered other than 2xx, 404 or 410, such
+        # as 403 for a bad VAPID key. unreachable: no answer. no_keys: a
+        # reminder was due but the pod has no VAPID keys. Each means a phone
+        # got no reminder. Reminders go out once a day per Player, so the
+        # 1-hour window keeps the alert up for about an hour after one.
+        expr: |
+          sum by (outcome) (rate(chess_coach_reminder_pushes_total{outcome=~"refused|unreachable|no_keys"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+          subsystem: chess-coach
+        annotations:
+          summary: "Chess Coach reminder pushes are failing ({{ $labels.outcome }})"
+          description: "In the last hour the Chess Coach jobs pod could not deliver a daily reminder push, outcome {{ $labels.outcome }}. refused: the push service rejected it; a 403 usually means the VAPID keys in Vault secret/chess-coach (vapid_public_key, vapid_private_key, vapid_subject) do not match the ones the browsers subscribed with. unreachable: the push service did not answer; check the pod's egress. no_keys: the pod started without VAPID keys; check the chess-coach-push Secret. The warning lines name the Player and status: homelab logs query '{namespace=\"chess-coach\"} |= \"reminder\"'."

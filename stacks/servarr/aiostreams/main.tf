@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "aiostreams" {
       "istio-injection" : "disabled"
       # The module's own tier, which its pods already carry; the namespace
       # lacked it, so Kyverno injected no priority class (found 2026-10-02).
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -113,35 +114,6 @@ resource "kubernetes_config_map" "catalog_marks" {
   }
 }
 
-# The Sofia streaming server's basic-auth login (stacks/stremio), which the
-# p2p-row sidecar adds to its requests so players never hold it.
-resource "kubernetes_manifest" "stremio_server_login" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "stremio-server-login"
-      namespace = kubernetes_namespace.aiostreams.metadata[0].name
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = { name = "stremio-server-login" }
-      data = [
-        { secretKey = "STREMIO_SERVER_USER", remoteRef = { key = "stremio", property = "webui_user" } },
-        { secretKey = "STREMIO_SERVER_PASSWORD", remoteRef = { key = "stremio", property = "webui_password" } },
-      ]
-    }
-  }
-  depends_on = [kubernetes_namespace.aiostreams]
-}
-
 # AIOStreams' Postgres connection string, from Vault secret/servarr.
 resource "kubernetes_manifest" "db_secret" {
   field_manager {
@@ -209,6 +181,51 @@ resource "kubernetes_deployment" "aiostreams" {
         }
       }
       spec {
+        # Caches and re-downloadable data write no WAL (2026-12-27,
+        # docs/plans/2026-12-27-postgres-wal-reduction.md): each anime database
+        # refresh deletes and re-inserts ~517k rows, about 13% of the CNPG
+        # cluster's WAL. UNLOGGED tables are not in the WAL archive, the base
+        # backups or the replicas, and a crash or failover empties them.
+        # anime_build goes with them: it records the stored build, so with it
+        # empty too AIOStreams sees no build and rebuilds at its next refresh
+        # instead of trusting a record of rows that are gone. User configs and
+        # everything else stay logged. Tables the app creates later (a fresh
+        # database) are set at the next pod start; an unlogged one is skipped.
+        init_container {
+          name  = "pg-unlogged"
+          image = "postgres:19.0-alpine"
+          command = ["sh", "-c", <<-EOT
+            set -eu
+            for t in cache anime_records anime_ids anime_synonyms anime_build distributed_locks; do
+              p=$(psql "$DATABASE_URI" -v ON_ERROR_STOP=1 -Atc "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.$t')")
+              if [ "$p" = "p" ]; then
+                psql "$DATABASE_URI" -v ON_ERROR_STOP=1 -qc "ALTER TABLE public.$t SET UNLOGGED"
+                echo "$t set UNLOGGED"
+              else
+                echo "$t: $${p:-missing}"
+              fi
+            done
+          EOT
+          ]
+          env {
+            name = "DATABASE_URI"
+            value_from {
+              secret_key_ref {
+                name = "aiostreams-db"
+                key  = "DATABASE_URI"
+              }
+            }
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+        }
         container {
           # RENOVATE (ADR-0030): stay on vX.Y.Z tags. Keel and Renovate cannot order
           # dated nightly tags, which is why this sat on May's build for five months.
@@ -217,7 +234,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # On 2026-10-14 the rails reverted v2.36.0 after it had applied migrations
           # 43-46, and v2.35.9 then crash-looped for 20 hours; v2.36.0 was rolled
           # forward by hand.
-          image = "viren070/aiostreams:v2.39.2"
+          image = "viren070/aiostreams:v2.39.3"
           name  = "aiostreams"
           port {
             container_port = 3000
@@ -479,7 +496,7 @@ resource "kubernetes_deployment" "aiostreams" {
             value = "https://aiostreams-p2p.viktorbarzin.me"
           }
           env {
-            # The stremio Service (port 80 to its nginx), which needs the basic-auth login.
+            # The stremio Service (port 80 to its nginx). No login: its NetworkPolicy admits this namespace.
             name  = "STREMIO_BASE"
             value = "http://stremio.stremio.svc.cluster.local"
           }
@@ -489,10 +506,6 @@ resource "kubernetes_deployment" "aiostreams" {
           }
           env_from {
             secret_ref { name = kubernetes_secret.p2p_row.metadata[0].name }
-          }
-          env_from {
-            # STREMIO_SERVER_USER and STREMIO_SERVER_PASSWORD.
-            secret_ref { name = "stremio-server-login" }
           }
           readiness_probe {
             http_get {
@@ -617,12 +630,13 @@ resource "kubernetes_deployment" "aiostreams" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
   }
-  depends_on = [kubernetes_manifest.auth_secret, kubernetes_manifest.probe_secrets, kubernetes_manifest.stremio_server_login]
+  depends_on = [kubernetes_manifest.auth_secret, kubernetes_manifest.probe_secrets]
 }
 
 # AIOStreams accounts: the built-in proxy's, and viktor's admin login for the

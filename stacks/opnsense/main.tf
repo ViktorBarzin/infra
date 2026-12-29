@@ -7,8 +7,9 @@
 #   - the stack holds this one VM;
 #   - the token (Vault secret/opnsense pve_api_token, user
 #     terraform-opnsense@pve, privilege-separated) has the TFOpnsense role on
-#     /vms/100, /storage/local, /storage/local-lvm, /nodes/pve and
-#     /sdn/zones/localnetwork only;
+#     /vms/100, /storage/local, /storage/local-lvm, /storage/sas-lvm,
+#     /nodes/pve and /sdn/zones/localnetwork only (playbooks/pve-host.yml,
+#     tag opnsense-tf);
 #   - prevent_destroy on the VM.
 #
 # The root terragrunt.hcl declares the local name "proxmox" for the telmate
@@ -80,6 +81,10 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
   # here: PVE requires Sys.Modify on / to set it ("changes host behaviour",
   # PVE/API2/Qemu.pm), which this stack's token deliberately lacks.
   stop_on_destroy = true
+  # Never let an apply restart the edge firewall: a change PVE applies only at
+  # the next start (the agent flag, CPU, ...) stays pending with a warning
+  # instead of the provider stopping and starting VM 100.
+  reboot_after_update = false
 
   bios          = "seabios"
   scsi_hardware = "virtio-scsi-single"
@@ -97,13 +102,31 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
     type = "other"
   }
 
+  # The guest agent (os-qemu-guest-agent, playbooks/tasks/opnsense/
+  # qemu_guest_agent.yml) lets the Proxmox host run `qm guest exec 100` with
+  # OPNsense's network down; the break-glass host depends on it
+  # (docs/runbooks/breakglass-host.md). PVE adds the virtio-serial port only
+  # when the VM starts, so the flag takes effect at the next cold start.
+  # wait_for_ip disabled: the provider would otherwise ask the agent for
+  # addresses on every refresh and wait up to agent.timeout when it is down.
   agent {
-    enabled = false
+    enabled = true
+    wait_for_ip {
+      disabled = true
+    }
   }
 
+  # The disk is on the SAS mirror (VG sas), not the HDD mirror (local-lvm)
+  # that every other guest boots from. At the 2026-12-26 host restart all
+  # guests booted from the HDD at once and OPNsense took 582 s to start Kea:
+  # Kea alone took 3 min to load, and master had no IPv4 for 600 s. The SAS
+  # mirror holds the database volumes, whose pods start only after the nodes
+  # are Ready, so it is idle while the router boots. OPNsense writes about
+  # 70 kB/s there in normal running. Not the `ssd` VG: one unmirrored disk,
+  # and thick LVM, to which PVE cannot move an io_uring disk of a running VM.
   disk {
     interface    = "scsi0"
-    datastore_id = "local-lvm"
+    datastore_id = "sas-lvm"
     import_from  = local.nano_volid
     size         = 32
     discard      = "on"
@@ -138,6 +161,8 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
   }
 }
 
+# From the NIC config: with the agent enabled and wait_for_ip disabled, the
+# provider's mac_addresses attribute reads back empty.
 output "mac_addresses" {
-  value = proxmox_virtual_environment_vm.opnsense.mac_addresses
+  value = [for nic in proxmox_virtual_environment_vm.opnsense.network_device : nic.mac_address]
 }

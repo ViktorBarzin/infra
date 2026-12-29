@@ -27,6 +27,14 @@
 # version after the chain finishes (docs/runbooks/physical-node.md).
 # test_upgrade_step_opportunistic.py fails if a new `get nodes` misses it.
 #
+# Flatcar workers (stacks/k8s-flatcar-workers, told apart by the osImage their
+# kubelet reports) have no apt. The worker phase runs update_k8s_flatcar.sh on
+# them instead of update_k8s.sh: it swaps the kubelet's system extension in
+# place and reboots the node. The apt-only steps (the containerd skew probe,
+# the apt repo rewrite) skip them, and preflight holds while the target's
+# extension is not published yet. test_upgrade_step_flatcar.py checks the
+# selections.
+#
 # Required env vars (set on the Job pod by job-template.yaml):
 #   PHASE              preflight | master | worker | postflight
 #   TARGET_NODE        k8s-master | k8s-nodeN  (empty for preflight/postflight)
@@ -71,7 +79,7 @@ PROM='http://prometheus-server.monitoring.svc.cluster.local:80'
 # critical cluster-wide and held v1.35.8 for 2d20h. A denylist cannot win that
 # argument: it grows by one entry per unrelated application alert, forever.
 #
-# THE TEST APPLIED to all 120 critical rules (114 in prometheus_chart_values.tpl,
+# THE TEST APPLIED to all 120 critical rules (114 in stacks/monitoring alert_rules/,
 # 6 in loki.tf). An upgrade drains and reboots one node at a time, so it must not
 # start when the cluster cannot absorb losing a node, when pods cannot move, when
 # the grid or network is already degraded, when the monitoring that would catch a
@@ -107,6 +115,10 @@ UPGRADE_GATE_ALERTS='AuthentikDown|CSIDriverCrashLoop|CalicoNodeNotReady|Contain
 KUBECTL=kubectl
 JOB_TEMPLATE=/template/job-template.yaml
 UPDATE_K8S_SH=/scripts/update_k8s.sh
+UPDATE_K8S_FLATCAR_SH=/scripts/update_k8s_flatcar.sh
+# The Flatcar sysext bakery's checksums for the kubernetes extension: a version
+# Flatcar workers can move to is one listed here.
+SYSEXT_SUMS_URL=${SYSEXT_SUMS_URL:-https://extensions.flatcar.org/extensions/kubernetes/SHA256SUMS}
 
 # kured's node lock (scripts/kured-lock.sh, mounted from the scripts
 # ConfigMap). Each master and worker phase holds it as "k8s-upgrade-chain"
@@ -498,6 +510,28 @@ drain_node() {
 worker_nodes() { $KUBECTL get nodes -l '!node-role.kubernetes.io/control-plane,!node-role.viktorbarzin.me/opportunistic' \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
 all_nodes() { { echo k8s-master; worker_nodes; } | sed '/^$/d'; }
+# Flatcar workers: matched by the osImage the kubelet reports, so there is no
+# label to forget.
+is_flatcar() { $KUBECTL get node "$1" -o jsonpath='{.status.nodeInfo.osImage}' | grep -q '^Flatcar'; }
+flatcar_nodes() { $KUBECTL get nodes -l '!node-role.viktorbarzin.me/opportunistic' \
+  -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name' | sort; }
+# Nodes that take Kubernetes and containerd from apt.
+apt_nodes() { all_nodes | while read -r n; do is_flatcar "$n" || echo "$n"; done; }
+apt_worker_nodes() { apt_nodes | grep -vx k8s-master || true; }
+# The per-node upgrade body for $1.
+node_update_script() { if is_flatcar "$1"; then echo "$UPDATE_K8S_FLATCAR_SH"; else echo "$UPDATE_K8S_SH"; fi; }
+flatcar_sysext_published() {
+  curl -fsSL "$SYSEXT_SUMS_URL" | awk -v f="kubernetes-v$1-x86-64.raw" '$2 == f {found=1} END {exit !found}'
+}
+# Waits up to 10 min for $1 to report a boot ID other than $2.
+wait_for_new_boot() {
+  local node="$1" old="$2" deadline=$(( $(date +%s) + 600 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ "$($KUBECTL get node "$node" -o jsonpath='{.status.nodeInfo.bootID}' 2>/dev/null || true)" != "$old" ] && return 0
+    sleep 10
+  done
+  return 1
+}
 # SSH target = the node's IPv4 InternalIP (avoids any DNS dependency).
 # Since the dual-stack rollout (docs/plans/2026-11-02-cluster-dual-stack.md)
 # every node carries TWO InternalIPs, v4 and v6. The old jsonpath returned
@@ -660,6 +694,18 @@ phase_preflight() {
       return 0
       ;;
   esac
+
+  # 0b. Flatcar workers move to the target through the Flatcar sysext bakery's
+  #     kubernetes extension. The bakery builds each release within about a
+  #     day, and has skipped some (1.35.7 never appeared). Hold until the
+  #     target is published, so the chain never upgrades the control plane and
+  #     then stops at a Flatcar worker.
+  local flatcar
+  flatcar=$(flatcar_nodes | tr '\n' ' ')
+  if [ -n "${flatcar// /}" ] && ! flatcar_sysext_published "$TARGET_VERSION"; then
+    record_held "kubernetes-v$TARGET_VERSION-x86-64.raw is not in $SYSEXT_SUMS_URL yet; Flatcar workers waiting for it: $flatcar"
+    return 0
+  fi
 
   # 1. All nodes Ready + no pressure (Opportunistic workers excepted)
   local bad_nodes
@@ -830,7 +876,9 @@ phase_preflight() {
     local v
     v=$(ssh "${SSH_OPTS[@]}" "$(ssh_target "$n")" "containerd --version | awk '{print \$3}' | tr -d v")
     [ "$(printf '%s\n%s' "$v" "$worker_max" | sort -V | tail -1)" = "$v" ] && worker_max="$v"
-  done < <(worker_nodes)
+  # Not Flatcar workers: their containerd comes with the OS release, and
+  # apt has no containerd.io build matching it.
+  done < <(apt_worker_nodes)
   if [ "$(printf '%s\n%s' "$master_ctr" "$worker_max" | sort -V | head -1)" = "$master_ctr" ] \
      && [ "$master_ctr" != "$worker_max" ]; then
     log "Master containerd $master_ctr < workers $worker_max — bumping"
@@ -852,8 +900,8 @@ phase_preflight() {
          && curl -fsSL 'https://pkgs.k8s.io/core:/stable:/v$target_minor/deb/Release.key' \
               | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg --batch --yes \
          && sudo apt-get update"
-    done < <(all_nodes)
-    log "Apt repo rewritten to v$target_minor/deb on all nodes"
+    done < <(apt_nodes)
+    log "Apt repo rewritten to v$target_minor/deb on the apt nodes"
   fi
 
   log "Preflight clean. Snapshot at nfs://...$snap_file ($size bytes). Dispatching master Job."
@@ -993,9 +1041,25 @@ phase_worker() {
   take_node_lock "$TARGET_NODE"
   drain_node "$TARGET_NODE"
 
-  log "Running update_k8s.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  local script boot_id
+  script=$(node_update_script "$TARGET_NODE")
+  boot_id=$($KUBECTL get node "$TARGET_NODE" -o jsonpath='{.status.nodeInfo.bootID}')
+  # Literal lines: Loki searches match on this text.
+  if [ "$script" = "$UPDATE_K8S_FLATCAR_SH" ]; then
+    log "Running update_k8s_flatcar.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  else
+    log "Running update_k8s.sh on $TARGET_NODE (--role worker --release $TARGET_VERSION)"
+  fi
   ssh "${SSH_OPTS[@]}" "$(ssh_target "$TARGET_NODE")" 'bash -s' \
-    < "$UPDATE_K8S_SH" -- --role worker --release "$TARGET_VERSION"
+    < "$script" -- --role worker --release "$TARGET_VERSION"
+
+  # A Flatcar worker reboots into the new kubelet 5 s after the script
+  # returns; uncordon only once the new boot is up, so nothing lands on it
+  # just before it goes down.
+  if [ "$script" = "$UPDATE_K8S_FLATCAR_SH" ]; then
+    wait_for_new_boot "$TARGET_NODE" "$boot_id" \
+      || { slack "ABORT — $TARGET_NODE did not reboot after the sysext swap"; exit 1; }
+  fi
 
   $KUBECTL uncordon "$TARGET_NODE"
 
@@ -1074,7 +1138,8 @@ phase_postflight() {
   # only forward (a newer live CoreDNS is left alone). It checks DNS against
   # every CoreDNS pod before and after, and rolls back a failed rollout. A
   # rolled-back sync leaves the cluster on the old, working CoreDNS, so that
-  # warns and continues; the DNS smoke test below runs either way.
+  # warns and continues; the DNS smoke test below runs either way. After the
+  # image it re-applies the required anti-affinity the same way.
   local cd_images cd_out cd_rc=0 cd_result
   cd_images=$(ssh "${SSH_OPTS[@]}" "$(ssh_target k8s-master)" \
     "kubeadm config images list --kubernetes-version v$TARGET_VERSION" 2>/dev/null || true)
@@ -1092,6 +1157,15 @@ phase_postflight() {
                                             slack "WARN postflight: CoreDNS sync not applied: $cd_result" ;;
       *) smoke_failed=1
          slack "postflight FAIL: CoreDNS sync: ${cd_result:-no result} (rc=$cd_rc)" ;;
+    esac
+    # Then the anti-affinity that keeps the 3 replicas on 3 nodes, from the
+    # rule the technitium stack publishes in kube-system/coredns-affinity.
+    case "$cd_result" in
+      *" affinity=applied")                 log "CoreDNS anti-affinity re-applied: one pod per node again" ;;
+      *" affinity=in-sync"|*" affinity=skipped") ;;
+      *" affinity=rollback-failed")         smoke_failed=1
+                                            slack "postflight FAIL: CoreDNS anti-affinity: $cd_result" ;;
+      *" affinity="*)                       slack "WARN postflight: CoreDNS anti-affinity not re-applied: $cd_result" ;;
     esac
   fi
 

@@ -38,6 +38,7 @@ case "$*" in
   *forge_remote_id=*) echo '{"id":77}' ;;
   *"repos?perPage=100"*) echo '[]' ;;
   *push_mirrors*) echo '[]' ;;
+  */api/v1/repos/viktor/demo) echo "{\"private\":${DEMO_PRIVATE:-false}}" ;;
   *) echo '{}' ;;
 esac
 exit 0
@@ -68,7 +69,7 @@ run_onboard() { # <clone> <args...> -> sets OUT, RC
   local clone=$1; shift
   : >"$CALLS"
   OUT=$(cd "$WORK" && HOME="$WORK/home" PATH="$WORK/bin:$PATH" \
-    bash "$SCRIPT" demo --clone "$clone" --visibility public --namespace demo "$@" 2>&1)
+    bash "$SCRIPT" demo --clone "$clone" --namespace demo "$@" 2>&1)
   RC=$?
 }
 
@@ -97,19 +98,51 @@ grep -q "kubectl -n demo set image deployment/demo" "$clone/.woodpecker/deploy.y
   && pass "default run renders deploy.yml" || fail "default run did not render deploy.yml"
 grep -qx "gh variable set WOODPECKER_REPO_ID -R ViktorBarzin/demo --body 77" "$CALLS" \
   && pass "default run sets WOODPECKER_REPO_ID" || fail "default run did not set WOODPECKER_REPO_ID"
-# Every build starts from Woodpecker (docs/architecture/ci-cd.md, "Routing
-# builds through Woodpecker"): no GitHub push trigger, a ci-route step instead.
+# ci-route starts every build from the Forgejo push (docs/architecture/ci-cd.md,
+# "ci-route"): no GitHub push trigger, no Woodpecker relay, and the repo joins
+# through one line in stacks/ci-route/repos.txt. The rendered build.yml on
+# master is ci-route's default, so it needs no .ci-route.yml.
 python3 -c "import yaml,sys;w=yaml.safe_load(open(sys.argv[1]));sys.exit('push' in w[True])" "$clone/.github/workflows/build.yml" \
   && pass "default run drops the GitHub push trigger" || fail "default run kept the GitHub push trigger"
-grep -q "ci-route --request build.yml" "$clone/.woodpecker/build.yml" 2>/dev/null \
-  && pass "default run writes the Woodpecker route step" || fail "default run wrote no route step"
-git -C "$clone" ls-files --error-unmatch .woodpecker/build.yml >/dev/null 2>&1 \
-  && pass "default run commits the route step" || fail "default run did not commit the route step"
+[ ! -e "$clone/.woodpecker/build.yml" ] \
+  && pass "default run writes no Woodpecker relay" || fail "default run wrote .woodpecker/build.yml"
+[ ! -e "$clone/.ci-route.yml" ] \
+  && pass "default run needs no .ci-route.yml" || fail "default run wrote .ci-route.yml for the default build"
+git -C "$clone" diff --quiet HEAD -- .github/workflows/build.yml \
+  && pass "default run commits the migrated build.yml" || fail "default run left build.yml uncommitted"
+echo "$OUT" | grep -q "stacks/ci-route/repos.txt" \
+  && pass "default run names the repos.txt step" || fail "default run does not name the repos.txt step"
 echo "$OUT" | grep -q "woodpecker_api_token" \
-  && pass "default run names the token mapping step" || fail "default run does not name the token mapping step"
+  && fail "default run still asks for woodpecker_api_token" || pass "default run asks for no Woodpecker token"
 run_onboard "$clone" --deploy "demo=demo"
-[ -f "$clone/.woodpecker/build.yml" ] \
-  && pass "a second run keeps the route step" || fail "a second run deleted the route step"
+[ "$RC" = 0 ] && [ ! -e "$clone/.woodpecker/build.yml" ] \
+  && pass "a second run changes nothing" || { fail "a second run exits $RC or wrote a relay"; echo "$OUT"; }
+
+# A workflow with path rules gets them in .ci-route.yml, which is committed.
+clone=$(new_clone rules)
+cat >"$clone/.github/workflows/build.yml" <<'WF'
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["docs/**"]
+  workflow_dispatch: {}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+WF
+git -C "$clone" commit -qam "a build with a path rule" && git -C "$clone" push -q forgejo master
+run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+python3 - "$ROOT/ci/route" "$clone/.ci-route.yml" <<'PY' && pass "path rules go to .ci-route.yml" || fail "no .ci-route.yml with the path rule"
+import sys
+sys.path.insert(0, sys.argv[1])
+import rules
+(rule,) = rules.parse_rules(open(sys.argv[2]).read())
+assert rule == rules.Rule("build.yml", branches=("master",), paths_ignore=("docs/**",)), rule
+PY
+git -C "$clone" ls-files --error-unmatch .ci-route.yml >/dev/null 2>&1 \
+  && pass "the rules file is committed" || fail "the rules file is not committed"
 
 # --no-deploy registers nothing in Woodpecker, so there is no id to set.
 clone=$(new_clone nodeploy)
@@ -125,6 +158,61 @@ run_onboard "$clone" --deploy "demo=demo" --keep-workflows --dry-run
 grep -q "DRY: gh variable set WOODPECKER_REPO_ID" <<<"$OUT" \
   && pass "dry run reports the variable" || { fail "dry run does not report the variable"; echo "$OUT"; }
 grep -q "variable set" "$CALLS" && fail "dry run called gh variable set" || pass "dry run sets nothing"
+
+# The rendered build is one job (GitHub bills every job a whole minute): the
+# image builds in the background while the test steps run, and the push waits
+# for both. GitHub's runners build on their own Docker with an inline cache;
+# setup-buildx runs only on the homelab runner (docs/architecture/ci-cd.md,
+# "GitHub Actions minutes").
+printf '      - name: Unit tests\n        run: echo testing\n' >"$WORK/tests.yml"
+clone=$(new_clone shape)
+run_onboard "$clone" --deploy "demo=demo" --test-steps "$WORK/tests.yml"
+python3 - "$clone/.github/workflows/build.yml" <<'PY' && pass "the build is one job: checks alongside the image, push after both" || fail "the build is not in the one-job shape"
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+assert list(w["jobs"]) == ["build"], list(w["jobs"])
+steps = w["jobs"]["build"]["steps"]
+at = lambda pred: next(i for i, s in enumerate(steps) if pred(s))
+buildx = [s for s in steps if str(s.get("uses", "")).startswith("docker/setup-buildx-action@")]
+assert len(buildx) == 1 and buildx[0]["if"] == "inputs.runner == 'homelab'", buildx
+assert buildx[0]["with"]["driver"] == "remote"
+start = at(lambda s: s.get("name") == "Start the image build")
+tests = at(lambda s: s.get("name") == "Unit tests")
+wait = at(lambda s: s.get("name") == "Wait for the image build")
+push = at(lambda s: str(s.get("uses", "")).startswith("docker/build-push-action@"))
+restore = at(lambda s: s.get("name") == "Restore the checkout")
+assert start < tests < restore < wait < push, (start, tests, restore, wait, push)
+assert "type=gha" not in open(sys.argv[1]).read()
+assert steps[-1]["if"] == "failure()" and "SLACK_WEBHOOK" in steps[-1]["run"]
+PY
+# GitHub runs each step as `bash -eo pipefail` in a shell of its own; the
+# wait step must carry the background build's exit code, failure included.
+for code in 0 17; do
+  fake="$WORK/fake-$code"; mkdir -p "$fake"
+  printf '#!/bin/sh\nsleep 0.2\nexit %s\n' "$code" >"$fake/docker"; chmod +x "$fake/docker"
+  python3 - "$clone/.github/workflows/build.yml" "$fake" <<'PY'
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+s = {x.get("name"): x for x in w["jobs"]["build"]["steps"]}
+open(sys.argv[2] + "/start.sh", "w").write(s["Start the image build"]["run"])
+open(sys.argv[2] + "/wait.sh", "w").write(s["Wait for the image build"]["run"])
+PY
+  (cd "$fake" && PATH="$fake:$PATH" RUNNER_TEMP="$fake" CACHE_FROM="" bash --noprofile --norc -eo pipefail start.sh \
+    && PATH="$fake:$PATH" RUNNER_TEMP="$fake" bash --noprofile --norc -eo pipefail wait.sh >/dev/null 2>&1)
+  got=$?
+  [ "$got" = "$code" ] && pass "a background build that exits $code fails the wait step with $code" \
+    || fail "a background build that exits $code made the wait step exit $got"
+done
+
+# The mirror takes the Forgejo repo's visibility; there is no flag for it.
+clone=$(new_clone public)
+run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+grep -qx "gh repo create ViktorBarzin/demo --public" "$CALLS" \
+  && pass "a public Forgejo repo gets a public mirror" || { fail "public Forgejo repo: no public mirror"; grep "repo create" "$CALLS"; }
+clone=$(new_clone private)
+DEMO_PRIVATE=true run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+grep -qx "gh repo create ViktorBarzin/demo --private" "$CALLS" \
+  && pass "a private Forgejo repo gets a private mirror" || { fail "private Forgejo repo: no private mirror"; grep "repo create" "$CALLS"; }
 
 run_onboard "$clone" --deploy "demo=demo" --no-such-flag
 [ "$RC" != 0 ] && grep -q "unknown flag: --no-such-flag" <<<"$OUT" \

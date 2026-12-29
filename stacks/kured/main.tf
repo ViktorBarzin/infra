@@ -95,6 +95,7 @@ resource "kubernetes_namespace" "kured" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
+      "restart-group"   = "1-critical"
     }
   }
   lifecycle {
@@ -200,7 +201,7 @@ resource "helm_release" "kured" {
       # match-only a typo fails OPEN: the name simply never matches and kured
       # reboots through a condition you meant to gate. Every one of the nine
       # below was checked to exist as `alert: <name>` in
-      # stacks/monitoring/.../prometheus_chart_values.tpl. EtcdMembersDown and
+      # stacks/monitoring/.../alert_rules/. EtcdMembersDown and
       # KubeletDown were considered and left out because neither is defined.
       # Verify existence when adding to this list.
       #
@@ -255,6 +256,16 @@ resource "helm_release" "kured" {
       { key = "node-role.kubernetes.io/master", effect = "NoSchedule" },
       { key = "nvidia.com/gpu", operator = "Exists", effect = "NoSchedule" },
     ]
+
+    # The chart sets no resources, so the namespace LimitRange injected a 100m
+    # CPU request on all 7 pods, and the 100Mi memory came from a hand
+    # `kubectl patch` (2026-09-13) that only lived on the cluster. Measured
+    # 2026-12-28: 30-day max 22m CPU and 59 MiB per pod. 35m keeps 1.5x the
+    # CPU max and frees 455m of reservations; memory stays at 100Mi.
+    resources = {
+      requests = { cpu = "35m", memory = "100Mi" }
+      limits   = { memory = "100Mi" }
+    }
   })]
 }
 
@@ -617,7 +628,8 @@ resource "kubernetes_daemon_set_v1" "kured_sentinel_gate" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]

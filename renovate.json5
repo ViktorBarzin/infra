@@ -11,18 +11,19 @@
   // Forgejo API at the start of every run.
   extends: [
     "workarounds:all",
-    // From config:best-practices: flag packages with no release for a year on
-    // the dashboard. (:configMigration is left out: it opens a PR that waits
+    // From config:best-practices: flag packages with no release for a year
+    // (shown in the run log now that the dashboard is off). (:configMigration is left out: it opens a PR that waits
     // for a human merge; Renovate migrates old option names in memory anyway.)
     "abandonments:recommended",
     "local>viktor/infra//renovate/ignored-versions",
   ],
 
   // Only the pins Renovate owns per the design: helm_release charts, image
-  // pins in .tf, Helm values files, the annotated pins, and (since 2026-12-08)
-  // the FROM lines of the Dockerfiles our GitHub workflows build. Keeps
+  // pins in .tf, Helm values files, the annotated pins, (since 2026-12-08)
+  // the FROM lines of the Dockerfiles our GitHub workflows build, and (since
+  // 2026-12-29) the step and clone images in .woodpecker/*.yml. Keeps
   // Renovate out of the go.mod / package.json files that live under stacks/.
-  enabledManagers: ["terraform", "helm-values", "custom.regex", "dockerfile"],
+  enabledManagers: ["terraform", "helm-values", "custom.regex", "dockerfile", "woodpecker"],
 
   ignorePaths: [
     "**/secrets/**", // git-crypt ciphertext
@@ -41,8 +42,12 @@
     // The rest of modules/ is scanned: the anubis tag moved to its callers
     // (2026-10-12), and any future pin there gets the weekly module rule below.
     "modules/docker-registry/**",
-    // CI images: a broken CI image would break the rails that revert it.
-    ".woodpecker/**",
+    // .woodpecker/** was ignored until 2026-12-29 ("a broken CI image would
+    // break the rails that revert it"). Its images floated instead (infra-ci
+    // :latest, plugin-git untagged), so every step pod pulled again and a bad
+    // build went live with no commit to revert. Now they are pinned and
+    // Renovate moves them; a bad bump is one commit to revert by hand
+    // (InfraCIRed fires when the apply pipeline fails).
   ],
 
   // ---- Landing: straight to master, no PRs, one bump per run ----
@@ -60,10 +65,11 @@
   ignoreTests: true,
   rebaseWhen: "behind-base-branch",
   prCreation: "immediate", // default; anything else returns 'pending' before the automerge attempt
-  // A Forgejo issue Renovate rewrites each run: pending, held, abandoned and
-  // errored updates in one place. Editing an issue is not a push, so it does
-  // not count against prCommitsPerRunLimit and starts no pipeline.
-  dependencyDashboard: true,
+  // No Dependency Dashboard issue (Viktor, 2026-12-27: no standing open
+  // issues). The title stays so Renovate closes the old "Renovate dashboard"
+  // issue rather than looking for its default title. Pending updates: a
+  // lookup-only dry run (docs/runbooks/renovate.md).
+  dependencyDashboard: false,
   dependencyDashboardTitle: "Renovate dashboard",
   separateMajorMinor: true,
   // Majors: stateless apps jump straight to the newest major in one bump
@@ -213,6 +219,27 @@
       ],
       enabled: false,
     },
+    {
+      description: "Except the two images this repo builds for its own Jobs and CI: job-runtime (images/job-runtime, the CronJob toolbox) and infra-ci (ci/Dockerfile, the Woodpecker step image). Each is pinned as :latest@sha256:<digest>, so its pods pull once per node (Kyverno set-image-pull-policy gives a pinned ref IfNotPresent), and the digest moves when a GitHub build pushes a new :latest (2026-12-29, the R730 node IO cuts)",
+      // Only the managers that own these pins: the terraform manager's own
+      // kubernetes_* extraction stays off (rule above), or each .tf pin
+      // would be extracted twice.
+      matchManagers: ["custom.regex", "woodpecker"],
+      matchDatasources: ["docker"],
+      matchPackageNames: ["ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci"],
+      enabled: true,
+    },
+    {
+      description: "One commit per image for the digest bumps of a :latest@sha256 pin that many stacks share. bitnami/kubectl sits in about 15 stacks and job-runtime in about 15: one upstream rebuild or one GitHub build would otherwise take one run per stack, two days of the one-bump-per-run queue. modules/** pins stay out and keep their weekly window (rule below)",
+      matchDatasources: ["docker"],
+      matchPackageNames: ["bitnami/kubectl", "ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci"],
+      matchUpdateTypes: ["digest"],
+      matchFileNames: ["stacks/**", ".woodpecker/**"],
+      groupName: "{{depName}} digest",
+      additionalBranchPrefix: "",
+      commitMessagePrefix: "images:",
+      group: { commitMessageTopic: "{{depName}} digest", commitMessageExtra: "-> {{newDigestShort}}" },
+    },
 
     // ---- First-party Dockerfiles (Viktor, 2026-12-08) ----
     // FROM lines of the Dockerfiles that a .github/workflows/build-*.yml
@@ -223,8 +250,7 @@
     // the repo. Left out: ci/Dockerfile (the infra-ci image; a broken one
     // would break the rails that revert it, the same reason .woodpecker/** is
     // ignored) and the Dockerfiles nothing builds (ha-addons/airplay_spotify,
-    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles,
-    // stacks/ytdlp/yt-highlights).
+    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles).
     {
       description: "The dockerfile manager finds every Dockerfile; off unless the next rule lists it",
       matchManagers: ["dockerfile"],
@@ -313,11 +339,6 @@
       allowedVersions: "<9",
     },
     {
-      description: "listenarr publishes only canary-X.Y.Z tags (plus a floating canary). Docker versioning cannot read a non-numeric prefix, so canary-0.2.47 would never be offered a newer one (Keel cutover B07, 2026-10-10). Upstream moved from ghcr.io/therobbiedavis to ghcr.io/listenarrs after canary-0.2.47; the old repo no longer gets tags (2026-12-11)",
-      matchPackageNames: ["ghcr.io/listenarrs/listenarr"],
-      versioning: "regex:^canary-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
-    },
-    {
       description: "TorrServer publishes MatriX.N and MatriX.N.M tags. Docker versioning cannot read the non-numeric prefix, so MatriX.141 would never be offered a newer one (Keel cutover B11, 2026-10-10)",
       matchPackageNames: ["ghcr.io/yourok/torrserver"],
       versioning: "regex:^MatriX\\.(?<major>\\d+)(?:\\.(?<minor>\\d+))?$",
@@ -339,13 +360,6 @@
       versioning: "regex:^bookworm-(?<major>\\d{4})(?<minor>\\d{2})(?<patch>\\d{2})-slim$",
     },
 
-    {
-      description: "NetBox: stable releases only. The stack ran v4.7.0-beta1 until 2026-10-12, and Docker versioning reads '-beta1' as a compatibility suffix, so Renovate only ever offered other -beta1 tags. NetBox does not support upgrading from a beta: v4.7.0-beta1 -> v4.7.2 renumbered ipam migrations 0094-0096, which a beta database cannot migrate through",
-      matchDatasources: ["docker"],
-      matchPackageNames: ["netboxcommunity/netbox", "docker.io/netboxcommunity/netbox"],
-      allowedVersions: "/^v\\d+\\.\\d+\\.\\d+$/",
-    },
-
     // ---- Groups: versions that must move together ----
     {
       description: "Vault chart + server/auto-unseal/raft-backup image (one local.vault_version pin) land as one commit",
@@ -353,6 +367,13 @@
       matchDatasources: ["helm", "docker"],
       groupName: "vault",
       groupSlug: "vault",
+    },
+    {
+      description: "Wardrowbe backend and frontend (stacks/wardrobe) are one image name with <version>-backend and <version>-frontend tags; Docker versioning reads the suffix as the compatibility, and the group lands both as one commit so the two never run different releases",
+      matchPackageNames: ["ghcr.io/anyesh/wardrowbe"],
+      matchDatasources: ["docker"],
+      groupName: "wardrowbe",
+      groupSlug: "wardrowbe",
     },
 
     // ---- Stepping: one hop per major/minor where upstream requires it ----
@@ -425,18 +446,11 @@
       enabled: false,
     },
     {
-      description: "HELD: MySQL majors for the servers and the dump clients whose output must restore into them. Servers: stacks/dbaas, on 26.7.0 since 2026-10-15, moved blue-green from 8.4.8 to the mysql-v26 StatefulSet (mysql-standalone stays on 8.4.8, read-only, as the rollback copy). Oracle lists no in-place jump that skips an LTS, and innovation releases cannot be downgraded in place, so a major gets a dump and, where no in-place path is listed, its own blue-green copy (docs/runbooks/mysql-major-upgrade.md). Dump clients: stacks/beads-server dumps Dolt, which speaks MySQL 8, with the mysql 8.4 LTS client. Scoped to these two stacks since 2026-11-10: before that the rule matched the image name everywhere, so any client was held too.",
+      description: "HELD: MySQL majors for the servers and the dump clients whose output must restore into them. Servers: stacks/dbaas, on 26.7.0 since 2026-10-15, moved blue-green from 8.4.8 to the mysql-v26 StatefulSet. Oracle lists no in-place jump that skips an LTS, and innovation releases cannot be downgraded in place, so a major gets a dump and, where no in-place path is listed, its own blue-green copy (docs/runbooks/mysql-major-upgrade.md). Dump clients: stacks/beads-server dumps Dolt, which speaks MySQL 8, with the mysql 8.4 LTS client. Scoped to these two stacks since 2026-11-10: before that the rule matched the image name everywhere, so any client was held too.",
       matchDatasources: ["docker"],
       matchFileNames: ["stacks/dbaas/**", "stacks/beads-server/**"],
       matchPackageNames: ["mysql", "library/mysql", "docker.io/library/mysql"],
       matchUpdateTypes: ["major"],
-      enabled: false,
-    },
-    {
-      description: "HELD: mysql-standalone, the MySQL 8.4.8 rollback copy for mysql-v26 (scaled to 0 since 2026-10-19, PVC kept). Its datadir was written by 8.4.8 and is set super_read_only, so its image stays on the exact version that wrote it. Released together with the rest of stacks/dbaas on 2026-10-19; this rule keeps only this one pin out. Remove it with the StatefulSet.",
-      matchFileNames: ["stacks/dbaas/**"],
-      matchPackageNames: ["mysql", "library/mysql", "docker.io/library/mysql"],
-      matchCurrentValue: "8.4.8",
       enabled: false,
     },
     {
@@ -460,12 +474,6 @@
       enabled: false,
     },
     {
-      description: "HELD: NVIDIA driver majors (595.91.07 production branch since 2026-10-15; the next major needs a supervised run against the held GPU node kernel 6.8.0-117, see post-mortem 2026-05-17)",
-      matchPackageNames: ["nvcr.io/nvidia/driver"],
-      matchUpdateTypes: ["major"],
-      enabled: false,
-    },
-    {
       description: "HELD: Forgejo majors (17.0.0 since 2026-10-15; 18.0 is due 2027-01-14 and 17.0 reaches end of life 2027-01-28). Forgejo hosts this repo, the bot and the webhook the rails use, and its migrations are one-way, so a major gets a run with a forgejo dump, an LVM snapshot and a mysqldump first. Minors and patches go through the rails.",
       matchPackageNames: ["codeberg.org/forgejo/forgejo", "forgejo", "forgejo/forgejo"],
       matchUpdateTypes: ["major"],
@@ -479,7 +487,7 @@
       enabled: false,
     },
     {
-      description: "HELD: telmate/proxmox provider, all updates (updated 2026-10-16). On 3.0.2-rc10 since 2026-10-16, the newest release that day; upstream still ships only release candidates, and rc08 changed the qemu schema enough that rc09 was a fix-up release. The pin is in root terragrunt.hcl, so every stack downloads it on init, but only stacks/infra configures the provider and it holds no proxmox_* resources (the VMs and templates are created outside the provider), so a bump is a plan of stacks/infra plus one other stack. Plan in a supervised session before releasing a newer rc, and before adopting any VM into Terraform.",
+      description: "HELD: telmate/proxmox provider, all updates (updated 2026-10-16). On 3.0.2-rc10 since 2026-10-16, the newest release that day; upstream still ships only release candidates, and rc08 changed the qemu schema enough that rc09 was a fix-up release. The pin is in root terragrunt.hcl and only stacks whose code uses proxmox declare it; stacks/infra configures the provider and it holds no proxmox_* resources (the VMs and templates are created outside the provider), so a bump is a plan of stacks/infra plus one other stack. Plan in a supervised session before releasing a newer rc, and before adopting any VM into Terraform.",
       matchDatasources: ["terraform-provider"],
       matchPackageNames: ["telmate/proxmox"],
       enabled: false,

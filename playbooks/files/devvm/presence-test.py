@@ -764,12 +764,8 @@ def test_a_nested_claudes_subagent_release_acts_on_that_subagent(tmp_path, home)
     assert _calls(log) == [f"{A}/aaaa1111 release --all-mine"]
 
 
-ZSH_GUARD = HERE.parents[2] / "scripts" / "workstation" / "agent-hooks" / "zsh-guard.py"
-
-
-def _tag(home, payload, zsh_guard=None, shell="/bin/bash"):
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "SHELL": shell,
-           "AGENT_HOOKS_ZSH_GUARD": str(zsh_guard or home / "no-zsh-guard.py")}
+def _tag(home, payload):
+    env = {"PATH": os.environ["PATH"], "HOME": str(home)}
     r = subprocess.run([str(HERE / "presence-tag-agent")], env=env, input=json.dumps(payload),
                        capture_output=True, text=True, timeout=10)
     assert r.returncode == 0, r.stderr
@@ -834,40 +830,3 @@ def test_tag_agent_keeps_a_long_timeout_when_it_tags(home):
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
 
-
-# zsh-guard rewrites `$G push` to `${=G} push` for a zsh user and also returns
-# an updatedInput. Claude Code keeps only the last hook's, and tag-agent is the
-# last PreToolUse Bash hook (render.py renders hooks.json in its order), so
-# tag-agent applies zsh-guard's rewrite before its own: both survive.
-ZSH_SPLIT = 'G="git -c core.pager=cat"; $G push'
-
-
-def test_tag_agent_keeps_zsh_guards_rewrite_under_its_export(home):
-    out = _tag(home, _bash_payload(f"{ZSH_SPLIT} && presence list"), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
-    command = out["hookSpecificOutput"]["updatedInput"]["command"]
-    assert command.startswith("export PRESENCE_AGENT_ID=aaaa1111\n")
-    assert "${=G} push" in command
-
-
-def test_tag_agent_without_its_own_rewrite_leaves_zsh_guards_answer_alone(home):
-    assert _tag(home, _bash_payload(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh") is None
-
-
-def test_tag_agent_under_bash_does_not_rewrite_for_zsh(home):
-    cmd = f"{ZSH_SPLIT} && presence list"
-    out = _tag(home, _bash_payload(cmd), zsh_guard=ZSH_GUARD, shell="/bin/bash")
-    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd
-
-
-def test_tag_agent_without_zsh_guard_still_rewrites(home):
-    cmd = f"{ZSH_SPLIT} && presence list"
-    out = _tag(home, _bash_payload(cmd), shell="/usr/bin/zsh")
-    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd
-
-
-def test_tag_agent_leaves_a_command_zsh_guard_blocks_to_zsh_guard(home):
-    """zsh-guard blocks (exit 2) what it cannot rewrite; its block stands
-    whatever tag-agent answers, so tag-agent adds only its own export."""
-    cmd = 'F="-a -b"; ls ${F:-x}; presence list'
-    out = _tag(home, _bash_payload(cmd), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
-    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd

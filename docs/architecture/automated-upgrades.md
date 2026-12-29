@@ -17,17 +17,17 @@ Until 2026-10 two other systems handled app images: Keel rolled live Deployments
 
 Design: `docs/plans/2026-10-09-software-currency-design.md` ("Ownership of versions", "Phase 3"). Decision: ADR-0030. Operations: `docs/runbooks/renovate.md`.
 
-Renovate runs as a CronJob in `stacks/renovate` every hour (`17 * * * *`, since 2026-11-05) and skips a run while an infra pipeline is running, so each run lands at most one bump. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The infra pipeline applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate, a snapshot, a verify and a revert.
+Renovate runs as a CronJob in `stacks/renovate` every 3 hours (`47 */3 * * *`, since 2026-12-29, to cut cold-cache reads on the SAS mirror; hourly from 2026-11-05) and skips a run while the rails have not handled its last bump (ConfigMap `woodpecker/renovate-rails`), so it lands at most one bump a run. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The next infra Scheduled run (`:00`, ADR-0064) applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the apply run starts after its state push, so the 10-minute watch does not hold up the next apply (ADR-0030, amendment 2026-12-26).
 
 ```mermaid
 flowchart TD
-  R[Renovate CronJob<br/>hourly] -->|one bump per run| M[master]
+  R[Renovate CronJob<br/>every 3 hours] -->|one bump per run| M[master]
   M --> P[Woodpecker infra pipeline]
   P --> G{upgrade gate:<br/>blocking alerts clear?}
   G -->|no, after 10 min| H[revert, no ignore entry<br/>Slack: held]
   G -->|yes| S[snapshot: the stack's *-backup CronJobs<br/>+ etcd for chart bumps]
-  S --> A[terragrunt apply]
-  A --> V[scripts/verify/run per stack]
+  S --> A[terragrunt apply, state push]
+  A -->|hand-off ConfigMap,<br/>verify pipeline| V[scripts/verify/run per stack]
   V -->|pass| OK[marker moves on]
   V -->|fail| F[revert + ignore entry<br/>apply reverted tree<br/>Slack names the snapshot]
   F --> I[broken issue on viktor/infra<br/>fixer agent fixes the cause<br/>and removes the ignore entry]
@@ -35,9 +35,9 @@ flowchart TD
   T -.->|fixable CVE counts order the queue| R
 ```
 
-App repos have their own Renovate job: the `renovate-apps` CronJob in the same stack, with its own config (`stacks/renovate/files/config-apps.js`), repo list and run limit. It updates `bun.lock` dependencies after a 3-day npm wait and lands them on the app's master without review, TanStack Start and Router and the Bun runtime pin included (since 2026-10-18), on the six app-stack repos (`viktor/tasks` since 2026-10-16, then alexa-assistant, datenight, trip-reel, cloud and wealth). Since 2026-12-08 it also moves the Dockerfile FROM lines of all 40 Forgejo repos whose image runs in the cluster ("First-party Dockerfiles" below). The rails do not cover it: the app's own build and deploy run after each landed commit. See `docs/runbooks/renovate.md` "App repos".
+App repos have their own Renovate job: the `renovate-apps` CronJob in the same stack, with its own config (`stacks/renovate/files/config-apps.js`), repo list and run limit. It updates `bun.lock` dependencies after a 3-day npm wait and lands them on the app's master without review (minor and patch updates once a week, on Monday, in one commit per repo plus one per monorepo group, since 2026-12-27), TanStack Start and Router and the Bun runtime pin included (since 2026-10-18), on the five app-stack repos (`viktor/tasks` since 2026-10-16, then datenight, trip-reel, cloud and wealth). Since 2026-12-08 it also moves the Dockerfile FROM lines of all 40 Forgejo repos whose image runs in the cluster ("First-party Dockerfiles" below). The rails do not cover it: the app's own build and deploy run after each landed commit. See `docs/runbooks/renovate.md` "App repos".
 
-Status on 2026-11-05: the CronJob runs every hour (every 30 minutes until 2026-10-11, every 10 minutes until the upgrade backlog cleared on 2026-10-15, every 6 hours until 2026-10-21, every 2 hours until 2026-11-05, when 29 updates were queued while it landed its ceiling of about 12 a day) (`variable "suspended"` in `stacks/renovate/main.tf`, default `false` since wave 6 of the build plan). The rails were exercised end to end on one passing and one failing bump in wave 4.
+Status on 2026-12-29: the CronJob runs every 3 hours (every hour from 2026-11-05 to 2026-12-29; every 30 minutes until 2026-10-11, every 10 minutes until the upgrade backlog cleared on 2026-10-15, every 6 hours until 2026-10-21, every 2 hours until 2026-11-05, when 29 updates were queued while it landed its ceiling of about 12 a day) (`variable "suspended"` in `stacks/renovate/main.tf`, default `false` since wave 6 of the build plan). The rails were exercised end to end on one passing and one failing bump in wave 4.
 
 ### Who updates which version
 
@@ -47,8 +47,9 @@ Status on 2026-11-05: the CronJob runs every hour (every 30 minutes until 2026-1
 | Third-party image pins in `.tf`, including `variable` defaults with a `# renovate:` comment | Renovate | Pinned to the live string during the Keel cutover |
 | Tags inside Helm values files and `.tpl` values | Renovate (`customManagers` regexes in `renovate.json5`) | |
 | Pins under `modules/` (for example the `anubis_instance` image tag) | Manual for now | `ignorePaths` excludes `modules/**`, because a change there re-applies every platform stack |
-| `.woodpecker/*.yml` CI images | Manual | Excluded so a broken CI image cannot break the rails that would revert it |
+| `.woodpecker/*.yml` CI images | Renovate (`woodpecker` manager, since 2026-12-29) | Pinned, so a step pod pulls once per node. Excluded before 2026-12-29 so a broken CI image could not break the rails that revert it; floating tags had the same risk with no commit to revert. The rails map a `.woodpecker/` commit to no stack, so the next pipeline run is the check |
 | First-party images (`viktorbarzin/*`, `ghcr.io/viktorbarzin/*`, Forgejo registry) | The app's own CI | Renovate does not bump a deployed first-party tag (package rule "Our own images") |
+| `job-runtime` and `infra-ci` pins (built by this repo's GitHub workflows) | Renovate | Pinned as `:latest@sha256:<digest>`; a new `:latest` digest lands as one commit across every stack or pipeline file (rule "One commit per image", which also groups bitnami/kubectl) |
 | FROM lines of first-party Dockerfiles | Renovate: the infra job for this repo's built Dockerfiles, `renovate-apps` for app repos | Digest-pinned; digest and patch bumps land, minors and majors open a pull request ("First-party Dockerfiles") |
 | CoreDNS | The K8s version chain | Postflight (`coredns-sync.py`, since 2026-10-19) sets the image kubeadm ships for the target release only when the live CoreDNS is older. It never downgrades: a newer live CoreDNS is logged and left as is (v1.13.2 live against kubeadm v1.35.9's v1.13.1 on 2026-10-19). kubeadm's addon phase stays skipped because of the custom Corefile. Not in Terraform; Keel rolled it before 2026-10 |
 
@@ -76,7 +77,6 @@ These stayed on their previous strings during the cutover, each with its ignore 
 - Floating tags whose pods run digests that match no version tag (`# FLOATING_TAG_DEFERRED`): crowdsec firewall-bouncer, immich-frame, immich-postgresql, kured-sentinel-gate, lean-proxy, tor-proxy, auth-proxy, bot-block-proxy. authfix (`python:3.13-alpine`) and sysctl-inotify (`busybox:1.37`) are Terraform-owned with no ignore and the same multi-digest situation, so Renovate may propose bumps for them through the rails.
 - Digest-only pins: anisette, llama-swap, gluetun, and headscale-ui (`# DIGEST_PIN_DEFERRED`).
 - changedetection, whose two images run in each other's containers (`# IMAGE_SWAP_DEFERRED`).
-- Nextcloud, whose tag comes from a live-tag lookup that Renovate cannot read.
 
 ## First-party Dockerfiles
 
@@ -89,20 +89,18 @@ Viktor's decision of 2026-12-08 lifted the rule of 2026-11-10 that automation le
 - **Packages a Dockerfile installs.** Most bases do not carry the vulnerable package themselves: `python:3.12-slim` has no `libbrotli1`, and the image gets it from its own `apt-get install`. A rebuild on a new base digest re-runs that layer and takes the archive's current version. A rebuild on an unchanged base can reuse the cached layer from `cache-from: type=gha`; to force fresh layers once, delete the repo's GitHub Actions caches (`gh cache delete --all -R ViktorBarzin/<repo>`) before the build.
 - **Rolling.** A rebuild deploys the way the image always does: the app's deploy pipeline, or the next CronJob pull of `:latest`. `chrome-service-browser` is pinned by commit SHA in `stacks/chrome-service/pool.tf` and `files/broker/worker_pod.json` (which `stacks/chrome-emo` reads), so a rebuild rolls only with a second commit that moves both.
 
-Three repos were GitHub-canonical and so out of reach of the Forgejo Renovate job: insta2spotify, interview-prep-app and learning. On 2026-12-08 they moved to Forgejo canonical with a push mirror to GitHub (ADR-0003). Forgejo's push mirror deletes refs outside `refs/heads` and `refs/tags` on GitHub, such as insta2spotify's `refs/dolt/data`; Forgejo keeps them.
+insta2spotify was GitHub-canonical and so out of reach of the Forgejo Renovate job. On 2026-12-08 it moved to Forgejo canonical with a push mirror to GitHub (ADR-0003). Forgejo's push mirror deletes refs outside `refs/heads` and `refs/tags` on GitHub, such as insta2spotify's `refs/dolt/data`; Forgejo keeps them.
 
 ## First-party images Keel used to deploy
 
 Keel was the only rollout for seven first-party apps until it was parked. Each build workflow now ends by triggering one shared Woodpecker pipeline, `.woodpecker/first-party-deploy.yml` (manual event, `PIPELINE=first-party-deploy`, on Woodpecker repo 1, the infra GitHub mirror), which runs `scripts/first-party-deploy.sh`. The trigger names the app and the tag; the script maps the app to its namespace, Deployments and containers and runs `kubectl set image`, then `rollout status`. Each Deployment keeps its image under `ignore_changes` as `# CI_SETS_IMAGE`, and the Terraform value is the build that was running on 2026-10-12, used only on a recreate.
 
-The pipeline lives in infra, rather than as a `.woodpecker/deploy.yml` in each app repo (the `offinfra-onboard` layout), because four of the apps build from this repo and the other three had no Woodpecker registration of their own (interview-prep-app and learning were GitHub-canonical until 2026-12-08).
+The pipeline lives in infra, rather than as a `.woodpecker/deploy.yml` in each app repo (the `offinfra-onboard` layout), because four of the apps build from this repo and trading-bot had no Woodpecker registration of its own.
 
 | App | Image | Build workflow | Tag it deploys |
 |---|---|---|---|
 | excalidraw | `ghcr.io/viktorbarzin/excalidraw-library` | infra `.github/workflows/build-excalidraw.yml` | commit SHA |
-| interview-prep-app | `ghcr.io/viktorbarzin/interview-prep-app` | Forgejo `viktor/interview-prep-app` (mirrored to `ViktorBarzin/interview-prep-app` since 2026-12-08) `.github/workflows/build.yml` | commit SHA |
 | k8s-portal | `ghcr.io/viktorbarzin/k8s-portal` | infra `.github/workflows/build-k8s-portal.yml` | commit SHA |
-| learning | `ghcr.io/viktorbarzin/learning` | Forgejo `viktor/learning` (mirrored to `ViktorBarzin/learning` since 2026-12-08) `.github/workflows/build.yml` | commit SHA (the `v<version>` tag is still pushed) |
 | pages-publish | `ghcr.io/viktorbarzin/pages-publish` | infra `.github/workflows/build-pages-publish.yml` | commit SHA |
 | repowise | `ghcr.io/viktorbarzin/repowise` | infra `.github/workflows/build-repowise.yml` (daily, newest PyPI release) | `<version>@<digest>`, on the init container and all three containers |
 | trading-bot | `ghcr.io/viktorbarzin/trading-bot-service`, `-dashboard` | Forgejo `viktor/trading` (mirrored to `ViktorBarzin/trading`) `.github/workflows/build.yml` | `0.1.N`, on both Deployments |
@@ -181,7 +179,7 @@ Independent of the Renovate path above. Drives apt package updates + reboots on 
 - **Reboot driver**: `kured` (chart `kured-6.1.0`, app `1.23.0`). Window 02:00-06:00 Europe/London every day of the week (Mon-Fri-only restriction dropped 2026-05-16 — see PM), period=1h, concurrency=1, reboot-delay=30s, drainTimeout=30m.
 - **Reboot gate (sentinel)**: `kured-sentinel-gate` DaemonSet creates `/var/run/gated-reboot-required` only when (a) host needs reboot, (b) all nodes Ready, (c) all calico-node pods Running, (d) **no node has transitioned Ready in the last 24h** (24h soak window). Checks (b) to (d) leave out Opportunistic workers (label `node-role.viktorbarzin.me/opportunistic`, ADR-0045), which are offline for days by design. Neither kured nor the gate tolerates their taint, so kured never drains or reboots them; their owner reboots them and `playbooks/physical-node.yml` updates them. The gate runs as an immortal `bash` loop that forks `kubectl` each cycle; the pod whose host has a pending reboot runs the full kubectl-heavy path indefinitely and slowly leaks. Mitigated 2026-05-31 (limit 64Mi→256Mi + `MAX_ITER=72` self-exit ≈6h so kubelet restarts it fresh) — see PM `2026-05-31-kured-sentinel-gate-oom.md`.
 - **Reboot gate (Prometheus)**: kured `--prometheus-url` polls `prometheus-server.monitoring.svc:80` before each drain. ANY firing alert blocks unless it matches the ignore-regex `^(Watchdog|RebootRequired|KuredNodeWasNotDrained|InfoInhibitor)$`.
-- **Health alert library**: 10 alerts in the `Upgrade Gates` group (`prometheus_chart_values.tpl`): `KubeAPIServerDown`, `KubeStateMetricsDown`, `PrometheusRuleEvaluationFailing`, `PVCStuckPending`, `RecentNodeReboot` (the explicit 24h soak signal), `MysqlStandaloneDown`, `ClusterPodReadyRatioDropped`, `NodeMemoryPressure`, `NodeDiskPressure`, `KubeQuotaAlmostFull`. Plus the existing 200+ alerts in the cluster-wide library (anything firing blocks kured).
+- **Health alert library**: 10 alerts in the `Upgrade Gates` group (`alert_rules/upgrade-gates.yaml`): `KubeAPIServerDown`, `KubeStateMetricsDown`, `PrometheusRuleEvaluationFailing`, `PVCStuckPending`, `RecentNodeReboot` (the explicit 24h soak signal), `MysqlStandaloneDown`, `ClusterPodReadyRatioDropped`, `NodeMemoryPressure`, `NodeDiskPressure`, `KubeQuotaAlmostFull`. Plus the existing 200+ alerts in the cluster-wide library (anything firing blocks kured).
 - **Notifications**: kured posts drain-start/drain-finish to Slack through the webhook in Vault `secret/kured.slack_kured_webhook`, which the `kured-notify` ExternalSecret syncs into a Secret and the DaemonSet reads as `KURED_NOTIFY_URL` (not `notifyUrl`, which would put it in the pod args). Alertmanager separately routes critical alerts to `#alerts`.
 
 ### Source of truth
@@ -190,7 +188,7 @@ Independent of the Renovate path above. Drives apt package updates + reboots on 
 | Package config (uu, holds, blacklist) on running nodes | `playbooks/k8s-node-tuning.yml`, play "Kubernetes node security patching" |
 | The same config at a new node's first boot | `modules/create-template-vm/cloud_init.yaml` (within `is_k8s_template`) |
 | kured Helm release + sentinel-gate DS | `stacks/kured/main.tf` |
-| Upgrade Gates alerts | `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` |
+| Upgrade Gates alerts | `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` |
 
 ### Day-2 changes
 Cloud-init runs once, at first boot; the playbook then disables it on the node. Running nodes get the config from `playbooks/k8s-node-tuning.yml`, and the hourly `k8s-node-drift-check` reports a node that has lost it. Since 2026-10-18, after k8s-node5 went without patches from 2026-07-28 because a hand-made bootstrap snippet re-ran and uninstalled the package. Details in the runbook section "Restore / re-apply unattended-upgrades config to existing nodes" in `docs/runbooks/k8s-node-auto-upgrades.md`.
@@ -204,7 +202,7 @@ The 26h cluster outage on 2026-03-16 was triggered by an unattended-upgrades ker
 
   The mismatch it fixes: `severity: critical` in this cluster means "wake a human", while the gate read it as "the cluster is unfit to upgrade", and those are different sets. `BankSyncConsentExpired`, an expired Amex GoCardless consent only a human at the bank can clear, was the sole firing critical cluster-wide and held 1.35.8 for 2 days 20 hours. A denylist could never win that argument, since it grows by one entry per unrelated application alert forever.
 
-  All 120 critical rules were reviewed (114 in `prometheus_chart_values.tpl`, 6 in `loki.tf`) against one test: an upgrade drains and reboots one node at a time, so it must not start when the cluster cannot absorb losing a node, when pods cannot move, when the grid or network is already degraded, when the monitoring that would catch a bad upgrade is blind, or when a platform incident is already under way. 32 qualified.
+  All 120 critical rules were reviewed (114 in the monitoring stack's `alert_rules/`, 6 in `loki.tf`) against one test: an upgrade drains and reboots one node at a time, so it must not start when the cluster cannot absorb losing a node, when pods cannot move, when the grid or network is already degraded, when the monitoring that would catch a bad upgrade is blind, or when a platform incident is already under way. 32 qualified.
 
   **The fail-open inversion this doc warned about is handled two ways.** The allowlist *is* the hardcoded floor of always-blocking alertnames that the earlier note asked for, so there is no second list to keep in step. And if `UPGRADE_GATE_ALERTS` is ever empty or unset, `halt_on_alert_query` falls back to blocking on every firing critical, so a mistake fails closed rather than draining nodes during an outage.
 
@@ -212,7 +210,7 @@ The 26h cluster outage on 2026-03-16 was triggered by an unattended-upgrades ker
 
   **The pipeline's own alerts are absent by design.** `K8sUpgradeStalled` and `EtcdPreUpgradeSnapshotMissing` are driven by this pipeline's own Pushgateway gauges, and preflight's gate runs before `in_flight` is refreshed, so counting them would let a stale gauge abort every preflight before it could clear anything (RC3, 2026-07-25). An allowlist expresses that by omission.
 
-  **One per-node exception (2026-12-21).** The master post-upgrade check and the worker soak pass the node they drained to `halt_on_alert_query`, which then ignores `KubeletRunningContainersDrop` for that node only. That rule fires on a >50% fall in running containers against 10 minutes earlier, so a drain whose kubelet bump finishes inside that window trips it on the drained node itself: on 2026-12-20 the k8s-node2 soak aborted on its first check, and the Job's retry found the node already upgraded and skipped the soak. A drop on any other node, and every other gate alert on the drained node, still blocks. `scripts/test_upgrade_step_gate.py` covers it.
+  **One per-node exception (2026-12-21).** The master post-upgrade check and the worker soak pass the node they drained to `halt_on_alert_query`, which then ignores `KubeletRunningContainersDrop` for that node only. That rule fires on a >50% fall in running containers against 10 minutes earlier, so a drain whose kubelet bump finishes inside that window trips it on the drained node itself: on 2026-12-20 the k8s-node2 soak aborted on its first check, and the Job's retry found the node already upgraded and skipped the soak. A drop on any other node, and every other gate alert on the drained node, still blocks. `scripts/test_upgrade_step_gate.py` covers it. Since 2026-12-29 the rule itself also skips a node cordoned in the last 30 min, so a drain like this no longer fires it; the script's exception stays as a backstop for when kube-state-metrics ran on the drained node and missed the cordon.
 
   Still true and still unused: `halt_on_alert_query` reads Prometheus `/api/v1/alerts` directly, so Alertmanager **silences do not affect whether the chain blocks**. Silencing a gate alert will not let an upgrade proceed. Honouring silences was considered as a cheaper alternative and rejected, because a silence is a notification preference that can be set for reasons unrelated to whether a reboot is safe.
 - Package-Blacklist on runtime components prevents the exact failure mode (containerd/runc auto-bumps).
@@ -325,7 +323,7 @@ each Job's pod and its drain target are always different nodes.
 | Phase orchestration | `stacks/k8s-version-upgrade/scripts/upgrade-step.sh` |
 | Job template | `stacks/k8s-version-upgrade/job-template.yaml` |
 | Per-node upgrade script | `scripts/update_k8s.sh` |
-| Alerts | `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (group "Upgrade Gates") |
+| Alerts | `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Vault secrets | `secret/k8s-upgrade/{ssh_key, ssh_key_pub, slack_webhook}` |
 | Deprecated agent prompt (reference, removed 2026-10-04) | `git show fd0f4a03:.claude/agents/k8s-version-upgrade.deprecated.md` |
 

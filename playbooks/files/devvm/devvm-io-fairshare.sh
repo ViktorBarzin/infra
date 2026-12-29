@@ -31,15 +31,13 @@
 # last interval. Both are things a person does, not things a leftover session
 # does.
 #
-# A USER HAS TWO CGROUPS. Their login slice (user.slice/user-<uid>.slice:
-# tmux, ssh, terminal agents) and their T3 unit
-# (system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service), which holds
-# the T3 server, every T3 agent and every command those agents run. Until
-# 2026-12-11 only login slices were counted, while the T3 units made 57% of the
-# devvm's reads. An active user's share is split evenly between those of their
-# cgroups that moved bytes, so working in both places at once still takes one
-# share; a user active only through an attached terminal has it on the login
-# slice, as before. Their other, quiet cgroup is left uncapped.
+# A USER IS ONE CGROUP: their login slice (user.slice/user-<uid>.slice), which
+# holds tmux, ssh, terminal agents and their T3. T3 is upstream's
+# t3code.service in the user's own systemd
+# (user-<uid>.slice/user@<uid>.service/app.slice/t3code.service), so its bytes
+# are in the slice's io.stat and the slice is counted and capped once.
+# devvm-io-guard moves T3's agents into t3code.service/agents, so the server
+# and its agents stay apart.
 set -uo pipefail
 
 # CAPS APPLY ONLY WHILE THE DISK IS SLOW. A share is a fixed number, so on its
@@ -86,7 +84,6 @@ DRY_RUN="${DEVVM_IO_FAIRSHARE_DRY_RUN:-0}"
 # behaviour cannot be exercised on demand: it needs two people working at once,
 # and waiting for that to happen is not a test.
 CG="${DEVVM_IO_FAIRSHARE_CGROUP_ROOT:-/sys/fs/cgroup/user.slice}"
-T3_CG="${DEVVM_IO_FAIRSHARE_T3_ROOT:-/sys/fs/cgroup/system.slice/system-t3\\x2dserve.slice}"
 # devvm-io-guard writes a per-slice read ceiling here while the disk is
 # saturated, and removes it when the disk recovers. While it exists it wins
 # over everything below, including the lone-user "no caps" rule; otherwise
@@ -134,8 +131,8 @@ if [[ "$disk_reads" =~ ^[0-9]+$ && "$disk_read_ms" =~ ^[0-9]+$ \
   fi
 fi
 
-# Every cgroup holding a user's work, as "<label> <user> <dir>": the label is
-# what the state file and the dry-run output call it. A uid with no account
+# Every user's login slice, as "<label> <user> <dir>": the label is what the
+# state file and the dry-run output call it. A uid with no account
 # gets "#<uid>" as its user, so it is still counted on its own.
 entries=()
 for d in "$CG"/user-*.slice; do
@@ -145,13 +142,8 @@ for d in "$CG"/user-*.slice; do
   user="$(id -nu "$uid" 2>/dev/null)" || user="#$uid"
   entries+=("user-$uid $user $d")
 done
-for d in "$T3_CG"/t3-serve@*.service; do
-  [[ -d "$d" ]] || continue
-  user="${d##*/t3-serve@}"; user="${user%.service}"
-  entries+=("t3-serve@$user $user $d")
-done
 
-declare -A user_active=() moving=()
+declare -A user_active=()
 users=(); : > "$STATE.tmp"
 echo "__ts $now_ts" >> "$STATE.tmp"
 [[ -n "$disk_reads" ]] && printf '__disk_reads %s\n__disk_read_ms %s\n' "$disk_reads" "$disk_read_ms" >> "$STATE.tmp"
@@ -166,7 +158,7 @@ for e in "${entries[@]}"; do
     users+=("$user"); user_active[$user]=0
     [[ "$user" != "#"* ]] && runuser -u "$user" -- tmux list-sessions -F '#{session_attached}' 2>/dev/null | grep -q '^[1-9]' && user_active[$user]=1
   fi
-  if (( delta > IDLE_FLOOR_BYTES )); then moving[$label]=1; user_active[$user]=1; fi
+  (( delta > IDLE_FLOOR_BYTES )) && user_active[$user]=1
 done
 mv -f "$STATE.tmp" "$STATE" 2>/dev/null
 
@@ -174,10 +166,6 @@ n=0
 for user in "${users[@]}"; do (( user_active[$user] == 1 )) && n=$(( n + 1 )); done
 apply() { # label, dir, value
   local f="$2/io.max"
-  # A delegated T3 unit runs the T3 server in <unit>/server and its agents in
-  # <unit>/agents (devvm-io-guard moves them there). Only the agents are
-  # capped, so agent builds cannot starve the server's own reads.
-  [[ -d "$2/server" && -d "$2/agents" ]] && f="$2/agents/io.max"
   [[ -w "$f" ]] || return 0
   if [[ "$DRY_RUN" == "1" ]]; then echo "  would set $1 io.max: $3 ($f)"; return 0; fi
   echo "$DEVNUM $3" > "$f" 2>/dev/null || true
@@ -201,38 +189,16 @@ if (( n <= 1 || slow == 0 )); then
   share_riops=0
 else
   share_riops=$(( DEVICE_RIOPS / n )); share_rbps=$(( DEVICE_RBPS / n )); share_wbps=$(( DEVICE_WBPS / n ))
-  for user in "${users[@]}"; do
-    (( user_active[$user] == 1 )) || continue
-    # The user's cgroups that carry the share: those that moved bytes, or the
-    # login slice alone when an attached terminal is all that made them active.
-    capped=()
-    for e in "${entries[@]}"; do
-      read -r label u d <<<"$e"
-      [[ "$u" == "$user" && -n "${moving[$label]:-}" ]] && capped+=("$label")
-    done
-    if (( ${#capped[@]} == 0 )); then
-      for e in "${entries[@]}"; do
-        read -r label u d <<<"$e"
-        [[ "$u" == "$user" && "$label" == user-* ]] && capped+=("$label")
-      done
-    fi
-    k=${#capped[@]}; (( k < 1 )) && k=1
-    r=$(( share_riops / k )); [[ -n "$clamp" ]] && (( clamp < r )) && r=$clamp
-    for e in "${entries[@]}"; do
-      read -r label u d <<<"$e"
-      [[ "$u" == "$user" ]] || continue
-      if [[ " ${capped[*]} " == *" $label "* ]]; then
-        apply "$label" "$d" "riops=$r rbps=$(( share_rbps / k )) wbps=$(( share_wbps / k ))"
-      else
-        apply "$label" "$d" "riops=$free_riops rbps=max wbps=max"
-      fi
-    done
-  done
+  r=$share_riops; [[ -n "$clamp" ]] && (( clamp < r )) && r=$clamp
   # An idle user is not competing, so capping them buys nothing and would only
   # make their next keystroke slow. They are lifted the moment they act.
   for e in "${entries[@]}"; do
     read -r label user d <<<"$e"
-    (( user_active[$user] == 1 )) || apply "$label" "$d" "riops=$free_riops rbps=max wbps=max"
+    if (( user_active[$user] == 1 )); then
+      apply "$label" "$d" "riops=$r rbps=$share_rbps wbps=$share_wbps"
+    else
+      apply "$label" "$d" "riops=$free_riops rbps=max wbps=max"
+    fi
   done
   [[ -n "$clamp" ]] && (( clamp < share_riops )) && share_riops=$clamp
   msg="io fairshare: ${n} active, ${share_riops} riops + $(( share_rbps / 1048576 )) MB/s each"

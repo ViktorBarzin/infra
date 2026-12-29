@@ -30,7 +30,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 ## Consequences
 
 - `192.168.1.2` leaves OPNsense at the flip (2026-12-16). Its dependents move to their real sources then. Step 7 of the plan, a week later, closes the public SSH `:52222` and drops `192.168.1.2` from the PVE keys' `from=`, Technitium's update list and the UPS card.
-- The UPS's SNMP card answers only `192.168.1.2`, and its manager list is set in its web UI. Until step 7 the home router holds `192.168.1.2/32` and source-NATs the cluster's SNMP to it.
+- The UPS's SNMP card answered only `192.168.1.2`, and its manager list is set in its web UI. Until step 7 the home router held `192.168.1.2/32` and source-NATed the cluster's SNMP to it. Step 7 (2026-12-23) put the node addresses `10.0.20.100`-`109` on the list (it takes no subnets) and removed both.
 - Servers see the real source address of London and household clients. Tailnet traffic stays NATed, because tailscaled on OPNsense routes in user space.
 - Traffic the homelab VLANs start toward the WireGuard sites stays source-NATed to OPNsense's tunnel address. Hybrid mode did that by itself, and the London router and mx2 admit only the tunnel subnet. One rule in `nat_outbound.yml` keeps it.
 - The PVE host routes the networks behind OPNsense over its VLAN 20 leg, and OPNsense routes the host back over the same leg, so the host's traffic stays off the transit link.
@@ -41,3 +41,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 ## Amendment, 2026-12-18: the forwards live in GL's UI
 
 Viktor wants every home router setting that a web UI can hold to live in that UI (`docs/plans/2026-12-18-sofia-flint-settings-in-ui.md`). The 23 forwards moved from `provision.sh`'s fw3 redirects to GL's page Security > Port Forwarding. OPNsense's forward list stays the reference: `provision.sh` renders it with `forwards.py` and prints a WARNING for each forward the page lacks or adds. A new public forward is entered in both. GL's kernel module does the DNAT; it does not source-NAT a home LAN host's hairpin, so `sofia-perimeter` does that too. The other settings with a UI page also moved: the DNS upstreams to GL's DNS page, and the static routes, UPnP and DDNS to LuCI.
+
+## Amendment, 2026-12-26: DHCP reservations follow the device registry
+
+ADR-0059 makes the device registry the place where Sofia's DHCP reservations are set, once it is built. The GL UI stays usable for them: an agent on the home router imports a reservation edited there, and the registry wins only when both sides change the same reservation in one sync cycle. Every other setting with a UI page stays in that UI.

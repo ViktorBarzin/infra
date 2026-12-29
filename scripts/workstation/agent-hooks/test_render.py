@@ -131,14 +131,14 @@ def test_codex_renders_only_codex_hook_entries():
              for e, groups in render.codex_hooks(data).items()}
     assert set(names) == {"PreToolUse", "PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit"}
     flat = " ".join(c for cs in names.values() for c in cs)
-    assert "homelab codex budget gate" in " ".join(names["UserPromptSubmit"])
     assert "auto-learn.py" in " ".join(names["UserPromptSubmit"])   # saves the prompt
-    assert len(names["Stop"]) == 3 and len(names["SubagentStop"]) == 2
+    assert len(names["Stop"]) == 3 and len(names["SubagentStop"]) == 1
+    assert "codex-observability-plugin" in " ".join(names["Stop"])   # session viewer
     for script in ("scan-guard", "rm-guard"):
         assert script in " ".join(names["PreToolUse"])
     assert "fixer-suggest" in " ".join(names["PostToolUse"])
-    # Claude-only: zsh-guard, presence tag-agent, claude-tmux-state.
-    for claude_only in ("zsh-guard", "tag-agent", "claude-tmux-state"):
+    # Claude-only: presence tag-agent, claude-tmux-state.
+    for claude_only in ("tag-agent", "claude-tmux-state"):
         assert claude_only not in flat
 
 
@@ -196,15 +196,12 @@ def test_pi_shell_lists_the_guards():
     assert [h["name"] for h in json.loads(r.stdout)] == ["scan-guard", "rm-guard"]
 
 
-def test_pi_extension_lists_its_hooks_with_when():
+def test_pi_extension_lists_its_hooks():
     r = run("pi-extension")
     assert r.returncode == 0
     hooks = {h["name"]: h for h in json.loads(r.stdout)}
     assert set(hooks) == {"fixer-suggest", "presence-heartbeat", "presence-release",
-                          "auto-learn", "codex-budget-turn-end", "codex-budget-gate",
-                          "presence-release-subagent", "codex-budget-turn-end-subagent"}
-    assert hooks["codex-budget-gate"]["when"] == {"piProvider": "openai-codex"}
-    assert hooks["codex-budget-turn-end-subagent"]["when"] == {"piProvider": "openai-codex"}
+                          "auto-learn", "presence-release-subagent"}
     assert "async" not in hooks["auto-learn"]        # it detaches its own worker
 
 
@@ -214,13 +211,11 @@ def test_pi_subagent_stop_is_an_extension_event():
 
 
 def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
-    """Claude Code keeps only the last PreToolUse hook's updatedInput, so the
-    hook that rewrites last must carry every rewrite: tag-agent applies
-    zsh-guard's rewrite under its own (presence-tag-agent), and must come
-    after zsh-guard, or zsh-guard's input would drop tag-agent's export."""
+    """Claude Code keeps only the last PreToolUse hook's updatedInput, so a
+    hook that rewrites must come last, or a later hook's answer would drop
+    tag-agent's export."""
     groups = render.claude_hooks(render.load_manifest(MANIFEST))["PreToolUse"]
     bash = [h["command"] for g in groups if g.get("matcher") == "Bash" for h in g["hooks"]]
-    assert "zsh-guard.py" in bash[0]
     assert "claude-presence/tag-agent" in bash[-1]
 
 
@@ -241,8 +236,7 @@ def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
     (manifest(hook(command="")), "command"),
     (manifest(hook(timeout=0)), "timeout"),
     (manifest(hook(), hook()), "duplicate"),
-    (manifest(hook(when={"piProvider": "x"})), "piProvider"),
-    (manifest(hook(when={"other": "x"}, harnesses={"pi": "extension"}, event="Stop", matcher=None)), "when"),
+    (manifest(hook(when={"piProvider": "x"})), "when"),
     (manifest(hook(**{"async": "yes"})), "async"),
     (manifest(hook(extra=1)), "extra"),
 ])
@@ -361,7 +355,7 @@ def test_check_fails_on_drift_and_write_repairs_it(tmp_path):
 def test_committed_claude_hooks_name_every_claude_hook():
     hooks = json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
     commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
-    for script in ("zsh-guard.py", "scan-guard.py", "rm-guard.py", "fixer-suggest.py",
+    for script in ("scan-guard.py", "rm-guard.py", "fixer-suggest.py",
                    "auto-learn.py", "claude-presence/tag-agent", "claude-presence/heartbeat",
                    "claude-presence/release", "claude-tmux-state clear"):
         assert any(script in c for c in commands), script
@@ -371,6 +365,27 @@ def test_committed_claude_hooks_name_every_claude_hook():
     presence = [h for groups in hooks.values() for g in groups for h in g["hooks"]
                 if "claude-presence" in h["command"]]
     assert {h["timeout"] for h in presence} == {3}
+
+
+def test_sources_devvm_codex_hook_ignores_a_repos_langfuse_config():
+    # The Codex plugin merges <cwd>/.codex/langfuse.json over the user's own
+    # and the hook runs in the session's cwd: from $HOME that layer is the
+    # user's file, and the pinned base URL outranks both files.
+    data = json.loads((RENDERED / "codex-hooks.json").read_text())
+    [cmd] = [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]
+             if "codex-observability-plugin" in h["command"]]
+    assert '; cd "$HOME" && ' in cmd
+    assert "LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node " in cmd
+    assert cmd.index('cd "$HOME"') < cmd.index("node ")
+
+
+def test_sources_devvm_claude_hook_runs_on_stop_and_session_end_within_5_seconds():
+    # sources.never-blocks: the hook timeout is the hard stop.
+    hooks = json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
+    for event in ("Stop", "SessionEnd"):
+        [h] = [h for g in hooks[event] for h in g["hooks"]
+               if "/usr/local/libexec/langfuse/claude-hook" in h["command"]]
+        assert h["timeout"] <= 5 and "async" not in h
 
 
 def test_claude_drop_in_is_only_the_hooks_block():
@@ -401,7 +416,6 @@ def test_codex_hooks_file_has_only_codex_hook_entries():
 def test_claude_drop_in_has_no_codex_only_hook():
     data = json.loads((RENDERED / "claude-hooks.json").read_text())
     flat = " ".join(h["command"] for gs in data["hooks"].values() for g in gs for h in g["hooks"])
-    assert "codex budget" not in flat
     assert "AGENT_HOOKS_HARNESS=codex" not in flat
 
 

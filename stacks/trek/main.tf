@@ -31,6 +31,7 @@ resource "kubernetes_namespace" "trek" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -208,8 +209,9 @@ resource "kubernetes_deployment" "trek" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      spec[0].replicas,                       # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].replicas,                                                                 # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }

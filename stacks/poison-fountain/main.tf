@@ -11,6 +11,7 @@ resource "kubernetes_namespace" "poison_fountain" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -175,7 +176,8 @@ resource "kubernetes_deployment" "poison_fountain" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
@@ -263,7 +265,7 @@ resource "kubernetes_cron_job_v1" "poison_fetcher" {
             }
             container {
               name    = "fetcher"
-              image   = "curlimages/curl:latest"
+              image   = "curlimages/curl:8.24.0"
               command = ["sh", "/scripts/fetch-poison.sh"]
 
               env {

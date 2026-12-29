@@ -44,7 +44,8 @@ resource "kubernetes_namespace_v1" "myprotein_watch" {
     labels = {
       name = local.name
       # Tier 4-aux: a tiny, off-path scheduled job.
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {

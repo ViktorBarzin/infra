@@ -184,6 +184,7 @@ resource "kubernetes_namespace" "llama_cpp" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -428,6 +429,17 @@ resource "kubernetes_deployment" "llama_swap" {
             container_port = 8080
             name           = "http"
           }
+          # llama.cpp's release builds carry only PTX for the T4 (75-virtual in
+          # ggml-cuda's CMakeLists), so the driver JIT-compiles about 85 MB of
+          # kernels on the first request. In the container's own layer that
+          # cache died with every restart and cost about 2 minutes each time.
+          # On the models volume (nfs-ssd) it survives; CUDA rebuilds it once
+          # per driver version. Upstream will not ship Turing SASS
+          # (ggml-org/llama.cpp#29513), so this stays while we run a T4.
+          env {
+            name  = "CUDA_CACHE_PATH"
+            value = "/models/.cuda-cache"
+          }
           volume_mount {
             name       = "models"
             mount_path = "/models"
@@ -529,7 +541,8 @@ resource "kubernetes_deployment" "llama_swap" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]

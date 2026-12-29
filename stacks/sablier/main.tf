@@ -30,7 +30,8 @@ resource "kubernetes_namespace" "sablier" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -166,7 +167,8 @@ resource "kubernetes_deployment" "sablier" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]

@@ -32,6 +32,8 @@ func messageCommands() []Command {
 			Summary: "list addressable chats: message contacts [--via wa|messenger|viber] [--search <q>]", Run: messageContacts},
 		{Path: []string{"message", "link"}, Tier: TierWrite,
 			Summary: "link your Viber account to its relay: shows the login QR code until you scan it: message link --via viber", Run: messageLink},
+		{Path: []string{"message", "draft"}, Tier: TierRead,
+			Summary: "prepare a Viber message for you to edit and send yourself: prints a share link and QR code that open Viber on the phone with the text filled in; sends nothing: message draft --via viber \"<text>\"", Run: messageDraft},
 	}
 }
 
@@ -74,6 +76,9 @@ func viaLabel(via string) string {
 func requireVia(verb, via string) error {
 	if verb == "link" && canonicalVia(via) != "viber" {
 		return fmt.Errorf("message link is only for Viber: homelab message link --via viber")
+	}
+	if verb == "draft" && canonicalVia(via) != "viber" {
+		return fmt.Errorf("message draft is only for Viber: homelab message draft --via viber \"<text>\"")
 	}
 	switch canonicalVia(via) {
 	case "wa", "messenger", "viber":
@@ -292,6 +297,7 @@ USAGE
   homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]
   homelab message contacts [--via wa|messenger|viber] [--search <q>]
   homelab message link --via viber
+  homelab message draft --via viber "<text>"
   (--via defaults to wa; ig and insta mean instagram; vb means viber)
 
 VIBER
@@ -324,6 +330,15 @@ VIBER
       check). 1:1 chats only.
   homelab message contacts --via viber [--search q]
       Chat names, newest activity first.
+  homelab message draft --via viber "<text>"
+      Sends nothing and calls no relay. Prints a Viber share link
+      (viber://forward?text=...) and its QR code, saved as
+      ` + viberDataDir() + `/draft-<id>.png.
+      Opened on the phone (tap it, or scan the code with the camera), Viber
+      shows the text in the message box; you pick the chat, edit and send.
+      Viber keeps drafts on the device where they were typed, so this is the
+      way to hand a prepared message to the phone. The link cannot name a
+      chat, so --to and --file are refused.
 
 INSTAGRAM (read only)
   homelab message read --via instagram --to "<chat name>" [--limit 20] [--lang bg]

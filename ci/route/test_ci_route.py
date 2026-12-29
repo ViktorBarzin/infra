@@ -23,9 +23,11 @@ def load(name):
 class FakeGitHub:
     """Answers the calls ci_route makes, from fixtures and per-test values."""
 
-    def __init__(self, private=("wealth", "tv"), runs=None, jobs=None, annotations=None):
+    def __init__(self, private=("wealth", "tv"), runs=None, jobs=None, annotations=None, tips=None, sha_runs=None):
         self.private = set(private)
         self.runs = runs or []
+        self.tips = tips or {"master": "71d10b2eaade38ec6ffa56f742edf50240adaeda"}
+        self.sha_runs = sha_runs or []
         self.jobs = jobs or {}
         self.annotations = annotations or {}
         self.dispatched = []
@@ -34,6 +36,15 @@ class FakeGitHub:
     def get(self, path):
         if path.startswith("/users/ViktorBarzin/settings/billing/usage"):
             return load("billing-nov.json")
+        if path.startswith("/orgs/immovika/settings/billing/usage"):
+            return {"usageItems": [
+                {"sku": "Actions Linux", "quantity": 43, "unitType": "Minutes", "repositoryName": "realestate-crawler"},
+                {"sku": "Actions Linux", "quantity": 7, "unitType": "Minutes", "repositoryName": "public-thing"},
+            ]}
+        if path.startswith("/orgs/immovika/repos"):
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            names = sorted(n.split("/")[1] for n in self.private if n.startswith("immovika/"))
+            return [{"name": n, "private": True} for n in names] if page == 1 else []
         if path.startswith("/user/repos"):
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             names = sorted(self.private)
@@ -42,6 +53,11 @@ class FakeGitHub:
             owner, name = path.split("/")[2:4]
             full = name if owner == "ViktorBarzin" else f"{owner}/{name}"
             return {"name": name, "private": full in self.private}
+        if "/commits/" in path:
+            return {"sha": self.tips[path.split("/commits/")[1]]}
+        if "/actions/workflows/" in path and "/runs?head_sha=" in path:
+            sha = parse_qs(urlsplit(path).query)["head_sha"][0]
+            return {"workflow_runs": [r for r in self.sha_runs if r["head_sha"] == sha]}
         if "/actions/workflows/" in path and path.endswith("/runs?event=workflow_dispatch&per_page=5"):
             return {"workflow_runs": self.runs}
         if "/actions/runs/" in path and path.endswith("/jobs"):
@@ -68,6 +84,13 @@ class PrivateMinutes(unittest.TestCase):
         self.assertEqual(used, expected)
         self.assertGreater(used, 0)
 
+    def test_a_repo_of_another_owner_counts_that_owners_minutes(self):
+        # Each owner has its own 2,000 free minutes: immovika's crawler must not
+        # be gated on ViktorBarzin's figure, nor ViktorBarzin's repos on immovika's.
+        gh = FakeGitHub(private={"wealth", "immovika/realestate-crawler"})
+        self.assertEqual(ci_route.private_minutes(gh, year=2026, month=12, owner="immovika"), 43)
+        self.assertGreater(ci_route.private_minutes(gh, year=2026, month=11), 43)
+
     def test_macos_minutes_count_ten_times(self):
         item = {"sku": "Actions macOS", "quantity": 3, "unitType": "Minutes", "repositoryName": "x"}
         self.assertEqual(ci_route.weighted(item), 30)
@@ -86,6 +109,21 @@ class Refusal(unittest.TestCase):
     def test_a_queued_job_is_not_a_refusal(self):
         jobs = [{"id": 1, "status": "queued", "conclusion": None, "runner_name": None, "steps": []}]
         self.assertFalse(ci_route.refused(jobs, lambda job_id: []))
+
+    def test_unreadable_annotations_of_a_stepless_failed_job_count_as_refused(self):
+        # A fine-grained token has no Checks permission to read them.
+        jobs = load("jobs-refused.json")["jobs"]
+        self.assertTrue(ci_route.refused(jobs, lambda job_id: None))
+        self.assertFalse(ci_route.refused(load("jobs-ok.json")["jobs"], lambda job_id: None))
+
+
+class TokenExpiry(unittest.TestCase):
+    def test_githubs_expiry_header_is_kept_as_a_timestamp(self):
+        gh = ci_route.GitHub("t")
+        gh._note_expiry("2027-03-01 10:00:00 UTC")
+        self.assertEqual(gh.expires_at, 1803895200.0)
+        gh._note_expiry("garbage")
+        self.assertEqual(gh.expires_at, 1803895200.0)
 
 
 class Route(unittest.TestCase):
@@ -107,7 +145,7 @@ class Route(unittest.TestCase):
 
     def test_a_public_repo_always_goes_to_github(self):
         gh = FakeGitHub(private=set())
-        self.assertEqual(self.route(gh, "app-kit", minutes=5000), "hosted")
+        self.assertEqual(self.route(gh, "app-stack", minutes=5000), "hosted")
         self.assertEqual(gh.dispatched, [("build.yml", "master", "ubuntu-latest")])
         self.assertEqual(self.started, [])
 
@@ -204,15 +242,6 @@ class HostedOnly(unittest.TestCase):
         self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
         self.assertEqual(self.started, [])
 
-    def test_main_exits_with_the_not_routed_code(self):
-        env = {"GITHUB_ROUTE_TOKEN": "t", "ROUTE_FORCE": "hosted-only"}
-        with mock.patch.dict(ci_route.os.environ, env), mock.patch.object(
-            ci_route, "route", return_value="not-routed"
-        ):
-            code = ci_route.main(["android.yml", "--repo", "tv", "--ref", "master"])
-        self.assertEqual(code, ci_route.NOT_ROUTED)
-        self.assertNotIn(ci_route.NOT_ROUTED, (0, 1))
-
 
 class WatchForRefusal(unittest.TestCase):
     def test_watches_the_run_under_the_repo_owner(self):
@@ -273,27 +302,73 @@ class WatchForRefusal(unittest.TestCase):
         self.assertIn("the build has started", log)
 
 
-class Request(unittest.TestCase):
-    def test_an_app_repo_asks_infra_to_route_its_push(self):
-        sent = []
-        ci_route.request_route(
-            repo="infra-map", workflow="build.yml", ref="master", force=None, post=lambda body: sent.append(body)
+TIP = "71d10b2eaade38ec6ffa56f742edf50240adaeda"
+
+
+def run_at(sha=TIP, branch="master", status="in_progress", conclusion=None, run_id=52097581527):
+    return {"id": run_id, "head_sha": sha, "head_branch": branch, "status": status, "conclusion": conclusion,
+            "html_url": f"https://github.com/ViktorBarzin/tv/actions/runs/{run_id}"}
+
+
+class AlreadyBuilding(unittest.TestCase):
+    """workflow_dispatch builds the ref's tip, so a second route while a run
+    of that tip is queued or running would build the same commit twice
+    (December 2026: two pushes seconds apart, or a push followed by
+    `homelab deploy tv --tv`; 31 such pairs)."""
+
+    def setUp(self):
+        self.started = []
+
+    def route(self, gh, building, minutes=0, force=None):
+        return ci_route.route(
+            gh,
+            repo="tv",
+            workflow="android.yml",
+            ref="master",
+            minutes_used=lambda: minutes,
+            watch=lambda *a: False,
+            start_runner=lambda r: self.started.append(r),
+            force=force,
+            building=building,
         )
-        self.assertEqual(
-            sent,
-            [
-                {
-                    "branch": "master",
-                    "variables": {
-                        "PIPELINE": "ci-route",
-                        "ROUTE_REPO": "infra-map",
-                        "ROUTE_WORKFLOW": "build.yml",
-                        "ROUTE_REF": "master",
-                        "ROUTE_FORCE": "",
-                    },
-                }
-            ],
-        )
+
+    def test_a_run_building_the_tip_is_not_dispatched_again(self):
+        gh = FakeGitHub(private={"tv"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            where = self.route(gh, building=lambda: run_at(), force="hosted-only")
+        self.assertEqual(where, "already-building")
+        self.assertEqual(gh.dispatched, [])
+        self.assertEqual(self.started, [])
+        self.assertIn("run 52097581527 is already building 71d10b2e", out.getvalue())
+
+    def test_at_the_gate_a_run_building_the_tip_starts_no_runner(self):
+        gh = FakeGitHub(private={"tv"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            where = self.route(gh, building=lambda: run_at(), minutes=ci_route.GATE_MINUTES)
+        self.assertEqual(where, "already-building")
+        self.assertEqual(self.started, [])
+
+    def test_with_no_run_of_the_tip_it_dispatches(self):
+        gh = FakeGitHub(private={"tv"})
+        self.assertEqual(self.route(gh, building=lambda: None, minutes=100), "hosted")
+        self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
+
+    def active(self, *runs):
+        return ci_route.active_run(FakeGitHub(sha_runs=list(runs)), "tv", "android.yml", "master")
+
+    def test_a_queued_or_running_run_of_the_tip_counts(self):
+        self.assertEqual(self.active(run_at(status="queued"))["id"], 52097581527)
+        self.assertEqual(self.active(run_at(status="in_progress"))["id"], 52097581527)
+
+    def test_a_finished_run_of_the_tip_does_not_count(self):
+        # Routing a commit that already built rebuilds it on purpose.
+        self.assertIsNone(self.active(run_at(status="completed", conclusion="success")))
+        self.assertIsNone(self.active(run_at(status="completed", conclusion="failure")))
+
+    def test_a_run_of_the_same_commit_on_another_ref_does_not_count(self):
+        # A tag push of master's tip runs the workflow with the tag as its ref.
+        self.assertIsNone(self.active(run_at(branch="v1.2.0")))
 
 
 if __name__ == "__main__":

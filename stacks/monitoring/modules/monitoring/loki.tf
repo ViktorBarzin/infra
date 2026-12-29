@@ -4,7 +4,7 @@ variable "nfs_server" { type = string }
 # (beads code-8ywc + code-146x). Original disable rationale was "operational
 # overhead vs benefit after node2 incident" — re-evaluated because the wave 1
 # detection layer (K8s audit, Vault audit, source-IP anomaly rules) needs Loki.
-# Resource budget: SingleBinary mode, 2-4Gi memory, proxmox-lvm PVC that
+# Resource budget: SingleBinary mode, 1Gi request and 8Gi limit, proxmox-lvm PVC that
 # autoresizes from 50Gi to 200Gi, 26-week retention (30 days for Claude
 # telemetry), ruler enabled pointed at prometheus-alertmanager.
 resource "helm_release" "loki" {
@@ -104,7 +104,21 @@ resource "helm_release" "alloy_syslog" {
   depends_on = [helm_release.loki]
 }
 
-# inotify limits raised for Alloy pod log tailing (one watch per container).
+# Machine-wide sysctls, set with `sysctl -w` on every node each time the pod
+# starts, a node boot included. fs.* and vm.* are not namespaced, so the
+# privileged init container writes the node's own values.
+#
+# - inotify limits, for Alloy's pod log tailing (one watch per container).
+# - vm.dirty_writeback_centisecs 500 -> 3000 (2026-12-29). On the 6.8 and 6.12
+#   kernels (k8s-node1, the Flatcar workers) each cgroup's writeback starts a
+#   background pass after every periodic wakeup, and that pass writes every
+#   dirty inode whatever its age: container logs and ext4 metadata went to the
+#   HDD every 5 s. At 3000 the wakeup comes every 30 s, the same as
+#   dirty_expire_centisecs. k8s-master's 7.0 kernel already wrote them every
+#   25-60 s. Cost: up to 30 s more unsynced data from writers that never fsync.
+#   docs/research/2026-12-29-r730-host-io/nodes.md, "Candidate cuts" item 1.
+#   The same value is persisted in the Flatcar Butane sysctl file
+#   (stacks/k8s-flatcar-workers) and in playbooks/k8s-node-tuning.yml.
 resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
   metadata {
     name      = "sysctl-inotify"
@@ -131,23 +145,41 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
           image = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
           command = [
             "sh", "-c",
-            "sysctl -w fs.inotify.max_user_watches=1048576 && sysctl -w fs.inotify.max_user_instances=8192 && sysctl -w fs.inotify.max_queued_events=1048576"
+            "sysctl -w fs.inotify.max_user_watches=1048576 && sysctl -w fs.inotify.max_user_instances=8192 && sysctl -w fs.inotify.max_queued_events=1048576 && sysctl -w vm.dirty_writeback_centisecs=3000"
           ]
           security_context {
             privileged = true
+          }
+          # Without its own resources the init container took the namespace
+          # LimitRange default (256Mi, 100m), and the scheduler reserves the
+          # largest init request for the pod's whole life: 256Mi on each of
+          # the 6 nodes for three sysctl calls (infra audit 2026-12-26).
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
           }
         }
         container {
           name  = "pause"
           image = "registry.k8s.io/pause:3.10.2"
+          # 16Mi, not the pause process's few hundred KiB: the limit must also
+          # hold runc's init process, which runs in the container's cgroup
+          # before it execs pause. On the Flatcar workers that takes about
+          # 6 MB, so a 4Mi limit had the OOM killer end every start
+          # (k8s-node6, 2026-12-28).
           resources {
             requests = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
             limits = {
               cpu    = "1m"
-              memory = "4Mi"
+              memory = "16Mi"
             }
           }
         }
@@ -167,6 +199,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       metadata[0].labels["tier"], # tier stamped live by tier-labeling; TF doesn't declare it here
     ]
@@ -199,6 +232,29 @@ resource "kubernetes_config_map" "loki_alert_rules" {
   data = {
     "rules.yaml" = yamlencode({
       groups = [
+        {
+          # site-agent on a site router records a version only once its
+          # reservations reach dnsmasq, and retries a failed apply on every
+          # poll (backing off to once a minute), logging "reservations not
+          # applied" each time. The retries are polls, so the registry's last
+          # sync stays fresh and SiteAgentSyncStale stays quiet: this is the
+          # only signal. One failure logs one or two lines; a stuck router
+          # logs about 30 in 30 minutes.
+          name = "Site agents"
+          rules = [
+            {
+              alert  = "SiteAgentReservationsNotApplied"
+              expr   = "sum by (host) (count_over_time({job=\"syslog\", app=\"site-agent\"} |= `reservations not applied` [30m])) > 5"
+              for    = "0m"
+              labels = { severity = "warning", subsystem = "site-agent" }
+              annotations = {
+                summary     = "{{ $labels.host }} keeps failing to apply the registry's reservations"
+                description = "site-agent on {{ $labels.host }} retries the same reservations and they do not reach dnsmasq, so name and address changes from devices.viktorbarzin.me stop there; DHCP keeps serving the old ones. The log line after \"not applied:\" names the step (the plan failed, staging them failed, refused by dnsmasq --test). Read it with {job=\"syslog\", host=\"{{ $labels.host }}\", app=\"site-agent\"} |= \"reservations\"."
+                runbook     = "docs/runbooks/site-agent.md#checks"
+              }
+            },
+          ]
+        },
         {
           # Network IDS plan decision 15 (docs/runbooks/network-ids.md). The one
           # camera on VLAN 30 (vtnet3) may reach only NTP on the firewall, so
@@ -408,6 +464,34 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
               annotations = {
                 summary = "OOM killer killed {{ $labels.proc }} on {{ $labels.node }}"
+              }
+            },
+            {
+              # Proxmox CSI node plugin v0.23.0 runs `fstrim` on the staging
+              # path at the start of NodeUnstageVolume and holds its single
+              # volume lock for the whole call. After a node reboot the old
+              # staging path is no longer a mount, so `fstrim` trims the node's
+              # root disk instead and every volume mount on that node waits
+              # behind it. On 2026-12-23 this held k8s-node2 for 60 min.
+              #
+              # Signal: kubelet re-sends an unstage call that has not returned,
+              # every 2-4 min. A healthy unstage is called once, so a path seen
+              # 3 or more times in 15 min is stuck. Measured 2026-12-23: the
+              # stuck path reached 3 about 10 min in and stayed at 3-5; every
+              # healthy path stayed at 1 or 2.
+              #
+              # Loki has no node label on these streams, so the alert names
+              # the plugin pod; `kubectl -n proxmox-csi get pod <pod> -o wide`
+              # gives the node.
+              alert = "ProxmoxCsiUnstageStuck"
+              expr  = "sum by (pod, path) (count_over_time({namespace=\"proxmox-csi\", container=\"proxmox-csi-plugin-node\"} |= \"NodeUnstageVolume: called\" | regexp `staging_target_path\\\\\":\\\\\"(?P<path>[^\\\\]+)` [15m])) >= 3"
+              for   = "5m"
+              labels = {
+                severity = "warning"
+              }
+              annotations = {
+                summary = "Proxmox CSI unstage stuck in {{ $labels.pod }}: volume mounts on its node are blocked, likely a long fstrim on a stale path"
+                runbook = "docs/runbooks/proxmox-host-restart.md#when-the-recovery-stalls"
               }
             },
             {
@@ -858,6 +942,23 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 summary = "{{ $labels.host }}: a CPU is stuck in the kernel, so a share of the router's traffic is dropped ({{ $value | printf \"%.0f\" }} lines in 15m). Read them: {job=\"syslog\", host=\"{{ $labels.host }}\"} |= \"stall\". On flint-sofia, sofia-stall-watchdog reboots it; reboot flint-london by hand. docs/architecture/networking.md, Sofia home router."
               }
             },
+            {
+              # AdGuard Home on the Sofia Flint answers household DNS (since
+              # 2026-12-26). When it misses 3 probes in a row (30 s),
+              # sofia-agh-watchdog turns it off, dnsmasq answers with public
+              # upstreams, and it logs "failover: ...". Household DNS keeps
+              # working without ad blocking or the per-device query log; the
+              # watchdog logs "failback: ..." once AGH answers again. While the
+              # failover lasts, a router apply also prints a WARNING. Tested
+              # 2026-12-26 by stopping AGH.
+              alert  = "FlintDnsFailover"
+              expr   = "sum by (host) (count_over_time({job=\"syslog\", host=\"flint-sofia\", app=\"sofia-agh-watchdog\"} |~ \"^failover: \" [15m])) > 0"
+              for    = "0s"
+              labels = { severity = "warning" }
+              annotations = {
+                summary = "{{ $labels.host }}: AdGuard Home stopped answering, so the watchdog handed household DNS to dnsmasq with public upstreams (no ad blocking, no per-device query log). Read: {job=\"syslog\", host=\"{{ $labels.host }}\", app=~\"AdGuardHome|sofia-agh-watchdog\"}. It turns AGH back on by itself once it answers. docs/architecture/dns.md, LAN Client."
+              }
+            },
           ]
         },
         {
@@ -881,6 +982,26 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "cloudflared losing edge/tunnel connections (>20/5m) — possible egress/WAN trouble"
                 description = "cloudflared edge-connection failures exceeded 20 in 5m (steady-state ~2/6h; the 2026-06-27 egress incident hit 37-85/5m). Pods usually stay Running so the replica-health alert is blind — this log canary is the early egress signal. Correlate with InternetEgressDown / EgressOnlyDivergence. Runbook: docs/runbooks/opnsense-egress.md."
+              }
+            },
+          ]
+        },
+        {
+          # Nextcloud's office start hook (stacks/nextcloud/office-hooks.sh)
+          # never stops the container, so Nextcloud keeps serving sync and
+          # calendars when it fails. It prints this line instead, and this rule
+          # is what notices it: until the next good start, Authentik sign-in or
+          # the Documents folders on the office hosts may be missing.
+          name = "Nextcloud office hosts"
+          rules = [
+            {
+              alert  = "NextcloudOfficeHooksFailed"
+              expr   = "sum(count_over_time({namespace=\"nextcloud\"} |= \"office-hooks: FAILED\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "Nextcloud office start hook failed"
+                description = "The Nextcloud container started without its office settings (user_oidc provider, Documents folders). The error is on the lines before 'office-hooks: FAILED' in the nextcloud pod log. The hook runs again on the next start. See docs/agents/service-notes.md, Nextcloud."
               }
             },
           ]
@@ -1027,33 +1148,6 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
-          # wa-bot (stacks/wa-bot, docs/runbooks/wa-bot.md). The bot used to post
-          # these to #alerts itself; since its egress lock (2026-10-21) it cannot
-          # reach Slack, so it logs each one as a line containing
-          # {"audit":true,"event":"alert","text":"wa-bot: ..."} and these rules
-          # carry the text to Alertmanager -> #alerts. The text holds the type
-          # and the numbers, and becomes the alert's `text` label.
-          #   quota:   "wa-bot: 800 of 1000 free-tier conversations used this
-          #            month." / "wa-bot: free-tier cap of 1000 ... reached ..."
-          # Approved by Viktor 2026-10-21. Any container in the namespace counts,
-          # which is how the route was tested (a TEST line pushed into Loki).
-          # WaBotPinLockout was removed the same day: Viktor dropped the bot's
-          # PIN, so its "wrong PINs" lockout line can no longer be logged.
-          name = "wa-bot"
-          rules = [
-            {
-              alert  = "WaBotFreeTierQuota"
-              expr   = "sum by (text) (count_over_time({namespace=\"wa-bot\"} |= `\"event\":\"alert\"` |= `free-tier` | regexp `\"text\":\"(?P<text>[^\"]*)\"` [15m])) > 0"
-              for    = "0m"
-              labels = { severity = "warning", lane = "event" }
-              annotations = {
-                summary     = "{{ $labels.text }}"
-                description = "wa-bot counts 24-hour conversation windows against Meta's free tier (1,000 a month, no payment method on the app). At 80% it warns; at the cap it stops replying until the next month. Runbook: docs/runbooks/wa-bot.md."
-              }
-            },
-          ]
-        },
-        {
           # Terminal Lobby API (terminal-api.viktorbarzin.me, stacks/terminal/
           # terminal_api.tf). Moved here from a Prometheus rule on Traefik's
           # 401 count on 2026-10-07, when the host's source-IP allowlist was
@@ -1079,17 +1173,13 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
-          # t3 session-auth + auto-upgrade health (devvm host scripts → journald →
-          # Loki). Backstops the gated-nightly t3 tracker: the dispatch logs every
-          # real-user pairing outcome (success endpoint + fallback) and the enforcer
-          # logs every rollback/freeze. These catch a bad nightly that broke pairing
-          # for real users between the tracker's own bump-time gate runs — the
-          # 2026-06-09 failure class (mint/bootstrap broke, all users on the pair
-          # prompt). Route: Loki ruler → Alertmanager → default #alerts Slack.
-          # Runbook: docs/runbooks/t3-version-bump.md.
-          # The T3AutoUpdate* identifier regex covers every t3-safe-restart.sh
-          # caller (t3-autoupdate, t3-migrate-idle, t3-watchdog) — rollback/freeze
-          # log lines are identical regardless of which timer triggered them.
+          # t3 session-auth + update health (devvm host scripts → journald and
+          # each user's T3 log → Loki). The dispatch logs every real-user pairing
+          # outcome (success endpoint + fallback); these catch a release that
+          # broke pairing for real users — the 2026-06-09 failure class
+          # (mint/bootstrap broke, all users on the pair prompt). Route: Loki
+          # ruler → Alertmanager → default #alerts Slack.
+          # Runbook: docs/runbooks/t3-user-service.md.
           name = "t3 Auth & Upgrades"
           rules = [
             {
@@ -1102,8 +1192,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "critical" }
               annotations = {
                 summary     = "t3 dispatch pairing is failing for real users (>3/10m)"
-                description = "t3-dispatch is failing to mint/exchange session cookies — users land on the t3 pair prompt instead of their workspace. Likely a bad t3 build broke the pairing API/schema (2026-06-09 class). Freeze the tracker (touch /etc/t3-autoupdate.freeze) and roll back per the runbook."
-                runbook     = "docs/runbooks/t3-version-bump.md"
+                description = "t3-dispatch is failing to mint/exchange session cookies — users land on the t3 pair prompt instead of their workspace. Likely a bad t3 release broke the pairing API/schema (2026-06-09 class). Stop t3-update.timer so no other user takes the release, and move the affected users back with `t3 update --allow-downgrade <version>` per the runbook."
+                runbook     = "docs/runbooks/t3-user-service.md"
               }
             },
             {
@@ -1118,65 +1208,12 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               annotations = {
                 summary     = "t3 dispatch is using the FALLBACK pairing endpoint — t3 moved the pairing API"
                 description = "A t3 build is pairing via the legacy /api/auth/bootstrap because the preferred /api/auth/browser-session 404s. Still works via fallback, but add the new endpoint to pairEndpoints in scripts/t3-dispatch/main.go before a future build drops the legacy one."
-                runbook     = "docs/runbooks/t3-version-bump.md"
+                runbook     = "docs/runbooks/t3-drop-attribution.md"
               }
             },
             {
-              # The enforcer's health-check failed a build and auto-rolled-back the
-              # binary. The gate worked — but a bad nightly shipped, so you should know.
-              # Window widened 15m -> 12h: this is an event-count alert with
-              # `for: 0m`, so each rollback fired then resolved 15m later when
-              # the lookback emptied, and the next nightly retry fired it again.
-              # Measured 2026-08-10: 7 fire/resolve pairs in 7 days = 14 Slack
-              # posts, every firing duration 15-20m. A 12h window keeps one
-              # alert per nightly cycle instead of one per rollback event.
-              # unit=~ (this and the next two rules, 2026-11-11): only runs
-              # inside the t3 systemd units count. A scratch run typed in a
-              # shell on the live box logged "rolling back" and "ROLLBACK
-              # FAILED" into this journal, paged, and held this alert for 12h
-              # over the next real bump. Every in-unit line also arrives as
-              # the unit's stdout, which always carries the unit label.
-              # Scratch runs: see "Scratch runs" in docs/runbooks/t3-version-bump.md.
-              alert  = "T3AutoUpdateRolledBack"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"rolling back|rolled back\" [12h])) > 0"
-              for    = "0m"
-              labels = { severity = "warning" }
-              annotations = {
-                summary     = "t3 auto-update rolled back a bad build (gate worked)"
-                description = "The t3 enforcer installed a new build, its pairing health-check failed, and it auto-rolled-back. Investigate the bad build before the next cycle retries it; pin T3_PIN to a known-good if it recurs."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # Rollback itself failed (npm couldn't reinstall the previous build):
-              # the box may be left on a broken t3. Manual fix needed.
-              alert  = "T3AutoUpdateRollbackFailed"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"ROLLBACK FAILED\" [15m])) > 0"
-              for    = "0m"
-              labels = { severity = "critical" }
-              annotations = {
-                summary     = "t3 auto-update rollback FAILED — t3 may be broken on the devvm"
-                description = "The enforcer detected a bad build but could not reinstall the previous version. t3 may be broken for all users. Fix manually per the runbook (set T3_PIN to last-good, npm i -g, restore state if migrated)."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # The tracker refused to advance (pre-run auth gate tripped, or the
-              # /etc/t3-autoupdate.freeze switch is set). Surfaces a stuck-on-purpose
-              # tracker so it isn't silently frozen forever.
-              alert  = "T3AutoUpdateFrozen"
-              expr   = "sum(count_over_time({job=\"devvm-journal\", identifier=~\"t3-autoupdate|t3-migrate-idle|t3-watchdog\", unit=~\"(agent-update|t3-autoupdate|t3-migrate-idle|t3-watchdog)[.]service\"} |~ \"FROZEN\" [25h])) > 0"
-              for    = "0m"
-              labels = { severity = "warning" }
-              annotations = {
-                summary     = "t3 auto-update is FROZEN (not tracking nightly)"
-                description = "The t3 tracker froze — either the pre-run pairing gate tripped or /etc/t3-autoupdate.freeze is set. t3 is held at the last-good pin and is NOT picking up new builds until cleared. Confirm pairing is healthy, then remove the freeze."
-                runbook     = "docs/runbooks/t3-version-bump.md"
-              }
-            },
-            {
-              # The wedge watchdog detected a dead/unresponsive t3-serve listener
-              # and safe-restarted it (2026-07-08 class: OOMPolicy=continue keeps
+              # The wedge watchdog detected a dead/unresponsive T3 server listener
+              # and restarted it (2026-07-08 class: OOMPolicy=continue keeps
               # the main proc alive but it drops its listener after a cgroup OOM).
               # Self-healed — skim why it wedged (cgroup OOM is the usual suspect).
               alert  = "T3WatchdogRestarted"
@@ -1184,8 +1221,8 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               for    = "0m"
               labels = { severity = "warning" }
               annotations = {
-                summary     = "t3-watchdog auto-restarted a wedged t3-serve instance"
-                description = "A t3-serve instance stopped answering its local port while its unit stayed active; the watchdog safe-restarted it and pairing verified. Self-healed. Check the devvm journal (identifier=t3-watchdog) for which user and the failure reason."
+                summary     = "t3-watchdog auto-restarted a wedged T3 server"
+                description = "A user's T3 server (t3code.service) stopped answering its local port while its unit stayed active; the watchdog restarted it. Self-healed. Check the devvm journal (identifier=t3-watchdog) for which user and the failure reason."
                 runbook     = "docs/runbooks/t3-watchdog.md"
               }
             },
@@ -1198,9 +1235,42 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               for    = "0m"
               labels = { severity = "critical" }
               annotations = {
-                summary     = "t3-watchdog EXHAUSTED — a t3-serve instance keeps wedging and stays down"
-                description = "The watchdog restarted the same t3-serve instance to its flap cap within the window and it is still failing probes, so it stood down. Investigate: cgroup OOM kills (journalctl -k), state.sqlite size, the running build; restart manually once the cause is addressed."
+                summary     = "t3-watchdog EXHAUSTED — a T3 server keeps wedging and stays down"
+                description = "The watchdog restarted the same user's T3 server to its flap cap within the window and it is still failing probes, so it stood down. Investigate: cgroup OOM kills (journalctl -k), state.sqlite size, the running build; restart manually once the cause is addressed."
                 runbook     = "docs/runbooks/t3-watchdog.md"
+              }
+            },
+            {
+              # The T3 user service (docs/architecture/t3-user-service.md):
+              # upstream's launcher trial-started a new release, the trial
+              # failed, and it restored the pre-update database and went back
+              # to the previous release. Self-healed, but that release is bad
+              # for this user and t3-update will try it again next run.
+              # Source: each user's ~/.t3/userdata/logs/boot-service.log
+              # (promtail job t3-user-service).
+              alert  = "T3LauncherRolledBack"
+              expr   = "sum by (user) (count_over_time({job=\"devvm-t3\"} |= \"[service-launcher] Update failed\" [30m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "T3 for {{ $labels.user }} rolled back a failed update"
+                description = "T3's launcher started a new release for {{ $labels.user }}, the release failed its trial start, and the launcher restored the database copy it took before the update and went back to the previous release. {{ $labels.user }}'s T3 runs, on the old release. Read why: homelab logs query '{job=\"devvm-t3\", user=\"{{ $labels.user }}\"} |= \"service-launcher\"' --since 1h. The kept database copy is in ~/.t3/runtime/db-backup/<id>.retained until the next update."
+                runbook     = "docs/runbooks/t3-user-service.md"
+              }
+            },
+            {
+              # t3-update logs behind=<n> for every user every 15 minutes: the
+              # stable releases newer than the one that user's T3 runs. Above 1
+              # for a whole day means updates keep failing or keep rolling back,
+              # since a busy user is forced after 24 h.
+              alert  = "T3ServerBehind"
+              expr   = "min by (user) (min_over_time({job=\"devvm-journal\", identifier=\"t3-update\"} |= \" behind=\" | regexp \"user=(?P<user>\\\\S+) .* behind=(?P<behind>\\\\d+)\" | unwrap behind [24h])) > 1"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "T3 for {{ $labels.user }} has been more than one release behind for 24 h"
+                description = "t3-update has seen {{ $labels.user }}'s T3 at least two stable releases behind on every run for a day. Read its decisions: homelab logs query '{job=\"devvm-journal\", identifier=\"t3-update\"} |= \"user={{ $labels.user }}\"' --since 24h. result=failed lines carry the output of `t3 update`; T3LauncherRolledBack fires when the new release failed its trial."
+                runbook     = "docs/runbooks/t3-user-service.md"
               }
             },
             {
@@ -1240,13 +1310,36 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # The host is never quiet: 653 lines in five minutes measured
               # 2026-09-15, driven by snoopy execve logging, the fan-control
               # loop and a nut-driver restart loop. 30m of silence is dead.
+              #
+              # Since 2026-12-26 (spec 008) the journal is on disk again and
+              # snoopy's lines come from promtail's file job, not the journal,
+              # under the same job label. identifier!="snoopy" keeps this
+              # alert on the journal itself: otherwise snoopy's file would keep
+              # the selector alive while the journal shipped nothing. The
+              # journal without snoopy is about 5,700 lines an hour.
               alert  = "PveJournalSilent"
-              expr   = "absent_over_time({job=\"pve-journal\"}[30m]) == 1"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier!=\"snoopy\"}[30m]) == 1"
               for    = "15m"
               labels = { severity = "critical" }
               annotations = {
                 summary     = "PVE host journal has stopped reaching Loki"
-                description = "No {job=\"pve-journal\"} lines for >45m, so the host's journal, its sshd auth feed and the snoopy command audit are all blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by .woodpecker/pve-scripts-sync.yml. journald is Storage=volatile here, so the journal lives in /run/log/journal and the promtail journal block must leave path UNSET, which follows both locations."
+                description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the promtail journal block must leave path UNSET, which follows both /run/log/journal and /var/log/journal; promtail needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through promtail's snoopy job."
+              }
+            },
+            {
+              # Sibling of PveJournalSilent for snoopy's file (spec 008,
+              # 2026-12-26). The file path has its own ways to break: no
+              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or promtail's
+              # snoopy job. Silence here is never real quiet: snoopy-rotate.timer
+              # alone runs logrotate every 5 min, and the fan-control loop
+              # makes about 700 lines a minute (measured 2026-12-26).
+              alert  = "PveSnoopySilent"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier=\"snoopy\"}[30m]) == 1"
+              for    = "15m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "PVE host command audit (snoopy) has stopped reaching Loki"
+                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status promtail and its snoopy job. Sources: scripts/pve-snoopy.ini and scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml."
               }
             },
             {
@@ -1282,10 +1375,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
-              # The Codex budget gate (specs/001-codex-budget) refuses every
-              # Borrower prompt once its last Reading is 30 min old, so a dead
-              # reader looks to Viktor and emo like Codex being refused for no
-              # reason. The reader timer runs every 30 min and prints
+              # The Codex usage Readings (specs/001-codex-budget) are the
+              # history behind `homelab codex budget` and the burndown; a dead
+              # reader leaves gaps. The reader timer runs every 30 min and prints
               # "reading: ..." on success; 2h without one covers a stopped timer,
               # an expired shared sign-in (it prints "skipped: ...") and a Stop
               # (which also files its own issue).
@@ -1295,8 +1387,54 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "warning" }
               annotations = {
                 summary     = "Codex budget reader has taken no Reading for 2h"
-                description = "codex-budget-read.service on the devvm has not logged a successful Reading in 2h, so the Codex budget gate refuses Borrower prompts. On the devvm: homelab codex budget; journalctl -u codex-budget-read.service; systemctl list-timers codex-budget-read.timer. After a 401/403/429 Stop, fix the cause and run homelab codex budget --clear-stop."
+                description = "codex-budget-read.service on the devvm has not logged a successful Reading in 2h, so the Codex usage history has a gap. On the devvm: homelab codex budget; journalctl -u codex-budget-read.service; systemctl list-timers codex-budget-read.timer. After a 401/403/429 Stop, fix the cause and run homelab codex budget --clear-stop."
                 runbook     = "docs/architecture/codex-budget.md"
+              }
+            },
+          ]
+        },
+        {
+          # Agent pool Fallback proxy (specs/003-agent-pool, fallback.alert and
+          # fallback.canary). Each switched devvm user runs
+          # agent-pool-fallback@<user>.service, which sends their harnesses'
+          # requests to the Pool and goes direct to Anthropic only when the
+          # Pool cannot be reached. Design: docs/architecture/agent-pool.md,
+          # "Fallback proxy". info: the Pool path still works while either fires.
+          name = "Agent pool fallback (devvm)"
+          rules = [
+            {
+              # systemd writes "<unit>: Failed with result '<reason>'." once per
+              # failed run, under unit="init.scope" (PID 1), not under the
+              # unit's own label; checked against live Loki on 2026-12-24.
+              # Restart=always brings the proxy back after 1 s, so 3 in 10m is
+              # a crash loop, not one bad exit. The pattern needs "@" right
+              # after "fallback", so the canary unit's own failures, which
+              # AgentPoolFallbackCanaryFailed covers, do not count here.
+              alert  = "AgentPoolFallbackUnitFailing"
+              expr   = "sum by (user) (count_over_time({job=\"devvm-journal\", unit=\"init.scope\"} |~ \"agent-pool-fallback@[a-zA-Z0-9_-]+[.]service: Failed with result\" | regexp \"agent-pool-fallback@(?P<user>[a-zA-Z0-9_-]+)[.]service\" [10m])) >= 3"
+              for    = "0m"
+              labels = { severity = "info" }
+              annotations = {
+                summary     = "The Fallback proxy of {{ $labels.user }} failed {{ $value }} times in 10m"
+                description = "agent-pool-fallback@{{ $labels.user }}.service keeps exiting. While it is down, that user's Claude Code, T3 and pi cannot connect, because they point at it. Why: homelab logs query '{job=\"devvm-journal\", unit=\"agent-pool-fallback@{{ $labels.user }}.service\"}' --since 1h, and on the devvm systemctl status agent-pool-fallback@{{ $labels.user }}. After 5 starts in 10m the unit stays failed and OnFailure runs the provisioner, which points the user at the Pool, with no fallback. To recover: fix the cause, then sudo systemctl reset-failed agent-pool-fallback@{{ $labels.user }} and sudo systemctl start t3-provision-users.service. The provisioner starts the unit and moves the user back to the proxy once /healthz answers and the listener is the user's own. A plain systemctl restart is refused until the reset or the end of the 10m, and it does not move the clients back."
+                runbook     = "docs/architecture/agent-pool.md"
+              }
+            },
+            {
+              # The daily canary sends one Haiku request with max_tokens 1 on
+              # the direct path (the user's setup-token to Anthropic), so a
+              # change on Anthropic's side to what a setup-token needs shows up
+              # before the Pool next fails. The timer runs once a day, so a 25h
+              # window keeps one failure firing until after the next day's
+              # run. A passing run by hand does not clear it early.
+              alert  = "AgentPoolFallbackCanaryFailed"
+              expr   = "sum by (unit) (count_over_time({job=\"devvm-journal\", unit=~\"agent-pool-fallback-canary@.+[.]service\"} |= \"canary FAILED\" [25h])) > 0"
+              for    = "0m"
+              labels = { severity = "info" }
+              annotations = {
+                summary     = "{{ $labels.unit }}: the Fallback proxy's direct path failed its daily canary"
+                description = "One request with the user's setup-token straight to Anthropic did not get 200, so if the Pool goes down now, that user's harnesses get an error instead of a direct answer. The Pool path is not affected. The line, with the status: homelab logs query '{job=\"devvm-journal\", unit=\"{{ $labels.unit }}\"} |= \"canary\"' --since 25h. A 401 or 403 means the setup-token in ~/.config/claude-auth-sync/claude-oauth.env is expired or revoked (docs/runbooks/claude-auth-renew-workstation.md). A 400 that names a header or the system prompt means Anthropic changed what a setup-token request needs: change scripts/workstation/agent_pool_fallback.py to match. Run it again as the user: sudo systemctl start {{ $labels.unit }}."
+                runbook     = "docs/architecture/agent-pool.md"
               }
             },
           ]
@@ -1567,9 +1705,15 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # fired every night from 2026-09-02 (the day the CronJob was applied).
             # Its Role is scoped to resource_names vault-0/1/2, so the exclusion
             # cannot hide an exec into any other pod in the namespace.
+            # Also excluded: Ivan's agent (ivanpetrov:ivanpetrov-agent) when
+            # RBAC refuses it (403). Ivan owns the tatkovagradina database and
+            # reads it through postgresql-lb (docs/agents/databases.md); his
+            # agent tried exec psql into dbaas four times on 2026-12-17..21 and
+            # each refusal fired this rule. An exec by it that succeeds, or one
+            # by any other actor, still fires.
             {
               alert  = "K8sExecIntoSensitiveNamespace"
-              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=\"create\" | objectRef_resource=\"pods\" | objectRef_subresource=\"exec\" | objectRef_namespace=~\"vault|kube-system|dbaas|cnpg-system\" | user_username!~\"^(me@viktorbarzin\\\\.me|system:serviceaccount:vault:vault-audit-rotate)$\" [5m])) > 0"
+              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=\"create\" | objectRef_resource=\"pods\" | objectRef_subresource=\"exec\" | objectRef_namespace=~\"vault|kube-system|dbaas|cnpg-system\" | user_username!~\"^(me@viktorbarzin\\\\.me|system:serviceaccount:vault:vault-audit-rotate)$\" | user_username!=\"system:serviceaccount:ivanpetrov:ivanpetrov-agent\" or responseStatus_code!=\"403\" [5m])) > 0"
               for    = "0m"
               labels = { severity = "warning", lane = "security" }
               annotations = {
@@ -1587,8 +1731,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # PVC — >5/60s on any busy CI window), and post-boot-reconcile
             # (reboot self-heal: restarts pods that missed Kyverno wait-for
             # injection on a cold boot — capped at 15/run), and the NVIDIA
-            # gpu-operator (deletes its ConfigMaps and pods while it reinstalls
-            # the driver after every GPU node reboot; 2026-10-24). A human (me@viktorbarzin.me /
+            # gpu-operator (deletes its ConfigMaps and pods after a GPU node
+            # reboot; 2026-10-24, when it also reinstalled the driver there; the
+            # driver is on the host since 2026-12-26). A human (me@viktorbarzin.me /
             # kubernetes-admin) or an app-namespace SA doing >5 deletes/60s still
             # fires.
             # chrome-broker deleting its OWN pool pods (chrome-worker-*) is also
@@ -1607,9 +1752,29 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # traefik, immich-api, anubis...) and fired this as critical every
             # weekly upgrade. The exclusion is the pair (actor AND pods), so the
             # SA deleting Secrets or ConfigMaps still fires.
+            # system:kube-scheduler deleting PODS is also excluded (2026-12-27):
+            # those deletes are preemption, the designed load-shedding step
+            # (nice-to-have, ci and guest pods make room for protected pods when a
+            # node leaves; see ClusterCannotTolerateNonGpuNodeLoss, which is the
+            # capacity alert for it). On 12-27 a manual drain of k8s-node5
+            # (10:20-10:40) made the scheduler preempt 6-25 pods/60s across ~30
+            # namespaces, all events reason=Preempted. Its per-minute peak went
+            # over 5 on 7 of the 14 days to 12-27 (6, 7, 16, 13, 11, 11, 25), so
+            # this fired as critical whenever a node drained or rebooted. The
+            # scheduler deletes nothing but pods; the pair (actor AND pods)
+            # keeps any other delete under that identity firing.
+            # Deletes answered 404 are not counted (2026-12-27): they removed
+            # nothing. When the weekly pg-restore-test cleanup deleted its
+            # throwaway Cluster on 12-27, the CNPG operator
+            # (cnpg-system:cnpg-cloudnative-pg) sent 13 deletes of
+            # pg-restore-test/cnpg-default-monitoring in 51s, 1 answered 200
+            # and 12 answered 404, and fired this as critical. That repeats on
+            # every weekly restore test. Without the 404s that minute counts 1.
+            # Every actor is still counted for a delete that succeeded (200),
+            # or one that was refused (403), which can be a probe.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | responseStatus_code!=\"404\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {
@@ -1703,6 +1868,23 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 runbook = "docs/runbooks/security-incident.md#s1-pve-sshd-auth-success-from-unexpected-ip"
               }
             },
+            # S2: any PVE login with the break-glass host's root key (Vault
+            # secret/breakglass pve_root_ssh_public_key, stacks/breakglass).
+            # Matched by key fingerprint, not source: the Sofia router SNATs
+            # tailnet traffic to 192.168.1.1, which S1 allowlists. The daily
+            # self-test logs in with a separate key forced to `true`
+            # (pve_selftest_ssh_public_key), so every hit here is a real use.
+            # Rotating the key means changing the fingerprint here.
+            {
+              alert  = "PVEsshLoginWithBreakglassHostKey"
+              expr   = "sum(count_over_time({job=\"sshd-pve\"} |= \"Accepted publickey\" |= \"SHA256:dqZuwwDu+bbhPHahu0QIy+tRS6PA/xZUf5SHESXIBmA\" [5m])) > 0"
+              for    = "0m"
+              labels = { severity = "critical", lane = "security" }
+              annotations = {
+                summary = "Root login on the Proxmox host with the break-glass host's key"
+                runbook = "docs/runbooks/breakglass-host.md#alerts"
+              }
+            },
           ]
         },
         {
@@ -1721,7 +1903,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # crowdsec-bouncer-plugin) runs under Yaegi, where Prometheus
               # counters are not cheaply available, so its decisions are
               # structured log lines and this is where they are alerted on.
-              # Liveness lives in prometheus_chart_values.tpl instead
+              # Liveness lives in alert_rules/infrastructure-health.yaml instead
               # (CrowdSecL7BouncerNotPolling, off LAPI's per-bouncer counter).
               #
               # Fail-open means a LAPI outage is NOT an availability incident —
@@ -2533,6 +2715,32 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
           ]
+        },
+        {
+          # The phone controls of every neko browser (proxy and chrome-service,
+          # modules/kubernetes/neko_web/files/touchpad.js) hook into neko's
+          # stock web client by its test ids.
+          # Renovate's neko 3.1.4 -> 3.2.0 bump (24 Dec 2026) replaced that
+          # client, the hooks found nothing, and phones fell back to neko's
+          # stock touch input for a day with no signal. The page now reports
+          # "no-player" through the browser pod's input-helper log when it
+          # has not found the player 30 s after loading on a touch device.
+          # The player renders before the connection, so a slow or failed
+          # connection does not trip this. It fires only when someone opens
+          # a browser on a phone or tablet.
+          name = "neko browser phone controls"
+          rules = [
+            {
+              alert  = "ProxyPhoneControlsDetached"
+              expr   = "sum by (namespace) (count_over_time({namespace=~\"proxy|chrome-service\", container=\"input-helper\"} |= `\"ev\":\"no-player\"` [1h])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "A neko browser's phone controls did not attach to neko's page ({{ $labels.namespace }})"
+                description = "A phone opened a neko browser in {{ $labels.namespace }} and touchpad.js found no [data-testid=player] textarea, so taps move the remote pointer to the finger again. Usually a neko image upgrade changed its web client. Compare the client source of the running image (local.neko_image in stacks/proxy/main.tf or stacks/chrome-service/main.tf) with the hooks in modules/kubernetes/neko_web/files/touchpad.js (attach, owns, wheel) and touchpad.css, port them, apply both stacks and restart the browsers. Events: {namespace=\"{{ $labels.namespace }}\", container=\"input-helper\"} |= \"kind\\\":\\\"client\"."
+              }
+            },
+          ]
         }
       ]
     })
@@ -2551,8 +2759,11 @@ resource "kubernetes_config_map" "grafana_loki_datasource" {
     "loki-datasource.yaml" = yamlencode({
       apiVersion = 1
       datasources = [{
-        name      = "Loki"
-        type      = "loki"
+        name = "Loki"
+        type = "loki"
+        # The uid Grafana derived from the name; dashboards refer to it, so
+        # it is fixed here rather than left to a database.
+        uid       = "P8E80F9AEF21F6940"
         access    = "proxy"
         url       = "http://loki.monitoring.svc.cluster.local:3100"
         isDefault = false

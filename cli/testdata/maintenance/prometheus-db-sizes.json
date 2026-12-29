@@ -1,0 +1,9 @@
+{"status":"success","data":{"resultType":"vector","result":[
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"authentik"},"value":[1766448000.123,"415236096"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"tatkovagradina"},"value":[1766448000.123,"25165824"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"listmonk"},"value":[1766448000.123,"9437184"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"orders"},"value":[1766448000.123,"1073741824"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"ledger"},"value":[1766448000.123,"8388608"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"bigdata"},"value":[1766448000.123,"2147483648"]},
+{"metric":{"__name__":"cnpg_pg_database_size_bytes","cnpg_cluster":"pg-cluster-v18","cnpg_role":"primary","datname":"postgres"},"value":[1766448000.123,"7741955"]}
+]}}

@@ -597,7 +597,7 @@ func TestFleetHelpDoesNothing(t *testing.T) {
 	_, _ = io.WriteString(&b, fleetHelp())
 	for _, s := range []string{"fleet add", "fleet list", "fleet remove", "--profile", "--expires-days", "--yes",
 		"--no-vaultwarden", "fleet status", "fleet run", "fleet reset", "fleet golden save", "fleet tunnel rotate", "--domain", "--host-prefix",
-		"fleet domain list", "fleet domain default", "fleet domain set", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
+		"fleet domain list", "fleet domain default", "fleet domain set", "fleet mirror", "--check", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
 		if !strings.Contains(b.String(), s) {
 			t.Errorf("help lacks %q", s)
 		}

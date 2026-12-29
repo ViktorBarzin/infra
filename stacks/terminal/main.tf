@@ -29,7 +29,8 @@ resource "kubernetes_namespace" "terminal" {
     name = "terminal"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {

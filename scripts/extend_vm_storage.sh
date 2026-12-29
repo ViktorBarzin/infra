@@ -5,7 +5,7 @@
 # boots the VM, expands the filesystem, and uncordons the node.
 #
 # Usage: ./scripts/extend_vm_storage.sh <node-name> <size-increment>
-# Example: ./scripts/extend_vm_storage.sh k8s-node2 +64G
+# Example: ./scripts/extend_vm_storage.sh k8s-node1 +64G
 
 # --- Constants ---
 PROXMOX_HOST="root@192.168.1.127"
@@ -31,9 +31,6 @@ error() { echo -e "${RED}[ERROR]${NC} $*"; }
 declare -A NODE_VMID=(
     [k8s-master]=200
     [k8s-node1]=201
-    [k8s-node2]=202
-    [k8s-node3]=203
-    [k8s-node4]=204
 )
 
 # --- Cleanup trap ---
@@ -60,7 +57,7 @@ usage() {
     echo "  size-increment  Disk size increase, e.g. +64G, +128G"
     echo ""
     echo "Example:"
-    echo "  $0 k8s-node2 +64G"
+    echo "  $0 k8s-node1 +64G"
     exit 1
 }
 

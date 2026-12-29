@@ -1,82 +1,13 @@
+# The driver is on the host since 2026-12-26: playbooks/k8s-node-tuning.yml,
+# play "Kubernetes GPU node host driver", installs the pinned 595 -server
+# packages on k8s-node1 and DKMS builds the open module once per kernel. The
+# operator's driver container used to install it at every boot (16 min on
+# the 2026-12-26 power cycle). The toolkit stays operator-managed and uses
+# the host driver at /. Rollback: restore the previous `driver:` block from
+# git (595.91.07, OnDelete, startupProbe 300, manager drain env), apply, and
+# reboot k8s-node1.
 driver:
-  enabled: true
-  # repository: nvcr.io/nvidia/driver
-  # choose a driver version compatible with your GPU + CUDA 12.x (example)
-  # NVIDIA GPU driver - https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/platform-support.html#known-issue
-  # https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/
-  # 13.x >= 580
-  # 12.x >= 525, <580
-  # 11.x >= 450, <525
-  #
-  # Delete the cluster policy before each change
-  # version: "575.57.08" # CUDA 12.9
-  #
-  # 2026-05-17: tried bumping to 580.x with kernelModuleType=open but
-  # NVIDIA has NOT published any nvcr.io/nvidia/driver:*-ubuntu26.04
-  # images yet (skopeo list-tags shows 0 ubuntu26.04 tags vs 779 for
-  # ubuntu22.04 and 206 for ubuntu24.04). Chart v26.3.1's operator
-  # auto-detects the host OS (k8s-node1 was upgraded to Ubuntu 26.04
-  # with kernel 7.0.0-15-generic) and picks `<version>-ubuntu26.04` —
-  # which then 404s on pull. Rolled back to chart v25.10.1 + this
-  # 570.195.03 pin, which uses the ubuntu24.04 image suffix. That
-  # image still can't compile against kernel 7.0.0 (apt sources are
-  # 24.04 noble, which doesn't ship linux-headers-7.0.0-15-generic),
-  # so the host kernel needs to be rolled back to 6.8.0-117-generic
-  # (still installed in /boot) before the driver can come up.
-  # See post-mortem 2026-05-17-gpu-driver-ubuntu2604-mismatch.md.
-  # 2026-10-12: 570 -> 580 LTSB (supported to 2028-06; CUDA 13.0). 570 is
-  # outside the gpu-operator v26.x matrix. The node reports Ubuntu 24.04 and
-  # kernel 6.8.0-117 (held), so the operator pulls 580.178.04-ubuntu24.04 and
-  # compiles the open kernel module against those headers, as 570 did.
-  # NVIDIA also publishes a precompiled 580-6.8.0-117-generic-ubuntu24.04.
-  # 2026-10-15: 580 LTSB -> 595 production branch (595.91.07, EOL 2027-03;
-  # CUDA 13). It is the default and recommended driver for gpu-operator
-  # v26.7.x. 610 and 615 are also in the v26.7.x matrix but are new feature
-  # branches with short support windows, so 595 is the newer branch to run.
-  # There is no precompiled 595 image for 6.8.0-117 (only 6.8.0-124 and
-  # later), so the open kernel module is compiled against the held kernel's
-  # headers, as with 580. Rollback: set this back to "580.178.04" and delete
-  # the driver pod (the DaemonSet is OnDelete).
-  version: "595.91.07"
-  upgradePolicy:
-    autoUpgrade: false
-
-  # 2026-05-17: bumped from the namespace LimitRange default of 128Mi.
-  # The driver-installer's `apt-get install linux-headers-<kernel>` step
-  # exceeded 128Mi and OOMKilled (exit 137) before producing any visible
-  # output beyond "Installing Linux kernel headers...". 2Gi limit gives
-  # the apt + module-compile phase enough headroom (peak observed ~1.4Gi
-  # while DKMS builds the kernel module).
-  resources:
-    requests:
-      cpu: "50m"
-      memory: "822Mi"
-    limits:
-      memory: "2Gi"
-
-  # 2026-05-25: extended startup probe from 120 to 300 failures.
-  # On k8s-node1 (6 vCPUs, 16Gi RAM, Ubuntu 24.04 + 6.8.0-117-generic),
-  # the full driver install sequence — apt install linux-headers (~2min) +
-  # gcc make -j16 kernel module compilation (~12min) + nvidia-installer
-  # file copy (~7min) = ~21min total, which exactly exhausted the default
-  # 120×10s=20min window (exit 137 = SIGKILL from startup probe).
-  # 300×10s = 50min gives 2.5× headroom on this hardware.
-  startupProbe:
-    failureThreshold: 300
-
-  # 2026-10-10: driver-manager v0.12.1 (chart v26.7.1) evicts GPU pods
-  # through the kubectl drain helper, which refuses any pod with an
-  # emptyDir unless this is true. With it false, a driver pod restart
-  # fails with "cannot delete Pods with local storage" (frigate,
-  # f1-stream, stremio use emptyDir) and the init container crashloops.
-  # The helper's local-storage check runs before its GPU-pod filter, so
-  # it also names non-GPU pods (vault-1, sealed-secrets) in the error;
-  # only pods that request nvidia.com/gpu are actually deleted.
-  # ENABLE_AUTO_DRAIN stays false, so the node is never fully drained.
-  manager:
-    env:
-      - name: DRAIN_DELETE_EMPTYDIR_DATA
-        value: "true"
+  enabled: false
 
 # GPU time-slicing: the device plugin reads `time-slicing-config` (the
 # kubernetes_config_map in main.tf) and advertises the T4 as 100
@@ -138,13 +69,3 @@ daemonsets:
       value: "true"
       effect: "NoSchedule"
 
-# Operator leader election. The default renew deadline is 10s, and the lease
-# client times out at half of it, so one slow etcd write (the WAL shares the
-# pve HDD sdc with every VM disk) makes the operator lose its lease and exit:
-# 62 restarts in the 3 days to 2026-10-19, most in the same seconds as the
-# other controllers. The chart passes this as --leader-lease-renew-deadline,
-# and the operator sets the lease duration to the deadline plus 5s. 45s
-# matches the controller-manager, scheduler and CNPG operator tuning.
-operator:
-  leaderElection:
-    renewDeadline: 45s

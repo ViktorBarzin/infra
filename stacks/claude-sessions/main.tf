@@ -7,15 +7,23 @@
 #
 #   devvm claude-sessions-ingest.timer --HTTPS--> ingest user (INSERT only)
 #   homelab claude-sessions sql/schema --HTTPS--> reader user (SELECT, limits)
-#   backup CronJob ------------------native-----> default (admin)
+#   backup CronJob ------------------native-----> default (admin, FREEZE)
 #   stacks/netsec Vector ------------HTTP-------> netsec_writer (INSERT netsec.*)
 #   homelab netsec sql --------------HTTPS------> netsec_reader (SELECT netsec.*)
 #   stacks/agent-pool collector -----HTTP-------> pool_writer (INSERT claude.pool_requests)
 #   Grafana (stacks/monitoring) -----HTTP-------> grafana_reader (SELECT claude.pool_requests)
+#   Langfuse (stacks/langfuse) ------HTTP+native-> langfuse (database langfuse only)
+#   dictionary netsec.devices_by_mac --HTTP-------> stacks/wifi /api/registry/macs.tsv
 #
-# The netsec database (network IDS data) shares this server but not its
-# backup: backup.sh saves DATABASE claude and the netsec *_hourly rollups; the raw
-# netsec tables stay off NFS and offsite (Viktor, 2026-11-11).
+# The netsec database (network IDS data) and the langfuse database (the
+# Session viewer, ADR-0057, spec 006) share this server and its backup:
+# snapshot.sh saves the databases claude, langfuse and netsec, raw netsec
+# tables included since 2026-12-26 (ADR-0063, amended 2026-12-27). Langfuse
+# creates and migrates its own tables; only the empty database is made here
+# (schema.sql).
+#
+# Transcript images are stored once, in claude.images; the view claude.lines
+# puts them back into each line (ADR-0063, schema.sql).
 #
 # Schema: files/schema.sql, run once by the image's initdb on an empty volume.
 # Later schema changes are applied by hand as the default user and copied into
@@ -36,11 +44,81 @@ resource "kubernetes_namespace" "claude_sessions" {
     name = local.namespace
     labels = {
       tier = local.tiers.aux
+      # The aux LimitRange caps a container at 4Gi; ClickHouse needs 6Gi since
+      # the Session viewer shares it (ADR-0057), so this namespace carries its
+      # own LimitRange below. The tier quota (limits 16Gi) still applies.
+      "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
+  }
+}
+
+# ClickHouse's bearer token for the device registry's GET
+# /api/registry/macs.tsv (stacks/wifi, logs.resolve-at-query), as the whole
+# Authorization header value: env WIFI_REGISTRY_AUTH, which the named
+# collection wifi_registry in files/config.xml reads. The dictionary
+# netsec.devices_by_mac (files/schema.sql) uses that collection, so the token
+# is in neither this public repo nor the DDL. Vault secret/wifi
+# registry_token_clickhouse, seeded by hand. The DDL is applied by hand as
+# default after this stack's apply restarts ClickHouse (header comment above).
+resource "kubernetes_manifest" "wifi_registry_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "wifi-registry"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "wifi-registry"
+        template = {
+          engineVersion = "v2"
+          data = {
+            WIFI_REGISTRY_AUTH = "Bearer {{ .registry_token_clickhouse }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "registry_token_clickhouse", remoteRef = { key = "wifi", property = "registry_token_clickhouse" } },
+      ]
+    }
+  }
+  depends_on = [kubernetes_namespace.claude_sessions]
+}
+
+# The aux tier's LimitRange with a 6Gi max instead of 4Gi.
+resource "kubernetes_limit_range" "claude_sessions" {
+  metadata {
+    name      = "claude-sessions-limits"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  spec {
+    limit {
+      type = "Container"
+      default = {
+        memory = "256Mi"
+      }
+      default_request = {
+        cpu    = "50m"
+        memory = "64Mi"
+      }
+      max = {
+        memory = "6Gi"
+      }
+    }
   }
 }
 
@@ -79,6 +157,23 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.claude_sessions]
 }
 
+# The langfuse ClickHouse user's password (users.xml, LANGFUSE_PASSWORD).
+# Generated, so nobody types it (ADR-0046): Vault
+# secret/generated/langfuse/clickhouse, key password. stacks/langfuse reads the
+# same path with its own ExternalSecret for CLICKHOUSE_PASSWORD. Bump
+# wo_version to rotate: Reloader restarts ClickHouse here (reloader auto) and
+# Langfuse there.
+module "langfuse_clickhouse" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/langfuse/clickhouse"
+  keys       = { password = { length = 48 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+    name      = "clickhouse-langfuse"
+  }
+}
+
 # Encrypted, and on the SAS pool where database engines live
 # (docs/agents/databases.md), not on sdc, which is shared with etcd.
 resource "kubernetes_persistent_volume_claim" "data" {
@@ -114,7 +209,7 @@ resource "kubernetes_persistent_volume_claim" "data" {
   }
 }
 
-# Backups land here (files/backup.sh). The directory must exist on the PVE
+# Backups land here (files/snapshot.sh). The directory must exist on the PVE
 # host first, owned by uid 101 (the clickhouse user):
 #   ssh root@192.168.1.127 'mkdir -p /srv/nfs/claude-sessions-backup && chown 101:101 /srv/nfs/claude-sessions-backup && chmod 750 /srv/nfs/claude-sessions-backup'
 # /srv/nfs is mirrored to sda and the Synology by nfs-mirror and offsite-sync.
@@ -136,7 +231,6 @@ resource "kubernetes_config_map" "clickhouse" {
     "config.xml" = file("${path.module}/files/config.xml")
     "users.xml"  = file("${path.module}/files/users.xml")
     "schema.sql" = file("${path.module}/files/schema.sql")
-    "backup.sh"  = file("${path.module}/files/backup.sh")
   }
 }
 
@@ -263,6 +357,31 @@ resource "kubernetes_deployment" "clickhouse" {
               }
             }
           }
+          # The Session viewer (stacks/langfuse, ADR-0057).
+          env {
+            name = "LANGFUSE_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = module.langfuse_clickhouse.secret_name
+                key  = "password"
+              }
+            }
+          }
+          # The device registry's bearer header for netsec.devices_by_mac
+          # (named collection wifi_registry in files/config.xml). Optional:
+          # without it the server still starts and only that dictionary fails
+          # to load (checked on 26.11.22.26), so a missing Vault key never
+          # takes the Session store down.
+          env {
+            name = "WIFI_REGISTRY_AUTH"
+            value_from {
+              secret_key_ref {
+                name     = "wifi-registry"
+                key      = "WIFI_REGISTRY_AUTH"
+                optional = true
+              }
+            }
+          }
           port {
             name           = "http"
             container_port = 8123
@@ -304,9 +423,12 @@ resource "kubernetes_deployment" "clickhouse" {
             mount_path = "/etc/clickhouse-server/config.d/claude.xml"
             sub_path   = "config.xml"
           }
+          # zz- so it merges after the entrypoint's users.d/default-user.xml,
+          # which removes and remakes the default user: the default block in
+          # users.xml (named_collection_control) must land on the remade user.
           volume_mount {
             name       = "config"
-            mount_path = "/etc/clickhouse-server/users.d/claude-users.xml"
+            mount_path = "/etc/clickhouse-server/users.d/zz-claude-users.xml"
             sub_path   = "users.xml"
           }
           volume_mount {
@@ -318,13 +440,16 @@ resource "kubernetes_deployment" "clickhouse" {
             name       = "backups"
             mount_path = "/backups"
           }
+          # 4Gi limit and 1Gi request until 2026-12-23; raised when Langfuse
+          # moved onto this server (ADR-0057). max_server_memory_usage in
+          # config.xml stays below the limit.
           resources {
             requests = {
               cpu    = "250m"
-              memory = "1Gi"
+              memory = "2Gi"
             }
             limits = {
-              memory = "4Gi"
+              memory = "6Gi"
             }
           }
         }
@@ -351,7 +476,8 @@ resource "kubernetes_deployment" "clickhouse" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -407,19 +533,15 @@ module "ingress" {
   # Ingest bursts several 8 MB inserts in a row; the default limit is sized
   # for browsers.
   skip_default_rate_limit = true
-  # ClickHouse answers many query errors (bad SQL, illegal aggregation) with
-  # HTTP 500 and the reason in the body. The shared error-pages middleware
-  # replaced that body with a generic HTML page, so an agent writing SQL never
-  # saw what was wrong.
-  skip_error_pages = true
   extra_annotations = {
     "gethomepage.dev/description" = "ClickHouse store of every Claude Code session (LAN only)"
     "gethomepage.dev/icon"        = "clickhouse.png"
   }
 }
 
-# Nightly native BACKUP to NFS: weekly full (Sunday) plus daily incrementals.
-# Runs as uid 101 so it can prune the directories the server writes.
+# Nightly snapshot to NFS with Altinity clickhouse-backup (files/snapshot.sh,
+# ADR-0063 amended 2026-12-27): one tar per data part, a hard link to the night
+# before when the part did not change; each snapshot kept 35 days on its own.
 resource "kubernetes_cron_job_v1" "backup" {
   metadata {
     name      = "clickhouse-backup"
@@ -450,18 +572,45 @@ resource "kubernetes_cron_job_v1" "backup" {
           metadata {}
           spec {
             restart_policy = "Never"
+            # The Service "clickhouse" would put CLICKHOUSE_PORT=tcp://...:8123
+            # into the environment, which clickhouse-backup reads as its port.
+            enable_service_links = false
+            # clickhouse-backup must see the server's own files: same node,
+            # same volume. The volume is ReadWriteOnce, which allows a second
+            # pod on the node that has it.
+            affinity {
+              pod_affinity {
+                required_during_scheduling_ignored_during_execution {
+                  label_selector {
+                    match_labels = {
+                      app = "clickhouse"
+                    }
+                  }
+                  topology_key = "kubernetes.io/hostname"
+                }
+              }
+            }
             security_context {
               run_as_user  = 101
               run_as_group = 101
             }
             container {
-              name = "backup"
-              # Must match the server tag: clickhouse-client of the same release.
-              image   = "clickhouse/clickhouse-server:26.11.22.26"
-              command = ["/bin/bash", "/scripts/backup.sh"]
+              name = "snapshot"
+              # The -full image has rsync, GNU tar, perl, wget and
+              # clickhouse-client beside clickhouse-backup.
+              image   = "docker.io/altinity/clickhouse-backup-full:2.8.5@sha256:caa31c6767e68538335f4d644a3bd65829ca186bb8be94c352cfa798b17eddc8"
+              command = ["/bin/bash", "/scripts/snapshot.sh"]
               env {
-                name  = "CH_HOST"
+                name  = "CLICKHOUSE_HOST"
                 value = "${kubernetes_service.clickhouse.metadata[0].name}.${local.namespace}.svc.cluster.local"
+              }
+              env {
+                name  = "CLICKHOUSE_PORT"
+                value = "9000"
+              }
+              env {
+                name  = "CLICKHOUSE_USERNAME"
+                value = "default"
               }
               env {
                 name  = "PUSHGATEWAY"
@@ -482,12 +631,16 @@ resource "kubernetes_cron_job_v1" "backup" {
                   memory = "128Mi"
                 }
                 limits = {
-                  memory = "512Mi"
+                  memory = "1Gi"
                 }
               }
               volume_mount {
                 name       = "scripts"
                 mount_path = "/scripts"
+              }
+              volume_mount {
+                name       = "data"
+                mount_path = "/var/lib/clickhouse"
               }
               volume_mount {
                 name       = "backups"
@@ -497,11 +650,13 @@ resource "kubernetes_cron_job_v1" "backup" {
             volume {
               name = "scripts"
               config_map {
-                name = kubernetes_config_map.clickhouse.metadata[0].name
-                items {
-                  key  = "backup.sh"
-                  path = "backup.sh"
-                }
+                name = kubernetes_config_map.snapshot.metadata[0].name
+              }
+            }
+            volume {
+              name = "data"
+              persistent_volume_claim {
+                claim_name = kubernetes_persistent_volume_claim.data.metadata[0].name
               }
             }
             volume {
@@ -518,5 +673,18 @@ resource "kubernetes_cron_job_v1" "backup" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# The snapshot script lives in its own ConfigMap: clickhouse-config has
+# reloader auto through the Deployment, so a change to a script there restarts
+# ClickHouse and kills a running backup.
+resource "kubernetes_config_map" "snapshot" {
+  metadata {
+    name      = "clickhouse-snapshot"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  data = {
+    "snapshot.sh" = file("${path.module}/files/snapshot.sh")
   }
 }

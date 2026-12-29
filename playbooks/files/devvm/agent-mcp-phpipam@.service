@@ -1,0 +1,49 @@
+# One phpIPAM MCP server (phpipam-mcp-server) per devvm user, shared by all
+# of that user's Claude, Codex and Pi sessions over streamable HTTP on
+# 127.0.0.1. Until 2026-12-28 each session started its own stdio copy
+# (~58 MB each, 13 at once for wizard). Instance = OS user. Managed by
+# playbooks/devvm.yml (section "Shared MCP servers"), which also enables it.
+#
+# Two environment files, read in this order, so the second wins:
+#   /home/%i/.config/agents/mcp/phpipam.env  PHPIPAM_URL, PHPIPAM_APP_ID,
+#     PHPIPAM_APP_CODE, mode 600, restored from Vault
+#     secret/workstation/<user>/files
+#   /etc/agent-mcp/phpipam-%i.env  PHPIPAM_MCP_PORT and PHPIPAM_URL
+#     (https://phpipam-api.viktorbarzin.me, the API host without Authentik),
+#     pinned by the playbook; nftables admits only %i to that port.
+# phpIPAM app PHPIPAM_APP_ID (claude) is in ssl_code mode, kept so by
+# phpipam-import (stacks/phpipam, ensure_agent_app; infra#366).
+# The package's own entry point runs stdio only; its FastMCP (mcp 1.14) runs
+# streamable HTTP on 127.0.0.1 by default and rejects a foreign Host header.
+# The constructor's port argument beats FASTMCP_PORT, so the port is set on
+# the settings object before run().
+[Unit]
+Description=Shared phpIPAM MCP server of %i
+After=network-online.target
+Wants=network-online.target
+# Absent on a box whose credentials are not restored yet; t3-provision-users
+# starts the unit once they are.
+ConditionPathExists=/home/%i/.config/agents/mcp/phpipam.env
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+Environment=HOME=/home/%i
+WorkingDirectory=/home/%i
+EnvironmentFile=/home/%i/.config/agents/mcp/phpipam.env
+EnvironmentFile=/etc/agent-mcp/phpipam-%i.env
+ExecStart=/home/%i/.local/share/phpipam-mcp/bin/python3 -c "import os; from phpipam_mcp_server.server import mcp; mcp.settings.host = '127.0.0.1'; mcp.settings.port = int(os.environ['PHPIPAM_MCP_PORT']); mcp.run('streamable-http')"
+Restart=on-failure
+RestartSec=10
+Nice=10
+IOWeight=50
+CPUWeight=50
+MemoryHigh=192M
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

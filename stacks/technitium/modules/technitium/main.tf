@@ -7,7 +7,8 @@ resource "kubernetes_namespace" "technitium" {
   metadata {
     name = "technitium"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
     # stale cache error when trying to resolve
     # labels = {
@@ -222,8 +223,8 @@ resource "kubernetes_persistent_volume_claim" "primary_config_encrypted" {
 # SCHEDULER ENTIRELY, so the pod ignored the nvidia.com/gpu=true:NoSchedule taint
 # that reserves k8s-node1 for GPU work — a NoSchedule taint is a scheduler
 # predicate, and the kubelet does not enforce it. The primary therefore sat on
-# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (1.2M priority
-# vs this pod's tier-0-core 1.0M). Re-adding a pin here would reintroduce both.
+# the GPU node holding ~1 GiB, preemptable by any gpu-workload pod (then 1.2M
+# priority vs this pod's 1.0M). Re-adding a pin here would reintroduce both.
 resource "kubernetes_deployment" "technitium" {
   # resource "kubernetes_daemonset" "technitium" {
   metadata {
@@ -337,6 +338,7 @@ resource "kubernetes_deployment" "technitium" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
     ]
   }
@@ -697,7 +699,12 @@ resource "kubernetes_config_map" "grafana_technitium_datasource" {
         database = "technitium"
         user     = "technitium"
         uid      = "technitium-pg"
+        # Grafana 11.2+ reads the database name from jsonData.database and
+        # ignores the top-level field. The old row in Grafana's MySQL database
+        # carried it from a hand fix, so the dashboard broke ("no default
+        # database") when Grafana started on an empty database (2026-12-26).
         jsonData = {
+          database        = "technitium"
           sslmode         = "disable"
           postgresVersion = 1600
           timescaledb     = false
@@ -786,7 +793,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
@@ -862,7 +869,16 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 # the ~600 MiB peak working set, and still holds ~2 h of normal
                 # traffic (100-400 queries a minute) through a Postgres outage.
                 # A flood beyond it drops log rows, not DNS answers.
-                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":90,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                # maxLogDays=1 (90 until ADR-0062, 14 until 2026-12-27):
+                # netsec-technitium copies every row into ClickHouse
+                # netsec.technitium within 15 minutes, which keeps them 365 days,
+                # and the Grafana dashboard reads the last 24 hours, so Postgres
+                # holds one day. At 14 days dns_logs was 18 GB, 40% of the CNPG
+                # cluster and of every base backup. The app deletes with one
+                # DELETE under Npgsql's 30 s default timeout, so lowering this
+                # with a large backlog needs the old rows trimmed by hand first.
+                # dns_logs is also UNLOGGED (container dns-logs-unlogged below).
+                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":1,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
                 curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$$PG_CONFIG"
                 echo "PG logging configured on primary"
 
@@ -898,8 +914,9 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 #     pruned: 112 daily files / 4.3 GB had accumulated.
                 #   logQueries=false — the primary was writing EVERY query to the
                 #     daily file (~223 MB/day) on top of the PG query log. That
-                #     duplication was the actual volume driver; PG (dns_logs, 90-day
-                #     retention) is the query-log system of record. Secondary and
+                #     duplication was the actual volume driver; PG (dns_logs, 14
+                #     days) and its ClickHouse copy (netsec.technitium, 365 days,
+                #     ADR-0062) are the query log. Secondary and
                 #     tertiary already had it off. Server events (startup, zone
                 #     loads, errors) are governed by enableLogging and are retained.
                 for INST in http://technitium-web:5380 http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do
@@ -938,6 +955,51 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
               EOT
               ]
             }
+            # dns_logs is UNLOGGED (2026-12-27,
+            # docs/plans/2026-12-27-postgres-wal-reduction.md): it writes no
+            # WAL, so it is not in the WAL archive, the base backups or the
+            # replicas, and a crash or failover empties it. ClickHouse
+            # netsec.technitium is the query log of record; a failover loses at
+            # most the 15 minutes not yet copied. Its id sequence is detached and
+            # stays logged, so dlid keeps rising after a failover and the
+            # copy's dlid cursor never goes back. The app creates the table
+            # logged on a new or restored database; this sets it back within
+            # 6 hours. An unlogged table is left alone.
+            container {
+              name  = "dns-logs-unlogged"
+              image = "postgres:19.0-alpine"
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "64Mi"
+                }
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "technitium-db-creds"
+                    key  = "db_password"
+                  }
+                }
+              }
+              command = ["sh", "-c", <<-EOT
+                set -eu
+                q() { psql -h ${var.postgresql_host} -U technitium -d technitium -v ON_ERROR_STOP=1 -Atc "$$1"; }
+                p=$$(q "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.dns_logs')")
+                if [ "$$p" = "p" ]; then
+                  q "ALTER SEQUENCE IF EXISTS public.dns_logs_dlid_seq OWNED BY NONE"
+                  q "ALTER TABLE public.dns_logs SET UNLOGGED"
+                  echo "dns_logs set UNLOGGED"
+                else
+                  echo "dns_logs persistence: $${p:-missing}"
+                fi
+              EOT
+              ]
+            }
             restart_policy = "OnFailure"
           }
         }
@@ -968,7 +1030,7 @@ resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
@@ -1049,7 +1111,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
           spec {
             container {
               name  = "sync"
-              image = "curlimages/curl:latest"
+              image = "curlimages/curl:8.24.0"
               resources {
                 requests = {
                   cpu    = "10m"
@@ -1088,7 +1150,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
 
                 # 2. Stub zone for emrsn.org corporate domains
                 # Returns NXDOMAIN immediately instead of forwarding to Cloudflare upstream
-                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary" || true
+                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary&catalog=${local.catalog_zone}" || true
                 curl -sf "http://technitium-web:5380/api/zones/options/set?token=$$TOKEN&zone=emrsn.org&zoneTransfer=Allow" || true
                 echo "emrsn.org stub zone configured"
 
@@ -1101,132 +1163,5 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
         }
       }
     }
-  }
-}
-
-
-# ServiceAccount + RBAC for technitium-lan-anchor-sync: it reads the Traefik
-# LoadBalancer Service to pin ingress.viktorbarzin.lan to the live LB IP.
-resource "kubernetes_service_account" "lan_anchor_sync" {
-  metadata {
-    name      = "lan-anchor-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-}
-
-resource "kubernetes_cluster_role" "lan_anchor_sync" {
-  metadata {
-    name = "lan-anchor-sync"
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["services"]
-    verbs      = ["get"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding" "lan_anchor_sync" {
-  metadata {
-    name = "lan-anchor-sync"
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = kubernetes_cluster_role.lan_anchor_sync.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.lan_anchor_sync.metadata[0].name
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-}
-
-# CronJob pinning the .lan ingress anchor to the live Traefik LB IP.
-# *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan (external-
-# dns, external_dns.tf). viktorbarzin.me is internal-view-sync's
-# (internal_view.tf, ADR-0047).
-resource "kubernetes_cron_job_v1" "technitium_lan_anchor_sync" {
-  metadata {
-    name      = "technitium-lan-anchor-sync"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
-  }
-  spec {
-    schedule                      = "0 * * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            service_account_name = kubernetes_service_account.lan_anchor_sync.metadata[0].name
-            container {
-              name  = "sync"
-              image = "bitnami/kubectl:latest"
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "64Mi"
-                }
-                limits = {
-                  memory = "192Mi"
-                }
-              }
-              env {
-                name = "TECH_USER"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_USER"
-                  }
-                }
-              }
-              env {
-                name = "TECH_PASS"
-                value_from {
-                  secret_key_ref {
-                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
-                    key  = "TECH_PASS"
-                  }
-                }
-              }
-              command = ["/bin/sh", "-c", <<-EOT
-                set -e
-                TECH_API="http://technitium-web:5380"
-
-                TOKEN=$$(curl -sf "$$TECH_API/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
-
-                # Pin the .lan ingress anchor A record to the LIVE Traefik LB IP.
-                # *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan,
-                # so a Traefik LB IP move that misses the .lan zone silently breaks
-                # every internal exporter + HA-sourced sensor (regression 2026-05-30:
-                # .200 -> .203 migration updated .me but not .lan). This keeps the
-                # anchor self-correcting on future IP moves.
-                TRAEFIK_IP=$$(kubectl get svc traefik -n traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
-                if [ -n "$$TRAEFIK_IP" ]; then
-                  LAN_CUR=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&listZone=false" | grep -o '"ipAddress":"[^"]*"' | head -1 | cut -d'"' -f4)
-                  if [ -z "$$LAN_CUR" ]; then
-                    curl -sf "$$TECH_API/api/zones/records/add?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&type=A&ipAddress=$$TRAEFIK_IP&ttl=300" >/dev/null && echo "Added ingress.viktorbarzin.lan A -> $$TRAEFIK_IP"
-                  elif [ "$$LAN_CUR" != "$$TRAEFIK_IP" ]; then
-                    curl -sf "$$TECH_API/api/zones/records/update?token=$$TOKEN&zone=viktorbarzin.lan&domain=ingress.viktorbarzin.lan&type=A&ipAddress=$$LAN_CUR&newIpAddress=$$TRAEFIK_IP&ttl=300" >/dev/null && echo "Updated ingress.viktorbarzin.lan A: $$LAN_CUR -> $$TRAEFIK_IP"
-                  else
-                    echo "ingress.viktorbarzin.lan A already $$TRAEFIK_IP"
-                  fi
-                else
-                  echo "WARN: could not resolve Traefik LB IP; skipping .lan anchor sync"
-                fi
-              EOT
-              ]
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
   }
 }

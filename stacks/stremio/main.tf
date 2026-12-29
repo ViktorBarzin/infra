@@ -3,9 +3,11 @@
 # =============================================================================
 # Custom image ghcr.io/viktorbarzin/stremio-nvenc (repo ~/code/stremio-nvenc):
 # tsaridas layout re-based to Debian/glibc + jellyfin-ffmpeg 4.4.1-4 NVENC,
-# bundled web client + nginx HTTP basic-auth on ALL paths INCLUDING the
-# /{infohash} torrent path (no open torrent gateway). Behind Traefik (TLS
-# terminated at the edge), the pod serves plain HTTP on 8080.
+# bundled web client. Its own nginx basic-auth is off: Authentik on the ingress
+# gates every path including the /{infohash} torrent path, and a NetworkPolicy
+# admits only Traefik and the aiostreams P2P relay inside the cluster, so there
+# is no open torrent gateway. Behind Traefik (TLS terminated at the edge), the
+# pod serves plain HTTP on 8080.
 #
 # GPU: one time-slice of the shared T4, no reserved gpumem seat — it recorded
 # zero VRAM use over the 7 days to 2026-08-31, so the old 1500 MiB reservation
@@ -38,6 +40,7 @@ resource "kubernetes_namespace" "stremio" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
+      "restart-group"   = "2-user-facing"
     }
   }
   lifecycle {
@@ -50,29 +53,6 @@ resource "kubernetes_namespace" "stremio" {
 # Kyverno `sync-tls-secret` ClusterPolicy (match: all Namespaces), so this stack
 # does NOT call setup_tls_secret (which reads a per-stack secrets/fullchain.pem
 # this stack doesn't ship). The ingress references tls_secret_name directly.
-
-# basic-auth USERNAME/PASSWORD from Vault secret/stremio -> k8s Secret stremio-secrets.
-resource "kubernetes_manifest" "external_secret" {
-  field_manager { force_conflicts = true }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "stremio-secrets"
-      namespace = local.namespace
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
-      target          = { name = "stremio-secrets" }
-      data = [
-        { secretKey = "webui_user", remoteRef = { key = "stremio", property = "webui_user" } },
-        { secretKey = "webui_password", remoteRef = { key = "stremio", property = "webui_password" } },
-      ]
-    }
-  }
-  depends_on = [kubernetes_namespace.stremio]
-}
 
 resource "kubernetes_deployment" "stremio" {
   metadata {
@@ -95,7 +75,6 @@ resource "kubernetes_deployment" "stremio" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         image_pull_secrets { name = "ghcr-credentials" } # Kyverno-synced (allowlist in stacks/kyverno)
 
         container {
@@ -107,27 +86,11 @@ resource "kubernetes_deployment" "stremio" {
             name           = "http"
           }
 
-          # basic-auth creds (entrypoint generates htpasswd from these).
-          env {
-            name = "USERNAME"
-            value_from {
-              secret_key_ref {
-                name = "stremio-secrets"
-                key  = "webui_user"
-              }
-            }
-          }
-          env {
-            name = "PASSWORD"
-            value_from {
-              secret_key_ref {
-                name = "stremio-secrets"
-                key  = "webui_password"
-              }
-            }
-          }
+          # No USERNAME/PASSWORD: the image then turns its nginx basic-auth off.
+          # Authentik on the ingress gates the public host, and the NetworkPolicy
+          # below gates the Service inside the cluster.
           # Web client points its streaming-server URL at the browser origin
-          # (same-origin https://stremio.viktorbarzin.me) so basic-auth carries.
+          # (same-origin https://stremio.viktorbarzin.me) so the Authentik cookie carries.
           env {
             name  = "AUTO_SERVER_URL"
             value = "1"
@@ -157,8 +120,7 @@ resource "kubernetes_deployment" "stremio" {
             mount_path = "/data"
           }
 
-          # /manifest.json is served statically by nginx WITHOUT basic-auth, so
-          # it's a valid probe target (every other path 401s pre-auth).
+          # /manifest.json is a static nginx file, a cheap probe target.
           startup_probe {
             http_get {
               path = "/manifest.json"
@@ -226,13 +188,13 @@ resource "kubernetes_deployment" "stremio" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
   }
-  depends_on = [kubernetes_manifest.external_secret]
 }
 
 resource "kubernetes_service" "stremio" {
@@ -251,17 +213,49 @@ resource "kubernetes_service" "stremio" {
   }
 }
 
+# Inside the cluster the server has no login, so only Traefik (the public host,
+# behind Authentik) and the "P2P via Sofia" relay (stacks/servarr/aiostreams,
+# files/p2p_row.py) may reach it. Ingress only: torrent egress stays open.
+resource "kubernetes_network_policy_v1" "stremio" {
+  metadata {
+    name      = "stremio-server-ingress"
+    namespace = kubernetes_namespace.stremio.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "stremio" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      ports {
+        port     = 8080
+        protocol = "TCP"
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "traefik" }
+        }
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "aiostreams" }
+        }
+      }
+    }
+  }
+}
+
 module "ingress" {
   source = "../../modules/kubernetes/ingress_factory"
-  # auth = "none": the stremio-nvenc image serves its OWN HTTP basic-auth (nginx)
-  # on ALL paths incl. the /{infohash} torrent path. Authentik forward-auth breaks
-  # Stremio's browser client (can't follow the OAuth 302), and basic-auth is the
-  # proven-working gate for the media/HLS/torrent paths. Non-proxied (bypasses
-  # Cloudflare's CDN-video ToS); CrowdSec nftables covers the origin IP. See infra#80.
-  auth      = "none"
-  dns_type  = "non-proxied"
-  namespace = kubernetes_namespace.stremio.metadata[0].name
-  name      = "stremio"
+  # Authentik forward-auth gates every path, including the /{infohash} torrent
+  # path. The web client's requests are same-origin, so they carry the Authentik
+  # cookie. Non-proxied (bypasses Cloudflare's CDN-video ToS); CrowdSec nftables
+  # covers the origin IP. See infra#80.
+  auth           = "required"
+  allowed_groups = ["Stremio Users"] # stacks/authentik/stremio-users.tf
+  dns_type       = "non-proxied"
+  namespace      = kubernetes_namespace.stremio.metadata[0].name
+  name           = "stremio"
   # No Turnstile gate: Stremio apps, including TV (docs/plans/2026-10-16-turnstile-sitewide-design.md).
   turnstile       = false
   tls_secret_name = var.tls_secret_name
@@ -408,7 +402,8 @@ resource "kubernetes_deployment" "cinemeta_proxy" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
 }
@@ -437,9 +432,6 @@ module "cinemeta_ingress" {
   # both are disabled. The proxy exposes only Cinemeta's read-only JSON.
   auth             = "none"
   anti_ai_scraping = false # stremio-core fetch can't solve PoW; it's an API host
-  # The proxy's own errors carry CORS; Traefik's HTML error page does not, and
-  # Safari then shows "Env: Failed to fetch: Load failed" instead of the status.
-  skip_error_pages = true
   # Proxied: rides the CF `*` wildcard publicly AND gets an internal Technitium
   # record from the ingress-DNS-sync, so cinemeta.viktorbarzin.me resolves on
   # both the public internet and the home LAN. (Carved out of the outage-failover

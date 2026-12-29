@@ -543,11 +543,10 @@ def test_stale_seed_is_refused_when_the_clock_went_backwards():
     assert broker.usable_stale_age(900.0, 1000.0, True) is None
 
 
-def test_worker_template_sets_its_priority_class():
-    # Kyverno's inject-priority-class-from-tier fails open, and post-boot-reconcile
-    # never recycles bare pods, so a worker created while Kyverno is down would
-    # otherwise run at priority 0 for its whole life (2026-12-11).
-    assert TEMPLATE["spec"]["priorityClassName"] == "tier-4-aux"
+def test_worker_template_leaves_its_priority_class_to_kyverno():
+    # Kyverno sets the class from the namespace's restart group, and a pod
+    # that names any other class would rank itself apart from its namespace.
+    assert "priorityClassName" not in TEMPLATE["spec"]
 
 
 def test_discard_worker_deletes_the_named_pod(monkeypatch):
@@ -586,3 +585,52 @@ def test_create_with_no_answer_is_discarded():
     # A timed-out POST may still have created the pod (2026-12-11 orphans).
     assert broker.create_failure(TimeoutError("timed out")) == (500, True)
     assert broker.create_failure(urllib.error.URLError("reset")) == (500, True)
+
+
+def _post_to_a_live_broker(monkeypatch, path, payload, kube):
+    """POST to a real broker Handler on a loopback port, with `kube` faked."""
+    import http.client
+    import threading as _threading
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(broker, "kube", kube)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), broker.Handler)
+    _threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("POST", path, body=json.dumps(payload),
+                     headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        return resp.status, json.loads(resp.read() or b"{}")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _apiserver_refuses(method, path, body=None):
+    raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+
+def test_acquire_answers_503_when_the_apiserver_is_down(monkeypatch):
+    # infra#317: when kube-apiserver refused connections (2026-12-12 02:30,
+    # 2026-12-20 21:00, 2026-12-26 18:52) /acquire raised inside the handler and
+    # the socket closed with no answer, which tv logged as TypeError ECONNRESET.
+    status, body = _post_to_a_live_broker(
+        monkeypatch, "/acquire", {"owner": "tv", "purpose": "check"}, _apiserver_refuses)
+    assert status == 503
+    assert "Kubernetes API" in body["error"]
+
+
+def test_release_answers_503_when_the_apiserver_is_down(monkeypatch):
+    status, body = _post_to_a_live_broker(
+        monkeypatch, "/release", {"session": "abcd1234"}, _apiserver_refuses)
+    assert status == 503
+    assert "Kubernetes API" in body["error"]
+
+
+def test_a_handler_bug_answers_500(monkeypatch):
+    def broken(method, path, body=None):
+        raise KeyError("items")
+    status, body = _post_to_a_live_broker(
+        monkeypatch, "/acquire", {"owner": "tv", "purpose": "check"}, broken)
+    assert status == 500

@@ -20,6 +20,7 @@ resource "kubernetes_namespace" "priority-pass" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -48,6 +49,14 @@ resource "kubernetes_deployment" "priority-pass" {
     labels = {
       run  = "priority-pass"
       tier = local.tiers.aux
+      # Scale-to-zero enrollment (ADR-0022): parked when idle, woken by the
+      # first request through the ingress. Used when Viktor flies, idle
+      # between trips (usage audit 2026-12-28).
+      "sablier.enable" = "true"
+      "sablier.group"  = "priority-pass"
+      # 5s settling delay after k8s readiness: covers Traefik endpoint-list
+      # propagation so the first forwarded request never hits a 503 race.
+      "sablier.ready-after" = "5s"
     }
   }
   spec {
@@ -177,11 +186,13 @@ resource "kubernetes_deployment" "priority-pass" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
-      spec[0].template[0].spec[0].container[1].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+      spec[0].template[0].spec[0].container[1].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }
@@ -207,7 +218,11 @@ resource "kubernetes_service" "priority-pass" {
 }
 
 module "ingress" {
-  source          = "../../modules/kubernetes/ingress_factory"
+  source = "../../modules/kubernetes/ingress_factory"
+  # Scale-to-zero (ADR-0022): loading page on a cold hit, 3h idle park.
+  sablier = {
+    group = "priority-pass"
+  }
   dns_type        = "proxied"
   namespace       = "priority-pass"
   name            = "priority-pass"
@@ -218,6 +233,8 @@ module "ingress" {
   extra_annotations = {
     "gethomepage.dev/description" = "Boarding pass and lounge tracker"
     "gethomepage.dev/icon"        = "mdi-airplane"
+    # No pod-status badge: the pod is usually parked at 0 replicas.
+    "gethomepage.dev/pod-selector" = ""
   }
 }
 

@@ -2,17 +2,14 @@
 # Consistent online backup of each t3 user's ~/.t3 state.sqlite (chat/session
 # history AND auth tables). ~/.t3 lives on the devvm local disk — NOT a K8s PVC and
 # NOT in the 3-2-1 pipeline — so without this it is the only copy and a rebuild
-# loses it. It also makes a t3 version bump REVERSIBLE: 0.0.25+ migrate the schema
-# FORWARD (a one-way door), so a clean pre-bump backup turns rollback into a restore
-# instead of per-user sqlite surgery (see runbooks/t3-version-bump.md). Runs as root
-# via t3-backup-state.timer; the per-user .backup runs AS the owning user so the live
-# WAL/-shm files keep their owner and the running t3-serve is never perturbed.
+# loses it. T3's launcher takes its own database copy before each update
+# (docs/architecture/t3-user-service.md); this is the copy that leaves the box. Runs
+# as root via t3-backup-state.timer; the per-user .backup runs AS the owning user so
+# the live WAL/-shm files keep their owner and the running T3 is never perturbed.
 set -uo pipefail
 DEST="${T3_BACKUP_DEST:-/var/backups/t3-state}"
-# 6 (was 14): wizard's state.sqlite grew to ~1.1GB, and the gated nightly tracker
-# adds a pre-bump snapshot per bump on top of this daily one — 14 x ~1.1GB would
-# fill the devvm root fs. 6 is ample (rollback only ever needs the most recent
-# pre-bump backup). Bump per user via T3_BACKUP_KEEP if a DB is small.
+# 6 (was 14): wizard's state.sqlite grew to ~1.1GB, and 14 copies would fill the
+# devvm root fs. Bump per user via T3_BACKUP_KEEP if a DB is small.
 # 3 (was 6) since 2026-12-05: wizard's statev2.sqlite reached 6.1 GB and the six
 # copies took 13 GB of the 223 GB root fs. The timer is weekly since the same
 # day, so 3 copies are three weeks of rollback.
@@ -22,7 +19,10 @@ LOG() { logger -t t3-backup-state "$*"; echo "t3-backup-state: $*"; }
 
 ts=$(date +%Y%m%d-%H%M%S)
 # RHS of each non-comment "authentik=os_user" line = an OS user owning a ~/.t3.
+# Named users only (a person backs up one user before maintenance).
+if [[ $# -gt 0 ]]; then users=("$@"); else
 mapfile -t users < <(awk -F= '!/^[[:space:]]*#/ && NF==2 { gsub(/[[:space:]]/,"",$2); print $2 }' "$MAP" 2>/dev/null | sort -u)
+fi
 [[ ${#users[@]} -gt 0 ]] || { LOG "no users in $MAP; nothing to back up"; exit 0; }
 
 rc=0
@@ -100,7 +100,7 @@ os.unlink(sys.argv[2])
   # Retention: keep newest $KEEP per user.
   #
   # The glob must match BOTH state-*.sqlite and state-*.sqlite.gz. Daily
-  # copies are .gz and pre-bump copies (t3-safe-restart.sh) are .sqlite. A
+  # copies are .gz and the retired updater's pre-bump copies were .sqlite. A
   # .sqlite-only glob stopped seeing the compressed ones on 2026-09-15:
   # retention silently became a no-op and the directory would have grown
   # without bound. Found the same day, before any generation was lost.

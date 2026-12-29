@@ -81,10 +81,13 @@ nothing, although the TCP port answers.
 | `NetsecFlowsStale` | no row written to `flows` for 30 minutes | the four checks above, in order |
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
-| `NetsecTechnitiumStale` | CronJob `netsec-technitium` copied no newer Technitium lookup for 30 minutes | "Technitium query log" below |
+| `NetsecTechnitiumStale` | CronJob `netsec-technitium` (every 6 hours) copied no newer Technitium lookup for 13 hours; Postgres keeps one day, so fix it within about 11 hours | "Technitium query log" below |
+| `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 15 minutes while AGH is on, or finished no run | "AdGuard Home query log" below |
+| `NetsecAghEntriesLost` | AdGuard Home's in-memory ring had already dropped lookups `netsec-agh` had not read | "AdGuard Home query log" below |
 | `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
 | `SuricataCaptureDrops` | Suricata missed more than 1% of the packets it should inspect over an hour (blind spots, not dropped traffic) | `docs/runbooks/opnsense.md`, "Suricata tuning", capture section |
-| `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (CronJob `netsec-alerts`) | "A home host hit a malware rule" below |
+| `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (`alerts` container of `netsec-agh`) | "A home host hit a malware rule" below |
+| `NetsecAlertsStale` | the `alerts` container of `netsec-agh` finished no run for 45 minutes | `kubectl -n netsec logs deploy/netsec-agh -c alerts`; the ClickHouse wait below; the `netsec_alerts` password in `netsec-secrets` |
 | `CameraVlanBlockedTraffic` | the VLAN 30 camera started traffic the firewall blocked | "Camera VLAN blocked traffic" below |
 | `CrowdSecOpnsenseAgentSilent` | OPNsense's agent sent nothing to LAPI for 15 minutes | `ssh root@10.0.10.1 'service crowdsec status'`, `/var/log/crowdsec/crowdsec.log` |
 | `CrowdSecBanMirrorNotPulling` | the ban mirror for the Sofia Flint pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-ban-mirror` |
@@ -94,10 +97,39 @@ nothing, although the TCP port answers.
 | `CrowdSecC2MirrorNotPulling` | the C2 blocklist mirror pulled nothing for 15 minutes, so the Flint's C2 sets go stale | `kubectl logs -n crowdsec deploy/crowdsec-c2-mirror` |
 | `SuricataCaptureMetricsMissing` | the cron `netsec-suricata-metrics` on OPNsense stopped writing Suricata's capture counters, so `SuricataCaptureDrops` cannot fire | `ssh root@10.0.10.1 /usr/local/bin/netsec-suricata-metrics`, then `cat /var/tmp/node_exporter/netsec_suricata.prom` |
 
+## AdGuard Home query log
+
+`netsec-agh` (`stacks/netsec/files/agh_pull.py`) logs one line a minute:
+`enabled=1 pages=1 fetched=N inserted=M limit=L`.
+
+```sh
+kubectl -n netsec logs deploy/netsec-agh --tail=20
+homelab netsec sql "SELECT max(ts), count() FROM netsec.technitium WHERE instance = 'agh' AND ts > now() - INTERVAL 1 HOUR"
+ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
+```
+
+- `Permission denied (publickey)`: the router lost the `netsec-agh@k8s` line
+  in `/etc/dropbear/authorized_keys`; `homelab router apply sofia`
+  (`scripts/sofia-flint/provision.sh`) pins it again. Its public half is Vault
+  `secret/netsec#agh_flint_ssh_pub`; the line runs only
+  `stacks/netsec/files/sofia_agh_querylog.sh` with `command="..."`,
+  `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
+- `enabled=0`: AGH is off on the Flint, so the household is not using it;
+  the collector stores nothing and `NetsecAghStale` stays quiet.
+- `empty answer from AGH`: `sofia-agh-querylog` failed on the router: AGH
+  is not answering on `127.0.0.1:3000`, or the helper is missing (CI's router
+  provision reinstalls it within the hour).
+- `gap: the ring starts at ...`: AGH restarted, or its ring
+  (`querylog.size_memory`, 5000 lookups, about an hour, in
+  `scripts/sofia-flint/sofia-agh.yaml`) holds less than the minutes the
+  collector missed. Raise `size_memory` there.
+- Test the router side by hand (prints `enabled=1` and one page):
+  `printf 'limit=2\n' | ssh root@192.168.1.1 "$(cat stacks/netsec/files/sofia_agh_querylog.sh)"`
+
 ## Technitium query log
 
 `netsec.technitium` is copied from Postgres `technitium.dns_logs` by CronJob
-`netsec-technitium` every 15 minutes (`stacks/netsec/files/technitium_pull.{sh,sql}`).
+`netsec-technitium` every 6 hours (`stacks/netsec/files/technitium_pull.{sh,sql}`; every 15 minutes until 2026-12-27). A run copies 500,000 rows a round and goes on while a round comes back full, up to 16 rounds (8 M rows), so a flood day like 2026-12-16 (6.6 M rows) is copied in one or two runs, inside the one day Postgres keeps.
 It and `netsec-alerts` wait up to about 4 minutes for ClickHouse before they
 fail, so a ClickHouse restart (one Recreate replica, about 2 minutes down)
 does not fail the run.
@@ -112,9 +144,12 @@ homelab netsec sql "SELECT max(ts), max(dlid) FROM netsec.technitium"
   refreshed yet (15 minutes); it heals on its own.
 - No new rows in Postgres either: Technitium's query logging stopped
   (`docs/architecture/dns.md`, "Query Logging").
-- An empty `netsec.technitium` (lost volume): the job refuses to run. Backfill
-  once as the admin in 2,000,000-dlid chunks, not through the job, because a
-  big copy as `netsec_writer` would use up the hourly quota Vector shares:
+- An empty `netsec.technitium` (lost volume): the job refuses to run. Restore
+  `netsec` from the ClickHouse backup first (`docs/runbooks/restore-claude-sessions.md`):
+  Postgres keeps only 14 days (ADR-0062), so it cannot give back anything
+  older. Then backfill the rest once as the admin in 2,000,000-dlid chunks, not
+  through the job, because a big copy as `netsec_writer` would use up the
+  hourly quota Vector shares:
 
 ```sh
 P=$(kubectl get pods -n claude-sessions -o name | grep clickhouse)
@@ -128,6 +163,41 @@ lo=<min-1>; while [ $lo -lt <max dlid> ]; do pull $lo $((lo + 2000000)); lo=$((l
 Each 2,000,000-dlid chunk took about 14 s on 2026-11-11. Do not kill a
 running copy: the raw insert and the rollup drift apart, and both tables then
 need a TRUNCATE and a fresh backfill.
+
+### Rows the copy missed
+
+Each run re-checks only the 20,000 dlids below the newest copied one. A row
+that commits later than that is skipped for good. This happened to one row in
+the 90 days to 2026-12-26: a tertiary row during the 2026-12-16 PTR flood,
+when Postgres took 2.2M rows in an hour. Postgres keeps a row only for its
+retention window (ADR-0062), so find and fill gaps inside that window.
+
+List the Postgres rows that are not in ClickHouse, per day, one
+2,000,000-dlid range at a time (3 to 50 s each on 2026-12-26). The last range
+also lists the newest rows, which the next run copies. Use `P` and the `pull`
+function from the block above, in the repository root:
+
+```sh
+missing() { { kubectl get secret -n netsec netsec-technitium-pg -o jsonpath='{.data.password}' | base64 -d; echo
+              echo "SELECT toDate(timestamp) AS d, count(), min(dlid), max(dlid)
+                    FROM postgresql('pg-cluster-rw.dbaas.svc.cluster.local:5432', 'technitium', 'dns_logs', 'technitium', {pw:String})
+                    WHERE dlid > $1 AND dlid <= $2 AND timestamp < now() - INTERVAL 1 MINUTE
+                      AND dlid NOT IN (SELECT dlid FROM netsec.technitium WHERE dlid > $1 AND dlid <= $2)
+                    GROUP BY d ORDER BY d FORMAT TSV"; } |
+            kubectl exec -i -n claude-sessions $P -- bash -c "read -r pw; clickhouse-client --param_pw=\"\$pw\" --multiquery"; }
+lo=<min-1>; while [ $lo -lt <max dlid> ]; do missing $lo $((lo + 2000000)); lo=$((lo + 2000000)); done
+# Each line is: day, rows missing, lowest and highest missing dlid. Fill each line's range:
+pull <lowest-1> <highest>
+```
+
+`pull` skips the dlids already present, so running it again inserts nothing.
+Then compare per-day counts. Leave out today, which the copy has not reached
+yet, and the oldest day, which Postgres has partly deleted:
+
+```sh
+homelab k8s db technitium -- "SELECT (timestamp AT TIME ZONE 'UTC')::date, count(*) FROM dns_logs GROUP BY 1 ORDER BY 1"
+homelab netsec sql "SELECT toDate(ts) d, count() FROM netsec.technitium WHERE instance != 'agh' AND ts >= '<oldest Postgres day>' GROUP BY d ORDER BY d"
+```
 
 ## London DPI
 
@@ -177,7 +247,7 @@ in its UI; London DPI then stops too.
 cd stacks/netsec/files
 mkdir -p /tmp/netsec-secrets && echo -n test > /tmp/netsec-secrets/netsec_writer_password
 docker run --rm -v "$PWD/vector.yaml:/etc/vector/vector.yaml:ro" -v /tmp/netsec-secrets:/etc/vector/secrets:ro \
-  docker.io/timberio/vector:0.61.0-debian test /etc/vector/vector.yaml
+  docker.io/timberio/vector:0.63.0-debian test /etc/vector/vector.yaml
 ```
 
 The secret directory must exist, or `vector test` fails before it runs.
@@ -336,9 +406,9 @@ homelab metrics query 'cs_node_hits_ok_total{pod=~"crowdsec-journals.*", name="c
 ```
 
 If the agent cannot log in to the LAPI, the machine `journals` is not
-registered yet: the `crowdsec-lapi-reconcile` CronJob registers it every 5
-minutes, or run it now with
-`kubectl -n crowdsec create job --from=cronjob/crowdsec-lapi-reconcile reconcile-now`.
+registered yet: the `crowdsec-reconciler` Deployment registers it every 5
+minutes, or start a run now by deleting its pod:
+`kubectl -n crowdsec delete pod -l app=crowdsec-reconciler`.
 
 Its bans are enforced since 2026-11-11, together with the OPNsense agent's.
 

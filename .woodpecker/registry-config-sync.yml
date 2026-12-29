@@ -3,11 +3,12 @@
 #
 # Replaces the manual "ssh + scp + docker compose up -d" that was required
 # after the 2026-04-19 `registry:2 → registry:2.8.3` pin landed. The deploy
-# flow is now: edit a file in modules/docker-registry/ → git push → this
-# pipeline runs → registry VM picks up the change.
+# flow is now: edit a file in modules/docker-registry/ → git push → the next
+# Scheduled run starts this pipeline → registry VM picks up the change.
 #
-# Trigger: push to master that touches any managed file (see `when.path`),
-# or a manual run via Woodpecker UI / API.
+# Trigger: the hourly Scheduled run (scripts/ci-jobs, ADR-0064) starts it when one of
+# the files in variables.job_paths changed since its last successful run, or
+# a manual run with PIPELINE=registry-config-sync on repo 1.
 #
 # Credentials:
 #   - registry_ssh_key: Woodpecker repo-secret (ed25519 keypair provisioned
@@ -22,16 +23,18 @@
 # last step — see docs/runbooks/registry-vm.md § "Bouncing registry
 # containers — the nginx DNS trap".
 
+# variables.job_paths: the files this job deploys. A Scheduled run
+# (scripts/ci-jobs, ADR-0064) starts the job when one of them changed since
+# its last successful run.
+variables:
+  job_paths: &job_paths
+    - 'modules/docker-registry/docker-compose.yml'
+    - 'modules/docker-registry/fix-broken-blobs.sh'
+    - 'modules/docker-registry/cleanup-tags.sh'
+    - 'modules/docker-registry/nginx_registry.conf'
+    - 'modules/docker-registry/config-private.yml'
+
 when:
-  - event: push
-    branch: master
-    path:
-      include:
-        - 'modules/docker-registry/docker-compose.yml'
-        - 'modules/docker-registry/fix-broken-blobs.sh'
-        - 'modules/docker-registry/cleanup-tags.sh'
-        - 'modules/docker-registry/nginx_registry.conf'
-        - 'modules/docker-registry/config-private.yml'
     # A bare `event: manual` matches EVERY manual pipeline, so a trigger meant
     # for another workflow ran this one too — terminal-lobby fires one per
     # release, which turned an occasional manual sync into a per-release one.
@@ -39,10 +42,14 @@ when:
     # compares as empty, so a bare manual run (no variables) still enters here.
   - event: manual
     evaluate: 'PIPELINE == "" || PIPELINE == "registry-config-sync"'
+    # Only on the GitHub registration (Woodpecker repo 1), where
+    # scripts/ci-jobs and API callers start it: a bare manual run on repo 82
+    # is a Run now of default.yml (emo's button), not a request for this job.
+    repo: ViktorBarzin/infra
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       depth: 1

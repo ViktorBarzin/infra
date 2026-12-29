@@ -23,6 +23,13 @@ locals {
   namespace = "proxy"
   host      = "proxy.viktorbarzin.me"
   labels    = { app = "proxy" }
+  # neko (WebRTC H.264 + Opus audio) browser image, DIGEST-pinned (upstream
+  # :latest drifts + the pull-through cache serves it stale). GPU/NVENC variant
+  # (nvidia-chromium): hardware H.264 on the T4 (~0.9 core vs ~4.4 software
+  # x264). Runs after the broker's Xorg GLX-disable initContainer (memory
+  # #10279). Bump on a deliberate neko upgrade. The broker creates browsers
+  # with it, and neko.tf keeps it cached on the GPU node.
+  neko_image = "ghcr.io/m1k1o/neko/nvidia-chromium:3.2.0@sha256:f6fc7aaa2541bcf04b8af6513864725149f065840902086d02874a8cbc04ec2a"
 }
 
 resource "kubernetes_namespace" "proxy" {
@@ -32,6 +39,7 @@ resource "kubernetes_namespace" "proxy" {
       tier = local.tiers.aux
       # We own the ResourceQuota below; stop Kyverno generating a tier quota.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -271,17 +279,20 @@ resource "kubernetes_deployment" "broker" {
             name  = "GW_IDLE_SECONDS"
             value = "600"
           }
-          # neko (WebRTC H.264 + Opus audio) browser image, DIGEST-pinned (upstream
-          # :latest drifts + the pull-through cache serves it stale). This is the
-          # digest validated end-to-end in the neko + neko<->coturn spikes
-          # (memory #10242/#10247). Bump on a deliberate neko upgrade.
-          # GPU/NVENC variant (nvidia-chromium), digest-pinned — hardware H.264 on
-          # the T4 (~0.9 core vs ~4.4 software x264). Runs after the broker's Xorg
-          # GLX-disable initContainer (memory #10279). Same v3 env schema as the
-          # plain chromium image, so only the capture pipeline + GPU scheduling differ.
+          # neko browser image; see local.neko_image.
           env {
             name  = "NEKO_IMAGE"
-            value = "ghcr.io/m1k1o/neko/nvidia-chromium:3.1.4@sha256:0a00e6d56b3c09615c59eba944c4b513497058bbe1c231419f2ffb6743d11ed7"
+            value = local.neko_image
+          }
+          # The shared neko setup (neko.tf, modules/kubernetes/neko_web): the
+          # settings every neko browser shares and the GPU capture pipeline.
+          env {
+            name  = "NEKO_BASE_ENV"
+            value = jsonencode(module.neko_web.env)
+          }
+          env {
+            name  = "NEKO_PIPELINE"
+            value = module.neko_web.pipelines.nvenc
           }
           # coturn shared-secret (use-auth-secret) — the broker mints per-browser
           # ephemeral TURN-REST creds so neko relays its WebRTC media through
@@ -351,6 +362,7 @@ resource "kubernetes_deployment" "broker" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       metadata[0].labels["tier"],                                                              # stamped by Kyverno sync-tier-label-from-namespace
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

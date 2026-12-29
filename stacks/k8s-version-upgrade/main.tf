@@ -89,7 +89,8 @@ resource "kubernetes_namespace" "k8s_upgrade" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -284,10 +285,13 @@ resource "kubernetes_cluster_role" "k8s_upgrade_job" {
   # Read the apiserver-OIDC restore script (published by the rbac stack to
   # kube-system) so phase_master can re-apply --authentication-config after a
   # kubeadm control-plane upgrade drops it. Name-scoped get only.
+  # `coredns-affinity` (2026-12-26): the CoreDNS anti-affinity rule the
+  # technitium stack publishes to kube-system; postflight's coredns-sync.py
+  # re-applies it.
   rule {
     api_groups     = [""]
     resources      = ["configmaps"]
-    resource_names = ["apiserver-oidc-restore"]
+    resource_names = ["apiserver-oidc-restore", "coredns-affinity"]
     verbs          = ["get"]
   }
 }
@@ -361,6 +365,7 @@ resource "kubernetes_config_map" "k8s_upgrade_scripts" {
     "kured-lock.sh"          = file("${path.module}/../../scripts/kured-lock.sh")
     "cloud-drain-handoff.sh" = file("${path.module}/../../scripts/cloud-drain-handoff.sh")
     "update_k8s.sh"          = file("${path.module}/../../scripts/update_k8s.sh")
+    "update_k8s_flatcar.sh"  = file("${path.module}/../../scripts/update_k8s_flatcar.sh")
     "compat-gate.py"         = file("${path.module}/scripts/compat-gate.py")
     "coredns-sync.py"        = file("${path.module}/scripts/coredns-sync.py")
     "addon-compat.json"      = file("${path.module}/scripts/addon-compat.json")

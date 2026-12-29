@@ -1,0 +1,59 @@
+# Forgejo repos whose pushes ci-route builds (docs/architecture/ci-cd.md,
+# "ci-route"). One Forgejo owner/name per line. A listed repo builds
+# build.yml on each push to its default branch, or what its .ci-route.yml
+# says. A repo that is not here builds nothing, whoever pushes to it.
+#
+# Started on 2026-12-28 from the repos that had a relay pipeline
+# (.woodpecker/build.yml calling ci-route), less viktor/app-template-fixture,
+# which has no GitHub mirror to build on. A new repo joins with its line here
+# (docs/runbooks/ci-route.md, "Add a repo").
+viktor/Website
+viktor/agentmd
+viktor/app-stack
+viktor/app-template
+viktor/basket
+viktor/beadboard
+viktor/bite-to-watch
+viktor/broker-sync
+viktor/browser-bridge
+viktor/chess-coach
+viktor/chesscom-streak
+viktor/claude-agent-service
+viktor/claude-memory-mcp
+viktor/cloud
+viktor/crowdsec_web
+viktor/datenight
+viktor/freedify
+viktor/goldmane-edge-aggregator
+viktor/ha-fleet-manager
+viktor/health
+viktor/hermes-agent
+viktor/immich-memories
+viktor/immich-rate
+viktor/infra-map
+viktor/insta2spotify
+viktor/instagram-poster
+viktor/job-hunter
+viktor/jobs
+viktor/kms-website
+viktor/nextcloud-todos
+viktor/offline-reader
+viktor/payslip-ingest
+viktor/portal-immich-frame
+viktor/priority-pass
+viktor/recruiter-responder
+viktor/stremio-nvenc
+viktor/tasks
+viktor/tatkovagradina
+viktor/telemetry
+viktor/terminal-lobby
+viktor/trading
+viktor/trip-reel
+viktor/tripit
+viktor/tuya_bridge
+viktor/tv
+viktor/vpn-portal
+viktor/wealth
+viktor/webhook-handler
+viktor/wifi
+viktor/x402-gateway

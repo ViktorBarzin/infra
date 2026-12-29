@@ -2,14 +2,47 @@
 # nfs-mirror — local 2nd copy of /srv/nfs (selective) → /mnt/backup
 #
 # Deploy to PVE host at /usr/local/bin/nfs-mirror.
-# Schedule: daily 02:00 via nfs-mirror.timer (OnCalendar=*-*-* 02:00:00,
-#           Persistent=true). The header used to say weekly Mon 04:00; the
-#           unit on the host disagreed, checked 2026-08-22.
+# Schedule: nightly, a step of nightly-chain (scripts/nightly-chain.sh) after
+#           the DB dumps. Its own nfs-mirror.timer stays disabled.
+#
+# Usage: nfs-mirror [--full]
+#
+# TWO MODES (2026-12-26). On 2026-12-25 a full pass took 31.5 min: rsync
+# walked 1,756,271 entries (426k directories) on two HDDs to copy about 8-9k
+# files (15.7 GB). The walk, not the copy, is the cost. So:
+#   incremental (nightly)  rsync only the top-level trees of /srv/nfs that
+#       nfs-change-tracker saw change since the last successful run. About
+#       35 of 132 trees change on a given day. Each tree is a source of the
+#       form /srv/nfs/./<tree> with --relative, so paths on /mnt/backup and
+#       the root-anchored excludes below are the same as in a full walk, and
+#       --delete reaches only inside the listed trees. Proved on rsync 3.2.8
+#       and the host's 3.5.0: an unlisted tree, a file at the /mnt/backup root
+#       and the excluded receiver dirs (/pvc-data/, /vzdump/, ...) are not
+#       touched. Working by tree, not by file, is deliberate: the tracker
+#       ignores *-wal/-shm/-journal files, and a new directory's first files
+#       land before inotify watches it, but both still mark their tree.
+#   full walk  the whole of /srv/nfs, as every night before. Runs on Sunday,
+#       with --full, when the state below is missing or unreadable, when the
+#       change log cannot be taken, and when the tracker is not running or
+#       started after the last successful run (a reboot or crash, whose gap
+#       the log does not cover). It catches whatever inotify missed (queue
+#       overflow) and removes trees deleted from /srv/nfs, which incremental
+#       mode skips.
+# The trees come from nfs-changes-take (scripts/nfs-changes-take.sh), the one
+# reader of /mnt/backup/.nfs-changes.log: offsite-sync-backup empties that log
+# about an hour after this step, so this script cannot read it directly.
+# State, in STATE_DIR (/var/lib/nfs-mirror):
+#   changed-trees  trees nfs-changes-take recorded and nobody claimed yet
+#   claimed-trees  trees this script took for a run; removed only after a
+#                  run succeeds, so a failed run's trees come back next night
+#   last-success   start time (epoch) of the last successful run, either mode
 #
 # ROLE in the 3-2-1 strategy:
 #   Copy 1 (sdc):       /srv/nfs/* (live PVE NFS)
 #   Copy 2 (sda, this): /mnt/backup/<svc>/  ← this script
 #   Copy 3 (Synology):  /Backup/Viki/nfs/  (via offsite-sync-backup + inotify)
+#   The Synology is in Sofia with the R730, so Copy 3 is an On-site copy;
+#   "offsite-sync-backup" is a legacy name for the job that writes it.
 #
 # Replaces the dedicated anca-elements-mirror script; same disk, same
 # destination layout (anca-elements lives at /mnt/backup/anca-elements/),
@@ -21,13 +54,13 @@
 #   frigate — camera ring buffer; intentionally NOT backed up anywhere
 #   temp    — scratch; intentionally NOT backed up
 #
-# 2026-06-01 carve-out: the offsite Synology (5.3T) hit 97% and the
+# 2026-06-01 carve-out: the Synology (5.3T) hit 97% and the
 # `Backup` share had grown +670G in a week — traced to the 2026-05-26
 # change that started mirroring large *regenerable* services to sda and
 # thence to Synology pve-backup/. These are now re-excluded because they
-# cost offsite capacity for data we can rebuild on demand:
+# cost Synology capacity for data we can rebuild on demand:
 #   ollama          (20G) — LLM model blobs, re-pullable
-#   prometheus-backup (64G) — metrics TSDB snapshots; was offsite-excluded
+#   prometheus-backup (64G) — metrics TSDB snapshots; was excluded from the Synology
 #                             pre-2026-05-26 by original intent
 #   audiblez        (24G) — generated audiobooks, re-derivable from ebooks
 #   ebook2audiobook (11G) — same, generation output
@@ -47,6 +80,15 @@ SRC="${NFS_MIRROR_SRC:-/srv/nfs/}"
 DST="${NFS_MIRROR_DST:-/mnt/backup/}"
 LOG="${NFS_MIRROR_LOG:-/var/log/nfs-mirror.log}"
 LOCKFILE="${NFS_MIRROR_LOCKFILE:-/run/nfs-mirror.lock}"
+STATE_DIR="${NFS_MIRROR_STATE:-/var/lib/nfs-mirror}"
+TREES_PENDING="${STATE_DIR}/changed-trees"
+CLAIMED="${STATE_DIR}/claimed-trees"
+LAST_SUCCESS="${STATE_DIR}/last-success"
+NFS_CHANGES_TAKE="${NFS_CHANGES_TAKE:-/usr/local/bin/nfs-changes-take}"
+TRACKER_UNIT=nfs-change-tracker.service
+# Day of the weekly full walk, as date +%u (7 = Sunday, host local time).
+FULL_WEEKDAY=7
+TODAY="${NFS_MIRROR_TODAY:-$(date +%u)}"
 # Manifest of files changed under /mnt/backup since the last offsite-sync.
 # offsite-sync-backup Step 1 reads this and rsyncs the listed files to Synology
 # pve-backup/ on its next daily run. Without populating it, nfs-mirror's writes
@@ -82,6 +124,11 @@ EXCLUDES=(
     # t3-state-pull's per-user T3 snapshots (added 2026-11-11, exclude in the
     # same commit).
     --exclude='/t3-state/'
+    # VM 300's restic repository, written by its rest-server (playbooks/pve-host.yml,
+    # ADR-0056; added 2026-12-23, exclude in the same commit).
+    --exclude='/vm300-restic/'
+    # VM 300's installers, read by playbooks/vm300.yml on a rebuild (2026-12-23).
+    --exclude='/vm300-installers/'
     # Hand-made pre-upgrade backups (manual-upgrade-YYYYMMDD/<item>/), written
     # straight to /mnt/backup by upgrade runs. The 2026-10-15 run created
     # manual-upgrade-20261015/ without this line, and the 23:20 UTC mirror
@@ -92,6 +139,13 @@ EXCLUDES=(
 
     # ---- state files used by other backup jobs ----
     --exclude='/.changed-files'
+    --exclude='/.changed-files.lock'
+    # garage-backup's record of the Wrongmove photos it has confirmed on
+    # NFS (stacks/garage/files/backup_sync.sh). It describes that one copy;
+    # restored anywhere else it would vouch for files it never checked.
+    --exclude='/cloud-buckets/.wrongmove-images'
+    --exclude='/cloud-buckets/.wrongmove-images.new'
+    --exclude='/.force-full-sync'
     --exclude='/.last-offsite-sync'
     --exclude='/.lv-pvc-mapping.json'
     --exclude='/.nfs-changes.log'
@@ -105,8 +159,9 @@ EXCLUDES=(
     --exclude='/immich/'   # 1.5T — ships sdc → Synology direct (Step 2)
     --exclude='/frigate/'  # ring buffer — no backup anywhere
     --exclude='/temp/'     # scratch — no backup anywhere
+    --exclude='/immich-synology-copy/' # monthly pull of the Synology's own copy, for the Immich restore test
 
-    # ---- regenerable services: live-only on sdc, no offsite (2026-06-01) ----
+    # ---- regenerable services: live-only on sdc, no Synology copy (2026-06-01) ----
     # See header carve-out. A one-off direct delete cleared the existing copies
     # from sda and from Synology.
     #
@@ -128,7 +183,7 @@ EXCLUDES=(
     # be streamed in the browser. Regenerable from the swarm, capped at 150G and
     # evicted least-recently-played, so a backup would carry gigabytes of
     # transient media that the app deletes on its own. Viktor's call: do not
-    # back these up. Excluding here covers the offsite leg too, since everything
+    # back these up. Excluding here covers the Synology leg too, since everything
     # except immich reaches Synology through this mirror. It does NOT remove
     # anything already copied — see the correction above.
     --exclude='/servarr/downloads/f1-replays/'
@@ -136,21 +191,37 @@ EXCLUDES=(
     # ---- Stremio "Our server" downloads: live-only, never backed up (2026-11-23) ----
     # Films and episodes qBittorrent fetched for the stremio-library addon
     # (stacks/stremio/library.tf). Re-downloadable from the swarm, and watched
-    # once. Viktor's call: do not back these up. Covers the offsite leg too.
+    # once. Viktor's call: do not back these up. Covers the Synology leg too.
     --exclude='/servarr/downloads/stremio/'
+
+    # ---- Lidarr music library and soulseek downloads: never backed up (2026-12-28) ----
+    # Re-downloadable through Lidarr. Viktor's call: do not back them up
+    # (5,374 MiB and 1,653 MiB on sda that day). Lidarr's database, config and
+    # Backups/ in /servarr/lidarr/ are still mirrored. Covers the Synology leg
+    # too. The copies already on sda and the Synology stay until deleted by
+    # hand: see the correction above.
+    --exclude='/servarr/lidarr/music/'
+    --exclude='/servarr/lidarr/soulseek/'
 
     # ---- bite-to-watch camera video: live-only, never backed up (2026-12-13) ----
     # Every frame of the Child's meals for 90 days, deleted by the app's nightly
     # sweep (stacks/bite-to-watch). Viktor's call: no backup. The landmark files
-    # in /bite-to-watch/ are backed up as usual. Covers the offsite leg too.
+    # in /bite-to-watch/ are backed up as usual. Covers the Synology leg too.
     --exclude='/bite-to-watch-video/'
+
+    # ---- poison-fountain cache: live-only, never backed up (2026-12-26) ----
+    # Filler text the poison-fountain CronJob fetches and refills on its own
+    # (stacks/poison-fountain, /data/cache), served to AI scrapers. Viktor's
+    # call: no backup. The copies already on sda and the Synology (580M each)
+    # were deleted by hand the same day. Covers the Synology leg too.
+    --exclude='/poison-fountain/cache/'
 
     # ---- f1-stream CONVERTED library: same call, a path the 2026-08-22 exclude
     # above did not cover (added 2026-09-11). That line named the torrent cache
     # (/srv/nfs/servarr/downloads/f1-replays, mounted /replay-cache); the
     # CONVERTED library is a different NFS export, /srv/nfs/f1-stream, mounted
     # /data. Measured 2026-09-11: 54G on sda under
-    # /mnt/backup/f1-stream/replays-mp4 AND another 54G already offsite at
+    # /mnt/backup/f1-stream/replays-mp4 AND another 54G already on the Synology at
     # Viki/pve-backup/f1-stream/replays-mp4, on a Synology volume that hit 100%
     # full in July. Both deleted by hand the same day, since an exclude does not
     # reap what is already there.
@@ -190,9 +261,26 @@ EXCLUDES=(
     # queue.db, 2026-05/06). They must NEVER be in a raw mirror anyway: a -wal/-shm
     # without an atomic .db snapshot is useless to restore from. Consistent SQLite
     # copies are made separately by daily-backup (SQLite backup API).
+    # The pattern also matches directories: until 2026-12-28 it dropped the
+    # main Postgres WAL archive, cloud-buckets/current/pg-cluster-v18-wal, so
+    # it reached neither sda nor the Synology. A rule ending in / matches only
+    # directories, so these keep every directory and exclude only the files.
+    --include='*-wal/'
+    --include='*-shm/'
+    --include='*-journal/'
     --exclude='*-wal'
     --exclude='*-shm'
     --exclude='*-journal'
+
+    # ---- database dumps still being written (added 2026-12-27) ----
+    # The postgresql-backup and mysql-backup Jobs (stacks/dbaas) write each
+    # dump as <name>.part and rename it when it is complete, so a .part is a
+    # dump still being written or one whose Job died. On 2026-12-27 this step
+    # started while pg_dump still wrote a 4.5 GB dump in place. Anchored to
+    # those two trees: a global *.part would also shield every other .part
+    # already on sda from --delete.
+    --exclude='/postgresql-backup/**.part'
+    --exclude='/mysql-backup/**.part'
 )
 
 log()  { echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] $*" | tee -a "$LOG"; }
@@ -209,12 +297,20 @@ manifest_append() {
     ) 200>"${MANIFEST_LOCK}"
 }
 
+FULL_WALK=1   # until the mode is chosen
+TREE_COUNT=0
+# Bytes the main rsync sent, from its "Literal data" line. nfs_mirror_bytes
+# is the size of all of sda, so it says nothing about one night's copy.
+LITERAL_BYTES=0
 push_metrics() {
     local status="${1:-0}" bytes="${2:-0}"
     cat <<EOF | curl -s --connect-timeout 5 --max-time 10 --data-binary @- "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
 nfs_mirror_last_run_timestamp $(date +%s)
 nfs_mirror_last_status ${status}
 nfs_mirror_bytes ${bytes}
+nfs_mirror_full_walk ${FULL_WALK}
+nfs_mirror_trees ${TREE_COUNT}
+nfs_mirror_literal_bytes ${LITERAL_BYTES}
 EOF
 }
 
@@ -222,7 +318,6 @@ KILLED=""
 ITEMS=""
 WRITTEN=""
 cleanup() {
-    rm -f "$LOCKFILE"
     [ -n "$ITEMS" ] && rm -f "$ITEMS"
     [ -n "$WRITTEN" ] && rm -f "$WRITTEN"
     if [ -n "$KILLED" ]; then
@@ -232,8 +327,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'KILLED=1; exit 143' TERM INT
 
-if ! ( set -o noclobber; echo $$ > "$LOCKFILE" ) 2>/dev/null; then
-    log "FATAL: another instance running (pid $(cat "$LOCKFILE" 2>/dev/null || echo unknown))"
+FORCE_FULL=""
+case "${1:-}" in
+    "") ;;
+    --full) FORCE_FULL=1 ;;
+    *) echo "usage: nfs-mirror [--full]" >&2; exit 2 ;;
+esac
+
+exec 9>"$LOCKFILE"
+if ! flock -n 9; then
+    log "FATAL: another instance running"
     exit 1
 fi
 
@@ -243,7 +346,124 @@ mountpoint -q "$DST" || { log "FATAL: $DST not mounted"; push_metrics 1 0; exit 
 log "=== mirror starting: $SRC → $DST ==="
 log "skip: immich (Synology direct), frigate/temp (no backup), anca-elements, ollama/prometheus-backup/audiblez/ebook2audiobook (regenerable, live-only)"
 
-# What this run wrote, for the offsite manifest. ITEMS is the main rsync's
+# Take the change log and claim every changed tree, in either mode: a full
+# walk covers the claimed trees too, and clears them when it succeeds.
+mkdir -p "$STATE_DIR" || warn "cannot create $STATE_DIR; this run walks everything"
+# Recorded as last-success, so a tracker restart during this run makes the
+# next run a full walk.
+RUN_START=$(date +%s)
+TAKE_OK=1
+NFS_CHANGES_LOG="${DST}.nfs-changes.log" NFS_CHANGES_ROOT="${SRC%/}" \
+    NFS_MIRROR_TREES_PENDING="$TREES_PENDING" \
+    "$NFS_CHANGES_TAKE" --claim-trees "$CLAIMED" 2>&1 | tee -a "$LOG" || TAKE_OK=""
+
+# Full walk or incremental: the first reason found wins.
+FULL_REASON=""
+LAST=$(cat "$LAST_SUCCESS" 2>/dev/null || true)
+if [ -n "$FORCE_FULL" ]; then
+    FULL_REASON="--full given"
+elif [ "$TODAY" = "$FULL_WEEKDAY" ]; then
+    FULL_REASON="weekly, day $TODAY"
+elif ! [[ "$LAST" =~ ^[0-9]+$ ]]; then
+    FULL_REASON="no readable $LAST_SUCCESS"
+elif [ -z "$TAKE_OK" ] || ! [ -r "$CLAIMED" ]; then
+    FULL_REASON="could not take the change log"
+elif ! systemctl is-active --quiet "$TRACKER_UNIT"; then
+    FULL_REASON="$TRACKER_UNIT is not running"
+else
+    SINCE=$(systemctl show --timestamp=unix "$TRACKER_UNIT" -p ActiveEnterTimestamp --value 2>/dev/null || true)
+    SINCE="${SINCE#@}"
+    if ! [[ "$SINCE" =~ ^[0-9]+$ ]] || [ "$SINCE" -ge "$LAST" ]; then
+        FULL_REASON="$TRACKER_UNIT started after the last successful run"
+    fi
+fi
+
+# rsync sources: the whole of SRC, or one /srv/nfs/./<tree> per claimed tree.
+SOURCES=()
+RELATIVE=()
+if [ -n "$FULL_REASON" ]; then
+    log "mode: full walk ($FULL_REASON)"
+    SOURCES=("$SRC")
+else
+    FULL_WALK=0
+    while IFS= read -r tree; do
+        case "$tree" in ""|.|..|*/*) continue ;; esac
+        if [ -e "${SRC}${tree}" ] || [ -L "${SRC}${tree}" ]; then
+            SOURCES+=("${SRC}./${tree}")
+        else
+            log "tree $tree changed but is gone from $SRC; the next full walk removes its copy"
+        fi
+    done <"$CLAIMED"
+    TREE_COUNT=${#SOURCES[@]}
+    log "mode: incremental, $TREE_COUNT changed trees"
+    RELATIVE=(--relative)
+fi
+
+# The producer publishes timestamped ClickHouse generations by rename.
+# Remember the identity of the completed source AND destination from the
+# last successful transfer. A missing marker, a replacement or a full walk
+# always traverses the directory. Retention is authoritative at the root:
+# no exclude is generated for a generation that disappeared.
+CH=claude-sessions-backup
+CH_STATE="$STATE_DIR/clickhouse-generations"
+generation_id() {
+    local dir=$1
+    [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+    local -a markers=("$dir/.backup")
+    if [[ ${dir##*/} == snap-* ]]; then
+        markers=("$dir/metadata.json" "$dir/metadata.tar" "$dir/parts.tsv")
+    fi
+    local m
+    for m in "${markers[@]}"; do
+        [ -s "$m" ] && [ ! -L "$m" ] || return 1
+    done
+    stat --printf='%d:%i:%s:%y|' "$dir" "${markers[@]}"
+}
+
+declare -A BEFORE=() KNOWN=()
+ch_selected=0
+if (( FULL_WALK )) || grep -Fxq "$CH" "$CLAIMED"; then
+    ch_selected=1
+    if (( !FULL_WALK )) && [ -f "$CH_STATE" ]; then
+        while read -r name proof; do
+            if [[ $name =~ ^(full|incr|snap)-[0-9]{8}-[0-9]{6}$ ]]; then
+                KNOWN[$name]=$proof
+            fi
+        done <"$CH_STATE"
+    fi
+    donor=""
+    for dir in "$SRC$CH"/{full,incr,snap}-*; do
+        name=${dir##*/}
+        [[ $name =~ ^(full|incr|snap)-[0-9]{8}-[0-9]{6}$ ]] || continue
+        id=$(generation_id "$dir") || continue
+        BEFORE[$name]=$id
+        if [[ $name == snap-* && -n ${KNOWN[$name]:-} && $name > $donor ]]; then donor=$name; fi
+    done
+    # Keep the latest common generation, all new snapshots and unfinished
+    # donors in a single -H transfer. A gap in the donor chain costs a scan.
+    skipped=0
+    for name in "${!BEFORE[@]}"; do
+        [[ -n ${KNOWN[$name]:-} ]] || continue
+        if [[ $name == snap-* && ! $name < $donor ]]; then continue; fi
+        id=$(generation_id "$DST$CH/$name") || continue
+        [[ "${BEFORE[$name]}$id" == "${KNOWN[$name]}" ]] || continue
+        EXCLUDES+=("--exclude=/$CH/$name/")
+        ((++skipped))
+    done
+    log "skipped $skipped immutable ClickHouse generations"
+fi
+
+# A process can die after rsync writes sda but before it publishes the
+# manifest. Replaying rsync then emits nothing for already written files.
+# Require reconciliation of the second hop in that case.
+handoff="$STATE_DIR/manifest-pending"
+if [ -e "$handoff" ]; then
+    touch "${DST}.force-full-sync"
+    log "unfinished mirror handoff: requiring a full Synology sync"
+fi
+touch "$handoff"
+
+# What this run wrote, for the sync manifest. ITEMS is the main rsync's
 # itemized output; WRITTEN collects the paths to list.
 ITEMS=$(mktemp)
 WRITTEN=$(mktemp)
@@ -269,9 +489,9 @@ if [ -d "$GB_SRC/current" ] && [ -d "$GB_DST/current" ]; then
         rsync -rlt --no-perms --no-owner --no-group --link-dest=../current \
             --info=stats1 "$d" "$GB_DST/$day/" 2>&1 | tee -a "$LOG" \
             || warn "linking cloud-buckets/$day failed; the pass below copies it"
-        # List the whole new folder for the offsite manifest. rsync does not
+        # List the whole new folder for the sync manifest. rsync does not
         # itemize the files it hard-linked from --link-dest, and the
-        # Synology's own pre-seed in offsite Step 1 skips a folder it already
+        # Synology's own pre-seed in offsite-sync Step 1 skips a folder it already
         # has, so a pre-seed that failed there would leave the folder
         # incomplete until the next full walk. Listed files the Synology
         # already linked cost one stat each.
@@ -282,20 +502,25 @@ fi
 RSYNC_RC=0
 # --out-format itemizes every item rsync changes on sda; the manifest is built
 # from those lines below. -8 keeps UTF-8 names unescaped in that output.
-rsync \
-    -rlt --delete -H -8 \
-    --no-perms --no-owner --no-group \
-    --info=stats2 \
-    --out-format='%i %n%L' \
-    "${EXCLUDES[@]}" \
-    "$SRC" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
+# With --relative an item is named from the "./" on, as a full walk names it.
+if [ "${#SOURCES[@]}" -gt 0 ]; then
+    rsync \
+        -rlt --delete -H -8 "${RELATIVE[@]}" \
+        --no-perms --no-owner --no-group \
+        --info=stats2 \
+        --out-format='%i %n%L' \
+        "${EXCLUDES[@]}" \
+        "${SOURCES[@]}" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
+fi
 
 # The log keeps rsync's summary, not the item lines.
 ITEM_RE='^([<>ch.][fdLDS].{9}|\*deleting ) '
 grep -v -E "$ITEM_RE" "$ITEMS" | tee -a "$LOG" || true
 log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
+LITERAL_BYTES=$(awk '/^Literal data: / { gsub(/[^0-9]/, "", $3); print $3; exit }' "$ITEMS")
+LITERAL_BYTES=${LITERAL_BYTES:-0}
 
-# Offsite manifest: what rsync wrote on sda, from its own item lines, not
+# Sync manifest: what rsync wrote on sda, from its own item lines, not
 # `find -cnewer`. Making a hard link changes the inode's ctime, so find listed
 # every path of each file that gained one. chrome-service-backup keeps its
 # generations as --link-dest hard links, so each new generation made find
@@ -304,7 +529,7 @@ log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
 #   ">f"  new or changed file
 #   "cL"  new or changed symlink
 #   "hf"/"hL" new hard link, printed as "<path> => <first path of its group>".
-#         Both paths are listed: offsite Step 1 runs rsync -H --files-from, and
+#         Both paths are listed: offsite-sync Step 1 runs rsync -H --files-from, and
 #         -H links two paths only when both are in the list. With the group's
 #         first path listed (already on the Synology and unchanged), the new
 #         path becomes a hard link there too instead of a full copy.
@@ -323,6 +548,21 @@ perl -ne '
 sort -u -o "$WRITTEN" "$WRITTEN"
 NEW_COUNT=$(wc -l <"$WRITTEN")
 manifest_append <"$WRITTEN"
+if (( ch_selected )); then
+    # A partial transfer cannot certify a generation. Rebuild proof from
+    # both identities only for names seen unchanged before and after rsync.
+    : >"$CH_STATE.new"
+    if (( RSYNC_RC == 0 )); then
+        for name in "${!BEFORE[@]}"; do
+            id=$(generation_id "$SRC$CH/$name") || continue
+            [[ $id == "${BEFORE[$name]}" ]] || continue
+            other=$(generation_id "$DST$CH/$name") || continue
+            printf '%s %s%s\n' "$name" "$id" "$other" >>"$CH_STATE.new"
+        done
+    fi
+    mv "$CH_STATE.new" "$CH_STATE"
+fi
+rm -f "$handoff"
 
 DST_BYTES=$(df -B1 --output=used "$DST" | tail -1)
 
@@ -332,11 +572,12 @@ DST_BYTES=$(df -B1 --output=used "$DST" | tail -1)
 # NfsMirrorFailing doesn't false-fire.
 if [ "$RSYNC_RC" -eq 0 ] || [ "$RSYNC_RC" -eq 24 ]; then
     [ "$RSYNC_RC" -eq 24 ] && warn "rsync exited 24 (source files vanished mid-transfer) — treating as success"
+    { echo "$RUN_START" >"$LAST_SUCCESS" && rm -f "$CLAIMED"; } || warn "could not record this run in $STATE_DIR; the next run walks everything"
     log "=== mirror complete; ${NEW_COUNT} files added to offsite manifest ==="
     log "$DST used: $(df -h --output=used "$DST" | tail -1 | tr -d ' ')"
     push_metrics 0 "$DST_BYTES"
 else
-    log "=== mirror failed: rsync exited $RSYNC_RC; ${NEW_COUNT} written files added to offsite manifest ==="
+    log "=== mirror failed: rsync exited $RSYNC_RC; ${NEW_COUNT} written files added to offsite manifest; claimed trees kept for the next run ==="
     push_metrics 1 "$DST_BYTES"
     exit "$RSYNC_RC"
 fi

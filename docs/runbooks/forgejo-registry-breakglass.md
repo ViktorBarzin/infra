@@ -27,11 +27,11 @@ each successful push:
 |---|---|
 | Registry VM disk (10.0.20.10) | `/opt/registry/data/private/_breakglass/infra-ci-<sha>.tar.gz` |
 | Registry VM disk (latest symlink) | `/opt/registry/data/private/_breakglass/infra-ci-latest.tar.gz` |
-| Synology NAS (offsite copy via daily-backup sync) | `/volume1/Backup/Viki/pve-backup/_forgejo-breakglass/` |
+| Synology NAS (On-site copy via daily-backup sync) | `/volume1/Backup/Viki/pve-backup/_forgejo-breakglass/` |
 
 The registry VM keeps the last 5 tarballs. Synology mirrors them
 through the existing offsite-sync-backup job (`/usr/local/bin/
-offsite-sync-backup`).
+offsite-sync-backup`; a legacy name for the On-site copy job).
 
 ## Recovery procedure
 
@@ -71,6 +71,13 @@ sudo ctr -n k8s.io images list | grep infra-ci
 Confirm the image is tagged with the original repository name
 (`registry.viktorbarzin.me:5050/infra-ci:<sha>` — the tarball was
 saved with that tag, NOT the Forgejo name).
+
+The `.woodpecker/*.yml` steps name infra-ci by digest
+(`ghcr.io/viktorbarzin/infra-ci:latest@sha256:...`, since 2026-12-29), and an
+imported tarball does not carry that digest. A CI node that ran an infra
+pipeline before the outage already holds the pinned image (pull policy
+`IfNotPresent`), so prefer it. Otherwise set the step's `image:` to the tag the
+import printed for the break-glass run.
 
 ### Step 3 — pin pods to this node
 

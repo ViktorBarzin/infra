@@ -10,6 +10,20 @@ alloy:
   # Paired with the hostPath under controller.volumes.extra below, positions now
   # outlive the pod. Alloy runs as root here, so the kubelet-created directory
   # is writable.
+  #
+  # Since 2026-12-27 that hostPath is /run/alloy, a tmpfs, with a copy on the
+  # node disk (/var/lib/alloy) made every 5 minutes. Alloy rewrites each of its
+  # 7 positions files every 10 s (syncPeriod, hard-coded in Alloy's
+  # positions.go) as a temp file, fsync and rename. Each fsync forced an ext4
+  # journal commit on the node's system disk, so the root mount's commit=60
+  # never batched anything: on idle k8s-node1, 84 Alloy fsyncs and 84 journal
+  # commits in 120 s, and Alloy was the top creator of files on k8s-node3.
+  # About 2 disk writes/s per node, 6 nodes, all on the R730's HDDs. The
+  # tmpfs survives pod restarts, which was the September problem; a node
+  # reboot empties it, and the init container alloy-positions-restore then
+  # copies the last disk copy back before Alloy starts. A clean shutdown
+  # copies the latest positions on the way down; after a crash, at most the
+  # last 5 minutes of each log are read again.
   storagePath: /var/lib/alloy
   # Resource limits for the alloy container itself.
   # Must be under `alloy.resources` (NOT `controller.resources`) — the chart
@@ -506,6 +520,70 @@ alloy:
         readOnly: true
 
 controller:
+  # Restore and back up alloy-data (see alloy.storagePath). Same image as the
+  # alloy container, so nothing new is pulled. The restore copies only when
+  # the tmpfs is empty, which happens after a node reboot.
+  initContainers:
+    - name: alloy-positions-restore
+      image: docker.io/grafana/alloy:v1.23.0
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          if [ -z "$(ls -A /run-alloy)" ]; then
+            cp -a /disk-alloy/. /run-alloy/
+            echo "restored positions from the disk copy"
+          fi
+      volumeMounts:
+        - name: alloy-data
+          mountPath: /run-alloy
+        - name: alloy-data-disk
+          mountPath: /disk-alloy
+      resources:
+        requests:
+          cpu: 5m
+          memory: 16Mi
+        limits:
+          memory: 32Mi
+  # Copies each positions file and the seed to the disk every 5 minutes and
+  # once more when the pod stops, without fsync: the root mount's commit=60
+  # batches them. Temp files (.positions.yml*) are not copied.
+  extraContainers:
+    - name: alloy-positions-backup
+      image: docker.io/grafana/alloy:v1.23.0
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -u
+          backup() {
+            cd /run-alloy || return
+            for f in alloy_seed.json */positions.yml; do
+              [ -f "$f" ] || continue
+              mkdir -p "/disk-alloy/$(dirname "$f")"
+              cp "$f" "/disk-alloy/$f.copy" && mv "/disk-alloy/$f.copy" "/disk-alloy/$f"
+            done
+          }
+          trap 'backup; exit 0' TERM INT
+          while true; do
+            sleep 300 &
+            wait $!
+            backup
+          done
+      volumeMounts:
+        - name: alloy-data
+          mountPath: /run-alloy
+          readOnly: true
+        - name: alloy-data-disk
+          mountPath: /disk-alloy
+      resources:
+        requests:
+          cpu: 5m
+          memory: 16Mi
+        limits:
+          memory: 32Mi
+
   # Bump maxUnavailable above the chart default (1) so a 5-node DS finishes its
   # rolling update inside the helm_release timeout. Log shipper tolerates the
   # brief gap.
@@ -529,7 +607,14 @@ controller:
           path: /etc/machine-id
           type: File
       # Per-node, so each agent recovers its own positions after a restart.
+      # A tmpfs (/run), see alloy.storagePath above for why.
       - name: alloy-data
+        hostPath:
+          path: /run/alloy
+          type: DirectoryOrCreate
+      # The disk copy of alloy-data: restored after a node reboot, refreshed
+      # every 5 minutes by alloy-positions-backup.
+      - name: alloy-data-disk
         hostPath:
           path: /var/lib/alloy
           type: DirectoryOrCreate

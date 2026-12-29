@@ -1,0 +1,22 @@
+groups:
+  - name: qbittorrent
+    rules:
+      # qbittorrent_connected comes from the qbittorrent-exporter Deployment
+      # (stacks/servarr/qbittorrent). Until 2026-12-27 this read qbt_connected
+      # from the qbittorrent-ratio-monitor CronJob, which was retired with the
+      # mam-farming janitor and its MAMJanitorStuckBacklog alert (R730
+      # disk-operations plan). `or on() vector(0)` keeps it firing if the
+      # exporter stops reporting.
+      - alert: QBittorrentDisconnected
+        expr: (max(qbittorrent_connected{namespace="servarr"}) or on() vector(0)) == 0
+        for: 10m
+        labels:
+          # Downgraded critical -> warning 2026-08-24. Only four distinct
+          # alertnames reached critical in the preceding 7 days, and this was
+          # one of them, sharing a channel and a badge with PVFillingUp on the
+          # Vault audit volume (a 28h secrets outage). A disconnected torrent
+          # client is not in that class; keeping it critical costs the badge
+          # its meaning. Still alerts, just at the severity it warrants.
+          severity: warning
+        annotations:
+          summary: "qBittorrent is disconnected from the network, or qbittorrent-exporter (servarr) is not reporting"

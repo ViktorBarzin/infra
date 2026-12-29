@@ -47,3 +47,37 @@ What we found on 2026-10-09:
 - A compromised CI job could change Vault's mounts and policies.
 - Several checks need groundwork first: the GPU time-slicing config has to move to the right Helm key (a chart upgrade would otherwise likely drop GPU slots from 100 to 1), and MySQL, pg-cluster and ClickHouse need the metrics and backups the checks and snapshots read.
 - Renovate needs a Forgejo bot account allowed to push to master, and its commits carry the audit trail (what changed and why) like any other commit.
+
+## Amendment 2026-12-26: the verify runs in its own pipeline
+
+Decision 4 put the rails in the existing push pipeline. Its 600 s post-apply alert watch made that pipeline the long tail of infra CI: in the 30 days to 2026-12-26, 344 of the 411 repo-82 pipelines over 8 minutes contained it, and about 39 human pipelines cancelled a Renovate pipeline and then ran its watch themselves, about 11 minutes each.
+
+Viktor decided, after a grilling session and two challenger reviews of a first split:
+
+1. The push pipeline keeps detection, `prepare` (gate, snapshot, baseline) and the apply, pushes its state, and only after a successful state push hands the verify off. The verify pipeline checks out exactly the commit the push pipeline pushed, so it never runs on a master that lacks the Tier-0 `state(<stack>)` commit.
+2. The hand-off is one ConfigMap per push pipeline, `woodpecker/renovate-rails-<n>`, holding every workspace file the verdict reads (the baseline among them); never the marker ConfigMap. The verify pipeline deletes it after its verdict. The marker moves at dispatch.
+3. One manual-event verify pipeline per hand-off (`.woodpecker/renovate-verify.yml`); pushes do not cancel manual pipelines.
+4. The next push pipeline and an hourly cron start a verify pipeline for any hand-off without a running one. Dispatch is idempotent: the hand-off records its verify pipeline, and a claim by atomic JSON patch lets only one pipeline proceed.
+5. Revert commits are pushed with the CI skip marker on the head; the verify pipeline applies the reverted tree itself, and the next push pipeline's range (from the previous push pipeline's commit) includes them, so a failed rollback apply is retried then.
+6. Both CI writers to master fetch, rebase and push, with 3 retries.
+7. In CI, `scripts/tg` waits up to 10 minutes on both lock tiers; a stack still locked fails the step instead of a green skip. A locked bump is held.
+8. When another apply touches a namespace of a bump's stack during its watch, the alert window restarts from that apply, and the bump fails on any alert that became active after its own apply and still fires at the verdict.
+9. The Renovate wrapper's busy guard ignores verify pipelines; the 20-minute gap after the last Renovate push pipeline stays.
+10. Verify pipelines run on any agent. InfraCIRed keeps reading push pipelines only; a reverted bump turns the verify pipeline red, with the same Slack message and `broken` issue.
+
+A review of the build added one rule: a verify pipeline applies beside push pipelines, so a ConfigMap lock (`woodpecker/infra-apply-lock`) keeps a push pipeline's apply-to-state-push and a verify's revert-to-push apart, a push pipeline holding it rebases onto the newest master first, and a verify pushes its revert before the rollback apply.
+
+The verify pipelines and the redispatch cron run on Woodpecker repo 1 (the GitHub registration of this repo), because the CI token belongs to the GitHub-forge Woodpecker user and cannot start pipelines on repo 82. The diff base of a push pipeline comes from the previous push pipeline, not `CI_PREV_COMMIT_SHA`: Woodpecker sets that from the previous pipeline of any event, so any manual or cron pipeline on repo 82 would move it. Details: `docs/runbooks/renovate.md`, "Rails".
+
+## Amendment 2026-12-27: the rails run in the Scheduled run (ADR-0064)
+
+An infra push starts no pipeline since ADR-0064. The rails' prepare, apply, state push and hand-off run in the hourly Scheduled run or a Run now instead of a push pipeline; the verify pipeline and the lock are unchanged. The separate hourly redispatch cron was retired on 2026-12-28: each Scheduled run's hand-off already redispatches every open hand-off and now reports the hand-off metrics. What changes in the decisions above:
+
+- Point 5: the next apply run's range starts at the last good apply (`woodpecker/infra-last-applied`), not at the previous push pipeline's commit, so it still includes a revert.
+- Point 9: the Renovate wrapper no longer reads pipelines. It waits until the rails marker (`woodpecker/renovate-rails`, `last_handled`) covers its last commit, and runs at :47, so one bump lands per hour.
+- Point 10: InfraCIRed reads the Scheduled runs (cron `ci-scheduled` on repo 1) and the age of the oldest pending stack, not push pipelines.
+- The lock rule: an apply run takes the lock before it checks out master, so it no longer rebases onto the newest master; `scripts/ci-run newer` skips a stack master changed after the checkout, and the next run applies it.
+
+## Amendment 2026-12-29: Renovate runs every 3 hours
+
+Viktor chose to cut the R730's SAS disk reads. Each Renovate run starts a new pod, which reads about 62k blocks of the `renovate-cache` volume with a cold page cache: 12.5 reads/s at hourly (`docs/research/2026-12-29-r730-host-io/sas.md`). The CronJob now runs at `47 */3 * * *`. Point 9 of the 2026-12-27 amendment still holds per run: a run waits for the rails marker and lands at most one bump. The ceiling falls from 24 to 8 bumps a day; 1 to 9 landed a day from 2026-12-22 to 2026-12-29.

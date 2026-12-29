@@ -13,6 +13,11 @@
 # them in any case. They are needed only when mx2 is created (metadata is in
 # ignore_changes), but a normal argument cannot take an ephemeral value.
 # sensitive() keeps them out of plan output.
+# The shared Error page template (modules/error_page, specs/009-error-pages).
+module "error_page" {
+  source = "../../modules/error_page"
+}
+
 module "vault_field" {
   source = "../../modules/vault/kv_field"
   for_each = {
@@ -32,6 +37,9 @@ module "vault_field" {
     # gatus's edge sentinels page the same #alerts channel as everything else
     # instead of growing a second notification path (ADR-0020).
     alertmanager_slack_api_url = { path = "platform", field = "alertmanager_slack_api_url" }
+    # Push token of the break-glass host's daily self-test (stacks/breakglass),
+    # a gatus external endpoint.
+    breakglass_selftest_token = { path = "breakglass", field = "selftest_gatus_token" }
   }
   path  = each.value.path
   field = each.value.field
@@ -251,6 +259,7 @@ resource "oci_core_instance" "mx2" {
       wg_private_key             = local.vault.wg_private_key
       wg_preshared_key           = local.vault.wg_preshared_key
       alertmanager_slack_api_url = local.vault.alertmanager_slack_api_url
+      breakglass_selftest_token  = local.vault.breakglass_selftest_token
       # VPN OCI PoP-2 (vpn.viktorbarzin.me config portal, 2026-07-13): secrets
       # for the xray REALITY/Shadowsocks + dnstt provisioning in the setup
       # script below. Same UUID/SS password as the portal identity so one client
@@ -260,6 +269,10 @@ resource "oci_core_instance" "mx2" {
       oci_reality_privkey  = local.vault.oci_reality_privkey
       oci_reality_shortid  = local.vault.oci_reality_shortid
       dnstt_privkey        = local.vault.dnstt_privkey
+      # /var/www/failover/error.html: the Outage page with the shared name,
+      # from the shared Error page template (mx2.same-page). A template
+      # variable is not parsed again, so the page's own text needs no escaping.
+      error_page_html = module.error_page.outage_page_shared
     }))
   }
 

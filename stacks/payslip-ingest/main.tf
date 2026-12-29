@@ -29,6 +29,7 @@ resource "kubernetes_namespace" "payslip_ingest" {
     labels = {
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -328,6 +329,7 @@ resource "kubernetes_deployment" "payslip_ingest" {
 
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -482,7 +484,11 @@ resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
-    starting_deadline_seconds     = 300
+    # Weekly, so a missed slot costs a week. With 300 s the first slot
+    # (2026-12-24) was skipped silently when the controller came late
+    # (infra#364). The sync is idempotent, so a late run anywhere in
+    # the 12 h after the slot is safe.
+    starting_deadline_seconds = 43200
 
     job_template {
       metadata {
@@ -722,6 +728,12 @@ done
 
 # PUT below replaces the whole Pushgateway group, so a metric this script
 # stops pushing (uk_cpi_* before 2026-12-22) does not linger there.
+# curl retries the push for up to 180 s (inside the 300 s deadline): the
+# Pushgateway is one Recreate pod on an RWO volume, so any restart leaves a
+# gap of a minute or more. On 2026-12-28 all three pod attempts of the 00:17
+# run landed in one such gap (00:20:02-00:20:44, ready again 00:21:06) and
+# CronJobFailingRepeatedly fired. The body comes from stdin, which curl
+# reads into memory once, so every retry resends it whole.
 IDX_METRICS=$(echo "$IDX" | awk '{ printf "uk_price_index_latest_month_timestamp_seconds{series=\"%s\"} %s\n", $1, $2 }')
 
 echo "latest pay_date epoch=$PAY  latest deposit_date epoch=$DEP  latest index months: $(echo $IDX)"
@@ -739,7 +751,8 @@ printf '%s\n' \
   "# HELP payslip_freshness_last_success_timestamp_seconds when this exporter last read all three tables successfully." \
   "# TYPE payslip_freshness_last_success_timestamp_seconds gauge" \
   "payslip_freshness_last_success_timestamp_seconds $(date +%s)" \
-  | curl -sf --max-time 20 -X PUT --data-binary @- \
+  | curl -sSf --max-time 20 --retry 8 --retry-delay 15 --retry-all-errors --retry-max-time 180 \
+      -X PUT --data-binary @- \
       "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/payslip-freshness"
 EOT
               ]

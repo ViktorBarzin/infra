@@ -34,7 +34,9 @@ configuration; nothing reads phpIPAM to assign an address.
 
 1. **One importer.** `phpipam-import` runs every 5 minutes (every 30 minutes
    since 2026-10-15: most runs found no new address, and each pod start adds
-   node-disk writes on the shared HDD). It has one reader
+   node-disk writes on the shared HDD; since 2026-12-28 the Device registry
+   starts it when what it serves changes, and the CronJob runs once a day for
+   the other sources). It has one reader
    per source and one engine for rows, names, expiry and DNS. A source that
    fails is reported and fails the run; the other sources are still applied,
    and the failed source's rows are left untouched.
@@ -73,6 +75,10 @@ configuration; nothing reads phpIPAM to assign an address.
    and `PhpipamImportStale` now fires when no run has started for 90 minutes, so
    the two no longer report the same failure. One unreachable site router is
    reported by that site's tunnel alert.)
+   (Amended 2026-12-28: the CronJob runs daily and the Device registry starts
+   the runs in between, so `PhpipamImportStale` fires when the daily run has
+   not started for 26 hours, and `DeviceRegistryPhpipamTriggerFailing` when
+   the registry cannot start a run for 30 minutes.)
    (Amended 2026-12-18: so a site router that answers neither SSH nor ping
    from the firewall no longer fails the run. `fetch_sources.sh` marks it
    `---OFFLINE---` and the importer skips it, leaving its rows as they are.
@@ -224,6 +230,10 @@ any row in mx2's VCN. Decision 2 changes as follows.
    so a row leaves phpIPAM when its entry leaves the list.
 5. **Storage.** The importer writes an address as its decimal value, as
    phpIPAM does, instead of `INET_ATON`, which takes IPv4 only.
+
+## Amendment: names come from the device registry (2026-12-26)
+
+ADR-0059 adds a device registry that names Known devices at every site. Once it is built, the importer takes names from it ahead of reservation and lease names, and a registry name gets an A record in `viktorbarzin.lan`, Sofia included. The Sofia PTR-only rule above still holds for lease names the registry has not reviewed. The site suffixes end for registry names, which are unique across sites.
 
 ## Open questions
 

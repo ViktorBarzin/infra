@@ -92,6 +92,11 @@ locals {
       # No IMMICH_API_KEY: a value set by env cannot be saved from the UI.
       IMMICH_URL                         = "http://immich-server.immich.svc.cluster.local:2283"
       IMMICH_MEMORIES_IMMICH__PUBLIC_URL = "https://immich.viktorbarzin.me"
+      # The app's "auto" policy only accepts Immich majors 2 and 3 and fails
+      # every run on Immich v4 (infra#363). The v3 routes work against v4
+      # (preflight, library reads and candidate discovery checked 2026-12-28),
+      # so pin them until the fork learns v4. Drop this after that rebase.
+      IMMICH_MEMORIES_IMMICH__API_VERSION = "v3"
       IMMICH_MEMORIES_OUTPUT__DIRECTORY  = "/app/output"
       TZ                                 = "Europe/London"
 
@@ -144,6 +149,7 @@ resource "kubernetes_namespace" "immich_memories" {
       # assembly at 4-8 GB, so this namespace carries its own pair below.
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -304,7 +310,6 @@ resource "kubernetes_deployment" "immich_memories" {
           value    = "true"
           effect   = "NoSchedule"
         }
-        priority_class_name = "gpu-workload"
         security_context {
           run_as_non_root        = true
           run_as_user            = 1000
@@ -483,7 +488,8 @@ resource "kubernetes_deployment" "immich_memories" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
   depends_on = [kubernetes_limit_range.immich_memories, kubernetes_manifest.secrets]

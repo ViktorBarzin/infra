@@ -24,7 +24,8 @@ resource "kubernetes_namespace" "projector_logcat" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
 }
@@ -97,10 +98,9 @@ resource "kubernetes_deployment" "projector_logcat" {
       }
       spec {
         container {
-          name              = "logcat"
-          image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-          image_pull_policy = "Always"
-          command           = ["/bin/sh", "/scripts/logcat.sh"]
+          name    = "logcat"
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+          command = ["/bin/sh", "/scripts/logcat.sh"]
           env {
             name  = "HOME"
             value = "/tmp"
@@ -143,8 +143,9 @@ resource "kubernetes_deployment" "projector_logcat" {
   wait_for_rollout = false
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
   depends_on = [kubernetes_manifest.external_secret]

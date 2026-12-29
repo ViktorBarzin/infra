@@ -33,14 +33,14 @@ kubectl get clustercompliancereports
 | `UpgradeFixNotLanded` | A newer version of an image or chart that runs with fixable CVEs has been available for 7 days. `renovate_cve_fix_available_since_seconds{namespace="<ns>"}` in Prometheus gives the current and new version. Then find why Renovate has not landed it: an entry in `renovate/ignored-versions.json` (the rails revert a failed bump and ignore its version; fix the cause, delete the entry), a `schedule` or non-major `HELD:` rule (Woodpecker) in `renovate.json5`, or a long queue (`renovate_last_run_exit_code`, the dashboard issue). The new version may not clear every CVE; Trivy shows that after its scan. |
 | `CisaKevFeedStale` | `kubectl -n monitoring get jobs \| grep cisa-kev`, then the latest job's log. The download is `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`; a catalogue under 1,000 CVEs is refused on purpose. |
 | `RenovateCveFixSignalStale` | The latest `kubectl -n renovate` job's log, lines starting `cve-fix-pending` or `WARN`. No successful Renovate run in 2 days also stops it; `RenovateNotSucceeding` covers that. |
-| `TrivyExposedSecretInImage` | `kubectl get exposedsecretreports -n <ns> -o json \| jq '.items[].report.secrets[] \| {ruleID, target, title}'`. A key inside a third-party library (for example yt-dlp's `extractor/*.py`) is usually a public value; add it to `trivy.ignoreFile` in `stacks/trivy-operator/main.tf` (see below), not an Alertmanager silence. A credential of ours means rotating it and rebuilding the image. |
+| `TrivyExposedSecretInImage` | `kubectl get exposedsecretreports -n <ns> -o json \| jq '.items[].report.secrets[] \| {ruleID, target, title}'`. A key inside a third-party library (for example yt-dlp's `extractor/*.py`) is usually a public value; add it to `trivy.ignoreFile` in `stacks/trivy-operator/main.tf` (see below), not an Alertmanager silence. A credential of ours means rotating it and rebuilding the image. Only a Deployment's current ReplicaSet counts (since 2026-12-26): the reports of ReplicaSets left at 0 by a rollout are never rescanned, so they would keep a suppressed finding alive. An ignoreFile entry clears a current ReplicaSet at its next rescan, when its VulnerabilityReport's 168h TTL ends. |
 | `TrivyMetricsAbsent` | `kubectl -n trivy-system get pods`; then check that `trivy_.+` is still on the keep allowlist in `prometheus_chart_values.tpl`. |
 
 The finding alerts post at most once a day per alert (own Alertmanager routes, `group_interval 24h`); `TrivyKnownExploitedCVE` posts as critical. The weekly digest section on Mondays covers everything that does not alert.
 
 ## Force a rescan
 
-Reports expire after 72h and are rescanned automatically. To rescan one workload now, delete its report; the operator queues a new scan job. It starts within a minute when no scan Job is running; otherwise the operator retries after `scanJobsRetryDelay` (15 minutes):
+Reports expire after 168h (7 days) and are rescanned automatically. To rescan one workload now, delete its report; the operator queues a new scan job. It starts within a minute when no scan Job is running; otherwise the operator retries after `scanJobsRetryDelay` (15 minutes):
 
 ```sh
 kubectl -n <ns> delete vulnerabilityreport <report-name>
@@ -69,7 +69,7 @@ kubectl -n <ns> delete exposedsecretreport <report-name>
 kubectl -n <ns> get exposedsecretreports -o json | jq '.items[].report.secrets[] | {ruleID, target}'
 ```
 
-Reports of other workloads pick up the change at their next scan (72h TTL at the latest).
+Reports of other workloads pick up the change at their next scan (168h TTL at the latest).
 
 Two places where the same file shows up under a second path:
 
@@ -84,7 +84,7 @@ Use it only after the Debian (or other distro) security tracker shows the instal
 
 ## Completed one-shot Jobs stay scanned
 
-Standalone Jobs (db-init, migrations, one-off exports) keep their reports for as long as the Job object exists, and the operator rescans them at every 72h TTL, even after they completed. Operator v0.35.0 skips only CronJob-owned Jobs; there is no setting for completed ones. Deleting the report does not help: the operator sees the missing report and scans the Job again at the next free scan slot (seen on 2026-10-19: a deleted report for the completed `broker-sync/imap-retry` Job came back 16 minutes later). Most of these Jobs are Terraform `kubernetes_job` resources, and adding `ttl_seconds_after_finished` to one would let Kubernetes delete it, after which the next apply recreates it and runs the job again. So they are left in place; the reports go when the Job object is deleted.
+Standalone Jobs (db-init, migrations, one-off exports) keep their reports for as long as the Job object exists, and the operator rescans them at every 168h TTL, even after they completed. Operator v0.35.0 skips only CronJob-owned Jobs; there is no setting for completed ones. Deleting the report does not help: the operator sees the missing report and scans the Job again at the next free scan slot (seen on 2026-10-19: a deleted report for the completed `broker-sync/imap-retry` Job came back 16 minutes later). Most of these Jobs are Terraform `kubernetes_job` resources, and adding `ttl_seconds_after_finished` to one would let Kubernetes delete it, after which the next apply recreates it and runs the job again. So they are left in place; the reports go when the Job object is deleted.
 
 ## Scan jobs fail
 

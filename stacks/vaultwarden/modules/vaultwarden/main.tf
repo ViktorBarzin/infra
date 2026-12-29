@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "vaultwarden" {
     name = "vaultwarden"
     labels = {
       "istio-injection" : "disabled"
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -204,7 +205,8 @@ resource "kubernetes_deployment" "vaultwarden" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       metadata[0].annotations["kubernetes.io/change-cause"],                                   # rollout tooling rewrites this
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -303,7 +305,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-backup" {
             }
             container {
               name  = "vaultwarden-backup"
-              image = "docker.io/library/alpine"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache sqlite
@@ -429,8 +431,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-integrity-check" {
             container {
               name = "integrity-check"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euo pipefail
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring.svc.cluster.local:9091"

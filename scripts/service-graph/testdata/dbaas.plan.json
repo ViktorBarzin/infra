@@ -1,0 +1,258 @@
+{
+ "errored": false,
+ "format_version": "1.2",
+ "planned_values": {
+  "root_module": {
+   "child_modules": [
+    {
+     "address": "module.dbaas",
+     "child_modules": [
+      {
+       "address": "module.dbaas.module.nfs_postgresql_backup_host",
+       "resources": [
+        {
+         "address": "module.dbaas.module.nfs_postgresql_backup_host.kubernetes_persistent_volume.this",
+         "mode": "managed",
+         "name": "this",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_persistent_volume",
+         "values": {
+          "metadata": [
+           {
+            "name": "dbaas-postgresql-backup-host"
+           }
+          ],
+          "spec": [
+           {
+            "claim_ref": [
+             {
+              "name": "dbaas-postgresql-backup-host",
+              "namespace": "dbaas"
+             }
+            ],
+            "persistent_volume_source": [
+             {
+              "csi": [
+               {
+                "driver": "nfs.csi.k8s.io",
+                "volume_attributes": {
+                 "server": "192.168.1.127",
+                 "share": "/srv/nfs/postgresql-backup"
+                },
+                "volume_handle": "dbaas-postgresql-backup-host"
+               }
+              ],
+              "host_path": [],
+              "nfs": []
+             }
+            ],
+            "storage_class_name": "nfs-truenas"
+           }
+          ]
+         }
+        },
+        {
+         "address": "module.dbaas.module.nfs_postgresql_backup_host.kubernetes_persistent_volume_claim.this",
+         "mode": "managed",
+         "name": "this",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_persistent_volume_claim",
+         "values": {
+          "metadata": [
+           {
+            "name": "dbaas-postgresql-backup-host",
+            "namespace": "dbaas"
+           }
+          ],
+          "spec": [
+           {
+            "storage_class_name": "nfs-truenas",
+            "volume_name": "dbaas-postgresql-backup-host"
+           }
+          ]
+         }
+        }
+       ]
+      },
+      {
+       "address": "module.dbaas.module.ingress-pgadmin",
+       "resources": [
+        {
+         "address": "module.dbaas.module.ingress-pgadmin.kubernetes_ingress_v1.proxied-ingress",
+         "mode": "managed",
+         "name": "proxied-ingress",
+         "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+         "type": "kubernetes_ingress_v1",
+         "values": {
+          "metadata": [
+           {
+            "annotations": {
+             "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd,dbaas-sablier-pgadmin@kubernetescrd"
+            },
+            "name": "pgadmin",
+            "namespace": "dbaas"
+           }
+          ]
+         }
+        }
+       ]
+      }
+     ],
+     "resources": [
+      {
+       "address": "module.dbaas.kubernetes_manifest.pg_wal_marker_creds",
+       "mode": "managed",
+       "name": "pg_wal_marker_creds",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_manifest",
+       "values": {
+        "manifest": {
+         "apiVersion": "external-secrets.io/v1",
+         "kind": "ExternalSecret",
+         "metadata": {
+          "name": "pg-wal-marker-creds",
+          "namespace": "dbaas"
+         },
+         "spec": {
+          "data": [
+           {
+            "remoteRef": {
+             "key": "static-creds/pg-verify-probe"
+            },
+            "secretKey": "PGPASSWORD"
+           }
+          ],
+          "secretStoreRef": {
+           "kind": "ClusterSecretStore",
+           "name": "vault-database"
+          }
+         }
+        }
+       }
+      },
+      {
+       "address": "module.dbaas.kubernetes_manifest.wal_archive_s3",
+       "mode": "managed",
+       "name": "wal_archive_s3",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_manifest",
+       "values": {
+        "manifest": {
+         "apiVersion": "external-secrets.io/v1",
+         "kind": "ExternalSecret",
+         "metadata": {
+          "name": "pg-cluster-v18-wal-s3",
+          "namespace": "dbaas"
+         },
+         "spec": {
+          "data": [
+           {
+            "remoteRef": {
+             "key": "garage-apps/pg-cluster-v18-wal"
+            },
+            "secretKey": "S3_ACCESS_KEY_ID"
+           },
+           {
+            "remoteRef": {
+             "key": "garage-apps/pg-cluster-v18-wal"
+            },
+            "secretKey": "S3_SECRET_ACCESS_KEY"
+           },
+           {
+            "remoteRef": {
+             "key": "garage-apps/pg-cluster-v18-wal"
+            },
+            "secretKey": "S3_REGION"
+           }
+          ],
+          "secretStoreRef": {
+           "kind": "ClusterSecretStore",
+           "name": "vault-kv"
+          }
+         }
+        }
+       }
+      },
+      {
+       "address": "module.dbaas.kubernetes_manifest.wal_archive_store",
+       "mode": "managed",
+       "name": "wal_archive_store",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_manifest",
+       "values": {
+        "manifest": {
+         "apiVersion": "barmancloud.cnpg.io/v1",
+         "kind": "ObjectStore",
+         "metadata": {
+          "name": "pg-cluster-v18-wal",
+          "namespace": "dbaas"
+         },
+         "spec": {}
+        }
+       }
+      },
+      {
+       "address": "module.dbaas.kubernetes_namespace.dbaas",
+       "mode": "managed",
+       "name": "dbaas",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_namespace",
+       "values": {
+        "metadata": [
+         {
+          "labels": {
+           "resource-governance/custom-quota": "true",
+           "restart-group": "1-critical",
+           "tier": "1-cluster"
+          },
+          "name": "dbaas"
+         }
+        ]
+       }
+      },
+      {
+       "address": "module.dbaas.kubernetes_namespace.pg_restore_test",
+       "mode": "managed",
+       "name": "pg_restore_test",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_namespace",
+       "values": {
+        "metadata": [
+         {
+          "labels": {
+           "restart-group": "4-nice-to-have",
+           "tier": "4-aux"
+          },
+          "name": "pg-restore-test"
+         }
+        ]
+       }
+      },
+      {
+       "address": "module.dbaas.kubernetes_persistent_volume_claim.pgadmin_encrypted",
+       "mode": "managed",
+       "name": "pgadmin_encrypted",
+       "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
+       "type": "kubernetes_persistent_volume_claim",
+       "values": {
+        "metadata": [
+         {
+          "name": "dbaas-pgadmin-encrypted",
+          "namespace": "dbaas"
+         }
+        ],
+        "spec": [
+         {
+          "storage_class_name": "proxmox-lvm-encrypted",
+          "volume_name": "pvc-b05a50ce-5196-419a-b1f2-70aac3497315"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "terraform_version": "1.13.9"
+}

@@ -31,7 +31,7 @@ Counts on 2026-09-03: **67** on `nfs-pve`, **8** on `nfs-truenas`, 1 on `nfs-syn
 kubectl get pv -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}' | sort | uniq -c
 ```
 
-The eight still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, `ytdlp/ytdlp-data-host`, `ytdlp/ytdlp-highlights-data-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
+The six still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
 
 Moving a volume copies no data — the PV keeps its `volumeHandle`, server and share. Two things stall the apply if unhandled, both documented in `modules/kubernetes/nfs_volume/main.tf`: the Retain PV keeps the deleted claim's `claimRef` so the new PVC cannot bind until it is cleared, and a Succeeded CronJob pod still holds `kubernetes.io/pvc-protection` so the old PVC stays in `Terminating`.
 
@@ -41,11 +41,11 @@ The workload has to be scaled to 0 for any of this: `pvc-protection` holds the d
 
 (A short-lived parallel `nfs-proxmox` StorageClass was removed on 2026-04-25, commit 484b4c71, during the vault NFS-hostile migration.)
 
-**Second block pool (sdd, added 2026-11-03)**: 2x 600 GB 10K SAS (Dell ST600MM0069, 2017, about 65,400 power-on hours each) in bays 6 and 7, as PERC virtual disk `sas` (RAID1, write-back, adaptive read-ahead, 64K stripe, same policies as sdc). On the host it is `sdd`, `wwn-0x6d0946603b92b600327cad9c5059bc29`, holding VG `sas` with thin pool `sas/data` (537.6 GiB, 64K chunks, 2 GiB metadata) and Proxmox storage `sas-lvm`. Two StorageClasses point at it: `proxmox-lvm-sas` and `proxmox-lvm-encrypted-sas`, configured like their sdc counterparts.
+**Second block pool (sdd, added 2026-11-03)**: 2x 600 GB 10K SAS (Dell ST600MM0069, 2017, about 65,400 power-on hours each) in bays 6 and 7, as PERC virtual disk `sas` (RAID1, write-back, adaptive read-ahead, 64K stripe, same policies as sdc). On the host it is `sdd`, `wwn-0x6d0946603b92b600327cad9c5059bc29`, holding VG `sas` with thin pool `sas/data` (537.6 GiB, 64K chunks, 2 GiB metadata) and Proxmox storage `sas-lvm`. Two StorageClasses point at it: `proxmox-lvm-sas` and `proxmox-lvm-encrypted-sas`, configured like their sdc counterparts. A third, `proxmox-lvm-encrypted-sas-scratch`, is the encrypted class with reclaim `Delete`, for throwaway volumes only (today the dbaas restore test's Cluster and the Immich restore test's scratch volume): every other Proxmox class is `Retain`, so a deleted PVC keeps its LV and the pool space until someone removes it on the host.
 
 It exists to take random-I/O load off sdc: over the week to 2026-11-02 sdc averaged 207 reads/s and 351 writes/s on a pair rated for roughly 150-200 random IOPS, with read latency p50 5.7 ms and p99 58 ms. The goal is hourly p99 read latency under 20 ms on both sdc and sdd. The pool was created empty. Which workloads move here is still open; the candidates measured so far are database engines (about 32% of sdc reads in 181 GB), databases plus devvm, and databases plus regenerable caches. The pool suits small, hot volumes and is too small for bulk data such as `nfs-data` or the k8s node root disks.
 
-The 3-2-1 chain is the same as for sdc. `lvm-pvc-snapshot` (`LVM_SNAP_VGS`) and `daily-backup` (`PVC_VGS`) both walk `pve` and `sas`, so a PVC on either pool gets the 3-day snapshots and the nightly file copy to sda, then the Synology. A new pool needs adding to both lists. The dbaas and monitoring namespaces are excluded from snapshots on either pool, since their backups are the dump CronJobs writing to `/srv/nfs`. Alerts: `HDDReadLatencyHigh` and `HDDSaturated` cover `sdc|sdd`, and `SASThinPoolFilling` warns at 80% used.
+The 3-2-1 chain is the same as for sdc. `lvm-pvc-snapshot` (`LVM_SNAP_VGS`) and `daily-backup` (`PVC_VGS`) both walk `pve` and `sas`, so a PVC on either pool gets the 3-day snapshots and the nightly file copy to sda, then the Synology. A new pool needs adding to both lists. The dbaas and monitoring namespaces are excluded from snapshots on either pool, since their backups are the dump CronJobs writing to `/srv/nfs`. Alerts: `HDDReadLatencyHigh` and `HDDSaturated` cover `sdc|sdd`, and `SASThinPoolFilling` warns at 85% used. `StorageForecastFull` warns when the trend of `sas/data`, `pve/data`, `/srv/nfs` or `/mnt/backup` fills it within 30 days (`docs/runbooks/proxmox-host.md`, "Storage forecast").
 
 **SSD class (2026-11-03)**: `proxmox-lvm-ssd` provisions on the Samsung 850 EVO (`sdb`, VG `ssd`, Proxmox storage `ssd`, thick LVM). One consumer drive with no mirror and no power-loss protection, outside the snapshot and daily-backup scripts (they walk thin pools only), so it holds only read-heavy, regenerable caches: `android-emulator-sdk`, and until 2026-12-12 the renovate caches, about 20 reads/s taken off sdc. The renovate caches moved to `proxmox-lvm-sas` on 2026-12-12: after their scope grew on 2026-12-08 they wrote about 4 GB a day, and the SSD's 7-day write pace crossed the `DiskSSDWearPace` line (HA Sofia's VM disk, on the same SSD, is in `docs/architecture/home-automation.md`). Never a database, never user data. A writethrough read cache of the devvm root LV ran on it from 2026-12-17 to 2026-12-19; it wrote about 51 GB a day against a 22.6 GB/day budget and Viktor noticed no slowdown in the 60 uncached hours that followed, so it was removed on 2026-12-21 (`docs/runbooks/devvm-t3-data.md`). Nextcloud data (1 read/s) and Prometheus history (1.1 reads/s, 158 GB) were considered and left on sdc: real data, little to gain.
 
@@ -61,7 +61,7 @@ Bay 5 is free. Three 1 TB Seagate ST1000DM003 desktop SATA drives were also avai
 
 **The "harden" half is now SHIPPED (2026-06-05):**
 - **Orphan cleanup** — removed 67 `Released` proxmox PVs + 475 orphan LVs/snapshots (VG `pve` 997 → ~410 LVs; thin pool freed). 1 LV left (`f127a41c`, stuck-open stale qemu fd — harmless, clears on node reboot; do not force `dmsetup remove`).
-- **Ghost-loop prevention** — `csi-ghost-reconcile` CronJob (`stacks/proxmox-csi/ghost-reconcile.tf`, every 30 min since 2026-11-03, was 15) compares each worker VM's real scsi disks (Proxmox API, scoped CSI token) against k8s VolumeAttachments and safely detaches ghosts (`PUT .../config delete=scsiN`); detection mirrors check #47, with a 60 s re-confirm + per-run cap-5. Verified live (66 VAs, 0 ghosts). This closes the doom loop by construction — **beads `code-dfjn` can be retired.**
+- **Ghost-loop prevention** — `csi-ghost-reconcile` CronJob (`stacks/proxmox-csi/ghost-reconcile.tf`, every 6 hours since 2026-12-27, was 30 min and before that 15) compares each worker VM's real scsi disks (Proxmox API, scoped CSI token) against k8s VolumeAttachments and safely detaches ghosts (`PUT .../config delete=scsiN`); detection mirrors check #47, with a 60 s re-confirm + per-run cap-5. Verified live (66 VAs, 0 ghosts). This closes the doom loop by construction — **beads `code-dfjn` can be retired.**
 - **Cap at 28, then lowered to 20 on 2026-11-09.** The 24→28 raise came from the 2026-05-25 eviction-cascade post-mortem, when node1 ran through a 24 cap during evictions on a 6-worker cluster. By November k8s-node4 had packed to 27, inside the 20-23 range where hotplug has failed, so the cap went to 20 ("Capacity model" above). The cascade risk is now covered by headroom, not a high per-node cap: `BlockVolumeHeadroomLow` fires before a one-node-down drain could run out of slots (52 of 80 attached on 2026-11-10).
 
 ### Poisoned LUN slots — leaked QEMU throttle objects (2026-08-04)
@@ -138,7 +138,7 @@ graph TB
 
 | Component | Version/Config | Location | Purpose |
 |-----------|---------------|----------|---------|
-| **Proxmox CSI plugin** | Helm chart `proxmox-csi-plugin` 0.5.12, app v0.20.0 (csi-provisioner v6.3.0, csi-resizer v2.2.1, csi-attacher v4.12.0) since 2026-10-10 | Namespace: proxmox-csi | Block storage via LVM-thin hotplug |
+| **Proxmox CSI plugin** | Helm chart `proxmox-csi-plugin` 0.5.17, controller app v0.23.0 (csi-provisioner v6.4.0, csi-resizer v2.3.0, csi-attacher v4.13.0). Renovate bumps the chart. Since 2026-12-26 the node plugin runs the upstream `edge` build pinned by digest, for the stale-path fstrim fix (infra#332), only while the chart ships app v0.23.0; the first v0.23.1 chart drops the override (`local.node_plugin_image` in `stacks/proxmox-csi/modules/proxmox-csi/main.tf`) | Namespace: proxmox-csi | Block storage via LVM-thin hotplug |
 | **StorageClass `proxmox-lvm`** | RWO, WaitForFirstConsumer | Cluster-wide | Non-sensitive stateful apps |
 | **StorageClass `proxmox-lvm-encrypted`** | RWO, WaitForFirstConsumer, LUKS2 | Cluster-wide | **All sensitive data** (databases, auth, email, passwords, git) |
 | Proxmox NFS (HDD) | LV `pve/nfs-data`, 4TB ext4 | 192.168.1.127:/srv/nfs | Bulk NFS data for all services |
@@ -149,6 +149,8 @@ graph TB
 | StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. 8 PVs on 2026-09-03, down from 59 on 09-01, migrating to `nfs-pve` per stack. (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
 | StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
+| openebs-hostpath | Helm chart `localpv-provisioner` 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes, unprivileged, analytics off | Namespace: openebs-hostpath, `stacks/openebs-hostpath` | Makes and deletes `ci-scratch` folders in its own container, so no helper pod starts; local-path starts two per claim. The pod mounts only `/opt/ci-scratch` from the node, at `/host/opt/ci-scratch`: the chart mounts the whole `/`, and a post-renderer (`stacks/openebs-hostpath/files/postrender.sh`) narrows it. The same post-renderer adds `--logtostderr=true`, so klog does not also write and fsync a log file on the CI node's HDD every 5 s. |
+| StorageClass `ci-scratch` | RWO, WaitForFirstConsumer, reclaim Delete, no quota | CI nodes only (`allowedTopologies` on `woodpecker.viktorbarzin.me/ci-node=true`) | Woodpecker workspace volumes, nothing else. Folders under `/opt/ci-scratch` on the node's root disk; a `local` PV pinned to the node the first step ran on. |
 | ~~TrueNAS VM~~ | **DECOMMISSIONED 2026-04-13** | Was VM 9000 at 10.0.10.15 | Replaced by Proxmox NFS. VM still in stopped state pending deletion. |
 | ~~democratic-csi-iscsi~~ | **REMOVED** | Was namespace: iscsi-csi | Replaced by Proxmox CSI (2026-04-02) |
 | ~~StorageClass `iscsi-truenas`~~ | **REMOVED** | Was cluster-wide | Replaced by `proxmox-lvm` |
@@ -198,7 +200,7 @@ graph TB
 5. **Passphrase management**: ExternalSecret syncs passphrase from Vault KV (`secret/viktor/proxmox_csi_encryption_passphrase`) → K8s Secret. Backup key at `/root/.luks-backup-key` on PVE host.
 
 **Services on encrypted storage (2026-04-15 migration):**
-vaultwarden, dbaas (mysql+pg+pgadmin), mailserver, nextcloud, forgejo, matrix, n8n, affine, health, hackmd, redis, headscale, frigate, meshcentral, technitium, actualbudget, grampsweb, owntracks, wealthfolio, monitoring (alertmanager)
+vaultwarden, dbaas (mysql+pg+pgadmin), mailserver, nextcloud, forgejo, matrix, n8n, health, hackmd, redis, headscale, frigate, meshcentral, technitium, actualbudget, grampsweb, wealthfolio, monitoring (alertmanager)
 
 **Services migrated later** (post-audit catch-up): paperless-ngx (2026-04-25 — sensitive document scans had been left on plain `proxmox-lvm` by an abandoned attempt; rsync swap cleaned up the orphan and re-did via Terraform). Vault raft cluster (2026-04-25 — all 3 voters migrated from `nfs-proxmox` to `proxmox-lvm-encrypted` after the 2026-04-22 raft-leader-deadlock post-mortem found NFS fsync semantics incompatible with raft consensus log; rolled non-leader-first with force-finalize on the pvc-protection finalizer to avoid pod-recreating on the old PVCs).
 
@@ -275,7 +277,7 @@ Levers (in order of leverage-per-effort):
    moved 5 more (tandoor, speedtest, hackmd, changedetection, send — see
    History "2026-06-05"). Pre-flighted-and-rejected (stay on block): plotting-book
    (SQLite+WAL), stirling-pdf (H2), navidrome/ntfy/uptime-kuma/vaultwarden/
-   freshrss/actualbudget/openclaw (SQLite), rybbit (ClickHouse). **This is the
+   freshrss/actualbudget (SQLite), rybbit (ClickHouse). **This is the
    chosen long-term strategy (option ①)** — keep proxmox-csi's mobility, shrink
    the block footprint, prevent the ghost loop (`code-dfjn`); not TopoLVM/Longhorn.
 2. **Add another K8s worker VM** — each new worker brings up to 29 fresh
@@ -298,6 +300,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 | `stacks/proxmox-csi/` | Terraform stack for Proxmox CSI plugin + StorageClass |
 | `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`, legacy `nfs-truenas`) |
 | `stacks/local-path/` | local-path provisioner, StorageClass `local-path` and its `nodePathMap` in ConfigMap `local-path-config` |
+| `stacks/openebs-hostpath/` | OpenEBS LocalPV Hostpath DaemonSet and StorageClass `ci-scratch`, for Woodpecker workspaces |
 | `modules/kubernetes/nfs_volume/` | Reusable module for static NFS PV/PVC creation |
 | `config.tfvars` | Variable `nfs_server = "192.168.1.127"` shared by all stacks |
 
@@ -359,7 +362,7 @@ Options researched on 2026-10-19:
 | D. Two new SSDs as a RAID1 virtual disk in the free bays, then A | control plane 1-3 min | needs a purchase; 3 of 8 LFF bays were free and the PERC creates virtual disks online (bays 6 and 7 hold the SAS pair since 2026-11-03, so 1 is free now) |
 | E. Thick LV for etcd on `sdc` | 1-3 min | no gain: `sdc` itself is slow in the bad windows |
 
-Viktor chose to keep etcd on `sdc` and to make the clients more tolerant instead: kube-controller-manager, kube-scheduler, the CNPG operator, proxmox-csi, kyverno, the gpu-operator and the tigera-operator run 45 s leader-election renew deadlines (see `docs/agents/known-issues.md`), and the `pg-cluster-v18` liveness probe and isolation check were loosened (see `databases.md`). Traefik's liveness probe allows 2 minutes of failed `/ping` (timeout 5 s x 12) and a `startupProbe` gives a cold start 5 minutes, while readiness stays at one failure so a stalled pod leaves the Service at once (`stacks/traefik/modules/traefik/main.tf`, 2026-12-11: the chart defaults restarted pods that were only waiting on `sdc`). The weekly fstrim on k8s-master, which stalled etcd for 5-12 minutes every Sunday, is off (`docs/agents/nodes.md`). Reducing load on `sdc` remains the lever: large image pulls, Trivy scans of large images, bulk restores and containers thrashing their page cache at a memory limit all show up as etcd latency.
+Viktor chose to keep etcd on `sdc` and to make the clients more tolerant instead: kube-controller-manager and kube-scheduler run with no leader election, and the CNPG operator, proxmox-csi, kyverno and the tigera-operator run long leader-election renew deadlines, the gpu-operator none (see `docs/agents/known-issues.md`), and the `pg-cluster-v18` liveness probe and isolation check were loosened (see `databases.md`). Traefik's liveness probe allows 2 minutes of failed `/ping` (timeout 5 s x 12) and a `startupProbe` gives a cold start 5 minutes, while readiness stays at one failure so a stalled pod leaves the Service at once (`stacks/traefik/modules/traefik/main.tf`, 2026-12-11: the chart defaults restarted pods that were only waiting on `sdc`). The weekly fstrim on k8s-master, which stalled etcd for 5-12 minutes every Sunday, is off (`docs/agents/nodes.md`). Reducing load on `sdc` remains the lever: large image pulls, Trivy scans of large images, bulk restores and containers thrashing their page cache at a memory limit all show up as etcd latency.
 
 ### Why Soft Mount for NFS?
 
@@ -477,7 +480,7 @@ A one-shot K8s bootstrap Job applies the manifest idempotently on every `tg appl
 
 **Trade-off**: a compromised NC admin account has destructive reach over the cluster NFS roots (admin sees the root browser mounts). Accepted — Viktor's account is the single high-value target either way. No lateral movement to databases or block PVCs via this path (those are not NFS).
 
-**Backup**: Synology retains a frozen copy of each archive (3-2-1 coverage); the existing `offsite-sync-backup` pipeline provides nightly delta sync from `/srv/nfs/<archive>` → Synology `nfs/`.
+**Backup**: Synology retains a frozen copy of each archive (3-2-1 coverage); the existing `offsite-sync-backup` pipeline (a legacy name for the On-site copy job) provides nightly delta sync from `/srv/nfs/<archive>` → Synology `nfs/`.
 
 ## Related
 

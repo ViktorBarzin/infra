@@ -1,0 +1,103 @@
+#!/bin/bash
+# Rebuild one Flatcar worker from the current Ignition: docs/runbooks/flatcar-workers.md,
+# "Rebuild pending workers" and "Rebuild a worker". Run it from a `homelab work start`
+# worktree of infra, once per worker that `rebuild_pending` lists, one worker at a time.
+#
+#   scripts/flatcar-rebuild-worker <node>
+#
+# It pre-pulls the worker's images onto the workers already rebuilt (not listed in
+# rebuild_pending), drains it, bumps its generation, lands that commit and waits for
+# CI to rebuild the VM, keeps the new Node cordoned until Proxmox CSI and every
+# DaemonSet pod on it run, restores its PVE boot order and uncordons it.
+set -euo pipefail
+node=${1:?usage: flatcar-rebuild-worker <node>}
+top=$(git rev-parse --show-toplevel)
+stack="$top/stacks/k8s-flatcar-workers"
+cd "$top"
+log() { echo "$(date -u +%H:%M:%S) $*"; }
+crictl_cmd="sudo crictl --runtime-endpoint unix:///run/containerd/containerd.sock"
+
+read -r vmid ip < <(python3 - "$node" "$stack/main.tf" <<'PY'
+import re, sys
+node, path = sys.argv[1], sys.argv[2]
+s = open(path).read()
+i = s.find(f'"{node}" = {{')
+if i < 0:
+    sys.exit(f"{node} is not in local.workers")
+block = s[i:s.index("}", i)]
+print(re.search(r"vmid\s*=\s*(\d+)", block).group(1), re.search(r'ipv4\s*=\s*"([^"]+)"', block).group(1))
+PY
+)
+pending=$(cd "$stack" && ../../scripts/tg output -json rebuild_pending 2>/dev/null | jq -r '.[]')
+grep -qx "$node" <<< "$pending" || { echo "$node is not in rebuild_pending; nothing to do"; exit 0; }
+presence claim stack:k8s-flatcar-workers --purpose "Flatcar rebuild pass: $node" < /dev/null
+
+# A node that takes many pods pulls their images one at a time. Workers already
+# rebuilt keep what is pulled onto them; the others would lose it at their rebuild.
+log "pre-pull $node's images onto rebuilt workers"
+images=$(kubectl get pods -A --field-selector spec.nodeName="$node" -o json \
+  | jq -r '.items[] | select((.metadata.ownerReferences // [{}])[0].kind != "DaemonSet") | (.spec.initContainers // [] | .[].image), .spec.containers[].image' | sort -u)
+for target in $(kubectl get nodes -o json | jq -r '.items[] | select(.status.nodeInfo.osImage | startswith("Flatcar")) | .metadata.name'); do
+  [ "$target" = "$node" ] && continue
+  grep -qx "$target" <<< "$pending" && continue
+  tip=$(kubectl get node "$target" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' | awk '{print $1}')
+  log "  onto $target"
+  # Private images fail here; the kubelet pulls them with the pods' pull secrets.
+  xargs -P3 -I{} ssh -n -o BatchMode=yes "core@$tip" "$crictl_cmd pull {} >/dev/null 2>&1 || true" <<< "$images"
+done
+
+log "drain $node"
+homelab node drain "$node" < /dev/null
+
+log "wait for its volumes to detach"
+until [ "$(kubectl get volumeattachments -o json | jq --arg n "$node" '[.items[]|select(.spec.nodeName==$n)]|length')" = 0 ] \
+      && ! ssh -n root@192.168.1.127 "qm config $vmid" | grep -q vm-9999; do sleep 5; done
+
+log "delete the Node: kubeadm refuses to join a name whose Node still exists"
+kubectl delete node "$node"
+
+log "bump its generation, land, let CI rebuild the VM"
+git fetch -q forgejo master && git merge -q --ff-only forgejo/master
+python3 - "$node" "$stack/main.tf" <<'PY'
+import re, sys
+node, path = sys.argv[1], sys.argv[2]
+s = open(path).read()
+i = s.index(f'"{node}" = {{')
+m = re.compile(r"generation = (\d+)").search(s, i)
+s = s[:m.start()] + f"generation = {int(m.group(1)) + 1}" + s[m.end():]
+open(path, "w").write(s)
+PY
+git add "$stack/main.tf"
+git commit -q -m "$node: rebuild for the pending Ignition changes
+
+rebuild_pending listed $node: its Ignition predates a landed Butane change
+(docs/runbooks/flatcar-workers.md, \"Rebuild pending workers\")."
+homelab work land --now --verify-cmd "python3 scripts/check-state-secrets.py ." < /dev/null
+homelab ci watch "$(git rev-parse HEAD)" --timeout 60m < /dev/null
+
+# The new Node registers NotReady, which takes no pods. Cordoned from then on, no
+# pod lands before its CSI node plugins run: on 2026-12-29 Forgejo was scheduled
+# onto a fresh k8s-node4 and waited ~7 min for Proxmox CSI to register.
+log "cordon the new Node as soon as it registers"
+until kubectl get node "$node" >/dev/null 2>&1; do sleep 1; done
+kubectl cordon "$node"
+until kubectl get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -q True; do sleep 5; done
+ssh-keygen -R "$ip" >/dev/null 2>&1 || true
+log "wait for Proxmox CSI and every DaemonSet pod on it"
+until kubectl get csinode "$node" -o jsonpath='{.spec.drivers[*].name}' 2>/dev/null | grep -q csi.proxmox.sinextra.dev; do sleep 5; done
+until [ "$(kubectl get pods -A --field-selector spec.nodeName="$node" -o json \
+  | jq '[.items[] | select((.metadata.ownerReferences // [{}])[0].kind=="DaemonSet") | select(.status.phase!="Running" or ([.status.containerStatuses[]?.ready]|all|not))] | length')" = 0 ]; do sleep 5; done
+
+# PVE needs Sys.Modify on / to set a VM's startup order, which the stack's token lacks.
+log "restore its PVE boot order"
+ansible-playbook -i playbooks/inventory.ini playbooks/reboot-boot-order.yml < /dev/null | grep -E "changed:|failed=[1-9]" || true
+ssh -n root@192.168.1.127 "qm config $vmid | grep '^startup'"
+
+log "uncordon"
+homelab node uncordon "$node" < /dev/null
+
+log "check"
+ssh -n -o BatchMode=yes -o StrictHostKeyChecking=accept-new "core@$ip" \
+  'systemctl is-enabled boot-images-bind.service boot-images-sync.timer; findmnt -no OPTIONS /var/mnt/data'
+echo "rebuild_pending: $(cd "$stack" && ../../scripts/tg output -json rebuild_pending 2>/dev/null | tr -d '\n ')"
+log "done $node"

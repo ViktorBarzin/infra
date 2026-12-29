@@ -23,13 +23,13 @@ locals {
   # Pipeline step pods run on these nodes only (WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR
   # on all three agents). Each node that runs a step pulls and unpacks that
   # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
-  # disk, and the workspace PVC is local-path on the same disk; spread over
-  # five workers, every new image was unpacked five times. Two nodes, so a
-  # drain of one leaves the other. Same two nodes as the claude-agent-service
-  # pods: node2 and node4 had the most memory request headroom for the infra
-  # apply step's 3Gi request; node1 is the GPU node and its memory requests sit
-  # above 90%. A step pod waits Pending while both nodes are full.
-  ci_nodes = ["k8s-node2", "k8s-node4"]
+  # disk, and the workspace folder (ci-scratch) is on the same disk; spread over
+  # five workers, every new image was unpacked five times. Three nodes, not
+  # all five: with only node2 and node4, both sat at 98-99% memory requests
+  # and every step pod waited Pending (infra#351, 2026-12-27) while node5 had
+  # ~16Gi free. node1 is the GPU node and its memory requests sit above 90%.
+  # A step pod waits Pending while all three are full.
+  ci_nodes = ["k8s-node2", "k8s-node4", "k8s-node5"]
   # Built from the label resource, so the agents get the selector only once
   # both nodes carry the label.
   ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
@@ -58,6 +58,7 @@ resource "kubernetes_namespace" "woodpecker" {
     labels = {
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.edge
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -71,11 +72,15 @@ resource "kubernetes_resource_quota" "woodpecker" {
     name      = "tier-quota"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
+  # Sized for every slot busy at once (2026-12-26): four chart-agent slots of
+  # infra applies (3Gi request, 6Gi limit each), two gha-runner pipelines
+  # (1.5Gi request, 12Gi limit each) and buildkitd (1Gi, 6Gi). At 16Gi/32Gi a
+  # second fallback build next to busy applies would be refused by the quota.
   spec {
     hard = {
       "requests.cpu"    = "16"
-      "requests.memory" = "16Gi"
-      "limits.memory"   = "32Gi"
+      "requests.memory" = "24Gi"
+      "limits.memory"   = "64Gi"
       pods              = "60"
     }
   }
@@ -181,13 +186,18 @@ resource "kubernetes_manifest" "db_external_secret" {
 # and with it decrypt every git-crypt'd file in infra. ADR-0046 lists it as a
 # Residual secret: its Vault copy is in secret/recovery, which ESO may not
 # read, so the stack still builds it from the local key file.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 
@@ -196,9 +206,8 @@ resource "kubernetes_secret" "git_crypt_key" {
 # The job used -U root which doesn't work with CNPG (superuser is 'postgres').
 # Vault DB engine manages the woodpecker credentials via rotation.
 
-# Woodpecker server data is on local-path (node-local storage), NOT NFS.
-# The old NFS PV was unused — PVC was already bound to local-path PV.
-# No PV management needed here.
+# The server keeps no data on disk: its database is the shared Postgres and the
+# chart's server volume is off (persistentVolume.enabled = false in values.yaml).
 
 # Helm release for Woodpecker CI
 # Database datasource is now injected from ExternalSecret via envFrom
@@ -364,7 +373,8 @@ resource "null_resource" "forgejo_forge_oauth_secret" {
 
 # --- Vault → Woodpecker Secret Sync ---
 # Copies keys of Vault KV secret/ci/global into Woodpecker as REPO secrets,
-# each into only the repos that use it. Runs every 6 hours.
+# each into only the repos that use it, and keeps the Woodpecker crons
+# (local.woodpecker_crons). Runs every 6 hours.
 #
 # Until 2026-11-15 every key went in as a GLOBAL secret, which any pipeline in
 # any repo could read, and the keys included Viktor's Forgejo admin token and
@@ -376,18 +386,15 @@ locals {
   # Vault key -> Woodpecker repo ids that may read it (from_secret uses in
   # every repo's .woodpecker, counted 2026-11-15).
   ci_repo_secrets = {
-    "slack_webhook"     = ["1", "82"]            # ViktorBarzin/infra, viktor/infra
-    "slack-webhook-url" = ["2", "6", "87", "88"] # Website, webhook-handler, audiobook-search, insta2spotify
-    "dockerhub-token"   = ["77"]                 # viktor/claude-memory
-    # CI routing (docs/architecture/ci-cd.md, "Routing builds through
-    # Woodpecker"). github_ci_token is a copy of secret/viktor github_pat,
-    # read only by infra's ci-route and gha-runner pipelines. Each migrated
-    # repo gets woodpecker_api_token, to ask infra to route its pushes.
-    "github_ci_token" = ["1"] # ViktorBarzin/infra
-    # infra, and every repo moved by ci/route/migrate.py (Woodpecker ids;
-    # names: GET /api/repos/<id>). 7 is immovika/realestate-crawler, whose
-    # .woodpecker/build.yml routes its web/ builds.
-    "woodpecker_api_token" = ["1", "2", "4", "6", "7", "9", "10", "78", "79", "87", "88", "121", "167", "200", "201", "202", "203", "204", "205", "206", "207", "209", "210", "211", "212", "245", "278", "279", "312", "345", "378", "444", "445", "478", "511", "512", "545", "546", "547", "580", "581", "582", "583", "584", "585", "586", "587", "588", "589", "590", "591", "592", "614", "615", "616", "617", "618", "619"]
+    "slack_webhook"     = ["1", "82", "621"]           # ViktorBarzin/infra, viktor/infra, viktor/gha-runner
+    "slack-webhook-url" = ["2", "6", "79", "87", "88"] # Website, webhook-handler, infra-onboarding (k8s-portal), audiobook-search, insta2spotify
+    "dockerhub-token"   = ["77"]                       # viktor/claude-memory
+    # CI routing (docs/architecture/ci-cd.md, "ci-route"). github_ci_token
+    # is a copy of secret/viktor github_pat, read by the gha-runner pipeline,
+    # which the ci-route service starts in viktor/gha-runner (621). No repo
+    # holds woodpecker_api_token: builds start from the ci-route service, and
+    # infra's own pipelines read the token from Vault.
+    "github_ci_token" = ["621"] # viktor/gha-runner
   }
   # The trailing newline matters: the sync's `while read` drops a last line
   # without one, which kept the last pair (slack_webhook for repo 82) from
@@ -395,6 +402,22 @@ locals {
   ci_repo_secret_lines = "${join("\n", flatten([
     for key, repos in local.ci_repo_secrets : [for r in repos : "${key} ${r}"]
   ]))}\n"
+
+  # Woodpecker crons: the sync creates each one, or sets its schedule and
+  # enabled flag when it exists. Before 2026-12-27 they were made by hand
+  # through the API, and one made without "enabled" never fired. All live on
+  # repo 1 (ViktorBarzin/infra): the admin token cannot start pipelines on
+  # repo 82 (docs/architecture/ci-cd.md). A cron not listed here is left
+  # alone, so retiring one is two steps: drop it here, then DELETE it through
+  # the API once this is applied.
+  woodpecker_crons = [
+    # The Scheduled run (ADR-0064): every Pending stack, hourly.
+    { repo = "1", name = "ci-scheduled", schedule = "0 * * * *", enabled = true },
+    { repo = "1", name = "drift-detection", schedule = "0 4 * * *", enabled = true },
+    { repo = "1", name = "renew-tls-certificate", schedule = "@weekly", enabled = true },
+    { repo = "1", name = "t3-membership-sync", schedule = "*/15 * * * *", enabled = false },
+  ]
+  woodpecker_cron_lines = "${join("\n", [for c in local.woodpecker_crons : "${c.repo}|${c.name}|${c.schedule}|${c.enabled}"])}\n"
 }
 
 resource "kubernetes_service_account" "vault_woodpecker_sync" {
@@ -412,6 +435,7 @@ resource "kubernetes_config_map" "vault_woodpecker_sync" {
 
   data = {
     "secrets.txt" = local.ci_repo_secret_lines
+    "crons.txt"   = local.woodpecker_cron_lines
     "sync.sh"     = <<-SCRIPT
       #!/bin/sh
       set -e
@@ -453,6 +477,24 @@ resource "kubernetes_config_map" "vault_woodpecker_sync" {
       for NAME in $(wp "$WP_API/secrets" | jq -r '.[].name'); do
         wp -o /dev/null -X DELETE "$WP_API/secrets/$NAME" && echo "Deleted global secret $NAME"
       done
+
+      # Crons: create, or set schedule, branch and enabled. A cron made
+      # without "enabled": true never fires, so it is always sent.
+      ncron=0
+      while IFS='|' read -r REPO NAME SCHEDULE ENABLED; do
+        [ -n "$NAME" ] || continue
+        BODY=$(jq -nc --arg n "$NAME" --arg s "$SCHEDULE" --argjson e "$ENABLED" \
+          '{name: $n, schedule: $s, branch: "master", enabled: $e}')
+        ID=$(wp "$WP_API/repos/$REPO/cron" | jq -r --arg n "$NAME" '[.[] | select(.name == $n) | .id][0] // empty')
+        if [ -n "$ID" ]; then
+          wp -o /dev/null -X PATCH "$WP_API/repos/$REPO/cron/$ID" -d "$BODY"
+        else
+          wp -o /dev/null -X POST "$WP_API/repos/$REPO/cron" -d "$BODY"
+          echo "Created cron $NAME on repo $REPO"
+        fi
+        ncron=$((ncron + 1))
+      done < /scripts/crons.txt
+      echo "Synced $ncron crons"
     SCRIPT
   }
 }
@@ -475,9 +517,11 @@ resource "kubernetes_cron_job_v1" "vault_secret_sync" {
           spec {
             service_account_name = kubernetes_service_account.vault_woodpecker_sync.metadata[0].name
             container {
-              name    = "sync"
-              image   = "alpine"
-              command = ["/bin/sh", "-c", "apk add --no-cache curl jq && /bin/sh /scripts/sync.sh"]
+              name = "sync"
+              # job-runtime (images/job-runtime) has curl and jq baked in, so
+              # the pod does not apk-install them on every run.
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["/bin/sh", "/scripts/sync.sh"]
               volume_mount {
                 name       = "sync-script"
                 mount_path = "/scripts"
@@ -587,8 +631,11 @@ module "ingress" {
 # woodpecker-db-creds (and every other database ExternalSecret) seconds after
 # Vault rotates the role. Runbook: docs/runbooks/db-credential-rotation.md.
 
-# ---------------------------------------------------------------------------
-# Workspace-PVC reaper.
+# Workspace-PVC reaper: `scripts/ci-run reap`, in every infra apply run
+# (.woodpecker/default.yml) since 2026-12-28. It was the CronJob
+# woodpecker-pvc-reaper here (hourly, a 6 h age gate, its own Role), which
+# Terraform removes; the run already has the rights and the Woodpecker token
+# it needs to tell a leaked claim from a running pipeline's.
 #
 # WHY THIS EXISTS. Woodpecker's kubernetes backend creates one PVC per pipeline
 # ("a temporary PVC is created for the lifetime of the pipeline") and deletes it
@@ -623,143 +670,11 @@ module "ingress" {
 # AND KUBERNETES GC CANNOT HELP. mkPersistentVolumeClaim sets only Name and
 # Namespace in ObjectMeta — no ownerReferences and no labels — so there is no
 # edge for the garbage collector to follow, and a reaper cannot use a label
-# selector either. Hence the `wp-` name prefix below.
+# selector either. Hence the reaper matches the `wp-` name prefix.
 #
 # WHAT IT ACTUALLY COSTS. Not much disk: measured with du on each node the seven
 # orphans held ~130 MB total (node2 66M, node5 34M, node4 27M, node3 28K),
-# because local-path enforces no quota and the 10G VOLUME_SIZE is a claim figure
+# because the workspace class enforces no quota and the 10G VOLUME_SIZE is a claim figure
 # only. The real cost is that a leaked PVC on the WaitForFirstConsumer binding
 # mode stays Pending forever with no consumer ever arriving, which fires
 # PVCStuckPending permanently — two of them had been firing for 10 days.
-resource "kubernetes_service_account" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-}
-
-resource "kubernetes_role" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  # Namespaced deliberately. The sibling pod reaper in infra-maintenance uses a
-  # ClusterRole because it sweeps -A; this one must never reach outside
-  # woodpecker. No PV verbs are needed: local-path is reclaimPolicy=Delete, so
-  # deleting the PVC cascades to the PV and the provisioner's teardown pod
-  # removes /opt/local-path-provisioner/<pv>_woodpecker_<pvc>.
-  rule {
-    api_groups = [""]
-    resources  = ["persistentvolumeclaims"]
-    verbs      = ["list", "delete"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list"]
-  }
-}
-
-resource "kubernetes_role_binding" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.pvc_reaper.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.pvc_reaper.metadata[0].name
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-}
-
-resource "kubernetes_cron_job_v1" "pvc_reaper" {
-  metadata {
-    name      = "woodpecker-pvc-reaper"
-    namespace = kubernetes_namespace.woodpecker.metadata[0].name
-  }
-  spec {
-    # Daily is plenty — a leak costs ~20 MB and a permanently-firing alert, not
-    # an outage. Offset minute is the house convention so reapers do not all
-    # land on the same tick.
-    schedule                      = "37 4 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-    concurrency_policy            = "Forbid"
-    job_template {
-      metadata {
-        name = "woodpecker-pvc-reaper"
-      }
-      spec {
-        ttl_seconds_after_finished = 600
-        # Same reasoning as cleanup-failed-pods (infra-maintenance, commit
-        # 22ba5c67): with concurrency_policy Forbid, a run that never finishes
-        # silently cancels every later schedule, so the deadline is what keeps
-        # the cadence. That job wedged for real when the apiserver restarted
-        # mid-run.
-        active_deadline_seconds = 300
-        template {
-          metadata {
-            name = "woodpecker-pvc-reaper"
-          }
-          spec {
-            service_account_name = kubernetes_service_account.pvc_reaper.metadata[0].name
-            container {
-              name  = "reap"
-              image = "bitnami/kubectl:latest"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -u
-
-                # Every PVC referenced by any pod in the namespace, in ANY phase.
-                # Phase matters: a pipeline mid-run has a Running pod holding its
-                # claim, and a pod that is Pending because its node is busy still
-                # owns one. Filtering by phase here would delete a live workspace.
-                kubectl -n woodpecker get pods \
-                  -o go-template='{{range .items}}{{range .spec.volumes}}{{if .persistentVolumeClaim}}{{.persistentVolumeClaim.claimName}}{{"\n"}}{{end}}{{end}}{{end}}' \
-                  | sort -u > /tmp/inuse
-
-                now=$(date +%s)
-
-                # Only wp-* claims. Woodpecker names them wp-<workflow-ulid>-N-<volume>,
-                # and nothing else in this namespace uses that prefix. There are no
-                # labels to select on, which is the upstream gap this works around.
-                kubectl -n woodpecker get pvc \
-                  -o go-template='{{range .items}}{{.metadata.name}} {{.metadata.creationTimestamp}}{{"\n"}}{{end}}' \
-                  | while read -r name created; do
-                      case "$name" in wp-*) ;; *) continue ;; esac
-                      [ -n "$created" ] || continue
-
-                      # Never touch a claim a pod still references.
-                      if grep -qxF "$name" /tmp/inuse; then continue; fi
-
-                      # Age gate. A pipeline can outlive its own pods briefly
-                      # between steps, so a claim is only orphaned if it has been
-                      # unreferenced AND is older than any plausible pipeline. The
-                      # longest observed infra pipeline is well under an hour; 24h
-                      # is deliberately far past it, because deleting a live
-                      # workspace fails a build and reclaiming 20 MB a day later
-                      # costs nothing.
-                      age_start=$(date -d "$created" +%s 2>/dev/null) || continue
-                      [ $((now - age_start)) -gt 86400 ] || continue
-
-                      echo "reaping orphaned workspace PVC $name (created $created)"
-                      kubectl -n woodpecker delete pvc "$name" --ignore-not-found
-                    done
-              EOT
-              ]
-            }
-            restart_policy = "Never"
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}

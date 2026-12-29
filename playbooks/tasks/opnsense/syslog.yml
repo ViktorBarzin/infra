@@ -1,6 +1,5 @@
-# Remote syslog. Two destinations: everything to the Grafana Alloy syslog receiver
-# (plan decision 10; BSD/RFC3164 format), and the firewall log to the CrowdSec
-# NodePort as pfSense does today (syslog.yml).
+# Remote syslog: everything to the Grafana Alloy syslog receiver (plan decision 10;
+# BSD/RFC3164 format), plus any extra targets in syslog.yml (none since 2026-12-28).
 - name: Read syslog.yml
   ansible.builtin.set_fact:
     opn_syslog: "{{ lookup('file', opn_dir + '/syslog.yml') | from_yaml }}"
@@ -22,6 +21,18 @@
   ansible.builtin.command: configctl syslog archive
   when: opn_syslog_retention is changed and not ansible_check_mode
   changed_when: true
+
+- name: Logging of the automatic pass rules
+  ansible.builtin.script:
+    cmd: >-
+      default_pass_log.php
+      {{ 'on' if opn_syslog.log_default_pass else 'off' }}
+      {{ 'check' if ansible_check_mode else 'apply' }}
+    executable: /usr/local/bin/php
+  check_mode: false
+  register: opn_default_pass_log
+  changed_when: opn_default_pass_log.stdout is search('^changed', multiline=true)
+  failed_when: opn_default_pass_log.rc != 0 or opn_default_pass_log.stdout is search('^error', multiline=true)
 
 - name: Syslog destinations
   opnsense_mvc:

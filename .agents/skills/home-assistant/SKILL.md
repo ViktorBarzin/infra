@@ -49,6 +49,7 @@ There are **two** Home Assistant instances:
 ## homelab CLI (preferred — works from any directory)
 - **Token**: `homelab ha token [--instance sofia|london]` resolves the long-lived API token live from the cluster. Use it directly in curl: `curl -H "Authorization: Bearer $(homelab ha token)" https://ha-sofia.viktorbarzin.me/api/states`. (The `home-assistant-sofia.py` script also auto-falls-back to this when its env var is unset.)
 - **Host shell** (ha-sofia): `homelab ha ssh -- <cmd>` runs a command on the HA host with deterministic non-interactive ssh (no host-key prompt) — e.g. `homelab ha ssh -- "sudo docker ps"`, `homelab ha ssh -- "cat /config/configuration.yaml"`. Replaces bespoke `ssh -o StrictHostKeyChecking=no …` invocations.
+- **Who is home**: `homelab ha who [--instance sofia|london] [--json]` lists each house's persons, home or away, and whether Wi-Fi (the Device registry's router trackers) or the phone app decided it. Setup and limits: `docs/runbooks/site-agent.md`, "Presence".
 - **Cluster metrics/logs** (not HA-specific): prefer `homelab metrics query "<promql>"` / `homelab logs query "<logql>"` over hand-rolled `curl …/api/v1/query`, and `homelab claim`/`release` over calling `presence` directly.
 
 ## API Control
@@ -257,6 +258,14 @@ ssh vbarzin@ha-sofia.viktorbarzin.lan "cat /config/configuration.yaml"
 - **1,087 entities** across 29 domains, **128 devices**, **13 areas**, **43 automations**
 - **Location**: Sofia, Bulgaria (Вермонт / Vermont neighborhood)
 - **4 tracked people**: Viktor Barzin, Emil Barzin, Valia Barzina, MQTT
+
+### Dashboards and sidebar
+The sidebar is shared by the whole family, so keep it short.
+- **Default page for everyone** is Начало (`dashboard-barzini`), set in the system frontend data (`frontend/set_system_data` key `core`, `default_panel`). It replaces HA's built-in Home. Keep the url_path: cluster health check 45 reads its `status` view.
+- **Experiments go in Тестове** (`testove-i-probi`, visible to everyone): add a tab (view) per experiment, delete it when done, or promote it to its own dashboard only with Viktor's OK. Never create a new sidebar dashboard to try something; use a tab here or a hidden draft dashboard (`show_in_sidebar: false`), and delete the draft afterwards.
+- **A new sidebar dashboard needs Viktor's OK.** Prefer a new tab on the topic dashboard. Admin-only tabs use the view's `visible: [{user: <id>}]` list. For example, Сигурност's `garage-auto` tab is limited to Viktor and Emil.
+- **Tabs with an icon also show their title**: set `show_icon_and_title: true` on every view that has an `icon` (HA otherwise shows the icon alone, with the title only as a tooltip). Every multi-tab ha-sofia dashboard follows this.
+- **Hidden for everyone** with `frontend/update_panel {url_path, show_in_sidebar: false}`, stored in `.storage/frontend_panels`: Energy (Енергия и захранване is the energy page; the built-in one cannot hold custom cards), Activity, History, Media, Calendar, ESPHome Builder, Studio Code Server, Version Control. They still open by URL and from Settings. Do not remove their integrations, because history-graph cards need `history`.
 
 ### Key Systems
 

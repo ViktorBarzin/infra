@@ -9,9 +9,17 @@
 # on pg-cluster, where events older than two years are deleted.
 #
 # Script and design notes: files/acs_archive.py (tests: files/test_acs_archive.py).
+#
+# The NVR (10.77.1.150) keeps its own log in a ring buffer of about two weeks.
+# Every day at 00:30 the nvr-log-archive CronJob copies its Operation and
+# Exception entries into the same database (table nvr_log), also for two
+# years (Emil's request on infra#176, approved by Viktor 2026-12-27). It only
+# searches the log. Script: files/nvr_log_archive.py.
+#
 # Network path: pods SNAT to the node address; OPNsense and rpi-sofia admit the
-# k8s nodes to 10.77.1.111-117 on TCP 80 only, and the ClusterNetworkPolicies
-# below keep every other namespace, and every other address and port, out.
+# k8s nodes to 10.77.1.111-117 on TCP 80 and to 10.77.1.150 on TCP 81 only,
+# and the ClusterNetworkPolicies below keep every other namespace, and every
+# other address and port, out.
 # Runbook: docs/runbooks/cameras-nvr-intercom.md, "Архив на влизанията".
 ############################################################################
 
@@ -22,6 +30,8 @@ locals {
   # 10.77.1.x is 192.168.1.x in the complex (ADR-0035, NETMAP on rpi-sofia).
   complex_alias_cidr = "10.77.1.0/24"
   devices            = [111, 112, 113, 114, 115, 116, 117]
+  nvr                = "10.77.1.150"
+  nvr_isapi_port     = 81
 }
 
 resource "kubernetes_namespace" "vermont_access" {
@@ -29,7 +39,8 @@ resource "kubernetes_namespace" "vermont_access" {
     name = local.namespace
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -120,7 +131,8 @@ resource "kubernetes_config_map" "script" {
     namespace = kubernetes_namespace.vermont_access.metadata[0].name
   }
   data = {
-    "acs_archive.py" = file("${path.module}/files/acs_archive.py")
+    "acs_archive.py"     = file("${path.module}/files/acs_archive.py")
+    "nvr_log_archive.py" = file("${path.module}/files/nvr_log_archive.py")
   }
 }
 
@@ -174,9 +186,8 @@ resource "kubernetes_cron_job_v1" "acs_archive" {
             container {
               name = "archive"
               # python3, requests and psql come baked into job-runtime.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["python3", "/app/acs_archive.py", "run"]
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python3", "/app/acs_archive.py", "run"]
               env_from {
                 secret_ref {
                   name = "vermont-access-db-creds"
@@ -198,6 +209,114 @@ resource "kubernetes_cron_job_v1" "acs_archive" {
               env {
                 name  = "PUSHGATEWAY_URL"
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/vermont-acs-archive"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/app"
+                read_only  = true
+              }
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "128Mi"
+                }
+                limits = {
+                  memory = "256Mi"
+                }
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.script.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  depends_on = [kubernetes_manifest.panel_credentials, kubernetes_manifest.db_credentials]
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# The NVR's own log, next to the access events (see the header). Same image,
+# secrets and database as acs-archive; a separate Job so an NVR outage does not
+# fail the panel archive, and its own alerts (VermontNvrLogArchive*).
+resource "kubernetes_cron_job_v1" "nvr_log_archive" {
+  metadata {
+    name      = "nvr-log-archive"
+    namespace = kubernetes_namespace.vermont_access.metadata[0].name
+  }
+  spec {
+    # 00:30, not 00:00: the NVR restarts itself every Sunday at 00:00 and
+    # answers again at about 00:02 (its log, 08.11 and 15.11.2026). The NVR
+    # keeps about two weeks, so daily runs leave about 13 days to fix a failure.
+    schedule                      = "30 0 * * *"
+    timezone                      = "Europe/Sofia"
+    successful_jobs_history_limit = 1
+    failed_jobs_history_limit     = 3
+    concurrency_policy            = "Forbid"
+    starting_deadline_seconds     = 3600
+    job_template {
+      metadata {}
+      spec {
+        # As acs-archive: retries are safe (ON CONFLICT DO NOTHING), and a
+        # wrong password costs at most 3 failed logins a day, because a run
+        # stops at the first refused search.
+        backoff_limit = 2
+        # A normal run is about 12 searches (2 days x 2 types x 2-4 pages).
+        active_deadline_seconds    = 1800
+        ttl_seconds_after_finished = 604800
+        template {
+          metadata {
+            labels = {
+              app = "nvr-log-archive"
+            }
+            annotations = {
+              "checksum/script" = sha1(join("", [
+                file("${path.module}/files/nvr_log_archive.py"),
+                file("${path.module}/files/acs_archive.py"),
+              ]))
+            }
+          }
+          spec {
+            restart_policy = "Never"
+            container {
+              name    = "archive"
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python3", "/app/nvr_log_archive.py", "run"]
+              env_from {
+                secret_ref {
+                  name = "vermont-access-db-creds"
+                }
+              }
+              # The NVR's admin account has the panels' password
+              # (secret/emo/vermont-panels); its Viewer account owners cannot
+              # read the log.
+              env {
+                name = "NVR_PASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "vermont-panels"
+                    key  = "PANEL_PASSWORD"
+                  }
+                }
+              }
+              env {
+                name  = "NVR_URL"
+                value = "http://${local.nvr}:${local.nvr_isapi_port}"
+              }
+              env {
+                name  = "RETENTION"
+                value = "2 years"
+              }
+              env {
+                name  = "PUSHGATEWAY_URL"
+                value = "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/vermont-nvr-log-archive"
               }
               volume_mount {
                 name       = "script"
@@ -265,8 +384,9 @@ resource "kubernetes_manifest" "complex_alias_others_denied" {
   }
 }
 
-# vermont-access itself: the seven devices on TCP 80, nothing else in the
-# complex (the NVR and the cameras stay out).
+# vermont-access itself: the seven devices on TCP 80 and the NVR's ISAPI on
+# TCP 81, nothing else in the complex (the cameras and the NVR's other ports
+# stay out).
 resource "kubernetes_manifest" "complex_alias_devices_only" {
   manifest = {
     apiVersion = "policy.networking.k8s.io/v1alpha2"
@@ -290,6 +410,12 @@ resource "kubernetes_manifest" "complex_alias_devices_only" {
           action    = "Accept"
           to        = [{ networks = [for d in local.devices : "10.77.1.${d}/32"] }]
           protocols = [{ tcp = { destinationPort = { number = 80 } } }]
+        },
+        {
+          name      = "accept-nvr-isapi"
+          action    = "Accept"
+          to        = [{ networks = ["${local.nvr}/32"] }]
+          protocols = [{ tcp = { destinationPort = { number = local.nvr_isapi_port } } }]
         },
         {
           name   = "deny-rest-of-complex"

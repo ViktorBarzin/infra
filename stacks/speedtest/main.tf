@@ -3,13 +3,14 @@ variable "tls_secret_name" {
   sensitive = true
 }
 variable "nfs_server" { type = string }
-variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 resource "kubernetes_namespace" "speedtest" {
   metadata {
     name = "speedtest"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -18,7 +19,9 @@ resource "kubernetes_namespace" "speedtest" {
   }
 }
 
-resource "kubernetes_manifest" "external_secret" {
+# Postgres password (Vault static role pg-speedtest, rotated Tuesdays 10:16).
+# docs/plans/2026-12-26-mysql-to-postgres-plan.md
+resource "kubernetes_manifest" "pg_db" {
   field_manager {
     force_conflicts = true
   }
@@ -26,28 +29,22 @@ resource "kubernetes_manifest" "external_secret" {
     apiVersion = "external-secrets.io/v1"
     kind       = "ExternalSecret"
     metadata = {
-      name      = "speedtest-secrets"
-      namespace = "speedtest"
+      name      = "speedtest-pg-db"
+      namespace = kubernetes_namespace.speedtest.metadata[0].name
     }
     spec = {
       refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
       target = {
-        name = "speedtest-secrets"
-      }
-      data = [{
-        secretKey = "db_password"
-        remoteRef = {
-          key      = "static-creds/mysql-speedtest"
-          property = "password"
+        name = "speedtest-pg-db"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { password = "{{ .password }}" }
         }
-      }]
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-speedtest", property = "password" } }]
     }
   }
-  depends_on = [kubernetes_namespace.speedtest]
 }
 
 resource "random_id" "secret_key" {
@@ -55,7 +52,7 @@ resource "random_id" "secret_key" {
 }
 
 # Config on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap relief —
-# speedtest-tracker is MySQL-backed (config dir = logs + Laravel config, no
+# speedtest-tracker keeps its data in Postgres (config dir = logs + Laravel config, no
 # embedded DB), NFS-safe. See docs/plans/2026-06-05-block-storage-harden-nfs-design.md
 module "nfs_speedtest" {
   source             = "../../modules/kubernetes/nfs_volume"
@@ -113,7 +110,7 @@ resource "kubernetes_deployment" "speedtest" {
           app = "speedtest"
         }
         annotations = {
-          "dependency.kyverno.io/wait-for" = "mysql.dbaas:3306"
+          "dependency.kyverno.io/wait-for" = "pg-cluster-rw.dbaas:5432"
         }
       }
       spec {
@@ -154,13 +151,15 @@ resource "kubernetes_deployment" "speedtest" {
             name  = "APP_URL"
             value = "https://speedtest.viktorbarzin.me"
           }
+          # DB settings. On the shared Postgres since 2026-12-26 (MySQL until
+          # then; docs/plans/2026-12-26-mysql-to-postgres-plan.md).
           env {
             name  = "DB_CONNECTION"
-            value = "mysql"
+            value = "pgsql"
           }
           env {
             name  = "DB_HOST"
-            value = var.mysql_host
+            value = var.postgresql_host
           }
           env {
             name  = "DB_DATABASE"
@@ -174,14 +173,14 @@ resource "kubernetes_deployment" "speedtest" {
             name = "DB_PASSWORD"
             value_from {
               secret_key_ref {
-                name = "speedtest-secrets"
-                key  = "db_password"
+                name = kubernetes_manifest.pg_db.manifest.spec.target.name
+                key  = "password"
               }
             }
           }
           env {
             name  = "DB_PORT"
-            value = "3306"
+            value = "5432"
           }
           env {
             name  = "APP_TIMEZONE"
@@ -218,7 +217,8 @@ resource "kubernetes_deployment" "speedtest" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

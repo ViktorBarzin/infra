@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# The parts of the infra apply pipeline (.woodpecker/default.yml) that live
+# outside its YAML: the start of a Scheduled run or a Run now (ADR-0064,
+# docs/architecture/ci-cd.md "Scheduled runs and Run now").
+#
+# A Scheduled run is the hourly cron `ci-scheduled` on Woodpecker repo 1 (the
+# GitHub registration of this repo, whose crons and API-started pipelines
+# already live there). A Run now is a manual pipeline: on repo 1 with
+# PIPELINE=ci-run (`homelab ci run`, the fixer), or on repo 82 from the "Run
+# pipeline" button. Repo 1 clones the GitHub mirror, which can lag Forgejo, so
+# the run applies Forgejo master, not the commit Woodpecker cloned.
+#
+#   ci-run start <cron|manual>  after Vault auth and the kubeconfig, before
+#                     the stack detection:
+#                     - a Maintenance window is open: skip (exit 10, green);
+#                     - the CI apply lock (woodpecker/infra-apply-lock): a
+#                       Scheduled run tries once and skips when a live
+#                       pipeline holds it; a Run now waits for it;
+#                     - fetches Forgejo master and checks it out, then writes
+#                       its commit to .run_sha. Pending stacks are computed
+#                       after the lock, so a Run now queued behind another run
+#                       does not apply them twice.
+#   ci-run notify     after a red apply: one Slack line for the stacks that
+#                     failed in this run and were not pending before it
+#                     (.red_stacks minus .pending_stacks), so a stack that
+#                     keeps failing is reported once, not every hour; writes
+#                     .notified, which tells notify-failure not to post again
+#   ci-run metrics    pending stacks to the Pushgateway (job infra-ci-pending)
+#   ci-run newer S    before each apply: exit 0 (skip S) when Forgejo master
+#                     changed S after this run checked out .run_sha. A push
+#                     no longer cancels a running pipeline, so without this a
+#                     run could apply an older tree over a newer change that
+#                     someone pushed and applied by hand; the next run applies
+#                     S from the newer tree. A stack the Renovate rails verify
+#                     in this run is always applied, because the bump's verify
+#                     needs it applied here.
+#   ci-run audit B H  after the marker moves: one Slack line per commit in
+#                     B..H by an author who is not an admin, Renovate or CI,
+#                     the audit feed of the contribution model
+#                     (docs/agents/contributor-onboarding.md)
+#   ci-run status green|red  a Scheduled run's outcome to the Pushgateway
+#                     (job infra-ci-status) for InfraCIRed and
+#                     InfraCIScheduledRunMissing: green at the end of the
+#                     apply step or when it skips, red from notify-failure; a
+#                     Run now reports nothing; never fails the run
+#   ci-run reap       delete Woodpecker workspace claims that leaked: no pod
+#                     uses them, 30 minutes old, and created before every
+#                     workflow still queued or running was queued
+#
+# Unit tests: scripts/ci-run.test.sh.
+
+CI_RUN_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# apply_lock, apply_unlock, kc, slack, PGW and the marker names come from the
+# rails, which hold the lock in a verify pipeline too.
+# shellcheck source=renovate-rails
+source "$CI_RUN_HOME/renovate-rails"
+FORGEJO_INFRA_URL=https://forgejo.viktorbarzin.me/viktor/infra.git
+SKIP=10
+# Authors whose master commits the audit feed leaves out: Viktor's two git
+# identities. Renovate (RENOVATE_EMAIL) and CI (CI_EMAIL, and the state
+# commits scripts/tg writes in a CI pod) are left out too.
+ADMIN_EMAILS=${CI_RUN_ADMIN_EMAILS:-"vbarzin@gmail.com me@viktorbarzin.me"}
+
+log() { echo "[ci-run] $*"; }
+
+# Exit 0 when no Maintenance window is open. scripts/tg refuses every stack
+# while one is (gate.window-wide), so a run would only fail each one.
+window_closed() {
+  python3 "$CI_RUN_HOME/maintenance-gate.py" stack infra >/dev/null 2>&1
+}
+
+# The apply lock. A Scheduled run that finds it held by a live pipeline skips:
+# that pipeline applies, and the next hour picks up the rest. Waiting could
+# time out (apply_lock) and turn the run red. A Run now waits.
+take_lock() { # cron|manual
+  local cur holder rc
+  if [ "$1" != cron ]; then
+    apply_lock
+    return
+  fi
+  try_lock
+  rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 2 ] && return 1 # this pod cannot name itself; try_lock logged why
+  cur=$(kc -n "$MARKER_NS" get configmap "$APPLY_LOCK" --ignore-not-found -o json) || { log "ERROR: cannot read the apply lock"; return 1; }
+  holder=$(jq -r '.data.holder // empty' <<<"${cur:-null}" 2>/dev/null)
+  if [ -n "$holder" ]; then
+    log "the apply lock is held by $holder ($(jq -r '.data.pipeline // "?"' <<<"$cur")): skipping this Scheduled run; the next one applies what is still pending"
+    return "$SKIP"
+  fi
+  log "ERROR: could not take the free apply lock"
+  return 1
+}
+
+# Check out Forgejo master: the GitHub mirror this pipeline cloned can lag.
+checkout_master() {
+  git remote set-url origin "${CI_RUN_FORGEJO_URL:-$FORGEJO_INFRA_URL}" || return 1
+  git fetch -q --depth=2 origin master || { log "ERROR: git fetch of Forgejo master failed"; return 1; }
+  git checkout -q --detach FETCH_HEAD || { log "ERROR: cannot check out Forgejo master"; return 1; }
+  git rev-parse HEAD >.run_sha
+  log "applying Forgejo master $(git log -1 --format='%h %s')"
+}
+
+stage_start() { # cron|manual
+  local kind=${1:?cron or manual} rc
+  if ! window_closed; then
+    log "a Maintenance window is open (or its Vault marker cannot be read): scripts/tg refuses every stack, so this run applies nothing; skipping"
+    return "$SKIP"
+  fi
+  take_lock "$kind"
+  rc=$?
+  [ "$rc" = 0 ] || return "$rc"
+  checkout_master || { apply_unlock; return 1; }
+}
+
+stage_notify() {
+  local new s
+  new=$(for s in $(cat .red_stacks 2>/dev/null); do grep -qx "$s" .pending_stacks 2>/dev/null || echo "$s"; done | awk 'NF && !seen[$0]++' | paste -sd' ' -)
+  : >.notified
+  if [ -z "$new" ]; then
+    log "every failed stack was pending before this run and was reported then: no Slack post"
+    return 0
+  fi
+  slack ":red_circle: infra CI: $new failed to apply. They stay pending; every later run applies them again and reports nothing new until a different stack fails. ${CI_PIPELINE_URL:-}"
+}
+
+stage_metrics() {
+  local body
+  body=$(bash "$CI_RUN_HOME/ci-apply-marker" metrics) || { log "WARN: cannot read the marker for the metrics"; return 0; }
+  printf '%s\n' "$body" | curl -sf --max-time 20 --data-binary @- "$PGW/metrics/job/infra-ci-pending" >/dev/null ||
+    log "WARN: Pushgateway push failed"
+  log "metrics: $(grep -v '^#' <<<"$body" | paste -sd' ' -)"
+}
+
+stage_newer() { # stack
+  local stack=${1:?stack} c
+  if stage_owned | grep -qx "$stack"; then
+    return 1
+  fi
+  if ! git fetch -q origin master 2>/dev/null; then
+    log "WARN: cannot fetch master to look for newer changes to $stack; applying it from this run's tree"
+    return 1
+  fi
+  for c in $(git rev-list "$(cat .run_sha)..FETCH_HEAD"); do
+    if commit_stacks "$c" | grep -qx "$stack"; then
+      log "$stack: master changed it after this run began ($(git log -1 --format='%h %s' "$c")); the next run applies it from the newer tree"
+      return 0
+    fi
+  done
+  return 1
+}
+
+stage_audit() { # base head
+  local lines
+  lines=$(git log --no-merges --reverse --format='%ae%x09%an%x09%h %s' "$1..$2" |
+    awk -F'\t' -v skip=" $ADMIN_EMAILS $RENOVATE_EMAIL $CI_EMAIL " \
+      'index(skip, " " $1 " ") == 0 && $1 !~ /\.woodpecker\.svc\.cluster\.local$/ {print "- " $2 ": " $3}')
+  if [ -z "$lines" ]; then
+    log "audit: no commits by non-admin authors in ${1:0:8}..${2:0:8}"
+    return 0
+  fi
+  slack ":memo: infra master commits by non-admin authors, applied by this run:
+$lines
+${CI_PIPELINE_URL:-}"
+}
+
+# ── A Scheduled run's outcome (ci-run status) ──
+# InfraCIRed and InfraCIScheduledRunMissing read these (alert group "Infra
+# CI"). Until 2026-12-28 a CronJob read them from the Woodpecker API every 30
+# minutes; now each Scheduled run reports itself: green at the end of the
+# apply step or when it skips, red from notify-failure. A run killed (timeout,
+# server restart) or failing at lint time reports nothing, so its last finish
+# ages and InfraCIScheduledRunMissing fires after 2 h.
+STATUS_JOB=infra-ci-status
+
+# The red streak the newest report left, 0 when there is none.
+status_streak() {
+  curl -sf --max-time 20 "$PGW/metrics" |
+    awk '/^infra_ci_red_streak[{]/ && /job="infra-ci-status"/ { printf "%d\n", $2 + 0; found = 1; exit } END { if (!found) print 0 }'
+}
+
+status_body() { # name value ... (pairs)
+  local help
+  while [ $# -ge 2 ]; do
+    case "$1" in
+      infra_ci_red_streak) help="Infra Scheduled runs in a row that ended red." ;;
+      infra_ci_newest_red_pipeline) help="Number of the newest red Scheduled run (Woodpecker repo 1), 0 after a green one." ;;
+      infra_ci_last_success_timestamp_seconds) help="When the newest green Scheduled run finished." ;;
+      infra_ci_last_finished_timestamp_seconds) help="When the newest Scheduled run reported, green or red." ;;
+    esac
+    printf '# HELP %s %s\n# TYPE %s gauge\n%s %s\n' "$1" "$help" "$1" "$1" "$2"
+    shift 2
+  done
+}
+
+stage_status() { # green|red
+  local now streak rc
+  if [ "${CI_PIPELINE_EVENT:-}" != cron ]; then
+    log "status: a Run now is not a Scheduled run; nothing reported"
+    return 0
+  fi
+  now=$(date +%s)
+  case "${1:-}" in
+    green)
+      # PUT replaces the whole group: the streak ends.
+      status_body infra_ci_red_streak 0 infra_ci_newest_red_pipeline 0 \
+        infra_ci_last_success_timestamp_seconds "$now" infra_ci_last_finished_timestamp_seconds "$now" |
+        curl -sf --max-time 20 -X PUT --data-binary @- "$PGW/metrics/job/$STATUS_JOB" >/dev/null
+      rc=$? ;;
+    red)
+      streak=$(status_streak)
+      streak=$((${streak:-0} + 1))
+      # POST replaces only these series, so the last success stays.
+      status_body infra_ci_red_streak "$streak" infra_ci_newest_red_pipeline "${CI_PIPELINE_NUMBER:-0}" \
+        infra_ci_last_finished_timestamp_seconds "$now" |
+        curl -sf --max-time 20 -X POST --data-binary @- "$PGW/metrics/job/$STATUS_JOB" >/dev/null
+      rc=$? ;;
+    *) echo "usage: ci-run status green|red" >&2; return 2 ;;
+  esac
+  if [ "$rc" != 0 ]; then
+    log "WARN: could not report this run to the Pushgateway; InfraCIScheduledRunMissing fires if no run reports for 2 h"
+  else
+    log "status: $1${streak:+, red streak $streak}"
+  fi
+  return 0
+}
+
+# ── Woodpecker workspace claims (ci-run reap) ──
+# Woodpecker's Kubernetes backend makes one ci-scratch claim per workflow,
+# named wp-<ulid>-<n>-<volume>, with no owner or label, and deletes it when the
+# workflow ends. It leaks one when the agent dies or a pod delete fails first
+# (stacks/woodpecker/main.tf has the details), and a leaked claim keeps
+# PVCStuckPending firing. Every run deletes a wp-* claim that:
+#   - no pod in the namespace references, in any phase;
+#   - is older than REAP_MIN_AGE (30 min);
+#   - was created before every running, pending or waiting workflow of every
+#     repo was queued (GET /api/queue/info, minus 60 s for clock skew). An
+#     agent creates a workflow's claim only after the server queued it, so
+#     such a claim belongs to no workflow that still runs, even one between
+#     steps with no pod.
+# The queue cannot be read: nothing is deleted. A failure only warns: the
+# next run tries again. Was a CronJob with a 6-hour age gate until
+# 2026-12-28; the longest pipeline in the 30 days to then took 1h55m.
+REAP_MIN_AGE=${CI_RUN_REAP_MIN_AGE:-1800}
+REAP_SKEW=60
+
+stage_reap() {
+  local queue oldest_queued now inuse claims name created age n=0
+  if ! queue=$(wp_api GET /queue/info) || ! jq -e '.stats' <<<"$queue" >/dev/null 2>&1; then
+    log "reap: WARN: cannot read the Woodpecker queue; no claim deleted"
+    return 0
+  fi
+  now=$(date +%s)
+  # 0 when nothing is queued or running.
+  oldest_queued=$(jq '[(.running // [])[], (.pending // [])[], (.waiting_on_deps // [])[] | .created // 0] | min // 0' <<<"$queue")
+  inuse=$(kc -n "$MARKER_NS" get pods -o json | jq -r '.items[].spec.volumes[]?.persistentVolumeClaim.claimName // empty' | sort -u) ||
+    { log "reap: WARN: cannot list the pods; no claim deleted"; return 0; }
+  claims=$(kc -n "$MARKER_NS" get pvc -o json | jq -r '.items[] | select(.metadata.name | startswith("wp-")) | "\(.metadata.name) \(.metadata.creationTimestamp | fromdateiso8601)"') ||
+    { log "reap: WARN: cannot list the claims; no claim deleted"; return 0; }
+  while read -r name created; do
+    [ -n "$name" ] || continue
+    grep -qxF "$name" <<<"$inuse" && continue
+    age=$((now - created))
+    [ "$age" -ge "$REAP_MIN_AGE" ] || continue
+    if [ "$oldest_queued" != 0 ] && [ "$created" -ge $((oldest_queued - REAP_SKEW)) ]; then
+      log "reap: $name (${age}s old) may belong to a workflow still queued or running; kept"
+      continue
+    fi
+    if kc -n "$MARKER_NS" delete pvc "$name" --ignore-not-found >/dev/null; then
+      log "reap: deleted orphaned workspace claim $name (${age}s old)"
+      n=$((n + 1))
+    else
+      log "reap: WARN: could not delete $name"
+    fi
+  done <<<"$claims"
+  log "reap: $n orphaned workspace claim(s) deleted"
+  return 0
+}
+
+ci_run_main() {
+  set -uo pipefail
+  if [ -z "${KUBECONFIG:-}" ] && [ -f config ]; then export KUBECONFIG="$PWD/config"; fi
+  case "${1:-}" in
+    start) stage_start "${2:-}" ;;
+    notify) stage_notify ;;
+    metrics) stage_metrics ;;
+    newer) stage_newer "${2:-}" ;;
+    audit) stage_audit "${2:?base}" "${3:?head}" ;;
+    status) stage_status "${2:-}" ;;
+    reap) stage_reap ;;
+    *) echo "usage: ci-run start <cron|manual>|notify|metrics|newer <stack>|audit <base> <head>|status <green|red>|reap" >&2; return 2 ;;
+  esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  ci_run_main "$@"
+fi

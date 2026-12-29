@@ -1,0 +1,79 @@
+groups:
+  - name: "Storage Drivers"
+    rules:
+      - alert: NFSCSIControllerDown
+        expr: (kube_deployment_status_replicas_available{namespace="nfs-csi", deployment="csi-nfs-controller"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NFS CSI controller down — new NFS volume provisioning broken"
+      # ISCSICSIControllerDown alert removed — democratic-csi replaced by proxmox-csi (2026-04-05)
+      - alert: NFSCSINodeDown
+        expr: kube_daemonset_status_number_unavailable{namespace="nfs-csi", daemonset="csi-nfs-node"} > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} NFS CSI node pod(s) unavailable — NFS mounts will fail on affected nodes"
+      - alert: NFSMountFailures
+        expr: |
+          count(kube_pod_container_status_waiting_reason{reason="ContainerCreating"} == 1) > 5
+          and on()
+          count(kube_pod_container_status_waiting_reason{reason="ContainerCreating"} == 1) > 2 * count(kube_pod_container_status_waiting_reason{reason="ContainerCreating"} offset 10m == 1 or on() vector(0))
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: ">5 pods stuck in ContainerCreating with sudden increase — possible NFS or storage outage"
+      - alert: NFSHighRPCRetransmissions
+        expr: |
+          sum by (instance) (rate(node_nfs_rpc_retransmissions_total[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }}: NFS RPC retransmission rate {{ $value | printf \"%.1f\" }}/s — NFS server (192.168.1.127) may be degraded or unreachable"
+      # The ghost-disk reconcile (stacks/proxmox-csi/ghost-reconcile.tf,
+      # CronJob proxmox-csi/csi-ghost-reconcile, 17 */6 * * *) detaches a
+      # scsi disk Proxmox kept after a failed detach, which the scheduler
+      # cannot see. It pushes csi_ghost_reconcile_last_run at the end of each
+      # run. 13 h is two missed runs plus an hour; absent() covers a
+      # Pushgateway that lost it. Cluster-health check #47 finds a ghost on
+      # demand.
+      - alert: CsiGhostReconcileStale
+        expr: (time() - csi_ghost_reconcile_last_run) > 46800 or absent(csi_ghost_reconcile_last_run)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Proxmox CSI ghost-disk reconcile has not reported for 13 h, so a ghost disk can pile up unseen"
+          description: "kubectl -n proxmox-csi get jobs | grep ghost; kubectl -n proxmox-csi logs job/<latest>. It needs the PVE API token from the ExternalSecret in proxmox-csi and the Pushgateway. Start one now: kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md"
+      # Proxmox CSI block-volume capacity (since 2026-11-09). Every worker
+      # advertises max-volume-attachments=20 (stacks/proxmox-csi,
+      # local.max_volume_attachments) and the scheduler enforces it, so a
+      # full node is safe: pods go to other nodes. What matters is cluster
+      # headroom with one node down, the case of a kured drain or a lost VM.
+      # The 20 below must match that local. Preemption cannot free a slot
+      # (kube-scheduler counts live VolumeAttachments), so headroom is the
+      # only guard. Memory for one node down is ClusterCannotTolerateNonGpuNodeLoss
+      # in the capacity group. Design notes:
+      # docs/plans/2026-11-09-volume-aware-scheduling-design.md.
+      - alert: BlockVolumeHeadroomLow
+        expr: |
+          count(kube_volumeattachment_info{attacher="csi.proxmox.sinextra.dev"})
+            > 0.8 * 20 * (count(kube_node_info{node=~"k8s-node.*"}) - 1)
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} block volumes attached: above 80% of what the workers hold with one node down"
+          description: "Each worker takes 20 proxmox-csi volumes. Past this line a node drain or loss can leave volume pods Pending with 'exceed max volume count'. Free slots by moving databases to the shared Postgres or MySQL or plain files to NFS (docs/research/2026-11-09-block-volume-db-consolidation.md), or add a worker."
+      - alert: NodeBlockVolumesOverCap
+        expr: count by (node) (kube_volumeattachment_info{attacher="csi.proxmox.sinextra.dev"}) > 20
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.node }}: {{ $value }} block volumes attached, above the cap of 20"
+          description: "The scheduler should never place more than 20. Above it means ghost attachments or pods placed before the cap changed. Compare 'qm config' with VolumeAttachments (healthcheck #47) and move a volume pod off the node."

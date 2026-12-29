@@ -56,7 +56,7 @@ vault kv patch secret/basket claude_agent_token="$(vault kv get -field=api_beare
 
 ## Alerts
 
-`basket_.+` is on the `kubernetes-service-endpoints` keep allowlist. The web pod reads the Source gauges from Postgres at scrape time, so they hold across restarts. Rule group `Basket` (`prometheus_chart_values.tpl`), both `warning`:
+`basket_.+` is on the `kubernetes-service-endpoints` keep allowlist. The web pod reads the Source gauges from Postgres at scrape time, so they hold across restarts. Rule group `Basket` (`stacks/monitoring/modules/monitoring/alert_rules/basket.yaml`), both `warning`:
 
 | Alert | Fires when |
 |---|---|
@@ -73,7 +73,7 @@ Do not retry a blocked site by hand from the devvm: it shares the home address. 
 
 ## Agents
 
-`homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-kit `docs/stack.md`, "API clients").
+`homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-stack `docs/stack.md`, "API clients").
 
 The provider allows the `client_credentials` grant. The first agent account is `svc-basket-agent` in Basket Agents (`stacks/basket/authentik.tf`), with its app password in Vault `secret/basket-agent` `app_password`. A token lasts 15 minutes:
 
@@ -88,6 +88,6 @@ An unlinked agent sees shared data only. A Shopper links it on `/agents` to shar
 
 ## CI and deploy
 
-Woodpecker repo 619 (`ViktorBarzin/basket`) is in `woodpecker_api_token` of `ci_repo_secrets`, so a push to Forgejo `master` starts the GitHub build. Its deploy sets the images of Deployments `basket` and `basket-worker`.
+`viktor/basket` is in `stacks/ci-route/repos.txt`, so a push to Forgejo `master` starts the GitHub build through ci-route. Woodpecker repo 619 (`ViktorBarzin/basket`) runs its deploy. Its deploy sets the images of Deployments `basket` and `basket-worker`.
 
 The deploy role `ci-deploy-basket` comes from `"619" = "basket"` in `ci_deploy_repos` (`stacks/woodpecker/repo-accounts.tf`); its RoleBinding lives in namespace `basket`, so it was applied after the stack's first apply (2026-12-22).

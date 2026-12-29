@@ -16,6 +16,7 @@ resource "kubernetes_namespace" "forgejo" {
       # tier quota at 100% and fired KubeQuotaAlmostFull. The
       # forgejo-specific quota below gives headroom. Same pattern as dbaas.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "2-user-facing"
     }
   }
   lifecycle {
@@ -82,7 +83,7 @@ resource "kubernetes_deployment" "forgejo" {
     }
     annotations = {
       # The image tag is Terraform-owned and Renovate bumps it. Forgejo DB
-      # migrations are one-way: take a forgejo dump and a mysqldump first.
+      # migrations are one-way: take a forgejo dump and a pg_dump first.
       # Roll the pod when the signup secrets (forgejo-email password from Vault,
       # forgejo-turnstile secret) change — env vars are read at boot, not
       # hot-reloaded. Stakater Reloader watches all referenced secrets/CMs.
@@ -92,7 +93,7 @@ resource "kubernetes_deployment" "forgejo" {
   # The forgejo-email Secret is materialised by the External Secrets operator
   # from the forgejo-email ExternalSecret (email-secret.tf); ensure the CR
   # exists before this deployment references it on a from-scratch apply.
-  depends_on = [kubernetes_manifest.forgejo_email_secret]
+  depends_on = [kubernetes_manifest.forgejo_email_secret, kubernetes_manifest.forgejo_pg_db]
   spec {
     replicas = 1
     strategy {
@@ -292,13 +293,19 @@ resource "kubernetes_deployment" "forgejo" {
             name  = "FORGEJO__git_0X2E_timeout__GC"
             value = "1800"
           }
+          # 100 since 2026-12-28 (was 1000): 119 repos held 14.8k loose
+          # objects, about 125 each, below the old threshold, so they were
+          # never packed. They were a third of the 41k files the nightly
+          # daily-backup walks on this volume. A post-push gc --auto at 100
+          # packs them into one small new pack (git repack -d -l) and leaves
+          # the big pack alone until gc.autoPackLimit (50 packs) is reached.
           env {
             name  = "FORGEJO__git_0X2E_config__gc_0X2E_auto"
-            value = "1000"
+            value = "100"
           }
           # --- MySQL connection-pool cap (2026-09-01 incident, infra#83).
-          # Forgejo shares `mysql.dbaas` (max_connections=80) with 7 other apps
-          # (nextcloud, grafana, phpipam, shlink, codimd, speedtest, wrongmove).
+          # Forgejo shared `mysql.dbaas` (max_connections=80) with 7 other apps
+          # at the time. On Postgres its role has CONNECTION LIMIT 30.
           # Forgejo's app.ini set NO MAX_OPEN_CONNS, and forgejo's default is 0
           # (unlimited). A distributed AI-crawler storm on /commit/<sha> +
           # /src/commit/<sha> links opened enough connections to exhaust all 80,
@@ -308,20 +315,57 @@ resource "kubernetes_deployment" "forgejo" {
           # that also broke the other seven apps. The same storm OOMKilled the
           # pod at 07:02Z, and while it was down Woodpecker lost a real
           # terraform apply (could not read the pipeline definition).
-          # Capping forgejo at 25 open / 10 idle means forgejo can never
+          # Capping forgejo at 25 open connections means forgejo can never
           # monopolise the pool: under a future storm its requests QUEUE for a
           # free connection (Go database/sql blocks up to the request context
           # deadline) instead of erroring 1040, and >=55 connections stay
           # reserved for the other apps. Raise together if forgejo's steady-state
           # concurrency grows, but keep the sum of all mysql.dbaas apps' caps
           # comfortably under 80.
+          # --- Database connection (database.tf, local.forgejo_db). ---
+          env {
+            name  = "FORGEJO__database__DB_TYPE"
+            value = local.forgejo_db.type
+          }
+          env {
+            name  = "FORGEJO__database__HOST"
+            value = local.forgejo_db.host
+          }
+          env {
+            name  = "FORGEJO__database__NAME"
+            value = "forgejo"
+          }
+          env {
+            name  = "FORGEJO__database__USER"
+            value = "forgejo"
+          }
+          env {
+            name  = "FORGEJO__database__SSL_MODE"
+            value = "disable"
+          }
+          env {
+            name = "FORGEJO__database__PASSWD"
+            value_from {
+              secret_key_ref {
+                name = local.forgejo_db.secret
+                key  = "PASSWD"
+              }
+            }
+          }
           env {
             name  = "FORGEJO__database__MAX_OPEN_CONNS"
             value = "25"
           }
+          # Idle connections: keep 2 and close any idle for 60 s, so a quiet
+          # Forgejo gives the shared Postgres its connections back (each costs
+          # the primary a few MiB). A burst still opens up to MAX_OPEN_CONNS.
           env {
             name  = "FORGEJO__database__MAX_IDLE_CONNS"
-            value = "10"
+            value = "2"
+          }
+          env {
+            name  = "FORGEJO__database__CONN_MAX_IDLETIME"
+            value = "60s"
           }
           env {
             name  = "FORGEJO__database__CONN_MAX_LIFETIME"
@@ -360,6 +404,15 @@ resource "kubernetes_deployment" "forgejo" {
           env {
             name  = "FORGEJO__service__REGISTER_EMAIL_CONFIRM"
             value = "true"
+          }
+          # New accounts get email only when @-mentioned. Bot accounts are
+          # made by hand and used to start on "enabled", so every issue and PR
+          # they took part in mailed their @viktorbarzin.me address, which the
+          # catch-all delivers to spam@ (about 96 a month in 2026-12). The API
+          # cannot change this per user; people can turn it on in Settings.
+          env {
+            name  = "FORGEJO__service__DEFAULT_EMAIL_NOTIFICATIONS"
+            value = "onmention"
           }
           # Mailer: reuse the noreply@viktorbarzin.me mailserver SASL account
           # (same as Authentik). MUST use the public host mail.viktorbarzin.me,
@@ -467,7 +520,8 @@ resource "kubernetes_deployment" "forgejo" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

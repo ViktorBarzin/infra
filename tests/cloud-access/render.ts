@@ -42,8 +42,7 @@
  * PodDisruptionBudget), the internal App (no edge,
  * oauth2-proxy or Ingress) and
  * the Postgres Service, so every object kind Cloud renders appears at least
- * once; the forbidden variants are built from it. tests/cloud-calico
- * checks the internal App's callers against it.
+ * once; the forbidden variants are built from it.
  * The fixtures are the shapes Cloud's own tests render (a Postgres-only
  * Project, a single App, a Service removed, hostile env values), so each one
  * is applied as well and its objects must be admitted as they are.

@@ -133,7 +133,7 @@ locals {
     # NFS shares the apps that move to Cloud mount today, each a directory
     # under /srv/nfs on the Proxmox host (var.nfs_server): stacks/bite-to-watch
     # (two), stacks/immich-memories, stacks/camera-import, stacks/bambuddy,
-    # stacks/homebox, stacks/real-estate-crawler and stacks/reels. The kubelet
+    # stacks/homebox and stacks/reels. The kubelet
     # mounts them, so an entry opens no destination. Each is the app's own
     # directory: granting it to another Project shares that app's files.
     {
@@ -144,7 +144,6 @@ locals {
         "camera-import",
         "homebox",
         "immich-memories",
-        "real-estate-crawler",
         "reels",
         ] : "nfs-${share}" => {
         description  = "NFS share /srv/nfs/${share} on the Proxmox host"
@@ -243,14 +242,13 @@ locals {
   # (2026-12-20); raise it as GPU apps move to Cloud. maxMemoryMib caps one
   # Grant; the largest first-party GPU app holds 2048 today. The node has no
   # taint since 2026-12-10 (stacks/nvidia); the toleration is the one every
-  # GPU app carries, for when it returns. GPU pods get priority class
-  # gpu-workload (Kyverno inject-gpu-workload-priority, BD12).
+  # GPU app carries, for when it returns. Cloud GPU pods get priority class
+  # guest, like every Cloud pod (Kyverno inject-priority-class-from-restart-group).
   cloud_gpu = {
     runtimeClass  = "nvidia"
     nodeSelector  = { "nvidia.com/gpu.present" = "true" }
     tolerations   = [{ key = "nvidia.com/gpu", operator = "Equal", value = "true", effect = "NoSchedule" }]
     gpuResource   = "nvidia.com/gpu"
-    priorityClass = "gpu-workload"
     # Cloud's fields from here.
     memoryResource = "viktorbarzin.me/gpumem"
     maxMemoryMib   = 4096

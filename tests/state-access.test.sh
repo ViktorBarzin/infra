@@ -13,7 +13,7 @@
 #     it and still reads other static credentials;
 #   the OpenTofu state keys (ADR-0046): only ci and terraform-state read
 #     the Tier-0 passphrase (secret/tofu-state) and use the transit key
-#     tofu-state; eso-reader and openclaw-k8s are refused both;
+#     tofu-state; eso-reader is refused both;
 #   the CI apply token (ci + ci-vault-admin) can write the passphrase and its
 #     recovery copy, cannot read the recovery copy, and cannot delete the
 #     transit key;
@@ -48,7 +48,7 @@ FAILS=0
 ok() { echo "ok   $1"; }
 bad() { echo "BAD  $1"; FAILS=$((FAILS + 1)); }
 
-KV_READERS="ci eso-reader openclaw-k8s terraform-state"
+KV_READERS="ci eso-reader terraform-state"
 DB_READERS="ci eso-reader terraform-state"
 STATE_LOGIN="ci terraform-state"
 STATE_KEYS="ci terraform-state"
@@ -189,7 +189,7 @@ for p in $GEN_WRITERS; do
   nowrite "$p cannot write the plotting-book tenant secrets" "$p" secret/data/plotting-book
   nowrite "$p cannot write other plotting-book paths" "$p" secret/data/plotting-book/other
 done
-for p in eso-reader openclaw-k8s; do
+for p in eso-reader; do
   nowrite "$p cannot write the plotting-book telemetry copy" "$p" secret/data/plotting-book/telemetry
 done
 
@@ -198,7 +198,7 @@ done
 # comes from, so the web app's role cannot read it.
 is "ci writes the backup store secret" ci secret/data/ha-fleet-backups "create, delete, read, update"
 is "ci writes the backup store secret metadata" ci secret/metadata/ha-fleet-backups "create, delete, list, read, update"
-for p in eso-reader openclaw-k8s terraform-state; do
+for p in eso-reader terraform-state; do
   nowrite "$p cannot write the backup store secret" "$p" secret/data/ha-fleet-backups
 done
 is "ha-fleet-ops only reads the backup store secret" ha-fleet-ops secret/data/ha-fleet-backups read

@@ -15,7 +15,7 @@
 #   4. Store secrets: vault kv put secret/<your-username>/myapp KEY=value
 #   5. git checkout -b feat/myapp && git push
 #   6. Open PR, get reviewed, merge
-#   7. Admin runs: cd stacks/myapp && terragrunt apply
+#   7. Admin runs: homelab tf apply myapp
 # =============================================================================
 
 variable "tls_secret_name" {
@@ -61,7 +61,10 @@ resource "kubernetes_deployment" "app" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }
 

@@ -78,6 +78,14 @@ When that returns a non-zero count:
    ubuntu26.04 driver images. Bump `driver.version` in values.yaml to
    the current chart default.
 
+**Since 2026-12-26 the driver is on the host** (`playbooks/k8s-node-tuning.yml`,
+tag `gpu-driver`; the operator runs with `driver.enabled=false`). The operator
+no longer picks a driver image by OS, so the ubuntu26.04 tag check above is no
+longer the trigger. Undoing the spoof and the kernel hold is now a supervised
+node1 reboot that no longer waits on NVIDIA: restore `/etc/os-release`, release
+the kernel holds, install the 26.04 kernel and its headers so DKMS builds the
+pinned 595 module for it, and reboot. Item 4 no longer applies.
+
 **See also.** `docs/post-mortems/2026-05-17-gpu-driver-ubuntu2604-mismatch.md`
 for full incident timeline + the recovery procedure.
 

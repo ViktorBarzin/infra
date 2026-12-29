@@ -1,0 +1,5 @@
+domain-needed
+localise-queries
+dhcp-range=set:lan,192.168.8.100,192.168.8.249,255.255.255.0,12h
+dhcp-host=48:89:e7:18:0e:66,192.168.8.20,dell-worker
+dhcp-host=aa:bb:cc:dd:ee:10,192.168.8.40,Office Printer

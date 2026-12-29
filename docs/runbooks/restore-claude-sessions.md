@@ -1,39 +1,150 @@
 # Restore the Claude session store
 
-The `claude-sessions` ClickHouse (ADR-0039) is backed up nightly by the `clickhouse-backup` CronJob to `/srv/nfs/claude-sessions-backup/` on the PVE host, which the pod and the job mount at `/backups`. Each backup is a directory:
+The `claude-sessions` ClickHouse (ADR-0039) is backed up nightly by the `clickhouse-backup` CronJob, which runs `stacks/claude-sessions/files/snapshot.sh` when the Proxmox host's nightly-chain starts it. It writes to `/srv/nfs/claude-sessions-backup/` on the PVE host, which the job and the ClickHouse pod mount at `/backups`. Each night it saves the databases `claude`, `langfuse` and `netsec`, raw `netsec` tables included, as one snapshot made with Altinity clickhouse-backup 2.8.5 (ADR-0063, amendment of 2026-12-27).
 
-- `full-<yyyymmdd-hhmmss>`: complete copy, taken on Sundays (or when no full exists).
-- `incr-<yyyymmdd-hhmmss>`: changes since the newest full at the time. ClickHouse reads its base automatically on restore, so the base full must still exist.
+What `/backups` holds:
+
+- `snap-<yyyymmdd-hhmmss>/`: a complete snapshot.
+  - `metadata.tar`: clickhouse-backup's local backup without the data, that is `metadata.json` and `metadata/<db>/<table>.json` with each table's schema and part list. A restore unpacks it first.
+  - `shadow/<db>/<table>/default/<part>.<id>.tar`: one tar per data part. `<id>` comes from the part's `checksums.txt`.
+  - `parts.tsv`: each part tar, its size, and whether that night wrote it or linked it.
+  - `metadata.json`: a copy to read without unpacking.
+- `snap-<stamp>.part/`: a run that did not finish. It cannot be restored. The next run links from it and deletes it once it is a day old.
+- `keep-<name>/`: a copy kept by hand, such as one taken before a migration. Retention never deletes it.
+- `full-*/` and `incr-*/`: the native `BACKUP` chains written until 2026-12-27. The last one expires about 2027-01-31. Until then, see "Native chains, until 2027-01-31".
+
+A part tar that the previous snapshot holds is a hard link to the same file. `du -sh` of one snapshot shows its whole size, and `du -sh /backups` counts each file once. No snapshot depends on another: deleting one leaves every file that another snapshot links. Retention deletes a snapshot 35 days after its stamp, and never the newest.
 
 ## Check what you have
 
 ```sh
 kubectl -n claude-sessions exec deploy/clickhouse -- ls -1 /backups
+# MB per table in one snapshot
+kubectl -n claude-sessions exec deploy/clickhouse -- awk -F'\t' '{split($1, p, "/"); s[p[2] "." p[3]] += $2} END {for (t in s) printf "%8d  %s\n", s[t] / 1e6, t}' /backups/snap-<stamp>/parts.tsv
+# the partitions of one table: a part name starts with its partition ID
+kubectl -n claude-sessions exec deploy/clickhouse -- bash -c 'ls /backups/snap-<stamp>/shadow/claude/lines_store/default | cut -d_ -f1 | sort -u'
 ```
 
-A directory with no `.backup` file inside is a backup that was interrupted; it cannot be restored and the job never uses it as a base. Pick the newest directory that has one. An incremental is enough on its own; its base is found through the `.backup` metadata.
+## How a restore works
 
-## Restore beside the live data (safe check)
+`clickhouse-backup restore` reads a local backup, the folder `/var/lib/clickhouse/backup/<name>` on the server's own volume. It creates the tables from the schema and attaches the parts by hard link, so the attach copies nothing. A restore has three steps, run in a container that has clickhouse-backup and the server's data volume:
+
+1. Unpack `metadata.tar`, and the part tars of what you restore, into `/var/lib/clickhouse/backup/<name>`.
+2. Run `clickhouse-backup restore`.
+3. Run `clickhouse-backup delete local <name>`.
+
+Paste these lines into that container's shell first. `unpack` extracts the part tars that match a glob below the snapshot's `shadow/`. tar sleeps one second after each 8 MiB, so it reads under 8 MiB/s; it measured about 4 MB/s, and less for `netsec.eve`, whose parts hold about 2,000 small files each.
 
 ```sh
-kubectl -n claude-sessions exec -it deploy/clickhouse -- bash -c \
-  'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "RESTORE DATABASE claude AS claude_restore FROM Disk('"'"'backups'"'"', '"'"'<name>'"'"')"'
-kubectl -n claude-sessions exec -it deploy/clickhouse -- bash -c \
-  'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "SELECT (SELECT count() FROM claude.lines), (SELECT count() FROM claude_restore.lines)"'
-kubectl -n claude-sessions exec -it deploy/clickhouse -- bash -c \
-  'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "DROP DATABASE claude_restore SYNC"'
+S=/backups/snap-<stamp>      # the snapshot
+N=${S##*/}; B=/var/lib/clickhouse/backup/$N
+mkdir -p "$B" && tar -xf "$S/metadata.tar" -C "$B"
+unpack() { for t in "$S"/shadow/$1; do d=$B/${t#"$S"/}; d=${d%/*}; mkdir -p "$d"; tar -xf "$t" -C "$d" --checkpoint=820 --checkpoint-action=sleep=1; done; }
 ```
 
-Tested on 2026-11-08 against a full plus an incremental: the restored counts matched the live tables, including a row written between the two backups.
+Then, for each piece:
+
+| Piece | Unpack | Restore |
+|---|---|---|
+| a database | `unpack 'langfuse/*/*/*.tar'` | `clickhouse-backup restore --tables 'langfuse.*' "$N"` |
+| a table | `unpack 'netsec/technitium/*/*.tar'` | `clickhouse-backup restore --tables netsec.technitium "$N"` |
+| a partition | `unpack 'claude/lines_store/*/20261221_*.tar'` | `clickhouse-backup restore --tables claude.lines_store --partitions 20261221 "$N"` |
+
+When you are done: `clickhouse-backup delete local "$N"`.
+
+Options of `clickhouse-backup restore` used below:
+
+- `--rm` drops each table before it creates it again. It replaces live tables.
+- `--data --partitions <id>` on a table that exists drops those partitions and attaches the snapshot's parts in their place. The rest of the table stays as it is.
+- `--restore-database-mapping claude:claude_restore` and `--restore-table-mapping technitium:technitium_restore` restore beside the live data under another name. A copy of `claude` beside the live one cannot return lines with images: its view `lines` reads them through `images_dict`, which may read only `claude.images`. Use the throwaway server for that.
+
+Unpack only what you restore. `--tables` restores every part of a table that the snapshot lists, and it stops with `lstat ... no such file or directory` at the first part that was not unpacked. With `--rm`, it has dropped the table by then. `--partitions` needs only the tars of those partitions.
+
+**Restore a piece at a time.** The backup share and the node disks are on the Proxmox host's sdc, and so is etcd. On 2026-12-26 a native `RESTORE` of all three databases at 20 to 36 MB/s took etcd's WAL fsync p99 from under 1 s to 6.5 s and 7.4 s, each time within 8 minutes. The unpack above reads 8 MiB/s at most, and the attach copies nothing. Before each piece of more than about 1 GB, still wait until `histogram_quantile(0.99, sum(rate(etcd_disk_wal_fsync_duration_seconds_bucket[3m])) by (le))` in Prometheus is under 1.2 s. On 2026-12-27 every table of a 27 GB snapshot came back this way on the throwaway server in 64 minutes: `langfuse` first, then `netsec` and `claude` side by side. etcd's p99 stayed between 0.2 and 0.8 s while tar ran, apart from one 2-minute rise to 8.2 s while another job wrote 26 MB/s to the share.
+
+## Check a snapshot on a throwaway server (safe check)
+
+Restore into a scratch pod, not beside the live data. The pod below has two containers that share an `emptyDir` for data. The first runs the server with the stack's `config.xml` and `users.xml`. Its user passwords are throwaway values, and only `default` is used. The second runs clickhouse-backup and mounts the backup share read-only. The server's own `/backups` is an empty folder: its config names a disk `backups` there, and the share is not needed on that side.
+
+```sh
+kubectl create -f - <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata: {name: ch-restore-test, namespace: claude-sessions}
+spec:
+  restartPolicy: Never
+  enableServiceLinks: false   # else CLICKHOUSE_PORT=tcp://...:8123 reaches clickhouse-backup
+  containers:
+    - name: clickhouse
+      image: clickhouse/clickhouse-server:26.11.22.26
+      env:
+        - {name: CLICKHOUSE_PASSWORD, value: scratch}
+        - {name: CLAUDE_SESSIONS_INGEST_PASSWORD, value: unused}
+        - {name: CLAUDE_SESSIONS_READER_PASSWORD, value: unused}
+        - {name: NETSEC_WRITER_PASSWORD, value: unused}
+        - {name: NETSEC_READER_PASSWORD, value: unused}
+        - {name: NETSEC_ALERTS_PASSWORD, value: unused}
+        - {name: POOL_WRITER_PASSWORD, value: unused}
+        - {name: GRAFANA_READER_PASSWORD, value: unused}
+        - {name: LANGFUSE_PASSWORD, value: unused}
+        - {name: WIFI_REGISTRY_AUTH, value: unused}
+      resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 6Gi}}
+      volumeMounts:
+        - {name: data, mountPath: /var/lib/clickhouse}
+        - {name: config, mountPath: /etc/clickhouse-server/config.d/claude.xml, subPath: config.xml}
+        - {name: config, mountPath: /etc/clickhouse-server/users.d/zz-claude-users.xml, subPath: users.xml}
+        - {name: empty, mountPath: /backups}
+    - name: backup
+      image: docker.io/altinity/clickhouse-backup-full:2.8.5@sha256:caa31c6767e68538335f4d644a3bd65829ca186bb8be94c352cfa798b17eddc8
+      command: [sleep, "86400"]
+      securityContext: {runAsUser: 101, runAsGroup: 101}
+      env:
+        - {name: CLICKHOUSE_HOST, value: 127.0.0.1}
+        - {name: CLICKHOUSE_PORT, value: "9000"}
+        - {name: CLICKHOUSE_USERNAME, value: default}
+        - {name: CLICKHOUSE_PASSWORD, value: scratch}
+      resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 1Gi}}
+      volumeMounts:
+        - {name: data, mountPath: /var/lib/clickhouse}
+        - {name: backups, mountPath: /backups, readOnly: true}
+  volumes:
+    - {name: data, emptyDir: {sizeLimit: 40Gi}}
+    - {name: empty, emptyDir: {sizeLimit: 1Gi}}
+    - {name: config, configMap: {name: clickhouse-config}}
+    - {name: backups, persistentVolumeClaim: {claimName: claude-sessions-backup-host, readOnly: true}}
+YAML
+kubectl -n claude-sessions wait --for=condition=Ready pod/ch-restore-test --timeout=5m
+kubectl -n claude-sessions exec -it ch-restore-test -c backup -- bash
+# paste the lines from "How a restore works", restore the pieces you want, e.g.
+#   unpack 'netsec/technitium/*/*.tar' && clickhouse-backup restore --tables netsec.technitium "$N"
+# then compare with the live server as below, and remove the pod:
+kubectl -n claude-sessions delete pod ch-restore-test
+```
+
+The namespace quota (3 GiB of memory requests) has room for this pod beside the live server and a running backup Job, and for nothing else.
+
+To compare a restored table with live, first compare its parts. A part's `hash_of_all_files` in `system.parts` is the same on both servers as long as live still has that part, so `SELECT rows, hash_of_all_files FROM system.parts WHERE active AND database = '<db>' AND table = '<table>'` on both servers lists the parts that match; parts that merges replaced after the snapshot differ. Then pick a cutoff before the snapshot started and count the rows below it on both servers: `ingested_at` for the `claude` tables, `ts` for raw `netsec`, `hour` with `FINAL` for the rollups. Then hash a sample on both: `sum(sipHash64(raw))` of one week of `lines_store`, `sum(sipHash64(data))` of the same week of `images`, `sum(cityHash64(*))` of one day of each raw `netsec` table. `FINAL` counts of `files`, `home_files` and `home_lines` can differ, because a row replaced after the snapshot carries a newer `mtime` or `ingested_at`. So can a rollup hour that was rebuilt after the snapshot.
 
 ## Replace the live database
 
+Restore from a shell pod beside the live server, on its node and with its data volume. The CronJob's own pod spec has both:
+
+```sh
+kubectl -n claude-sessions create job ch-restore-shell --from=cronjob/clickhouse-backup --dry-run=client -o json \
+  | jq '.spec.template.spec.containers[0].command = ["sleep", "86400"]' | kubectl create -f -
+kubectl -n claude-sessions exec -it job/ch-restore-shell -- bash
+exec 9>/backups/.snapshot.lock; flock -n 9 && echo locked
+```
+
+While this shell holds the snapshot lock, a nightly run that starts stops at once instead of deleting the local backup you unpacked, and nightly-chain reports it as a failed step. The unpacked database takes room on the data volume until `delete local`: compare `df -h /var/lib/clickhouse` with the database's size from "Check what you have". Delete the Job when you are done: `kubectl -n claude-sessions delete job ch-restore-shell`.
+
 1. Stop ingest so nothing writes during the swap: `sudo systemctl stop claude-sessions-ingest.timer` on the devvm.
-2. `DROP DATABASE claude SYNC`, then `RESTORE DATABASE claude FROM Disk('backups', '<name>')` as above.
+2. In the shell pod, paste the lines from "How a restore works", then run `unpack 'claude/*/*/*.tar'`, `clickhouse-backup restore --rm --tables 'claude.*' "$N"` and `clickhouse-backup delete local "$N"`. The users in `files/users.xml`, `images_dict` above all, must exist before the restore, which they do on any pod of this stack.
 3. The ingester's state file now points past lines the restored database does not have. Rebuild it from what the database holds, so the next run sends exactly the missing lines. Do NOT simply delete the state file: a re-send from offset 0 splits batches differently from the original 15-minute runs, the dedup tokens do not match, and every line would be stored twice.
 
    ```sh
-   # on the devvm, as root
+   # on the devvm, as root. length(raw) needs the whole line, so this reads
+   # raw through the view, which puts every image back: a few minutes.
    kubectl -n claude-sessions exec deploy/clickhouse -- bash -c \
      'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "SELECT file, max(byte_offset + length(raw) + 1) AS next FROM claude.lines GROUP BY file FORMAT JSONEachRow"' \
      > /root/claude-offsets.json
@@ -56,7 +167,7 @@ Tested on 2026-11-08 against a full plus an incremental: the restored counts mat
    ```
 
    Side files (`claude.files`) are replaced by path, so re-sending them is harmless; they are absent from the rebuilt state and get sent again. The same holds for `claude.home_files`, `claude.home_lines`, `claude.pi_lines` and `claude.codex_lines`: all are `ReplacingMergeTree` keyed by path (and offset), so their files are sent again in full and the duplicates merge away. A re-sent `.jsonl` file gets a new generation, restore reads only the newest one, and `pi_sessions` and `codex_sessions` count a repeated line once. `pi_blocks` and `codex_blocks` are plain MergeTree and keep both copies, told apart by `generation`.
-4. Start the timer again: `sudo systemctl start claude-sessions-ingest.timer`. Lines written after the backup are recovered as long as the local transcripts still hold them (kept 180 days).
+4. Start the timer again: `sudo systemctl start claude-sessions-ingest.timer`. Lines written after the backup are recovered as long as the local transcripts still hold them (kept 30 days).
 
 ## Restore a user's ~/.claude, ~/.codex and ~/.pi/agent
 
@@ -125,7 +236,10 @@ timer off there, and the unit's `ExecCondition` skips any run on another
 address. A drill built before that gate did write once (2026-11-11, see
 `claude-session-store.md`); if rows ever come from a box that is not the live
 one, find them by `ingested_at` against the live ingest's journal and delete
-them with `ALTER TABLE ... DELETE` as `default`.
+them with `ALTER TABLE ... DELETE` as `default`: transcript lines from
+`claude.lines_store` and `claude.blocks`, since the view `claude.lines` has no
+rows of its own. Images only those lines used stay in `claude.images`, which
+does no harm.
 
 A settings file whose secrets were redacted at ingest comes back under its real
 name without the redacted keys; the command lists them. Provisioning step 5d
@@ -276,32 +390,123 @@ which builds the old binary again; reinstalling by hand does not hold, because
 the next pass rebuilds from master. Codex lines that v0.70.0 stored in step 6
 are in `codex_lines` only.
 
-## netsec rollups
+## Restore langfuse and netsec
 
-Since 2026-11-11 each backup also holds the `netsec` hourly rollups (every
-`netsec` table named `*_hourly`), never the raw `netsec` tables. Restore one
-beside the live table to check it, or after a lost volume into the empty table
-that `schema.sql` created (stop `netsec-vector` first, or the materialized
-views add rows during the restore):
+Every snapshot holds both databases whole, raw `netsec` tables included. To look at one table, restore it beside the live one from the shell pod in "Replace the live database", with the lines from "How a restore works" pasted:
 
 ```sh
-kubectl -n claude-sessions exec -it deploy/clickhouse -- bash -c \
-  'clickhouse-client --password "$CLICKHOUSE_PASSWORD" -q "RESTORE TABLE netsec.flows_hourly AS netsec.flows_hourly_restore FROM Disk('"'"'backups'"'"', '"'"'<name>'"'"')"'
-# after a lost volume, into the live table instead:
-#   RESTORE TABLE netsec.flows_hourly FROM Disk('backups', '<name>') SETTINGS allow_non_empty_tables = true
+unpack 'netsec/technitium/*/*.tar'
+clickhouse-backup restore --tables netsec.technitium --restore-table-mapping technitium:technitium_restore "$N"
+clickhouse-backup delete local "$N"
+# drop it when done: DROP TABLE netsec.technitium_restore SYNC
 ```
 
-Tested on 2026-11-11: a restored `flows_hourly` summed to the same flow count
-as the live table for every complete hour. The raw tables are lost with the
-volume; the views fill the rollups again from the first new insert.
+To put back one partition of a live table, such as a day of `netsec.flows` deleted by mistake, unpack only that partition and run `clickhouse-backup restore --data --tables netsec.flows --partitions 20261224 "$N"`. It drops the partition on the live table and attaches the snapshot's parts in its place.
+
+To replace a whole database, stop its writers first, or what they write during the swap is lost:
+
+1. netsec: `kubectl -n netsec scale deploy/netsec-vector deploy/netsec-agh --replicas=0`
+   and `kubectl -n netsec patch cronjob netsec-technitium -p '{"spec":{"suspend":true}}'`.
+   langfuse: `kubectl -n langfuse scale deploy/langfuse-web deploy/langfuse-worker --replicas=0`.
+   These are transient steps; step 3 puts back the values Terraform holds.
+2. In the shell pod: `unpack 'netsec/*/*/*.tar'`, then
+   `clickhouse-backup restore --rm --tables 'netsec.*' "$N"`; the same for
+   `langfuse`. Then `clickhouse-backup delete local "$N"`.
+3. Start them again: `kubectl -n netsec scale deploy/netsec-vector deploy/netsec-agh --replicas=1`,
+   `kubectl -n netsec patch cronjob netsec-technitium -p '{"spec":{"suspend":false}}'`,
+   `kubectl -n langfuse scale deploy/langfuse-web deploy/langfuse-worker --replicas=1`.
+   `homelab tf plan netsec` and `homelab tf plan langfuse` must then show no
+   change.
+
+`netsec-technitium` then copies the rows Technitium's Postgres log still holds
+(14 days, ADR-0062) from where the restored table ends. Flows, EVE and Tetragon
+events written between the snapshot and the restore are lost. For `langfuse`,
+replay the sessions after the snapshot with the backfill
+([session-viewer.md](session-viewer.md), "Rebuild after the viewer's data is
+lost").
+
+Checked on 2026-12-27 on the throwaway server, from `snap-20261227-003743` after the snapshot before it and every unfinished run had been deleted. Every table of the three databases came back, with the same views, materialized views and dictionaries as live. Rows below a cutoff before the snapshot matched live in every table except `claude.home_files`, by 3 rows replaced since (see "Check a snapshot on a throwaway server"). The hash of one day matched live in 12 `netsec` tables, of one month in `langfuse.events_core` and `events_full`, and of one day read through the view `claude.lines`, 3,924 lines with images among them. `--data --partitions` replaced a day of `netsec.technitium` without doubling it, `--restore-table-mapping` restored `netsec.haproxy` beside itself, and `--rm --tables 'claude.*'` replaced the whole database in 20 seconds.
+
+## Native chains, until 2027-01-31
+
+Until 2026-12-27 the job ran ClickHouse's native `BACKUP` (`files/backup.sh`, ADR-0063 before its amendment). Its directories stay on the share until retention in `snapshot.sh` deletes each chain, 35 days after the chain's newest backup; the last expires about 2027-01-31.
+
+- `full-<stamp>`: a complete copy, which starts a chain.
+- `incr-<stamp>`: what changed since its base, the backup before it. A restore reads back through the chain to the full by itself, so every backup in between must still exist; retention never deletes a backup that a kept one depends on.
+- A directory with no `.backup` file inside was interrupted and cannot be restored.
+
+```sh
+# the base of a backup (none for a full)
+kubectl -n claude-sessions exec deploy/clickhouse -- bash -c "grep -o '<base_backup>[^<]*' /backups/<name>/.backup"
+```
+
+The live server reads them as the disk `backups`. On the throwaway server, mount the share read-only at `/backups` in the `clickhouse` container instead of the empty folder; the server then takes about 90 s to start, because it checks that disk. Then, as `default`:
+
+```sql
+CREATE DATABASE netsec; CREATE DATABASE claude;   -- RESTORE TABLE needs its database
+RESTORE DATABASE langfuse FROM Disk('backups', '<name>');
+RESTORE TABLE claude.lines_store PARTITIONS '2026-12-14', TABLE claude.images PARTITIONS '2026-12-14' FROM Disk('backups', '<name>');
+```
+
+A native restore copies at 20 to 36 MB/s, and neither `max_backup_bandwidth` nor `max_local_write_bandwidth_for_server` slows it: restore a database or table of up to about 600 MB, or one partition, at a time, and wait for etcd as in "How a restore works". To replace the live `claude` database from a chain: stop ingest, `DROP DATABASE claude SYNC`, `RESTORE DATABASE claude FROM Disk('backups', '<name>')`, then steps 3 and 4 of "Replace the live database".
+
+Backups taken before 2026-12-26 hold no `langfuse` and only the `netsec` rollups, saved one table at a time without their database, so `CREATE DATABASE netsec` must come first. They also hold `claude.lines` as a table: see the next section.
+
+## A backup from before 2026-12-26
+
+Such a backup holds `claude.lines` as a table, with `blocks_mv` and the four
+session views reading it (ADR-0063). Restore it as in "Native chains, until
+2027-01-31", then split it the way it was done live on 2026-12-26, with ingest
+stopped. Every statement runs as `default`; the DDL is in
+`stacks/claude-sessions/files/schema.sql`.
+
+1. `DROP VIEW claude.blocks_mv`, then
+   `RENAME TABLE claude.lines TO claude.lines_old`.
+2. Create `lines_in`, `lines_store`, `images`, `images_mv`, `lines_store_mv`,
+   `images_dict` and the view `lines`. Leave `blocks_mv` out for now:
+   `blocks` already holds the blocks of every old line, and the view would
+   add them again.
+3. Copy one week per INSERT, oldest first. `images_mv` skips an image already
+   in `images`, but it reads `images` once per INSERT, so a week per INSERT
+   keeps the repeats few; step 4 merges the rest.
+
+   ```sql
+   -- weeks: SELECT DISTINCT toMonday(ts) FROM claude.lines_old ORDER BY 1
+   INSERT INTO claude.lines_in (<columns>)
+   SELECT <columns> FROM claude.lines_old WHERE toMonday(ts) = '<week>'
+   SETTINGS insert_deduplicate = 0, max_threads = 1, max_insert_threads = 1,
+            min_insert_block_size_bytes = 8388608, min_insert_block_size_rows = 0,
+            max_block_size = 256;
+   ```
+
+   `<columns>` is all 30 columns of `lines_old`, so the copy keeps the
+   values computed at the first insert: `os_user, project,
+   session_id, agent_id, file, byte_offset, raw, ingested_at, ts_hint, type,
+   subtype, ts, has_own_ts, uuid, parent_uuid, cwd, git_branch, version,
+   entrypoint, is_sidechain, is_meta, prompt_origin, is_tool_result, model,
+   input_tokens, output_tokens, thinking_tokens, cache_read_tokens,
+   cache_creation_tokens, duration_ms`. The small blocks keep memory low:
+   on 2026-12-26 the 19 weeks of 4.77M lines took 28 minutes, and the
+   largest week peaked at 1.6 GB. The new tables need about 55% of the old
+   table's space while both exist; the volume grew from 45 to 68 GiB then.
+4. `OPTIMIZE TABLE claude.images FINAL`, then
+   `SELECT count() = uniqExact(hash) FROM claude.images` must print `1`.
+5. Compare every row: for each week, join `lines_old` and the view `lines`
+   on `(os_user, session_id, file, byte_offset, ingested_at)` and compare
+   `sipHash128(raw)` and a `sipHash128` of the other columns. Every key must
+   be on both sides with equal hashes. On 2026-12-26 all 4,768,974 rows
+   matched.
+6. Create `blocks_mv` from `schema.sql`, and the views `requests`,
+   `sessions`, `model_costs` and `turns` with `CREATE OR REPLACE VIEW`.
+7. `DROP TABLE claude.lines_old SYNC`, then start ingest again.
 
 ## Lost volume
 
-If the PVC is gone, Terraform recreates it and the image's initdb creates an empty schema from `files/schema.sql`. Then follow "Replace the live database" above from its step 2 (`DROP DATABASE claude SYNC`, then `RESTORE DATABASE`). The empty schema already holds the Pi and Codex tables, so skip "Adding the Pi and Codex tables to a live store".
+If the PVC is gone, Terraform recreates it and the image's initdb creates an empty schema from `files/schema.sql`. Then follow "Replace the live database" above, and "Restore langfuse and netsec": `--rm` replaces the empty tables. The empty schema already holds the Pi and Codex tables and the split into `lines_store` and `images`, so skip "Adding the Pi and Codex tables to a live store" and "A backup from before 2026-12-26".
 
 ## Before upgrading ClickHouse
 
-Run the CronJob once by hand and check the new backup exists, as for rybbit (`docs/runbooks/restore-clickhouse.md`). Parts written by a newer release cannot be read by an older one.
+Run the CronJob once by hand and check that the new snapshot exists, as for rybbit (`docs/runbooks/restore-clickhouse.md`). Parts written by a newer release cannot be read by an older one. clickhouse-backup 2.8.5 is tested by Altinity against ClickHouse up to 26.8 and works with 26.11; after an upgrade, check that a run still succeeds and that one table restores on the throwaway server.
 
 ```sh
 kubectl -n claude-sessions create job --from=cronjob/clickhouse-backup backup-manual-$(date +%s)

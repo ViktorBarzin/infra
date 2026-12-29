@@ -3,6 +3,7 @@ closely-keith-generated@viktorbarzin.me vbarzin@gmail.com
 literally-paolo-generated@viktorbarzin.me viktorbarzin@fb.com
 hastily-stefanie-generated@viktorbarzin.me elliestamenova@gmail.com
 vaultwarden@viktorbarzin.me me@viktorbarzin.me
+chess-coach@viktorbarzin.me me@viktorbarzin.me
 
 # plans@ -> spam@: authorizes tripit (SMTP-authed as spam@) to send mail
 # From: plans@viktorbarzin.me under docker-mailserver SPOOF_PROTECTION (the
@@ -34,6 +35,12 @@ docs@viktorbarzin.me docs@viktorbarzin.me
 # as spam@ and sends From: f1@viktorbarzin.me; the same SPOOF_PROTECTION
 # exact-match rule as plans@ above. Also routes any reply to f1@ to spam@.
 f1@viktorbarzin.me spam@viktorbarzin.me
+
+# 100green@ -> spam@: send-as grant for Viktor's per-vendor alias, which is the
+# login email of his Uswitch and 100Green accounts. Their support only discusses
+# an account by mail sent from that address, so mail sent as spam@ must be able
+# to use From: 100green@. Same SPOOF_PROTECTION exact-match rule as plans@ above.
+100green@viktorbarzin.me spam@viktorbarzin.me
 
 # tatkovagradina@ -> itself: self-alias for the tatkovagradina shop demo's own
 # mailbox (stacks/tatkovagradina). The shop and its Listmonk authenticate SMTP

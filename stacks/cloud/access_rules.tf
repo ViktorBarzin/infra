@@ -2,8 +2,9 @@
 # namespace (Cloud v1 plan in the cloud repo, "Configuration": reconciler
 # Kubernetes; the M2 contract, whose rendered names are in the cloud repo's
 # docs/build/m2-contract-rendered.md). Locals only, so
-# tests/cloud-access.test.sh applies exactly these rules and policies to a kind
-# cluster, applies Cloud's real modules through them, and checks them. main.tf
+# tests/cloud-access.test.sh applies exactly these rules and policies to a bare
+# Kubernetes API server, applies Cloud's real modules through them, and checks
+# them. main.tf
 # turns them into resources.
 #
 # Two layers, because neither is enough alone:
@@ -88,14 +89,14 @@
 #     secret, projected and downwardAPI volumes; sets no runtimeClassName,
 #     nodeName, nodeSelector, affinity, extra tolerations, host network, PID
 #     or IPC, shared process namespace, service account other than default,
-#     priority class other than tier-4-aux, or prometheus.io/* annotation;
+#     priority class other than guest, or prometheus.io/* annotation;
 #     sets topologySpreadConstraints only on an App pod, and then exactly
 #     one soft spread over its own App's pods on kubernetes.io/hostname;
 #     requests no GPU or other extended resource; and limits the ephemeral
 #     storage of every container, init containers included. App code pods
 #     (app, worker, cron, migrate, job) take a Grant's exceptions: a GPU in
 #     the GPU Grant's shape (runtime class, node selector, toleration,
-#     priority class gpu-workload, one container with one GPU and bounded
+#     one container with one GPU and bounded
 #     GPU memory), service account grant-<its Service> with no automounted
 #     token, a claim nfs-<name>, and, in a baseline namespace only, root and
 #     the baseline capabilities. Every projected token has the API server's
@@ -290,12 +291,12 @@
 # went unavailable (found 2026-11-13 in kind with the real Calico). That
 # stops every Calico policy write and leaves deleted namespaces Terminating,
 # cluster-wide, and deleting the policy does not heal it: calico-apiserver
-# keeps the informer until its pods restart. tests/cloud-access.test.sh runs
-# on the real Calico and checks the APIService after every step.
+# keeps the informer until its pods restart. tests/cloud-access.test.sh
+# checks that no policy takes a parameter.
 #
 # Calico NetworkPolicies are served by calico-apiserver. For the same reason
 # the policies above apply to them there: cloud-reconciler-scope keeps the
-# reconciler's Calico writes in managed p-* namespaces (the test checks it).
+# reconciler's Calico writes in managed p-* namespaces.
 # The RoleBinding is the boundary too: the reconciler can write them only in
 # a namespace where it has bound the project role, and only in the default
 # tier, which Calico evaluates after tier "cloud".
@@ -325,7 +326,7 @@ locals {
 
   # The labels every namespace the reconciler creates or changes must carry,
   # each with one of these values. The two resource-governance labels keep
-  # Kyverno from generating its tier-4-aux quota and limit range; the
+  # Kyverno from generating its 4-aux tier quota and limit range; the
   # reconciler writes the namespace's only ones (cloud_governance below).
   # Pod Security is restricted, or baseline for a Project with a privileges
   # Grant (the cloud repo's spec 001-grants, I6): baseline still refuses
@@ -474,7 +475,7 @@ locals {
   # into an 18 server badly, so renovate.json5 holds majors in stacks/cloud.
   cloud_pg_task = {
     container = "pg"
-    image     = "docker.io/library/postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579"
+    image     = "docker.io/library/postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
     # The image's postgres user, who owns the manual dump directory
     # (stacks/dbaas postgresql-backup makes it).
     uid = 999
@@ -531,7 +532,7 @@ locals {
   cloud_bucket_task = {
     component = "bucket-restore"
     container = "restore"
-    image     = "docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
+    image     = "docker.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134"
     # The owner of /srv/nfs/cloud-buckets and its files (stacks/garage
     # backup_uid): the directory is 0750, so only this uid reads it.
     uid = 10001
@@ -1090,9 +1091,9 @@ locals {
   # and the apply fails.
   cloud_taken_hosts_marker = "@TAKEN_HOSTS@"
 
-  # The only priority class a Project pod may carry; Kyverno injects it from
-  # the namespace's tier=4-aux label when a pod has none.
-  cloud_priority_class = "tier-4-aux"
+  # The priority classes a Project pod may carry. Kyverno injects guest by the
+  # p-* namespace name when a pod has none (inject-priority-class-from-restart-group).
+  cloud_priority_classes = ["guest"]
 
   # Pod volumes and resources Cloud renders. Pod Security restricted already
   # refuses hostPath and the other node volumes.
@@ -1176,9 +1177,9 @@ locals {
   cloud_baseline_capabilities = ["AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
 
   # gpu Grants (I8, BD12): a GPU pod requests the list's GPU resource and
-  # memory resource on one container, runs on its runtime class, node
-  # selector and tolerations, and may carry the GPU priority class that
-  # Kyverno's inject-gpu-workload-priority sets.
+  # memory resource on one container and runs on its runtime class, node
+  # selector and tolerations. Its priority class is guest, like every Cloud
+  # pod (ADR-0066).
   cloud_gpu_resources = local.cloud_gpu == null ? [] : [local.cloud_gpu.gpuResource, local.cloud_gpu.memoryResource]
 
   # CEL pieces the pod rules use (@S is the pod spec, as there).
@@ -1628,9 +1629,7 @@ locals {
   # fails at apply time, not later in its ReplicaSet. Both policies define
   # the variables component, service and podAnnotations from the pod's own
   # metadata or the template's. The API server returns the message of the
-  # first rule that fails, so GPU comes before priority: Kyverno's
-  # inject-gpu-workload-priority gives a GPU pod priority class gpu-workload
-  # before admission runs.
+  # first rule that fails.
   #
   # @EDGE and @AUTH below stand for "this pod is not an edge pod, or" and the
   # same for oauth2-proxy; each pinned rule applies to its component only.
@@ -1667,9 +1666,7 @@ locals {
     },
     {
       # One container holds the GPU: one time-slice and at most the list's
-      # memory per Grant; the pod runs where the GPU is (I8). Kyverno's
-      # inject-gpu-workload-priority has set its priority class by now
-      # (BD12; the priority rule below admits it on a GPU pod only).
+      # memory per Grant; the pod runs where the GPU is (I8).
       expression = "!(@GPU) || (${local.cloud_gpu == null ? "false" : "has(@S.runtimeClassName) && @S.runtimeClassName == '${local.cloud_gpu.runtimeClass}' && has(@S.nodeSelector) && @S.nodeSelector == ${jsonencode(local.cloud_gpu.nodeSelector)} && @S.containers.exists_one(c, has(c.resources) && ((has(dyn(c.resources).limits) && dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})) || (has(dyn(c.resources).requests) && dyn(c.resources).requests.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})))) && @S.containers.all(c, !has(c.resources) || !has(dyn(c.resources).limits) || !dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)}) || ('${local.cloud_gpu.gpuResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.gpuResource}']) == '1' && '${local.cloud_gpu.memoryResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}']).matches('^[1-9][0-9]{0,5}$') && int(string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}'])) <= ${local.cloud_gpu.maxMemoryMib}))"})"
       message    = local.cloud_gpu == null ? "in a Cloud namespace, a pod may not request a GPU: the Homelab Service list has none" : "in a Cloud namespace, a GPU pod runs on runtime class ${local.cloud_gpu.runtimeClass} with node selector ${join(", ", [for k, v in local.cloud_gpu.nodeSelector : "${k}=${v}"])}, and one container sets the limits ${local.cloud_gpu.gpuResource} 1 and ${local.cloud_gpu.memoryResource} 1 to ${local.cloud_gpu.maxMemoryMib}"
     },
@@ -1727,8 +1724,8 @@ locals {
     {
       # The class name is enough: the Priority admission plugin refuses a
       # pod whose priority or preemptionPolicy differs from its class.
-      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName == '${local.cloud_priority_class}'${local.cloud_gpu == null ? "" : " || ((@GPU) && @S.priorityClassName == '${local.cloud_gpu.priorityClass}')"}"
-      message    = "in a Cloud namespace, a pod may use only priority class ${local.cloud_priority_class}${local.cloud_gpu == null ? "" : ", and a GPU pod ${local.cloud_gpu.priorityClass}"}"
+      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName in ${jsonencode(local.cloud_priority_classes)}"
+      message    = "in a Cloud namespace, a pod may use only priority class ${join(" or ", local.cloud_priority_classes)}"
     },
     {
       # cloud-secrets is the SecretStore's Vault identity; a pod running as it
@@ -3339,12 +3336,13 @@ locals {
   # it. Its own namespace is managed, so updating an Ingress never clashes
   # with itself. HostRegexp hosts cannot be compared, as in taken_hosts.tf.
   #
-  # failurePolicy Fail: if a lookup fails, the write is refused. While the
-  # Kyverno chart runs with features.forceFailurePolicyIgnore
-  # (stacks/kyverno), Kyverno treats every policy as Ignore, this one too,
-  # so a failed lookup or an unavailable Kyverno admits the Ingress; then
-  # cloud-managed-ingress, which needs nothing at runtime, is the only
-  # layer. docs/agents/security.md, "Live host guard".
+  # failurePolicy Ignore (was Fail until 2026-12-26, infra#338): a failed
+  # lookup, a webhook timeout or an unavailable Kyverno admits the Ingress,
+  # and cloud-managed-ingress, which needs nothing at runtime, is the only
+  # layer. Viktor chose Ignore so the guard never blocks Ingress writes
+  # while Kyverno is down, also once the Kyverno chart stops running with
+  # features.forceFailurePolicyIgnore (stacks/kyverno), which today makes
+  # every policy Ignore anyway. docs/agents/security.md, "Live host guard".
   cloud_live_host_guard_name = "cloud-ingress-live-hosts"
   cloud_live_host_guard = {
     apiVersion = "policies.kyverno.io/v1"
@@ -3360,7 +3358,7 @@ locals {
     }
     spec = {
       validationActions = ["Deny"]
-      failurePolicy     = "Fail"
+      failurePolicy     = "Ignore"
       # Admission only. Background scans are off on this cluster, and each
       # evaluation lists every Ingress and IngressRoute.
       evaluation = { background = { enabled = false } }

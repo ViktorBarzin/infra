@@ -1,0 +1,11 @@
+[Unit]
+Description=Pull the Synology's copy of the Immich Postgres archive for the monthly restore test
+
+[Timer]
+# First Friday of a month, 12:00 UTC: an hour before the restore test
+# (Friday 13:00 UTC), which reads this copy on the first Friday.
+OnCalendar=Fri *-*-01..07 12:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

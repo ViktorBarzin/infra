@@ -24,10 +24,10 @@ resource "kubernetes_namespace" "trivy_system" {
   metadata {
     name = "trivy-system"
     labels = {
-      # Aux tier: tier-4-aux priority (scan jobs are the first thing evicted
-      # under memory pressure) and the aux ResourceQuota (2 CPU / 3Gi
+      # Aux tier: the aux ResourceQuota (2 CPU / 3Gi
       # requests, 20 pods), which fits the operator, server and 3 scan jobs.
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -95,12 +95,15 @@ resource "helm_release" "trivy_operator" {
       # latency trouble from report volume before; see stacks/kyverno).
       sbomGenerationEnabled = false
 
-      # Vulnerability and exposed-secret reports expire after 72h (24h until
-      # 2026-10-10), which triggers a rescan against the latest DB. Unchanged
-      # layers are cached on trivy-server, so a rescan only fetches the
-      # manifest and config; the longer TTL cuts the job and report churn to a
-      # third. A new CVE in an unchanged image shows up within 3 days.
-      scannerReportTTL = "72h"
+      # Vulnerability and exposed-secret reports expire after 168h (24h until
+      # 2026-10-10, 72h until 2026-12-29), which triggers a rescan against the
+      # latest DB. Unchanged layers are cached on trivy-server, so a rescan
+      # only fetches the manifest and config, but each is a pod start: at 72h
+      # scan Jobs were 26% of the pod starts on the workers, about 800 HDD
+      # writes each (docs/research/2026-12-29-r730-host-io/nodes.md). A new
+      # workload revision is still scanned at once; a new CVE in an unchanged
+      # image shows up within 7 days.
+      scannerReportTTL = "168h"
 
       # Scan jobs talk to the built-in trivy-server (ClientServer mode) instead
       # of each downloading the vulnerability DB into an emptyDir.
@@ -238,6 +241,24 @@ resource "helm_release" "trivy_operator" {
             paths     = ["/**/gems/openid_connect-*/spec/mock_response/public_keys/private_key.pem"]
             statement = "Public test-fixture key in the openid_connect Ruby gem's specs, bundled in the dawarich image."
           },
+          {
+            id = "azure-storage-account-key"
+            # Langfuse's compiled Next.js bundle (langfuse/langfuse 4.104.0 and
+            # 4.105.0, checked 2026-12-26): the match is the Azurite emulator
+            # connection string (AccountName=devstoreaccount1), a key Microsoft
+            # publishes for local development. Langfuse uses it as the default
+            # for its Azure blob-storage client in dev.
+            paths     = ["/app/web/.next/**"]
+            statement = "Public Azurite emulator key (devstoreaccount1) in Langfuse's Next.js bundle."
+          },
+          {
+            id = "gcp-service-account"
+            # Same bundle: the matches are the placeholder text of the
+            # blob-storage and LLM-connection settings forms
+            # (placeholder:'{"type": "service_account", ...}'), not a key.
+            paths     = ["/app/web/.next/**"]
+            statement = "GCP service-account JSON placeholder in Langfuse's settings forms (Next.js bundle)."
+          },
         ]
       }
 
@@ -270,12 +291,8 @@ resource "helm_release" "trivy_operator" {
       # own after a restart, and a PVC would add a Proxmox LUN or pin the pod
       # to one node for data that needs no backup.
       storageClassEnabled = false
-      # The server's layer cache is what keeps rescans from pulling layers
-      # again, and it lives in an emptyDir. At the namespace's tier-4-aux
-      # priority the scheduler preempted trivy-server-0 at 14:11 on
-      # 2026-10-10, emptying the cache. tier-3-edge keeps it from being
-      # displaced by ordinary workloads; scan jobs stay at tier-4-aux.
-      priorityClassName = "tier-3-edge"
+      # Empty: Kyverno sets the class from the namespace's restart group.
+      priorityClassName = ""
       server = {
         resources = {
           requests = { cpu = "100m", memory = "512Mi" }
@@ -330,9 +347,13 @@ resource "helm_release" "trivy_operator" {
     }
 
     # The operator caches every report and watched workload in memory.
+    # Measured over 28 days to 2026-12-28: working set averages ~700 MiB,
+    # daily peaks 750-1020 MiB, and it was memcg OOM-killed at the old 1Gi
+    # limit on 2026-12-28 (KernelOOMKiller, anon-rss 1.0 GB). The request
+    # follows the steady state; the limit leaves room for report growth.
     resources = {
-      requests = { cpu = "50m", memory = "256Mi" }
-      limits   = { memory = "1Gi" }
+      requests = { cpu = "50m", memory = "768Mi" }
+      limits   = { memory = "2Gi" }
     }
   })]
 }

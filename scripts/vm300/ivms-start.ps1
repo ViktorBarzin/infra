@@ -1,5 +1,5 @@
 # Starts iVMS-4200 at a Windows logon on VM 300, server first. Run by the logon
-# task \vm300-apps\ivms-<user> (scripts/vm300-logon-apps.py install).
+# task \vm300-apps\ivms-<user> (playbooks/vm300.yml).
 #
 # iVMS-4200.Framework.C.exe starts its local server (Framework.S, port 8080) and
 # waits for it. Right after a boot the server took 3.5 minutes to come up, the

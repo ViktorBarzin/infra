@@ -15,6 +15,11 @@ resource "kubernetes_namespace" "beads" {
     name = "beads-server"
     labels = {
       tier = local.tiers.aux
+      # 2-user-facing, not 3-nice-to-have: presence keeps its claims in this
+      # Dolt, so it must be back early in a release (spec 007, cli.presence),
+      # and every session's bd and presence calls need it on a full cluster
+      # (Viktor, 2026-12-27).
+      "restart-group" = "2-user-facing"
     }
   }
   lifecycle {
@@ -107,11 +112,6 @@ resource "kubernetes_deployment" "dolt" {
       }
       spec {
         # Dolt is the shared coordination store behind every session's bd and
-        # presence calls, so it runs above the namespace's tier-4-aux. At
-        # tier-4-aux (priority 200000, preemption Never) the scheduler
-        # preempted it on 2026-10-20 at 00:20 UTC, together with the
-        # workbench. The rest of beads-server stays tier-4-aux.
-        priority_class_name = "tier-3-edge"
         container {
           name = "dolt"
           # Exact pin, owned by Terraform (the image is no longer in
@@ -199,7 +199,8 @@ resource "kubernetes_deployment" "dolt" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # The image is deliberately NOT ignored: Terraform owns the tag and
       # Renovate proposes bumps.
     ]
@@ -289,7 +290,7 @@ resource "kubernetes_service" "dolt" {
 
 # ── Dolt backup ──
 #
-# Daily logical backup of every Dolt database to the PVE NFS share
+# Weekly logical backup of every Dolt database to the PVE NFS share
 # (192.168.1.127:/srv/nfs/dolt-backup). Software-currency groundwork
 # (docs/plans/2026-10-09-software-currency-design.md): the pre-upgrade
 # snapshot step needs a backup to run before a Dolt bump.
@@ -309,7 +310,10 @@ resource "kubernetes_service" "dolt" {
 # rows of every table, including uncommitted working-set changes (the beads
 # database's presence_claims is never committed), as one new commit. Users
 # and grants come from the dolt-init ConfigMap, not from the dump.
-# 14-day retention. Restore: docs/runbooks/restore-dolt.md.
+# Weekly since 2026-12-28 (Viktor): the history backup below runs nightly and
+# restores current rows too, so a nightly row dump (60-371 s) was a second
+# copy of the same night. 28-day retention keeps 4 dumps.
+# Restore: docs/runbooks/restore-dolt.md.
 module "nfs_dolt_backup" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "beads-dolt-backup-host"
@@ -324,14 +328,14 @@ resource "kubernetes_cron_job_v1" "dolt_backup" {
     name      = "dolt-backup"
     namespace = kubernetes_namespace.beads.metadata[0].name
     # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
+    # this schedule: "sunday" means Sunday nights only.
     annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
+      "backup.viktorbarzin.me/nightly-chain" = "sunday"
     }
   }
   spec {
     concurrency_policy = "Forbid"
-    schedule           = "25 1 * * *"
+    schedule           = "25 1 * * 0"
     # Suspended since 2026-11-10: nightly-chain starts this with
     # `kubectl create job --from=cronjob/...` after the night's drains and
     # before nfs-mirror copies /srv/nfs, which still updates
@@ -444,7 +448,7 @@ resource "kubernetes_cron_job_v1" "dolt_backup" {
                 cp /work/counts.tsv /work/views.tsv /work/VERSION /work/databases "$out.partial/"
                 (cd "$out.partial" && sha256sum * > SHA256SUMS)
                 mv "$out.partial" "$out"
-                find /backup -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +14 -exec rm -rf {} +
+                find /backup -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +28 -exec rm -rf {} +
                 find /backup -mindepth 1 -maxdepth 1 -type d -name '*.partial' -mtime +1 -exec rm -rf {} +
 
                 t0=$(cat /work/start)
@@ -773,7 +777,10 @@ resource "kubernetes_config_map" "workbench_store" {
       connectionUrl    = "mysql://beads@dolt.beads-server.svc.cluster.local:3306/code"
       hideDoltFeatures = false
       useSSL           = false
-      type             = "Mysql"
+      # The stored value of the DatabaseType enum (lowercase), not its GraphQL
+      # name "Mysql": the API cannot serialise "Mysql" back out, and the page
+      # then shows 'Enum "DatabaseType" cannot represent value: "Mysql"'.
+      type = "mysql"
     }])
   }
 }
@@ -785,10 +792,18 @@ resource "kubernetes_deployment" "workbench" {
     labels = {
       app  = "dolt-workbench"
       tier = local.tiers.aux
+      # Scale-to-zero (ADR-0022): parked when idle, woken by the first
+      # request through the ingress. Occasional use, about 200-280 MiB awake.
+      "sablier.enable" = "true"
+      "sablier.group"  = "dolt-workbench"
+      # 5s settling delay after k8s readiness: covers Traefik endpoint-list
+      # propagation so the first forwarded request never hits a 503 race.
+      "sablier.ready-after" = "5s"
     }
   }
   spec {
-    replicas = 1
+    # Sablier-managed 0<->1: parked after 3h without a request.
+    replicas = 0
     selector {
       match_labels = {
         app = "dolt-workbench"
@@ -798,6 +813,11 @@ resource "kubernetes_deployment" "workbench" {
       metadata {
         labels = {
           app = "dolt-workbench"
+        }
+        annotations = {
+          # seed-config copies the store only at pod start, so a store change
+          # rolls the pod.
+          "checksum/workbench-store" = sha1(kubernetes_config_map.workbench_store.data["store.json"])
         }
       }
       spec {
@@ -874,9 +894,14 @@ resource "kubernetes_deployment" "workbench" {
             name  = "NODE_OPTIONS"
             value = "--dns-result-order=ipv4first"
           }
+          # The GraphQL URL the BROWSER uses. The page reads it at runtime from
+          # the workbench's /api/config, so it must be the same-origin /graphql
+          # route (module.ingress_graphql); localhost:9002 makes every browser
+          # call fail with connection refused. Server-side rendering uses
+          # INTERNAL_GRAPHQLAPI_URL instead.
           env {
             name  = "GRAPHQLAPI_URL"
-            value = "http://localhost:9002/graphql"
+            value = "/graphql"
           }
 
           volume_mount {
@@ -943,9 +968,11 @@ resource "kubernetes_deployment" "workbench" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }
@@ -975,14 +1002,55 @@ resource "kubernetes_service" "workbench" {
   }
 }
 
+# Only Traefik may reach the workbench (infra#348). Its GraphQL API on 9002
+# reads and changes the beads database with no login of its own, so Authentik
+# on the ingress is the only gate and nothing in the cluster may go around it.
+# The page on 3000 is admitted the same way. Uptime Kuma and the verify job
+# probe the ingress URL, which arrives from Traefik; Sablier scales the
+# Deployment through the API server and never connects to the pod; kubelet
+# probes always pass. The Goldmane trail to 2026-12-27 shows only Traefik.
+resource "kubernetes_network_policy_v1" "workbench_ingress" {
+  metadata {
+    name      = "dolt-workbench-ingress"
+    namespace = kubernetes_namespace.beads.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "dolt-workbench" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "traefik" }
+        }
+      }
+      ports {
+        port     = 3000
+        protocol = "TCP"
+      }
+      ports {
+        port     = 9002
+        protocol = "TCP"
+      }
+    }
+  }
+}
+
 module "ingress" {
   source          = "../../modules/kubernetes/ingress_factory"
   dns_type        = "proxied"
   namespace       = kubernetes_namespace.beads.metadata[0].name
   name            = "dolt-workbench"
   tls_secret_name = var.tls_secret_name
-  # auth = "none": Dolt Workbench is client-side encrypted task database; no backend user auth required; Anubis PoW fronts ingress.
-  auth = "none"
+  # Authentik forward-auth gates every request: the workbench has no login of
+  # its own, and its GraphQL API reads and writes the beads database (infra#340).
+  auth = "required"
+  # Scale-to-zero (ADR-0022): the loading page wakes the workbench, 3h idle park.
+  sablier = {
+    group        = "dolt-workbench"
+    display_name = "Dolt Workbench"
+  }
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Dolt Workbench"
@@ -993,42 +1061,37 @@ module "ingress" {
   }
 }
 
-# GraphQL API ingress — the frontend JS hardcodes localhost:9002/graphql,
-# but we rewrite the browser request to hit the same hostname on /graphql
-# routed to port 9002.
-resource "kubernetes_ingress_v1" "graphql" {
-  metadata {
-    name      = "dolt-workbench-graphql"
-    namespace = kubernetes_namespace.beads.metadata[0].name
-    annotations = {
-      # No Authentik — browser fetch() can't follow 302 redirects on POST.
-      # Main page (/) is still protected. GraphQL has no sensitive data beyond task list.
-    }
-  }
-  spec {
-    ingress_class_name = "traefik"
-    tls {
-      hosts       = ["dolt-workbench.viktorbarzin.me"]
-      secret_name = var.tls_secret_name
-    }
-    rule {
-      host = "dolt-workbench.viktorbarzin.me"
-      http {
-        path {
-          path      = "/graphql"
-          path_type = "Exact"
-          backend {
-            service {
-              name = kubernetes_service.workbench.metadata[0].name
-              port {
-                number = 9002
-              }
-            }
-          }
-        }
-      }
-    }
-  }
+# GraphQL API. The page's JS is patched (seed-config above) to call /graphql on
+# the same host, routed here to port 9002. Same Authentik gate as the page: the
+# browser's fetch() is same-origin, so it carries the session cookie. When that
+# session has expired, forward-auth answers the POST with a 302 the fetch cannot
+# follow; reloading the page signs in again. Nothing but the open page calls
+# this path (Traefik logs, 30 days to 2026-12-27).
+module "ingress_graphql" {
+  source          = "../../modules/kubernetes/ingress_factory"
+  dns_type        = "proxied"
+  namespace       = kubernetes_namespace.beads.metadata[0].name
+  name            = "dolt-workbench-graphql"
+  host            = "dolt-workbench"
+  service_name    = kubernetes_service.workbench.metadata[0].name
+  port            = 9002
+  ingress_path    = ["/graphql"]
+  tls_secret_name = var.tls_secret_name
+  auth            = "required"
+  # The page's ingress carries the host's monitor and dashboard tile.
+  external_monitor = false
+  homepage_enabled = false
+  # The page's Sablier middleware (module.ingress), after the auth gate, so the
+  # GraphQL calls the open page makes keep the 3h session alive. While the
+  # workbench runs, the middleware passes every request straight through.
+  extra_middlewares = ["${kubernetes_namespace.beads.metadata[0].name}-sablier-dolt-workbench@kubernetescrd"]
+  # The middleware it names is created by module.ingress.
+  depends_on = [module.ingress]
+}
+
+moved {
+  from = kubernetes_ingress_v1.graphql
+  to   = module.ingress_graphql.kubernetes_ingress_v1.proxied-ingress
 }
 
 # ── BeadBoard (task visualization dashboard) ──
@@ -1214,7 +1277,8 @@ resource "kubernetes_deployment" "beadboard" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].spec[0].container[0].image,                                          # CI_SETS_IMAGE: first-party image, deployed by its own CI

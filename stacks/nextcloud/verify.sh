@@ -15,12 +15,15 @@ _status() {
     [ "$(jq -r '.needsDbUpgrade' <<<"$out")" = false ]
 }
 
-_watchdog_recent() {
-  local t age
-  t=$(kubectl get cronjob -n nextcloud nextcloud-watchdog -o jsonpath='{.status.lastSuccessfulTime}')
-  age=$(age_seconds "$t")
-  echo "nextcloud-watchdog last success $t (${age}s ago)"
-  [ "$age" -lt 3600 ]
+# _office_redirect <host> <path> <want Location>: the office host answers 302
+# to the given URL (Traefik redirectRegex, main.tf office_new / office_home).
+_office_redirect() {
+  local host=$1 path=$2 want=$3 ip got
+  ip=$(traefik_ip)
+  got=$(curl -sk -A "$VERIFY_UA" --max-time 20 -o /dev/null -w '%{http_code} %{redirect_url}' \
+    --resolve "$host:443:$ip" "https://$host$path")
+  echo "https://$host$path -> $got (want 302 $want)"
+  [ "$got" = "302 $want" ]
 }
 
 verify_component() {
@@ -28,6 +31,13 @@ verify_component() {
   check "status.php: installed, not in maintenance, no pending DB upgrade" retry 300 20 _status
   check "login page renders" expect_ingress nextcloud.viktorbarzin.me /login '200'
   check "WebDAV asks for credentials (not 5xx)" expect_ingress nextcloud.viktorbarzin.me /remote.php/dav/ '401' -X PROPFIND
-  check "health watchdog succeeded within the hour" _watchdog_recent
+  check "docs. bare host opens a new document" _office_redirect docs.viktorbarzin.me / \
+    'https://docs.viktorbarzin.me/apps/office_hosts/new?kind=docx'
+  check "sheets. bare host opens a new spreadsheet" _office_redirect sheets.viktorbarzin.me / \
+    'https://sheets.viktorbarzin.me/apps/office_hosts/new?kind=xlsx'
+  check "docs./home opens the documents list" _office_redirect docs.viktorbarzin.me /home \
+    'https://docs.viktorbarzin.me/apps/office/documents'
+  check "sheets./home opens the spreadsheets list" _office_redirect sheets.viktorbarzin.me /home \
+    'https://sheets.viktorbarzin.me/apps/office/spreadsheets'
   check "no startup exceptions in the last 15m" expect_no_log_errors nextcloud app.kubernetes.io/name=nextcloud "Can't start|Fatal error|Uncaught"
 }

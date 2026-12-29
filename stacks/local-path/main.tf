@@ -14,7 +14,8 @@ resource "kubernetes_namespace" "local_path_storage" {
     labels = {
       # Storage provisioner. Without a tier label Kyverno injects no priority
       # class, so it ran preemptible (found 2026-10-02).
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -73,6 +74,14 @@ resource "kubernetes_cluster_role_binding" "local_path_provisioner" {
   }
 }
 
+locals {
+  # The helper pod creates and deletes each volume directory. Pinned, so its
+  # pull policy is IfNotPresent (Kyverno set-image-pull-policy): an untagged
+  # busybox was pulled Always, once per volume create and once per delete.
+  # A literal here so Renovate (renovate.json5 shape A) keeps it current.
+  helper_image = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
+}
+
 resource "kubernetes_config_map" "local_path_config" {
   metadata {
     name      = "local-path-config"
@@ -111,7 +120,7 @@ resource "kubernetes_config_map" "local_path_config" {
             effect: NoSchedule
         containers:
         - name: helper-pod
-          image: busybox
+          image: ${local.helper_image}
           imagePullPolicy: IfNotPresent
           # Explicit, so a helper pod is admitted under the namespace's tier
           # ResourceQuota even when no LimitRange supplies defaults (see the
@@ -233,7 +242,8 @@ resource "kubernetes_deployment" "local_path_provisioner" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]

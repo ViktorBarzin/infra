@@ -182,8 +182,8 @@ func TestIngestPiSessions(t *testing.T) {
 	if st.PiLines != 3 || st.HomeLines != 1 || st.Lines != 0 || st.CodexLines != 0 {
 		t.Fatalf("stats: pi_lines=%d home_lines=%d lines=%d codex_lines=%d", st.PiLines, st.HomeLines, st.Lines, st.CodexLines)
 	}
-	if n := len(fake.rows("lines")); n != 0 {
-		t.Fatalf("nothing from .pi may go to claude.lines, got %d rows", n)
+	if n := len(fake.rows("lines_in")); n != 0 {
+		t.Fatalf("nothing from .pi may go to claude.lines_in, got %d rows", n)
 	}
 	byPath := map[string][]map[string]any{}
 	for _, r := range fake.rows("pi_lines") {

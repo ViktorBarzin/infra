@@ -3,7 +3,7 @@
 # =============================================================================
 # Once a day, loads CISA's catalogue of CVEs exploited in the wild and PUTs one
 # cisa_kev_listed{vuln_id} series per CVE (about 1,800). The
-# TrivyKnownExploitedCVE alert (prometheus_chart_values.tpl, group Trivy) joins
+# TrivyKnownExploitedCVE alert (alert_rules/trivy.yaml) joins
 # it with Trivy's findings, so an exploited CVE in an internet-reachable image
 # alerts at once, whether or not any fix exists. CisaKevFeedStale fires when
 # the catalogue has not refreshed for 3 days.
@@ -55,10 +55,9 @@ resource "kubernetes_cron_job_v1" "cisa_kev" {
           spec {
             restart_policy = "OnFailure"
             container {
-              name              = "cisa-kev"
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["python3", "/scripts/cisa_kev.py"]
+              name    = "cisa-kev"
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python3", "/scripts/cisa_kev.py"]
               env {
                 name  = "PUSHGATEWAY_URL"
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"

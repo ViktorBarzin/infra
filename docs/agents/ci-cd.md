@@ -7,27 +7,34 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 **Doctrine (ADR-0002, fleet-wide as of 2026-06-13): ALL image builds + CI
 compute run OFF-infra.** Every owned image is built/linted/tested on GitHub
 Actions (public repos: free; private: 2000 free min/mo) and pushed to
-`ghcr.io/viktorbarzin/<name>`. **No in-cluster image builds or CI test runs
-exist anywhere** — the in-cluster Woodpecker buildkit and the fallback-build
-pattern were removed (clean cut). Woodpecker is **deploy-only** (plus infra
-applies + maintenance crons). Canonical CI/CD reference:
+`ghcr.io/viktorbarzin/<name>`. The one in-cluster exception is the fallback
+runner for private repos once GitHub's free minutes run out
+(`viktor/gha-runner`'s `.woodpecker/gha-runner.yml` on the builder agent, with a shared `buildkitd`
+in namespace `woodpecker`; ADR-0002 amendment of 2026-11-26). Otherwise
+Woodpecker is **deploy-only** (plus infra applies + maintenance crons). Canonical CI/CD reference:
 `docs/architecture/ci-cd.md`; decision: `docs/adr/0002-all-image-builds-off-infra-gha-ghcr.md`.
 **Watch what you trigger**: after a push that fires a build chain, follow it to
 completion (GHA run → Woodpecker deploy → `rollout status`) and fix failures;
 verify via live state, not the checkmark.
 
 **The fleet pattern (every owned app):** Forgejo `viktor/<repo>` (canonical)
-push-mirrors (`sync_on_commit`) → GitHub `ViktorBarzin/<repo>` → the repo's
-`.woodpecker/build.yml` (push to master) runs `ci-route --request build.yml`,
-which starts infra's `.woodpecker/ci-route.yml` → it dispatches GHA
+push-mirrors (`sync_on_commit`) → GitHub `ViktorBarzin/<repo>`, and Forgejo's
+system webhook tells the ci-route service (`stacks/ci-route`,
+`docs/runbooks/ci-route.md`) → once the mirror has the commit it dispatches GHA
 `.github/workflows/build.yml` (committed on Forgejo, mirrors over; no `on.push`,
 only `workflow_dispatch` with input `runner`) on GitHub's runners, or on
 one-shot homelab runners when the private minutes are used up
-(`docs/architecture/ci-cd.md`, "Routing builds through Woodpecker"). Feature
-branches mirror but build/deploy nothing — the safety valve. A new workflow
-gets a route step in `.woodpecker/build.yml`, never an `on.push`, and a new
-repo's Woodpecker id goes into `woodpecker_api_token` in
-`stacks/woodpecker/main.tf`. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to
+(`docs/architecture/ci-cd.md`, "ci-route"). Only repos listed in
+`stacks/ci-route/repos.txt` build: a new repo joins with one line there. A
+listed repo builds `build.yml` on each push to its default branch; anything
+else (another workflow, tags, path filters, other branches) goes in the
+repo's `.ci-route.yml`, never in an `on.push`. On a
+homelab runner the work folder and Docker-in-Docker's data sit in memory
+emptyDirs that a Kyverno policy adds (`stacks/woodpecker/gha_runner_scratch.tf`,
+4Gi each), so a step name change in `viktor/gha-runner`'s `.woodpecker/gha-runner.yml` (`run-jobs`,
+`docker`) must change that policy too. Feature
+branches mirror but build/deploy nothing unless `.ci-route.yml` names them,
+the safety valve. The `build` job: lint/test → `svu` cuts the next `vX.Y.Z` tag to
 CANONICAL Forgejo (GHA secret `FORGEJO_GIT_TOKEN` = write:repository PAT) + bakes
 `VERSION` → `buildx` `linux/amd64` `provenance:false` (single-manifest, dodges
 the orphaned-index-children class) → push `ghcr.io/viktorbarzin/<name>:<sha8>` +
@@ -45,10 +52,12 @@ its step runs as `default`, which has no rights. Deployment image is `ignore_cha
 sticks vs `terragrunt apply`; CronJobs track `:latest` + `imagePullPolicy:
 Always`. (Keel was a redundant net here until it was retired on
 2026-10-11.) Apps without a Woodpecker repo of their own (the infra-built
-k8s-portal, excalidraw and pages-publish, plus interview-prep-app,
-learning and trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
+k8s-portal, excalidraw and pages-publish, plus trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
 on Woodpecker repo 1 instead, with `PIPELINE=first-party-deploy`, `APP` and
-`IMAGE_TAG`. **Never** `set image`/`rollout restart` operator-managed
+`IMAGE_TAG`. While a Maintenance window is open, or its marker cannot be read,
+`scripts/maintenance-gate.py` makes that pipeline refuse every deploy and
+`scripts/tg` refuse every stack, so CI applies and drift detection fail too
+(ADR-0055, `docs/architecture/ci-cd.md`). **Never** `set image`/`rollout restart` operator-managed
 StatefulSets (memory id=740). Onboarding tool: `scripts/offinfra-onboard` +
 `scripts/offinfra-templates/`; mirror + workflow commits via the Forgejo API over
 the internal Traefik LB (`curl --resolve forgejo.viktorbarzin.me:443:10.0.20.203`).
@@ -104,19 +113,37 @@ apply, because only `scripts/verify/run` reads those files. A commit that only
 edits verify scripts applies nothing. The runner itself runs in the infra-ci
 image with `KUBECONFIG=$PWD/config` (checked 2026-10-10).
 
-**Renovate rails** (2026-10-10): `default.yml` calls `scripts/renovate-rails`
-in its apply step: `prepare` after stack detection (gate, backup snapshot),
-`finish` after the apply loops (`scripts/verify/run` per stack; on failure
-revert + ignore entry + rollback apply + Slack), `exit` after the state push.
-It acts only on renovate-bot commits not yet verified, tracked by the
-ConfigMap `woodpecker/renovate-rails`; other pushes are unaffected. A failed
-apply of a stack the rails own does not fail the step, since the rails revert
-it. Runbook: `docs/runbooks/renovate.md` ("Rails").
+**Renovate rails** (2026-10-10; verify split out 2026-12-26): `default.yml`
+calls `scripts/renovate-rails` in its apply step: `prepare` after stack
+detection (gate, backup snapshot, baseline), `settle` after the apply loops,
+`push` (the state push), then `handoff`: one ConfigMap
+`woodpecker/renovate-rails-<pipeline>` pinned to the pushed commit, and a
+manual-event pipeline `.woodpecker/renovate-verify.yml` that verifies each
+stack and on failure reverts (ignore entry, rollback apply, Slack, `broken`
+issue). The hand-off of every later run restarts a verify that ended before
+its verdict. It acts only on renovate-bot commits not yet handed off, tracked by
+the ConfigMap `woodpecker/renovate-rails`; other commits are unaffected. A
+failed apply of a stack the rails own does not fail the step, since the verify
+pipeline reverts it. Apply runs and verify reverts take the ConfigMap lock
+`woodpecker/infra-apply-lock`, so they never apply at once. Every CI push to
+master ends in a commit with the CI skip marker.
+
+**An infra push starts nothing** (ADR-0064, 2026-12-27). The hourly Scheduled
+run (cron `ci-scheduled`, :00, repo 1) applies the stacks changed since the
+last good apply (ConfigMap `woodpecker/infra-last-applied`,
+`scripts/ci-apply-marker`) plus the stacks still pending there; a Run now
+(`homelab ci run`, `homelab work land --now`, the fixer, emo's "Run pipeline"
+button on repo 82) does the same at once. `homelab ci status|watch` in infra
+read that marker. A killed run loses nothing (`docs/architecture/ci-cd.md`,
+"Which stacks a run applies", "Scheduled runs and Run now"). Renovate runs every 3 hours
+and waits until the rails handled its last bump, so at most one bump lands per run. Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
-maintenance crons (drift-detection, provision-user, registry-config-sync,
-pve-nfs-exports-sync, postmortem-todos, router-provision), and the
+maintenance crons (drift-detection, provision-user), the
+jobs a Scheduled run starts when their files changed (pve-scripts-sync,
+registry-config-sync, pve-nfs-exports-sync, postmortem-todos), the Renovate verify
+pipelines (`renovate-verify.yml`), and the
 manual `breakglass-infra-ci.yml`. **No build/test pipeline on any repo — do not
 (re)introduce one.** (`.woodpecker/k8s-portal.yml`, the last in-cluster image
 build, was removed 2026-06-13 — k8s-portal now builds on GHA → ghcr, see
@@ -130,9 +157,18 @@ trading-bot, travel-agent, trip-planner), and all `build-fallback.yml` files
 **Woodpecker API**: numeric repo IDs (`/api/repos/<id>/pipelines`), NOT
 owner/name (those return HTML). The deploy registration for each app is the
 **GitHub mirror** repo (github-forge). Infra: Forgejo forge = repo 82, legacy
-GitHub forge = repo 1. `InfraCIRed` (critical) fires when repo 82's master
-push pipelines stay red: 2+ in a row and no success for 1h. While it fires,
-nothing applies from CI. Runbook `docs/runbooks/infra-ci-red.md`.
+GitHub forge = repo 1 (crons, Scheduled runs, Run now). `InfraCIRed`
+(critical) fires on two red Scheduled runs in a row or a stack pending over
+2 h; `InfraCIScheduledRunMissing` (critical) when no Scheduled run finished for
+2 h. Runbook `docs/runbooks/infra-ci-red.md`.
+
+**Retention**: the CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
+20:00 UTC) deletes every repo's pipelines older than 30 days, keeping the
+newest 50 per repo, with their logs. Pipelines and logs older than that are
+gone; read them before then. Since 2026-12-27 step logs are files on the
+server pod's scratch volume (`WOODPECKER_LOG_STORE=file`), not Postgres rows:
+no backup, and a recreated server pod has none. Details and the dry run:
+`docs/architecture/ci-cd.md`, "Pipeline and log retention".
 
 **Woodpecker YAML gotchas**:
 - Commands with `${VAR}:${VAR}` must be **quoted** — unquoted `:` triggers YAML map parsing when vars are empty

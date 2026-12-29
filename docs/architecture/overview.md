@@ -2,7 +2,7 @@
 
 ## Overview
 
-This homelab infrastructure runs a production-grade Kubernetes cluster on Proxmox, hosting 70+ services including web applications, databases, monitoring, security, and GPU-accelerated workloads. The entire infrastructure is managed declaratively using Terraform and Terragrunt, with automated CI/CD pipelines for continuous deployment. Services are organized into a five-tier system for resource isolation and priority-based scheduling.
+This homelab infrastructure runs a production-grade Kubernetes cluster on Proxmox, hosting 100+ services including web applications, databases, monitoring, security, and GPU-accelerated workloads. The entire infrastructure is managed declaratively using Terraform and Terragrunt, with automated CI/CD pipelines for continuous deployment. Services are organized into a five-tier system for resource isolation and priority-based scheduling.
 
 ## Architecture Diagram
 
@@ -103,7 +103,7 @@ graph TB
 | CNI | Calico |
 | Storage | NFS (Proxmox host, nfs-csi) + Proxmox-LVM (Proxmox CSI) |
 | Ingress | Traefik v3 |
-| Total Services | 70+ services across 5 tiers |
+| Total Services | 100+ services across 5 tiers |
 
 ### Service Tier System
 
@@ -115,7 +115,7 @@ The cluster uses a five-tier namespace system managed by Kyverno, which automati
 | 1-cluster | `1-cluster-*` | Cluster services (prometheus, grafana, kyverno) | 700000 |
 | 2-gpu | `2-gpu-*` | GPU workloads (ollama, comfyui, stable-diffusion) | 500000 |
 | 3-edge | `3-edge-*` | Edge services (cloudflared, headscale, technitium) | 300000 |
-| 4-aux | `4-aux-*` | Auxiliary apps (vaultwarden, immich, freshrss) | 200000 |
+| 4-aux | `4-aux-*` | Auxiliary apps (vaultwarden, immich) | 200000 |
 
 ## How It Works
 
@@ -137,13 +137,13 @@ This three-tier network design isolates Kubernetes workloads from management inf
 The Kubernetes cluster consists of 6 nodes:
 - **k8s-master (200)**: 8c/16GB control plane running kube-apiserver, etcd, controller-manager
 - **k8s-node1 (201)**: 16c/48GB GPU node with Tesla T4 passthrough, tainted for GPU workloads only
-- **k8s-node2-5 (202-205)**: 8c/32GB workers running general-purpose workloads (k8s-node6/206 was removed 2026-07-18 — see the power-outage post-mortem)
+- **k8s-node2-5 (202-205)**: 8c/32GB Flatcar workers running general-purpose workloads, built by `stacks/k8s-flatcar-workers`. VMID 206 is free: the Ubuntu k8s-node6 was removed 2026-07-18 and the Flatcar pilot on it 2026-12-28.
 
 GPU passthrough on node1 uses PCIe device 0000:06:00.0. The NVIDIA GPU Operator's gpu-feature-discovery auto-labels whichever node carries the card with `nvidia.com/gpu.present=true`; `null_resource.gpu_node_config` keeps the same set of nodes untainted (since 2026-12-10), so node1 also takes ordinary pods. No hostname is hardcoded — moving the card to a different node requires no Terraform edits.
 
 ### Service Organization
 
-Services are organized into 70+ individual Terraform stacks under `stacks/<service>/`. Each service belongs to a tier, which determines:
+Services are organized into 100+ individual Terraform stacks under `stacks/<service>/`. Each service belongs to a tier, which determines:
 - Resource limits and quotas
 - Scheduling priority (higher tier = preempts lower)
 - Default container resources
@@ -175,7 +175,7 @@ Kyverno policies automatically inject namespace labels, LimitRange, ResourceQuot
 - **Loki**: Log aggregation
 - **Alertmanager**: Alert routing
 
-**Application Services**: Woodpecker CI, Gitea, PostgreSQL, MySQL, Redis, Ollama, ComfyUI, Stable Diffusion, Freshrss, and 50+ more services.
+**Application Services**: Woodpecker CI, Gitea, PostgreSQL, MySQL, Redis, Ollama, ComfyUI, Stable Diffusion, and 50+ more services.
 
 ## Configuration
 

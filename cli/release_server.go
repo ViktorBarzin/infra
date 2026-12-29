@@ -14,14 +14,16 @@ import (
 	"time"
 )
 
-// The TypeScript server half of `homelab deploy tv`. GitHub Actions builds
-// ghcr.io/viktorbarzin/tv-server:<sha8> on a push that changes server/,
-// contract/ or web/ (tv's server-image.yml, started by .woodpecker/build.yml),
-// and deploys nothing: the five Deployments run the tag ts_image_tag names in
-// infra stacks/tv/typescript.tf. So a release is an infra change. The
-// command waits for the image, lands a commit that moves ts_image_tag, lets
-// infra CI apply it (it applies every stack a push to master changes), and
-// waits until every Deployment runs the new tag and is ready.
+// The TypeScript server half of `homelab deploy tv`. tv's server-image.yml
+// builds ghcr.io/viktorbarzin/tv-server:<sha8> of master's tip when this
+// command asks for it through infra's ci-route (since 2026-12-27; before,
+// every push that changed server/, contract/ or web/ built one, 115 images
+// for 37 releases in December). The five Deployments run the tag
+// ts_image_tag names in infra stacks/tv/typescript.tf, so a release is an
+// infra change. The command starts the build when the target's build has no
+// image yet, waits for the image, lands a commit that moves ts_image_tag,
+// lets infra CI apply it (it applies every stack a push to master changes),
+// and waits until every Deployment runs the new tag and is ready.
 //
 // Images are compared by what they are built from, not by commit: a tv
 // commit that changed only docs has no image of its own, and it runs the
@@ -38,6 +40,7 @@ type serverFacts struct {
 	LiveAhead  bool   // the target is an ancestor of Live
 	SameBuild  bool   // no server path differs between Live and the target
 	Image      string // the newest commit of the target's build with an image on ghcr; "" = none yet
+	TipInBuild bool   // master's tip has the target's server files, so a build of the tip is the target's build
 }
 
 func decideServer(f serverFacts) releaseDecision {
@@ -57,7 +60,10 @@ func decideServer(f serverFacts) releaseDecision {
 		return releaseDecision{actionRefuse, fmt.Sprintf("tv-server:%s is live, and it is neither an ancestor nor a descendant of the target", f.Live)}
 	}
 	if f.Image == "" {
-		return releaseDecision{actionAwaitImage, fmt.Sprintf("server paths changed since %s; no image of this build on ghcr yet", f.Live)}
+		if !f.TipInBuild {
+			return releaseDecision{actionRefuse, fmt.Sprintf("server paths changed since %s and this build has no image on ghcr; server-image.yml builds only master's tip, whose server files differ. Release master's tip instead", f.Live)}
+		}
+		return releaseDecision{actionAwaitImage, fmt.Sprintf("server paths changed since %s; no image of this build on ghcr yet, so server-image.yml builds master's tip", f.Live)}
 	}
 	return releaseDecision{actionRelease, fmt.Sprintf("ts_image_tag %s -> %s", f.Live, short8(f.Image))}
 }
@@ -69,8 +75,7 @@ func short8(sha string) string {
 	return sha
 }
 
-// changesServer says whether changed paths make a new server image, the way
-// the server-image.yml step's path filter in .woodpecker/build.yml decides.
+// changesServer says whether changed paths make a new server image.
 func (s releaseSpec) changesServer(paths []string) bool {
 	for _, p := range paths {
 		if matchesAny(s.ServerPaths, p) && !strings.HasSuffix(p, ".md") {
@@ -119,7 +124,7 @@ func serverCommitMessage(from, to, target string, changes []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Release the TypeScript tv server at %s\n\n", to)
 	fmt.Fprintf(&b, "homelab deploy tv moves ts_image_tag from %s to %s, the newest\n", from, to)
-	fmt.Fprintf(&b, "tv-server image for tv master %s. Infra CI applies stacks/tv.\n", short8(target))
+	fmt.Fprintf(&b, "tv-server image for tv master %s. A Run now applies stacks/tv.\n", short8(target))
 	if len(changes) > 0 {
 		b.WriteString("\nThe tv commits since the last release that changed server/,\ncontract/ or web/:\n\n")
 		const max = 30
@@ -392,6 +397,9 @@ func (r *releaseRun) planServer() error {
 				return err
 			}
 			f.Image = newestWithImage(r.serverBuild, tags)
+			for _, c := range r.serverBuild {
+				f.TipInBuild = f.TipInBuild || c == r.masterTip
+			}
 		}
 	}
 	r.server = decideServer(f)
@@ -407,14 +415,28 @@ func (r *releaseRun) planServer() error {
 		}
 	}
 	r.say("server %s:%s: %s (%s)", r.spec.ServerImage, live, r.server.Action, r.server.Reason)
-	if r.server.Action == actionAwaitImage && len(r.serverBuild) > 0 {
-		r.say("server: waits for server-image.yml to push any of %s", shortSHAs(r.serverBuild))
+	if r.server.Action == actionAwaitImage {
+		r.say("server: starts server-image.yml through ci-route, then waits for an image of any of %s", shortSHAs(r.serverBuild))
 	}
 	r.serverImage = short8(f.Image)
 	return nil
 }
 
-const serverImageWait = 30 * time.Minute
+// The build may queue for the homelab runner past the minutes gate.
+const serverImageWait = 45 * time.Minute
+
+// requestServerImage asks ci-route to start server-image.yml at master's tip,
+// on GitHub's runners under the minutes gate and on the homelab's past it,
+// and returns once the route dispatched it. A route that finds a run already
+// building master's tip dispatches nothing and succeeds too.
+func (r *releaseRun) requestServerImage() error {
+	rt, err := ciRouteRequest(ciRouteAsk{Repo: "ViktorBarzin/" + r.spec.GitHubRepo, Workflow: "server-image.yml", Ref: "master"})
+	if err != nil {
+		return err
+	}
+	r.say("asked ci-route to build %s at master's tip: server-image.yml %s", r.spec.ServerImage, rt.outcome())
+	return nil
+}
 
 // awaitServerImage waits for an image of the target's build on ghcr.
 func (r *releaseRun) awaitServerImage() error {
@@ -441,6 +463,9 @@ const serverRolloutWait = 30 * time.Minute
 
 func (r *releaseRun) releaseServer() error {
 	if r.server.Action == actionAwaitImage {
+		if err := r.requestServerImage(); err != nil {
+			return err
+		}
 		if err := r.awaitServerImage(); err != nil {
 			return err
 		}
@@ -462,7 +487,11 @@ func (r *releaseRun) releaseServer() error {
 	if err != nil {
 		return err
 	}
-	r.say("landed infra %s: ts_image_tag %s -> %s; infra CI applies stacks/tv", short8(commit), r.serverLive, r.serverImage)
+	r.say("landed infra %s: ts_image_tag %s -> %s; a Run now applies stacks/tv", short8(commit), r.serverLive, r.serverImage)
+	if err := infraRunNowAndJudge(r.wp, commit, commit+"^", r.out); err != nil {
+		return fmt.Errorf("%w\ninfra %s landed; the hourly Scheduled run applies it, `homelab ci run` starts another Run now, and `homelab tf apply tv` applies it by hand",
+			err, short8(commit))
+	}
 
 	deadline := time.Now().Add(serverRolloutWait)
 	for _, d := range r.spec.ServerDeployments {
@@ -471,8 +500,8 @@ func (r *releaseRun) releaseServer() error {
 			left = time.Minute
 		}
 		if err := waitDeployImage(r.spec.Namespace, d, r.serverImage, left); err != nil {
-			return fmt.Errorf("%w\ninfra %s landed; `homelab ci watch %s --repo viktor/infra` shows its apply, and `homelab tf apply tv` applies it by hand",
-				err, short8(commit), short8(commit))
+			return fmt.Errorf("%w\ninfra %s is applied; `kubectl -n %s describe deploy %s` shows why the rollout stalled",
+				err, short8(commit), r.spec.Namespace, d)
 		}
 	}
 	r.say("tv-server:%s is live and ready on %s", r.serverImage, strings.Join(r.spec.ServerDeployments, ", "))

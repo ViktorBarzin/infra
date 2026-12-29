@@ -2511,14 +2511,14 @@ check_backup_per_db() {
     section 34 "Backup Freshness — Per-DB Dumps"
     local detail="" had_issue=false status="PASS"
 
-    # Freshness threshold: 25 hours
-    local now_epoch max_age_sec
+    # Freshness threshold in hours, per CronJob: 25 for a nightly dump, 192
+    # (8 days) for the weekly Postgres dump.
+    local now_epoch
     now_epoch=$(date -u +%s)
-    max_age_sec=$((25 * 3600))
 
     _check_cronjob_fresh() {
-        local ns="$1" cj="$2" label="$3"
-        local ts age_sec
+        local ns="$1" cj="$2" label="$3" max_h="$4"
+        local ts age_sec max_age_sec=$(($4 * 3600))
         ts=$($KUBECTL get cronjob -n "$ns" "$cj" -o jsonpath='{.status.lastSuccessfulTime}' 2>/dev/null || true)
         if [[ -z "$ts" ]]; then
             [[ "$had_issue" == false && "$QUIET" == true ]] && section_always 34 "Backup Freshness — Per-DB Dumps"
@@ -2534,7 +2534,7 @@ check_backup_per_db() {
         if [[ "$age_sec" -gt "$max_age_sec" ]]; then
             [[ "$had_issue" == false && "$QUIET" == true ]] && section_always 34 "Backup Freshness — Per-DB Dumps"
             local age_h=$((age_sec / 3600))
-            fail "$label: last success ${age_h}h ago (>25h)"
+            fail "$label: last success ${age_h}h ago (>${max_h}h)"
             detail+="${label}=${age_h}h; "
             had_issue=true
             status="FAIL"
@@ -2544,8 +2544,8 @@ check_backup_per_db() {
         fi
     }
 
-    _check_cronjob_fresh dbaas mysql-backup mysql
-    _check_cronjob_fresh dbaas postgresql-backup pg
+    _check_cronjob_fresh dbaas mysql-backup mysql 25
+    _check_cronjob_fresh dbaas postgresql-backup pg 192
 
     [[ "$had_issue" == false ]] && pass "Per-DB dumps fresh — $detail"
     json_add "backup_per_db" "$status" "$detail"
@@ -3118,11 +3118,24 @@ if not status_view:
     print("ERROR:status view not found in dashboard-barzini")
     sys.exit(0)
 
+def walk_cards(node):
+    """Yield every card dict in document order, however deeply it is nested
+    (stacks, conditional cards, custom:button-card custom_fields)."""
+    if isinstance(node, list):
+        for item in node:
+            yield from walk_cards(item)
+    elif isinstance(node, dict):
+        if "type" in node:
+            yield node
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                yield from walk_cards(value)
+
 # Collect (section, primary, secondary, entity) per template card.
 cards = []
 for section in status_view.get("sections", []):
     section_title = "?"
-    for c in section.get("cards", []):
+    for c in walk_cards(section.get("cards", [])):
         if c.get("type") == "heading" and c.get("heading"):
             section_title = c["heading"]
         elif c.get("type") == "custom:mushroom-template-card":
@@ -3137,7 +3150,9 @@ for section in status_view.get("sections", []):
             })
 
 if not cards:
-    print("0:0:0:no cards")
+    # The view always holds status cards; finding none means this parser no
+    # longer matches the dashboard's layout, not that every device is fine.
+    print("ERROR:no mushroom-template status cards found in dashboard-barzini/status")
     sys.exit(0)
 
 # Bulk-render: concatenate all card templates with a separator. One POST
@@ -3264,9 +3279,9 @@ PYEOF
 }
 
 # --- 46. Immich Smart (Context) Search ---
-# Smart search = ML embedding (kept warm by the warmup step of immich-search-probe) + a pgvector ANN
+# Smart search = ML embedding (kept warm by the clip-keepalive sidecar of immich-machine-learning) + a pgvector ANN
 # query over the vchord clip_index. The index must stay resident in PG
-# shared_buffers (kept warm by the prewarm step of immich-search-probe); if it decays out of cache a
+# shared_buffers (kept warm by the prewarm step of immich-search-probe, every 4 hours); if it decays out of cache a
 # query pays a ~1.8s cold storage read instead of ~4ms warm. We measure both
 # the live ANN latency and the clip_index residency to catch the regression.
 #

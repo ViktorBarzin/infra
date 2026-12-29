@@ -458,7 +458,7 @@
   "time": {"from": "now-30d", "to": "now"},
   "timepicker": {},
   "timezone": "browser",
-  "title": "Job Hunter",
+  "title": "Job Hunter (frozen at launch of Jobs, 2026-12-26)",
   "uid": "job-hunter",
   "version": 1,
   "weekStart": ""

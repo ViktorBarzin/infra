@@ -23,7 +23,7 @@ locals {
   namespace = "bambuddy"
   host      = "bambuddy.viktorbarzin.me"
   # Bambuddy and its slicer sidecar are released together; keep the tags equal.
-  image        = "ghcr.io/maziggy/bambuddy:1.4.0"
+  image        = "ghcr.io/maziggy/bambuddy:1.4.1"
   slicer_image = "ghcr.io/maziggy/bambu-studio-api:bambuddy-1.3.2"
 
   oidc_client_id = "bambuddy"
@@ -75,7 +75,8 @@ resource "kubernetes_namespace" "bambuddy" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -372,6 +373,7 @@ resource "kubernetes_deployment" "bambuddy" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

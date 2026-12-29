@@ -76,7 +76,7 @@ def host_routes(config):
     return routes, subroute["routes"]
 
 
-ALERTS = os.path.join(HERE, "..", "monitoring", "modules", "monitoring", "prometheus_chart_values.tpl")
+ALERTS = os.path.join(HERE, "..", "monitoring", "modules", "monitoring", "alert_rules", "critical-services.yaml")
 
 
 class Alert(unittest.TestCase):
@@ -89,7 +89,7 @@ class Alert(unittest.TestCase):
         name = sign_in_local("name")
         selector = f'deployment="{name}"'
         blocks = [b for b in re.split(r"\n\s*- alert: ", text) if selector in b.split("\n", 2)[1]]
-        self.assertEqual(len(blocks), 1, f"expected one alert on deployment {name} in prometheus_chart_values.tpl")
+        self.assertEqual(len(blocks), 1, f"expected one alert on deployment {name} in alert_rules/critical-services.yaml")
         (block,) = blocks
         alert = block.split("\n", 1)[0].strip()
         expr = re.search(r"^\s+expr: (.*)$", block, re.M).group(1)

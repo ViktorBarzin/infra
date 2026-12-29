@@ -20,13 +20,18 @@ command never runs. A hook that is missing (its `requires` file absent),
 crashes, or outlives its timeout lets the command run: a broken guard must
 never stop the work.
 
-The command then runs under bash in its own systemd scope, as
-claude-command-scope does for Claude Code: `systemd-run --user --scope` when
-the user bus exists (in $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's
-service starts agents without XDG_RUNTIME_DIR), so the user scope drop-in
-(/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives it its own 6G cap and
-a command that fills it loses its own processes, not the Pi session. Without a
-user bus it runs plain. Any other invocation (no -c) goes straight to bash.
+The command then runs under bash in its conversation's systemd scope, as
+claude-command-scope does for Claude Code: agent-scope (/usr/local/bin) puts
+every command of one Pi session in pi-<PI_SESSION_ID>.scope, held open while
+the pi process (this shell's parent) lives, when the user bus exists (in
+$XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's service starts agents without
+XDG_RUNTIME_DIR). The user scope drop-in
+(/etc/systemd/user/pi-.scope.d/60-agent-conversation-cap.conf) gives the scope a 12G cap,
+and a command that fills it loses its own processes, not the Pi session. One
+scope per session, not per command, keeps the page cache its commands read in
+a live cgroup, where the kernel counts a re-read as working set (agent-scope
+explains it). Without a user bus it runs plain. Any other invocation (no -c)
+goes straight to bash.
 
 The command also gets the user's agent-tool keys from
 ~/.config/agents/keys.env (MEMORY_API_KEY, PAGES_API_KEY), which
@@ -298,11 +303,14 @@ def main(argv):
             print(reason, file=sys.stderr)
             return 2
         runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
-        systemd_run = shutil.which("systemd-run", path=env.get("PATH"))
-        if os.path.exists(os.path.join(runtime, "bus")) and systemd_run:
+        agent_scope = shutil.which("agent-scope", path=env.get("PATH"))
+        if os.path.exists(os.path.join(runtime, "bus")) and agent_scope:
             env["XDG_RUNTIME_DIR"] = runtime
-            os.execve(systemd_run, [systemd_run, "--user", "--scope", "--quiet", "--collect",
-                                    "--", BASH, *argv], env)
+            # agent-scope also sets IOWeight=50: iocost (devvm-iocost) serves a
+            # person's tmux pane (default 100) first when both want the disk.
+            session = os.environ.get("PI_SESSION_ID", "")
+            name = f"pi-{session}" if session else ""
+            os.execve(agent_scope, [agent_scope, name, str(os.getppid()), BASH, *argv], env)
     os.execve(BASH, [BASH, *argv], env)
 
 

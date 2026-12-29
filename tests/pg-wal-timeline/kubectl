@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Fake kubectl for tests/pg-wal-timeline.test.sh. Answers the three calls
+# stacks/dbaas/modules/dbaas/files/wal-timeline-backup.sh makes.
+case "$*" in
+  *"get cluster"*) printf '%s' "$FAKE_TL" ;;
+  *"get backups"*) cat "$FAKE_BACKUPS" ;;
+  *"create -f -"*) cat >> "$FAKE_CREATED"; echo "backup created" ;;
+  *) echo "fake kubectl: unexpected call: $*" >&2; exit 2 ;;
+esac

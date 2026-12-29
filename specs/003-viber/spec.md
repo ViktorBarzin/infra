@@ -69,7 +69,7 @@ Viber Desktop runs only while someone reads or sends. A call starts it. Thirty m
 
 ### User Story 4 - The VM comes back by itself (Priority: P2)
 
-After a reboot of the VM, Windows signs the account's user in, the app starts, and calls work again with nobody at the VM.
+After a reboot of the VM, calls work again with nobody at the VM. Windows signs Viktor's user in by itself. emo's user is signed in on demand: the first call that finds his app down signs him in, and his session ends after 4 idle hours (Viktor, 2026-12-25: his session should not hold the VM all the time).
 
 **Why this priority**: Agents call Viber at any time; a reboot must not need Viktor.
 
@@ -77,8 +77,10 @@ After a reboot of the VM, Windows signs the account's user in, the app starts, a
 
 **Acceptance Scenarios**:
 
-1. **Given** the VM rebooted, **When** it has booted, **Then** the account's Windows user is signed in and the app answers.
+1. **Given** the VM rebooted, **When** it has booted, **Then** Viktor's Windows user is signed in and his app answers.
 2. **Given** the app answers after a reboot, **When** the owner runs read, **Then** the read works with no new scan.
+3. **Given** emo is not signed in on the VM, **When** emo runs read, **Then** the CLI signs him in, waits for his app, and the read works with no new scan.
+4. **Given** emo's session has had no use for 4 hours, **When** the VM's idle check runs, **Then** it signs him out.
 
 ---
 
@@ -115,6 +117,23 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 
 ---
 
+### User Story 7 - Claude prepares a message the owner edits and sends (Priority: P3)
+
+emo asked on 2026-12-23 that Claude write a message, and that he then open Viber, edit it and send it himself. Viber keeps a draft only on the device where it was typed, so Claude cannot put a draft in the phone app. Instead `homelab message draft --via viber "<text>"` prints Viber's share link with the text and its QR code. The owner opens the link on the phone, by a tap or a scan with the camera; Viber shows the text in the message box; the owner picks the chat, edits and sends.
+
+**Why this priority**: It lets the owner keep the last word on a message. Send already covers the case where Claude sends.
+
+**Independent Test**: Run draft with Cyrillic, emoji, `&` and line breaks; decode the printed link and the saved QR code and compare the text.
+
+**Acceptance Scenarios**:
+
+1. **Given** a text, **When** the owner runs draft, **Then** it prints `viber://forward?text=<text>`, prints the QR code of that link, saves it as a PNG, and sends nothing.
+2. **Given** the link opened on the phone, **When** Viber opens, **Then** the text is in the message box and the owner picks the chat.
+3. **Given** `--to` or `--file`, **When** the owner runs draft, **Then** it fails: the share link cannot name a chat or carry a file.
+4. **Given** a text too long for a QR code, **When** the owner runs draft, **Then** the link still prints, with a note that it has no QR code.
+
+---
+
 ### Edge Cases
 
 - Viber is not linked: read and send fail with "Viber is not linked; run homelab message link --via viber".
@@ -143,17 +162,23 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **read.ambiguous-chat**: More than one partial match and no exact match fails and prints the matching names.
 - **read.no-writes**: A read never changes Viber's data. It does not mark messages as read and does not open chats in Viber.
 - **read.not-linked**: A read on an unlinked Viber fails and tells the user to run link.
+- **chats.my-notes**: Viber's built-in notes chat is listed, read and resolved under the name "My Notes". In the store it has no name, its only member is the owner, and `ChatInfo.Flags` carries bit `0x80000`.
 - **contacts.lists-chats**: `contacts --via viber [--search q]` prints the chat names, newest activity first, filtered by `q` case-insensitively.
 - **send.no-prompt**: Send goes out at once, with no preview prompt. `--dry-run` resolves the chat, prints it and sends nothing.
 - **send.exact-chat**: Send needs `--to` to match exactly one chat name, case-insensitive. A partial match is not enough; close matches print.
 - **send.opens-by-number**: A 1:1 chat with a known phone number is opened through Viber's own chat link for that number, not through search.
 - **send.draft-check**: Before it presses Send, the app checks in Viber's store that the typed text is the draft of the named chat. If it is not, the app clears the text, sends nothing and reports the wrong chat. If Viber does not store drafts where the app can see them, group sends are refused and 1:1 sends rely on send.opens-by-number.
+- **send.my-notes**: Send to "My Notes" fails with "Viber cannot open My Notes for a send (it has no number); nothing sent" and types nothing. `--dry-run` still resolves it. The chat has no number, and Viber's chat link with the owner's own number opens nothing (tested on Viber 29.9.2, 2026-12-23), so the text would land in whatever chat was open.
 - **send.confirmed-in-store**: Send succeeds only when an outgoing message with the same text, or the same file, appears in that chat in the store within 30 seconds.
 - **send.text-and-files**: Send sends text, including Cyrillic, emoji and line breaks, and one file from the devvm per call (a photo or any document) up to 200 MB, with the text as its caption.
 - **send.audit**: Every send attempt appends one line to the message audit log: time, channel `viber`, chat, text, file name, result.
 - **send.one-at-a-time**: Sends to one account run one after another, never at the same time.
+- **draft.share-link**: Draft prints Viber's share link `viber://forward?text=<text>`, with the text encoded as `encodeURIComponent` does (spaces as `%20`), so the phone shows the text exactly, Cyrillic, emoji and line breaks included.
+- **draft.sends-nothing**: Draft calls no relay, reads no token, starts no Viber and writes no audit line. It works for a user with no Viber account.
+- **draft.qr-code**: Draft prints the link's QR code and saves it as `draft-<first 8 hex of the text's sha256>.png` in the caller's Viber folder, mode 600. A text too long for a QR code prints the link alone and a note.
+- **draft.no-chat**: Draft takes no `--to` and no `--file`, and needs text. Viber's share link cannot name a person's chat; the owner picks it on the phone.
 - **sleep.idle-stop**: Viber Desktop quits after 30 minutes with no read, send, contacts or link call. The app keeps running.
-- **sleep.wake-on-call**: Read, send, contacts and link start a closed Viber and wait until it is linked and has finished syncing: no new message in the store for 5 seconds, at most 90 seconds after start.
+- **sleep.wake-on-call**: Read, send, contacts and link start a closed Viber and wait until it is linked and has finished syncing: the store has had its first write since the start and then no write for 5 seconds, at most 90 seconds after start. A woken Viber writes nothing to its store for its first 10 to 30 seconds, so a quiet store before that first write is stale, not synced. A closed Viber receives nothing, so no read is served from the store of a closed Viber.
 - **sleep.small-when-closed**: While Viber is closed, the app is the only part that runs and uses under 30 MB of memory.
 - **link.shows-qr**: Link prints the account's current Viber login QR code in the terminal and saves it as a PNG under the caller's Viber folder.
 - **link.follows-qr-change**: While waiting, link shows each new QR code that Viber displays.
@@ -162,7 +187,9 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **link.wait-limit**: Link waits at most 10 minutes for a scan, then exits non-zero.
 - **key.stays-in-app**: The message store key is captured from the running Viber process by the app. It lives only in the app's memory. It is never written to disk, a log, Vault or the repo, never sent over the network, and no call returns it.
 - **profile.survives-restart**: A restart of Viber, the app or the VM keeps the account linked.
-- **host.auto-signin**: After a VM reboot, Windows signs each account's user in by itself and starts that user's app. The Windows password lives in Vault and in the owner's Vaultwarden, never in the repo.
+- **host.auto-signin**: After a VM reboot, Windows signs Viktor's user in by itself and starts his app. The Windows password lives in Vault and in the owner's Vaultwarden, never in the repo.
+- **host.signin-on-demand**: emo's user is not signed in at boot. A call whose connection to his app is refused signs him in through `homelab vm300 signin`, waits up to 10 minutes for the app to listen, then makes the call once more. `homelab vm300 signin` also does it by hand.
+- **host.idle-signout**: The VM signs emo out when his session has been disconnected and unused for 4 hours. Use is a connection to his relay, Windows T3 or Windows-MCP, his session on the screen, or a sign-in request.
 - **api.token-required**: Every call to the app carries that account's token. A call without it, or with another account's token, is refused before any Viber work. Tokens live in Vault.
 - **api.lan-reachable**: The app listens on the VM's LAN address. Any LAN host that holds the token may call it.
 - **access.own-account-only**: A user reads, sends and links only through the account mapped to their own OS user. A user with no mapping is refused.
@@ -192,6 +219,8 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **outcome.link-one-scan**: The owner links an account with one scan of the QR code.
 - **outcome.restart-no-rescan**: After 3 restarts of the VM in a row, reads still work with no new scan.
 - **outcome.reboot-unattended**: After a VM reboot, a read from the devvm succeeds with nobody at the VM.
+- **outcome.signin-read-under-10min**: A read by emo while he is signed out returns in under 10 minutes, sign-in included.
+- **outcome.draft-text-intact**: A drafted text opened on the phone shows in Viber's message box character for character.
 - **outcome.no-key-at-rest**: A search of the VM's disk, the app's logs and the repo finds the message store key 0 times.
 
 ## Assumptions

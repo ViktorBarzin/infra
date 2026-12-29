@@ -55,12 +55,11 @@ class Box:
         self.manifest.write_text(json.dumps({"version": 1, "hooks": self.hooks}))
 
     def user_bus(self):
-        """A user bus and a systemd-run that logs its argv, then runs the command."""
+        """A user bus and an agent-scope that logs its argv, then runs the command."""
         (self.run_dir / "bus").write_text("")
         self.env["XDG_RUNTIME_DIR"] = str(self.run_dir)
-        sr = self.bin / "systemd-run"
-        sr.write_text('#!/bin/bash\necho "$*" > "$SR_LOG"\n'
-                      'while [[ "$1" != "--" ]]; do shift; done; shift\nexec "$@"\n')
+        sr = self.bin / "agent-scope"
+        sr.write_text('#!/bin/bash\necho "$*" >> "$SR_LOG"\nshift 2\nexec "$@"\n')
         sr.chmod(0o755)
         self.env["SR_LOG"] = str(self.tmp / "sr.log")
         return self.tmp / "sr.log"
@@ -256,11 +255,28 @@ def test_pi_get_shell_config_accepts_it():
 
 # --------------------------------------------------------------- the scope
 
-def test_with_a_user_bus_the_command_runs_in_its_own_scope(box):
+def test_with_a_user_bus_the_command_runs_in_its_sessions_scope(box):
+    # One scope per Pi session keeps the page cache its commands read in a live
+    # cgroup (agent-scope); the scope is held by the pi process, our parent.
     log = box.user_bus()
     r = box.run("-c", "echo scoped")
     assert r.stdout == "scoped\n"
-    assert log.read_text().strip() == "--user --scope --quiet --collect -- /bin/bash -c echo scoped"
+    assert log.read_text().strip() == f"pi-019b2c1e-pi-session {os.getpid()} /bin/bash -c echo scoped"
+
+
+def test_two_commands_of_one_session_ask_for_the_same_scope(box):
+    log = box.user_bus()
+    box.run("-c", "true")
+    box.run("-c", "true")
+    box.run("-c", "true", PI_SESSION_ID="other")
+    names = [line.split()[0] for line in log.read_text().splitlines()]
+    assert names == ["pi-019b2c1e-pi-session", "pi-019b2c1e-pi-session", "pi-other"]
+
+
+def test_without_a_pi_session_the_command_gets_a_scope_of_its_own(box):
+    log = box.user_bus()
+    box.run("-c", "true", PI_SESSION_ID="")
+    assert log.read_text().startswith(f" {os.getpid()} /bin/bash -c true")
 
 
 def test_the_scope_passes_the_exit_status_back(box):
@@ -276,7 +292,7 @@ def test_without_a_user_bus_the_command_still_runs_unscoped(box):
     assert not log.exists()
 
 
-def test_a_blocked_command_never_reaches_systemd_run(box):
+def test_a_blocked_command_never_reaches_agent_scope(box):
     log = box.user_bus()
     box.hook_script("guard", "cat >/dev/null; exit 2")
     assert box.run("-c", TOUCH).returncode == 2

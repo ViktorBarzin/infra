@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Stateful uci stand-in for scripts/site-agent/test.sh.
+
+Committed config: $SA_ROOT/etc/config/<pkg>.show, in `uci show` format.
+Staged changes: <save dir>/<pkg>, one change per line; the save dir is
+$SA_ROOT/tmp/.uci or the one -t/-P names. Every call is logged to
+$SA_ROOT/log/uci. $SA_ROOT/fail/uci makes every call fail.
+"""
+import os
+import sys
+
+root = os.environ.get("SA_ROOT", "")
+os.makedirs(root + "/log", exist_ok=True)
+with open(root + "/log/uci", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if os.path.exists(root + "/fail/uci"):
+    sys.stderr.write("uci: I/O error\n")
+    sys.exit(1)
+
+args = sys.argv[1:]
+quiet = False
+savedir = root + "/tmp/.uci"
+while args and args[0].startswith("-"):
+    a = args.pop(0)
+    if a in ("-t", "-P"):
+        savedir = args.pop(0)
+    elif a == "-q":
+        quiet = True
+    elif a in ("-X", "-n", "-N"):
+        pass
+    else:
+        sys.exit("uci stub: option %s" % a)
+
+
+def die(msg="Entry not found"):
+    if not quiet:
+        sys.stderr.write("uci: %s\n" % msg)
+    sys.exit(1)
+
+
+def parse_value(v):
+    items, cur, inq, i = [], "", False, 0
+    while i < len(v):
+        c = v[i]
+        if c == "'":
+            inq = not inq
+            if not inq:
+                items.append(cur)
+                cur = ""
+        elif inq:
+            cur += c
+        i += 1
+    return items[0] if len(items) == 1 else items
+
+
+def load(pkg):
+    path = "%s/etc/config/%s.show" % (root, pkg)
+    if not os.path.exists(path):
+        return None
+    secs = {}
+    with open(path) as f:
+        for line in f.read().splitlines():
+            if not line.strip():
+                continue
+            key, val = line.split("=", 1)
+            parts = key.split(".")
+            if len(parts) == 2:
+                secs[parts[1]] = {"type": val, "opts": {}}
+            else:
+                secs[parts[1]]["opts"][parts[2]] = parse_value(val)
+    return secs
+
+
+def changes(pkg):
+    path = "%s/%s" % (savedir, pkg)
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [line.split("\t") for line in f.read().splitlines() if line]
+
+
+def apply(secs, ch):
+    for c in ch:
+        parts = c[1].split(".")
+        if c[0] == "set":
+            if len(parts) == 2:
+                secs.setdefault(parts[1], {"type": c[2], "opts": {}})["type"] = c[2]
+            else:
+                secs[parts[1]]["opts"][parts[2]] = c[2]
+        elif c[0] == "delete":
+            if len(parts) == 2:
+                secs.pop(parts[1], None)
+            else:
+                secs[parts[1]]["opts"].pop(parts[2], None)
+    return secs
+
+
+def render(pkg, secs):
+    out = []
+    for name, s in secs.items():
+        out.append("%s.%s=%s" % (pkg, name, s["type"]))
+        for k, v in s["opts"].items():
+            if isinstance(v, list):
+                out.append("%s.%s.%s=%s" % (pkg, name, k, " ".join("'%s'" % x for x in v)))
+            else:
+                out.append("%s.%s.%s='%s'" % (pkg, name, k, v))
+    return out
+
+
+def current(pkg):
+    secs = load(pkg)
+    if secs is None:
+        die()
+    return apply(secs, changes(pkg))
+
+
+def record(pkg, line):
+    os.makedirs(savedir, exist_ok=True)
+    with open("%s/%s" % (savedir, pkg), "a") as f:
+        f.write("\t".join(line) + "\n")
+
+
+cmd = args[0]
+if cmd == "show":
+    key = args[1] if len(args) > 1 else None
+    pkg = key.split(".")[0]
+    lines = render(pkg, current(pkg))
+    if "." in key:
+        lines = [l for l in lines if l.startswith(key + "=") or l.startswith(key + ".")]
+        if not lines:
+            die()
+    print("\n".join(lines))
+elif cmd == "get":
+    parts = args[1].split(".")
+    secs = current(parts[0])
+    if parts[1] not in secs:
+        die()
+    if len(parts) == 2:
+        print(secs[parts[1]]["type"])
+    elif parts[2] in secs[parts[1]]["opts"]:
+        v = secs[parts[1]]["opts"][parts[2]]
+        print(" ".join(v) if isinstance(v, list) else v)
+    else:
+        die()
+elif cmd == "set":
+    key, val = args[1].split("=", 1)
+    parts = key.split(".")
+    secs = current(parts[0])
+    if len(parts) == 3 and parts[1] not in secs:
+        die("Invalid argument")
+    record(parts[0], ["set", key, val])
+elif cmd == "delete":
+    parts = args[1].split(".")
+    secs = current(parts[0])
+    if parts[1] not in secs or (len(parts) == 3 and parts[2] not in secs[parts[1]]["opts"]):
+        die()
+    record(parts[0], ["delete", args[1]])
+elif cmd == "commit":
+    pkg = args[1]
+    secs = current(pkg)
+    with open("%s/etc/config/%s.show" % (root, pkg), "w") as f:
+        f.write("\n".join(render(pkg, secs)) + "\n")
+    path = "%s/%s" % (savedir, pkg)
+    if os.path.exists(path):
+        os.remove(path)
+elif cmd == "revert":
+    path = "%s/%s" % (savedir, args[1])
+    if os.path.exists(path):
+        os.remove(path)
+elif cmd == "changes":
+    for c in changes(args[1]):
+        print(" ".join(c))
+else:
+    sys.exit("uci stub: command %s" % cmd)

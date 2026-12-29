@@ -33,7 +33,7 @@
 #      public marker cloud-app-any-active and the scope mapping
 #      cloud-app-profile carry the names Cloud exports (VOUCHED_POLICY,
 #      MEMBER_POLICY, ANY_ACTIVE_POLICY, APP_PROFILE_MAPPING).
-#   3. The Cloud alert group in stacks/monitoring (prometheus_chart_values.tpl)
+#   3. The Cloud alert group in stacks/monitoring (alert_rules/cloud.yaml)
 #      passes `promtool check rules` and the unit tests in
 #      tests/cloud-deploy/alerts.test.yml: what fires, after how long, and
 #      that only the reconciler being down and a stuck queue page.
@@ -107,14 +107,10 @@ if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_
   exit 1
 fi
 
-# The Cloud alert group, cut out of the chart values. Rule groups sit at six
-# spaces; the group ends at the next one.
-awk '
-  /^      - name: Cloud$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/cloud.rules.yml"
-grep -q '^- name: Cloud$' "$TMP/cloud.rules.yml" || { echo "FAIL: no \"- name: Cloud\" rule group in $TPL"; exit 1; }
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Cloud")" || exit 1
+cp "$RULES" "$TMP/cloud.rules.yml"
 # The keep regex of the kubernetes-service-endpoints job: the one that admits
 # first-party app prefixes (tripit_.+), and the source_labels line above it.
 grep -m1 -B1 -P "^\s*regex: '[^']*tripit_\.\+" "$TPL" >"$TMP/keep.rule" \

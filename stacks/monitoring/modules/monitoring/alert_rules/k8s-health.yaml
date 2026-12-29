@@ -1,0 +1,703 @@
+groups:
+  - name: K8s Health
+    rules:
+      # keep_firing_for: a pod that crashloops, recovers, and crashloops again
+      # posted a fresh fire+resolve pair each time (9 pairs in 7 days,
+      # measured 2026-08-10). 30m is long enough to fold a restart cycle into
+      # one alert while still resolving promptly once the pod truly settles.
+      - alert: PodCrashLooping
+        expr: kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"} > 0 and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 5m
+        keep_firing_for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }}: stuck in CrashLoopBackOff"
+      # Rewritten 2026-08-31 (docs/plans/2026-08-31-gpu-vram-admission-and-oom-observability.md).
+      # Was: increase(container_oom_events_total{container!=""}[15m]) > 0.
+      # That counter lives in the container's cgroup and is recreated at ZERO
+      # when the container restarts, which happens about a second after an
+      # OOM kill of PID 1, so catching it needed a scrape inside that
+      # window. Measured 2026-08-31: 447 series carry container!="" and
+      # exactly one had ever been non-zero, against 152 kernel OOM kills on
+      # k8s-node5 over the same period — including four dawarich kills the
+      # rule never saw. kube_pod_container_status_last_terminated_reason
+      # persists past the restart, so it is observable on any scrape while
+      # the pod lives.
+      # keep_firing_for: the series clears when the pod is replaced (not
+      # merely restarted), so a repeating OOM loop reads as one alert.
+      # The recency guard (added 2026-09-01, a day after this rule was
+      # rewritten) matters as much as the metric choice.
+      # last_terminated_reason describes the CURRENT pod's most recent exit
+      # and persists for the life of that pod, so on its own the rule fires
+      # forever for a container that OOMed once and has been healthy since:
+      # on first deployment it immediately reported goflow2 (last OOM
+      # 2026-08-09) and paperless-ai (2026-08-21), both of which had been
+      # running fine for weeks. That is the mirror image of the counter-based
+      # rule it replaced — one could never fire, this one could never stop.
+      # Pairing it with a restart in the last hour gives "OOMed AND came back
+      # recently", which is the condition worth waking up for.
+      - alert: ContainerOOMKilled
+        expr: kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1 and on(namespace, pod, container) increase(kube_pod_container_status_restarts_total[1h]) > 0 and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+        for: 5m
+        keep_firing_for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }}/{{ $labels.container }}: last terminated OOMKilled"
+          description: "The container's most recent exit was an OOM kill. Check `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` for the restart count, and the container's memory limit against its working set. A Ruby/Python service plateauing just under its limit is usually glibc arena fragmentation — see stacks/dawarich/main.tf for the MALLOC_ARENA_MAX precedent."
+      # A long-running pod with no priority class runs at priority 0, below
+      # every classed pod, so the scheduler preempts it first under memory
+      # pressure. Classes normally come from Kyverno's
+      # inject-priority-class-from-restart-group (failurePolicy Ignore): a pod created
+      # while Kyverno is down gets none for life, and the excluded
+      # namespaces (kube-system, kyverno, metallb-system, calico-system)
+      # need it set explicitly in their charts. On 2026-10-20 nineteen pods
+      # ran this way and kyverno-admission-controller was preempted.
+      # post-boot-reconcile recycles covered pods that miss a class as soon
+      # as Kyverno is back (it runs on each Kyverno or node Ready edge), so
+      # 30m means that did not happen or cannot (excluded namespace, or a
+      # miss with no Kyverno restart behind it). Job pods are left out: they
+      # are short-lived.
+      - alert: PodWithoutPriorityClass
+        expr: |
+          count by (namespace, pod) (
+            kube_pod_info{priority_class="", created_by_kind!="Job"}
+            * on (namespace, pod) group_left() (kube_pod_status_phase{phase="Running"} == 1)
+          ) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }}: running with no priority class (priority 0, first to be preempted)"
+          description: "Kyverno gives every pod the class of its namespace's restart-group label (ADR-0066); post-boot-reconcile recycles a pod it missed. Check the namespace has a restart-group label and Kyverno was up, then recreate the pod. See docs/agents/known-issues.md, 'Pods without a priority class'."
+      - alert: PodUnschedulable
+        # Until 2026-12-14 this read kube_pod_status_conditions, which
+        # kube-state-metrics does not export, so it could never fire. It
+        # now reads kube_pod_status_unschedulable. Pods of the low classes
+        # (nice-to-have, nice-to-have-gpu, ci, guest; ADR-0066) or with no
+        # priority class are
+        # left out: Viktor accepted on
+        # 2026-12-10 that they stop until capacity returns when a worker is
+        # lost (ClusterCannotTolerateNonGpuNodeLoss), and on the 2026-12-14
+        # drain of k8s-node4 about 15 of them waited 15-22 min for memory.
+        # What stays is the case that matters: a protected pod the
+        # scheduler cannot place (mysql-v26-0 waited 15 min that night).
+        expr: |
+          kube_pod_status_unschedulable == 1
+            unless on(namespace, pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest"}
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }}: unschedulable — check resource requests and node affinity"
+      - alert: NodeNotReady
+        # Opportunistic workers are offline by design (group "Opportunistic nodes").
+        expr: |
+          kube_node_status_condition{condition="Ready",status="true"} == 0
+          unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.node }} is NotReady"
+      - alert: NodeConditionBad
+        expr: kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure",status="true"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.node }}: {{ $labels.condition }} active"
+      # `for: 2h` requires the failure to persist across at least 2
+      # cron iterations of a typical 5-min/15-min/1h job before paging —
+      # transient single-run failures (network blip, upstream timeout)
+      # are recovered by the next iteration without alerting.
+      #
+      # The recency window was widened 3600 -> 21600 on 2026-09-01, because
+      # with a 1h window this rule could NEVER FIRE: it required the failure
+      # to persist for 2h while the recency clause went false at 1h and reset
+      # the `for` timer, so it sat permanently in "pending". That is why
+      # paperless-ai's daily rag-index-refresh failed every night for nine
+      # days with no notification — the job was failing and the metric was
+      # correct, but the rule could not reach firing. Widening the window
+      # rather than shortening `for` keeps the intent above intact: still two
+      # hours of persistence before anyone is told, now with six hours of
+      # room for that to elapse. Verified against live data at the time of
+      # the change: the expression matches paperless-ai/rag-index-refresh.
+      # STANDALONE Jobs only, since 2026-09-19. CronJob-owned ones belong to
+      # CronJobFailingRepeatedly below, which aggregates them per CronJob.
+      #
+      # This rule is keyed per job_name and every CronJob run makes a new
+      # job_name, so one CronJob failing repeatedly raised one alert PER RUN.
+      # Measured over 24h: 21 JobFailed instances covering 10 distinct
+      # CronJobs, 12 of them helm-unstick alone, and 8 of those 10 ALSO
+      # raised CronJobFailingRepeatedly for the same failure. The duplicate
+      # was known and written down as acceptable; the per-run fan-out was
+      # not, and together they were 31 of the day's alerts where 12 would do.
+      #
+      # kube_job_owner would be the honest discriminator and is NOT exposed
+      # by this cluster's kube-state-metrics (re-checked 2026-09-19, the
+      # series does not exist), so ownership is inferred from the name.
+      # CronJob-generated names end in a unix-MINUTES stamp, 8 digits until
+      # roughly the year 2160. `[0-9]+` was too loose to invert: it also
+      # matches k8s-upgrade-master-1-35-8 and k8s-upgrade-preflight-1-35-8,
+      # two genuinely standalone Jobs, and silencing a failed cluster
+      # upgrade is the last thing this rule should do. Verified against all
+      # 188 live Jobs: `[0-9]{8,}` matches every CronJob-owned one and no
+      # standalone one, where `[0-9]+` wrongly claimed those two.
+      #
+      # TERMINAL FAILURES ONLY, since 2026-12-21: `reason!=""`. A Job that
+      # Completed after one failed pod has kube_job_status_failed=1 with an
+      # EMPTY reason; a Job that really failed has its series under a
+      # reason (BackoffLimitExceeded, DeadlineExceeded). The k8s-node2
+      # worker of the 2026-12-20 upgrade (its first pod aborted, its retry
+      # succeeded) fired this for 3 h while the Job showed Complete.
+      # 7-day replay at 15 min: 16 matching steps became 7, only
+      # k8s-upgrade-worker-1-35-12-k8s-node2 (9) dropped; all seven failed
+      # verify-redis Jobs still match.
+      - alert: JobFailed
+        expr: |
+          kube_job_status_failed{reason!="", job_name!~".+-[0-9]{8,}"} > 0
+          and on(namespace, job_name)
+          (time() - kube_job_status_start_time) < 21600
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Job {{ $labels.namespace }}/{{ $labels.job_name }}: {{ $value | printf \"%.0f\" }} failure(s)"
+      # JobFailed cannot fire for a FAST CronJob, and that is why
+      # phpipam-dns-sync failed every 15 minutes for 20 hours on
+      # 2026-08-04/05 with nothing alerting.
+      #
+      # `for: 2h` is evaluated per time SERIES, and every CronJob run is a new
+      # series because job_name carries the run's schedule index. A failed Job
+      # is retained only until failedJobsHistoryLimit newer failures replace
+      # it, so at */15 with limit 3 each series lives ~46 minutes. Measured by
+      # replaying the JobFailed expression over the outage window
+      # (`count_over_time((<expr>)[24h:2m] @ 1785909600)`): every
+      # phpipam-dns-sync series topped out at 23 two-minute steps = 46 min,
+      # against the 120 min the `for` needs. The rule sat in pending forever.
+      # This is a different defect from the recency-window one fixed above,
+      # and widening that window did not touch it.
+      #
+      # Summing over the CronJob instead of the Job gives a series with a
+      # stable identity that stays > 0 while ANY of that CronJob's failures is
+      # retained, so overlapping 46-minute Jobs add up to one continuous
+      # 20-hour signal. The same recency guard is applied per-Job BEFORE the
+      # aggregation, which matters because phpIPAM keeps Failed Jobs from
+      # weeks ago in history and without it this would fire on those forever.
+      # cronjob is derived by stripping the trailing -<index> from job_name;
+      # kube_job_owner is not in this cluster's kube-state-metrics allowlist.
+      #
+      # Replayed over 2026-08-04/05 this holds true for 1442 continuous
+      # minutes on phpipam/phpipam-dns-sync, and names the collateral damage
+      # too (technitium-ingress-dns-sync, -zone-sync, -password-sync,
+      # -dns-optimization all failed in the same window on the same broken
+      # auth path). Against live state today it returns zero series.
+      #
+      # It USED TO overlap JobFailed for SLOW CronJobs, where a single Job's
+      # series does survive 2h and both rules fire. That was written down as
+      # an acceptable duplicate warning. Measured on 2026-09-19 it was 8 of
+      # the day's 31 job alerts, so JobFailed now excludes CronJob-owned
+      # Jobs and the two rules no longer describe the same failure twice.
+      # A single failure still reaches this rule: the per-Job recency guard
+      # keeps a failure countable for 6h, comfortably past the 2h `for`,
+      # which is how tripit's one 08:00 event raised it on 2026-09-19.
+      - alert: CronJobFailingRepeatedly
+        # Two corrections on 2026-09-19, both measured before shipping.
+        #
+        # REASON: was reason="BackoffLimitExceeded" alone, which missed
+        # DeadlineExceeded entirely — 11 occurrences in 7 days, and the
+        # reason behind BOTH of the CronJobs that JobFailed was carrying on
+        # its own (chesscom-streak, headscale/tailscale-subnet-router-probe).
+        # Widening it is what makes handing every CronJob-owned Job to this
+        # rule safe. It cannot start catching transient pod retries instead:
+        # kube_job_status_failed with an EMPTY reason has no series at all
+        # over 7 days here, so every sample this metric produces is already
+        # a terminally-failed Job.
+        #
+        # PATTERN: `[0-9]+` also matched k8s-upgrade-master-1-35-8 and
+        # k8s-upgrade-preflight-1-35-8, standalone Jobs with no CronJob,
+        # and label_replace then invented the cronjob "k8s-upgrade-master-1-35"
+        # for them. `[0-9]{8,}` is the unix-minutes stamp a CronJob actually
+        # appends; checked against all 188 live Jobs it matches every
+        # CronJob-owned one and no standalone one.
+        #
+        # LATEST RUN (2026-12-13): the rule fired on ONE failed run for as
+        # long as that Job stayed in the 6 h window, even after every later
+        # run had succeeded, so a single failure of a */5 or */15 CronJob
+        # raised "every run has failed for 2h". On 2026-12-13 the kured
+        # reboot of k8s-node2 (02:54-03:09 UTC) failed the 03:00 run of
+        # netsec-alerts (ClickHouse, single replica, was down) and of
+        # crowdsec-lapi-reconcile; both succeeded from 03:05 on and both
+        # still fired 05:00-09:00. It now fires only while (a) the newest
+        # failed run is newer than the newest successful one, so a daily
+        # job whose last run failed still fires, or (b) 3+ runs failed in
+        # the 6 h window, so a flaky job that sometimes recovers still
+        # fires. kube-state-metrics here exports only the failed, active
+        # and start_time Job series, so "successful" means a Job that is
+        # no longer active and has no failure. Replayed over 2026-12-06..13
+        # at 15 min steps: 1137 matching series-steps became 403, every
+        # cut a frequent job whose later runs passed (netsec-technitium
+        # 154->8, crowdsec-lapi-reconcile 71->5, phpipam-import 74->6,
+        # technitium-zone-sync 24->2); chesscom-streak (100), acs-archive
+        # (24) and k8s-version-check (24) are unchanged.
+        #
+        # RERUNS (2026-12-20): nightly-chain starts suspended CronJobs as
+        # <cronjob>-chain-<YYYYmmddHHMM> and a manual rerun is usually
+        # <cronjob>-manual-<epoch>, so the old `(.+)-[0-9]{8,}` invented
+        # the cronjobs "broker-sync-backup-chain" and "...-manual", and the
+        # successful 00:23 rerun of the failed 00:00 broker-sync-backup
+        # chain run never counted against it. The regex now strips an
+        # optional -chain/-manual. Second gap, same night: that rerun
+        # Completed after one failed pod, which gives kube_job_status_failed
+        # an EMPTY-reason series of 1, and `unless failed > 0` called it
+        # unsuccessful. "Successful" now excludes only Jobs with a terminal
+        # failure reason. 7-day replay at 15 min: 137 matching steps became
+        # 130, the only change broker-sync-backup 8 -> 1; every other
+        # cronjob identical.
+        # `-rerun` added 2026-12-21: a hand rerun of the preempted 00:00
+        # Sofia acs-archive run was named acs-archive-rerun-20261220, which
+        # the regex turned into cronjob "acs-archive-rerun", so its success
+        # never cleared vermont-access/acs-archive. No CronJob name ends in
+        # -chain, -manual or -rerun (checked on all live CronJobs).
+        expr: |
+          sum by (namespace, cronjob) (
+            label_replace(
+              kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
+              and on(namespace, job_name)
+              (time() - kube_job_status_start_time) < 21600,
+              "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
+            )
+          ) >= 3
+          or
+          sum by (namespace, cronjob) (
+            label_replace(
+              kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
+              and on(namespace, job_name)
+              (time() - kube_job_status_start_time) < 21600,
+              "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
+            )
+          ) > 0
+          and on(namespace, cronjob)
+          (
+            max by (namespace, cronjob) (
+              label_replace(
+                kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                and on(namespace, job_name)
+                (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
+                "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
+              )
+            )
+            > on(namespace, cronjob)
+            (
+              max by (namespace, cronjob) (
+                label_replace(
+                  kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                  and on(namespace, job_name) (kube_job_status_active == 0)
+                  unless on(namespace, job_name) (kube_job_status_failed{reason!=""} > 0),
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
+                )
+              )
+              or on(namespace, cronjob)
+              max by (namespace, cronjob) (
+                label_replace(
+                  kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                  and on(namespace, job_name)
+                  (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
+                )
+              ) * 0
+            )
+          )
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has been failing for over 2h ({{ $value | printf \"%.0f\" }} failed run(s) retained)"
+          description: "For at least two hours this CronJob's newest finished run has been a failure, or 3+ of its runs failed in the last 6 h. `kubectl -n {{ $labels.namespace }} get jobs | grep {{ $labels.cronjob }}` lists the retained failures and `homelab logs query '{namespace=\"{{ $labels.namespace }}\"}' --since 3h` has their output; note that failedJobsHistoryLimit prunes older runs, so Prometheus holds more history than kubectl does."
+      # JobFailed only sees a Job that FAILS. A Job that hangs forever never
+      # fails, so it was invisible -- and with concurrency_policy Forbid a
+      # hung Job blocks every later run of its CronJob indefinitely.
+      #
+      # This is not hypothetical: on 2026-08-10 02:00, webterminal-probe and
+      # phpipam-pfsense-import both hung in `apk add` on a black-holed TLS
+      # connection to the Alpine CDN and each ran for 3d19h. The probe's
+      # staleness alert eventually said something (about the probe, not the
+      # cause); the phpipam import had no staleness alert at all, so four
+      # days of stale Kea/ARP data passed with nothing firing. 61 of this
+      # cluster's CronJobs are Forbid with no activeDeadlineSeconds, so any
+      # of them can wedge the same way. One rule covers all of them.
+      #
+      # 3h threshold: across 127 retained completed Jobs the longest real
+      # run was 24 min (chesscom-streak), so 3h is ~7x the worst legitimate
+      # duration and still catches a wedge the same day. Two exclusions:
+      # k8s-upgrade has its own K8sUpgradeStalled (4h) and would double-page,
+      # and osm-routing/osrm-refresh is a monthly OSM extract build that can
+      # legitimately run long. Add an exclusion if another genuinely-long
+      # Job trips this rather than raising the threshold for everything.
+      - alert: JobRunningTooLong
+        expr: |
+          kube_job_status_active{namespace!~"k8s-upgrade|osm-routing"} > 0
+          and on(namespace, job_name)
+          (time() - kube_job_status_start_time{namespace!~"k8s-upgrade|osm-routing"}) > 10800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Job {{ $labels.namespace }}/{{ $labels.job_name }} has been running over 3h — likely hung; with concurrencyPolicy Forbid it is blocking every later run of its CronJob"
+      # `KubeletImagePullErrors` measures node-level pull-error rate,
+      # which is too coarse to catch one pod stuck in ImagePullBackOff.
+      # Council-complaints sat in ImagePullBackOff for 10h on 2026-05-12
+      # without paging because the rate stayed below threshold.
+      - alert: PodImagePullBackOff
+        expr: |
+          sum by (namespace, pod, container) (
+            kube_pod_container_status_waiting_reason{reason=~"ImagePullBackOff|ErrImagePull|InvalidImageName"}
+          ) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} ({{ $labels.container }}) cannot pull image"
+          description: "Check the deployment's image reference — often a stale tag, a removed registry, or a credentials mismatch. `kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` shows the pull error."
+      # N-1 capacity check (topology-agnostic — auto-tracks node add/remove/drain).
+      # If the most-loaded non-GPU worker died, would its memory REQUESTS
+      # reschedule onto the remaining Ready + schedulable workers? Fires when that
+      # worker holds more memory requests than the rest of the eligible pool has
+      # free.
+      #
+      # The GPU node is excluded from the numerator only: its GPU tenants are
+      # pinned to it, so "losing node1" is a different question from losing a
+      # general worker. It IS counted in the denominator, because since
+      # 2026-11-02 its taint is nvidia.com/gpu:PreferNoSchedule again
+      # (stacks/nvidia/modules/nvidia/main.tf) and evicted pods can land there.
+      # Between 2026-09-06 and 2026-11-02 the taint was NoSchedule and node1
+      # was excluded from both halves; if the taint is ever made hard again,
+      # restore the `unless ... nvidia_com_gpu` line in the denominator too, or
+      # this alert will claim ~20 GiB of capacity that evictions cannot use.
+      # Node selection is dynamic via metrics: GPU node by nvidia_com_gpu capacity,
+      # drained/cordoned by kube_node_spec_unschedulable, down by the Ready
+      # condition. The control-plane is excluded by name (node!~"k8s-master.*")
+      # because this cluster's kube-state-metrics exposes neither kube_node_role
+      # nor node taints — revisit if an HA control-plane is added.
+      # Opportunistic workers (kube_node_labels, ADR-0045) are left out of BOTH
+      # halves: they are tainted, offline for days, and nothing may depend on
+      # them, so their free memory is not capacity an eviction can count on.
+      #
+      # BOTH halves filter to non-terminal pods (Running|Pending). kube-state-metrics
+      # keeps emitting kube_pod_container_resource_requests for Succeeded/Failed pods
+      # until the pod OBJECT is garbage-collected, but the scheduler releases those
+      # reservations the moment the pod terminates. Without this filter the alert
+      # counted completed CronJob pods as if they still held memory: on 2026-08-08
+      # k8s-node3 read 28.29 GiB against 18.33 GiB of genuinely-running requests —
+      # ~10 GiB of phantom reservations from finished descheduler / csi-ghost-reconcile
+      # / beads-dispatcher jobs. Because CronJob pods accumulate and are then reaped
+      # in waves, that phantom total oscillated and the alert flapped every ~15-30min
+      # for days. It also drove real remediation of an unreal problem — prometheus's
+      # request was shaved 4Gi->3Gi on 2026-07-26 chasing this same false signal.
+      #
+      # WHAT MUST MOVE, AND WHERE IT CAN GO (fixed 2026-12-08). The numerator
+      # leaves out DaemonSet pods: a DaemonSet pod stops with its node and is
+      # not rescheduled, so it needs no room elsewhere (2,814 MiB per worker
+      # on 2026-12-08). The free space leaves out the lost node's own free
+      # memory, which goes down with it. Until then the rule compared the
+      # busiest worker's full requests with the free memory of every pool
+      # node, the lost one included. The two errors pull in opposite
+      # directions, so the old rule was wrong by free(N) - DaemonSets(N),
+      # either way. On 2026-12-08 k8s-node3 had 24,150 MiB of movable
+      # requests against 24.8 GiB free on the other nodes, and the old rule
+      # fired on it.
+      # Per node N the rule asks movable(N) > free(pool) - free(N), written as
+      # movable(N) + free(N) - free(pool) > 0. The value is the shortfall in
+      # bytes. Cordoned, NotReady and opportunistic nodes drop out of the
+      # numerator through the `+ on(node)` join with the pool's free memory.
+      # kube_pod_info{created_by_kind} marks DaemonSet pods; kube_pod_owner
+      # has no series on this Prometheus.
+      #
+      # PREEMPTION IS THE LOAD-SHEDDING STEP (2026-12-10). The low classes
+      # (nice-to-have, nice-to-have-gpu, ci, guest) and pods with no class
+      # rank below restart groups 1 and 2
+      # (ADR-0066), so when a worker dies the scheduler preempts them to
+      # place the lost node's critical and user-facing pods. So the rule
+      # asks the question that matters: would the PROTECTED pods (groups 1
+      # and 2: critical, user-facing and their -gpu twins)
+      # fit, once every low pod on the rest of the pool is evicted? The
+      # numerator leaves out the lost node's low pods; they go Pending until
+      # capacity returns. room(N) counts a node's low non-DaemonSet requests
+      # as free. Viktor accepted that low pods stop on a node loss after
+      # node1 shrank 48->40 GB on 2026-12-10. On that day the old rule read
+      # 4.45 GiB short, and this one 36.9 GiB of spare room.
+      # Limits: preemption cannot free proxmox-csi volume slots, which
+      # BlockVolumeHeadroomLow guards on its own.
+      - alert: ClusterCannotTolerateNonGpuNodeLoss
+        expr: |
+          max(
+            (
+              (
+                sum by (node) (
+                  kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                  * on(namespace,pod) group_left() max by (namespace,pod) (
+                      kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                    )
+                  unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
+                  unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest"}
+                )
+                * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+              )
+              unless on(node) (kube_node_status_capacity{resource="nvidia_com_gpu"} > 0)
+            )
+            + on(node)
+            (
+              (
+                clamp_min(
+                  kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+                  - on(node) group_left() sum by (node) (
+                      kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                      * on(namespace,pod) group_left() max by (namespace,pod) (
+                          kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                        )
+                      unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest",created_by_kind!="DaemonSet"}
+                    ),
+                  0
+                )
+                * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+              )
+              unless on(node) (kube_node_spec_unschedulable == 1)
+              unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+            )
+          )
+          -
+          sum(
+            (
+              clamp_min(
+                kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+                - on(node) group_left() sum by (node) (
+                    kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                    * on(namespace,pod) group_left() max by (namespace,pod) (
+                        kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                      )
+                    unless on(namespace,pod) kube_pod_info{priority_class=~"|nice-to-have|nice-to-have-gpu|ci|guest",created_by_kind!="DaemonSet"}
+                  ),
+                0
+              )
+              * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+            )
+            unless on(node) (kube_node_spec_unschedulable == 1)
+            unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+          )
+          > 0
+        for: 15m
+        # keep_firing_for: headroom sits close to the line, so ordinary pod
+        # churn (a CronJob pod arriving or finishing) tips the comparison back
+        # and forth. Measured 2026-08-10: 16 fire/resolve pairs in 7 days = 32
+        # Slack posts, median firing 15m but max 34.8h — one standing capacity
+        # condition reported as 16 separate events. 6h folds the churn into
+        # one alert per genuine episode without hiding a persistent shortfall,
+        # which stays firing continuously.
+        keep_firing_for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cluster cannot tolerate losing any non-GPU worker — protected memory requests won't fit on the rest even after preempting the low classes (short by {{ $value | humanize1024 }}B)"
+          description: |
+            One non-GPU worker holds more protected memory requests (not
+            DaemonSet, restart group 1 or 2) than the other eligible nodes
+            (incl. the GPU node, whose taint is soft) would have free after
+            preempting every nice-to-have, ci and guest pod. If that node
+            went down, some critical or user-facing pods would stay Pending.
+            Remediation: right-size the top memory reservers with `krr` (trim
+            over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
+            authentik-worker), or add/return a worker node.
+      # WorkerPoolMemoryRequestsHigh: was NodeMemoryRequestsHigh (per node,
+      # defined 2026-09-06), changed to the worker pool on 2026-12-10 by
+      # Viktor's decision (alert-fixer escalation bf80d8e1cafc, option c).
+      #
+      # WHY THE POOL AND NOT EACH NODE. On 2026-12-10 node1 shrank 48 -> 40
+      # GiB to stop the Proxmox host swapping, and it lost its GPU taint. The
+      # host has no RAM to give back, so the pool now runs at ~87% of memory
+      # requests with every node within ~3.5 points of 90%. The descheduler
+      # (stacks/descheduler, 85/90 lines) keeps nodes balanced, so any churn
+      # (a kured reboot, a roll) tipped one node over 90% for an hour and the
+      # per-node alert kept returning with nothing to act on. Actual use was
+      # 45-71% per node. The pool number answers the question that needs a
+      # human: is the cluster running out of room to place pods at all.
+      #
+      # THE PHASE FILTER IS LOAD-BEARING, not decoration. kube-state-metrics
+      # keeps publishing kube_pod_container_resource_requests for Succeeded and
+      # Failed pods until the pod object is GC'd. Counting those phantoms is
+      # what made the N-1 alert above flap for days in August, and measured
+      # 2026-09-06 `kubectl describe` overstates cluster-wide requests by
+      # 4.5 GiB for the same reason. Any future request-sum alert needs this.
+      #
+      # POOL = every node except the control plane (excluded by name, as in
+      # ClusterCannotTolerateNonGpuNodeLoss) and Opportunistic workers (ADR-0045:
+      # offline for days by design, so they are not capacity to count on).
+      # node1 is in: since 2026-12-10 it has no taint and takes ordinary pods.
+      #
+      # THRESHOLD 90%, measured 2026-12-10: pool 87.1% now, 88.1% 7-day max,
+      # 78.3% 7-day min. Over the ~165 GiB pool, 90% leaves ~16 GiB of request
+      # headroom, about three of the largest single pods spread over five
+      # nodes. Past it, rolls and reboots start leaving pods Pending.
+      #
+      # WHY WARNING AND NOT CRITICAL. Under the alert-on-change routing at the
+      # top of this file a warning notifies once and then stays quiet, which
+      # suits a standing capacity condition. A critical re-pings every 6h and
+      # would nag about a fact that does not change hour to hour.
+      #
+      # NO COMPANION LIMITS ALERT, deliberately. Node memory LIMITS run
+      # 133-206% of allocatable here and that is not what hurts: of 313 OOM
+      # kills in the 30 days to 2026-09-06, 313 were cgroup-level against a
+      # container's own limit and none were node-level. Alerting on limit
+      # overcommit would report a condition that has never caused an outage,
+      # while ContainerOOMKilled already reports the kills that do happen.
+      - alert: WorkerPoolMemoryRequestsHigh
+        expr: |
+          100 * sum(
+            (
+              kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+              * on(namespace,pod) group_left() max by (namespace,pod) (
+                  kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                )
+            )
+            unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+          )
+          / sum(
+            kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+            unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+          ) > 90
+        for: 30m
+        # Folds churn around the line into one episode, as the per-node rule
+        # did (1h since 2026-09-23, Viktor wanted it to clear sooner).
+        keep_firing_for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Worker pool memory requests at {{ $value | printf \"%.1f\" }}% of allocatable"
+          description: |
+            Phase-filtered memory requests across the worker pool (every
+            node but the control plane and Opportunistic workers) are
+            {{ $value | printf "%.1f" }}% of allocatable. Past 90% the pool
+            has under ~16 GiB of request headroom, so rolls and kured
+            reboots start leaving pods Pending.
+            Single nodes near 90% are expected: the descheduler balances
+            them between 85% and 90% (stacks/descheduler).
+            This is about SCHEDULING, not memory exhaustion: actual usage
+            runs near 50%.
+            Remediation: trim over-provisioned requests with `krr`, park an
+            unused service, move one to restart group 3-nice-to-have, or add capacity (the
+            Proxmox host has no spare RAM since 2026-12-10). Do not read
+            `kubectl describe` percentages for this: they count finished
+            CronJob pods and overstate by ~4.5 GiB cluster-wide.
+      # NodeLowFreeMemory — defined 2026-09-06. The name was already in two
+      # inhibit_rules target lists (NodeDown and NodeMaintenanceInProgress,
+      # see alertmanager.config above) but no rule ever produced it, so both
+      # inhibitions suppressed an alert that could not fire.
+      #
+      # This watches FREE memory on the node, which is a different question
+      # from the request accounting ClusterCannotTolerateNonGpuNodeLoss asks.
+      # Requests can sit at 93% while the node is half idle, and the reverse
+      # is also possible: every container here is Burstable, so actual use can
+      # run past the sum of requests without the scheduler noticing.
+      #
+      # Threshold. 4 GiB is proposed, not settled. The 90-day floor of
+      # node_memory_MemAvailable_bytes across the six nodes is 8.93 GiB, so
+      # 4 GiB is a genuine excursion rather than a routine dip, and it sits far
+      # above kubelet's evictionHard of memory.available<100Mi — the point is
+      # to be told long before eviction, not as it starts. Revisit if it proves
+      # noisy.
+      #
+      # Scope. k8s nodes only. node-exporter also scrapes devvm, rpi-sofia,
+      # mx2, registry-cache and the Proxmox host, whose free-memory profiles
+      # are unrelated and would page for normal behaviour.
+      - alert: NodeLowFreeMemory
+        expr: node_memory_MemAvailable_bytes{node=~"k8s-.*"} < 4 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.node }} has under 4 GiB of available memory"
+          description: |
+            node_memory_MemAvailable_bytes on {{ $labels.node }} has been below
+            4 GiB for 10 minutes (currently {{ $value | humanize1024 }}B). This is
+            real memory, not request accounting, so it can go low while
+            `kubectl describe node` still shows request headroom.
+            Check what grew: `homelab metrics query 'topk(10,
+            container_memory_working_set_bytes{node="{{ $labels.node }}"})'`.
+            Kubelet starts evicting at memory.available<100Mi.
+      # ContainerNearOOM (working set / memory limit) was removed on
+      # 2026-09-23, at Viktor's request, to cut alert noise. In its last 7
+      # days it warned for 10 containers; one of them, prometheus-server,
+      # was later OOM-killed, and ContainerOOMKilled reported that kill
+      # anyway, while 3 of the week's 4 kills came with no warning at all.
+      # After the threshold went from 0.85 to 0.95 on 2026-09-19 it fired 4
+      # times in 4 days, every time for the CNPG primary, which peaked at
+      # 99.3% of its limit and was never killed.
+      #
+      # Working set counts active page cache, which the kernel reclaims
+      # before it kills anything, and Postgres fills its cgroup with page
+      # cache by design. A pre-kill signal that works would need anon memory
+      # instead. container_memory_rss is not in the cadvisor keep list above,
+      # so a replacement starts by adding it there.
+
+      # A container whose memory limit is too small for the files it uses
+      # keeps re-reading them from disk: its own binary and libraries from
+      # the node's system disk, which sits on the R730's HDDs. Four such
+      # containers cost 62.6M node-disk reads in the 7 days to 2026-12-27
+      # (103 reads/s, 57% of all node system-disk reads), in bursts of 1-8
+      # hours at the 60 MiB/s QEMU read cap. The kernel files these stalls
+      # under IO pressure, not memory pressure: thrashing meet-kevin-watcher
+      # at a 256Mi limit spent 41% of 91 s stalled on IO and 0.8% on memory,
+      # because only 3.4k of its 422k file refaults counted as working
+      # set. Usage at the limit picks out the containers whose own limit is
+      # the cause: the kernel evicts a container's pages only when its usage
+      # reaches the limit. Measured 2026-12-27: the netsec-technitium pull
+      # job sat at 99.7-99.8% of 256Mi with 83% IO stall and 3,700 refaults/s;
+      # forgejo sat at 92-95% of 2Gi, never reached it (memory.events max 0),
+      # and still stalled 15-33% on slow disks. Hence 97%, not 90%. No other
+      # container at 95% or more stalled on IO for over 0.9% of a 9-minute
+      # window. kube_pod_container_resource_limits stands in for
+      # container_spec_memory_limit_bytes, which the cadvisor job drops.
+      # One alert per namespace and container, and for: 5m on a 10-minute
+      # rate, because that pull job thrashes in every 15-minute run and its
+      # pod is gone before a per-pod for: 10m completes (pending 8.5 min on
+      # 2026-12-27). keep_firing_for bridges the gap to the next pod.
+      # Trivy's image scan pods (trivy-system, scan-vulnerabilityreport-*,
+      # container named after the scanned workload) are left out: the scan
+      # unpacks the image's layers once, so its usage is page cache of files
+      # it writes and reads one time, not files it needs again. Measured over
+      # the 7 days to 2026-12-28: usage pinned at the 1Gi limit for
+      # calibre-web-automated, dawarich, paperless-ngx, tika and others, while
+      # their working set peaked at 128-355 MiB, and IO stall reached 37%
+      # (dawarich). A higher limit would fill the same way on a multi-GB
+      # image; the scan's disk cost is bounded by scanJobsConcurrentLimit = 1
+      # in stacks/trivy-operator instead.
+      - alert: ContainerMemoryThrashing
+        expr: |
+          max by (namespace, container) (
+            sum by (namespace, pod, container) (rate(container_pressure_io_stalled_seconds_total{container!="", pod!~"scan-vulnerabilityreport-.+"}[10m])) > 0.2
+            and on (namespace, pod, container)
+            (
+              max by (namespace, pod, container) (container_memory_usage_bytes{container!=""})
+              / on (namespace, pod, container)
+              max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
+            ) > 0.97
+          )
+        for: 5m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.container }}: at its memory limit and stalled on disk reads {{ $value | humanizePercentage }} of the time"
+          description: |
+            The container is using 97% or more of its memory limit, so the
+            kernel keeps evicting the files it needs and reading them back.
+            Each re-read is a disk read: from the node's system disk on the
+            R730's HDDs for its binary and libraries (up to the 60 MiB/s cap,
+            about 900-2,100 reads/s), or from its volume. It slows the
+            container and every VM on those disks, and it lasts until the
+            limit is raised or the container is OOM-killed.
+            Fix: raise resources.limits.memory for this container in its
+            owning stack (stacks/<stack>/) above its peak usage with margin;
+            the request can stay. Usage against the limit:
+            `homelab metrics query 'container_memory_usage_bytes{namespace="{{ $labels.namespace }}",container="{{ $labels.container }}"}'`.

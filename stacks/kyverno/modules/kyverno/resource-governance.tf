@@ -10,27 +10,13 @@
 # 1. PriorityClasses - critical services survive resource pressure
 # 2. LimitRange defaults (Kyverno generate) - auto-inject defaults for containers without resources
 # 3. ResourceQuotas (Kyverno generate) - hard ceiling on namespace resource consumption
-# 4. Priority injection (Kyverno mutate) - set priorityClassName based on namespace tier label
+# 4. Priority injection (Kyverno mutate) - set priorityClassName from the
+#    namespace restart-group label (ADR-0066). The tier label sets only
+#    layers 2 and 3.
 
 locals {
   governance_tiers    = ["0-core", "1-cluster", "2-gpu", "3-edge", "4-aux"]
   excluded_namespaces = ["kube-system", "metallb-system", "kyverno", "calico-system", "calico-apiserver"]
-
-  # GPU-priority injection exclude list. Adds `tts` to the base set so the
-  # `inject-gpu-workload-priority` policy does NOT stamp the immich-equal
-  # gpu-workload (1,200,000) priority on Chatterbox-TTS pods. Chatterbox is a
-  # best-effort off-peak batch tenant on the shared T4: it must keep its
-  # tier-2-gpu (600,000) priority so it is ALWAYS the pod evicted under GPU-node
-  # pressure, never immich-ml/frigate/llama-swap. See the tts stack
-  # (stacks/tts/) + docs/plans/2026-06-08-chatterbox-tts-infra.md §3.
-  #
-  # `android-emulator` is excluded for the same reason (2026-11-30). It is the
-  # shared test emulator and already yields its seat to tv deploys. Without
-  # gpu-workload it keeps its tier-1-cluster (800,000) priority, so when the
-  # card's budget is short a GPU pod evicts the emulator rather than frigate,
-  # immich or claude-memory. That matters for the tv Transcoder, which runs
-  # at gpu-workload-first (below) and preempts on a short budget.
-  gpu_priority_excluded_namespaces = concat(local.excluded_namespaces, ["tts", "android-emulator"])
 
   # gpumem-declaration exclude list (Layer 6, below). Four namespaces on top of
   # the base set, each holding a GPU tenant that is seatless ON PURPOSE, so
@@ -48,7 +34,6 @@ locals {
   #               qwen3-8b is loaded, idle almost always. A seat would either
   #               strand that memory or make it Pending.
   #   stremio   — NVENC transcode server, measured zero VRAM.
-  #   ytdlp     — yt-highlights, Sablier-parked at 0 replicas, measured zero VRAM.
   #   verify    — the GPU verify probe (stacks/nvidia/verify.sh): one pod runs
   #               nvidia-smi and the CUDA vectorAdd sample for a few seconds,
   #               then exits. A seat would make it Pending whenever the card is
@@ -59,7 +44,27 @@ locals {
   # These are the three the bead names as deliberate, plus the exporter and the
   # verify probe. Adding a GPU workload to one of these namespaces escapes the
   # check, same caveat as the base excluded set.
-  gpumem_excluded_namespaces = concat(local.excluded_namespaces, ["nvidia", "llama-cpp", "stremio", "ytdlp", "verify"])
+  gpumem_excluded_namespaces = concat(local.excluded_namespaces, ["nvidia", "llama-cpp", "stremio", "verify"])
+
+  # restart-group label values per priority group. Any other value, and no
+  # label, gives critical (ADR-0066).
+  user_facing_groups  = ["2-user-facing"]
+  nice_to_have_groups = ["3-nice-to-have"]
+
+  # One PriorityClass per restart group, a -gpu twin that wins only inside
+  # its group, ci for the woodpecker namespace and guest for Cloud's p-*
+  # namespaces. A GPU twin sits below the next group up, so a GPU pod never
+  # evicts a running pod of a higher group (Viktor, 2026-12-27).
+  priority_classes = {
+    "critical-gpu"     = { value = 1050000, preempt = true, description = "GPU pods in restart group 1-critical." }
+    "critical"         = { value = 1000000, preempt = true, description = "Restart group 1-critical: networking, DNS, ingress, sign-in, secrets, databases, storage. Namespaces with no restart-group label." }
+    "user-facing-gpu"  = { value = 650000, preempt = true, description = "GPU pods in restart group 2-user-facing." }
+    "user-facing"      = { value = 600000, preempt = true, description = "Restart group 2-user-facing: apps people use every day." }
+    "ci"               = { value = 300000, preempt = true, description = "Every pod in the woodpecker namespace. Preempts only nice-to-have and guest pods." }
+    "nice-to-have-gpu" = { value = 150000, preempt = true, description = "GPU pods in restart group 3-nice-to-have. Preempts only non-GPU nice-to-have and guest pods." }
+    "nice-to-have"     = { value = 100000, preempt = false, description = "Restart group 3-nice-to-have. Never preempts." }
+    "guest"            = { value = 50000, preempt = false, description = "Cloud Project namespaces (p-*): invited users' apps. Never preempts." }
+  }
 }
 
 # -----------------------------------------------------------------------------
@@ -67,80 +72,15 @@ locals {
 # -----------------------------------------------------------------------------
 # Values stay well below system-cluster-critical (2,000,000,000)
 
-resource "kubernetes_priority_class" "tier_0_core" {
+resource "kubernetes_priority_class_v1" "group" {
+  for_each = local.priority_classes
   metadata {
-    name = "tier-0-core"
+    name = each.key
   }
-  value             = 1000000
+  value             = each.value.value
   global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "Critical infrastructure: ingress, DNS, VPN, auth, monitoring"
-}
-
-resource "kubernetes_priority_class" "tier_1_cluster" {
-  metadata {
-    name = "tier-1-cluster"
-  }
-  value             = 800000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "Cluster services: Redis, metrics, security"
-}
-
-resource "kubernetes_priority_class" "tier_2_gpu" {
-  metadata {
-    name = "tier-2-gpu"
-  }
-  value             = 600000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "GPU workloads: Immich, Ollama, Frigate"
-}
-
-resource "kubernetes_priority_class" "gpu_workload" {
-  metadata {
-    name = "gpu-workload"
-  }
-  value             = 1200000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "GPU-pinned workloads. Higher than all user tiers. Auto-injected by Kyverno on pods requesting nvidia.com/gpu."
-}
-
-# One class above gpu-workload, for GPU pods that win the card over the other
-# GPU tenants. Viktor, 2026-11-30: "TV is high priority on the GPU". Only the
-# tv Transcoder sets it. A pod that sets this class keeps it, because
-# inject-gpu-workload-priority skips it. When the gpumem budget on k8s-node1
-# is short, the scheduler evicts lower-priority pods to seat it. Normal tv
-# deploys fit without that, because the emulator sleeps first.
-resource "kubernetes_priority_class" "gpu_workload_first" {
-  metadata {
-    name = "gpu-workload-first"
-  }
-  value             = 1300000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "GPU pods that win the card over other GPU tenants (the tv Transcoder). Set explicitly; inject-gpu-workload-priority leaves it alone."
-}
-
-resource "kubernetes_priority_class" "tier_3_edge" {
-  metadata {
-    name = "tier-3-edge"
-  }
-  value             = 400000
-  global_default    = false
-  preemption_policy = "PreemptLowerPriority"
-  description       = "User-facing services: mail, file sync, dashboards"
-}
-
-resource "kubernetes_priority_class" "tier_4_aux" {
-  metadata {
-    name = "tier-4-aux"
-  }
-  value             = 200000
-  global_default    = false
-  preemption_policy = "Never"
-  description       = "Optional services: blogs, tools, experiments. Will not preempt other aux services."
+  preemption_policy = each.value.preempt ? "PreemptLowerPriority" : "Never"
+  description       = each.value.description
 }
 
 # -----------------------------------------------------------------------------
@@ -269,18 +209,31 @@ removed {
 # -----------------------------------------------------------------------------
 # Layer 4: PriorityClassName Injection (Kyverno Mutate)
 # -----------------------------------------------------------------------------
-# Automatically sets priorityClassName on Pods based on their namespace's tier label.
-# Skips pods that already have a priorityClassName set.
-# Uses namespaceSelector instead of API calls — no round-trip to the API server.
+# Sets priorityClassName on pods from their namespace's restart-group label,
+# with the -gpu twin for a pod that requests a GPU. Skips pods that already
+# set a class. Replaced inject-priority-class-from-tier and
+# inject-gpu-workload-priority on 2026-12-27: the namespace tier no longer
+# sets priority.
 
-resource "kubectl_manifest" "mutate_priority_from_tier" {
-  yaml_body = templatefile("${path.module}/policies/inject-priority-class-from-tier.yaml", { tiers = jsonencode(local.governance_tiers), exclude = jsonencode(local.excluded_namespaces), gpu_exclude = jsonencode(local.gpu_priority_excluded_namespaces) })
+resource "kubectl_manifest" "mutate_priority_from_restart_group" {
+  yaml_body = templatefile("${path.module}/policies/inject-priority-class-from-restart-group.yaml", {
+    exclude             = jsonencode(local.excluded_namespaces)
+    user_facing_groups  = jsonencode(local.user_facing_groups)
+    nice_to_have_groups = jsonencode(local.nice_to_have_groups)
+  })
+  depends_on = [kubernetes_priority_class_v1.group]
+}
 
-  # Kind changed from the kyverno.io ClusterPolicy types: create the CEL
-  # policy before deleting the old one, so admission is never uncovered.
-  lifecycle {
-    create_before_destroy = true
-  }
+# Step 6 of docs/plans/2026-12-27-priority-follows-restart-group.md: refuse a
+# pod or template that names another class than its restart group's. Added
+# after a sweep found no live pod or template that differs (2026-12-27).
+resource "kubectl_manifest" "validate_priority_of_restart_group" {
+  yaml_body = templatefile("${path.module}/policies/require-priority-class-of-restart-group.yaml", {
+    exclude             = jsonencode(local.excluded_namespaces)
+    user_facing_groups  = jsonencode(local.user_facing_groups)
+    nice_to_have_groups = jsonencode(local.nice_to_have_groups)
+  })
+  depends_on = [kubectl_manifest.mutate_priority_from_restart_group]
 }
 
 
@@ -291,24 +244,6 @@ resource "kubectl_manifest" "mutate_priority_from_tier" {
 # resolution (e.g. "redis.redis" has 1 dot, so it still expands).
 resource "kubectl_manifest" "mutate_ndots" {
   yaml_body = templatefile("${path.module}/policies/inject-ndots.yaml", { exclude = jsonencode(local.excluded_namespaces) })
-
-  # Kind changed from the kyverno.io ClusterPolicy types: create the CEL
-  # policy before deleting the old one, so admission is never uncovered.
-  lifecycle {
-    create_before_destroy = true
-  }
-}
-
-# -----------------------------------------------------------------------------
-# Layer 5: GPU Workload Priority Override (Kyverno Mutate)
-# -----------------------------------------------------------------------------
-# Overrides the tier-based priorityClassName with gpu-workload for pods that
-# actually request nvidia.com/gpu resources. This ensures GPU pods can preempt
-# non-GPU pods on the GPU node, regardless of namespace tier.
-# Runs after Layer 4 (tier injection), so it overrides the tier-based priority.
-
-resource "kubectl_manifest" "mutate_gpu_priority" {
-  yaml_body = templatefile("${path.module}/policies/inject-gpu-workload-priority.yaml", { gpu_exclude = jsonencode(local.gpu_priority_excluded_namespaces) })
 
   # Kind changed from the kyverno.io ClusterPolicy types: create the CEL
   # policy before deleting the old one, so admission is never uncovered.
@@ -440,7 +375,7 @@ resource "kubectl_manifest" "mutate_strip_cpu_limits" {
 # so they pass. See
 # docs/plans/2026-08-31-gpu-vram-admission-and-oom-observability.md.
 #
-# The deliberately seatless tenants (llama-swap, stremio, yt-highlights) are
+# The deliberately seatless tenants (llama-swap, stremio) are
 # excluded by namespace rather than given seats, which is the disposition the
 # bead asked for. Their reasons are on local.gpumem_excluded_namespaces.
 resource "kubectl_manifest" "validate_gpumem_declared" {

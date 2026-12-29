@@ -45,7 +45,8 @@ resource "kubernetes_namespace" "trading-bot" {
   metadata {
     name = "trading-bot"
     labels = {
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "3-nice-to-have"
     }
   }
 }
@@ -434,6 +435,7 @@ resource "kubernetes_deployment" "trading-bot-frontend" {
     # CI_SETS_IMAGE: first-party images, deployed by their own CI
     # (scripts/first-party-deploy.sh sets dashboard and api-gateway).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -676,13 +678,17 @@ resource "kubernetes_deployment" "trading-bot-workers" {
               name = "trading-bot-db-creds"
             }
           }
+          # yt-dlp and ffmpeg run inside this container next to the ~130 MiB
+          # watcher. At a 256Mi limit they re-read their own files from the node
+          # disk for hours (912 reads/s on 2026-12-23). The request stays low:
+          # the extra room is used for a minute or two per new video.
           resources {
             requests = {
               cpu    = "10m"
               memory = "128Mi"
             }
             limits = {
-              memory = "256Mi"
+              memory = "1Gi"
             }
           }
         }
@@ -816,6 +822,7 @@ resource "kubernetes_deployment" "trading-bot-workers" {
     # CI_SETS_IMAGE: first-party images, deployed by their own CI
     # (scripts/first-party-deploy.sh sets all 6 worker containers).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that

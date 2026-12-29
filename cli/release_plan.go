@@ -32,12 +32,13 @@ type releaseSpec struct {
 	Signer         string // SHA-256 of the key every television accepts updates from
 	VersionFloor   int
 	TVPackage      string // the TV app's applicationId, sent as ?package= on the update endpoints
-	// The tv repo's path filter, copied from the android.yml step of
-	// .woodpecker/build.yml.
+	// The tv repo's path filter for android.yml, copied from its .ci-route.yml.
 	TVPaths []string
 
 	ServerImage string // the TypeScript server image, tagged :<sha8>
-	// The path filter of the server-image.yml step of .woodpecker/build.yml.
+	// The paths a server image is built from: a change under them since the
+	// live tag needs a new image. tv's tests/test_build_filters.py checks
+	// that server/Dockerfile copies nothing from outside them.
 	ServerPaths       []string
 	ServerDeployments []string // the Deployments in Namespace that run ServerImage
 	// The one of them that holds a gpumem seat and rolls new pod first, so a

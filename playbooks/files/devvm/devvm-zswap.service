@@ -1,0 +1,35 @@
+# Managed by playbooks/devvm.yml. zswap on, at every boot (2026-12-28).
+#
+# Swap is a 14 GB file on the same HDD as everything else, and swap-in ran
+# 8.2 pages/s over the week to 2026-12-27, p99 231, peaks of 1,880 pages/s.
+# zswap keeps recently swapped pages compressed in RAM and writes to the swap
+# file only when its pool is full or a page goes cold, so most swap-ins and
+# swap-outs stop touching the disk
+# (docs/research/2026-12-27-devvm-disk/stack-and-schedule.md, "Memory and
+# swap"). The kernel builds zswap in but leaves it off (CONFIG_ZSWAP_DEFAULT_ON
+# unset) with lzo and zbud; zstd compresses better and zsmalloc packs pages
+# tighter. The pool may take up to 20% of RAM. A unit rather than the kernel
+# command line, so it applies without a reboot and the playbook keeps out of
+# grub. Ordered before swap.target, so pages go through zswap from boot.
+#
+# Rollback: echo N > /sys/module/zswap/parameters/enabled, then disable this
+# unit. Turning zswap off leaves its stored pages in place until they are read.
+[Unit]
+Description=Turn on zswap (compressed RAM in front of the swap file)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# zstd is a module here (CONFIG_CRYPTO_ZSTD=m), so it is loaded first and the
+# compressor write cannot fail on a module that is not there yet.
+ExecStart=/usr/sbin/modprobe zstd
+ExecStart=/bin/sh -c 'echo zstd > /sys/module/zswap/parameters/compressor'
+ExecStart=/bin/sh -c 'echo zsmalloc > /sys/module/zswap/parameters/zpool'
+ExecStart=/bin/sh -c 'echo 20 > /sys/module/zswap/parameters/max_pool_percent'
+ExecStart=/bin/sh -c 'echo Y > /sys/module/zswap/parameters/enabled'
+
+[Install]
+WantedBy=swap.target

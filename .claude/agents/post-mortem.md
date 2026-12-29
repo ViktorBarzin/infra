@@ -16,6 +16,7 @@ Coordinate a 4-stage pipeline where each stage is a separate agent with its own 
 - **Infra repo**: `/home/wizard/code/infra`
 - **Post-mortems archive**: `/home/wizard/code/infra/docs/post-mortems/`
 - **Known issues**: `/home/wizard/code/infra/docs/agents/known-issues.md (section "Expected alerts to suppress")`
+- **Blast radius**: `homelab edges --dependents <service> --hops 2` lists the Services that depend on an affected one. Use it to scope the impact and pass its output to the specialists.
 
 ## NEVER Do
 

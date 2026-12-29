@@ -88,6 +88,25 @@ server:
     # and the agent drops its Next()/lease streams. 5s leaves margin for
     # network jitter.
     WOODPECKER_KEEPALIVE_MIN_TIME: "5s"
+    # Step logs live in files on the pod's scratch volume, not in Postgres
+    # (2026-12-27, docs/plans/2026-12-27-postgres-wal-reduction.md). In the
+    # database they were about 9% of the CNPG cluster's WAL and a 2.9 GB table
+    # copied by every backup, for logs that are only read for recent failures.
+    # The volume is an emptyDir: no backup, and a server pod that moves or is
+    # recreated starts with no logs. Pipelines and their status stay in
+    # Postgres; woodpecker-log-purge still deletes pipelines after 30 days,
+    # which deletes their log files.
+    WOODPECKER_LOG_STORE: "file"
+    WOODPECKER_LOG_STORE_FILE_PATH: "/woodpecker-logs"
+  # 30 days of logs were 684 MB of text in Postgres; a full limit evicts
+  # the pod, so 6Gi leaves room for a burst of CI runs.
+  extraVolumes:
+    - name: logs
+      emptyDir:
+        sizeLimit: 6Gi
+  extraVolumeMounts:
+    - name: logs
+      mountPath: /woodpecker-logs
   service:
     type: ClusterIP
     port: 80
@@ -112,12 +131,17 @@ agent:
     WOODPECKER_BACKEND: "kubernetes"
     # Chart 3.6.1 (woodpecker-ci/helm#480) made boolean defaults render, so 3.7.5
     # sets this to "true" unless overridden (3.5.1 rendered it empty, i.e. RWO).
-    # Step volumes land on local-path, whose nodePathMap provisioner refuses
-    # ReadWriteMany; with "true" every pipeline PVC would stay Pending.
+    # Step volumes are node-local folders that cannot be ReadWriteMany; with
+    # "true" every pipeline PVC would stay Pending.
     WOODPECKER_BACKEND_K8S_STORAGE_RWX: "false"
+    # The workspace of every workflow: a folder on the CI node that the node's
+    # provisioner pod makes and deletes itself (stacks/openebs-hostpath). Unset,
+    # the claim took the default class, local-path, which starts a helper pod
+    # to make each folder and another to delete it.
+    WOODPECKER_BACKEND_K8S_STORAGE_CLASS: "ci-scratch"
     WOODPECKER_BACKEND_K8S_NAMESPACE: "woodpecker"
     WOODPECKER_BACKEND_K8S_PULL_SECRET_NAMES: "registry-credentials"
-    # Step pods go to the two CI nodes only (main.tf local.ci_nodes).
+    # Step pods go to the CI nodes only (main.tf local.ci_nodes).
     WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR: '${ci_node_selector}'
     WOODPECKER_MAX_WORKFLOWS: "2"
     WOODPECKER_AGENT_SECRET:

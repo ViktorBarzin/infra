@@ -28,7 +28,7 @@ Two patterns for serving a folder of static files (HTML/CSS/JS/media):
 
 1. **Image-baked** (default for git-native content): bake files into an `nginx:*-alpine` image at build time, deploy like any owned app (CI builds + pushes, Woodpecker rolls out). Reference: `stacks/blog` (Hugo → nginx, `Website/Dockerfile`). Use when content lives in git and changes via commits.
 
-2. **NFS-backed** (for externally-authored / large / non-git content): a stock `nginx:1.28-alpine` Deployment mounts an `nfs_volume` PVC **read-only** at `/usr/share/nginx/html`; a tiny ConfigMap supplies `/etc/nginx/conf.d/default.conf` (just `root` + `index <entry>.html`). Files are dropped on `/srv/nfs/<site>` out-of-band (Nextcloud "PVE NFS Pool" or rsync) — no rebuild, auto-backed-up by `nfs-mirror`. Reference: `stacks/stem95su` (established 2026-06-07). Use when content is authored outside git (e.g. exported tools), is large (avoids git/image bloat), or a non-dev updates it. **The export subdir on the PVE host must exist before the pod mounts** — the `nfs_volume` module does NOT create it (see "Adding NFS Exports"; a subdir under the already-exported `/srv/nfs` needs no new `/etc/exports` line).
+2. **NFS-backed** (for externally-authored / large / non-git content): a stock `nginx:1.28-alpine` Deployment mounts an `nfs_volume` PVC **read-only** at `/usr/share/nginx/html`; a tiny ConfigMap supplies `/etc/nginx/conf.d/default.conf` (just `root` + `index <entry>.html`). Files are dropped on `/srv/nfs/<site>` out-of-band (Nextcloud "PVE NFS Pool" or rsync) — no rebuild, auto-backed-up by `nfs-mirror`. No stack uses it now: the reference, `stacks/stem95su` (2026-06-07), moved to Cloudflare Pages and was removed on 2026-12-28; read it with `git log --all -- stacks/stem95su/main.tf`. Use when content is authored outside git (e.g. exported tools), is large (avoids git/image bloat), or a non-dev updates it. **The export subdir on the PVE host must exist before the pod mounts** — the `nfs_volume` module does NOT create it (see "Adding NFS Exports"; a subdir under the already-exported `/srv/nfs` needs no new `/etc/exports` line).
 
 Both front with `ingress_factory` (`auth="none"` for open public content → CrowdSec + ai-bot-block still apply; or chain `anubis_instance` for a PoW gate, as `blog` does).
 
@@ -47,7 +47,7 @@ Rybbit analytics injection is GONE (2026-07-17). It was briefly folded into the 
 Key files: `modules/kubernetes/anubis_instance/`, `stacks/poison-fountain/`, `stacks/cloudflared/modules/cloudflared/worker_failover.js`, `stacks/traefik/modules/traefik/main.tf`
 
 ## Terragrunt Architecture
-- Root `terragrunt.hcl`: DRY providers, backend, variable loading, `generate "tiers"` block
+- Root `terragrunt.hcl`: provider pins (each stack declares only the providers its code uses, `scripts/stack-providers`), backend, variable loading, `generate "tiers"` block
 - Each stack: `stacks/<service>/main.tf`, state at `state/stacks/<service>/terraform.tfstate`
 - Platform modules: `stacks/platform/modules/<service>/`, shared: `modules/kubernetes/`
 - Run it through `scripts/tg` or `homelab tf`, never bare `terragrunt`. Syntax: `--non-interactive`, `run --all -- <command>` (not `run-all`)
@@ -87,7 +87,7 @@ Custom quotas: authentik, monitoring (opted out), nvidia (opted out), nextcloud,
 LimitRange opt-out: `resource-governance/custom-limitrange=true` + custom `kubernetes_limit_range` in stack.
 
 ### Other Policies
-- `inject-priority-class-from-tier` (CREATE only), `inject-ndots` (ndots:2), `sync-tier-label`
+- `inject-priority-class-from-restart-group` (CREATE only; `require-priority-class-of-restart-group` refuses any other class, ADR-0066), `inject-ndots` (ndots:2), `sync-tier-label`
 - `goldilocks-vpa-auto-mode`: VPA `off` globally — Terraform owns resources, Goldilocks observe-only
 - Security policies ALL Audit mode: `deny-privileged-containers`, `deny-host-namespaces`, `restrict-sys-admin`, `require-trusted-registries`
 

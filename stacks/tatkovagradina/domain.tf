@@ -36,7 +36,32 @@ locals {
     "(http.host in {${join(" ", [for h in local.com_hosts : "\"${h}\""])}}",
     "and not starts_with(http.request.uri.path, \"/_t/\")",
     "and (starts_with(http.request.uri.path, \"/img/\")",
-    "or not (http.cookie contains \"lang=en\" or http.cookie contains \"session_token\")))",
+    "or not http.cookie contains \"session_token\"))",
+  ])
+
+  # A device that chose English (the shop's lang=en cookie) opening a
+  # Bulgarian storefront page goes to the page's English address under /en
+  # (viktor/tatkovagradina specs/007-english lang.remembered-redirect). Only
+  # page addresses: no file extension, and none of the paths that are not
+  # pages. The redirect runs before the cache, so the Bulgarian pages stay
+  # shared and the shop never varies an answer on the cookie.
+  com_en_redirect_expression = join(" ", [
+    "(http.host eq \"tatkovagradina.com\"",
+    "and http.request.method in {\"GET\" \"HEAD\"}",
+    "and http.cookie contains \"lang=en\"",
+    "and http.request.uri.path.extension eq \"\"",
+    "and http.request.uri.path ne \"/en\"",
+    "and not starts_with(http.request.uri.path, \"/en/\")",
+    "and not starts_with(http.request.uri.path, \"/_\")",
+    "and not starts_with(http.request.uri.path, \"/api/\")",
+    "and not starts_with(http.request.uri.path, \"/img/\")",
+    "and not starts_with(http.request.uri.path, \"/assets/\")",
+    "and not starts_with(http.request.uri.path, \"/admin\")",
+    "and not starts_with(http.request.uri.path, \"/pending\")",
+    "and not starts_with(http.request.uri.path, \"/.well-known/\")",
+    "and not starts_with(http.request.uri.path, \"/cdn/\")",
+    "and http.request.uri.path ne \"/healthz\"",
+    "and http.request.uri.path ne \"/metrics\"",
   ])
 }
 
@@ -62,7 +87,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "com" {
     ingress = concat(
       [for h in local.com_hosts : {
         hostname = h
-        service  = local.serve_from_mx2 ? "http://127.0.0.1:3000" : "https://traefik.traefik.svc.cluster.local:443" # standby.tf
+        service  = "https://traefik.traefik.svc.cluster.local:443"
         origin_request = {
           no_tls_verify = true
           # cloudflared's own defaults, spelled out as in stacks/cloudflared:
@@ -92,15 +117,8 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "com" {
   depends_on = [cloudflare_zero_trust_tunnel_cloudflared.com]
 }
 
-resource "kubernetes_secret_v1" "com_tunnel_token" {
-  metadata {
-    name      = "tatkovagradina-tunnel"
-    namespace = module.app.namespace
-  }
-  data = {
-    TUNNEL_TOKEN = data.cloudflare_zero_trust_tunnel_cloudflared_token.com.token
-  }
-}
+# The token reaches cloudflared through Vault and the ExternalSecret
+# tatkovagradina-tunnel (provider-secrets.tf).
 
 # Two copies on different nodes, so a node drain does not take the shop down.
 resource "kubernetes_deployment_v1" "com_cloudflared" {
@@ -108,13 +126,13 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
     name      = "cloudflared"
     namespace = module.app.namespace
     # Kyverno sets tier from the namespace; keep it here so plans stay clean.
-    labels = { app = "cloudflared", tier = local.tiers.aux }
+    labels = { app = "cloudflared", tier = local.tiers.edge }
     annotations = {
       "reloader.stakater.com/search" = "true"
     }
   }
   spec {
-    replicas = local.serve_from_mx2 ? 0 : 2 # standby.tf
+    replicas = 2
     strategy {
       type = "RollingUpdate"
     }
@@ -144,7 +162,7 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
             name = "TUNNEL_TOKEN"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret_v1.com_tunnel_token.metadata[0].name
+                name = kubernetes_manifest.provider_secret["tunnel"].manifest.spec.target.name
                 key  = "TUNNEL_TOKEN"
               }
             }
@@ -174,7 +192,10 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno mutates dns_config with ndots=2.
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }
 
@@ -236,11 +257,13 @@ resource "cloudflare_zone_setting" "com_min_tls" {
 # minimum, 1800 s, and a custom SOA is not available on the Free plan (API
 # error 1003, 2026-12-18). So the switch runs at a quiet hour.
 
-# One address for the shop: www goes to the same path on the apex.
+# One address for the shop: www goes to the same path on the apex. Then a
+# device that chose English goes to the English address (local
+# com_en_redirect_expression): www first, so the English redirect sees the apex.
 resource "cloudflare_ruleset" "com_redirect" {
   zone_id     = local.com_zone_id
   name        = "tatkovagradina www to apex"
-  description = "www.tatkovagradina.com redirects to tatkovagradina.com. See infra stacks/tatkovagradina/domain.tf."
+  description = "www.tatkovagradina.com redirects to tatkovagradina.com, and a device that chose English to /en. See infra stacks/tatkovagradina/domain.tf."
   kind        = "zone"
   phase       = "http_request_dynamic_redirect"
   rules = [
@@ -260,6 +283,36 @@ resource "cloudflare_ruleset" "com_redirect" {
         }
       }
     },
+    {
+      ref         = "english_home"
+      description = "A device that chose English: the home page goes to /en"
+      expression  = "${local.com_en_redirect_expression} and http.request.uri.path eq \"/\")"
+      action      = "redirect"
+      enabled     = true
+      action_parameters = {
+        from_value = {
+          status_code           = 302
+          preserve_query_string = true
+          target_url            = { value = "https://tatkovagradina.com/en" }
+        }
+      }
+    },
+    {
+      ref         = "english_pages"
+      description = "A device that chose English: a Bulgarian page goes to the same page under /en"
+      expression  = "${local.com_en_redirect_expression} and http.request.uri.path ne \"/\")"
+      action      = "redirect"
+      enabled     = true
+      action_parameters = {
+        from_value = {
+          status_code           = 302
+          preserve_query_string = true
+          target_url = {
+            expression = "concat(\"https://tatkovagradina.com/en\", http.request.uri.path)"
+          }
+        }
+      }
+    },
   ]
 }
 
@@ -274,7 +327,7 @@ resource "cloudflare_ruleset" "com_cache" {
   rules = [
     {
       ref         = "tatkovagradina_cache_by_origin"
-      description = "Cache what the origin marks public; English and signed-in requests skip"
+      description = "Cache what the origin marks public; signed-in requests skip"
       expression  = local.com_cache_expression
       action      = "set_cache_settings"
       enabled     = true

@@ -245,8 +245,8 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
   are hard links and a generation costs only its changed files (~39 files,
   ~20 MB a day against a ~3,030-file, ~273 MB profile). Browser caches and
   re-downloadable component stores are excluded. The newest 14 generations
-  are kept. nfs-mirror copies the directory to sda and offsite with its hard
-  links (`docs/architecture/backup-dr.md`).
+  are kept. nfs-mirror copies the directory to sda, and from there it goes to the
+  Synology, with its hard links (`docs/architecture/backup-dr.md`).
 
 ## Auth + secrets
 
@@ -278,8 +278,19 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
     excludes both, so a label added there later does not open CDP to their
     other pods.
   - **TCP/8080** (neko UI + WS signaling): only the `traefik` namespace.
+  - **TCP/8090** (the phone layer's input helper, `/_input/`): only the
+    `traefik` namespace.
   - **TCP/8088** (snapshot-server): only the `traefik` namespace
     (bearer-token check happens in `snapshot_server.py`).
+- **`kubernetes_network_policy_v1.worker_ingress`** (`pool.tf`, since
+  2026-12-27, infra#225) selects every pool worker (`app=chrome-worker`: the
+  warm pod and the broker's bare burst pods). It admits TCP/9222 from the
+  `chrome-broker` pod and the `tv` namespace only, the two callers in the
+  Goldmane trail, and closes every other port, Xvfb's unauthenticated TCP
+  display (6099) included. Before it, any pod in the cluster could drive a
+  pooled Chrome. A new in-cluster pool caller needs a rule here as well as the
+  broker's `chrome-broker-ingress`. The devvm CLI's port-forward is not
+  subject to it.
 - **CDP port 9222** is internal-only (no ingress, no Cloudflare DNS).
 - **WebRTC media needs no ingress rule.** It relays through coturn over the
   allocation neko opens outbound, which is stateful return traffic.
@@ -298,6 +309,20 @@ which brings its own Xorg, openbox, PulseAudio and capture pipeline and launches
 real Google Chrome as its single app. The `google-chrome` variant — not
 `chromium` — because the proprietary H.264/AAC codecs are the reason this stack
 moved off bundled Chromium in the first place (see "Browser binary" above).
+
+**One neko setup with the proxy browsers.** Since 2026-12-26 this browser uses
+`modules/kubernetes/neko_web` (`neko.tf`), the same module as `stacks/proxy`:
+the shared neko settings, a capture pipeline that leaves the pointer out of the
+video (a computer shows neko's local cursor, a phone draws its own), the phone
+layer patched into neko's web client by the `neko-client` initContainer, the
+`input-helper` sidecar at `/_input/` (its own Ingress, same Authentik gate,
+token = neko's admin password, reads Chrome's DevTools on `127.0.0.1:9223`),
+and `Cache-Control: no-cache` on the page. On a phone the remote screen takes
+the phone's shape at 1.5 remote pixels per point, so an agent job running
+while Viktor watches on his phone sees a phone-sized window; the next computer
+that opens the page restores 1920x1080. The pipeline stays software x264 at
+30 fps (about 1.2 cores while someone watches). What each piece does:
+`modules/kubernetes/neko_web/README.md`.
 
 **Chrome's flags are ours, not upstream's.** neko launches the browser from a
 plain supervisord program file, so a ConfigMap mounted (subPath) over
@@ -341,7 +366,9 @@ Nothing long-lived needs rotating by hand.
 2026-11-08: Viktor and `svc-agent`; was `Chrome Users`, ADR-0023)
 plus neko's own admin password from Vault
 (`secret/chrome-service.neko_admin_password`). A bookmark with `?pwd=<value>`
-keeps it one click. The user-role password is a fresh random value generated per
+keeps it one click. The phone layer remembers the password from that link or
+the sign-in form on each device, so a tab reopened after a pod restart signs
+in again instead of showing neko's form. The user-role password is a fresh random value generated per
 pod start, which makes the view-only role unusable by design — the admin
 password is the only way in. Two gates rather than one because this browser holds
 every cookie logged in by hand.
@@ -549,8 +576,8 @@ worker one person used is never handed to another.
   (`stacks/authentik/forward-auth-apps.json`: `vbarzin@gmail.com` and his agents'
   `svc-agent`), so Home Server Admins membership no longer reaches them.
 - emo: the `emo-browser` ServiceAccount (still in `chrome-service`, where the
-  provisioner finds it) has cluster read-only and `pods/portforward` only in
-  `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
+  provisioner finds it) has cluster read-only, admin in his namespace `emo`
+  (`stacks/emo`), and `pods/portforward` only in `chrome-emo`. His hub's CDP admits only the broker and his own namespace.
 
 **Known limits.**
 
@@ -600,6 +627,16 @@ hand login in the view, the persistent profile PVC, the hourly `storage_state()`
 tripit's fare scrape, and any `--shared-context` write-back work. The **pool** is
 separate stateless workers.
 
+**Worker profile in memory (since 2026-12-29).** A worker's `/profile` (the
+throwaway `--user-data-dir`) is an emptyDir with `medium: Memory` and
+`sizeLimit: 1Gi`, in both `pool.tf` and `files/broker/worker_pod.json`. On the
+node disk, Chrome's `BrowserMetrics-*.pma` and cache writes cost 0.7-1.4
+writes/s on the HDD-backed worker disk (`docs/research/2026-12-29-r730-host-io/nodes.md`).
+A warm worker's profile is about 120 MiB. The tmpfs counts against the 4Gi
+container limit, which is also the namespace LimitRange maximum; the 3-day peak
+working set of a worker was 1.6 GiB, so 1Gi of profile plus the 512Mi `/dev/shm`
+still fit.
+
 **Broker** (`stacks/chrome-service/broker.tf`, `files/broker/broker.py`): a
 stdlib-Python service on the stock `playwright/python` image (broker.py +
 `worker_pod.json` + `cdp_cookies.py` + `screenshot.py` + FleetView `index.html`
@@ -627,10 +664,19 @@ orphans on 2026-12-11 tipped `WorkerPoolMemoryRequestsHigh`). When the apiserver
 (`create_failure`); a refusal for an exceeded namespace ResourceQuota (a hub's
 namespace full, e.g. `chrome-emo`) returns **503, retry shortly**, like "pool at
 capacity". Sending a DELETE on every refused retry once fired `K8sMassDelete`
-(2026-12-18). The broker's deletes of its own `chrome-worker-*` pods are excluded
-from that rule (K5 in `docs/runbooks/security-incident.md`). Both worker kinds set
-`priorityClassName: tier-4-aux` themselves, because Kyverno's tier injection fails
-open and `post-boot-reconcile` never recycles bare pods. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
+(2026-12-18). Every request gets an answer: when the Kubernetes API does not
+answer (an apiserver restart), any call answers **503** with the reason, and a
+broker fault answers 500 (`handler_failure`). Before 2026-12-27 the handler's
+exception closed the socket with no answer, which tv logged as `ECONNRESET`
+(infra#317). The namespace is in restart group 2-user-facing, so the broker
+and the workers run at class `user-facing` (ADR-0066). The broker is the one
+pod every tv lease goes through; at `tier-4-aux`, before 2026-12-27, the
+scheduler preempted it whenever memory got tight, leaving tv with refused
+connections until a replacement found room. The broker's deletes of its own `chrome-worker-*` pods are excluded
+from that rule (K5 in `docs/runbooks/security-incident.md`). Neither worker kind
+sets a priority class: Kyverno fills it from the restart group. Its injection
+fails open and `post-boot-reconcile` never recycles bare pods, so a bare worker
+created while Kyverno is down runs at priority 0 for its life. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
 always-ready standby, claimed by a session-label patch and returned to standby on
 release; no activeDeadlineSeconds — a stuck/wedged warm claim is deleted by the
 broker reaper (Deployment recreates it). **Selector gotcha:** the warm Deployment

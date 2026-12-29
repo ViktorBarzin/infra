@@ -547,6 +547,48 @@
       # keeps `--check` readable instead of ending on a red herring.
       when: not ansible_check_mode
 
+    # The unit itself comes from cloud-init (stacks/infra/main.tf); editing it
+    # there changes the VM's user data, so the retry lives in a drop-in here.
+    # The unit is a oneshot `docker compose up -d`, and compose fails when a
+    # backend it depends on is not yet healthy. After the 2026-12-23 host
+    # restart the backends took longer than that in the boot storm, the unit
+    # failed, and nginx and the UI stayed `Created`: the cluster's image mirror
+    # was down until someone started it by hand. systemd 255 allows
+    # Restart=on-failure on a oneshot, so it now retries every 30 s until the
+    # backends are healthy. Apply these three tasks alone with
+    # `--tags registry-unit`; the full run also needs every key in
+    # secret/registry-cache.
+    - name: The compose unit's drop-in directory
+      tags: [registry-unit]
+      ansible.builtin.file:
+        path: /etc/systemd/system/docker-compose-registry.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Retry the compose stack when it fails to start
+      tags: [registry-unit]
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/docker-compose-registry.service.d/retry.conf
+        content: |
+          [Unit]
+          StartLimitIntervalSec=0
+
+          [Service]
+          Restart=on-failure
+          RestartSec=30
+        owner: root
+        group: root
+        mode: "0644"
+      register: registry_unit_dropin
+
+    - name: Make systemd read the drop-in
+      tags: [registry-unit]
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: registry_unit_dropin is changed and not ansible_check_mode
+
     # ---- optional: reload compose ----------------------------------------
     # Off by default. This re-creates any container whose config changed, and the
     # whole cluster's image mirror goes with it for the duration.

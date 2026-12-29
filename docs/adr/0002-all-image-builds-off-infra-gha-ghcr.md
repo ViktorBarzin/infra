@@ -41,3 +41,7 @@ October 2026 used all 2,000 private minutes, and private builds and deploys stop
 - This is the only in-cluster build. It runs on one Woodpecker agent with one slot, because Docker-in-Docker IO lands on the sdc spindle that holds etcd. The Forgejo OOM and registry PVC reasons do not apply, because nothing pushes to Forgejo's registry.
 - infra and cloud-builder keep their GitHub push triggers, so the images that repair the cluster never depend on it.
 
+
+## Amendment 2026-12-27: realestate-crawler builds on immovika's minutes
+
+In-cluster builds wrote 284 GB to node disks from 12-13 to 12-27, 4 to 13 GB per build, and realestate-crawler wrote 140 GB of it because it forced in-cluster builds to spare the immovika org's minutes. immovika had used 43 of its 2,000 free minutes in December. Viktor decided the crawler builds on immovika's GitHub minutes. Root cause: ci-route's minutes gate read only ViktorBarzin's minutes for every repo, so a private repo of another owner had to force a target. The gate now reads the minutes of the repo's owner. Other repos keep the in-cluster fallback while ViktorBarzin's private minutes are out. ADR-0064 moves infra applies, not app builds, to an hourly schedule.

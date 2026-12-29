@@ -20,12 +20,12 @@ from dns_digest import (
     errors_worth_posting,
     feed_match,
     find_threats,
-    instance_of,
     is_fingerprint,
     logql_alternation,
     metrics_text,
     parse_error_line,
     parse_feed,
+    parse_instances,
     parse_query_line,
     parse_sofia_coverage,
     parse_sofia_lookups,
@@ -245,32 +245,37 @@ def test_find_threats_keeps_site_client_count_and_block_state():
 
 # --- Sofia query log -------------------------------------------------------
 
-def test_parse_sofia_lookups_from_psql_csv():
-    csv_text = ("192.168.1.144,pahtef.tech,2,t\n"
-                "192.168.1.8,\"weird,name.example\",5,f\n"
-                "10.10.0.1,,1,f\n")
-    assert parse_sofia_lookups(csv_text) == [
+def test_parse_sofia_lookups_from_clickhouse_tsv():
+    tsv = ("192.168.1.144\tpahtef.tech\t2\t1\n"
+           "::ffff:10.10.0.9\tweird\\tname.example\t5\t0\n"
+           "10.10.0.1\t\t1\t0\n")
+    assert parse_sofia_lookups(tsv) == [
         ("Sofia", "192.168.1.144", "pahtef.tech", 2, True),
-        ("Sofia", "192.168.1.8", "weird,name.example", 5, False),
+        ("Sofia", "::ffff:10.10.0.9", "weird\tname.example", 5, False),
     ]
 
 
-def test_instance_of_strips_the_pod_suffix():
-    assert instance_of("technitium-658c8944b9-lmd52") == "technitium"
-    assert instance_of("technitium-secondary-7b499c9b69-ld8cq") == "technitium-secondary"
-    assert instance_of("custom-name") == "custom-name"
+def test_parse_instances_reads_an_optional_start_per_instance():
+    since = dt.datetime(2026, 11, 4, 16, tzinfo=dt.timezone.utc)
+    agh = dt.datetime(2026, 12, 26, 11, tzinfo=dt.timezone.utc)
+    assert parse_instances("technitium,agh@2026-12-26T11:00:00Z", since) == [
+        ("technitium", since), ("agh", agh)]
+    assert parse_instances("agh@2026-10-01T00:00:00Z", since) == [("agh", since)]
+    assert parse_instances("a,,b", None) == [("a", None), ("b", None)]
 
 
 def test_coverage_gaps_names_each_quiet_instance_and_hour():
     h = [NOW - dt.timedelta(hours=i) for i in range(3, 0, -1)]  # 05:00, 06:00, 07:00
     counts = parse_sofia_coverage(
-        "technitium-658c8944b9-lmd52,2026-11-04 05:00:00+00,900\n"
-        "technitium-658c8944b9-lmd52,2026-11-04 06:00:00+00,800\n"
-        "technitium-658c8944b9-lmd52,2026-11-04 07:00:00+00,700\n"
-        "technitium-secondary-7b499c9b69-ld8cq,2026-11-04 05:00:00+00,10\n"
+        "technitium\t2026-11-04 05:00:00\t900\n"
+        "technitium\t2026-11-04 06:00:00\t800\n"
+        "technitium\t2026-11-04 07:00:00\t700\n"
+        "technitium-secondary\t2026-11-04 05:00:00\t10\n"
+        "agh\t2026-11-04 06:00:00\t5000\n"
+        "agh\t2026-11-04 07:00:00\t4000\n"
     )
-    gaps = coverage_gaps(counts, ["technitium", "technitium-secondary", "technitium-tertiary"], h)
-    assert gaps == {"technitium-secondary": h[1:], "technitium-tertiary": h}, gaps
+    gaps = coverage_gaps(counts, ["technitium", "technitium-secondary", "technitium-tertiary", "agh"], h)
+    assert gaps == {"technitium-secondary": h[1:], "technitium-tertiary": h, "agh": h[:1]}, gaps
 
 
 def test_coverage_gaps_ignore_hours_before_coverage_start():
@@ -359,9 +364,11 @@ def test_no_blocked_name_lists_any_more():
 # --- metrics ---------------------------------------------------------------
 
 def test_metrics_text_for_pushgateway():
-    text = metrics_text({"London": 2700, "Sofia": 900}, feed_entries=1814363, matches=1, now=NOW)
+    text = metrics_text({"London": 2700, "Sofia": 900, "Sofia household": 700},
+                        feed_entries=1814363, matches=1, now=NOW)
     assert 'dns_digest_names_checked{site="London"} 2700' in text, text
     assert 'dns_digest_names_checked{site="Sofia"} 900' in text, text
+    assert 'dns_digest_names_checked{site="Sofia household"} 700' in text, text
     assert "dns_digest_feed_entries 1814363" in text, text
     assert "dns_digest_threat_matches 1" in text, text
     assert "dns_digest_last_success %d" % int(NOW.timestamp()) in text, text

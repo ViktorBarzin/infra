@@ -6,10 +6,10 @@ import (
 	"fmt"
 )
 
-// mtAbort undoes a started window (spec 005 abort.undo). In reverse list
+// mtAbort undoes a started window (spec 005 abort.undo). In reverse start
 // order, an app that has not reached copy-db is undone; an app at or past it
 // runs end's per-app steps. Then end's window-wide steps run. The Sofia
-// connectors come back first, as in end, so no listed host waits on a twin
+// connectors come back first, as in end, so no moved host waits on a twin
 // that is going away.
 func mtAbort(ctx context.Context, env mtWindowEnv) error {
 	s, err := mtOpenSession(ctx, env)
@@ -28,12 +28,12 @@ func mtAbort(ctx context.Context, env mtWindowEnv) error {
 		return mtFinishTail(ctx, env)
 	}
 	fmt.Fprintf(env.Out, "Aborting the maintenance window opened at %s.\n", s.windowID())
-	if err := s.loadTwins(ctx, false); err != nil {
+	if err := s.loadTwins(ctx); err != nil {
 		return err
 	}
 	steps := []mtStep{s.connectorsBackStep()}
-	for i := len(s.list.Apps) - 1; i >= 0; i-- {
-		app := s.list.Apps[i]
+	for i := len(s.moved) - 1; i >= 0; i-- {
+		app := s.moved[i]
 		switch {
 		case s.reached(app.key(), "cleanup-app"):
 			// already back in Sofia
@@ -52,7 +52,8 @@ func mtAbort(ctx context.Context, env mtWindowEnv) error {
 }
 
 // undoAppStep reverses the steps before copy-db: Secret copies, the
-// suspended CronJobs and the scale-down. Sofia still holds the app's data.
+// suspended CronJobs, Sablier and the scale-down. Sofia still holds the
+// app's data.
 func (s *mtSession) undoAppStep(app mtApp) mtStep {
 	tw := s.twins[app.key()]
 	ns := app.Namespace
@@ -76,10 +77,18 @@ func (s *mtSession) undoAppStep(app mtApp) mtStep {
 					return false, err
 				}
 			}
+			for _, n := range mtDBSecretNames(tw) {
+				if gone, err := s.absent(ctx, ns, "secrets", n); err != nil || !gone {
+					return false, err
+				}
+			}
 			return s.sofiaBack(ctx, app)
 		},
 		Run: func(ctx context.Context) error {
 			if err := s.deleteAll(ctx, ns, "pods", jobPods()...); err != nil {
+				return err
+			}
+			if err := s.deleteAll(ctx, ns, "secrets", mtDBSecretNames(tw)...); err != nil {
 				return err
 			}
 			for _, c := range tw.SecretCopies {

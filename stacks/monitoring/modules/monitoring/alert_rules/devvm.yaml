@@ -1,0 +1,492 @@
+groups:
+  # The shared workstation VM. Session-loss alerting otherwise lives in the
+  # Loki ruler ("Claude Session Loss (devvm)"), because a pane can hit its own
+  # 6G cap while the box has 20 GiB free and 30s detection is not reachable
+  # from a 2-minute scrape. This group carries the one condition that IS
+  # box-wide and IS worth predicting.
+  # Design: docs/plans/2026-09-01-devvm-session-loss-alerting.md
+  - name: DevVM
+    rules:
+      - alert: DevvmDown
+        # The box being GONE, as opposed to squeezed. Until this rule the
+        # only thing that noticed was ScrapeTargetDown at for: 30m/warning,
+        # and before that nothing did: the 2026-06-11 QEMU stall ran ~90
+        # minutes before a human looked at the sidebar and counted.
+        #
+        # for: 5m, and the two minutes above 3m are bought deliberately.
+        # Calibrated on the 30 days to 2026-09-03: up{job="devvm"} hit 0 in
+        # 13 samples, and the longest contiguous run in any 10m window was
+        # 2. At a 2m scrape a 2-sample run keeps the rule true across
+        # evaluations spanning 4 minutes, so for: 3m WOULD have fired once
+        # on a blip that was not an outage. Requiring 3 consecutive failed
+        # scrapes never happened in those 30 days. It still catches the real
+        # thing: over 180 days the worst run was 6 samples.
+        #
+        # Cost of the choice: the alert speaks at roughly 6-8 minutes of
+        # real downtime instead of 4-6. Against ScrapeTargetDown's 30
+        # minutes and the 90 minutes a human took on 2026-06-11, that is
+        # cheap, and this is a critical that re-pings every 6h.
+        #
+        # `or on() vector(0)` mirrors NodeDown: if the target is dropped
+        # from the scrape config entirely the series vanishes and a bare
+        # up==0 can never fire. In that case the alert carries no job label
+        # and the ScrapeTargetDown inhibition below does not apply, which is
+        # fine, because ScrapeTargetDown cannot fire on an absent series
+        # either.
+        expr: (up{job="devvm"} or on() vector(0)) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "devvm is not being scraped — the shared workstation may be down"
+          description: "Every Claude session, T3 server and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
+      - alert: DevvmRootDiskFillingFast
+        # The devvm's root filesystem fills in bursts: on 2026-12-26 it
+        # went from 48 to 22 GB free in 6 hours of agent builds, and on
+        # 2026-11-30 it reached 0 bytes. NodeFilesystemFull speaks at 5%
+        # (17 GB here), which at that rate is about 4 hours from ENOSPC,
+        # and an empty disk stops Terminal Lobby, T3 and every session.
+        # This rule speaks on the trend instead: the last 2 hours,
+        # extended 4 hours ahead, reach zero.
+        #
+        # Backtested over the 60 days to 2026-12-26 at a 10m step: 15
+        # episodes of 10 minutes or more, all inside the real fill events
+        # of 11-16, 11-29 to 12-05, 12-08 and 12-23 to 12-24. It was true
+        # from 20:45 on 11-29, hours before the disk ran out on 11-30.
+        # for: 20m drops the 10-minute blips (11-18, 12-08, 12-10).
+        expr: predict_linear(node_filesystem_avail_bytes{job="devvm", mountpoint="/"}[2h], 4 * 3600) < 0
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm / will be full within 4 hours at the rate of the last 2 hours"
+          description: "An empty root disk stops Terminal Lobby, T3 and every Claude session. Find the writer: homelab metrics query 'topk(5, increase(cgroup_io_write_ios_total{job=\"devvm\"}[2h]))'. Usual causes are Docker images, volumes and build caches from agent builds, and per-user tool caches. devvm-cleanup (playbooks/files/devvm/devvm-cleanup) runs daily at 04:00 and can be started at once with sudo systemctl start devvm-cleanup.service. Runbook: docs/architecture/devvm-io-guard.md warns against du over / or /home while the disk is busy."
+      - alert: DevvmMemoryPressure
+        # earlyoom SIGTERMs at 5% available and SIGKILLs at 3% (-m 5,3), and
+        # when it fires on this box it takes claude processes: the 2026-08-16
+        # event killed 14 of wizard's and 7 of emo's in two minutes. 8% is the
+        # band between "unusual" and "earlyoom acts": measured over the 30 days
+        # to 2026-09-01, MemAvailable p1 was 11.8%, p10 15.9%, p50 27.0%, so
+        # this is below the 1st percentile and should be rare rather than
+        # standing.
+        #
+        # It does NOT predict a per-pane cap kill, which is the more common
+        # loss and is independent of box memory. ClaudeOOMKilled in the Loki
+        # ruler reports that one after the fact.
+        #
+        # for: 10m is 5 samples at the global 2m scrape interval.
+        expr: (node_memory_MemAvailable_bytes{instance="devvm"} / node_memory_MemTotal_bytes{instance="devvm"}) < 0.08
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm has {{ $value | humanizePercentage }} memory available — earlyoom kills claude processes at 5%"
+          description: "Close a few sessions or stop a heavy build while there is still room. Each Claude session costs ~659 MB all-in (467 MB the process plus ~192 MB of per-session MCP servers), so three bought back ~2 GB when measured 2026-08-24. Largest panes right now: homelab metrics query 'topk(5, tl_pane_memory_bytes)'. If sessions have already been lost, ClaudeSessionDied and ClaudeOOMKilled will have fired alongside this."
+      - alert: DevvmSwapThrashing
+        # Added 2026-09-02 with the change that made this reachable: the user
+        # slices went from MemorySwapMax=0 to a bounded 4G, so a session can
+        # page out instead of being killed. The failure that setting guarded
+        # against is thrash — on 2026-06-22 a user runaway swap-thrashed the
+        # throttled virtual disk into an I/O storm and the box was hard-killed.
+        #
+        # Nothing else catches it. earlyoom watches global MemAvailable and
+        # ignores swap by design (-s 100,100); systemd-oomd is inert for
+        # cgroups holding anon memory. Per-cgroup thrash with healthy global
+        # RAM is invisible to both.
+        #
+        # BOTH directions, each above 500, sustained 15m — not their sum.
+        # This took three passes to get right and the first two are worth
+        # recording, because each was wrong in a different way.
+        #
+        # It began at "sum > 2000", reasoning above the 30-day peak of 1392.
+        # That is the right question for a noise floor and the wrong one for a
+        # trigger: this disk cannot reach 2000. Asking a user slice to reclaim
+        # 512 MB on 2026-09-02 took over 120 seconds, about 1100 pages/s. A
+        # sustained thrash plateaus at whatever the spindle can do, so the
+        # alert would have sat unfirable while the box wedged.
+        #
+        # Lowering it to "sum > 800" then fired on healthy behaviour. Right
+        # after the user slices gained swap, the kernel began parking cold
+        # session pages it had previously been forbidden to touch: measured
+        # page-out 1001/s against page-in 49/s, a ratio of 0.05, while
+        # MemAvailable ROSE from 7.0 to 7.6 GiB and io stall sat at 24%,
+        # below its 29% p95. That is a one-way migration and exactly what the
+        # change was for, and it would have paged someone for hours.
+        #
+        # So the signal is page-IN, gated on page-out. Eviction alone is
+        # progress; needing back what you just evicted is thrash. Requiring
+        # both above 500 for 15m clears a migration (out-only), clears a
+        # session waking up after being paged out (a brief in-spike), and
+        # still sits ~6x the 30-day page-out p99 of 85 on a box that is
+        # normally at zero. The disk is seek-bound and shared, measured 95%
+        # busy at 0.19 MB/s of writes (bead code-oflt, open).
+        expr: rate(node_vmstat_pswpin{instance="devvm"}[5m]) > 500 and rate(node_vmstat_pswpout{instance="devvm"}[5m]) > 500
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm is swap-thrashing — paging {{ $value | printf \"%.0f\" }} pages/s back IN while still evicting, the 2026-06-22 hard-kill shape"
+          description: "Pages are coming back in as fast as they leave, which is churn rather than the one-way eviction that freeing RAM looks like. Normal on this box is 0. Find the source: for d in /sys/fs/cgroup/user.slice/user-*.slice; do echo $d $(cat $d/memory.swap.current); done. A user sitting at their 4G MemorySwapMax ceiling is the likely one. To stop it while investigating, systemctl set-property user-<uid>.slice MemorySwapMax=0 puts that user back to cap-and-kill. The reason paging hurts here at all is the shared seek-bound spindle; bead code-oflt moves devvm's disk to SSD and is still open."
+      # ---- the fairness controls, and whether they are actually in force ----
+      # Added 2026-09-12 with the multi-user fairness work
+      # (docs/plans/2026-09-12-devvm-multiuser-fairness.md). Every rule here
+      # answers the same question: is a control we believe in still doing
+      # anything? None of them measures how loaded the box is. The load
+      # alerts above already do that.
+      #
+      # They exist because of a measured failure. The per-pane 6 GiB memory
+      # cap was inert from 2026-09-02 to 2026-09-12 after a commit deleted
+      # the [Scope] header from its drop-in, and nothing noticed for ten
+      # days. An ansible --check run was a clean no-op throughout, because
+      # the box matched the template and the template was what was wrong.
+      # A control that fails silently is worse than no control, because it
+      # is still in the runbook.
+      - alert: DevvmPaneCapInert
+        # tl-session-watch has exported this all along. Backtested over 14
+        # days: min(tl_pane_memory_max_bytes) read 0 on every sample from
+        # 09-06 through the morning of 09-12, and 6.44e9 after the repair.
+        # This rule would have fired on day one of the regression. Nothing
+        # was watching the series, which is the whole lesson.
+        #
+        # 0 rather than a threshold: the exporter writes 0 for an uncapped
+        # scope, so this is "the cap is absent", not "the cap is small".
+        # for: 30m clears a pane created between the drop-in landing and the
+        # user manager reloading.
+        #
+        # Only panes that are using memory count. A dead pane (its process
+        # exited and tmux kept the pane) has no process and no cgroup, so
+        # the exporter reports its cap as 0 too, and on 2026-09-27 one dead
+        # pane had kept this firing for 156 hours. A live pane always uses
+        # some memory, so a cap that really went missing still trips it:
+        # the 21-day backtest keeps all six 09-06 to 09-12 regression
+        # episodes and drops only the two dead-pane ones since 09-19.
+        expr: |
+          count(
+            (tl_pane_memory_max_bytes{instance="devvm"} == 0)
+            and on(user, session)
+            (tl_pane_memory_bytes{instance="devvm"} > 0)
+          ) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm per-pane memory cap is not in force — at least one tmux pane is uncapped"
+          description: "The 6 GiB per-pane cap is the guard meant to fire first, so a runaway build dies inside its own pane instead of taking the user's whole slice to its 24 GiB ceiling. With it absent, earlyoom becomes the only net and it picks by raw RSS across the box. Check the drop-in has a [Scope] section and a MemoryMax line: cat /etc/systemd/user/scope.d/50-devvm-pane-cap.conf. Then check it took effect rather than just existing, because those differ: systemctl --machine=wizard@.host --user show <scope> -p MemoryMax. A system daemon-reload does not reach user managers; the drop-in needs a per-user reload to reach panes that already exist."
+      - alert: DevvmMemoryFloorInert
+        # The parent is the one that matters. cgroup v2 hands protection
+        # downwards, so user.slice at 0 pins every per-user floor to an
+        # effective 0 no matter what the per-user drop-in declares. That is
+        # exactly the state the box was in between the first apply attempt
+        # and the fix in d87e6377, with every file correct on disk.
+        expr: devvm_slice_memory_low_bytes{slice="user.slice"} == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm per-user memory floors are not in force — user.slice has no protection to hand down"
+          description: "Reclaim is no longer preferring whoever is over their share, so one user's build can evict another user's idle session and that session then faults its working set back off a 7200rpm spindle. That is the failure emo reported on 2026-09-12, measured at io.pressure 73.93 against cpu.pressure 0.00 in his slice. Check what is live rather than what is on disk: cat /sys/fs/cgroup/user.slice/memory.low. Expect 17G. The drop-in is /etc/systemd/system/user.slice.d/50-devvm-user-slice-floor.conf and it needs systemctl daemon-reload to take effect."
+      - alert: DevvmFairnessGuardStale
+        # Staleness rather than unit failure, because the failure mode that
+        # matters is "stopped running" however it happened: a masked timer,
+        # a syntax error, a hung run. The timer fires every 5 minutes, so
+        # 30 minutes is six missed runs.
+        expr: time() - devvm_fairness_last_run_timestamp_seconds{instance="devvm"} > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm fairness guard has not run for {{ $value | humanizeDuration }}"
+          description: "devvm-pane-swap-guard.timer runs every 5 minutes and does two jobs: it keeps recently used tmux panes out of swap, and it is the only thing exporting the per-slice floor, pressure and swap-failure metrics the other rules in this group depend on. While it is stale those metrics are frozen, so absence of an alert stops meaning anything. Check it: systemctl status devvm-pane-swap-guard.timer and journalctl -u devvm-pane-swap-guard.service -n 20. Run it by hand with DEVVM_PANE_GUARD_DRY_RUN=1 to see what it would do without writing."
+      - alert: DevvmIOStalled
+        # The alert that was missing on 2026-09-12, when emo could not use
+        # his sessions for about three hours and nothing fired. The only
+        # devvm alerts that went off that day were ClaudeSessionDied and one
+        # PaneNearMemoryCap, both of which report a session that has already
+        # died. DevvmMemoryPressure, DevvmSwapThrashing and DevvmDown all
+        # stayed silent, because none of them looks at IO.
+        #
+        # `full` rather than `some`: full means every runnable task was
+        # blocked on IO at once, which is the state a person describes as
+        # the box being unusable. `some` is true whenever anything waits and
+        # is far too common to page on.
+        #
+        # LOWERED 0.70/15m -> 0.60/10m on 2026-09-12, after 0.70 let a real
+        # episode through: the guest sat at 100% disk utilisation at 19:19
+        # while io full read 67.3%, just under the line, and nothing fired.
+        #
+        # Backtested over 14 days, episodes per week by threshold and for:
+        #
+        #             for:5m   for:10m  for:15m
+        #   th=0.50     8.5      7.0      4.5
+        #   th=0.60     5.0      4.0      3.0
+        #   th=0.70     2.0      1.5      1.0
+        #
+        # 0.60/10m is ~4 a week on that window, and the window still
+        # contains the 120-IOPS cap that caused most episodes, so the real
+        # rate should be lower. Re-derive after a week at the new cap
+        # rather than guessing a second time.
+        #
+        # NOT utilisation, deliberately, and this is the part worth keeping.
+        # Guest dm-0 utilisation over the same 14 days: p50 3.1%, p75 15.2%,
+        # p90 96.3%. The disk sits above 90% for 38.3 hours a fortnight,
+        # about 2.7 hours a day. Saturation is NORMAL here, so an alert on
+        # utilisation fires constantly and teaches everyone to ignore it.
+        # PSI stall asks whether the saturation is actually hurting anyone,
+        # which is the only version of the question worth paging on.
+        #
+        # SHORTENED 10m/10m -> 2m/2m on 2026-09-13, because the rule only
+        # described episodes that had already lasted about twenty minutes.
+        # Viktor asked for the shorter freezes to alert too. The threshold
+        # is unchanged at 0.60 and still sits between p95 (0.52) and p99
+        # (0.78) measured over the 7 days to 2026-09-13; what changed is
+        # how long the box has to stay there.
+        #
+        # The 2m rate window depends on the 30s scrape pinned on the devvm
+        # job above. At the old 2m scrape a [2m] window holds one sample
+        # and evaluates to nothing, so the two changes only work together.
+        #
+        # Backtested over the 7 days to 2026-09-13, episodes per week
+        # (an episode is one Slack pair under alert-on-change):
+        #
+        #   [10m] rate, 0.60, for 10m   11   the rule as it stood
+        #   [5m]  rate, 0.60, for 2m    35   same change, no keep_firing_for
+        #   ... with keep_firing_for 5m 28
+        #   ... with keep_firing_for 10m 21
+        #   ... with keep_firing_for 15m 19   chosen
+        #   ... with keep_firing_for 20m 16
+        #
+        # [5m] is the finest window backtestable against 2m-scraped data,
+        # so those counts are a floor: once 30s sampling sharpens the peaks
+        # the real rate will be somewhat higher. Re-derive after a week
+        # rather than assuming this held.
+        #
+        # keep_firing_for carries most of the value here. Without it this
+        # signal crosses 0.60 repeatedly inside one bad patch and each
+        # crossing costs a firing and a resolved message; 15m merges those
+        # into one episode and lands close to the old volume while still
+        # reacting in about four minutes instead of twenty.
+        #
+        # GATED ON A STARVED BYSTANDER since 2026-09-24. Box-wide io full
+        # only counts tasks that want to run, so one user's heavy IO job
+        # drives it to 70-80% while every idle shell on the box, that user's
+        # included, answers a keystroke normally. Viktor was told "every
+        # session on the box is frozen" at 07:34 that day while his terminal
+        # worked fine. Replaying the 7 days to 2026-09-24: all 4 episodes
+        # (09-18, 09-19, 09-20, 09-24) had wizard as the ONLY stalled user
+        # and no starved bystander, so all 4 were one user's own IO stalling
+        # his own slice; emo's slice read 0.00-0.10 during the 09-24 one.
+        # With the gate, 0 episodes in those 7 days.
+        #
+        # The gate is DevvmUserIOStarved's condition: some user stalled over
+        # 0.60 while issuing under 50 reads/s over 15m, i.e. waiting on disk
+        # without being the one using it. It keeps the case this rule was
+        # written for. The per-user exporter only started on 2026-09-13 so
+        # the 09-12 incident cannot be replayed, but between 09-13 and 09-16
+        # emo was a starved bystander in 8 two-minute samples, 5 of them
+        # while the box read over 0.60, which this rule now fires on. The
+        # [15m] window is required, not a choice: devvm_slice_io_rios_total
+        # only moves every few minutes, so a short rate reads zero.
+        expr: |
+          rate(node_pressure_io_stalled_seconds_total{job="devvm"}[2m]) > 0.60
+          and on()
+          count(
+            (devvm_slice_pressure_ratio{resource="io", user!=""} > 0.60)
+            and on(user)
+            (rate(devvm_slice_io_rios_total{user!=""}[15m]) < 50)
+          ) > 0
+        for: 2m
+        keep_firing_for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm is stalled on disk {{ $value | humanizePercentage }} of the time, and it is starving a user who is not causing it"
+          description: "This is what users report as the machine being unusable, and it is not a CPU problem: on 2026-09-12 the affected user's slice read cpu.pressure 0.00 against io.pressure 73.93. Find who is generating it: homelab metrics query 'devvm_slice_pressure_ratio{resource=\"io\"}' shows it per user slice. Check whether the cap or the device is the limit, and expect the device: the guest has hit 100% utilisation at only 201 reads/s against a 400 cap it reaches in 0.8% of 5-minute samples, so the old advice of raising the cap usually will not apply. Compare the two sides: guest node_disk_io_time_seconds_total{job=\"devvm\",device=\"dm-0\"} against the host dm-217 for the same window. Guest saturated while the host is not means the cap; both saturated means the spindle, and etcd shares it. Compare the two sides: guest read latency in node_disk_read_time_seconds_total{job=\"devvm\"} against the host's own sdc. If the guest is far slower than the host, the cap is the constraint rather than the spindle."
+      # DevvmIOSchedulerNotBFQ WAS HERE, and is deleted rather than
+      # inverted. BFQ went on sda on 2026-09-12 to make the cgroup IOWeight
+      # values do something, and was reverted the same evening because it
+      # measurably made the box slower. Four 60-second samples under live
+      # load, same workload within a pair:
+      #
+      #   bfq,        37 vitest:  read 135.66ms  write  59.55ms  27 blocked
+      #   mq-deadline, 2 vitest:  read  36.38ms  write  12.67ms  10 blocked
+      #   bfq,         2 vitest:  read  89.26ms  write 168.80ms  16 blocked
+      #   mq-deadline, 2->36:     read  26.74ms  write   3.87ms  10 blocked
+      #
+      # The controlled pair is the middle two: same load, 2.5x worse reads
+      # and 13x worse writes on BFQ. The last line is the clearest of all,
+      # mq-deadline under a rising load still beating BFQ under none.
+      #
+      # Why: slice_idle=8ms makes BFQ wait for a process to submit more
+      # before servicing another queue. That is what buys desktop
+      # interactivity with a few processes, and it serialises a box running
+      # 47 Claude sessions and parallel test suites.
+      #
+      # CONSEQUENCE, recorded so it is not rediscovered: with mq-deadline,
+      # io.weight on the user slices is inert again. Per-user IO fairness
+      # does not exist on this box. blk-iocost is the way to get it back
+      # and needs a calibrated cost model, which nobody has measured yet.
+      - alert: DevvmUserIOStarved
+        # The gap DevvmIOStalled above cannot close. That rule watches the
+        # whole guest, so it fires when the box is stalled and says nothing
+        # about WHO is stalled or whose work caused it. On 2026-09-12 the
+        # per-slice numbers told a different story from the box-wide one:
+        # over 24h emo peaked at 0.921 io pressure against wizard's 0.807,
+        # while holding 2.6 GB to wizard's 22.0 and issuing a seventh of
+        # the reads. The quiet user was suffering more than the loud one,
+        # and nothing was watching for it.
+        #
+        # The conjunction is the whole point. A user stalled on IO while
+        # doing plenty of IO is a user running a build, which is fine and
+        # is most of wizard's day. A user stalled on IO while issuing
+        # almost none is being starved by somebody else, which is the
+        # fairness property this box is supposed to have. 50 reads/s is
+        # under a quarter of the ~200 riops share a user gets when two are
+        # active, so it reads as "not my doing" with room to spare.
+        #
+        # CALIBRATION IS THIN AND THAT IS STATED ON PURPOSE. The per-slice
+        # metric started 2026-09-12, so this was derived from ~100 samples
+        # over roughly 8 hours, not the 14 days behind DevvmIOStalled:
+        #
+        #              for:10m  for:15m       p50     p90     p95
+        #   th=0.40  w 7 / e 3  w 4 / e 2
+        #   th=0.60  w 3 / e 2  w 2 / e 2   w .308  w .856  w .881
+        #   th=0.80  w 2 / e 1  w 1 / e 1   e .031  e .487  e .921
+        #
+        # 0.60/15m before the conjunction is ~2 episodes each across that
+        # window; the read-rate gate is what should take wizard's own
+        # builds out of it. Re-derive after a week, the way the sdc rules
+        # above were set against measured p99s, and check first whether the
+        # gate is silencing real episodes as well as self-inflicted ones.
+        #
+        # `some` not `full` here, unlike DevvmIOStalled, because this is
+        # scoped to one user's slice already. Within a single slice full
+        # means every one of that user's ~1000 tasks was blocked at once,
+        # which is stricter than the question being asked.
+        expr: |
+          (devvm_slice_pressure_ratio{resource="io", user!=""} > 0.60)
+          and on(user)
+          (rate(devvm_slice_io_rios_total{user!=""}[15m]) < 50)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.user }} is stalled on disk {{ $value | humanizePercentage }} of the time while barely reading — someone else is using their share"
+          description: "This is the fairness guarantee failing rather than the box being busy, so do not treat it as ordinary load. Find who is spending the device: homelab metrics query 'topk(3, rate(devvm_slice_io_rios_total[15m]))'. Then check the reconciler actually divided it: devvm_io_active_users and devvm_io_share_riops should show one share per active user, and /sys/fs/cgroup/user.slice/user-*/io.max should carry those numbers. A share of 0 means it decided one person was alone. Its interval is the worst-case reaction time, so a burst shorter than that is expected to slip through and is not a bug in the split. If the reconciler did its job and a user is still starved, the contention is below the guest: check the host's sdc, which etcd and every other VM share."
+      - alert: DevvmSessionStoppedForDisk
+        # devvm-io-guard stage 3 (2026-12-12): it stopped a T3 thread that
+        # read most of the devvm's disk while the disk stayed saturated.
+        # The guard keeps each stop in this series for an hour; the event
+        # lane posts it once. Info, so the alert fixer leaves it alone.
+        expr: devvm_io_guard_session_stop
+        labels:
+          severity: info
+          lane: event
+        annotations:
+          summary: "devvm-io-guard stopped {{ $labels.user }}'s T3 thread \"{{ $labels.title }}\" to free the disk"
+          description: "The thread read most of the devvm's disk while the disk was saturated, so the guard stopped it the way its stop button does. Nothing is lost: send it a message to resume it when the disk is quiet: {{ $labels.link }}. The guard's log line says how much it read: homelab logs query '{job=\"devvm-journal\", unit=\"devvm-io-guard.service\"} |= \"stop-session\"' --since 2h. Turn this off with devvm_io_guard_session_stop: 0 in playbooks/devvm.yml."
+      - alert: DevvmCredentialInvalid
+        # devvm-credential-expiry (playbooks/devvm.yml) looks each renewed
+        # token up in Vault every hour. 0 means the lookup failed: the
+        # token is dead, or Vault refused the devvm, which an agent
+        # session feels the same way (2026-12-23: a CrowdSec ban on the
+        # home WAN address cut the devvm off from Vault). 2h rides over
+        # one failed run.
+        expr: devvm_credential_valid{instance="devvm"} == 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm {{ $labels.user }}'s {{ $labels.credential }} does not authenticate"
+          description: "Agent sessions of {{ $labels.user }} on the devvm cannot use this credential. Check it as the user: vault token lookup (for vault_token), or with VAULT_TOKEN from ~/.config/claude-auth-sync/vault-token (for claude_auth_vault_token). A 403 HTML page or a bare 'Forbidden' is something in front of Vault: check cscli decisions list -i 176.12.22.76 in the crowdsec LAPI pod and that vault.viktorbarzin.me resolves to 10.0.20.203 on the devvm. A 'permission denied' JSON error is the token itself: docs/runbooks/vault-token-renew-devvm.md."
+      - alert: DevvmCredentialExpiringSoon
+        # Renewed tokens: vault-token-renew and claude-auth-sync renew
+        # 32-day periodic tokens daily and every 6h, so less than 29 days
+        # left means about three days of renewals have failed, with
+        # nearly a month still to fix it. The kube client certificate is
+        # not renewed on the devvm: kubeadm renews the cluster's copy at
+        # upgrades, so 30 days' notice leaves time to copy it over.
+        expr: |
+          (devvm_credential_expiry_timestamp_seconds{instance="devvm", credential=~".*vault_token"} - time() < 29 * 86400)
+          or
+          (devvm_credential_expiry_timestamp_seconds{instance="devvm", credential="kube_client_cert"} - time() < 30 * 86400)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm {{ $labels.user }}'s {{ $labels.credential }} expires in {{ $value | humanizeDuration }}"
+          description: "For a Vault token this means its renewer is failing: read ~/.local/state/vault-token-renew.log (vault_token) or journalctl -u claude-auth-sync@{{ $labels.user }} (claude_auth_vault_token). For kube_client_cert, take a fresh admin.conf from the control plane into ~/.kube/config, then store it again: docs/runbooks/devvm-credentials.md, 'Add or refresh a credential'."
+      - alert: DevvmCredentialCheckStale
+        # The check runs hourly; 3h is two missed runs. Without it the two
+        # rules above go quiet instead of firing.
+        expr: time() - devvm_credential_check_last_run_timestamp_seconds{instance="devvm"} > 3 * 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm credential check has not run for {{ $value | humanizeDuration }}"
+          description: "While it is stale nothing watches the devvm tokens. Check systemctl status devvm-credential-expiry.timer and journalctl -u devvm-credential-expiry.service -n 20 on the devvm."
+      - alert: DevvmTmpEntryLarge
+        # /tmp is an 8G tmpfs, so a large entry there is RAM the page cache
+        # cannot use. On 2026-12-29 /tmp/node-compile-cache reached 3.2 GB
+        # in a day, unaged, while the disk sat at 96% IO pressure, and
+        # nothing said so. devvm-tmp-usage (ExecStartPost of the hourly
+        # tmpfiles-clean-tmp.service) writes each top-level entry of 100 MB
+        # or more after the sweep, so this sees what the aging rules missed.
+        # for: 2h is two sweeps that left it over 500 MB.
+        expr: devvm_tmp_entry_bytes{job="devvm"} > 500 * 1024 * 1024
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm {{ $labels.path }} holds {{ $value | humanize1024 }}B in /tmp"
+          description: "/tmp on the devvm is RAM (an 8G tmpfs), so {{ $labels.path }} takes memory from the page cache, and the hourly sweep did not age it. Find its owner (ls -la {{ $labels.path }}) and age it: tmp.conf ages /tmp at 25h, so an entry this large is either newer than that or read often; a cache that keeps growing gets its own shorter rule in playbooks/files/devvm/tmpfiles-build-caches.conf, then apply playbooks/devvm.yml."
+      - alert: DevvmTmpUsageStale
+        # The sweep runs hourly; 3h is two missed runs. absent() only while
+        # the box is up, so a down devvm stays DevvmDown's alert alone.
+        expr: |
+          (time() - devvm_tmp_entries_last_run_timestamp_seconds{job="devvm"}) > 3 * 3600
+          or (absent(devvm_tmp_entries_last_run_timestamp_seconds{job="devvm"}) and on() (up{job="devvm"} == 1))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm /tmp size metric has not been written in 3h"
+          description: "Without it DevvmTmpEntryLarge cannot fire, and the hourly /tmp sweep is likely failing too, since the metric is its ExecStartPost. Check on the devvm: systemctl status tmpfiles-clean-tmp.timer tmpfiles-clean-tmp.service; journalctl -u tmpfiles-clean-tmp.service -n 30."
+      # scripts/devvm-drift-check runs devvm.yml --check --diff from
+      # origin/master daily at 05:30 UTC (devvm-drift-check.timer) and pushes
+      # these gauges. Added 2026-12-29: an expired apt key had failed every
+      # run of the playbook and 7 landed tasks sat unapplied, unnoticed.
+      - alert: DevvmPlaybookDrift
+        expr: devvm_drift_changed_tasks{job="devvm-drift-check"} > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm no longer matches playbooks/devvm.yml ({{ $value | printf \"%.0f\" }} task(s) would change)"
+          description: "Either a playbook change landed and was not applied, or something on the box changed outside the playbook. Which tasks: journalctl -u devvm-drift-check -n 80 on the devvm, or homelab logs query '{job=\"devvm-journal\", unit=\"devvm-drift-check.service\"}' --since 48h. Fix: move an out-of-band change into the playbook and land it; then, from a fresh origin/master checkout, flock /tmp/devvm-playbook.lock ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff, then without --check."
+      - alert: DevvmPlaybookCheckFailing
+        expr: |
+          devvm_drift_failed_tasks{job="devvm-drift-check"} > 0
+          or devvm_drift_could_not_check{job="devvm-drift-check"} == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The daily devvm playbook check failed or could not run"
+          description: "A failed task stops the play, so every task after it is unchecked and an apply would stop there too (2026-12-29: an expired apt key). Which task and why: journalctl -u devvm-drift-check -n 80 on the devvm. Fix the task in playbooks/devvm.yml, land it and apply. Could-not-check means no PLAY RECAP (timeout, Vault, SSH) or another devvm.yml run held /tmp/devvm-playbook.lock for 20 min. Rerun: sudo systemctl start devvm-drift-check.service."
+      - alert: DevvmDriftCheckStale
+        expr: (time() - devvm_drift_last_run_timestamp_seconds{job="devvm-drift-check"}) > 36 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm playbook check last ran {{ $value | humanizeDuration }} ago (daily, threshold 36h)"
+          description: "A drift check that stops running hides the drift it exists to catch. Check on the devvm: systemctl status devvm-drift-check.timer devvm-drift-check.service."
+      - alert: DevvmDriftCheckNeverRun
+        expr: absent(devvm_drift_last_run_timestamp_seconds{job="devvm-drift-check"})
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm playbook check has never pushed metrics to the Pushgateway"
+          description: "Either devvm-drift-check.timer was never installed (apply playbooks/devvm.yml) or the Pushgateway lost its data. Run it once: sudo systemctl start devvm-drift-check.service on the devvm."

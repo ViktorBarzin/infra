@@ -1,5 +1,11 @@
 """Run: python3 -m unittest discover -s images/gha-runner"""
 
+import contextlib
+import io
+import os
+import stat
+import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,7 +25,9 @@ class FakeGitHub:
         if path.endswith("/jobs"):
             return {"jobs": [{"id": 70, "status": "queued", "labels": ["homelab"]}]}
         if path.endswith("/generate-jitconfig"):
-            return {"runner": {"name": body["name"]}, "encoded_jit_config": "x"}
+            return {"runner": {"id": 501, "name": body["name"]}, "encoded_jit_config": "x"}
+        if method == "DELETE" and "/actions/runners/" in path:
+            return None
         raise AssertionError(f"unexpected {method} {path}")
 
 
@@ -43,7 +51,11 @@ class WaitingJobs(unittest.TestCase):
 class RepoOwner(unittest.TestCase):
     def paths(self, repo):
         fake = FakeGitHub()
-        with mock.patch.object(gha_runner, "api", fake), mock.patch.object(gha_runner.subprocess, "call", return_value=0):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(gha_runner, "api", fake),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, "echo 'Running job: build'")),
+        ):
             jobs = gha_runner.fetch_runs_jobs(repo, "t")
             gha_runner.run_one_job(repo, "t")
         self.assertEqual(list(jobs), [7])
@@ -57,6 +69,125 @@ class RepoOwner(unittest.TestCase):
         paths = self.paths("immovika/realestate-crawler")
         self.assertIn("/repos/immovika/realestate-crawler/actions/runners/generate-jitconfig", paths)
         self.assertTrue(all(p.startswith("/repos/immovika/realestate-crawler/") for p in paths), paths)
+
+
+def fake_runner(directory, body):
+    """A run.sh in directory that runs body, standing in for the GitHub runner."""
+    script = os.path.join(directory, "run.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\necho 'Listening for Jobs'\n" + body + "\n")
+    os.chmod(script, os.stat(script).st_mode | stat.S_IEXEC)
+    return directory
+
+
+class NoJobAssigned(unittest.TestCase):
+    """With two builder slots, two gha-runner pipelines of one repo can each
+    register a runner for the same queued job. The runner that loses gets no
+    job and, left alone, holds its slot until the 60-minute pipeline timeout.
+    So a runner with no job after ASSIGN_SECONDS is stopped and deregistered."""
+
+    def run_with(self, body):
+        fake = FakeGitHub()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(gha_runner, "api", fake),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, body)),
+            mock.patch.object(gha_runner, "ASSIGN_SECONDS", 1),
+        ):
+            start = time.monotonic()
+            ran = gha_runner.run_one_job("infra-map", "t")
+            took = time.monotonic() - start
+        return ran, took, fake.calls
+
+    def test_a_runner_that_gets_no_job_is_stopped_and_deregistered(self):
+        ran, took, calls = self.run_with("sleep 30")
+        self.assertFalse(ran)
+        self.assertLess(took, 15)
+        self.assertIn(("DELETE", "/repos/ViktorBarzin/infra-map/actions/runners/501"), calls)
+
+    def test_a_runner_that_gets_a_job_runs_it_to_the_end(self):
+        ran, _, calls = self.run_with("echo 'Running job: build'; sleep 2; echo done")
+        self.assertTrue(ran)
+        self.assertNotIn("DELETE", [m for m, _ in calls])
+
+
+class RunnerLog(unittest.TestCase):
+    """The base image prints the runner's whole trace to stdout. Its INFO lines
+    were 10,272 of the 10,586 log lines of one tatkovagradina job (pipeline
+    8922), stored by Woodpecker for every job. WARN and ERR trace lines and the
+    runner's own console lines stay."""
+
+    LOG = "\n".join(
+        [
+            "echo '[RUNNER 2026-12-27 23:33:24Z INFO Listener] Listening'",
+            "echo '2026-12-27 23:33:26Z: Running job: build'",
+            # The job runs a while, as a real one does; a runner that exits
+            # before the assignment is read counts as no job.
+            "sleep 2",
+            "echo '[WORKER 2026-12-27 23:33:33Z INFO ActionManifestManagerLegacy]   \"type\": 2,'",
+            "echo '[WORKER 2026-12-27 23:33:33Z ERR  GitHubActionsService] GET request failed'",
+            "echo '[RUNNER 2026-12-27 23:36:25Z WARN GitHubActionsService] slow broker'",
+            "echo '2026-12-27 23:36:25Z: Job build completed with result: Succeeded'",
+        ]
+    )
+
+    def test_info_trace_is_dropped_and_the_rest_is_shown(self):
+        out = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(gha_runner, "api", FakeGitHub()),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, self.LOG)),
+            contextlib.redirect_stdout(out),
+        ):
+            ran = gha_runner.run_one_job("infra-map", "t")
+        self.assertTrue(ran)
+        shown = out.getvalue()
+        self.assertNotIn(" INFO ", shown)
+        for kept in ("Running job: build", "ERR  GitHubActionsService", "WARN GitHubActionsService", "result: Succeeded"):
+            self.assertIn(kept, shown)
+
+
+class WorkFolder(unittest.TestCase):
+    """The runner's work folder sits on the pipeline volume, not on the node
+    disk, and as a real path: a symlink to the volume broke actions/checkout,
+    whose credentials are scoped with includeIf gitdir: on the path the runner
+    uses (2026-12-26)."""
+
+    def registered_body(self, env):
+        bodies = []
+
+        def fake(method, path, token, body=None):
+            if path.endswith("/generate-jitconfig"):
+                bodies.append(body)
+                return {"runner": {"id": 1, "name": body["name"]}, "encoded_jit_config": "x"}
+            return None
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.dict(gha_runner.os.environ, env, clear=False),
+            mock.patch.object(gha_runner, "api", fake),
+            mock.patch.object(gha_runner, "RUNNER_DIR", fake_runner(d, "echo 'Running job: build'")),
+        ):
+            gha_runner.run_one_job("infra-map", "t")
+        return bodies[0]
+
+    def test_the_work_folder_comes_from_the_pipeline(self):
+        body = self.registered_body({"RUNNER_WORK_FOLDER": "/woodpecker/runner-work"})
+        self.assertEqual(body["work_folder"], "/woodpecker/runner-work")
+
+    def test_without_it_the_runner_keeps_its_default(self):
+        with mock.patch.dict(gha_runner.os.environ, {}, clear=False):
+            gha_runner.os.environ.pop("RUNNER_WORK_FOLDER", None)
+            body = self.registered_body({})
+        self.assertEqual(body["work_folder"], "_work")
+
+
+class IdleTail(unittest.TestCase):
+    """After its last job the pipeline used to wait 90s for another before
+    giving the builder slot back; a dependent job queues within seconds."""
+
+    def test_the_slot_is_given_back_within_half_a_minute(self):
+        self.assertLessEqual(gha_runner.IDLE_SECONDS + gha_runner.POLL_SECONDS, 30)
 
 
 class RunStatus(unittest.TestCase):
@@ -158,6 +289,7 @@ class StartWindow(unittest.TestCase):
         def run_one_job(repo, token):
             started.append(clock.now - 1000.0)
             clock.now += job_seconds
+            return True
 
         env = {"RUNNER_REPO": "immovika/realestate-crawler", "GITHUB_RUNNER_TOKEN": "t"}
         always_waiting = {7: [{"status": "queued", "labels": ["homelab"]}]}

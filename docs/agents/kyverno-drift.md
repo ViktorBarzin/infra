@@ -36,12 +36,13 @@ this rule's resource list, which is how they were overlooked.
 
 ### Other `ignore_changes` markers
 
-The canonical block for a new pod-owning resource is the `KYVERNO_LIFECYCLE_V1` line above, plus the Reloader line when Reloader watches the workload:
+The canonical block for a new Deployment, StatefulSet or DaemonSet is the `KYVERNO_LIFECYCLE_V1` line above and the `ROLLOUT_RESTART_LIFECYCLE_V1` line, plus the Reloader line when Reloader watches the workload:
 
 ```hcl
 lifecycle {
   ignore_changes = [
     spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+    spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
     spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
   ]
 }
@@ -55,6 +56,7 @@ New workloads need no Keel lines: nothing stamps `keel.sh/*` annotations since t
 |---|---|---|
 | `# KYVERNO_LIFECYCLE_V1` | `dns_config` | Kyverno injects pod DNS `ndots` config |
 | `# METALLB_LIFECYCLE_V1` | `metallb.io/ip-allocated-from-pool` (on **LoadBalancer Services**) | MetalLB's controller writes this onto the live Service once it allocates an IP; without the ignore every apply strips it and MetalLB re-adds it |
+| `# ROLLOUT_RESTART_LIFECYCLE_V1` | `kubectl.kubernetes.io/restartedAt` (pod template) | `kubectl rollout restart` stamps it, and so do `homelab k8s restart`, the Cloud drain handoff and any fleet-wide rolling restart. A rollout restart is a sanctioned runtime action, not a config change, so Terraform must not plan to strip the stamp: stripping it changes the pod template and rolls every pod a second time. Swept over every TF-managed Deployment, StatefulSet and DaemonSet after the ADR-0066 rolling restart of restart groups 2 and 3 left the stamp on 75 stacks and fired `DriftStacksMany` (75 drifted, up from 2). `stacks/claude-agent-service` is left out of the sweep because an apply there restarts the alert fixer |
 | `# RELOADER_LIFECYCLE_V1` | `reloader.stakater.com/last-reloaded-from` (pod template) | Stakater Reloader stamps this on the pod template when a watched Secret or ConfigMap rotates. Terraform manages a pod template's `annotations` map **even when the resource declares no `annotations` block** — it manages it as empty — so the stamp plans as a removal on **any** TF-managed workload Reloader watches, declared map or not, and Reloader re-adds it. Same provider behaviour as `metadata.labels` in the Kyverno row above. The declared-map test that `1fb7455d` asserts is disproved by its own contents: 4 of its 13 deployments declare no template annotations map and drifted anyway, as does `job-hunter`, the original precedent the convention is copied from |
 | `# LEGACY_TEMPLATE_ANNOTATIONS` | `keel.sh/update-time` (pod template) | Left by Keel's rollouts. Removed on 2026-10-19 and 2026-10-20; one no-op line remains in `stacks/tv/wt-tracker.tf`. Do not add it to new workloads |
 | `# CI_SETS_IMAGE` | `container[N].image` / `init_container[N].image` | A first-party image that the app's own CI sets with `kubectl set image` (`docs/architecture/ci-cd.md`). Without the ignore, `apply` puts the Terraform tag back |

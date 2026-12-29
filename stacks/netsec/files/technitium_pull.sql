@@ -10,7 +10,11 @@
 -- every run then reads the whole table (seen 2026-11-11: 8 GB per run).
 -- Codes as Technitium and its Grafana dashboard use them: response_type 1-6,
 -- of which 4-6 are blocks; rcode and qtype are DNS numbers.
+-- Columns are named: the table also holds the AdGuard Home rows (instance
+-- 'agh', files/agh_pull.py) and their reason column, which Technitium leaves
+-- empty. Those rows carry dlid 0, below every Technitium dlid.
 INSERT INTO netsec.technitium
+    (ts, dlid, instance, server, client_ip, protocol, response, blocked, rcode, qname, qtype, response_rtt, answer)
 SELECT
     toDateTime64(timestamp, 6, 'UTC') AS ts,
     dlid,

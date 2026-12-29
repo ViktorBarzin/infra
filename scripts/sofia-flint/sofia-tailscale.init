@@ -1,0 +1,47 @@
+#!/bin/sh /etc/rc.common
+# The Sofia Flint on Viktor's tailscale.com tailnet (tail87ee0.ts.net) as
+# node sofia-router, tag:sofia-router, subnet router for 192.168.1.0/24: the
+# break-glass host's way into the home LAN (docs/runbooks/breakglass-host.md,
+# docs/architecture/networking.md, "Tailscale on the home router").
+# Installed by scripts/sofia-flint/provision.sh as /etc/init.d/sofia-tailscale.
+#
+# It runs GL's own tailscaled binary, but not GL's Tailscale app. That app
+# (/etc/init.d/tailscale, /usr/bin/gl_tailscale, the hotplug scripts
+# 19-tailscale-*) works on the service name tailscale, the state in
+# /etc/tailscale, the tun tailscale0 and the uci flag tailscale.settings.enabled;
+# on every interface event it runs `tailscale up --reset --accept-routes` and
+# rewrites dnsmasq's domain to the ts.net suffix. This service uses none of
+# those: its own name, state directory, socket, tun and port. GL's app stays
+# off and its boot link removed (provision.sh).
+#
+# netfilter mode is off (tailscale up --netfilter-mode=off): GL's app and
+# GL's network reset run `tailscaled --cleanup`, which deletes the ts-* chains
+# any tailscaled made. The firewall zone tailnet (provision.sh) and the source
+# NAT in /etc/firewall.sofia-perimeter do that job instead. tailscaled puts back
+# its policy routing rules (52xx) by itself if something deletes them.
+#
+# The node key does not expire (tagged node), so the node comes back after a
+# reboot from its state, with no auth key. The state changes only on login or
+# a preference change; logs stay in RAM (TS_LOGS_DIR).
+USE_PROCD=1
+START=99
+STOP=10
+
+STATE_DIR=/etc/sofia-tailscale
+RUN_DIR=/var/run/sofia-tailscale
+
+start_service() {
+	mkdir -p "$STATE_DIR" "$RUN_DIR"
+	chmod 700 "$STATE_DIR" "$RUN_DIR"
+	procd_open_instance
+	procd_set_param command /usr/sbin/tailscaled \
+		--statedir="$STATE_DIR" \
+		--socket="$RUN_DIR/tailscaled.sock" \
+		--tun=tailscale1 \
+		--port=41642
+	procd_set_param env TS_LOGS_DIR="$RUN_DIR"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}

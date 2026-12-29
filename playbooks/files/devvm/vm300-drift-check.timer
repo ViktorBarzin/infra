@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly drift check of VM 300 against playbooks/vm300.yml
+
+[Timer]
+# 05:30 UTC: after VM 300's 04:30 Sofia backup (02:30 UTC) and before Emo's day.
+OnCalendar=*-*-* 05:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

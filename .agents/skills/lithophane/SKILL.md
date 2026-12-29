@@ -1,6 +1,6 @@
 ---
 name: lithophane
-description: Make a 3D-printed lithophane from a photo (Immich share link or image file) on the Sofia P2S. Builds the model with emo's proven settings, slices it, opens it in Bambu Studio on Viktor's Mac and starts the print when he says go.
+description: Make a 3D-printed lithophane from a photo (Immich share link or image file) on the Sofia P2S. Builds the model with emo's proven settings, slices it, opens it in Bambu Studio on Windows VM 300 and starts the print when he says go.
 ---
 
 # Lithophane from a photo
@@ -49,33 +49,35 @@ The script port-forwards to the `bambu-studio-api` sidecar in the `bambuddy` pod
 
 Check the plate with the printer camera: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header, and read the image. If the plate is visibly empty, go on without asking. Ask Viktor only if something is on the plate or the image is too dark or unclear to tell.
 
-## 5. Open it on the Mac
+## 5. Open it on VM 300
+
+Bambu Studio runs in wizard's Windows session on VM 300, signed in to emo's Bambu account, and prints through the Bambu cloud. Bambuddy cannot start prints on this printer.
 
 ```sh
-ssh mac 'mkdir -p ~/Downloads/lithophane'
-scp $S/out/lithophane.gcode.3mf mac:Downloads/lithophane/
-ssh mac 'open -a BambuStudio ~/Downloads/lithophane/lithophane.gcode.3mf'
+ssh wizard@192.168.1.230 'New-Item -ItemType Directory -Force $env:USERPROFILE\Downloads\lithophane | Out-Null'
+scp $S/out/lithophane.gcode.3mf wizard@192.168.1.230:Downloads/lithophane/
 ```
 
-Bambu Studio prints from cloud mode. Bambuddy cannot start prints on this printer.
+Take the screen with the `vm300-windows` MCP server's own `PowerShell` tool: `powershell -NoProfile -File C:\ProgramData\t3-windows\console.ps1 take -Owner wizard -WaitSeconds 60`. Exit code 2 means the screen is busy: stop and tell Viktor. From here on, every path out of this step and the next ends with the same command and `release`, also after a failure.
+
+Open the file in a fresh Bambu Studio: `Get-Process bambu-studio -EA 0 | Stop-Process -Force` through the same `PowerShell` tool, then the `App` tool with `mode=launch_executable`, `executable=C:\Program Files\Bambu Studio\bambu-studio.exe` and the file `C:\Users\wizard\Downloads\lithophane\lithophane.gcode.3mf` as the argument. VM 300 has no GPU, so Bambu Studio draws with the Mesa `opengl32.dll` it ships: loading takes about 2 minutes, and the window reads as not responding while it works. Wait until `(Get-Process bambu-studio).Responding` is `True` and a Screenshot shows the plate. Close any popup (Parameter recommendation, configuration update) with its X or OK. Done when the Prepare tab shows printer **Bambu Lab P2S** and process **Lithophane 0.12mm @BBL P2S**. If the avatar at the top of the Home tab reads **Login/Register** instead of **Ebarzin**, the sign-in is gone: release the screen and ask Viktor, since a new sign-in needs a code from emo's email.
 
 ## 6. Start the print when Viktor says go
 
-Start only on Viktor's word in the current conversation. If `ssh mac 'screencapture -x /tmp/s.png'` fails, the screen permissions are gone: ask Viktor to press **Print plate**, then **Send**.
+Start only on Viktor's word in the current conversation. The screen is 1280 x 800, and Screenshot pixels are screen pixels.
 
-Otherwise drive the Mac:
-
-1. Build the click helper: `scp <skill>/mclick.swift mac:/tmp/ && ssh mac 'swiftc -O -o /tmp/mclick /tmp/mclick.swift'`.
-2. Screenshot: `ssh mac 'osascript -e "tell application \"BambuStudio\" to activate"; screencapture -x /tmp/s.png && sips -Z 1600 /tmp/s.png --out /tmp/s1.png'`, then `scp mac:/tmp/s1.png $S/` and read it.
-3. Convert screenshot pixels to click points: multiply by the screen width in points divided by 1600. The screen was 1800 points wide, so the factor was 1.125. Get the width with `ssh mac 'osascript -e "tell application \"Finder\" to get bounds of window of desktop"'`.
-4. If **Print plate** is greyed out, click the **Preview** tab first. Bambu Studio re-slices with the embedded settings in about a minute; check it still shows 1081 layers. Click **Print plate** at the top right: `ssh mac '/tmp/mclick X Y'`. Screenshot the Send dialog. Check that it shows printer P2S, Textured PEI Plate and PLA mapped to the white PLA slot, then click **Send**.
-5. Watch `printer.sh` and the full status at `/api/v1/printers/1/status`. Done when the state goes `PREPARE`, then `RUNNING` with `tray_now` on the white PLA slot (0 = A1), nozzle target 220 and bed 55. The nozzle briefly targets 250 during the filament-load purge before layer 1; that is normal.
-6. Look at the first layer: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header.
+1. Click the **Preview** tab. Bambu Studio re-slices with the embedded settings in about 2 minutes. Check the slider top reads 1081 and the Slicing Result shows about 72 g.
+2. Click **Print plate** at the top right, then Screenshot the Send print job dialog. Check it shows printer **3DP-22E-704** (Bambu Lab P2S 0.4mm), **Textured PEI** and PLA mapped to the white PLA slot (**A1**). "Synchronizing device information timed out" with PLA on **Ext** means the printer is offline: close the dialog with its X, check `printer.sh`, and ask Viktor to power it on.
+3. Click **Send**. Screenshot until the dialog is gone, then release the screen.
+4. Watch `printer.sh` and the full status at `/api/v1/printers/1/status`. Done when the state goes `PREPARE`, then `RUNNING` with `tray_now` on the white PLA slot (0 = A1), nozzle target 220 and bed 55. The nozzle briefly targets 250 during the filament-load purge before layer 1; that is normal.
+5. Look at the first layer: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header.
 
 Tell Viktor the finish time: `remaining_time` in minutes from the status.
 
+If VM 300 is down, open the file on Viktor's Mac instead (`scp` it to `mac:Downloads/`, then `ssh mac 'open -a BambuStudio ~/Downloads/lithophane.gcode.3mf'`) and ask him to press **Print plate**, then **Send**.
+
 ## 7. Clean up
 
-Once the print is running, remove `/tmp/mclick*`, `/tmp/s.png`, `/tmp/s1.png` and `~/Downloads/lithophane` on the Mac, and `$S` here. Nothing needs to stay in Bambuddy.
+Once the print is running, remove `C:\Users\wizard\Downloads\lithophane` on VM 300 (`ssh wizard@192.168.1.230 'Remove-Item -Recurse $env:USERPROFILE\Downloads\lithophane'`) and `$S` here. Leave Bambu Studio open. Nothing needs to stay in Bambuddy.
 
 When it is done: break off the brim, and look through the smooth side with a lamp or window behind it.

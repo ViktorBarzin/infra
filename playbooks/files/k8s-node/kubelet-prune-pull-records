@@ -1,0 +1,61 @@
+#!/bin/sh
+# Deletes the kubelet's image pull records for images that are no longer on
+# this node. It runs before every kubelet start (kubelet.service.d/
+# 40-prune-pull-records.conf, playbooks/k8s-node-tuning.yml, tag boot).
+#
+# Why: the kubelet reads every file in /var/lib/kubelet/image_manager/pulled
+# before it registers the node. Its age-based image GC (imageMaximumGCAge)
+# deletes images but never deletes their records: only the disk-threshold GC
+# runs the hook that does (kubernetes/kubernetes#145408). On 2026-12-27
+# node3 held 1,193 records for 488 images and spent 190 s reading them at
+# boot, node5 1,878 records and about 490 s.
+#
+# Remove this script and its drop-in when the kubelet in use prunes records
+# after age-based GC as well.
+#
+# Safety: the kubelet treats an image that has no record as preloaded and
+# skips the credential check for it (KubeletEnsureSecretPulledImages). So the
+# script deletes only records whose image ID containerd no longer lists, and
+# deletes nothing when the list fails, is empty, or holds a line that is not
+# an image ID. The kubelet is not running yet, so nothing writes records
+# while the script runs.
+
+set -eu
+export LC_ALL=C
+
+dir=${KUBELET_PULLED_DIR:-/var/lib/kubelet/image_manager/pulled}
+[ -d "$dir" ] || exit 0
+
+# The endpoint is explicit: nodes built after kubeadm stopped pulling in
+# cri-tools have no /etc/crictl.yaml.
+if ! ids=$(crictl --runtime-endpoint unix:///run/containerd/containerd.sock \
+	--timeout 30s images --quiet --no-trunc); then
+	echo "crictl images failed; nothing pruned" >&2
+	exit 0
+fi
+if [ -z "$ids" ]; then
+	echo "containerd lists no images; nothing pruned" >&2
+	exit 0
+fi
+if printf '%s\n' "$ids" | grep -qvE '^sha256:[0-9a-f]{64}$'; then
+	echo "the image list holds a line that is not an image ID; nothing pruned" >&2
+	exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# A record's file name is "sha256-" and the hex SHA-256 of the image ID
+# (cacheFilename in pkg/kubelet/images/pullmanager/fs_pullrecords.go).
+# One process hashes them all: a sha256sum per image cost 9 s at boot on
+# node3, almost all of it process start-up.
+printf '%s\n' "$ids" | sort -u |
+	perl -MDigest::SHA=sha256_hex -ne 'chomp; print "sha256-", sha256_hex($_), "\n"' |
+	sort >"$tmp/keep"
+
+# The kubelet writes a record as <name>.tmp and renames it; leave those alone.
+find "$dir" -maxdepth 1 -type f -name 'sha256-*' ! -name '*.tmp' -printf '%f\n' | sort >"$tmp/have"
+comm -23 "$tmp/have" "$tmp/keep" >"$tmp/drop"
+(cd "$dir" && xargs -r rm -f -- <"$tmp/drop")
+
+echo "pruned $(wc -l <"$tmp/drop") of $(wc -l <"$tmp/have") image pull records"

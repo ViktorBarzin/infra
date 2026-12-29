@@ -3,16 +3,16 @@
 # One CrowdSec agent, a Deployment with a single replica, reads the sshd
 # journals that the servers already ship to Loki: Proxmox, the devvm, rpi-sofia
 # and the k8s nodes. Nothing is installed on any server. It runs apart from the
-# DaemonSet agents because every agent with a Loki acquisition would tail the
-# same streams and count each event once per node.
+# pod-log agent (agent.tf) because a Loki outage crashes it ("loki is not
+# ready"), and HTTP and mail detection must not stop with Loki.
 #
 # The journal lines in Loki are bare messages, so each query rebuilds a syslog
 # line ("<time> <host> sshd[1]: <message>") with line_format; the stock
 # syslog-logs and sshd-logs parsers then work unchanged.
 #
 # Enforcing since 2026-11-11 (Viktor reviewed the simulated decisions early),
-# like the OPNsense agent. The machine "journals" is registered by the crowdsec-lapi-reconcile
-# CronJob with the password from Vault secret/platform
+# like the OPNsense agent. The machine "journals" is registered by the crowdsec-reconciler
+# Deployment with the password from Vault secret/platform
 # crowdsec_journals_agent_password.
 
 locals {
@@ -112,7 +112,6 @@ resource "kubernetes_deployment" "crowdsec_journals" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           name  = "crowdsec-agent"
           image = "crowdsecurity/crowdsec:v1.8.3"
@@ -219,6 +218,9 @@ resource "kubernetes_deployment" "crowdsec_journals" {
   depends_on = [kubernetes_manifest.crowdsec_journals_agent_secret]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
 }

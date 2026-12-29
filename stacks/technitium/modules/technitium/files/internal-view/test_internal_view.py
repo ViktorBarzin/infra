@@ -175,3 +175,18 @@ def test_worker_hosts_skip_cluster_scripts_and_wildcards():
     ]
     got = worker_hosts_from_routes(routes, "viktorbarzin.me.", {"outage-failover"})
     assert got == {"mta-sts"}
+
+
+def test_worker_hosts_skip_routes_without_a_script():
+    # A route with no script is a bypass: Cloudflare runs no Worker there and
+    # proxies to the cluster tunnel, so the host keeps the Address rule.
+    # The API omits "script" on such routes, or returns null.
+    from internal_view import worker_hosts_from_routes
+
+    routes = [
+        {"pattern": "vault.viktorbarzin.me/v1/*"},
+        {"pattern": "nextcloud.viktorbarzin.me/remote.php*", "script": None},
+        {"pattern": "t3.viktorbarzin.me/ws*", "script": ""},
+    ]
+    got = worker_hosts_from_routes(routes, "viktorbarzin.me.", {"outage-failover"})
+    assert got == set()

@@ -173,7 +173,7 @@ resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
             restart_policy       = "Never"
             container {
               name    = "reconcile"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c"]
               args = [<<-EOT
                 set -euo pipefail
@@ -184,9 +184,11 @@ resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
                 done
               EOT
               ]
+              # kubectl peaked at 98% of a 64Mi limit and then re-read its own
+              # binary from the node disk (993 reads/s for 27 min on 2026-12-25).
               resources {
                 requests = { cpu = "10m", memory = "64Mi" }
-                limits   = { memory = "64Mi" }
+                limits   = { memory = "128Mi" }
               }
             }
           }
@@ -338,7 +340,10 @@ resource "kubernetes_deployment" "gpu_vram_watchdog" {
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
   depends_on = [kubernetes_cluster_role_binding.gpu_vram_watchdog]
 }

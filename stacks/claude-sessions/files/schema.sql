@@ -1,9 +1,26 @@
 CREATE DATABASE IF NOT EXISTS claude;
 
--- One row per transcript line. The ingester sends only where the line came
--- from plus the line itself (raw); every other column is computed here from
--- raw, so a format change is fixed in SQL, not by re-ingesting.
-CREATE TABLE IF NOT EXISTS claude.lines
+-- Transcript lines (ADR-0063). The ingester sends where each line came from
+-- plus the line itself (raw) to claude.lines_in. Every other column is
+-- computed here from raw, so a format change is fixed in SQL, not by
+-- re-ingesting. lines_in keeps nothing: three materialized views split each
+-- insert into claude.lines_store (the line, with each image's base64 cut out),
+-- claude.images (each image once, as bytes) and claude.blocks. The view
+-- claude.lines puts the images back and returns every line byte for byte.
+--
+-- An image is a JSON string value under the key "data" (a content block's
+-- source) or "base64" (the Read tool's toolUseResult) that is 100 or more
+-- base64 characters, standard alphabet, with nothing else in the string. It is
+-- cut only when decoding and encoding it again gives the same characters, so
+-- base64 with other padding, line breaks or the URL-safe alphabet stays in the
+-- line. cut_ok rebuilds the line the way the view does and compares it with
+-- raw; a line that does not come back exactly is stored whole.
+--
+-- Where the image went is not written into the text: image_offsets holds the
+-- byte offset in lines_store.raw where each image's base64 goes back, and
+-- image_hashes its SHA-256. A line can hold any text, this design included,
+-- without a reader mistaking it for a reference.
+CREATE TABLE IF NOT EXISTS claude.lines_in
 (
     os_user       LowCardinality(String),
     project       LowCardinality(String),
@@ -11,7 +28,7 @@ CREATE TABLE IF NOT EXISTS claude.lines
     agent_id      String,
     file          String,
     byte_offset   UInt64,
-    raw           String CODEC(ZSTD(3)),
+    raw           String,
     ingested_at   DateTime64(3, 'UTC') DEFAULT now64(3),
     -- last timestamp the ingester saw earlier in the same file, for records
     -- that carry none of their own (mode, last-prompt, permission-mode)
@@ -41,15 +58,156 @@ CREATE TABLE IF NOT EXISTS claude.lines
     thinking_tokens       UInt64 DEFAULT JSONExtractUInt(raw, 'message', 'usage', 'output_tokens_details', 'thinking_tokens'),
     cache_read_tokens     UInt64 DEFAULT JSONExtractUInt(raw, 'message', 'usage', 'cache_read_input_tokens'),
     cache_creation_tokens UInt64 DEFAULT JSONExtractUInt(raw, 'message', 'usage', 'cache_creation_input_tokens'),
-    duration_ms   UInt64 DEFAULT if(type = 'attachment', JSONExtractUInt(raw, 'attachment', 'durationMs'), JSONExtractUInt(raw, 'durationMs'))
+    duration_ms   UInt64 DEFAULT if(type = 'attachment', JSONExtractUInt(raw, 'attachment', 'durationMs'), JSONExtractUInt(raw, 'durationMs')),
+
+    -- The image split. cut_found: [key, base64] of each candidate string;
+    -- cut_between: the text around them (one more element than cut_found).
+    cut_found     Array(Array(String)) MATERIALIZED extractAllGroups(raw, '"(data|base64)":"([A-Za-z0-9+/]{100,}={0,2})"'),
+    cut_between   Array(String) MATERIALIZED splitByRegexp('"(?:data|base64)":"[A-Za-z0-9+/]{100,}={0,2}"', raw),
+    cut_stored    Array(Bool) MATERIALIZED arrayMap(m -> base64Encode(tryBase64Decode(m[2])) = m[2], cut_found),
+    cut_segments  Array(String) MATERIALIZED arrayMap((m, s, b) -> concat(b, '"', m[1], '":"', if(s, '', m[2]), '"'), cut_found, cut_stored, arrayResize(cut_between, length(cut_found))),
+    cut_raw       String MATERIALIZED concat(arrayStringConcat(cut_segments), cut_between[length(cut_between)]),
+    cut_offsets   Array(UInt32) MATERIALIZED arrayFilter((o, s) -> s, arrayMap(c -> toUInt32(c - 1), arrayCumSum(arrayMap(x -> length(x), cut_segments))), cut_stored),
+    cut_blobs     Array(String) MATERIALIZED arrayMap(m -> tryBase64Decode(m[2]), arrayFilter((m, s) -> s, cut_found, cut_stored)),
+    cut_hashes    Array(FixedString(32)) MATERIALIZED arrayMap(b -> SHA256(b), cut_blobs),
+    -- The same rebuild as the view claude.lines below; keep the two equal.
+    cut_ok        Bool MATERIALIZED empty(cut_offsets) OR concat(
+        arrayStringConcat(arrayMap(i -> concat(
+            substring(cut_raw, if(i = 1, 1, cut_offsets[i - 1] + 1), cut_offsets[i] - if(i = 1, 0, cut_offsets[i - 1])),
+            base64Encode(cut_blobs[i])), arrayEnumerate(cut_offsets))),
+        substring(cut_raw, cut_offsets[length(cut_offsets)] + 1)) = raw
+)
+ENGINE = Null;
+
+-- One row per transcript line as stored. raw is valid JSON with each image's
+-- base64 replaced by an empty string, so JSONExtract* reads every other field
+-- from it, faster than through the view. The derived columns are computed in
+-- lines_in; to recompute one after a format fix, ALTER TABLE ... UPDATE it
+-- from this raw. Weekly partitions: a week's parts stop merging once it is
+-- over, so a backup chain copies them once (monthly ones were rewritten all
+-- month long).
+CREATE TABLE IF NOT EXISTS claude.lines_store
+(
+    os_user       LowCardinality(String),
+    project       LowCardinality(String),
+    session_id    String,
+    agent_id      String,
+    file          String,
+    byte_offset   UInt64,
+    raw           String CODEC(ZSTD(3)),
+    image_hashes  Array(FixedString(32)),
+    image_offsets Array(UInt32),
+    ingested_at   DateTime64(3, 'UTC'),
+    ts_hint       DateTime64(3, 'UTC'),
+    type          LowCardinality(String),
+    subtype       LowCardinality(String),
+    ts            DateTime64(3, 'UTC'),
+    has_own_ts    Bool,
+    uuid          String,
+    parent_uuid   String,
+    cwd           String,
+    git_branch    String,
+    version       LowCardinality(String),
+    entrypoint    LowCardinality(String),
+    is_sidechain  Bool,
+    is_meta       Bool,
+    prompt_origin LowCardinality(String),
+    is_tool_result Bool,
+    model         LowCardinality(String),
+    input_tokens          UInt64,
+    output_tokens         UInt64,
+    thinking_tokens       UInt64,
+    cache_read_tokens     UInt64,
+    cache_creation_tokens UInt64,
+    duration_ms   UInt64
 )
 ENGINE = MergeTree
-PARTITION BY toYYYYMM(ts)
+PARTITION BY toMonday(ts)
 ORDER BY (os_user, session_id, ts, byte_offset)
 SETTINGS non_replicated_deduplication_window = 100000;
 
+-- Each image once, decoded from base64, keyed by its SHA-256. ts is the time
+-- of the first line that held it, so a week's partition stops changing once
+-- the week is over. images_mv skips hashes already stored; copies that one
+-- insert writes in two blocks merge away (ReplacingMergeTree). Small granules
+-- because the view reads single images by hash.
+CREATE TABLE IF NOT EXISTS claude.images
+(
+    hash        FixedString(32),
+    data        String CODEC(ZSTD(1)),
+    ts          DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toMonday(ts)
+ORDER BY hash
+SETTINGS index_granularity = 16, index_granularity_bytes = 1048576, non_replicated_deduplication_window = 100000;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS claude.images_mv TO claude.images
+DEFINER = default SQL SECURITY DEFINER
+AS
+SELECT hash, any(blob) AS data, min(ts) AS ts
+FROM claude.lines_in
+ARRAY JOIN cut_hashes AS hash, cut_blobs AS blob
+WHERE cut_ok AND hash NOT IN (SELECT hash FROM claude.images)
+GROUP BY hash;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS claude.lines_store_mv TO claude.lines_store
+DEFINER = default SQL SECURITY DEFINER
+AS
+SELECT
+    os_user, project, session_id, agent_id, file, byte_offset,
+    if(cut_ok, cut_raw, raw) AS raw,
+    if(cut_ok, cut_hashes, []) AS image_hashes,
+    if(cut_ok, cut_offsets, []) AS image_offsets,
+    ingested_at, ts_hint, type, subtype, ts, has_own_ts, uuid, parent_uuid, cwd,
+    git_branch, version, entrypoint, is_sidechain, is_meta, prompt_origin,
+    is_tool_result, model, input_tokens, output_tokens, thinking_tokens,
+    cache_read_tokens, cache_creation_tokens, duration_ms
+FROM claude.lines_in;
+
+-- Reads claude.images one image at a time, for the view. The user
+-- images_dict (users.xml) has no password, connects from inside the pod only
+-- and may read claude.images and nothing else; a password here would be
+-- copied into every backup and into this file.
+CREATE DICTIONARY IF NOT EXISTS claude.images_dict
+(
+    hash String,
+    data String
+)
+PRIMARY KEY hash
+SOURCE(CLICKHOUSE(USER 'images_dict' DB 'claude' TABLE 'images'))
+LAYOUT(COMPLEX_KEY_DIRECT());
+
+-- Every line byte for byte, with the images put back: what restore, the
+-- Session viewer backfill and anyone reading raw use. Columns other than raw
+-- cost the same as on lines_store. Reading raw of a line whose image is not
+-- in claude.images fails with an error rather than return the line without
+-- it. The images_mv and lines_store_mv run in the same insert, and an insert
+-- that fails is sent again with the same dedup token, which fills the gap.
+-- SQL SECURITY INVOKER, so a reader needs dictGet on images_dict (users.xml):
+-- ClickHouse 26.11 runs a DEFINER view for any other user as a sealed plan,
+-- without pushing the reader's WHERE into it, so every line's images were
+-- fetched and a one-session read by reader ran past 100 s (2026-12-26).
+CREATE VIEW IF NOT EXISTS claude.lines
+SQL SECURITY INVOKER
+AS
+SELECT
+    os_user, project, session_id, agent_id, file, byte_offset,
+    if(empty(s.image_offsets), s.raw, concat(
+        arrayStringConcat(arrayMap((i, d) -> concat(
+            substring(s.raw, if(i = 1, 1, s.image_offsets[i - 1] + 1), s.image_offsets[i] - if(i = 1, 0, s.image_offsets[i - 1])),
+            if(throwIf(isNull(d), 'claude.lines: an image of this line is missing from claude.images') = 0, base64Encode(assumeNotNull(d)), '')),
+            arrayEnumerate(s.image_offsets),
+            arrayMap(h -> dictGetOrNull('claude.images_dict', 'data', tuple(toString(h))), s.image_hashes))),
+        substring(s.raw, s.image_offsets[length(s.image_offsets)] + 1))) AS raw,
+    ingested_at, ts_hint, type, subtype, ts, has_own_ts, uuid, parent_uuid, cwd,
+    git_branch, version, entrypoint, is_sidechain, is_meta, prompt_origin,
+    is_tool_result, model, input_tokens, output_tokens, thinking_tokens,
+    cache_read_tokens, cache_creation_tokens, duration_ms
+FROM claude.lines_store AS s;
+
 -- One row per message content block: prompts, replies, thinking, tool calls
--- and tool results. Filled by blocks_mv from lines; rebuildable from lines.
+-- and tool results. Filled by blocks_mv from lines_in; rebuildable from lines.
 CREATE TABLE IF NOT EXISTS claude.blocks
 (
     os_user      LowCardinality(String),
@@ -75,8 +233,8 @@ ORDER BY (os_user, session_id, ts, byte_offset, block_index)
 SETTINGS non_replicated_deduplication_window = 100000;
 
 -- DEFINER: the view writes blocks with the admin's rights, so the ingest
--- user needs INSERT on lines only. Without it an insert by ingest lands in
--- lines and then fails in the view, leaving blocks behind.
+-- user needs INSERT on lines_in only. Without it an insert by ingest lands in
+-- lines_store and then fails in this view, leaving blocks behind.
 CREATE MATERIALIZED VIEW IF NOT EXISTS claude.blocks_mv TO claude.blocks
 DEFINER = default SQL SECURITY DEFINER
 AS
@@ -105,7 +263,7 @@ SELECT
                JSONExtractString(b, 'content'),
                arrayStringConcat(arrayMap(x -> JSONExtractString(x, 'text'), JSONExtractArrayRaw(b, 'content')), '\n')),
         '') AS text
-FROM claude.lines
+FROM claude.lines_in
 ARRAY JOIN content AS b, arrayEnumerate(content) AS idx
 WHERE type IN ('user', 'assistant');
 
@@ -184,7 +342,7 @@ SELECT
     max(thinking_tokens) AS thinking_tokens,
     max(cache_read_tokens) AS cache_read_tokens,
     max(cache_creation_tokens) AS cache_creation_tokens
-FROM claude.lines
+FROM claude.lines_store
 WHERE type = 'assistant' AND JSONExtractString(raw, 'requestId') != ''
 GROUP BY os_user, session_id, agent_id, request_id;
 
@@ -213,7 +371,7 @@ FROM
         arraySum(maxMapIf([JSONExtractInt(raw, 'startTime')], [JSONExtractFloat(raw, 'totalCostUSD')], type = 'cost-state' AND agent_id = '').2) AS cost_usd,
         groupUniqArrayIf(model, model != '' AND model != '<synthetic>') AS models,
         anyIf(version, version != '') AS claude_version
-    FROM claude.lines
+    FROM claude.lines_store
     GROUP BY os_user, session_id
 ) AS s
 LEFT JOIN
@@ -260,7 +418,7 @@ FROM
         max(JSONExtractUInt(mu.2, 'outputTokens')) AS output,
         max(JSONExtractUInt(mu.2, 'cacheReadInputTokens')) AS cache_read,
         max(JSONExtractUInt(mu.2, 'cacheCreationInputTokens')) AS cache_creation
-    FROM claude.lines
+    FROM claude.lines_store
     ARRAY JOIN JSONExtractKeysAndValuesRaw(raw, 'modelUsage') AS mu
     WHERE type = 'cost-state' AND agent_id = ''
     GROUP BY os_user, session_id, model, process_start
@@ -273,7 +431,7 @@ SELECT
     os_user, project, session_id, agent_id, ts,
     duration_ms,
     JSONExtractUInt(raw, 'messageCount') AS message_count
-FROM claude.lines
+FROM claude.lines_store
 WHERE type = 'system' AND subtype = 'turn_duration';
 
 -- ===== Pi and Codex (ADR-0051) ==============================================
@@ -670,8 +828,8 @@ ORDER BY (client, ts);
 -- What the network IDS records (docs/plans/2026-11-10-network-ids.md,
 -- docs/architecture/network-security-monitoring.md). Written by the netsec
 -- Vector (stacks/netsec) as netsec_writer; read by Viktor as netsec_reader.
--- backup.sh saves the *_hourly rollups (kept forever) but not the raw tables,
--- so per-connection detail stays off NFS and offsite (Viktor, 2026-11-11).
+-- The nightly snapshot (snapshot.sh) saves every table here, the raw tables
+-- included since 2026-12-26 (ADR-0063).
 -- Addresses are IPv6 columns; IPv4 arrives as text and is stored mapped.
 CREATE DATABASE IF NOT EXISTS netsec;
 
@@ -732,7 +890,14 @@ CREATE TABLE IF NOT EXISTS netsec.eve
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (event_type, toStartOfHour(ts), src_ip, ts)
-TTL toDateTime(ts) + INTERVAL 365 DAY DELETE;
+TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
+-- A Wide part keeps every JSON path of payload in files of its own: about
+-- 2,000 files for EVE's ~120 paths, against 6-9 in a Compact part. With the
+-- default 10 MiB, each merge of the day's newest parts wrote a new Wide part,
+-- most of the files ClickHouse created (2026-12-29). Below 128 MiB
+-- uncompressed (about 3 hours of EVE) parts stay Compact; the day's large
+-- parts are still Wide. Set live with ALTER TABLE ... MODIFY SETTING.
+SETTINGS min_bytes_for_wide_part = 134217728;
 
 -- Pod DNS lookups logged by node-local-dns, sent by Alloy over OTLP (phase 4). 365 days.
 CREATE TABLE IF NOT EXISTS netsec.dns_queries
@@ -1056,12 +1221,16 @@ FROM netsec.tetragon
 WHERE ts >= toDateTime64('2026-11-11 12:05:00', 6, 'UTC')
 GROUP BY ALL;
 
--- Technitium query log (Sofia DNS: home LAN, VLAN 10 and 20, pods through
--- CoreDNS), copied from Postgres technitium.dns_logs by the netsec-technitium
--- CronJob (stacks/netsec, files/technitium_pull.sql). The only netsec source
--- for the home LAN and for VLAN 20 hosts, whose lookups never cross OPNsense,
--- and the only one that knows whether a lookup was blocked. 365 days; Postgres
--- keeps its own 90 days for Grafana and dns-digest.
+-- Sofia DNS lookups. Technitium's query log (VLAN 10 and 20, pods through
+-- CoreDNS, and the names AdGuard Home forwards to it) is copied from Postgres
+-- technitium.dns_logs by the netsec-technitium CronJob (stacks/netsec,
+-- files/technitium_pull.sql). Since 2026-12-26 AdGuard Home on the Flint
+-- answers the home LAN, and the netsec-agh Deployment (files/agh_pull.py)
+-- copies its in-memory query log here as instance 'agh', dlid 0, with
+-- AdGuard's filtering reason (and rule or service) in reason. The only netsec
+-- source for the home LAN and for VLAN 20 hosts, whose lookups never cross
+-- OPNsense, and the only one that knows whether a lookup was blocked.
+-- 365 days; Postgres keeps its own 90 days of Technitium rows for Grafana.
 CREATE TABLE IF NOT EXISTS netsec.technitium
 (
     ts           DateTime64(6, 'UTC') CODEC(Delta, ZSTD(1)),
@@ -1076,7 +1245,8 @@ CREATE TABLE IF NOT EXISTS netsec.technitium
     qname        String,
     qtype        LowCardinality(String),
     response_rtt Float32,
-    answer       String CODEC(ZSTD(3))
+    answer       String CODEC(ZSTD(3)),
+    reason       LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
@@ -1084,8 +1254,9 @@ ORDER BY (toStartOfHour(ts), client_ip, ts)
 TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
 SETTINGS ttl_only_drop_parts = 1;
 
--- Technitium lookups per hour, client and name. Fills on every insert: the
--- pull job is the only writer and never inserts a dlid twice, so no cutoff.
+-- Sofia lookups per hour, client and name. Fills on every insert: each of the
+-- two writers inserts a lookup once (netsec-technitium by dlid, netsec-agh by
+-- time, client, name and type), so no cutoff.
 CREATE TABLE IF NOT EXISTS netsec.technitium_hourly
 (
     hour      DateTime('UTC'),
@@ -1269,3 +1440,31 @@ SELECT toStartOfHour(ts) AS hour, client_ip, name, qtype, count() AS n
 FROM netsec.london_dns
 WHERE kind = 'query'
 GROUP BY ALL;
+
+-- Device name and owner for a MAC, from the device registry (stacks/wifi,
+-- GET /api/registry/macs.tsv, logs.resolve-at-query): only MACs of devices
+-- with a name or an owner, empty fields when one is absent. Resolved at query
+-- time, so a rename shows in old rows too, e.g.
+--   dictGet('netsec.devices_by_mac', 'device', mac) on netsec.london_*.
+-- The URL and the bearer token come from the named collection wifi_registry
+-- (config.xml), never from this DDL. Reloaded every 4 to 6 minutes; a failed
+-- reload keeps the last good copy.
+CREATE DICTIONARY IF NOT EXISTS netsec.devices_by_mac
+(
+    mac    String,
+    device String,
+    owner  String
+)
+PRIMARY KEY mac
+SOURCE(HTTP(NAME wifi_registry))
+LIFETIME(MIN 240 MAX 360)
+LAYOUT(COMPLEX_KEY_HASHED());
+
+-- ===== langfuse =============================================================
+-- The Session viewer (Langfuse, stacks/langfuse, ADR-0057, spec 006). Langfuse
+-- owns every table here: its migrations create and change them as the langfuse
+-- user (users.xml), which can reach nothing outside this database. Only the
+-- empty database is made by hand, as default, before Langfuse first starts.
+-- The nightly snapshot (snapshot.sh) saves this database too since
+-- 2026-12-26 (ADR-0063, store.backed-up).
+CREATE DATABASE IF NOT EXISTS langfuse;

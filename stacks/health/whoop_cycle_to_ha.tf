@@ -173,7 +173,7 @@ resource "kubernetes_cron_job_v1" "whoop_cycle_to_ha" {
     # 09:37 UTC daily; the script then sleeps a random 0-60 min
     # (JITTER_SECONDS) so the WHOOP request does not land on a predictable
     # boundary.
-    schedule = "37 9 * * *"
+    schedule                      = "37 9 * * *"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
     concurrency_policy            = "Forbid"
@@ -183,7 +183,7 @@ resource "kubernetes_cron_job_v1" "whoop_cycle_to_ha" {
       metadata {}
       spec {
         # Must exceed the jitter window (3600s) plus the work.
-        active_deadline_seconds    = 4200
+        active_deadline_seconds = 4200
         # No retry: a failed run usually means a failed WHOOP login, and a
         # retry adds a second one plus another code email to Anca. The
         # next daily run is the retry.
@@ -202,9 +202,8 @@ resource "kubernetes_cron_job_v1" "whoop_cycle_to_ha" {
             container {
               name = "whoop-cycle-to-ha"
               # python3 and requests come baked into job-runtime (images/job-runtime).
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["python3", "/scripts/whoop_cycle_to_ha.py"]
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python3", "/scripts/whoop_cycle_to_ha.py"]
               env_from {
                 secret_ref {
                   name = "whoop-cycle-to-ha"

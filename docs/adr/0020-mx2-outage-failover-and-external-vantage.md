@@ -239,6 +239,15 @@ All verified as-of 2026-07-08:
     **Maintenance window**, when it gets the outage page. The Worker reads the
     window marker (Workers KV namespace `maintenance-marker`, key `active`) only
     on that path.
+  - **A 502-504 must come from the cluster to pass through** (2026-12-27).
+    During an OPNsense restart the cluster lost its internet link while
+    Cloudflare still held the tunnel's connections, so Cloudflare answered
+    502 itself and visitors saw its page. Traefik's `websecure` entrypoint now
+    adds `X-Homelab-Origin` to every answer (middleware `origin-stamp`), and
+    a 502-504 without it counts as unreachable (spec 004
+    serve.edge-5xx-unreachable). Cloudflare replaces an origin's 502 and 504
+    before the Worker sees them, so app 502s and 504s get the outage page
+    too; a cluster 503 still passes through.
   - **The mx2 page is no longer fetched.** The `/error.html` subrequest to
     `status.viktorbarzin.me` is gone. The outage page is `error_page.html`,
     inlined into the script and filled per site from the ingress's
@@ -247,6 +256,31 @@ All verified as-of 2026-07-08:
     for its status site, and tearing mx2 down no longer affects the Worker.
     The `x-failover` header is `saved` or `outage`. A machine request whose
     origin cannot be reached gets a plain 530 with `x-failover: none`.
+- **UPDATE 2026-12-27: one Error page design (spec 009).** Requirements:
+  `specs/009-error-pages/spec.md`; build stages: `specs/009-error-pages/plan.md`.
+  - **One template.** `modules/error_page` holds the page, the words for each
+    cause and the **Saved page** notice. The Worker's Outage page and mx2's
+    `/error.html` are rendered from it, and the plugin below takes the same
+    template and causes, so they share one design. `error_page.html` is no
+    longer in `stacks/cloudflared`. The words say which site failed and never
+    claim the homelab is down, because the Worker cannot tell one broken app
+    from a cluster outage.
+  - **The Worker adds the Saved page notice.** A served **Saved page** gets
+    a closable card in the bottom corner saying when the copy was stored
+    (from `x-saved-at`) and that the site can't be reached. It floats over
+    the page, so the page's own layout is unchanged. A bar fixed at the top
+    was tried first and dropped: it cut its own text on phones and hid the
+    bottom of app-style pages.
+  - **The cluster's pages move to a Traefik plugin, in stages.** The local
+    plugin `error-page` runs on the `websecure` entrypoint. It swaps 500-504,
+    and the 403 of a home-only host, on browser page loads only, so `fetch()`
+    and API answers keep their status, body and CORS headers. Its Middleware
+    is owned by `stacks/cloudflared`, which builds one site list from the
+    live ingresses for both the Worker and the plugin, so a site has the same
+    name on every page. It covers every host, and the catch-all route for
+    unknown hosts runs it in unknown-host mode; tarampampam/error-pages is
+    deleted, and so are `skip_error_pages` and the old `error-pages` and
+    `error-pages-403` Middlewares.
 - **mx2 gains ~140 MB of tenants** (gatus under `MemoryMax=128M` + nginx)
   under the ADR-0019 mail-priority rule: the mail queue always wins.
 - **Port 443 opens to the world** on mx2 — OCI security list + OS iptables —

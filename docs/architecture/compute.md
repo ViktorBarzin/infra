@@ -19,10 +19,10 @@ graph TB
         direction TB
         MASTER["VM 200: k8s-master<br/>8c / 16GB<br/>10.0.20.100"]
         NODE1["VM 201: k8s-node1<br/>16c / 40GB<br/>GPU Passthrough<br/>no taint"]
-        NODE2["VM 202: k8s-node2<br/>8c / 32GB"]
-        NODE3["VM 203: k8s-node3<br/>8c / 32GB"]
-        NODE4["VM 204: k8s-node4<br/>8c / 32GB"]
-        NODE5["VM 205: k8s-node5<br/>8c / 32GB"]
+        NODE2["VM 202: k8s-node2<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE3["VM 203: k8s-node3<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE4["VM 204: k8s-node4<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
+        NODE5["VM 205: k8s-node5<br/>8c / 32GB<br/>Flatcar, OS on SSD"]
     end
 
     subgraph K8s["Kubernetes Cluster v1.34.8"]
@@ -74,14 +74,14 @@ graph TB
 |----|------|-------|-----|---------|------|--------|
 | k8s-master | 200 | 8 | 16GB | vmbr1:vlan20 (10.0.20.100) | Control Plane | `node-role.kubernetes.io/control-plane:NoSchedule` |
 | k8s-node1 | 201 | 16 | 40GB | vmbr1:vlan20 | GPU Worker | none since 2026-12-10 (`null_resource.gpu_node_config` removes any `nvidia.com/gpu` taint from the GPU node) |
-| k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
-| k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Worker (joined 2026-05-26) | None |
+| k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 (10.0.20.102) | Flatcar worker | None |
+| k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 (10.0.20.103) | Flatcar worker | None |
+| k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 (10.0.20.104) | Flatcar worker | None |
+| k8s-node5 | 205 | 8 | 32GB | vmbr1:vlan20 (10.0.20.105) | Flatcar worker (joined 2026-05-26) | None |
 
-<!-- k8s-node6 (VMID 206) removed 2026-07-18: decommissioned 2026-07-01 but zombie-rejoined on the power-outage reboot (onboot=1); drained + Node deleted + VM destroyed. See docs/post-mortems/2026-07-18-sofia-power-outage-unclean-shutdown.md -->
+The Flatcar workers keep the OS on the `ssd` VG and image layers and pod data on `local-lvm`, with SSD copies of the layers a worker needs before it takes pods (`stacks/k8s-flatcar-workers`, `docs/runbooks/flatcar-workers.md`).
 
-**Total Cluster Resources**: 56 vCPUs, ~184GB RAM (k8s-node1 16c/40GB, master 16GB, 4 workers at 8c/32GB each)
+**Total Cluster Resources**: 56 vCPUs, 184GB RAM (k8s-node1 16c/40GB, master 8c/16GB, 4 workers at 8c/32GB each)
 
 > **All Linux VMs are hand-managed in Proxmox, NOT in Terraform**
 > (decided 2026-05-26, commit 44c3770a). The telmate/proxmox v3.0.2
@@ -149,8 +149,11 @@ graph TB
 > cloud-init template above already captures the bootstrap-
 > reproducibility goal.
 >
-> **Two bpg/proxmox stacks now create VMs, each with a token scoped so it
+> **bpg/proxmox stacks create VMs, each with a token scoped so it
 > cannot reach another VM.** `stacks/opnsense` owns VM 100 (ADR-0038).
+> `stacks/k8s-flatcar-workers` owns the general workers 202-205 through the
+> pool `k8s-flatcar-workers`, so the hand-managed rule above covers the
+> master and the GPU node only.
 > `stacks/devvm` (2026-11-11, `modules/proxmox-devvm`) builds devvm-shaped
 > VMs from the Ubuntu cloud image for drills: cloud-init runs
 > `playbooks/devvm.yml` and the roster provisioner on first boot. Its token
@@ -167,30 +170,30 @@ graph TB
 | PCIe Address | 0000:06:00.0 |
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
-| Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. GPU pods win their place by priority (gpu-workload, gpu-workload-first) |
-| Driver | NVIDIA GPU Operator, chart v26.7.2 (since 2026-10-13), driver 595.91.07 (`-ubuntu24.04` image, open kernel module compiled against 6.8.0-117, since 2026-10-15) |
+| Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. A GPU pod gets its restart group's `-gpu` class, which outranks non-GPU pods of the same group only (ADR-0066) |
+| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, plus the userland the headless package leaves out: `libnvidia-gl-595-server` for EGL/GLES (the android-emulator's `-gpu host` mode needs it) and `libnvidia-encode-595-server`/`libnvidia-decode-595-server` for NVENC/NVDEC (tv's live ladders, stremio). The toolkit's CDI spec only passes pods the libraries installed on the host, so after installing one restart the toolkit and device-plugin pods on the node, then the GPU pods, pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 
-**Driver pod restarts.** The driver DaemonSet is `OnDelete` with auto-upgrade
-off, so a chart change that alters its template takes effect only when the
-driver pod is deleted (or node1 reboots). On start, driver-manager turns off
-the operand labels, evicts every pod that requests `nvidia.com/gpu`, unloads
-the module, and the driver container recompiles it (about 21 minutes on
-node1). Two settings keep that eviction from failing, both added 2026-10-10
-after driver-manager v0.12.1 refused to proceed:
-`driver.manager.env DRAIN_DELETE_EMPTYDIR_DATA=true` in `values.yaml`
-(frigate, tv and stremio use emptyDir), and a
-`nvidia.com/gpu.deploy.client: "true"` nodeSelector on any DaemonSet that
-requests `nvidia.com/gpu` (today only `gpu-pod-exporter`), so driver-manager
-moves it aside instead of counting it as a pod it cannot evict.
+**Driver on the host.** Until 2026-12-26 the operator's driver container
+installed the driver at every boot: kernel headers from apt, then a module
+build on the held kernel. It took 07:48 to 08:04 UTC on the 2026-12-26 power
+cycle, and GPU pods could not be scheduled until 08:06. DKMS now builds the
+module once, when the package or a kernel is installed, and udev loads it at
+boot. The version is pinned at apt priority 1001, so unattended-upgrades does
+not move it: a new userland next to the loaded module breaks new GPU
+containers until a reboot. To change the driver, set `gpu_driver_version` in
+`playbooks/inventory.ini`, run the `gpu-driver` play, and reboot k8s-node1.
+A precompiled driver image was ruled out: NVIDIA publishes them only for
+the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
+595.71.05, whose userland is no longer in the archive.
 
 ### Resource Management Stack
 
 | Component | Version/Mode | Purpose |
 |-----------|--------------|---------|
-| VPA | Goldilocks "Initial" mode | Resource recommendation (not auto-scaling) |
+| krr | Run on demand (VPA and Goldilocks removed 2026-06-12) | Resource recommendation, no cluster footprint |
 | Kyverno | Policy engine | Auto-generate LimitRange + ResourceQuota per tier |
-| PriorityClass | Per tier (200K-900K) | Pod preemption during resource pressure |
+| PriorityClass | Per restart group (ADR-0066): critical 1M, user-facing 600K, ci 300K, nice-to-have 100K, guest 50K, `-gpu` twins | Pod preemption during resource pressure |
 | QoS Class | Guaranteed (0-2), Burstable (3-4) | Eviction order |
 
 ## How It Works
@@ -329,14 +332,20 @@ Kubernetes assigns QoS classes based on resource configuration:
 2. Burstable pods (tier 3-4), lowest priority first
 3. Guaranteed pods (tier 0-2), lowest priority first
 
-**Priority Classes**:
-- 0-core: 900000
-- 1-cluster: 700000
-- 2-gpu: 500000
-- 3-edge: 300000
-- 4-aux: 200000
+**Priority Classes** (since 2026-12-27, ADR-0066; the namespace's `restart-group` label picks the class, not its tier):
 
-During resource pressure, tier 4 pods are evicted before tier 3, tier 3 before tier 2, etc.
+| Class | Value | Preempts | Who |
+|---|---|---|---|
+| critical-gpu | 1,050,000 | yes | GPU pods in `1-critical` |
+| critical | 1,000,000 | yes | `1-critical`, and namespaces with no `restart-group` |
+| user-facing-gpu | 650,000 | yes | GPU pods in `2-user-facing` |
+| user-facing | 600,000 | yes | `2-user-facing` |
+| ci | 300,000 | yes | the `woodpecker` namespace |
+| nice-to-have-gpu | 150,000 | yes | GPU pods in `3-nice-to-have` |
+| nice-to-have | 100,000 | never | `3-nice-to-have` |
+| guest | 50,000 | never | Cloud `p-*` namespaces |
+
+When the scheduler needs room it preempts the lowest class first. Kubelet node-pressure eviction ranks pods by usage over requests before priority.
 
 ### Democratic-CSI Sidecar Resources
 
@@ -590,10 +599,10 @@ spec:
 
 **Rationale**:
 - **Reduced Scheduler Pressure**: Lower memory requests allow more pods to fit on nodes.
-- **Acceptable Eviction**: Tier 3-4 services are non-critical (freshrss, vaultwarden) and tolerate occasional eviction.
+- **Acceptable Eviction**: Burstable pods above their requests are evicted first under node memory pressure; their priority comes from the restart group, not the tier.
 - **Cost Efficiency**: Allows oversubscription of memory for bursty workloads.
 
-**Tradeoff**: Pods may be evicted during memory pressure. Accepted because tier 3-4 services have PriorityClass 200K-300K.
+**Tradeoff**: Pods may be evicted during memory pressure.
 
 ### Why VPA upperBound * 1.2 (or 1.3)?
 
@@ -699,11 +708,11 @@ kubectl get events --sort-by='.lastTimestamp' | grep Evicted
 kubectl top nodes  # Check node memory usage
 ```
 
-**Expected Behavior**: This is normal. Tier 3-4 use Burstable QoS and priority 200K-300K, making them first eviction candidates.
+**Expected Behavior**: This is normal. Tier 3-4 use Burstable QoS, and nice-to-have pods have the lowest priority, so they are the first eviction candidates.
 
 **Fix**:
 - If evictions are frequent: Increase node memory or reduce tier 3-4 memory limits
-- If evicted service is critical: Promote to tier 1 or 2
+- If an evicted service matters: move its namespace to restart group `2-user-facing` (docs/agents/new-app.md)
 - If node is overloaded: Check for memory leaks in tier 0-2 services
 
 ### GPU pods not scheduling on GPU node

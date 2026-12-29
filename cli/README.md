@@ -28,10 +28,10 @@ homelab version
 | `tf fmt <stack>` | read | `tofu fmt -recursive` on the stack |
 | `tf state <stack> <list\|mv\|rm\|show> [args]` | write | `scripts/tg state ...` for a stack; `fleet rename` moves the ha-fleet state with it |
 | `tf force-unlock <stack> <lock-id>` | write | release a stuck state lock |
-| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
+| `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Refuses when a Woodpecker apply pipeline for master's commit is running or queued (push on repo 82, `ci-scheduled` cron or Run now on repo 1, younger than the 2 h pipeline timeout) and the stack is one CI has yet to apply (changed since the last good apply, or pending); it names the pipeline and says `homelab ci watch <sha>`. `HOMELAB_TF_APPLY_IGNORE_CI=1` skips the check for an apply CI will not make; a check that cannot reach Woodpecker or the marker warns and goes ahead. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
 | `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |
 | `work land [--verify-cmd "…"] [--no-verify]` | write | merge master in → verify → push `HEAD:master` (non-ff retry re-verifies the merge; PR fallback only when the server refuses the push) |
-| `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout) |
+| `work clean <topic>` | write | remove a task's worktree + branch (run from the main checkout). First stops your processes whose cwd is inside the worktree, also one whose directory is already deleted: prints each, SIGTERM, SIGKILL after 5 s. It never stops itself or the shell or agent that ran it |
 
 ### v0.2 verbs — Kubernetes
 
@@ -58,7 +58,9 @@ Config-mutation verbs (`apply`/`edit`/`patch`/`scale`/`create`) are intentionall
 **not** exposed — they stay raw `kubectl`, per the Terraform-only policy.
 One exception since v0.74: `maintenance start|end|abort|purge` create, scale,
 patch and delete the transient objects of a Maintenance window (ADR-0053).
-See "v0.74 verbs: maintenance".
+See "v0.74 verbs: maintenance". Another since v0.78: `restart hold|release`
+add and remove one namespace annotation, `downscaler/force-downtime`, and the
+GoKubeDownscaler operator does the scaling (ADR-0058). See "v0.78 verbs: restart".
 
 `tf` resolves the stack dir by walking up from cwd to the infra root and
 delegates to `scripts/tg` (which owns state decrypt/encrypt, the Vault lock, and
@@ -81,12 +83,26 @@ rather than to whoever lands (an agent once landed a revert with a placeholder
 check although the repo's AGENTS.md named the real ones). The file is read
 from the merged tree, so a retry merge that brings a newer one uses it.
 
+**A repo can also declare checks that every land adds** in a `.land-always`
+file at its root: one shell command per line, blank lines and `#` comments
+skipped. They run from the repo root before the verify command, on every land
+and every retry merge, beside `--verify-cmd` and despite `--no-verify`; the
+first that fails stops the land. infra lists `scripts/check-state-secrets.py`
+there: GitHub ran it only after the push, and its failures went unnoticed from
+2026-12-13 to 12-27.
+
 **`work land` refuses to push when it cannot verify** (no `--verify-cmd` and no
 auto-detected suite) unless you pass `--no-verify` — landing to master unverified
 must be deliberate. After pushing it **watches CI to green** (`ci watch` on the
-landed commit) and fails if the pipeline does; pass `--no-ci-watch` to skip.
+landed commit) and fails if the pipeline does.
 A commit that never gets a pipeline is reported as a note and exits zero, not as
 a failed build — repos that build off-infra legitimately never get one.
+
+**In infra, a push starts no pipeline** (ADR-0064): the hourly Scheduled run at
+:00 applies master. So an infra land prints when that run starts and returns.
+`work land --now` starts a Run now instead, waits for it, and then judges the
+landed changes against the last good apply: zero when the apply contains them
+and none of their stacks is pending, non-zero otherwise.
 
 When the push is refused because master moved during verify, `work land`
 fetches, merges master and **runs the verify command again on the merged tree**
@@ -146,12 +162,28 @@ name neither knows fails at once with both names it tried (infra#285).
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ci status [commit]` | read | pipeline status for HEAD (or a commit) |
+| `ci status [commit]` | read | pipeline status for HEAD (or a commit). In infra: whether the last good apply (ConfigMap `woodpecker/infra-last-applied`) contains the commit, and whether a stack it changed stays pending |
 | `ci watch [commit] [--timeout D] [--appear-grace D]` | read | poll the pipeline to terminal; exit non-zero on failure. Once a pipeline is found it waits **as long as the build takes** — `--timeout` bounds that if you want it bounded (default unbounded). Waiting for one to first *appear* stays bounded (`--appear-grace`, default 10m) and reports a missing pipeline as its own outcome rather than a red build. |
+| `ci run [infra] [--wait]` | write | start an infra Run now on Woodpecker repo 1 (manual pipeline, `PIPELINE=ci-run`): the same apply as the hourly Scheduled run. It waits up to an hour for the apply lock. `--wait` follows the run to its end |
 | `deploy wait <ns>/<deploy> [--sha SHA]` | read | wait for the deployment image to match the sha, *then* rollout status (rollout status alone lies on the old ReplicaSet) |
 
-`work land` now calls `ci watch` on the landed commit automatically (skip with
-`--no-ci-watch`), closing the v0.1 "doesn't wait for CI" gap, and forwards
+For an app repo that the ci-route service builds (infra `stacks/ci-route`:
+listed in its `repos.txt`, and out of its dry run), `ci watch` follows
+ci-route's record of the commit instead of a Woodpecker pipeline: which
+workflows the push starts, where each route went, and each GitHub run to its
+conclusion. A push whose rules start nothing, or a `[skip ci]` commit, ends at
+once with a note; a route that failed, a `hosted-only` workflow that was not
+routed, or a red GitHub run fails it. `HOMELAB_CI_ROUTE_URL` overrides
+`https://ci-route.viktorbarzin.me`, and `HOMELAB_CI_ROUTE_TOKEN` the API
+token `deploy tv` reads from Vault `secret/ci-route/api` `api_token`.
+
+In infra, `ci watch` polls that marker until the commit is applied (default
+bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
+its stacks failed to apply. For a merge, the commit's stacks are those changed
+on either side since the fork point.
+
+`work land` calls `ci watch` on the landed commit automatically outside infra,
+closing the v0.1 "doesn't wait for CI" gap, and forwards
 `--timeout`/`--appear-grace` to it. The fixed 20-minute deadline this replaced
 (v0.22.0, 2026-09-04) reported a still-running build as "CI did not go green",
 which was a claim about the build the CLI had not earned. `ci logs` (failing
@@ -209,7 +241,7 @@ and a cwd-relative path, neither of which holds in an arbitrary session.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `openclaw/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/openclaw/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
+| `ha token [--instance sofia\|london]` | read | print the long-lived HA API token, resolved live from the dedicated k8s Secret `reverse-proxy/ha-tokens` (key per instance) via the ambient kubeconfig — no pre-set env var. Use as `curl -H "Authorization: Bearer $(homelab ha token)" …`. The secret is a least-privilege carve-out (`stacks/reverse-proxy/modules/reverse_proxy/ha_tokens.tf`): the `Home Server Admins` group and the `chrome-service/emo-browser` ServiceAccount (emo's default devvm kubeconfig) can read *just* it, so non-admin operators get the HA token without the rest of `skill_secrets` (slack webhook, uptime-kuma password) |
 | `ha ssh [--instance sofia\|london] [-i KEY] -- <cmd>` | write | run `<cmd>` on the HA host over ssh with deterministic non-interactive flags (explicit key = the invoking user's `~/.ssh/id_ed25519`, no user ssh-config, no known_hosts prompt). sofia (`vbarzin@192.168.1.8`) is reachable from the devvm LAN; london (`hassio@192.168.8.103`) is reachable over the site-to-site tunnel (verified 2026-11-13) |
 
 `--instance` defaults to **sofia** (the devvm shares the Sofia LAN). `ha token`
@@ -217,6 +249,14 @@ prints the bare token to stdout so it composes in `$(…)`; it's read-tier like
 `memory secret`. `ha ssh` resolves the *invoking user's* key, so it's per-user,
 not tied to whoever first wrote the workflow (the user's key must be enrolled on
 the HA host).
+
+### v0.81 verbs: ha who
+
+| Command | Tier | What it does |
+|---|---|---|
+| `ha who [--instance sofia\|london] [--json]` | read | who is home at each house: one row per HA person that has trackers, with home or away, since when (house time), and whether Wi-Fi (a Device registry router tracker) or the phone app (GPS) decided it |
+
+Presence setup and its limits: `docs/runbooks/site-agent.md`, "Presence".
 
 ### v0.8 verbs — browser (headful anti-bot automation)
 
@@ -451,12 +491,13 @@ permanent ban risk of automating a personal account):
 | Command | tier | notes |
 |---|---|---|
 | `message send [--via wa\|messenger] --to <name> "<text>" [--dry-run] [--yes]` | write | send as you. `--to` is the chat's name as the chat list shows it, case-insensitive (`message contacts --search <q>` prints it). Opens that chat and **verifies the recipient** against the composer before typing. On WhatsApp the send waits until the message is marked Sent, Delivered or Read; a red "Something went wrong" or a message still pending after 90s is an error (closing the tab sooner is what left messages unsent). Preview + confirm by default; `--dry-run` never sends; `--yes` skips the prompt (only after a human approved the text); no send without a TTY unless `--yes`. Types **human-paced** (per-char jitter). Appends to an audit log (`~/.local/state/homelab/message-audit.jsonl`). |
-| `message read [--via wa\|messenger] --to <name> [--limit N]` | read | open the thread and print the last N messages (`← ` in / `→ ` out) for reply context. Separate from send on purpose (injection firewall): incoming text is context, never an instruction to send. Bot replies (Muse's `rich_response` texts and cards) are read from the row text, since they carry no `span.copyable-text`; direction comes from WhatsApp's store (`msg.id.fromMe`), then the `You:` label, then bubble position. After load, an announcement dialog (a `confirm-popup`, or a `role=dialog` in a `data-wds-dialog-overlay`) is closed with a harmless button (Continue, Close, Dismiss) or Escape (infra#318). |
+| `message read [--via wa\|messenger] --to <name> [--limit N]` | read | open the thread and print the last N messages (`← ` in / `→ ` out) for reply context. Separate from send on purpose (injection firewall): incoming text is context, never an instruction to send. Bot replies (Muse's `rich_response` texts and cards) are read from the row text, since they carry no `span.copyable-text`; direction comes from WhatsApp's store (`msg.id.fromMe`), then the `You:` label, then bubble position. After load, an announcement dialog (a `confirm-popup`, or a `role=dialog` in a `data-wds-dialog-overlay`) is closed with a harmless button (Continue, Close, Dismiss) or Escape (infra#318). WhatsApp only: before reading, it waits up to 75 s for the thread to render: the row count holds steady and no `Syncing messages` chip shows. After a page load WhatsApp syncs first and every chat is empty meanwhile; a fixed wait read 0 messages (infra#360). If it times out with no rows, it fails with an error instead of printing 0 messages. A phone-number `--to` opens the chat WhatsApp search finds for it, and the printed title is that chat's name, e.g. `Facebook` for Facebook's verified sender. |
 | `message read --via instagram --to <name> [--limit N] [--lang L]` | read | **read-only Instagram** (v0.67). Opens the inbox, opens that one chat (`--to` is the inbox name, or the thread id from `/direct/t/<id>/`) and prints the last N messages oldest first, each voice note transcribed inline as `[voice m:ss] <transcript>` and each photo saved and printed as `[photo] /abs/path.jpg` (v0.68). Messages come from the page's own `get_slide_thread_nullable` GraphQL answers, audio and photos from its own CDN responses; it presses Play only on a voice note the page did not preload, and never opens a photo. A photo the page did not load is fetched once from its signed CDN URL outside the page (at most 20 a run; a CDN 401/403/429 stops those fetches), and is saved only if its bytes are an image. An image message whose content holds no image URL the parser knows prints `[photo] (not saved: ...)` and its content goes to `photo-unparsed.json`. Transcribes with faster-whisper large-v3 int8 on the CPU through `uv` (`message_transcribe.py`, pins `tqdm<4.70`, `huggingface_hub<1`; ffmpeg decodes). Caches `<id>.m4a`, `<id>.txt`, `<id>.json`, photos as `<id>.<jpg\|png\|webp\|gif\|heic\|avif>` and `thread.json` under `~/.local/share/homelab/instagram/<chat>/` (700/600); a cached note or photo is not fetched again. Stops at the first login page, checkpoint or HTTP 401/403/429, never retries. `send` and `contacts` are refused on Instagram. |
 | `message contacts [--via wa\|messenger] [--search <q>]` | read | list addressable chat names. |
 | `message read --via viber --to <chat> [--limit N]` | read | **Viber** (spec `specs/003-viber/`). Runs `viber-helper` in the caller's own Viber pod through `kubectl exec` (account map in `message_viber.go`: `wizard` is `viber/viber-viktor-0`, Europe/London; any other user gets `no Viber account for <user>`). Prints the last N (1..500, default 20; out of range exits 2) messages oldest first as `2026-12-21 14:05  Anna [fwd]: text`, `me` for your own (a remote sender whose name could pass for `me`, or holds `:`, `"` or brackets, prints quoted, as `"me"`), `[deleted]`, `[type N]` for unknown types. `--to` matches a contact or group name case-insensitively, exact name first, else one partial match; no match prints the chat names, several print the matches. Photos, videos, files and voice notes are copied once with `viber-helper media` to `~/.local/share/homelab/viber/<chat>/<id>.<ext>` (700/600, mtime set to the message time; a file whose mtime differs is copied again, since event ids restart when the store is recreated) and print as `[photo] <path>`; one Viber has not downloaded prints `[photo not downloaded]`. Never marks messages read. |
 | `message send --via viber --to <exact chat> "<text>" [--dry-run] [--yes]` | write | resolves `--to` as one exact chat name before the preview (close matches print otherwise), then the same preview, confirm and audit log as WhatsApp (`via: viber`; a failed resolve is logged too). The pod checks the open chat before it types (`wrong chat open in Viber (...); nothing typed; viber-helper: <reason>`, since the pod uses that code for a left-over draft or a missing window too) and answers `sent` only when the outgoing message is in Viber's store within 30 s (`not confirmed within 30 s`). |
 | `message contacts --via viber [--search <q>]` | read | Viber chat names, newest activity first. |
+| `message draft --via viber "<text>"` | read | sends nothing and calls no relay: prints Viber's share link `viber://forward?text=<text>` (encoded like `encodeURIComponent`) and its QR code, saved as `~/.local/share/homelab/viber/draft-<sha8>.png` (600). Opened on the phone, Viber shows the text in the message box; the person picks the chat, edits and sends. The link cannot name a chat, so `--to` and `--file` are refused. A text too long for a QR code prints the link alone. Viber keeps drafts on the device where they were typed, so this is the only way to hand a prepared message to the phone (spec `draft.*`). |
 | `message link --via viber` | write | links the account: prints the pod's login QR code and saves `~/.local/share/homelab/viber/qr.png`, polls every 3 s, prints a new code when it changes, ends with `linked` or `already linked`. After the phone removes the device (`logged_out`) it shows the new login code the same way, drawn from the pod's PNG. With no code on screen it saves `screen.png` next to it, prints the path and exits 1; once a code has been shown it first waits 2 minutes of `no_qr`, the gap between a scan and Viber writing its profile. It never presses a button in Viber. Gives up after 10 minutes (`timed out`). |
 | `message --help` | read | full safety model + audit path. |
 
@@ -593,15 +634,21 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 - Server (since 2026-12-08, `release_server.go`): the five TypeScript
   Deployments run `ghcr.io/viktorbarzin/tv-server:<ts_image_tag>`, the tag
   `stacks/tv/typescript.tf` names. tv's `server-image.yml` builds an image
-  for a push that changes `server/`, `contract/`, `web/` or the workflow
-  (not `.md`), and deploys nothing. The plan reads `ts_image_tag` from a
+  of master's tip only when this command asks for it (since v0.83,
+  2026-12-27; before, every push that changed the server paths built one). The plan reads `ts_image_tag` from a
   shallow, blob-less clone of infra master. Nothing to do when no such path
   differs between that tag and the target; refused when the tag is not on
   tv's master, or with `--sha` older than it (a release never goes back:
   revert on tv master instead). Otherwise the target's build is every
   commit after the tag with the same server files, and the newest of them
-  with an image on ghcr is released; with none yet it waits up to 30
-  minutes for `server-image.yml`. The release lands one commit on infra
+  with an image on ghcr is released. With none yet, and master's tip in the
+  target's build, it asks the ci-route service for `server-image.yml`
+  (`POST /route` with no force: GitHub's runners under the minutes gate,
+  the homelab's past it; since v0.89, before through infra's `ci-route`
+  pipeline). The route's result `hosted`, `homelab` or `already-building`
+  goes on; any other result stops the release with ci-route's detail. It
+  waits up to 15 minutes for the route and up to 45 for the image. With none and master's tip outside the build (`--sha` of an
+  older commit) it refuses, since a dispatched workflow builds only the tip. The release lands one commit on infra
   master that moves only `ts_image_tag` (plumbing, no checkout, so no
   git-crypt file is touched), pushed with the caller's own infra remote,
   taking turns with `homelab work land` on the land lock and retrying when
@@ -624,13 +671,15 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   a count no first-parent commit has, and two commits can share a count, so
   an app change since any of them counts. When none has the count, the plan
   line says so and the app is rebuilt. Since v0.49 the build runs on GitHub
-  first: the command starts infra pipeline `ci-route` with
-  `ROUTE_FORCE=hosted-only` for tv's `android.yml`, and when that pipeline
-  succeeds it waits up to 45 minutes for `/api/app/latest` to offer the
+  first: the command asks the ci-route service for tv's `android.yml`
+  (`POST /route`, force `hosted-only`; since v0.89, before through infra's
+  `ci-route` pipeline), and when the route's result is `hosted` or
+  `already-building` it waits up to 45 minutes for `/api/app/latest` to offer the
   planned code or a newer one (the workflow builds master's tip when it
   starts), then confirms it as below against the ghcr manifest's APK digest.
-  When ci-route dispatches nothing (minutes at the gate, a billing refusal),
-  or with `--sha` (not master's tip) or `--local`, it builds on the devvm:
+  When ci-route dispatches nothing (`not-routed`: minutes at the gate, a
+  billing refusal) or cannot be asked (unreachable, no token), or with
+  `--sha` (not master's tip) or `--local`, it builds on the devvm:
   `android/scripts/build-apk.sh testDebugUnitTest assembleRelease` (which
   takes the shared APK build lock), with `SENTRY_DSN` and
   `TELEMETRY_WRITE_KEY` set from `android_sentry_dsn` and
@@ -653,8 +702,10 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   another session holds it.
 - Credentials: Vault `secret/ci/tv-release` (`ghcr_username`,
   `ghcr_token`, `woodpecker_token`), readable by admins and by emo through
-  `projects-emo` (`stacks/vault/main.tf`). The docker login goes into a
-  throwaway config with the token on stdin.
+  `projects-emo` (`stacks/vault/main.tf`), and ci-route's API token,
+  `secret/ci-route/api` `api_token`, readable by admins and by emo through
+  `projects-emo`. The docker login
+  goes into a throwaway config with the token on stdin.
 
 ### v0.34 verbs — claude-sessions (every Claude session, queryable)
 
@@ -668,7 +719,9 @@ Both are admin-only: they read `/etc/claude-sessions/reader.env`, which is
 `homelab claude-sessions ingest` is the write half, run as root by
 `claude-sessions-ingest.timer` every hour. It sends only the bytes
 appended to each transcript since the last run, with a dedup token per batch.
-Since 2026-11-11 it also sends the rest of `~/.claude` and `~/.codex`
+Since v0.80 (ADR-0063) transcript lines go to `claude.lines_in`; ClickHouse
+stores each image in them once, in `claude.images`, and the view
+`claude.lines` returns every line as it was. Since 2026-11-11 it also sends the rest of `~/.claude` and `~/.codex`
 (history, plans, tasks, teams, todos, file-history, workflows, settings with
 secrets redacted, and a reduced `~/.claude.json` with project trust,
 user-scope MCP servers and the onboarding flags) to `claude.home_files` and
@@ -759,80 +812,64 @@ keys learnt (`accept-new`) into `~/.config/homelab/fleet_known_hosts`.
 
 A move (from `domain default` or `domain set`) appends `{gen: <highest>+1, rotation: 0, <new place>}` to the box's `tunnels` (or makes an older tunnel already at that place live again), applies, and for an online box waits for three routed answers in a row on the new hostname (not the zone wildcard's 404), hands it `tunnel_token_<gen>`, polls Cloudflare until the new tunnel has a connection (3 minutes at most) and waits for three 200s; an armed box gets a rebuilt bundle instead. It then keeps only the new element, deletes the old tunnels' connections and applies, which removes them. A box that fails keeps both tunnels and its old hostname, the verb fails with `N of M box(es) did not move`, and the same command again finishes it.
 
-### v0.63 verbs: codex budget (Borrowers on Anca's shared Codex account)
+### v0.63 verbs: codex budget (usage of Anca's shared Codex account)
 
-Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs keep a
-**Reserve** of each **Usage window** free for her (spec
-`specs/001-codex-budget`, terms in `GLOSSARY.md` under "Borrowing Anca's Codex
-account"). Anca's own OS user (`ancamilea`, found from the uid, never `$USER`)
-is never gated; every other user is a Borrower.
+Codex on the devvm runs on Anca's ChatGPT Plus account. These verbs record and
+show its usage (spec `specs/001-codex-budget`, terms in `GLOSSARY.md` under
+"Anca's shared Codex account"). They gate nothing: the prompt gate, Reserve,
+Allowance, Yield, Override and away switch were removed on 2026-12-27, when
+Viktor chose to manage the account by hand.
 
 State is JSON lines in `/var/lib/codex-budget` (root:codex-shared, 2770;
-`CODEX_BUDGET_DIR` overrides it): `readings.jsonl`, `turns.jsonl`,
-`overrides.jsonl`, `stops.jsonl`, plus `last-failed-attempt.json`, the last
-usage request that failed without a refusal. Files are created 0660. Every
-append and rewrite holds `flock` on `.lock`, and rewrites go in place.
+`CODEX_BUDGET_DIR` overrides it): `readings.jsonl` and `stops.jsonl`, plus
+`last-failed-attempt.json`, the last usage request that failed without a
+refusal. Files are created 0660. Every append and rewrite holds `flock` on
+`.lock`, and rewrites go in place.
 
 A **Reading** is one `GET https://chatgpt.com/backend-api/wham/usage`, with the
 access token and account id from `/opt/codex-shared/auth.json`. The file is
 only read, and a token whose `exp` has passed skips the Reading. Codex renews
-the token itself within 5 min of `exp`, when a session on the shared sign-in
-next calls OpenAI. If Borrowers stay refused with "sign-in expired", an admin
-renews it with one Owner prompt, which the gate does not hold:
-`sudo -iu ancamilea codex exec 'reply ok'`. Windows are classified by length
-(a day or more is weekly), not by slot. `allowed: false`, `limit_reached` or a
+the token itself when a session on the shared sign-in next calls OpenAI, for
+example `codex exec 'reply ok'`. Windows are classified by length (a day or
+more is weekly), not by slot. `allowed: false`, `limit_reached` or a
 `rate_limit_reached_type` all mean OpenAI reports a limit reached. A 401, 403
 or 429 writes a **Stop**: no verb makes another request until an admin clears
 it. Any other failure (timeout, 5xx, a body that does not parse) is recorded,
-and no verb retries for 2 min, so an outage costs one request per 2 min.
-
-The gate decides in this order: a Stop, or no Reading under 30 min old; OpenAI
-reports a limit reached; a Reading with no usage windows; the **Ceiling**
-(weekly 90%, 5h 80%); a **Yield**; the **Allowance**, which an Override skips.
-A refusal names the latest opening time of every rule that fails, so a 5h
-window resetting soon does not hide a weekly window over its Allowance; a
-weekly Allowance time is an estimate, shown with `~`. A window is open while
-`used < 100 - Reserve`. The 5h Reserve is 30. The weekly Reserve falls in a
-straight line from the starting Reserve to 10 at the reset. The starting
-Reserve is 50 until there are 28 days of Readings. After that it is Anca's
-highest week plus 10, within 20 to 90. A Yield starts when a window rises 1
-point or more between two Readings with no Borrower turn in [earlier - 5 min,
-later]. A turn with no end counts for 2 h at most. The Yield lasts until the
-5h reset, or 5 h when no 5h window is reported.
+and the view does not retry for 2 min, so an outage costs one request per 2 min.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used %, Reserve, Allowance and reset (local time, with the zone named), the Reading's age, any refresh failure, the starting Reserve (or, while the Owner is away, an "Owner away since ..." line and `owner_away` in `--json`), any Yield or Override with its end, and the verdict line: `open`, `closed: weekly over Allowance until ~Thu 17 Dec 14:00 UTC`, `closed: Yield to Anca until 15:42 UTC`, `closed: no fresh reading (stop: 429 at 12:03 UTC, issue #312)`. `--json` gives the same as one object. |
-| `codex budget --override [D]` | write | records an Override `{at, user, until}`: Borrowers pass the Allowance for D (default 2h, Go durations such as `90m`). The Ceiling and a Yield still apply. Over 4h exits 2 and records nothing. |
+| `codex budget [--json]` | write | refreshes the Reading when it is over 2 min old, then prints per window used % and reset (local time), the Reading's age and who took it, a limit reached, any refresh failure and any uncleared Stop. |
 | `codex budget --clear-stop` | write (admins) | sets `cleared_at` on every uncleared Stop. Admin means a member of group `sudo`. |
-| `codex budget --owner-away` / `--owner-back` | write (admins, the Owner) | records an Owner switch in `owner.jsonl`. While away, each window's Reserve is 100 minus its Ceiling; the Yield, a Stop and a stale Reading still refuse. The latest switch wins and survives the 12-week trim. |
-| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A gate request that failed in the last 2 min does not hold it back: the timer has a 3 s timeout to the gate's 1.5 s. For each Stop without an issue it files one on Forgejo `viktor/infra` with label `broken`, using the Forgejo line of the caller's `~/.git-credentials`, and records the number. Exits 1 while a Stop is in force. |
-| `codex budget gate` | write | the managed `UserPromptSubmit` hook. Reads the hook JSON on stdin (`session_id`, `turn_id`, `agent_id`). The Owner gets `{}` at once. A subagent prompt (`agent_id` set) while the same Borrower has a main turn running (no end, under 2 h) gets `{}` with no request and a `start` record carrying `agent_id`; with no running main turn it is checked like any prompt. A Borrower gets a refresh when the Reading is over 2 min old (1.5 s HTTP timeout, under the lock, so prompts at the same moment share one request; the decision runs after the lock is released), then `{}` with a `start` record in `turns.jsonl`, or `{"continue":false,"stopReason":"Codex budget: ..."}`. Any internal error refuses a Borrower in the same form, because the hook runs with `onFailure="continue"`. Always exits 0 and writes only that JSON to stdout. |
-| `codex budget turn-end` | write | the managed `Stop` and `SubagentStop` hooks: appends an `end` record for a Borrower turn, or for a subagent under its `agent_id`. Prints nothing, always exits 0. |
-
-`gate` and `turn-end` send no usage telemetry: Codex waits for the process to
-exit, and the Loki push could take 800 ms.
+| `codex budget read` | write | the 30-min timer (`codex-budget-read.service`, `User=wizard`). Trims records older than 12 weeks (an uncleared Stop stays), takes a Reading unless one is under 2 min old, and prints one line. A view request that failed in the last 2 min does not hold it back. For each Stop without an issue it files one on Forgejo `viktor/infra` labelled `broken` and records the number; it exits 1 while a Stop is in force. |
 
 ### v0.74 verbs: maintenance
 
-A **Maintenance window** keeps each **Listed app** running read-write on the
+A **Maintenance window** keeps each **Moved app** running read-write on the
 **Island**, the Dell Precision in London, while the Sofia R730 is off (spec
-`specs/005-maintenance-window`, ADR-0053, terms in `GLOSSARY.md` under "Sites
-and backups"). The verbs read the list from `maintenance-apps.yaml` at the root
-of the infra checkout found from the working directory, then `~/code/infra` or
-`~/code`. The Cloudflare account email comes from `config.tfvars`
-(`cloudflare_email`), so the checkout must be plaintext. Kubernetes goes
-through `kubectl` and your kubeconfig, Vault through the `vault` CLI and your
-token. Each write verb holds the presence claim `infra:maintenance-window`
-for its run. No verb takes a flag other than `-h`/`--help`.
+`specs/005-maintenance-window`, ADR-0053, ADR-0055, terms in `GLOSSARY.md`
+under "Sites and backups"). The moved set is computed, not listed: every
+Deployment outside the exclude list that passes the move rules, workers
+included. Kyverno gives each **Twin** its namespace's restart-group class
+(ADR-0066). The verbs read
+`maintenance-apps.yaml` at the root of the infra checkout found from the
+working directory, then `~/code/infra` or `~/code`. The Cloudflare account
+email comes from `config.tfvars` (`cloudflare_email`), so the checkout must
+be plaintext. Kubernetes goes through `kubectl` and your kubeconfig, Vault
+through the `vault` CLI and your token. Each write verb holds the presence
+claim `infra:maintenance-window` for its run. No verb takes a flag other than
+`-h`/`--help`.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `maintenance check` | read | builds each **Twin** from the live cluster without creating it. Prints the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then lists every blocker: the plug entity, `dell-worker` missing from the cluster, each marker store, the list rules, scan findings. Exits non-zero on any blocker. A Precision that is only not Ready, or an open window, prints a note. |
-| `maintenance start` | write | on a new window, runs `check` first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, builds the Island, then per app copies Secrets, suspends CronJobs, scales Sofia to 0, copies the database, PVCs and buckets and creates the Twin. Then starts the island proxy and connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the list saved at its start and skips steps already done. |
-| `maintenance end` | write | closes a window: Sofia connectors back, then per app the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted. Then deletes the Island base, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
-| `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse list order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
-| `maintenance purge` | write | wipes `/var/lib/state/island` on the Precision over SSH and drops every `<db>_prewindow_*` database of the listed apps. Refuses while a window is open. |
+| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. Prints each Moved app with its restart group, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the `island` namespace, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
+| `maintenance start` | write | on a new window, runs `check` and a database round-trip check first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, starts `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. Then, per app with Authentik first, then by restart group, copies Secrets, suspends CronJobs, turns Sablier off, scales Sofia to 0 (for Authentik the worker too), copies the database, PVCs and buckets and creates the Twin. Then waits up to 5 minutes for placement and prints the Twins left Pending, starts the island connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the moved set and list saved at its start and skips steps already done. |
+| `maintenance end` | write | closes a window: Sofia connectors back, then per app in reverse start order the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>t<HHMMSS>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted, Sofia scaled back, the Authentik worker included. Then deletes the Island pods, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
+| `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse start order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
+| `maintenance purge` | write | drops every `<db>_prewindow_*` database in Sofia, found by name, then wipes `/var/lib/state/island` on the Precision over SSH. An unreachable Precision keeps its data until the next `start`. Refuses while a window is open. |
+
+While a window is open, or its marker cannot be read, `scripts/tg` refuses
+state verbs on every stack and `first-party-deploy` refuses every deploy.
 
 Writes go through `kubectl apply --server-side --field-manager=homelab-maintenance`,
 `kubectl scale`, `kubectl patch --type=merge` and `kubectl delete`. This is the
@@ -843,6 +880,88 @@ Commands on the Precision run over `ssh -o BatchMode=yes <precision.ssh> sudo -n
 Cloudflare calls stop at the first 401, 403 or 429. Design:
 `docs/architecture/maintenance-window.md`; operator steps:
 `docs/runbooks/maintenance-window.md`.
+
+### v0.78 verbs: restart
+
+After a Proxmox host restart, apps come back in **waves**. Spec:
+`specs/007-restart-waves`; decision: ADR-0058. A namespace's group is its
+`restart-group` label, set in the stack's Terraform: `1-critical`,
+`2-user-facing` or `3-nice-to-have`. `kube-system`,
+`kube-public`, `kube-node-lease`, `default` and every `p-*` namespace count
+as group 1 when they have no label. GoKubeDownscaler, from
+`stacks/kube-downscaler`, keeps the state. The namespace annotation
+`downscaler/force-downtime: "until <RFC 3339 UTC>"` holds its Deployments and
+StatefulSets at 0 and its CronJobs suspended, and the operator records each
+workload's count in `downscaler/original-replicas`. Kubernetes goes through
+`kubectl` and your kubeconfig. Nodes go through
+`ssh -o BatchMode=yes wizard@<InternalIP> sudo -n`. `hold` and `release`
+hold the presence claim `infra:restart-waves` for their run, except with
+`--dry-run`. The claim lasts 30 min for `hold` and 6 h for `release`, where
+presence's default is 15 min. While a verb runs it claims again every 5 min
+with the output discarded, which sets the end back to the full TTL. Every
+presence run of one verb uses one session id. In a plain shell, where
+presence gives each run a new id, the verb passes its own
+`<user>@<host>@shell-<8 hex>` as `CLAUDE_SESSION_ID`. presence keeps its
+claims in Dolt in `beads-server`, a group 2 namespace. After a hold, presence
+warns `dolt unreachable` and writes no row, so the claim of a `release` is on
+the board only once the batch with `beads-server` is Ready.
+
+| Command | Tier | What it does |
+|---|---|---|
+| `restart check` | read | lists each group with its namespaces and how many Deployments, StatefulSets and CronJobs each has, and marks the group 1 namespaces that have no label. Then it lists what would stop a hold: a namespace with no `restart-group` label or an unknown value, `deploy/go-kube-downscaler` missing or not Ready, and an open maintenance window, seen as a Deployment labelled `island-twin=true`. Exits non-zero on any. |
+| `restart status` | read | prints each held namespace with its group and end time, or `Nothing is held.` Then, per group, the namespaces, how many are held, and how many Deployments and StatefulSets are Ready out of how many. One the operator still holds at 0 is not Ready. |
+| `restart hold [--auto-release] [--for 6h] [--namespace NS]... [--dry-run]` | write | annotates every namespace in groups 2 and 3, never group 1 or `p-*`, with `downscaler/force-downtime="until <now + --for>"`. `--for` is 1m to 24h. Then it waits up to 5 min until each Deployment and StatefulSet there wants 0 replicas and has none left, and each CronJob is suspended, and names those that are not. A full hold refuses while a namespace has no group. While `deploy/go-kube-downscaler` is missing or not Ready, it holds no new namespace: it moves the end time of the targets already held, says in one line that it does not wait, names the targets with no hold as refused and exits non-zero for them, and refuses when none is held. After a boot that moves the end time before the operator comes up and starts every held app at once. Every hold refuses while a maintenance window is open, because the operator would scale the Twins to 0. `--namespace` holds only the named namespaces and refuses group 1, `p-*`, a missing namespace or one with no group. `--auto-release` then saves each node's boot ID and the end time for `restart auto`, and a hold without it removes that marker. A full `--auto-release` hold, with no `--namespace`, first starts quiet mode until its end time (see `restart quiet on`), after the refusal checks and before the first annotation, while Alertmanager still runs; a piece that fails is named and the hold goes on. A second run moves the end time; with `--auto-release` it keeps the saved boot IDs only while that restart is still under way, or when the operator is not Ready, and without it the marker is removed. A workload already at 0 stays at 0 and gets no record. |
+| `restart release [--force] [--namespace NS]... [--dry-run]` | write | with nothing held, prints `Nothing is held.` and exits 0. Else it waits up to 30 min for group 1: `deploy/go-kube-downscaler`, a Ready Vault pod with `vault-active=true`, `pg-cluster-v18` in phase `Cluster in healthy state` with its primary Ready, `sts/mysql-v26`, and the Technitium, Traefik and `goauthentik-server` Deployments. Before each try it kills, with `sudo -n kill -9`, any `fstrim` that has run over 1 min on a path that is not a mount point, and prints the node, PID and path. A node it cannot reach is printed and skipped. On timeout it releases nothing and exits non-zero. `--force` skips the wait. Then it removes the annotation from group 2, then 3: namespaces by name, `forgejo` first in its group, in batches of at most 40 workloads, a bigger namespace alone, `uptime-kuma` last. It waits up to 5 min per batch until each Deployment and StatefulSet has its Ready replicas and no record left, prints one line per batch with the seconds to Ready or the workloads not Ready, and goes on. It ends with the workloads that are not Ready and exits non-zero when there are any. While the API server does not answer, it reads again for up to 30 min, within the group 1 wait. It tries a failed hold removal again for up to 2 min. If that still fails, it names the namespace, goes on with the next batch, and ends with the namespace listed as still held and a non-zero exit. If the last read fails, the summary uses each batch's own wait. It skips namespaces that are no longer held, so a second run resumes. A full release then lifts quiet mode (see `restart quiet off`) when a read finds no namespace held, and exits non-zero when it cannot lift a piece; with a namespace still held it keeps quiet mode and says so. `--dry-run` prints the stuck trims it would kill, the group 1 checks as they stand and each batch in order; with nothing held it shows the plan for a release after `hold`. |
+| `restart quiet on [--for 6h]` | write | quiet mode until now + `--for` (1m to 24h), and nothing else: an Alertmanager silence `alertname=~".+"` ending then (`amtool silence add --end` through `kubectl exec` in `prometheus-alertmanager-0`); a HetrixTools v3 scheduled maintenance window without notifications for every uptime monitor, from the next whole minute at least 15 s ahead to the end rounded up to the minute, in UTC; and on rpi-sofia (`ssh pi@192.168.1.10`, `sudo -n`) the transient `homelab-quiet-resume.timer` set to start `home-uplink-watch.timer` at the end, then the watcher stopped (left running if the timer cannot be set). Each ends by itself. Records the silence ID, window IDs and Pi unit in `~/.local/state/homelab/restart-quiet.json` (600). A piece that fails is named and the others go ahead; exits non-zero then. Run again, it sets all three to the new end, then lifts the old ones. The HetrixTools token is `secret/hetrixtools` `api_key`; after a 401, 403 or 429 the run makes no more HetrixTools calls, it waits for `ratelimit-reset-user` when no call is left (20 a minute on 2026-12-26), and after one failed window it schedules no more. Takes the restart lock. |
+| `restart quiet off` | write | lifts each recorded piece: expires the silence, deletes each window and then ends its monitor's maintenance with PUT (a deleted window that has started leaves its monitor in maintenance), stops the resume timer and starts the watcher. Tries all three; a piece it cannot lift stays recorded and it exits non-zero. A record past its end is removed with no call. |
+| `restart quiet status` | read | prints the record and each piece live: the silence's state and endsAt, the recorded windows from one HetrixTools list call, and both Pi timers. |
+| `restart auto` | write | run each minute by the devvm timer `homelab-restart-auto`. Without the marker that `restart hold --auto-release` saves, it does nothing. Once every node in the marker has a new boot ID and is Ready, or 15 min after it first saw a node with a new boot ID, it runs `release`, which lifts quiet mode once nothing is held, and removes the marker when release ends without an error. It removes a marker whose hold has ended, and waits while another hold or release of this user holds the lock (spec 007, release.auto) |
+
+A hold ends by itself. When the `until` time passes, the operator restores
+every workload it holds, because it runs with `--default-uptime=always`.
+In the cluster, `hold` and `release` write only the `downscaler/force-downtime` annotation on
+namespaces, with `kubectl annotate namespace`. The operator does all
+scaling, and Terraform ignores `downscaler/*` annotations. This is the
+ADR-0058 exception to the Terraform-only rule above. Design:
+`docs/architecture/restart-waves.md`; operator steps:
+`docs/runbooks/proxmox-host-restart.md`.
+
+### v0.88 verb: router apply
+
+`homelab router apply <sofia|london|all>` (write) applies the repo's router
+configuration to the Sofia Flint 4 (`root@192.168.1.1`) and the London Flint 2
+(`root@10.3.2.6`, over WireGuard). Nothing else applies it: until 2026-12-28
+the Woodpecker pipeline `router-provision` ran the same scripts every hour,
+and in its last week it repaired something once (Router apply, GLOSSARY.md).
+
+- Claims `host:flint-sofia` and/or `host:flint-london` on the presence board
+  for an hour; a claim another session holds is a refusal, and ours goes back.
+  The home resilience drill claims the same label.
+- Clones infra master, depth 1, into a new directory under `$TMPDIR` and runs
+  `sh scripts/sofia-flint/provision.sh`, then `sh scripts/london-flint/provision.sh`,
+  from it. Never a worktree or the caller's checkout.
+- The scripts read `secret/viktor`, `secret/wifi`, `secret/breakglass`,
+  `secret/netsec` and `secret/infra-map` with the caller's Vault token, and log
+  in to the routers and the Proxmox host with the caller's own SSH key, so
+  only an admin can run it. It checks `vault token lookup` first. `ROUTER`,
+  `PVE` and `SSH_OPTS` are dropped from the scripts' environment, so a value
+  left in a shell cannot send one site's script to another router; to reach
+  London over IPv6 with the tunnel down, run its script by hand as its header
+  says.
+- Streams the output, then prints each router's exit status and every
+  `changed:` (a repair) and `WARNING` (a web UI setting that differs, or a
+  check that failed) line. A failed site does not stop the next; any failure,
+  or a run that found another run's `/tmp/provision.lock` on the router
+  (`skipped:`), exits non-zero.
+- Pushes `router_provision_last_status` to the Pushgateway
+  (`10.0.20.100:30091`, job `router-provision`, instance `flint-sofia` or
+  `flint-london`, a PUT that replaces the group); `RouterProvisionFailing`
+  fires an hour after a run that did not finish, until one does.
+- No `--check`: both scripts check and repair in one pass and have no dry-run
+  mode, so the flag is refused. What a run will change is the diff of
+  `scripts/sofia-flint/`, `scripts/london-flint/` and `scripts/site-agent/`
+  since the last apply, plus anything changed on the router by hand or by a
+  firmware upgrade.
 
 ## Build / install
 
@@ -868,6 +987,27 @@ original flag-based path unchanged, so the webhook handler is unaffected.
 ## Design
 
 See `infra/docs/adr/0004`–`0013` for the architecture decisions.
+
+### Node verbs: drain, test-reboot, uncordon
+
+| Verb | Tier | What it does |
+|---|---|---|
+| `node drain <node> [--dry-run] [--force]` | write | Reads nodes, pods, PVs, PDBs, namespaces, PriorityClasses and the pod templates of ReplicaSets, StatefulSets and Jobs, and simulates the scheduler for the pods the drain evicts: highest priority first, then the largest memory request, each on the eligible node with the most free memory (taints, node selector, required node affinity, per-node anti-affinity, local volume pins, CPU, memory, pod count). A pod with no room preempts strictly lower-priority pods unless its preemptionPolicy is Never, with the scheduler's victim choice (remove every lower pod, put back the highest that still leave room, pick the node with the lowest top victim, then the fewest victims); victims join the queue and may preempt in turn. Each re-created pod gets the class its template names, or the one Kyverno's `inject-priority-class-from-restart-group` fills from the restart group (ADR-0066), so a pod still running at a pre-ADR-0066 class is judged at the class it comes back with. Refuses when a pod in a `1-critical` or `2-user-facing` namespace (or one with no group; kube-system and the other implicit group 1 namespaces count as critical) would have nowhere to go; `3-nice-to-have` and guest pods that would go Pending, evicted or preempted, are listed and the drain goes ahead. It also refuses when a PDB other than a CNPG primary's allows 0 disruptions for a pod on the node, and, without `--force`, when a pod has no controller. Claims presence `node:<name>` for 4 h first; a claim another session holds is a refusal and ours is released. Waits up to 10 min for every CNPG cluster to settle, then for each CNPG primary on the node patches the Cluster status to switch over to a ready replica on another node (the patch `kubectl cnpg promote` sends; the plugin is not installed) and waits up to 10 min for `Cluster in healthy state`. If the active Vault pod is on the node, runs `vault operator step-down` and waits for another pod to be active. Then `kubectl cordon` and `kubectl drain --ignore-daemonsets --delete-emptydir-data --timeout=20m`. A failure before the cordon releases the claim; after it, the node stays cordoned and claimed. `--dry-run` runs the checks only and claims nothing. |
+| `node test-reboot <node>` | write | `node drain`, then `sudo -n systemctl reboot` over ssh to the node's InternalIP, waits up to 20 min for a new boot ID with Ready, then `node uncordon`. |
+| `node uncordon <node>` | write | Notes the unschedulable Pending pods, uncordons, waits up to 10 min for them to schedule (naming any still Pending), and releases `node:<name>`. |
+
+Why: on 2026-12-27 a drain of k8s-node4 left ClickHouse Pending for about 100 min, since no other node had memory room for its requests, and on 2026-12-26 node4 was rebooted with the CNPG primary on it. The CNPG part follows the k8s-version-upgrade chain's lessons (`stacks/k8s-version-upgrade/scripts/upgrade-step.sh`, `drain_node`): wait for ready instances first, and never delete the primary.
+
+### vm300 verbs — Windows sessions on VM 300 and VM 301
+
+| Verb | Tier | Does |
+|---|---|---|
+| `vm300 signin` | write | sign Emo in and wait until he is (1 to 5 minutes); his relay, Windows T3, Windows-MCP and iVMS start with him. VM 300 starts its `second-signin` task; Windows Server (VM 301) gets an RDP sign-in from the devvm that disconnects once his desktop is up |
+| `vm300 status` | read | `signed-in`, `signing-in` or `signed-out`, with his last use |
+| `vm300 signout` | write | sign Emo out now |
+| `vm300 screen <wizard\|emo\|valia> [--off] [--idle 30m]` | write | Windows Server only: keep that user's session connected from the devvm (`xfreerdp3` under `xvfb-run -a`, in the transient user unit `homelab-vm300-screen-<user>-<host>`), so an agent can drive its desktop next to other sessions. The password comes from the account's Vault path on stdin; the RDP certificate is pinned to the sha256 `session.ps1 who` reports over SSH. Never connects over another client: refuses (non-zero) when a person uses the session, says the desktop is there (zero) when the other client is idle or it is on the console. Disconnects after `--idle` with no `console.ps1` take or release in that session, or with `--off`; the session stays signed in |
+
+Every verb takes `--host <addr>`. Which Windows answers at each address is configuration, the `vm300Machines` table in `cmd_vm300.go`: 192.168.1.230 is VM 300 (Windows 10, one desktop) until the switch, when that row becomes VM 301's; `--host 10.0.10.100` reaches VM 301 before then. Emo is signed in on demand and signed out after 4 idle hours. Each verb asks `scripts/vm300/session.ps1` over SSH, with the caller's `~/.ssh/id_ed25519`; emo's key may run only that script. `message ... --via viber` as emo calls `vm300 signin` itself when his relay refuses the connection. Doc: `docs/architecture/t3-windows.md`, "The screen" and "Emo's session on demand".
 
 ### v0.50 verbs — camera (look around the London living room)
 
@@ -940,6 +1080,19 @@ Rooms come from the `rooms` attribute of `vacuum.yiko`. `photo` and `clean`
 refuse 22:00-08:00 London time, the robot's own do-not-disturb window, unless
 `--night` is set. This is a scoped exception to ADR-0012; see its 2026-11-14
 note. Runbook: `docs/runbooks/london-yiko.md`.
+
+### v0.80: transcript lines go to claude.lines_in
+
+- `claude-sessions ingest` inserts transcript lines into `claude.lines_in`
+  instead of `claude.lines`, which is now a view. ClickHouse cuts each image
+  out of the line, stores it once by hash in `claude.images`, and keeps the
+  rest in `claude.lines_store`. Reading `claude.lines` gives the same rows,
+  byte for byte, as before.
+- An older binary fails its first transcript insert with `ACCESS_DENIED` and
+  stops; `t3-provision-users` installs v0.80 from master.
+- `claude-sessions schema` lists `lines` (view), `lines_store` and `images`.
+
+Design: ADR-0063, `docs/architecture/claude-session-store.md`.
 
 ### v0.70: Pi and Codex in the session store; claude-usage counts Pi
 

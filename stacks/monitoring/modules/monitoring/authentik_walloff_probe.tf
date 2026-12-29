@@ -16,7 +16,7 @@
 # `no_follow_redirects: true` and FAILS the probe iff the `Location` header
 # matches Authentik (`fail_if_header_matches`). Prometheus scrapes the probe
 # (job `blackbox-authentik-walloff` in extraScrapeConfigs) and the
-# `AuthentikWallingOffPublicPath` PrometheusRule (alerting_rules.yml, lane=security)
+# `AuthentikWallingOffPublicPath` PrometheusRule (alert_rules/authentik-walling-off.yaml, lane=security)
 # routes a firing alert to the #security Slack receiver.
 #
 # Chosen over a CronJob+pushgateway probe (the apex-probe pattern) because that
@@ -440,13 +440,19 @@ resource "kubernetes_deployment" "blackbox_exporter" {
             container_port = 9115
             name           = "http"
           }
+          # Sized for the ~55 targets in 16 Prometheus jobs this one exporter
+          # now probes (it began as the walloff probe alone). At 48Mi it sat at
+          # its limit: working-set daily peaks of 34-50 MB over 28 days, memcg
+          # failcnt 2.86M, and 3 OOM kills in 30 days (KernelOOMKiller
+          # proc=blackbox_export, k8s-node3, 2026-12-27 06:20Z). 128Mi leaves
+          # 2.5x the measured peak for concurrent probes and Go GC lag.
           resources {
             requests = {
               cpu    = "5m"
-              memory = "24Mi"
+              memory = "48Mi"
             }
             limits = {
-              memory = "48Mi"
+              memory = "128Mi"
             }
           }
           # The icmp_egress module needs raw sockets to send ICMP echo. NET_RAW
@@ -481,6 +487,7 @@ resource "kubernetes_deployment" "blackbox_exporter" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

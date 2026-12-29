@@ -14,7 +14,8 @@ resource "kubernetes_namespace" "android-emulator" {
     name = "android-emulator"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -199,7 +200,8 @@ resource "kubernetes_deployment" "android-emulator" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       # the wake gate + idle sleeper own replicas (scale-to-zero on demand);
       # an apply must not resurrect or kill the emulator.
       spec[0].replicas,

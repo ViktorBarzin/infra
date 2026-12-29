@@ -2,15 +2,6 @@
   "version": 1,
   "hooks": [
     {
-      "name": "zsh-guard",
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/zsh-guard.py",
-      "requires": "/usr/local/libexec/agent-hooks/zsh-guard.py",
-      "timeout": 5,
-      "harnesses": {"claude": "hook"}
-    },
-    {
       "name": "scan-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
@@ -27,6 +18,24 @@
       "requires": "/usr/local/libexec/agent-hooks/rm-guard.py",
       "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
+    },
+    {
+      "name": "sleep-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/sleep-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/sleep-guard.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "build-gate",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "requires": "/usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
     },
     {
       "name": "presence-tag-agent",
@@ -79,13 +88,28 @@
       "harnesses": {"codex": "hook"}
     },
     {
-      "name": "codex-budget-turn-end",
+      "name": "langfuse-codex",
       "event": "Stop",
-      "command": "homelab codex budget turn-end 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
+      "command": "cd \"$HOME\" && LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node /opt/langfuse/codex-observability-plugin/dist/index.mjs",
+      "requires": "/opt/langfuse/codex-observability-plugin/dist/index.mjs",
+      "timeout": 5,
+      "harnesses": {"codex": "hook"}
+    },
+    {
+      "name": "langfuse-claude-stop",
+      "event": "Stop",
+      "command": "python3 -I /usr/local/libexec/langfuse/claude-hook",
+      "requires": "/usr/local/libexec/langfuse/claude-hook",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "langfuse-claude-session-end",
+      "event": "SessionEnd",
+      "command": "python3 -I /usr/local/libexec/langfuse/claude-hook",
+      "requires": "/usr/local/libexec/langfuse/claude-hook",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
     },
     {
       "name": "presence-release-subagent",
@@ -94,24 +118,6 @@
       "requires": "/usr/local/libexec/claude-presence/release",
       "timeout": 3,
       "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
-    },
-    {
-      "name": "codex-budget-turn-end-subagent",
-      "event": "SubagentStop",
-      "command": "homelab codex budget turn-end 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
-    },
-    {
-      "name": "codex-budget-gate",
-      "event": "UserPromptSubmit",
-      "command": "homelab codex budget gate 2>/dev/null",
-      "requires": "/usr/local/bin/homelab",
-      "timeout": 10,
-      "harnesses": {"pi": "extension", "codex": "hook"},
-      "when": {"piProvider": "openai-codex"}
     },
     {
       "name": "claude-tmux-state-clear",

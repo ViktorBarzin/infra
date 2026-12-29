@@ -1,0 +1,95 @@
+#!/bin/bash
+# Keeps a copy on the SSD of every layer of the boot-critical images
+# (/etc/boot-images.list, rendered from local.boot_images), so that
+# boot-images-bind can mount those copies over their HDD paths before
+# containerd starts. Calico, kube-proxy, node-local-dns, pause and the CSI node
+# plugins then start from the SSD instead of waiting on reads from the shared
+# HDD, which held a cold-booted worker off pods for 3 min 44 s
+# (docs/runbooks/flatcar-workers.md, "Boot-critical images on the SSD").
+#
+# The SSD takes writes only when one of these images changes: a new layer is
+# copied once, a layer no image uses any more is dropped. Layers are found
+# through containerd: a temporary view snapshot of the image's chain ID
+# reports the overlay directories it is made of.
+set -uo pipefail
+export CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
+export IMAGE_SERVICE_ENDPOINT=$CONTAINER_RUNTIME_ENDPOINT
+SNAP=/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots
+DIR=/var/lib/boot-images
+PREFIXES=/etc/boot-images.list
+CTR="ctr -n k8s.io"
+
+mkdir -p "$DIR/layers"
+want=$(mktemp)
+trap 'rm -f "$want"' EXIT
+
+# Views left by a run that died between view and rm.
+$CTR snapshots ls 2>/dev/null | awk '$1 ~ /^boot-images-view-/ {print $1}' | while read -r k; do
+  $CTR snapshots rm "$k" >/dev/null 2>&1
+done
+
+matches() {
+  local ref=$1 p
+  while read -r p; do
+    [ -n "$p" ] && [[ $ref == "$p"* ]] && return 0
+  done < "$PREFIXES"
+  return 1
+}
+
+images=$(crictl images -o json | jq -r '.images[] | .id as $id | ((.repoTags // []) + (.repoDigests // []))[] | "\($id) \(.)"') || {
+  echo "crictl images failed; nothing changed"; exit 1; }
+ids=$(while read -r id ref; do matches "$ref" && echo "$id"; done <<< "$images" | sort -u)
+
+failed=0
+# Images that share every layer share a chain ID: look each chain up once.
+chains=$(for id in $ids; do
+  c=$(crictl inspecti -o json "$id" | jq -r '.info.chainID // empty')
+  if [ -n "$c" ]; then echo "$c"; else echo "no chain ID for $id" >&2; echo FAILED; fi
+done | sort -u)
+grep -qx FAILED <<< "$chains" && failed=1
+for chain in $chains; do
+  [ "$chain" = FAILED ] && continue
+  key="boot-images-view-${chain#sha256:}"
+  # --mounts reads the view's mounts in the call that creates it: ctr holds
+  # the view only for that call, and containerd's collector may remove it
+  # right after, so a separate "mounts" call could find it gone.
+  if ! m=$($CTR snapshots view --mounts "$key" "$chain"); then
+    echo "cannot view $chain"; failed=1; continue
+  fi
+  # One layer: a bind of snapshots/N/fs. Several: overlay lowerdir=a:b:c.
+  l=$(grep -o "$SNAP/[0-9]*/fs" <<< "$m" | sed "s#^$SNAP/##; s#/fs\$##")
+  if [ -z "$l" ]; then echo "no layers for $chain"; failed=1; else echo "$l" >> "$want"; fi
+  $CTR snapshots rm "$key" >/dev/null 2>&1 || true
+done
+sort -un -o "$want" "$want"
+# Keep every copy while a lookup failed: a layer missing from the list would
+# be dropped and copied again later.
+if [ "$failed" -ne 0 ]; then echo "lookups failed; copies and list unchanged"; exit 1; fi
+
+# Copy what is missing. A copy lands as <n>.tmp and is renamed once whole, so
+# a run cut short never leaves a partial layer for the bind to mount.
+rm -rf "$DIR"/layers/*.tmp
+while read -r n; do
+  [ -d "$DIR/layers/$n" ] && continue
+  if cp -a "$SNAP/$n/fs" "$DIR/layers/$n.tmp" && mv "$DIR/layers/$n.tmp" "$DIR/layers/$n"; then
+    echo "copied layer $n ($(du -sh "$DIR/layers/$n" | cut -f1))"
+  else
+    rm -rf "$DIR/layers/$n.tmp"; echo "copy of layer $n failed"
+  fi
+done < "$want"
+
+# Drop copies no boot-critical image uses. No container runs from such a
+# layer, so its bind (if this boot mounted it) can go first; containerd can
+# then remove the HDD directory when it collects the image.
+for d in "$DIR"/layers/*; do
+  [ -d "$d" ] || continue
+  n=${d##*/}
+  grep -qx "$n" "$want" && continue
+  mountpoint -q "$SNAP/$n/fs" && umount -l "$SNAP/$n/fs"
+  rm -rf "$d"
+  echo "dropped layer $n"
+done
+
+# The list boot-images-bind reads; rewritten only when it changes.
+cmp -s "$want" "$DIR/layers.list" || install -m 0644 "$want" "$DIR/layers.list"
+echo "$(wc -l < "$want") boot-critical layers on the SSD"

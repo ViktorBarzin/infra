@@ -23,6 +23,7 @@ resource "kubernetes_namespace" "offline_reader" {
     labels = {
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -219,6 +220,7 @@ resource "kubernetes_deployment" "offline_reader" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
       metadata[0].annotations["kubernetes.io/change-cause"],

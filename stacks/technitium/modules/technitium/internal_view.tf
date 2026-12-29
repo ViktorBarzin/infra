@@ -10,7 +10,8 @@
 # edit there is reverted on the next run; change the Public view (Terraform)
 # or the Overrides instead.
 #
-# Runs hourly, and after each Terraform apply (scripts/tg starts a run). octoDNS
+# Runs hourly, and after an apply that changed a Cloudflare record or this
+# job (scripts/tg starts a run through scripts/tg-after-apply). octoDNS
 # refuses a plan that updates or deletes more than 30% of the zone; the run
 # then changes nothing and InternalViewSyncRefused fires. To apply a
 # reviewed large plan: docs/runbooks/internal-view-sync.md.
@@ -88,9 +89,10 @@ locals {
   })
 }
 
-# The TSIG key the job signs its AXFR and updates with. technitium-dynamic-
-# updates (dynamic_updates.tf) installs it and lets it write any record type
-# in viktorbarzin.me. 44 alphanumeric characters are valid base64 (33 bytes).
+# The TSIG key the job signs its AXFR and updates with. The technitium-config
+# Job (config.tf, policies in dynamic_updates.tf) installs it and lets it write
+# any record type in viktorbarzin.me. 44 alphanumeric characters are valid
+# base64 (33 bytes).
 module "internal_view_tsig" {
   source     = "../../../../modules/vault/generated_secret"
   path       = "generated/technitium/internal-view-tsig"
@@ -172,10 +174,9 @@ resource "kubernetes_cron_job_v1" "internal_view_sync" {
           spec {
             restart_policy = "Never"
             container {
-              name              = "sync"
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["python", "/app/run.py"]
+              name    = "sync"
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python", "/app/run.py"]
               resources {
                 requests = {
                   cpu    = "50m"

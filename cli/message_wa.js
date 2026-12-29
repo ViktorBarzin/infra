@@ -207,9 +207,50 @@ async function doSend() {
   return { sent: true, to: title, chars: [...TEXT].length };
 }
 
+// waitThread holds the read until the opened chat's messages have rendered.
+// Right after a page load WhatsApp Web runs a history sync ("Syncing messages,
+// 25 of 502" chip in the thread, a "Syncing messages" toast): until it drains,
+// the store holds no messages for the chat and the thread renders none, so a
+// fixed sleep read 0 messages from every chat (infra#360). Done when the
+// row count is non-zero, unchanged for two polls and no sync chip shows; a
+// chat that stays row-less with no sync running for 10s is really empty. On
+// timeout, rows that did render are returned with a warning; none is an error,
+// never a silent "read 0".
+async function waitThread(budgetMs = 75000) {
+  const deadline = Date.now() + budgetMs;
+  let last = -1, stable = 0, idleSince = 0, s = { rows: 0, syncing: false };
+  while (Date.now() < deadline) {
+    s = await page.evaluate(() => {
+      const main = document.querySelector('#main');
+      return {
+        rows: main ? main.querySelectorAll('div[data-id]').length : 0,
+        // The chip's text, not its presence: "Syncing older messages" (history
+        // from the phone, can show for days) must not hold the read.
+        syncing: !!main && /Syncing messages/i.test(main.innerText || ''),
+      };
+    });
+    if (s.syncing) { stable = 0; idleSince = 0; }
+    else if (s.rows > 0) {
+      stable = s.rows === last ? stable + 1 : 0;
+      if (stable >= 2) return s.rows;
+    } else {
+      idleSince = idleSince || Date.now();
+      if (Date.now() - idleSince >= 10000) return 0;
+    }
+    last = s.rows;
+    await sleep(1000);
+  }
+  if (s.rows > 0) {
+    log(`WhatsApp was still syncing after ${budgetMs / 1000}s; the newest messages may be missing`);
+    return s.rows;
+  }
+  throw new Error(`WhatsApp Web is still syncing messages and showed none in the chat after ${budgetMs / 1000}s; retry in a minute`);
+}
+
 async function doRead() {
   if (!TO) throw new Error('read requires --to');
   const opened = await openFuzzy(TO);
+  await waitThread();
   // Which message is ours comes from WhatsApp's own store (msg.id.fromMe,
   // keyed by the row's data-id). It needs page.evaluate's third argument
   // false (main world, where window.require lives); if the store is not

@@ -1,0 +1,16 @@
+# Managed by playbooks/rpi-sofia-netmap.yml — edit there, not here.
+[Unit]
+Description=Backup WAN for the home router via the Vermont complex line
+Documentation=file:///usr/local/sbin/backup-wan.sh
+After=camera-net.service
+Requires=camera-net.service
+PartOf=camera-net.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/backup-wan.sh start
+ExecStop=/usr/local/sbin/backup-wan.sh stop
+
+[Install]
+WantedBy=camera-net.service multi-user.target

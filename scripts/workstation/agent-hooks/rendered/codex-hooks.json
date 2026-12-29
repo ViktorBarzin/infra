@@ -60,8 +60,8 @@
           },
           {
             "type": "command",
-            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null",
-            "timeout": 10,
+            "command": "exec 2>/dev/null; [ -x /opt/langfuse/codex-observability-plugin/dist/index.mjs ] || [ -f /opt/langfuse/codex-observability-plugin/dist/index.mjs ] || exit 0; export AGENT_HOOKS_HARNESS=codex; cd \"$HOME\" && LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node /opt/langfuse/codex-observability-plugin/dist/index.mjs",
+            "timeout": 5,
             "onFailure": "continue"
           }
         ]
@@ -75,12 +75,6 @@
             "command": "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
             "timeout": 3,
             "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null",
-            "timeout": 10,
-            "onFailure": "continue"
           }
         ]
       }
@@ -92,12 +86,6 @@
             "type": "command",
             "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
             "timeout": 5,
-            "onFailure": "continue"
-          },
-          {
-            "type": "command",
-            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget gate 2>/dev/null",
-            "timeout": 10,
             "onFailure": "continue"
           }
         ]

@@ -21,7 +21,8 @@ resource "kubernetes_namespace" "uptime-kuma" {
   metadata {
     name = "uptime-kuma"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "3-nice-to-have"
     }
     # labels = {
     #   "istio-injection" : "enabled"
@@ -202,7 +203,8 @@ resource "kubernetes_deployment" "uptime-kuma" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -358,6 +360,12 @@ module "ingress_public" {
 #   1. K8s API — list ingresses cluster-wide, filter by annotation
 #   2. ConfigMap fallback — read /config/targets.json (legacy list from
 #      cloudflare_proxied_names)
+#
+# When it runs: after an apply that changed an Ingress or this job's own
+# resources (scripts/tg starts a run, scripts/tg-after-apply), and once a day
+# as the safety net for Ingresses no apply touches (Helm charts, Cloud apps)
+# and a restored Kuma database. It was hourly until 2026-12-28; Viktor asked
+# for infra jobs to run only when something relevant changed.
 # =============================================================================
 
 resource "kubernetes_service_account_v1" "external_monitor_sync" {
@@ -413,7 +421,7 @@ resource "kubernetes_cron_job_v1" "external_monitor_sync" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "11 * * * *"
+    schedule                      = "11 4 * * *"
     job_template {
       metadata {}
       spec {
@@ -426,8 +434,7 @@ resource "kubernetes_cron_job_v1" "external_monitor_sync" {
             container {
               name = "sync"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 << 'PYEOF'
 import os, json, ssl, time, urllib.request, urllib.error
@@ -699,11 +706,18 @@ PYEOF
 #      can delete them when the annotation goes away without ever touching a
 #      statically declared monitor.
 #
-# Why a CronJob and not a one-shot Job:
-# - louislam/uptime-kuma has no Terraform provider (only a CLI tool).
-# - UK v2 stores monitors in MariaDB (`uptimekuma` on mysql.dbaas); if the DB
-#   is wiped/restored we must re-create them.
-# - CronJob self-heals drift (manual UI edits, UK restarts, DB restores).
+# When it runs: after an apply that changed a Service or this job's own
+# resources (the static list is internal_monitor_targets; scripts/tg starts a
+# run, scripts/tg-after-apply), and once a day as the safety net for drift no
+# apply makes: UI edits, the interval floor below, a restored Kuma database,
+# annotated Services that Helm makes. It was hourly until 2026-12-28; Viktor
+# asked for infra jobs to run only when something relevant changed.
+# - louislam/uptime-kuma has no Terraform provider (only a CLI tool), so a job
+#   writes the monitors.
+# - The MySQL monitor's password (Vault static role mysql-uptimekuma, Tuesday
+#   rotation) needs no run at rotation: MySQL roles rotate with RETAIN CURRENT
+#   PASSWORD, so the old password works for a week and the daily run moves the
+#   monitor to the new one long before it stops.
 #
 # Managed monitors (name -> desired spec) are defined in local.internal_monitors
 # below. Add new internal-service monitors there.
@@ -895,6 +909,46 @@ locals {
       interval                    = 60
       retry_interval              = 60
       max_retries                 = 3
+    },
+    {
+      # Prometheus's dead-man outside Prometheus (2026-12-27). Replaced the
+      # monitor-prometheus CronJob (default ns, every 30 min, a Messenger
+      # webhook) in Viktor's R730 disk-operations plan. notify = true links
+      # Kuma's default notification (today "Uptime Kuma Slack Notifier"),
+      # which posts straight to Slack, so a dead Prometheus or Alertmanager
+      # still reaches a person. Adopts the hand-made monitor of this name.
+      name                        = "Prometheus"
+      type                        = "http"
+      database_connection_string  = null
+      database_password_vault_key = null
+      hostname                    = null
+      port                        = null
+      url                         = "http://prometheus-server.monitoring.svc.cluster.local/-/healthy"
+      accepted_statuscodes        = ["200-299"]
+      ignore_tls                  = false
+      interval                    = 600
+      retry_interval              = 60
+      max_retries                 = 2
+      notify                      = true
+    },
+    {
+      # Push monitor fed by email-roundtrip-monitor (stacks/mailserver), which
+      # runs hourly since 2026-12-27, so it allows 2 h between pushes. The
+      # token is the one in that probe's URL; it can only mark this monitor
+      # up. Adopts the hand-made monitor of this name.
+      name                        = "Email Roundtrip E2E"
+      type                        = "push"
+      database_connection_string  = null
+      database_password_vault_key = null
+      hostname                    = null
+      port                        = null
+      url                         = null
+      accepted_statuscodes        = null
+      ignore_tls                  = null
+      push_token                  = "hLtyRKgeZO"
+      interval                    = 7200
+      retry_interval              = 60
+      max_retries                 = 1
     },
   ]
 }
@@ -1104,6 +1158,8 @@ resource "kubernetes_config_map_v1" "internal_monitor_targets" {
         interval                   = m.interval
         retry_interval             = m.retry_interval
         max_retries                = m.max_retries
+        push_token                 = try(m.push_token, null)
+        notify                     = try(m.notify, false)
       }
     ])
   }
@@ -1121,7 +1177,7 @@ resource "kubernetes_cron_job_v1" "internal_monitor_sync" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "41 * * * *"
+    schedule                      = "41 4 * * *"
     job_template {
       metadata {}
       spec {
@@ -1134,8 +1190,7 @@ resource "kubernetes_cron_job_v1" "internal_monitor_sync" {
             container {
               name = "sync"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 << 'PYEOF'
 import json, os, ssl, time, urllib.error, urllib.parse, urllib.request
@@ -1267,6 +1322,18 @@ for _login_try in range(1, 6):
 
 existing = {m["name"]: m for m in api.get_monitors()}
 
+# Kuma links its default notifications (today the Slack notifier) only to
+# monitors made in its UI. A target with notify=true gets them from here.
+default_notification_ids = sorted(int(n["id"]) for n in api.get_notifications() if n.get("isDefault"))
+if any(t.get("notify") for t in targets) and not default_notification_ids:
+    print("WARN: a target has notify=true but Kuma has no default notification")
+
+
+def _drift_value(field, value):
+    # Kuma returns notificationIDList in no fixed order.
+    return sorted(value or []) if field == "notificationIDList" else value
+
+
 for t in targets:
     name = t["name"]
     mtype = MonitorType(t["type"])
@@ -1289,6 +1356,9 @@ for t in targets:
         desired["url"] = t["url"]
         desired["accepted_statuscodes"] = t["accepted_statuscodes"]
         desired["ignoreTls"] = bool(t["ignore_tls"])
+    elif mtype == MonitorType.PUSH:
+        # The pusher's URL carries this token, so it must never change.
+        desired["pushToken"] = t["push_token"]
     else:
         conn = t["database_connection_string"]
         if t.get("password_env") and "{password}" in conn:
@@ -1301,6 +1371,8 @@ for t in targets:
             desired["databaseConnectionString"] = conn
             if t.get("password_env"):
                 desired["radiusPassword"] = os.environ[t["password_env"]]
+    if t.get("notify"):
+        desired["notificationIDList"] = default_notification_ids
     if name not in existing:
         print(f"Creating monitor: {name}")
         api.add_monitor(**desired)
@@ -1311,11 +1383,15 @@ for t in targets:
         drift_fields += ["hostname", "port"]
     elif mtype == MonitorType.HTTP:
         drift_fields += ["url", "accepted_statuscodes", "ignoreTls"]
+    elif mtype == MonitorType.PUSH:
+        drift_fields += ["pushToken"]
     else:
         drift_fields += ["databaseConnectionString"]
         if "radiusPassword" in desired:
             drift_fields += ["radiusPassword"]
-    drifted = any(m.get(f) != desired.get(f) for f in drift_fields)
+    if "notificationIDList" in desired:
+        drift_fields += ["notificationIDList"]
+    drifted = any(_drift_value(f, m.get(f)) != _drift_value(f, desired.get(f)) for f in drift_fields)
     if drifted:
         print(f"Updating monitor {name} (id={m['id']})")
         edit_kwargs = {f: desired[f] for f in drift_fields if f in desired}

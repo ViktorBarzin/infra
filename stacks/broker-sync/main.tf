@@ -18,6 +18,7 @@ resource "kubernetes_namespace" "broker_sync" {
       # namespaces carrying this label, so without it the job dies on
       # "connect ETIMEDOUT 10.97.192.30:9222".
       "chrome-service.viktorbarzin.me/client" = "true"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -770,116 +771,6 @@ resource "kubernetes_cron_job_v1" "fx_reconcile" {
               name = "data"
               persistent_volume_claim {
                 claim_name = kubernetes_persistent_volume_claim.data_encrypted.metadata[0].name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
-
-# Backup: snapshot sync.db / fx.db / csv-archive into NFS daily, keep 30 days.
-# Convention from docs/agents/storage-backup.md: every proxmox-lvm app needs a backup
-# CronJob writing to /mnt/main/<app>-backup/ on the PVE host (served over NFS).
-resource "kubernetes_cron_job_v1" "backup" {
-  metadata {
-    name      = "broker-sync-backup"
-    namespace = kubernetes_namespace.broker_sync.metadata[0].name
-    labels    = { app = "broker-sync", component = "backup" }
-    # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
-    annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
-    }
-  }
-  spec {
-    schedule = "15 4 * * *" # 04:15 UK — after all syncs
-    # Suspended since 2026-11-10: nightly-chain starts this with
-    # `kubectl create job --from=cronjob/...` after the night's drains and
-    # before nfs-mirror copies /srv/nfs, which still updates
-    # lastSuccessfulTime for the *BackupStale alerts. The schedule is kept
-    # only as documentation of the old time.
-    suspend                       = true
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 3
-    failed_jobs_history_limit     = 5
-    job_template {
-      metadata {}
-      spec {
-        # A preempted or evicted pod is not a failed backup, but it counts
-        # against backoff_limit. k8s-node4 runs at its 110-pod cap (109 on
-        # 2026-12-20) and this job is pinned there, so a DaemonSet rollout
-        # (metallb-speaker at 00:02 that night) preempted the tier-4 pod twice
-        # and failed broker-sync-backup-chain-202612200000 (BackupCronJobFailed)
-        # before the script ran. 4 retries absorb a rollout; the script is
-        # idempotent (a new timestamped dir per run). pod_failure_policy with
-        # Ignore on DisruptionTarget would be exact, but the provider forces a
-        # CronJob replacement for it.
-        backoff_limit              = 4
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = { app = "broker-sync", component = "backup" }
-          }
-          spec {
-            restart_policy = "OnFailure"
-            image_pull_secrets {
-              name = "ghcr-credentials"
-            }
-            # Pin every job that mounts the shared RWO data volume to one node:
-            # cross-node scheduling forced a nightly detach/attach cycle whose
-            # QMP hotplug intermittently ghost-attaches on disk-heavy VMs and
-            # wedges all broker-sync jobs in ContainerCreating (2026-07-01/02).
-            # One node = volume attaches once and stays put.
-            node_selector = { "kubernetes.io/hostname" = "k8s-node4" }
-            container {
-              name  = "backup"
-              image = "alpine:3.25"
-              command = ["/bin/sh", "-c", <<-EOT
-              set -eu
-              TIMESTAMP=$(date +%Y-%m-%dT%H-%M-%S)
-              BACKUP_DIR="/backup/$TIMESTAMP"
-              mkdir -p "$BACKUP_DIR"
-              cp -a /data/sync.db "$BACKUP_DIR/" 2>/dev/null || true
-              cp -a /data/fx.db "$BACKUP_DIR/" 2>/dev/null || true
-              if [ -d /data/csv-archive ]; then
-                cp -a /data/csv-archive "$BACKUP_DIR/"
-              fi
-              # Retention: keep last 30 days.
-              find /backup -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
-              echo "Backup complete: $BACKUP_DIR"
-              EOT
-              ]
-              volume_mount {
-                name       = "data"
-                mount_path = "/data"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "backup"
-                mount_path = "/backup"
-              }
-              resources {
-                requests = { cpu = "5m", memory = "16Mi" }
-                limits   = { memory = "64Mi" }
-              }
-            }
-            volume {
-              name = "data"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.data_encrypted.metadata[0].name
-              }
-            }
-            volume {
-              name = "backup"
-              nfs {
-                server = var.nfs_server
-                path   = "/srv/nfs/broker-sync-backup"
               }
             }
           }

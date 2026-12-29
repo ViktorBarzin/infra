@@ -11,7 +11,7 @@ file-mount pattern), post-mortem
 ## How it works
 
 Every app database login is a Vault **static role** (`database/static-roles/*`,
-34 roles: 9 MySQL, 25 Postgres, counted in Terraform on 2026-11-09). Vault changes the user's password in place.
+60 roles: 4 MySQL, 56 Postgres, counted in Vault on 2026-12-27). Vault changes the user's password in place.
 Apps get it through an ExternalSecret on the `vault-database` store
 (`remoteRef.key = static-creds/<role>`), and Reloader restarts the pod when the
 Secret changes.
@@ -35,10 +35,10 @@ Four pieces:
 
 1. **Tuesday slots.** Every role has `rotation_schedule = "<m> 10 * * TUE"` and
    `rotation_window = 3600`. Roles that one app reads share a minute, so the
-   app restarts once (Grafana and the seven Postgres roles behind its datasources at 10:02). The
+   app restarts once (Grafana's own `pg-grafana` and the seven Postgres roles behind its datasources at 10:02). The
    slot table is in `stacks/vault/main.tf`, "Static role rotation slots".
    `pg-tasks` lives in `stacks/vault/app_db_roles.tf`.
-2. **MySQL dual password.** The ten MySQL roles rotate with
+2. **MySQL dual password.** The four MySQL roles rotate with
    `ALTER USER ... RETAIN CURRENT PASSWORD`, so the previous password keeps
    working until the following rotation. MySQL apps see no window at all.
    Postgres has no equivalent.

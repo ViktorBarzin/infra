@@ -1,0 +1,20 @@
+[Unit]
+Description=Report drift between VM 300 and playbooks/vm300.yml
+Documentation=file:///home/wizard/code/infra/scripts/vm300-drift-check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as wizard: the playbook logs in to VM 300 with that account's SSH key.
+# The run is --check, so it writes nothing on the machine.
+User=wizard
+Group=wizard
+ExecStart=/usr/local/bin/vm300-drift-check
+StandardOutput=journal
+StandardError=journal
+# Exit 1 and 2 are verdicts carried by the Prometheus alerts, not unit failures.
+SuccessExitStatus=0 1 2
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=20min

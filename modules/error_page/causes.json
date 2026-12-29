@@ -1,0 +1,9 @@
+[
+  {"key": "outage", "status": 503, "headline": "{{site}} can't be reached right now", "body": "Try again in a few minutes. Pages you opened before may still load from a saved copy.", "dot": "red", "status_list": true},
+  {"key": "500", "status": 500, "headline": "{{site}} hit an error", "body": "Something went wrong inside {{site}} while loading this page. Try again in a minute.", "dot": "red", "status_list": true},
+  {"key": "502", "status": 502, "headline": "{{site}} isn't answering", "body": "{{site}} isn't responding right now. Try again in a few minutes.", "dot": "red", "status_list": true},
+  {"key": "503", "status": 503, "headline": "{{site}} is busy or starting", "body": "{{site}} can't take this request right now. Try again in a minute.", "dot": "amber", "status_list": true},
+  {"key": "504", "status": 504, "headline": "{{site}} took too long to answer", "body": "The page didn't load in time. Try again in a minute.", "dot": "red", "status_list": true},
+  {"key": "403", "status": 403, "headline": "{{site}} isn't available from your network", "body": "It opens only from home or over the VPN.", "dot": "grey", "status_list": false},
+  {"key": "404", "status": 404, "headline": "No site at {{host}}", "body": "Check the address.", "dot": "grey", "status_list": false}
+]

@@ -191,21 +191,17 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   `origin=CAPI`, put `"CAPI"` back in `dryRunOrigins` (a dynamic reload) or
   whitelist the address. Each poll now carries the full CAPI set: 2.1 MB measured on 2026-10-02,
   against 1 KB without it.
-- **The agents must POLL the traefik log, not trust inotify (2026-09-03).** The
-  helm chart renders every `agent.acquisition` entry with `force_inotify: true`
-  and `poll_without_inotify: false`, and with inotify alone an agent keeps
-  reading a file that has been rotated or replaced by a container restart.
-  Measured: the live container was writing `traefik/3.log` while the agent still
-  held an fd on `traefik/2.log` from the previous evening, and lines-read stayed
-  frozen at 54,238 across 80 fresh requests. Both replacements happen constantly
-  — traefik restarted five times during the crawler incident, and kubelet
-  rotates the file every 1.5-3h because traefik logs every request as JSON.
-  **Consequence: after each agent restart CrowdSec saw traefik for a couple of
-  hours and was then blind**, starving every `http_*` scenario, which is the
-  deeper reason the Meta crawl was never banned. The traefik entry is therefore
-  declared in `kubernetes_config_map.crowdsec_traefik_acquisition` (ours, with
-  polling) rather than by the chart. The mailserver entries the chart still
-  generates have the same fault, deliberately left alone.
+- **One agent reads the pod logs through the Kubernetes API (since
+  2026-12-28).** `crowdsec-agent-logs` (`stacks/crowdsec/modules/crowdsec/agent.tf`,
+  machine `pods`) streams the Traefik and mailserver containers' logs with the
+  `kubernetes` datasource, which starts at the end of each log and follows pods
+  as they come and go. It replaced the chart's per-node DaemonSet, whose file
+  tailing went blind after every rotation until `poll_without_inotify` was
+  forced on (2026-09-03), and whose buckets were split per Traefik replica.
+  Loki is not in the path, so a Loki outage does not stop detection. Mail lines
+  carry `type: syslog`, so the postfix and dovecot parsers both match. Parity was
+  checked before the switch: the new agent ran simulated beside the DaemonSet
+  over the same window.
 - **Per-IP detection cannot catch a distributed crawl, measured twice
   (2026-09-03).** Meta sent 9,300-11,000 requests/hour to forgejo from 61-63
   addresses, each in its own `/64`, at 0.059-0.121 req/s. Replaying that trace
@@ -241,7 +237,7 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   webhook callbacks come from the blocked space, so the Traefik bouncer's
   `exemptScenarios = ["static-blocklist/meta-asn"]` and `exemptRoutes` let that
   list's range decisions through on exactly `webhook.viktorbarzin.me/fb/webhook`
-  and `wa.viktorbarzin.me/webhook` (host and exact path; no prefix). An Ip-scope
+  (host and exact path; no prefix). An Ip-scope
   ban, a CAPI ban or another static list on the same address still blocks, and
   AppSec still inspects the request. The compensating control is the backend's
   HMAC check: webhook-handler answers 403 to a POST whose `X-Hub-Signature` does
@@ -362,7 +358,16 @@ outcome lets it through.
   trips the Unix shell rule 932160: a Box's report retries 3 times, so one
   report made 4 CRS blocks and appsec-native banned the Site's address for
   4h, which also cut its Home Assistant backups off from `ha-fleet-backups`
-  (2026-12-20); there only the CRS detection rules are removed. Rule 931100 (a parameter
+  (2026-12-20); there only the CRS detection rules are removed, plus
+  Nextcloud's DAV tree `nextcloud.viktorbarzin.me/remote.php/dav/`, where
+  only the restricted-header rule 920450 is removed: its list holds the
+  WebDAV headers `If` and `Lock-Token`, and one Thunderbird calendar sync
+  made 15 blocks and got the home WAN banned for 4h (2026-12-23, infra#321),
+  plus the HA fleet Sites' backup uploads
+  `ha-fleet-backups.viktorbarzin.me/sites/`, whose encrypted backup tar CRS
+  403'd on every PUT from 2026-12-22 to 2026-12-24; there only the CRS
+  detection rules are removed.
+  Rule 931100 (a parameter
   holding an `http://<IPv4>` URL) is off on every host: in 7 days only Music
   Assistant's Home Assistant login sent one (2026-10-03). Fix a false
   positive with a path exclusion there, or exclude the host in `crs-hosts.tf`.
@@ -530,9 +535,9 @@ rate-limit middleware (`OriginStatus` 0) and every other host still count.
 The exclusion is in the scenario's filter, not a parser whitelist, so those
 lines still feed the crawl scenarios.
 The whitelist file and the custom scenarios are `subPath` mounts, which
-don't hot-update, so the agent pods carry `checksum/whitelist` and
+don't hot-update, so the agent pod carries `checksum/whitelist` and
 `checksum/custom-scenarios` annotations and Terraform rolls the
-`crowdsec-agent` DaemonSet whenever either changes.
+`crowdsec-agent-logs` Deployment whenever either changes.
 
 #### The earlier Traefik bouncer plugin, and why this one is not a repeat
 
@@ -594,7 +599,7 @@ a download; vendoring removes the download.
 
 ### Kyverno Policy Engine
 
-Kyverno enforces cluster-wide policies via admission webhooks. All policies use `failurePolicy=Ignore` to prevent blocking cluster operations.
+Kyverno enforces cluster-wide policies via admission webhooks. Every policy uses `failurePolicy: Ignore` so a Kyverno outage does not block cluster operations, with one exception: `crowdsec-agent-idempotent-register` is `Fail`, and its webhook covers only crowdsec agent and appsec pods (infra#338, 2026-12-26). A pod of those two kinds admitted without the mutation wedges at its node's next reboot, so it waits for Kyverno instead. The chart's `forceFailurePolicyIgnore` flag, which used to force every webhook to Ignore, is off, and so is the built-in `protectGenerationLabels` webhook, which would have been Fail on every generated object. A new CEL policy must set `failurePolicy`, because the default is Fail; a plan of `stacks/kyverno` stops with a precondition error (`terraform_data.policies_set_failure_policy`) when a Mutating, Validating or ImageValidating policy under `policies/` leaves it out.
 
 #### 5-Tier Resource Governance
 
@@ -633,7 +638,7 @@ This prevents resource exhaustion and enforces governance without manual quota m
 | `trivy-node-collector-hostpid` | `deny-host-namespaces` (Pod rule and the Job autogen rule) | `Pod`/`Job` named `node-collector-*` in `trivy-system` | The Trivy Operator node-collector sets `hostPID: true` and mounts node config read-only. It is not privileged, drops all capabilities and uses a trusted image, so hostPID is the only exemption it needs. See `docs/architecture/trivy.md`. |
 | `tetragon-agent` | `deny-host-namespaces`, `restrict-sys-admin`, `deny-privileged-containers` | the `tetragon` DaemonSet and the Pods it owns, in `tetragon` | Tetragon (network IDS phase 4b, `stacks/tetragon`) loads eBPF programs on every node: host network, `SYS_ADMIN` and related capabilities, and a privileged `mount-bpf-fs` init container that mounts bpffs on the host. The agent container itself is not privileged. Watch-only: no enforcement actions. The operator Deployment and anything else in the namespace stay enforced. |
 
-**Namespace `island` is excluded from `deny-host-namespaces` only** (2026-12-21, ADR-0053). During a Maintenance window, `island-postgres`, `island-garage`, `island-proxy` and the tunnel connectors run with `hostNetwork` on `dell-worker`. They listen on the node IP, or on `127.0.0.1` for the proxy, so their data path avoids Calico and kube-proxy while the API server is off. The policy takes the shared exclude list plus `island`. `deny-privileged-containers`, `restrict-sys-admin` and `require-trusted-registries` keep the shared list, so island pods stay under them. Terraform owns the namespace (`stacks/opportunistic-nodes/island.tf`); it is empty outside a window.
+**Namespace `island` is excluded from `deny-host-namespaces` only** (2026-12-21, ADR-0053). During a Maintenance window, `island-postgres`, `island-garage`, `island-redis`, `island-proxy` and the tunnel connectors run with `hostNetwork` on `dell-worker`. They listen on the node IP, or on `127.0.0.1` for the proxy, so their data path avoids Calico and kube-proxy while the API server is off. The policy takes the shared exclude list plus `island`. `deny-privileged-containers`, `restrict-sys-admin` and `require-trusted-registries` keep the shared list, so island pods stay under them. Terraform owns the namespace (`stacks/opportunistic-nodes/island.tf`); it is empty outside a window.
 
 The trusted-registry list also allows `mirror.gcr.io/aquasec/*` for the Trivy Operator, Trivy server and scan-job images (scoped to the `aquasec` path, not all of `mirror.gcr.io`).
 
@@ -675,7 +680,8 @@ node's next reboot rather than when the playbook runs.
 
 | Policy | Purpose | Mode |
 |--------|---------|------|
-| `inject-priority-class-from-tier` | Set pod priorityClass based on namespace tier | Enforce (CREATE only) |
+| `inject-priority-class-from-restart-group` | Set pod priorityClass from the namespace restart-group label (ADR-0066) | Enforce (CREATE only) |
+| `require-priority-class-of-restart-group` | Refuse a pod or template that names another class than its restart group's, except `system-*` | Enforce (CREATE only) |
 | `inject-ndots` | Set DNS `ndots:2` for faster lookups | Enforce |
 | `sync-tier-label` | Propagate tier label to child resources | Enforce |
 | `goldilocks-vpa-auto-mode` | Disable VPA globally (VPA off) | Enforce |
@@ -803,18 +809,20 @@ Routed via **Loki ruler → Alertmanager → the `slack-security` receiver, whic
 
 **Policy: no public-IP access ever.** Vault, kube-apiserver, PVE sshd must transit a trusted LAN or Headscale. Anything else fires an alert.
 
-**Documented exception — break-glass SSH (2026-06-11):** one deliberate carve-out. The Proxmox host's sshd listens on a WAN-exposed `:52222` (edge-router forward), **key-only**, trusting only a dedicated break-glass key (`Match LocalPort` → `authorized_keys.breakglass`), rate-limited (iptables hashlimit) + fail2ban. It is intentionally reachable from the public internet so it survives a cluster/tunnel outage with no dependency on the cluster — the one case the "must transit LAN/Headscale" rule cannot serve. Brute-force-proof (no password); the trade is Shodan-visibility. As-built: `docs/runbooks/breakglass-ssh.md`; rationale: `docs/plans/2026-06-11-breakglass-ssh-redesign-design.md`. (Replaced the 2026-05-30 port-knock variant, which was non-scannable but had a circular Vault dependency that caused a lockout.)
+**Former exception — break-glass SSH (2026-06-11 to 2026-12-23):** the public forward is closed since 2026-12-23; break-glass now goes over the Flint's WireGuard (next paragraph), and the Proxmox host's `:52222` sshd answers only on the LAN. The record of the exception: the Proxmox host's sshd listened on a WAN-exposed `:52222` (edge-router forward), **key-only**, trusting only a dedicated break-glass key (`Match LocalPort` → `authorized_keys.breakglass`), rate-limited (iptables hashlimit) + fail2ban. It is intentionally reachable from the public internet so it survives a cluster/tunnel outage with no dependency on the cluster — the one case the "must transit LAN/Headscale" rule cannot serve. Brute-force-proof (no password); the trade is Shodan-visibility. As-built: `docs/runbooks/breakglass-ssh.md`; rationale: `docs/plans/2026-06-11-breakglass-ssh-redesign-design.md`. (Replaced the 2026-05-30 port-knock variant, which was non-scannable but had a circular Vault dependency that caused a lockout.)
 
-**Break-glass WireGuard (2026-12-15):** the Sofia Flint answers WireGuard on UDP 51830 itself (interface `bgwg`, `scripts/sofia-flint/provision.sh`). WireGuard sends nothing back to a packet without a valid peer key, so a scan sees a closed port. Peers get the Flint and its `lan` zone, which is the home LAN. The VLANs behind OPNsense are out of reach since ADR-0049 (2026-12-16): OPNsense's IPv4 WAN rules admit the home LAN `192.168.1.0/24`, not the tunnel's `172.31.254.0/24`, which the Flint does not masquerade. The phone's client config routes only 192.168.1.0/24 into the tunnel. It replaces the public `:52222` at step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`. Runbook: `docs/runbooks/breakglass-ssh.md`, "Break-glass WireGuard on the Flint".
+**Break-glass WireGuard (2026-12-15):** the Sofia Flint answers WireGuard on UDP 51830 itself (interface `bgwg`, `scripts/sofia-flint/provision.sh`). WireGuard sends nothing back to a packet without a valid peer key, so a scan sees a closed port. Peers get the Flint and its `lan` zone, which is the home LAN. The VLANs behind OPNsense are out of reach since ADR-0049 (2026-12-16): OPNsense's IPv4 WAN rules admit the home LAN `192.168.1.0/24`, not the tunnel's `172.31.254.0/24`, which the Flint does not masquerade. The phone's client config routes only 192.168.1.0/24 into the tunnel. It replaced the public `:52222` on 2026-12-23, step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`. A login over it arrives at PVE from `172.31.254.x` and fires `PVEsshLoginFromUnexpectedIP`, on purpose. Runbook: `docs/runbooks/breakglass-ssh.md`, "Break-glass WireGuard on the Flint".
 
-**Two privileged footholds for the warm break-glass UI (2026-06-12):** the in-cluster `claude-breakglass` service (`breakglass.viktorbarzin.me`, warm case = devvm wedged, cluster healthy) holds one ed25519 key (Vault `secret/claude-breakglass/ssh_key`) authorising: (1) a `breakglass` user on the **devvm** with NOPASSWD sudo (`from="10.0.20.0/24"` — the Calico-SNAT node subnet); (2) a **PVE** `authorized_keys` entry pinned to `command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2,10.0.20.0/24"` (`192.168.1.2` was OPNsense's SNAT address until ADR-0049 and goes in step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`; the node subnet, from which pods arrive over the host's VLAN 20 leg since 2026-12-15) that only runs the verbs `status|forensics|reset|stop|start|cycle` against VM 102. The key is reachable ONLY by the breakglass pod (own namespace, no Vault role, ESO-synced); the shared `claude-agent` pod's `terraform-state` Vault policy is explicitly DENIED `secret/claude-breakglass/*`. Reset is autonomous (the agent may fire it), forensics-first. Reachable via Authentik or the basic-auth fallback — LAN-routed, not WAN-exposed. Runbook: `docs/runbooks/breakglass-ui.md`; ADR: `claude-agent-service/docs/adr/0001-breakglass-security-architecture.md`.
+**Two privileged footholds for the warm break-glass UI (2026-06-12):** the in-cluster `claude-breakglass` service (`breakglass.viktorbarzin.me`, warm case = devvm wedged, cluster healthy) holds one ed25519 key (Vault `secret/claude-breakglass/ssh_key`) authorising: (1) a `breakglass` user on the **devvm** with NOPASSWD sudo (`from="10.0.20.0/24"` — the Calico-SNAT node subnet); (2) a **PVE** `authorized_keys` entry pinned to `command="/usr/local/bin/breakglass-pve",restrict,from="10.0.20.0/24"` (the node subnet, from which pods arrive over the host's VLAN 20 leg since 2026-12-15; `192.168.1.2`, OPNsense's SNAT address until ADR-0049, left the list on 2026-12-23) that only runs the verbs `status|forensics|reset|stop|start|cycle` against VM 102. The key is reachable ONLY by the breakglass pod (own namespace, no Vault role, ESO-synced); the shared `claude-agent` pod's `terraform-state` Vault policy is explicitly DENIED `secret/claude-breakglass/*`. Reset is autonomous (the agent may fire it), forensics-first. Reachable via Authentik or the basic-auth fallback — LAN-routed, not WAN-exposed. Runbook: `docs/runbooks/breakglass-ui.md`; ADR: `claude-agent-service/docs/adr/0001-breakglass-security-architecture.md`.
+
+**The NAS boot watchdog's root key (2026-12-26, spec 008).** A third forced-command root key on PVE, beside `breakglass-pve`: the NAS power watchdog's boot mode (`scripts/server_safe_poweroff`) reaches the host as root with its own ed25519 key (`boot-watchdog@nas`; Vault `secret/boot-watchdog` `ssh_private_key` and `ssh_public_key`, on the NAS at mode 600). Its `authorized_keys` line is `command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.13"`, declared in `playbooks/tasks/pve/boot-watchdog.yml` with `lineinfile`, so the task leaves every other line as it is. The wrapper allows the host's boot ID and uptime; the boot VMs and their status; `qm start`, `reset`, `resume` and an agent ping (ok, silent or unknown) of a boot VM (`onboot: 1`) only; read-only `kubectl get` of nodes, namespaces, Deployments, StatefulSets and pods (the ClusterRole `pve-boot-watchdog` in `stacks/proxmox-csi` gives the host's `pve-snapshot-admin` kubeconfig the nodes and namespaces); and the boot ID and errors of the current or previous boot's journal, without snoopy's command lines. It reads no pod logs, since its issues are public. It refuses anything else with exit 2 and logs every call to `/var/log/boot-watchdog-pve.log`, a refused command quoted on one line. Checked on 2026-12-26: from the NAS, `qm list`, a command with `;`, `start 105` (not a boot VM) and a port forward are refused; the same key from the devvm gets `Permission denied`. Its Forgejo token (`secret/boot-watchdog` `forgejo_token`, user `viktor`, token name `boot-watchdog`) has the scope `write:issue` only; a repository write with it gets 403. Every journal excerpt it puts in an issue, and every Slack post, passes the promtail redaction and patterns for passwords in URLs, secrets in JSON, YAML and env form, bearer tokens, known token prefixes and private keys (`redact.go`; a test fails when a replace stage of `scripts/pve-promtail.yaml` is missing from it). Revoke: delete the line from root's `authorized_keys` and the token in Forgejo, then `vault kv delete secret/boot-watchdog`.
 
 **Viktor's Mac key and the infra stack's key are separate (since 2026-12-06).** Until then Vault `secret/infra#ssh_private_key` was the Mac's own private key, so the stack state and the public repo history held a key that was root on PVE and OPNsense. Now:
 
 | Key | Private half | Authorised on | How to change it |
 |---|---|---|---|
 | Viktor's Mac, `~/.ssh/id_ed25519` (`viktorbarzin@viktorbarzin-mbp-m4-2026-12-06`) | the Mac only, never Vault | OPNsense root (`playbooks/files/opnsense/authorized_keys.yml`), devvm wizard (Vault `secret/devvm-authorized-keys#wizard`, exclusive), GitHub; by hand: PVE root (`/root/.ssh/authorized_keys` and `/etc/pve/priv/authorized_keys`), wizard on k8s-master and k8s-node1 to node3, root on the registry VM, pi on rpi-sofia, Synology `Administrator`, the HA SSH add-on options on ha-sofia and ha-london, `/etc/dropbear/authorized_keys` on the London Flint and Valchedrym (the `:2222` OpenSSH reads it too) | the playbook or Vault path where one exists, otherwise edit the file on the host |
-| infra stack automation (`infra-stack-automation@pve-2026-12-06`) | Vault `secret/infra#ssh_private_key`, public half in `ssh_public_key` | PVE root only, with `from="192.168.1.2,10.0.20.0/24,10.0.10.10"` (the nodes, where CI runs, over the host's VLAN 20 leg; the devvm, which reaches the host with its own address since ADR-0049; `192.168.1.2`, OPNsense's SNAT address before that, goes in step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`), no forwarding; the line is declared in `playbooks/pve-host.yml` (tag `vlan-keys`) from the Vault field | `stacks/infra` reads it for the `create-template-vm` provisioners; replace the Vault field and run the playbook |
+| infra stack automation (`infra-stack-automation@pve-2026-12-06`) | Vault `secret/infra#ssh_private_key`, public half in `ssh_public_key` | PVE root only, with `from="10.0.20.0/24,10.0.10.10"` (the nodes, where CI runs, over the host's VLAN 20 leg; the devvm, which reaches the host with its own address since ADR-0049; `192.168.1.2`, OPNsense's SNAT address before that, left the list on 2026-12-23), no forwarding; the line is declared in `playbooks/pve-host.yml` (tag `vlan-keys`) from the Vault field | `stacks/infra` reads it for the `create-template-vm` provisioners; replace the Vault field and run the playbook |
 
 #### Why no canary tokens
 
@@ -955,6 +963,19 @@ refined by a `service-identity` label in the few multi-Service namespaces
    `#alerts`; the `#security` channel was abandoned 2026-06-25 because that
    webhook's Slack app isn't a member of it (a `#security` override 404s). See
    runbook.
+4. **Service dependency graph** (ADR-0065) — the same aggregator serves the
+   trail merged with two more edge kinds: **Declared Edges** from each stack's
+   plan or state JSON and **Live Edges** from the cluster's PVs, ExternalSecrets
+   and Ingresses (NFS, Vault, database and Authentik dependencies). CI writes
+   both through the token-gated `PUT /v1/config-edges` after each master apply
+   and each nightly drift-detection run; nothing polls. `GET /v1/graph` is served
+   on `service-graph.viktorbarzin.me`, an internal-only host
+   (`dns_type = "internal"` plus `traefik-home-lans-only`, no Authentik): the
+   document is read-only topology with no credentials. A Declared Edge with no
+   Live Edge, or the reverse, is Edge drift in the nightly drift report. Readers:
+   `homelab edges --dependents`, the alert-fixer prompt, and a PreToolUse hook
+   that ships switched off until its eval passes. Details:
+   [runbooks/goldmane-flow-trail.md → Service dependency graph](../runbooks/goldmane-flow-trail.md#service-dependency-graph-adr-0064).
 
 The trail is **attribution-grade, not cryptographic** (reconstructs events in a
 trusted cluster; cannot prove identity against a spoofing pod — accepted trust-model
@@ -1084,7 +1105,7 @@ postinst runs as root and probes ttyd on loopback to verify each release, and
 with root reset the package could not finish configuring (infra#195). Only the
 admins are in the docker group since 2026-11-15, and root can remove the table
 anyway, so leaving root out protected nothing. The T3 servers admit root for
-the same reason: t3-watchdog and t3-safe-restart probe them as root on
+the same reason: t3-watchdog probes them as root on
 loopback, and with root reset the watchdog took every serve for dead and
 restarted it every ~20 min. The rig still refuses root.
 
@@ -1255,7 +1276,7 @@ spec:
    client). Note what that does not cover: it is a parser-stage whitelist, so a ban
    added by hand with `cscli decisions add` **is** enforced against an internal
    address, in-kernel on every node. Editing the configmap also needs the
-   `crowdsec-agent` DaemonSet restarted (subPath mount).
+   `crowdsec-agent-logs` Deployment restarted (subPath mount); Terraform does it through the checksum annotation.
 
 ### Kyverno Policy Blocking Deployment
 
@@ -1263,7 +1284,7 @@ spec:
 
 **Fix**:
 1. Check policy reports: `kubectl get policyreport -A`
-2. Verify `failurePolicy=Ignore` is set (should never block)
+2. Verify the policy has `failurePolicy: Ignore` (every policy except `crowdsec-agent-idempotent-register`). A refusal that names a `kyverno.svc-fail-finegrained-*` webhook while Kyverno is down is that Fail policy working as designed.
 3. If blocking, switch the policy to audit: set `validationActions: [Audit]` in `stacks/kyverno/modules/kyverno/policies/<policy>.yaml` and apply the stack
 4. Investigate root cause, fix workload or update policy
 

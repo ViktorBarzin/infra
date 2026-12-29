@@ -8,13 +8,12 @@ locals {
   # Rybbit records for server and Android events, which carry no page URL.
   # Each needs a key in Vault secret/rybbit `write_keys` (JSON, app -> key).
   analytics_apps = {
-    "alexa-assistant" = "alexa-assistant.viktorbarzin.me"
     "blog"            = "viktorbarzin.me"
+    "chess-coach"     = "chess.viktorbarzin.me"
     "cloud"           = "cloud.viktorbarzin.me"
     "health"          = "health.viktorbarzin.me"
-    "interview-prep"  = "interview-prep.viktorbarzin.me"
+    "jobs"            = "jobs.viktorbarzin.me"
     "kms"             = "kms.viktorbarzin.me"
-    "learning"        = "learn.viktorbarzin.me"
     "nextcloud-todos" = "nextcloud-todos.viktorbarzin.me"
     "offline-reader"  = "offline-reader.viktorbarzin.me"
     "pages"           = "pages.viktorbarzin.me"
@@ -173,7 +172,8 @@ resource "kubernetes_deployment" "event_pipeline" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1

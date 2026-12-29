@@ -1,4 +1,7 @@
 variable "tls_secret_name" {}
+# The primary of the shared CNPG cluster: PgBouncer's server and the
+# direct path for the sessions a transaction pool cannot carry.
+variable "postgresql_host" { type = string }
 variable "postgres_password" {
   type      = string
   sensitive = true
@@ -15,6 +18,7 @@ resource "kubernetes_namespace" "authentik" {
       # The authentik version is the helm_release chart version below (the chart
       # sets the server image tag). Renovate proposes chart bumps one minor line
       # at a time through the CI rails (renovate.json5).
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -83,7 +87,6 @@ resource "kubernetes_manifest" "goauthentik" {
             AUTHENTIK_POSTGRESQL__PASSWORD              = "{{ .authentik_postgres_password }}"
             AUTHENTIK_POSTGRESQL__PORT                  = "6432"
             AUTHENTIK_POSTGRESQL__USER                  = "authentik"
-            AUTHENTIK_REDIS__HOST                       = "redis-master.redis.svc.cluster.local"
             AUTHENTIK_SECRET_KEY                        = "{{ .authentik_secret_key }}"
             AUTHENTIK_WEB__PATH                         = "/"
           }
@@ -123,10 +126,12 @@ resource "helm_release" "authentik" {
   cleanup_on_fail = true
   timeout         = 6000
 
-  # file(), not templatefile(): values.yaml has no template expressions, and
+  # templatefile() with one plain input. Never pass a sensitive value here:
   # templatefile() with the sensitive Vault inputs failed the 2026.8.5 apply
   # with "function returned an inconsistent result" (pipeline #2812).
-  values = [file("${path.module}/values.yaml")]
+  values = [templatefile("${path.module}/values.yaml", {
+    postgresql_host = var.postgresql_host
+  })]
 }
 
 

@@ -1,6 +1,6 @@
 // Renovate self-hosted (global) config for the stacks/renovate "renovate-apps"
 // CronJob: dependency updates for first-party app repos on the default app
-// stack (docs/adr/0001-default-app-stack.md in app-kit, "Delivery" row).
+// stack (docs/adr/0001-default-app-stack.md in app-stack, "Delivery" row).
 // Written 2026-10-16 against Renovate 44.115.9 source. The infra job's config
 // is config.js next to this file; the two jobs share the renovate-bot account
 // and the wrapper, and nothing else.
@@ -26,9 +26,8 @@ module.exports = {
   // Renovate works through them in this order, and prCommitsPerRunLimit is
   // shared, so the repos at the top land first. Each needs renovate-bot as a
   // write collaborator and pull requests enabled (see the header).
-  // baseBranchPatterns: the branch the GitHub build follows. Forgejo's
-  // default branch is the stale `main` for viktor/tasks; viktor/priority-pass
-  // builds from `main`.
+  // baseBranchPatterns: the branch the GitHub build follows.
+  // viktor/priority-pass builds from `main`.
   repositories: [
     // First: the images that carried the Brotli KEV CVE-2026-111497 when
     // Dockerfile FROM lines were added (2026-12-08).
@@ -39,7 +38,6 @@ module.exports = {
     { repository: 'viktor/insta2spotify', baseBranchPatterns: ['master'] },
     // The app-stack repos this job served before 2026-12-08 (bun.lock too).
     { repository: 'viktor/tasks', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/alexa-assistant', baseBranchPatterns: ['master'] },
     { repository: 'viktor/datenight', baseBranchPatterns: ['master'] },
     { repository: 'viktor/trip-reel', baseBranchPatterns: ['master'] },
     { repository: 'viktor/cloud', baseBranchPatterns: ['master'] },
@@ -56,9 +54,7 @@ module.exports = {
     { repository: 'viktor/immich-memories', baseBranchPatterns: ['master'] },
     { repository: 'viktor/immich-rate', baseBranchPatterns: ['master'] },
     { repository: 'viktor/infra-map', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/interview-prep-app', baseBranchPatterns: ['master'] },
     { repository: 'viktor/kms-website', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/learning', baseBranchPatterns: ['master'] },
     { repository: 'viktor/nextcloud-todos', baseBranchPatterns: ['master'] },
     { repository: 'viktor/offline-reader', baseBranchPatterns: ['master'] },
     { repository: 'viktor/payslip-ingest', baseBranchPatterns: ['master'] },
@@ -66,7 +62,6 @@ module.exports = {
     { repository: 'viktor/tripit', baseBranchPatterns: ['master'] },
     { repository: 'viktor/tuya_bridge', baseBranchPatterns: ['master'] },
     { repository: 'viktor/vpn-portal', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/wa-bot', baseBranchPatterns: ['master'] },
     { repository: 'viktor/webhook-handler', baseBranchPatterns: ['master'] },
     { repository: 'viktor/Website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/wifi', baseBranchPatterns: ['master'] },
@@ -131,7 +126,9 @@ module.exports = {
   automergeType: 'branch',
   ignoreTests: true,
   rebaseWhen: 'behind-base-branch',
-  dependencyDashboard: true,
+  // No Dependency Dashboard issue in the app repos (Viktor, 2026-12-27). The
+  // title stays so Renovate closes each repo's old "Renovate dashboard" issue.
+  dependencyDashboard: false,
   dependencyDashboardTitle: 'Renovate dashboard',
   separateMajorMinor: true,
   commitBody:
@@ -140,7 +137,7 @@ module.exports = {
   packageRules: [
     {
       description:
-        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-kit ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
+        'Our @viktorbarzin/* packages come from Forgejo\'s npm registry, where the apps install them from (app-stack ADR-0003, 2026-11-12); npmjs.org only carries a mirror that can lag',
       matchDatasources: ['npm'],
       matchPackageNames: ['@viktorbarzin/**'],
       registryUrls: ['https://forgejo.viktorbarzin.me/api/packages/viktor/npm/'],
@@ -151,6 +148,16 @@ module.exports = {
       matchDatasources: ['npm'],
       matchPackageNames: ['!@viktorbarzin/**'], // only a negation: every npm package except ours
       minimumReleaseAge: '3 days',
+    },
+    {
+      description:
+        "Minor and patch updates of an app's npm dependencies land once a week, on Monday (UTC), all in one commit per repo, so the app builds once a week for them instead of once per package. Each landed commit starts a GitHub build, and in December 2026 these bumps started 104 builds, about 250 of the account's 2,000 free minutes (GitHub minutes, 2026-12-27). Security fixes keep landing at once: Renovate's vulnerabilityAlerts ignore groupName and schedule. Majors stay one commit each. Monorepo groups that a repo's own renovate.json brings through config:recommended (aws-sdk-js-v3, better-auth, tanstack-router) and TanStack Start and Router (below) keep their own commits, on the same day (dry run on viktor/cloud and viktor/wealth, 2026-12-27). The Bun runtime is out: its group spans the Dockerfile and the workflow",
+      matchManagers: ['bun'],
+      matchPackageNames: ['!bun'],
+      matchUpdateTypes: ['minor', 'patch'],
+      groupName: 'npm dependencies (minor and patch)',
+      groupSlug: 'npm-minor-patch',
+      schedule: ['* * * * 1'],
     },
     {
       description:

@@ -442,7 +442,7 @@ func sessionsHTTPClient(host string) *http.Client {
 
 // insertRetryWindow is how long one INSERT keeps retrying while ClickHouse is
 // briefly away (Traefik answers 502/503/504 with "no available server", or the
-// connection fails). ClickHouse is tier-4-aux with preemptionPolicy Never, so
+// connection fails). ClickHouse is nice-to-have with preemptionPolicy Never, so
 // a node reboot or a claude-sessions apply leaves it unready for a while: on
 // 2026-12-13 a preemption during a kured reboot kept it Pending 13 min, and
 // two such blips each failed a whole run and fired ClaudeSessionsIngestStale.
@@ -497,7 +497,7 @@ func (c dbConn) insert(query, token string, rows []byte) error {
 }
 
 const (
-	insertLines = "INSERT INTO claude.lines (os_user, project, session_id, agent_id, file, byte_offset, ts_hint, raw) FORMAT JSONEachRow"
+	insertLines = "INSERT INTO claude.lines_in (os_user, project, session_id, agent_id, file, byte_offset, ts_hint, raw) FORMAT JSONEachRow"
 	insertFiles = "INSERT INTO claude.files (os_user, project, session_id, path, kind, mtime, content) FORMAT JSONEachRow"
 	// A side file larger than this is recorded with its content cut, not
 	// skipped, so its existence is still searchable.
@@ -555,7 +555,9 @@ type sideFileRow struct {
 }
 
 // runIngest does one pass over every user's ~/.claude, ~/.codex and
-// ~/.pi/agent: Claude transcripts to claude.lines, Pi session files to
+// ~/.pi/agent: Claude transcripts to claude.lines_in (ClickHouse stores them
+// in claude.lines_store and claude.images; claude.lines reads them back
+// whole, ADR-0063), Pi session files to
 // claude.pi_lines, Codex rollouts to claude.codex_lines, other .jsonl files
 // to claude.home_lines and the rest whole to claude.home_files. A database
 // error stops the run (the state keeps every batch that was accepted); a
@@ -610,6 +612,9 @@ func runIngest(cfg ingestConfig) (ingestStats, error) {
 			}
 			seen[abs] = true
 			st.FilesSeen++
+			if class != homeTranscript || info.Kind != kindTranscript {
+				adoptMoved(state, abs, d)
+			}
 			switch class {
 			case homeTranscript:
 				return ingestOne(cfg, state, &st, user, owner, abs, info)
@@ -712,11 +717,21 @@ func ingestOne(cfg ingestConfig, state *ingestState, st *ingestStats, user strin
 	st.FilesChanged++
 	// A transcript Claude Code rewrote (a new inode) that starts with the
 	// bytes already sent goes on from where the old copy stopped, so its
-	// lines are not stored twice (claude.lines is a plain MergeTree, and the
+	// lines are not stored twice (claude.lines_store is a plain MergeTree, and the
 	// session cost and turn figures would count them twice).
 	if info.Kind == kindTranscript && offset == 0 && prev != nil && prev.Inode != sys.Ino && prev.Sum != "" && prev.Offset > 0 && size >= prev.Offset {
 		if h, err := prefixSum(f, prev.Offset); err == nil && sumState(h) == prev.Sum {
 			offset, hint = prev.Offset, prev.TsHint
+		}
+	}
+	// A transcript Claude Code moved to another project directory (the
+	// session entered or left a worktree) goes on from where its old path
+	// stopped, so its lines are not stored once per directory.
+	if info.Kind == kindTranscript && prev == nil {
+		if old, from := movedFrom(state, path, f, size); from != nil {
+			delete(state.Files, old)
+			state.Files[path] = &fileState{Inode: sys.Ino, Size: -1, MtimeNs: from.MtimeNs, Offset: from.Offset, TsHint: from.TsHint, Sum: from.Sum}
+			offset, hint = from.Offset, from.TsHint
 		}
 	}
 
@@ -836,6 +851,108 @@ func appendLines(cfg ingestConfig, state *ingestState, st *ingestStats, path str
 	}
 	state.Files[path] = &fileState{Inode: inode, Size: size, MtimeNs: mtime, Offset: end, TsHint: lastHint, Gen: gen, Sum: sumState(sum)}
 	return nil
+}
+
+// projectsMarker is where a user's Claude Code project directories start in a
+// path.
+const projectsMarker = "/.claude/projects/"
+
+// moveKey names a file the way a move leaves it: Claude Code moves a
+// session's files to another project directory when the session enters or
+// leaves a worktree, and Codex moves a rollout from sessions/<date>/ to
+// archived_sessions/ (and back). Two paths with the same key are one file
+// that moved. ok is false for files that are not moved this way.
+func moveKey(path string) (key string, ok bool) {
+	if i := strings.Index(path, projectsMarker); i >= 0 {
+		rest := path[i+len(projectsMarker):]
+		if j := strings.IndexByte(rest, '/'); j >= 0 {
+			return path[:i+len(projectsMarker)] + "\x00" + rest[j+1:], true
+		}
+		return "", false
+	}
+	for _, dir := range []string{"/.codex/sessions/", "/.codex/archived_sessions/"} {
+		if i := strings.Index(path, dir); i >= 0 {
+			if base := filepath.Base(path); strings.HasPrefix(base, "rollout-") {
+				return path[:i] + "/.codex\x00" + base, true
+			}
+		}
+	}
+	return "", false
+}
+
+// movedEntry finds the state entry of the path a newly seen file was moved
+// from: same moveKey, gone from disk, and same(entry) holds. It returns that
+// path and its entry, or a nil entry when there is none.
+func movedEntry(state *ingestState, path string, same func(*fileState) bool) (string, *fileState) {
+	key, ok := moveKey(path)
+	if !ok {
+		return "", nil
+	}
+	for p, s := range state.Files {
+		if p == path {
+			continue
+		}
+		if k, ok := moveKey(p); !ok || k != key {
+			continue
+		}
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if same(s) {
+			return p, s
+		}
+	}
+	return "", nil
+}
+
+// movedFrom finds where a newly seen transcript was moved from: an entry
+// whose sent bytes f starts with.
+func movedFrom(state *ingestState, path string, f *os.File, size int64) (string, *fileState) {
+	return movedEntry(state, path, func(s *fileState) bool {
+		if s.Sum == "" || s.Offset <= 0 || size < s.Offset {
+			return false
+		}
+		h, err := prefixSum(f, s.Offset)
+		return err == nil && sumState(h) == s.Sum
+	})
+}
+
+// adoptMoved carries the state of a moved file over to its new path abs, so
+// nothing already stored is sent again: a file sent whole needs the same
+// inode, size and mtime (a rename); a file sent by lines (home_lines,
+// codex_lines) the same inode, and it goes on from the stored offset in the
+// same generation. Transcripts go through movedFrom instead.
+func adoptMoved(state *ingestState, abs string, d fs.DirEntry) {
+	if state.Files[abs] != nil {
+		return
+	}
+	fi, err := d.Info()
+	if err != nil {
+		return
+	}
+	sys, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return
+	}
+	size, mtime := fi.Size(), fi.ModTime().UnixNano()
+	old, from := movedEntry(state, abs, func(s *fileState) bool {
+		if s.Inode != sys.Ino {
+			return false
+		}
+		if s.Gen != "" {
+			return size >= s.Offset
+		}
+		return s.Size == size && s.MtimeNs == mtime
+	})
+	if from == nil {
+		return
+	}
+	moved := *from
+	if moved.Gen != "" {
+		moved.Size = -1 // read on from Offset
+	}
+	delete(state.Files, old)
+	state.Files[abs] = &moved
 }
 
 // prefixSum hashes the first n bytes of f.

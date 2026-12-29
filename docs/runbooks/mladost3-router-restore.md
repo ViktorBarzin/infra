@@ -10,7 +10,7 @@ router runs from a USB stick (extroot); the settings live in
 | Backup | Where | What |
 |---|---|---|
 | Weekly config | `/mnt/backup/routers/mladost3-openwrt/backup-mladost3-openwrt-<YYYYMMDD>.tar.gz` on the PVE host, 8 kept, copied to `Synology:/Backup/Viki/pve-backup/routers/` | `sysupgrade -k -b`: all settings, keys, passwords, and `etc/backup/installed_packages.txt` (since 2026-11-27). Job: `router-config-backup`, Sunday 04:30, `docs/architecture/backup-dr.md` |
-| Full snapshot | `/mnt/backup/routers/mladost3-openwrt/full-20261127/` on the PVE host, same offsite copy | Everything needed to rebuild the router. `README.txt` there lists the files; `SHA256SUMS` checks them |
+| Full snapshot | `/mnt/backup/routers/mladost3-openwrt/full-20261127/` on the PVE host, same Synology copy | Everything needed to rebuild the router. `README.txt` there lists the files; `SHA256SUMS` checks them |
 
 The full snapshot holds:
 
@@ -134,5 +134,5 @@ runs in `debian:trixie`, because `mke2fs -d <tarball>` needs e2fsprogs 1.47.1
 or later and libarchive. Copy the folder to
 `/mnt/backup/routers/mladost3-openwrt/full-<YYYYMMDD>/` (owner root, mode 600),
 write `SHA256SUMS`, and append each file's path below `/mnt/backup/` to
-`/mnt/backup/.changed-files` under `flock`, so offsite-sync copies it. List
-only files that exist: a missing path fails the offsite run.
+`/mnt/backup/.changed-files` under `flock`, so `offsite-sync-backup` (a legacy name for the On-site copy
+job) copies it. List only files that exist: a missing path fails that job's run.

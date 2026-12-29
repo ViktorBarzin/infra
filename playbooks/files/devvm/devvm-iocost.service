@@ -1,0 +1,14 @@
+[Unit]
+Description=Turn on iocost for the root disk so cgroup io.weight is honoured
+Documentation=https://github.com/ViktorBarzin/infra/blob/master/docs/architecture/devvm-io-guard.md
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/devvm-iocost start
+# Stopping the unit is the rollback: iocost off, weights inert again.
+ExecStop=/usr/local/bin/devvm-iocost stop
+
+[Install]
+WantedBy=multi-user.target

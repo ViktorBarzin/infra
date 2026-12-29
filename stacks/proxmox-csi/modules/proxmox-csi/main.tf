@@ -4,12 +4,42 @@ resource "kubernetes_namespace" "proxmox_csi" {
     labels = {
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "1-critical"
     }
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
+}
+
+locals {
+  # The chart pin. It is a local, not a literal in helm_release, because
+  # local.node_plugin_image below reads it. Renovate's terraform manager reads
+  # only a literal helm_release version, so this line carries the annotation
+  # for custom manager shape B (renovate.json5) instead, with the same dep the
+  # terraform manager reported before: branch, commit and Renovate-Dep trailer
+  # stay the same.
+  # renovate: datasource=docker depName=proxmox-csi-plugin packageName=ghcr.io/sergelogvinov/charts/proxmox-csi-plugin
+  chart_version = "0.5.17"
+
+  # infra#332: the node plugin in app v0.23.0 runs fstrim on a staging path
+  # that is no longer a mount after a node reboot, trims the root disk under
+  # its single volume lock, and blocks every mount on that node. The upstream
+  # fix (sergelogvinov/proxmox-csi-plugin#729, commit fc1cd5b) is merged but
+  # not released. Viktor approved on 2026-12-26 running the upstream `edge`
+  # build of the NODE plugin only, pinned by digest (main at 2fdba88, built
+  # 2026-12-25). The controller stays on the chart's v0.23.0.
+  #
+  # The override applies only while the chart is one that ships app v0.23.0
+  # (0.5.17 to 0.5.19; Renovate already offers 0.5.19). The first chart for
+  # v0.23.1 is not in this list, so Renovate's bump of chart_version drops the
+  # override in the same commit and the chart's own node image takes over.
+  # Do not add a chart version here unless its appVersion is still v0.23.0.
+  node_edge_chart_versions = ["0.5.17", "0.5.18", "0.5.19"]
+  node_plugin_image = contains(local.node_edge_chart_versions, local.chart_version) ? {
+    image = { tag = "edge@sha256:60eb0061249463f2b7516a6f685d456450ede3e3ba67903b619e0b42dd06313e" }
+  } : {}
 }
 
 resource "helm_release" "proxmox_csi" {
@@ -22,7 +52,7 @@ resource "helm_release" "proxmox_csi" {
 
   repository = "oci://ghcr.io/sergelogvinov/charts"
   chart      = "proxmox-csi-plugin"
-  version    = "0.5.17"
+  version    = local.chart_version
 
   depends_on = [kubernetes_manifest.external_secret_config]
 
@@ -132,16 +162,46 @@ resource "helm_release" "proxmox_csi" {
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
       },
+      # Throwaway volumes on the SAS pool: dbaas pg-restore-test's CNPG
+      # Cluster (the Immich restore-test scratch volume is a candidate too).
+      # The other classes are Retain, so deleting the PVC kept the
+      # LV: the first restore runs on 2026-12-27 left 4 Released PVs (80Gi +
+      # 3x 10Gi) holding sas/data space, which took the pool past 85% used
+      # (SASThinPoolFilling) and under lvm-pvc-snapshot's 10% floor, so the
+      # SAS PVCs got no snapshot that night. Delete frees the LV with the
+      # PVC. Only for data that is safe to lose the moment its pod ends.
+      {
+        name                 = "proxmox-lvm-encrypted-sas-scratch"
+        storage              = "sas-lvm"
+        reclaimPolicy        = "Delete"
+        fstype               = "ext4"
+        ssd                  = false
+        cache                = "none"
+        volumeBindingMode    = "WaitForFirstConsumer"
+        allowVolumeExpansion = true
+        extraParameters = {
+          "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
+          "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
+        }
+      },
     ]
 
-    # Sidecar leader election: lease 60s, renew deadline 45s, retry 15s.
+    # Sidecar leader election: lease 120s, renew deadline 90s, retry 30s.
     # The sidecar defaults (15s/10s/5s) give up on the lease after one slow
     # etcd write, because etcd's WAL shares the pve HDD sdc with every VM
     # disk. Each sidecar then exits, so all three restarted ~38 times in the
     # 3 days to 2026-10-19, mostly in the same seconds as the other
-    # controllers. Same values as the controller-manager, scheduler and CNPG
-    # operator. The chart replaces its default args with these lists, so
-    # --default-fstype=ext4 is repeated for the attacher and provisioner.
+    # controllers; 60s/45s/15s from then. 120s/90s/30s since 2026-12-27
+    # (Viktor, etcd write cut): the three leases write 0.1/s instead of 0.2/s.
+    # client-go requires lease > renew deadline > 1.2 x retry: 120 > 90 > 36.
+    # COST: when the leader pod dies without releasing its lease, the other
+    # replica takes over after up to 120s (was 60s); until then no Proxmox
+    # volume is provisioned, attached or resized, so a pod that needs a new
+    # attach waits that long. The chart replaces its default args with these
+    # lists, so --default-fstype=ext4 is repeated for the attacher and
+    # provisioner.
     controller = {
       resources = {
         requests = { cpu = "10m", memory = "32Mi" }
@@ -173,12 +233,12 @@ resource "helm_release" "proxmox_csi" {
         { key = "node.kubernetes.io/disk-pressure", operator = "Exists", effect = "NoSchedule" },
         { key = "nvidia.com/gpu", operator = "Exists", effect = "NoSchedule" },
       ]
-      plugin = {
+      plugin = merge({
         resources = {
           requests = { cpu = "10m", memory = "1024Mi" }
           limits   = { memory = "1280Mi" }
         }
-      }
+      }, local.node_plugin_image)
     }
   })]
 }
@@ -188,13 +248,16 @@ resource "helm_release" "proxmox_csi" {
 # All our VMs run on the single Proxmox node "pve".
 locals {
   sidecar_leader_election_args = [
-    "--leader-election-lease-duration=60s",
-    "--leader-election-renew-deadline=45s",
-    "--leader-election-retry-period=15s",
+    "--leader-election-lease-duration=120s",
+    "--leader-election-renew-deadline=90s",
+    "--leader-election-retry-period=30s",
   ]
 
   max_volume_attachments = "20"
 
+  # A node listed here must exist: the labels below and the ghost-reconcile
+  # NODES map, which 500'd on a missing 206.conf after the first k8s-node6 was
+  # destroyed 2026-07-18, both read it.
   k8s_nodes = {
     "k8s-master" = { vmid = 200, proxmox_node = "pve" }
     "k8s-node1"  = { vmid = 201, proxmox_node = "pve" }
@@ -202,10 +265,6 @@ locals {
     "k8s-node3"  = { vmid = 203, proxmox_node = "pve" }
     "k8s-node4"  = { vmid = 204, proxmox_node = "pve" }
     "k8s-node5"  = { vmid = 205, proxmox_node = "pve" }
-    # k8s-node6 (VMID 206) removed 2026-07-18 — decommissioned + VM destroyed
-    # (it had zombie-rejoined after the power-outage reboot; see post-mortem
-    # 2026-07-18-sofia-power-outage-unclean-shutdown.md). Was also in the
-    # ghost-reconcile NODES map, which 500'd on the missing 206.conf until removed.
   }
 }
 
@@ -338,6 +397,40 @@ resource "kubernetes_cluster_role_binding" "pve_snapshot_admin" {
     api_group = "rbac.authorization.k8s.io"
     kind      = "ClusterRole"
     name      = kubernetes_cluster_role.pve_snapshot_admin.metadata[0].name
+  }
+
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.pve_snapshot_admin.metadata[0].name
+    namespace = "kube-system"
+  }
+}
+
+# The NAS boot watchdog (specs/008-host-boot) reads the cluster through the
+# host's /root/.kube/config, which is this service account, via its wrapper
+# playbooks/files/pve/boot-watchdog-pve: node readiness and the restart hold
+# on namespaces (spec 007). Read only. No pod logs: its issues are public.
+resource "kubernetes_cluster_role" "pve_boot_watchdog" {
+  metadata {
+    name = "pve-boot-watchdog"
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["nodes", "namespaces"]
+    verbs      = ["get", "list"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding" "pve_boot_watchdog" {
+  metadata {
+    name = "pve-boot-watchdog"
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = kubernetes_cluster_role.pve_boot_watchdog.metadata[0].name
   }
 
   subject {

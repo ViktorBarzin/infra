@@ -55,8 +55,21 @@ case "$*" in
 esac'
   # The clone carries the real playbook, so the vault version the bootstrap
   # installs is checked against the one the playbook pins.
-  stub git 'case "$1" in clone) mkdir -p "${@: -1}/scripts/workstation" "${@: -1}/playbooks"; cp "'"$DIR"'/../playbooks/devvm.yml" "${@: -1}/playbooks/devvm.yml"; [ -z "${NO_VAULT_PIN:-}" ] || sed -i "/devvm_vault_version:/d" "${@: -1}/playbooks/devvm.yml"; printf "#!/bin/sh\necho provisioner \"\$WORKSTATION_DIR\" >>\"$LOG\"\n[ -e \"\$DEVVM_BOOTSTRAP_T3_HOLD\" ] && echo provisioner-held >>\"$LOG\"\nexit 0\n" >"${@: -1}/scripts/t3-provision-users.sh" ;; esac'
+  stub git 'case "$1" in clone) mkdir -p "${@: -1}/scripts/workstation" "${@: -1}/playbooks"; cp "'"$DIR"'/../playbooks/devvm.yml" "${@: -1}/playbooks/devvm.yml"; [ -z "${NO_VAULT_PIN:-}" ] || sed -i "/devvm_vault_version:/d" "${@: -1}/playbooks/devvm.yml"; [ -z "${NO_ANSIBLE_PIN:-}" ] || sed -i "/devvm_ansible_venv:/d" "${@: -1}/playbooks/devvm.yml"; printf "#!/bin/sh\necho provisioner \"\$WORKSTATION_DIR\" >>\"$LOG\"\n[ -e \"\$DEVVM_BOOTSTRAP_T3_HOLD\" ] && echo provisioner-held >>\"$LOG\"\nexit 0\n" >"${@: -1}/scripts/t3-provision-users.sh" ;; esac'
   stub ansible-playbook 'echo "playbook VAULT_TOKEN=$VAULT_TOKEN HOME=${HOME:-unset} cwd=$PWD" >>"$LOG.env"; [ -e "$DEVVM_BOOTSTRAP_T3_HOLD" ] && echo "hold present at playbook" >>"$LOG.env"; exit "${PLAYBOOK_RC:-0}"'
+  # The playbook runs from the Ansible venv the bootstrap builds. python3 -m
+  # venv copies the ansible-playbook stub above and a pip stub into the venv;
+  # the ansible-playbook left on PATH logs as PATH-ansible-playbook. Every other
+  # python3 call is the real one (the bootstrap reads the playbook's YAML).
+  mkdir -p "$SB/venv-stubs"
+  mv "$SB/bin/ansible-playbook" "$SB/venv-stubs/"
+  stub pip 'exit 0'
+  mv "$SB/bin/pip" "$SB/venv-stubs/"
+  stub PATH-ansible-playbook 'exit 1'
+  mv "$SB/bin/PATH-ansible-playbook" "$SB/bin/ansible-playbook"
+  local real_py; real_py="$(command -v python3)"
+  stub python3 'if [ "$1 $2" = "-m venv" ]; then mkdir -p "$3/bin"; cp "'"$SB"'/venv-stubs/"* "$3/bin/"; exit 0; fi
+exec "'"$real_py"'" "$@"'
   # rsync records the key and known_hosts files its ssh was given, then
   # "copies" one snapshot into a destination that arrives root-only, as the
   # host'"'"'s 0700 /mnt/backup/t3-state would make it.
@@ -91,6 +104,7 @@ run_bootstrap() {
     DEVVM_BOOTSTRAP_HASHICORP_LIST="$SB/hashicorp.list" \
     DEVVM_BOOTSTRAP_SSH_DIR="$SB/etc-ssh" \
     DEVVM_BOOTSTRAP_CLOUD_CFG_D="$SB/cloud.cfg.d" \
+    DEVVM_BOOTSTRAP_ANSIBLE_VENV="$SB/ansible" \
     TMPDIR="$SB/tmp" \
     DEVVM_BOOTSTRAP_WAIT="${WAIT:-2}" \
     DEVVM_BOOTSTRAP_POLL=1 \
@@ -161,6 +175,17 @@ if [[ "$(grep -nE '^git clone' "$LOG" | cut -d: -f1)" -lt "$(grep -nE '^apt-get 
       "$(grep -nE '^apt-get install -y -qq vault=' "$LOG" | cut -d: -f1)" -lt "$(grep -nE '^ansible-playbook' "$LOG" | cut -d: -f1)" ]]; then ok
 else bad "vault is installed after the clone and before the playbook"; fi
 
+# 1f. Ansible is the release the playbook pins, in a venv, and the playbook
+# runs from that venv. A blank box has only the bootstrap's packages, and
+# Ubuntu's ansible-core is older than the release the playbooks need.
+pins="$(python3 -I -c 'import sys, yaml; print(" ".join(yaml.safe_load(open(sys.argv[1]))[0]["vars"]["devvm_ansible_packages"]))' "$DIR/../playbooks/devvm.yml")"
+[[ "$pins" == *ansible-core==* ]] && ok || bad "the playbook pins ansible-core"
+has "builds the Ansible venv" "$LOG" "^python3 -m venv $SB/ansible\$"
+has "installs the playbook's Ansible pins into it" "$LOG" "^pip install -q $pins\$"
+hasnt "never runs the ansible-playbook on PATH" "$LOG" '^PATH-ansible-playbook'
+if [[ "$(grep -nE '^pip install' "$LOG" | cut -d: -f1)" -lt "$(grep -nE '^ansible-playbook' "$LOG" | cut -d: -f1)" ]]; then ok
+else bad "Ansible is installed before the playbook"; fi
+
 new_sandbox; bootstrap_stubs
 printf '{"wrapped_token":"hvs.wrapped","infra_ref":"master"}' >"$SB/handoff.json"
 VAULT_INSTALLED="$pin" run_bootstrap; rc=$?
@@ -173,6 +198,13 @@ NO_VAULT_PIN=1 run_bootstrap; rc=$?
 eq "no pin in the playbook exits non-zero" 1 "$rc"
 has "status names the missing pin" "$SB/state/status" '^failed: .*devvm_vault_version'
 hasnt "no playbook without a vault pin" "$LOG" '^ansible-playbook'
+
+new_sandbox; bootstrap_stubs
+printf '{"wrapped_token":"hvs.wrapped","infra_ref":"master"}' >"$SB/handoff.json"
+NO_ANSIBLE_PIN=1 run_bootstrap; rc=$?
+eq "no Ansible venv in the playbook exits non-zero" 1 "$rc"
+has "status names the missing Ansible pin" "$SB/state/status" '^failed: .*devvm_ansible_venv'
+hasnt "no playbook without an Ansible pin" "$LOG" 'ansible-playbook'
 
 # 1c. A copy that fails does not stop the build: users still get their
 # accounts, the hold stays so no empty T3 starts, and the status says so.

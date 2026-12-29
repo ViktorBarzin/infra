@@ -19,11 +19,25 @@ Playbook-ът не рестартира `camera-net`: спирането му т
 камерите, HA и инвертора. Рестартът е на ръка, в тих момент, с втори достъп
 (`pi@192.168.1.16`): `sudo systemctl restart camera-net vermont-netmap`.
 
+От 26.12.2026 същият `guestns` носи и резервния интернет на домашния рутер
+(`backup-wan.service`, третата част на playbook-а; описание в
+`docs/architecture/networking.md`, „Backup WAN through rpi-sofia"): VLAN 40 по
+кабела Flint–Pi влиза в `guestns` като `backupwan` и излиза с NAT през `eth0`
+към рутера на комплекса, по собствена таблица, така че пътищата към камерите и
+NETMAP-ът не се променят. Ползва се само докато A1 не работи. На `eth0` има
+HTB: трафикът към камерите и дома е с приоритет и може да ползва целия
+100 Mbit/s линк, резервният интернет е до 60 Mbit/s във всяка посока.
+`backup-wan` е PartOf `camera-net`, така че рестартът по-горе рестартира и него;
+playbook-ът рестартира само `backup-wan`. `camera_net_setup2.sh` при старт чака
+домашния рутер (`192.168.1.1` през `eth1`), а не интернета: ако A1 е паднал при
+рестарт на Pi-то, интернетът идва чак след като `guestns` е вдигнат.
+
 ## Втори адрес на комплекса: 10.77.1.0/24
 
 `10.77.1.x` е устройството `192.168.1.x` в комплекса, на всички портове
 (NVR-ът е `10.77.1.150`). Ползват го VM 300 (iVMS-4200) и devvm. Клъстерът
-стига само до `.111`–`.117` на порт 80, за „Архив на влизанията".
+стига само до `.111`–`.117` на порт 80 и до NVR-а `.150` на порт 81, за „Архив
+на влизанията".
 
 ```mermaid
 flowchart LR
@@ -66,7 +80,9 @@ iVMS-4200 е на Windows VM 300 (`192.168.1.230`,
 към едни и същи устройства; `stacks/ivms` е изтрит при `ec0ecbdd3`.
 
 - Super user: Vault `secret/emo/ivms-vm300-admin`.
-- Backup: всеки ден в 00:00 в `C:\ivms-backup` (≡ → System → Auto Backup);
+- Backup: базата на iVMS (`C:\Users\Public\iVMS-4200 Site\UserData`) влиза в
+  нощния restic backup на VM 300 (`docs/runbooks/vm300-restore.md`). Auto Backup
+  на самия iVMS не работи: в `C:\ivms-backup` има само ръчен архив от 19.10.2026.
   Restore („View") чете само тази папка. Преди голяма промяна: snapshot на VM 300.
 - Спиране: `taskkill /f /im WatchDog.exe`, после `taskkill` без `/f` за сървърите.
 
@@ -87,6 +103,7 @@ iVMS-4200 е на Windows VM 300 (`192.168.1.230`,
 | Копия | като всяка база: дневен dump, огледало на sda, копие на Synology |
 | Достъп | Vault `database/static-creds/pg-vermont-access` през политиката `projects-emo`; и администраторите |
 | Аларми | `VermontAcsArchiveFailed`, `VermontAcsArchiveGap`, `VermontAcsArchiveStale` в Slack #alerts |
+| Журнал на NVR-а | таблица `nvr_log`, CronJob `vermont-access/nvr-log-archive`, всеки ден 00:30; аларми `VermontNvrLogArchive{Failed,Gap,Stale}` |
 
 Ключът срещу дублиране е `sha256(устройство | JSON на събитието със сортирани
 ключове | пореден номер сред еднаквите събития в тегленето)`: панелите не дават
@@ -116,8 +133,40 @@ DO NOTHING`. При грешна парола това са до 3 неуспе�
 
 Ръчно пускане: `kubectl -n vermont-access create job --from=cronjob/acs-archive acs-archive-manual`
 (администратор). Emil го пуска от devvm с `python3 acs_archive.py run` и `PG*`,
-`PANEL_PASSWORD` в средата; `load` зарежда копие от файл. Журналът на NVR-а не
-е включен: иска достъп до `10.77.1.150:81`, който е затворен (infra#176).
+`PANEL_PASSWORD` в средата; `load` зарежда копие от файл.
+
+### Журнал на NVR-а
+
+NVR-ът `.150` пази журнала си около 2 седмици. По молба на Emil (infra#176)
+`files/nvr_log_archive.py` копира всеки ден в 00:30 типовете `Operation`
+(входове, изходи, преглед на записи по канал, с адреса на зрителя) и
+`Exception` (неуспешни входове отвън, отпаднали камери, грешки на диска), около
+320 на ден, в таблица `nvr_log` на същата база, за 2 години. `Alarm`
+(движение) и `Information` (запис) не се копират. Скриптът само търси в
+журнала (`POST /ISAPI/ContentMgmt/logSearch` на порт 81) с `admin` от
+`secret/emo/vermont-panels`: `owners` е Viewer и не чете журнала.
+
+- 00:30, не 00:00: NVR-ът се рестартира сам всяка неделя в 00:00 и отговаря
+  отново около 00:02.
+- Търси по един ден наведнъж (търсене за няколко дни връща 0 записа), по 64 на
+  страница, от деня преди най-новия запис в архива до днес. Часовете на NVR-а
+  са местни, макар да пишат `Z`; пазят се като Europe/Sofia.
+- Ключът е същият като на панелите, с устройство `150`. Ако NVR-ът вече не пази
+  най-новия запис от архива, се отчита `vermont_nvr_log_gap=1`.
+- При първия отказ (401, грешка) спира, за да не трупа неуспешни входове; до 3
+  опита на ден (`backoff_limit = 2`).
+
+```sh
+PGPASSWORD="$(vault read -field=password database/static-creds/pg-vermont-access)" \
+  psql -h 10.0.20.200 -U vermont_access vermont_access -c "
+    SET TIME ZONE 'Europe/Sofia';
+    SELECT event_time, log_type, kind, channel, user_name, ip_address
+    FROM nvr_log WHERE kind = 'remoteLogin' ORDER BY event_time DESC LIMIT 20"
+```
+
+Ръчно пускане: `kubectl -n vermont-access create job --from=cronjob/nvr-log-archive
+nvr-log-archive-manual`; от devvm `python3 nvr_log_archive.py run` с `PG*` и
+`NVR_PASSWORD` в средата.
 
 ## Наблюдение на достъпа отвън: vermont-reach
 

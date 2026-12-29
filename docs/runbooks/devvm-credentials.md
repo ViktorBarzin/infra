@@ -47,8 +47,8 @@ never runs. wizard's also carries his name, email and signing key.
 
 Only an admin token. `secret/data/workstation/+/files/*` and
 `secret/data/workstation/+/loose/*` and `secret/data/workstation/+/mcp`, with their metadata paths, are denied in
-the four policies that otherwise read all of `secret/data/*`:
-`terraform-state` (the shared claude-agent pod), `openclaw-k8s`, `eso-reader`
+the three policies that otherwise read all of `secret/data/*`:
+`terraform-state` (the shared claude-agent pod), `eso-reader`
 (the `vault-kv` ClusterSecretStore, which serves any namespace) and `ci`
 (`stacks/vault/main.tf`, 2026-11-11). Those readers can still reach
 `secret/viktor`, `secret/infra` and the other shared paths, as before.
@@ -92,9 +92,8 @@ Not stored here, because something else already brings them back:
   `auth.json.lock` 0600 too. `codex-shared-perms.path` puts group
   `codex-shared` and mode 0660 back on both files after every change, so the
   login stays usable by every user in the group (signin.group-readable). The
-  login is Anca's ChatGPT Plus account. She is its **Owner**, and every other
-  user borrows it within the Codex budget:
-  [codex-budget](../architecture/codex-budget.md).
+  login is Anca's ChatGPT Plus account; wizard and emo use it too, and its
+  usage is recorded: [codex-budget](../architecture/codex-budget.md).
 - Each person's chrome hub config, `/etc/t3-serve/chrome-hub-<user>.json`:
   `stage_shared_auth` runs `stage-chrome-hubs.sh` when one is missing, and
   `install_chrome_hub` copies it to `~/.config/chrome-hub/hub.json`.
@@ -121,7 +120,8 @@ Copies of the deleted files were in the devvm-home backup generations
 (`/mnt/backup/devvm-home/`) and the retired vzdump images of VM 102
 (`/mnt/backup/vzdump/`) on the Proxmox host until 2026-11-22, when both were
 deleted from sda. The Synology copy of `/mnt/backup` keeps them until the next
-monthly full pass of `offsite-sync-backup` (days 1-7 of the month).
+monthly full pass of `offsite-sync-backup` (a legacy name for the On-site
+copy job; once a month).
 The server's own data has more copies on the host: MeshCentral's nightly
 autobackup zips in `/srv/nfs/meshcentral/meshcentral-backups` (the pod's
 backups volume), a stale 2026-04 copy of the data volume in
@@ -360,6 +360,22 @@ holds the refresh token. When Google is re-authorised (`start_google_auth`),
 capture it again with `workstation-creds capture wizard
 '.google_workspace_mcp/credentials/vbarzin@gmail.com.json'`.
 
+Since 2026-12-28 wizard's `google_workspace` and `phpipam` run once each as
+the shared servers `agent-mcp-google-workspace@wizard` (127.0.0.1:8720) and
+`agent-mcp-phpipam@wizard` (127.0.0.1:8721), and his MCP list names them by
+URL (`docs/architecture/multi-tenancy.md`, "Shared MCP servers"). Their
+settings, the phpIPAM app code included, are the credential files
+`.config/agents/mcp/google_workspace.env` and `.config/agents/mcp/phpipam.env`.
+The phpIPAM server's URL is not taken from that file: the playbook pins
+`PHPIPAM_URL=https://phpipam-api.viktorbarzin.me` (the API-only host without
+Authentik, LAN and VPN only) in `/etc/agent-mcp/phpipam-wizard.env`, which
+wins. Its app `claude` must be in `ssl_code` mode; `phpipam-import` keeps it so.
+A settings file is also what makes step 4a3 install that server's program
+(the uv tool `~/.local/bin/workspace-mcp`, or the phpipam venv), after which
+the step starts each shared server the playbook enabled. A Google
+re-consent opens the OAuth page with the redirect on the server's own port:
+tunnel it with `ssh -L 8720:localhost:8720 wizard@10.0.10.10`.
+
 Capture again after adding an MCP server with a secret or rotating one. It
 merges, and refuses a file that still holds `<redacted>`. It also writes a
 SHA-256 of each entry it stored to `~/.claude/mcp-captured.json`. The
@@ -430,7 +446,9 @@ those needs a `capture` of the file too. So does wizard's `.kube/config`: its
 `kubernetes-admin` client certificate expires on 2027-04-17, and a kubeadm
 certificate renewal or a re-issue leaves the stored copy with a dead
 certificate that a rebuild would restore. After either, run
-`bash $C capture wizard .kube/config`.
+`bash $C capture wizard .kube/config`. `DevvmCredentialExpiringSoon` fires
+30 days before the certificate in `~/.kube/config` expires
+(`docs/runbooks/vault-token-renew-devvm.md`, "Alerts").
 
 ## Check a restore without touching a home
 
@@ -453,7 +471,8 @@ home with both secret keys, the SSH keys with the live fingerprints, and
 wizard's hourly `git pull` cron on `~/code/infra` was dropped on 2026-11-11.
 The unattended readers of that checkout take `origin/master` instead: the
 provisioner (each deployed file is extracted from it on every pass) and
-`k8s-node-drift-check` (fetches, then runs from an export of it). Anyone
+`k8s-node-drift-check`, `vm300-drift-check` and `devvm-drift-check` (each
+fetches, then runs from an export of it). Anyone
 running a local `homelab tf apply` or the devvm playbook from the main
 checkout pulls first. agentmd's `/etc/agentmd/config.toml` names the
 checkout's `org-policy.md` only as the file to edit; it deploys nothing

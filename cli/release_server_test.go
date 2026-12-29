@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -73,14 +74,15 @@ func TestServerPathsFollowTheServerImageFilter(t *testing.T) {
 }
 
 func TestServerDecision(t *testing.T) {
-	behind := serverFacts{Live: "aaaaaaaa", LiveKnown: true, LiveBehind: true}
+	behind := serverFacts{Live: "aaaaaaaa", LiveKnown: true, LiveBehind: true, TipInBuild: true}
 	cases := []struct {
 		name string
 		f    serverFacts
 		want releaseAction
 	}{
 		{"an image of the target's build is on ghcr", with(behind, func(f *serverFacts) { f.Image = "bbbbbbbbcc" }), actionRelease},
-		{"no image yet", behind, actionAwaitImage},
+		{"no image yet: master's tip builds it", behind, actionAwaitImage},
+		{"no image of an older target, and master's tip is another build", with(behind, func(f *serverFacts) { f.TipInBuild = false }), actionRefuse},
 		{"no server path changed", with(behind, func(f *serverFacts) { f.SameBuild = true }), actionSkipLive},
 		{"live is newer than master's tip", serverFacts{Live: "a", LiveKnown: true, LiveAhead: true}, actionSkipNewer},
 		{"--sha older than live", serverFacts{Live: "a", LiveKnown: true, LiveAhead: true, Explicit: true}, actionRefuse},
@@ -319,7 +321,7 @@ func TestServerPlanPicksTheImageOfTheTargetsBuild(t *testing.T) {
 	spec := tvRelease()
 	spec.InfraURL = "file://" + rig.remote
 	var out bytes.Buffer
-	r := &releaseRun{spec: spec, out: &out, src: tv, work: t.TempDir(), target: target,
+	r := &releaseRun{spec: spec, out: &out, src: tv, work: t.TempDir(), target: target, masterTip: target,
 		reg: fakeGHCR(t, live[:8], built[:8])}
 	if err := r.planServer(); err != nil {
 		t.Fatal(err)
@@ -355,5 +357,56 @@ func TestServerPlanPicksTheImageOfTheTargetsBuild(t *testing.T) {
 	}
 	if r.server.Action != actionSkipLive {
 		t.Errorf("same build live: %v (%s)", r.server.Action, r.server.Reason)
+	}
+}
+
+// The image is built when a release asks for it (Viktor, 2026-12-27): the
+// command asks ci-route for server-image.yml, which builds master's tip on
+// GitHub's runners or, past the minutes gate, the homelab's. A run already
+// building the tip will push the image too.
+func TestServerReleaseAsksTheRouterForTheImage(t *testing.T) {
+	for _, result := range []string{"hosted", "homelab", "already-building"} {
+		t.Run(result, func(t *testing.T) {
+			api := serveCIRouteAPI(t, http.StatusOK,
+				`{"id": 3, "workflow": "server-image.yml", "state": "done", "result": "`+result+`", "detail": "", "run": null}`)
+			var out bytes.Buffer
+			r := &releaseRun{spec: tvRelease(), out: &out}
+			if err := r.requestServerImage(); err != nil {
+				t.Fatalf("requestServerImage: %v\n%s", err, out.String())
+			}
+			ask, auth := api.only(t)
+			want := map[string]string{"repo": "ViktorBarzin/tv", "workflow": "server-image.yml", "ref": "master", "force": ""}
+			if !reflect.DeepEqual(ask, want) || auth != "Bearer route-token" {
+				t.Errorf("asked %v with %q, want %v with the API token", ask, auth, want)
+			}
+			if !strings.Contains(out.String(), result) {
+				t.Errorf("the log names the result %s: %q", result, out.String())
+			}
+		})
+	}
+}
+
+func TestServerReleaseStopsWhenTheRouteFails(t *testing.T) {
+	cases := map[string]string{
+		"a failed dispatch":  `{"state": "failed", "result": "failed", "detail": "HTTPError: HTTP Error 422"}`,
+		"a mirror timeout":   `{"state": "failed", "result": "mirror-timeout", "detail": "GitHub lacks 1234abcd"}`,
+		"still waiting turn": `{"state": "pending", "result": null, "detail": ""}`,
+	}
+	for name, reply := range cases {
+		t.Run(name, func(t *testing.T) {
+			serveCIRouteAPI(t, http.StatusOK, reply)
+			var out bytes.Buffer
+			r := &releaseRun{spec: tvRelease(), out: &out}
+			err := r.requestServerImage()
+			var v map[string]interface{}
+			_ = json.Unmarshal([]byte(reply), &v)
+			want, _ := v["detail"].(string)
+			if want == "" {
+				want = v["state"].(string)
+			}
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("a route that started nothing stops the release, saying why (%q): %v", want, err)
+			}
+		})
 	}
 }

@@ -1,6 +1,11 @@
 [Unit]
 Description=Daily offsite sync: sda + NFS changes to Synology
 After=network-online.target daily-backup.service
+# The mounts are nofail since 2026-12-26 (spec 008, mount.backup-guard). When
+# /mnt/backup is missing this unit fails instead of reading an empty sda copy.
+# When /srv/nfs or /srv/nfs-ssd is missing it fails instead of syncing an
+# empty directory, whose monthly --delete pass would empty the Synology copy.
+RequiresMountsFor=/mnt/backup /srv/nfs /srv/nfs-ssd
 
 [Service]
 Type=oneshot

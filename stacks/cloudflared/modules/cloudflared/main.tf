@@ -5,7 +5,8 @@ resource "kubernetes_namespace" "cloudflared" {
   metadata {
     name = "cloudflared"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -14,6 +15,10 @@ resource "kubernetes_namespace" "cloudflared" {
   }
 }
 variable "tier" { type = string }
+
+# The stack's kubeconfig, for the live Ingress, IngressRoute and Middleware
+# list (host_classes.tf).
+variable "kube_config_path" { type = string }
 
 # The tunnel token comes from Vault secret/platform through ESO (ADR-0046).
 resource "kubernetes_manifest" "tunnel_token" {
@@ -126,6 +131,7 @@ resource "kubernetes_deployment" "cloudflared" {
     # The image tag is Terraform-owned and Renovate proposes bumps. A bump
     # rolls the tunnel that fronts every proxied service (3 replicas, PDB).
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

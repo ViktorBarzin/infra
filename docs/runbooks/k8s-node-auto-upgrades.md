@@ -104,7 +104,7 @@ kured uncordons, sets cloud.viktorbarzin.me/drain=done, posts Slack notification
   `pytest stacks/k8s-version-upgrade/scripts/test_upgrade_step_drain.py`.
 
 ### Upgrade Gates Prometheus alerts
-- **Source**: `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` group `Upgrade Gates`
+- **Source**: `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group `Upgrade Gates`)
 - **10 alerts**: KubeAPIServerDown, KubeStateMetricsDown, PrometheusRuleEvaluationFailing, PVCStuckPending, RecentNodeReboot, MysqlStandaloneDown, ClusterPodReadyRatioDropped, NodeMemoryPressure, NodeDiskPressure, KubeQuotaAlmostFull
 - **Effect**: kured `--prometheus-url` polls Prometheus before each drain — any non-ignored firing alert halts the rollout
 - **k8s-master reboots**: the control plane is a single VM, so its own reboot takes the apiserver down for 3-5 min. `KubeAPIServerDown` holds off while k8s-master is cordoned and the cordon is under 30 min old (`max_over_time(...[10m])` bridges kube-state-metrics going stale during the outage). A master that does not come back still fires about 12 min after the cordon series goes stale, and a cordon older than 30 min no longer holds it.
@@ -194,7 +194,7 @@ ansible-playbook -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml --tags
 ssh wizard@<node-ip> 'systemctl is-enabled apt-daily-upgrade.timer; apt-mark showhold; sudo unattended-upgrade --dry-run 2>&1 | tail -3'
 ```
 
-Why cloud-init is disabled after the first boot: k8s-node4 and k8s-node5 were bootstrapped on 2026-05-26 from hand-made Proxmox snippets whose runcmd uninstalled unattended-upgrades, reset `/etc/containerd/config.toml` and restarted containerd. cloud-init re-runs the runcmd whenever Proxmox issues a new instance-id, which it did on node5 on 2026-07-18 and 2026-07-28, and that undid a hand fix from June. The snippets are now managed by `playbooks/pve-host.yml` (tag `snippets`, files in `playbooks/files/pve/snippets/`) and keep only the identity settings; the originals are kept next to them on the host as timestamped backups. With cloud-init disabled, a disk grown in Proxmox is not auto-extended at boot: run `sudo growpart /dev/sda 1 && sudo resize2fs /dev/sda1` on the node.
+Why cloud-init is disabled after the first boot: k8s-node4 and k8s-node5 were bootstrapped on 2026-05-26 from hand-made Proxmox snippets whose runcmd uninstalled unattended-upgrades, reset `/etc/containerd/config.toml` and restarted containerd. cloud-init re-runs the runcmd whenever Proxmox issues a new instance-id, which it did on node5 on 2026-07-18 and 2026-07-28, and that undid a hand fix from June. both nodes are Flatcar workers since 2026-12-28, and their snippets are gone; the originals are kept next to them on the host as timestamped backups. With cloud-init disabled, a disk grown in Proxmox is not auto-extended at boot: run `sudo growpart /dev/sda 1 && sudo resize2fs /dev/sda1` on the node.
 
 ### Roll back a bad apt upgrade
 1. Identify the package(s) that broke things from `/var/log/apt/history.log` on the affected node.
@@ -261,10 +261,9 @@ Measured 2026-10-19 on a manual reboot of k8s-node5 (cordon, then `systemctl reb
 | What | Where |
 |------|-------|
 | kured Helm + sentinel-gate | `infra/stacks/kured/main.tf` |
-| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (group "Upgrade Gates") |
+| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Cloud-init for new nodes | `infra/modules/create-template-vm/cloud_init.yaml` |
 | unattended-upgrades config on running nodes | `infra/playbooks/k8s-node-tuning.yml` (tags `patching`, `cloudinit`) |
-| node4 and node5 Proxmox snippets | `infra/playbooks/pve-host.yml` (tag `snippets`) |
 | Slack webhook | Vault `secret/kured` → `slack_kured_webhook` (ExternalSecret `kured/kured-notify`) |
 | Post-mortem | `infra/docs/post-mortems/2026-03-16-kured-containerd-cascade-outage.html` |
 | Architecture doc | `infra/docs/architecture/automated-upgrades.md` (OS section) |

@@ -41,7 +41,7 @@ flowchart TD
 | `dns_queries` | one pod DNS lookup | 365 days | node-local-dns `log`, via Alloy OTLP (phase 4) |
 | `tetragon` | one process start or outbound connect | 365 days | phase 4b |
 | `haproxy` | one connection to a mail port (25, 465, 587, 993) through HAProxy on OPNsense | 365 days | phase 7 |
-| `technitium` | one Sofia DNS lookup answered by Technitium (home LAN, VLAN 10 and 20, pods via CoreDNS), with blocked or not | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7) |
+| `technitium` | one Sofia DNS lookup with blocked or not: Technitium's (VLAN 10 and 20, pods via CoreDNS, names AdGuard Home forwards) and, as `instance = 'agh'`, AdGuard Home's on the Flint (the home LAN, since 2026-12-26), whose `reason` column holds AGH's filtering reason and rule | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7); Deployment `netsec-agh` from AGH's in-memory query log |
 | `*_hourly` (10 tables, plus 3 `london_*_hourly`) | one row per hour and key: `flows_hourly`, `eve_{alert,dns,tls,http,ssh}_hourly`, `haproxy_hourly`, `dns_queries_hourly`, `tetragon_hourly`, `technitium_hourly` | forever | materialized views on the raw tables (phase 7) |
 
 Addresses are `IPv6` columns; IPv4 is stored mapped (`::ffff:10.0.20.101`).
@@ -55,6 +55,16 @@ the plan's 14 and 30 days. Measured that day from `system.parts`: `eve` about
 200 Gi `storage_limit` (`stacks/claude-sessions/main.tf`); the SAS thin pool
 had 470 GB free. TTLs were changed live with `ALTER TABLE ... MODIFY TTL`
 and copied into `schema.sql`.
+
+**`eve` parts stay Compact below 128 MiB.** A Wide part stores each JSON path
+of `payload` in files of its own, about 2,000 files for EVE's ~120 paths,
+while a Compact part has 6-9. With ClickHouse's default
+`min_bytes_for_wide_part` of 10 MiB every merge of the day's newest parts
+wrote a new Wide part, and `eve` made most of the files this ClickHouse
+created. `eve` has `min_bytes_for_wide_part = 134217728` (128 MiB
+uncompressed, about 3 hours of EVE), so only the day's large parts are Wide.
+Reading one path from a Compact part takes more small reads, which matters
+only for scans over many days; the `*_hourly` rollups answer those.
 
 **Rollups, kept forever.** Viktor wants traffic patterns available
 indefinitely (2026-11-11). Full rows stay 365 days; ten `*_hourly`
@@ -89,17 +99,23 @@ read-only, 120 s, 2 GB, 100,000 rows). Passwords in Vault
 The reader credential is on the devvm at `/etc/netsec/reader.env`,
 `root:sudo 0640`; Viktor is the only member of `sudo`.
 
-**Backup: rollups only.** `backup.sh` (CronJob `clickhouse-backup`, 01:40)
-saves `DATABASE claude` plus every `netsec` table named `*_hourly`, listed at
-run time, to `/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror
-and Synology like the claude backups. Viktor chose this on 2026-11-11 because
-the rollups are kept forever and cannot be rebuilt; the full raw tables (about
-75 GB at steady state) would not fit Synology, which runs 91-98% full. The
-rollups still hold which address looked up which name each hour, so that much
-browsing data is now on NFS and offsite, relaxing plan decision 7. The raw
-tables stay off both. Restore: `docs/runbooks/restore-claude-sessions.md`,
-"netsec rollups". Losing the PVC loses
-history, not protection.
+**Backup: every table.** The `claude-sessions` snapshot (`snapshot.sh`, CronJob
+`clickhouse-backup`, started by the host's nightly chain at about 00:01 UTC)
+saves every `netsec` table, raw tables included, with `claude` and `langfuse`,
+to `/srv/nfs/claude-sessions-backup/snap-*`, which reaches the sda mirror and
+Synology like the claude backups. From 2026-11-11 to 2026-12-26 the backup
+held only the `*_hourly` rollups: Viktor left the raw tables out because at
+their steady state (about 75 GB, the 365-day TTL full) they would not fit the
+Synology, which then ran 91-98% full. ADR-0062 made `netsec.technitium` the
+only DNS history older than 14 days, and ADR-0063 put the raw tables back.
+Each snapshot hard-links the parts the night before already holds, so a night
+adds only new parts and parts that merges rewrote, and the share holds one copy
+of each part kept in the last 35 days. The raw tables were 9.4 GiB on
+2026-12-26, 46 days after the first row, and grow toward the 75 GB until the
+TTL starts to drop rows. Browsing data is on NFS and the Synology, which plan
+decision 7 had ruled out. Restore: `docs/runbooks/restore-claude-sessions.md`,
+"Restore langfuse and netsec". Losing the PVC loses only what was written after
+the last backup.
 
 **Not in Grafana.** Every Authentik user is a Grafana Viewer, and OSS Grafana
 cannot restrict a datasource, so netsec has no Grafana datasource (plan
@@ -115,12 +131,17 @@ and unit tests in `stacks/netsec/files/vector.yaml`. Sources:
   Vectors. Each sets `netsec_kind`; `flow` routes to `netsec.flows`.
 
 Sinks are memory-buffered (a disk buffer stalled on 0.61.0 in rybbit,
-2026-11-09) and flush once a minute (`batch.timeout_secs: 60`). Each flush is
-one part in a raw table and one in its rollup, and ClickHouse merges small
-parts again soon after, so the flush interval sets most of the PVC's writes:
-at 10 s it wrote 75-95 GB a day for under 1 GB inserted. Rows therefore reach
-ClickHouse up to a minute late, and a Vector crash loses up to a minute held
-in memory; a normal shutdown flushes first. Each sink sends at most 2
+2026-11-09) and flush once every 5 minutes (`batch.timeout_secs: 300`; Viktor
+accepted the delay on 2026-12-29). Each flush is one part in a raw table and
+one in each rollup, and ClickHouse merges small parts again soon after, so the
+flush interval sets most of the PVC's writes: at 10 s it wrote 75-95 GB a day
+for under 1 GB inserted, and at 60 s it still created about 15,000 files an
+hour on the R730's SAS disk. `max_events` and `max_bytes` sit above the 99th
+percentile of 5 minutes of each sink, so batches are cut by time and only a
+burst is cut by size. Rows therefore reach ClickHouse up to 5 minutes late,
+and a Vector crash loses up to 5 minutes held in memory; a normal shutdown
+flushes first. `netsec-alerts` looks back 25 minutes to cover the delay, and
+the `Netsec*Stale` alerts look back 30 minutes or more. Each sink sends at most 2
 requests at a time (`request.concurrency: 2`): with adaptive concurrency a
 refused sink kept 6-10 batches in retry, and on 2026-12-16, with the
 `netsec_writer` quota used up by a DNS flood, that took the pod past its
@@ -158,11 +179,14 @@ compressed (92 uncompressed), so roughly 50 MB a day and 0.7 GB for the 14
 days kept. Memory: netsec-vector 54 MiB, goflow2 18 MiB, its sidecar 38 MiB;
 the ClickHouse pod 295 MiB.
 
-**Alerts** (lane `security`, `prometheus_chart_values.tpl`):
+**Alerts** (lane `security`, `alert_rules/application-health.yaml`):
 `NetsecVectorDown`, `NetsecSinkErrors`, `NetsecFlowsStale` (no row written to
 `flows` for 30 minutes), `NetsecEveStale` (the same for `eve`),
 `NetsecHaproxyStale` (no mail connection row for an hour),
-`NetsecTechnitiumStale` (no new Technitium row copied for 30 minutes).
+`NetsecTechnitiumStale` (no new Technitium row copied for 30 minutes),
+`NetsecAghStale` (no new AdGuard Home row for 15 minutes while AGH is on, or
+no finished `netsec-agh` run), `NetsecAghEntriesLost` (AGH's ring dropped
+lookups before they were read; info).
 
 ## Phase 2: Suricata metadata
 
@@ -203,6 +227,12 @@ Traffic between VLAN 10 and VLAN 20 crosses both inspected interfaces, so it
 is logged twice with the same `community_id` (DNS from the devvm to Technitium,
 for example). Collapse with `LIMIT 1 BY community_id, event_type` (runbook).
 
+The Device registry's port checks (`wifi` pod, every 6 h, 12 TCP ports per
+device seen in the last hour) cross VLAN 20 to the Sofia LAN, so connects from
+the `wifi` pod to `192.168.1.0/24` on those ports are expected. They run one
+connect at a time so Suricata does not read them as a sweep, and CrowdSec
+drops private sources, so an alert on them never becomes a ban.
+
 ## Phase 3: alerts into bans
 
 ```mermaid
@@ -215,7 +245,7 @@ flowchart TD
   LAPI -->|type c2-block| MIRROR["crowdsec-c2-mirror<br/>10.0.20.212:41412"]
   MIRROR -->|every 60 s| C2SET["Sofia Flint ipsets sofia_c2<br/>reject all forwarded traffic to them"]
   LAPI -->|c2-block only, grouped 10 min| SLACK["Slack #alerts"]
-  CH[("netsec.eve")] --> JOB["CronJob netsec-alerts<br/>every minute"] -->|lane=security| AM["Alertmanager"] --> SLACK
+  CH[("netsec.eve")] --> JOB["netsec-alerts container<br/>in netsec-agh, every 15 min"] -->|lane=security| AM["Alertmanager"] --> SLACK
 ```
 
 - **Agent** (`playbooks/tasks/opnsense/crowdsec.yml`, files in
@@ -226,11 +256,15 @@ flowchart TD
   2026-11-11, so decisions go to the bouncers; the playbook asserts it after
   every run. No scenario bans on UDP.
 - **Allowlist**: the LAPI's `trusted-infra` list (`stacks/crowdsec`
-  `lapi_allowlist`, kept by the `crowdsec-lapi-reconcile` CronJob) holds our
+  `lapi_allowlist`, kept by the `crowdsec-reconciler` Deployment) holds our
   address space plus what we depend on: the HE tunnel server, upstream
   resolvers, Cloudflare and GitHub's own ranges. `lapi_allowlist_dns` adds our
   sites with a dynamic public IPv4: the CronJob (every 5 minutes) resolves
   each name, allowlists the current address and deletes any decision on it.
+  Each run execs into a Ready LAPI pod and retries for up to 3 minutes inside
+  its 240 s deadline: while a LAPI replica starts it re-adds the shared cscli
+  machine, and cscli calls in that window fail with "incorrect Username or
+  Password" (infra#331). A fault that outlasts the retries fails the job.
   Valchedrym (`valchedrym.ddns.net`) needs it because its router forwards WAN
   :443 to Sofia's xray REALITY, a second VPN entrypoint, with masquerade, so
   scans of Valchedrym reach Suricata with Valchedrym as the source
@@ -261,7 +295,10 @@ flowchart TD
   The ban profiles send nothing since 2026-11-11: bans are enforced silently and
   reviewed with `cscli alerts list` and `cscli decisions list` on the LAPI.
 - **`netsec-alerts`** (`stacks/netsec`, `files/alerts.sql`, test
-  `files/alerts_test.sh`): every minute, malware and C2 alerts that involve one
+  `files/alerts_test.sh`): every 15 minutes, looking back 25 minutes (a loop in the `alerts` container
+  of Deployment `netsec-agh` since 2026-12-27, a CronJob before; heartbeat
+  `netsec_alerts_last_success_timestamp`, alert `NetsecAlertsStale` after
+  45 minutes without a successful run), malware and C2 alerts that involve one
   of our hosts (abuse.ch, `ET MALWARE`, `ET TROJAN`, `ET MOBILE_MALWARE`,
   `ET CNC`, outbound `ET COMPROMISED`) go to Alertmanager as
   `NetsecHomeHostMalware` with `lane=security`. Excluded: a k8s node to
@@ -292,10 +329,9 @@ flowchart TD
 - **Server journals**: nothing runs on the servers. The sshd journals that
   Proxmox and the devvm ship to Loki are read by one CrowdSec agent Deployment, `crowdsec-journals`
   (`stacks/crowdsec/modules/crowdsec/journals.tf`), registered with the LAPI as
-  machine `journals` by the `crowdsec-lapi-reconcile` CronJob (password: Vault
-  `secret/platform` `crowdsec_journals_agent_password`). A Loki acquisition in
-  the DaemonSet agents would count each event once per node, hence the single
-  replica. The journal lines in Loki are bare messages, so each LogQL query
+  machine `journals` by the `crowdsec-reconciler` Deployment (password: Vault
+  `secret/platform` `crowdsec_journals_agent_password`). It is kept apart from
+  the pod-log agent (`crowdsec-agent-logs`) because a Loki outage crashes it. The journal lines in Loki are bare messages, so each LogQL query
   rebuilds `<time> <host> sshd[1]: <message>` with `line_format`, and the stock
   `crowdsecurity/sshd` and `crowdsecurity/linux` parsers apply unchanged.
   Bans are enforced since 2026-11-11 (`simulation: false` in `journals.tf`). Sources: `{job="sshd-pve"}`, `{job="sshd-devvm"}`,
@@ -438,22 +474,52 @@ flowchart TD
 - **Technitium query log**: the home LAN (192.168.1.x, behind the home router) and
   hosts on VLAN 20 reach Technitium (10.0.20.201) without crossing OPNsense,
   so Suricata never sees their lookups. CronJob `netsec-technitium`
-  (`stacks/netsec`, every 5 minutes) has the ClickHouse server read new rows
+  (`stacks/netsec`, every 6 hours since 2026-12-27, every 15 minutes before;
+  it copies 500,000 rows a round, up to 16 rounds, until it reaches the tail)
+  has the ClickHouse server read new rows
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already
-  present, so a late-committed row is caught and no row is copied twice. The 90
-  days Postgres held (14,682,621 rows from 2026-08-13) were backfilled once as
-  the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds them in
-  213 MB against 8.1 GB in Postgres. Postgres logging stays as is for Grafana
-  and `dns-digest`. Viktor agreed to keep the home LAN's lookups for 365 days
-  and the rollup forever (2026-11-11). Alert `NetsecTechnitiumStale`.
+  present, so a row that commits late, by fewer than 20,000 dlids, is caught
+  and no row is copied twice. A row later than that is missed (one in the 90
+  days to 2026-12-26; `docs/runbooks/network-ids.md`, "Rows the copy missed").
+  The 90 days Postgres held (14,682,621 rows from 2026-08-13) were backfilled
+  once as the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds
+  them in 213 MB against 8.1 GB in Postgres. Since ADR-0062 Postgres keeps 14
+  days, for Technitium's Grafana dashboard and as the source a missed row can
+  be filled from, so lookups older than that are only here. Viktor agreed to
+  keep the home LAN's lookups for 365 days and the rollup forever
+  (2026-11-11). Alert `NetsecTechnitiumStale`.
+- **AdGuard Home query log** (since 2026-12-26): AdGuard Home (AGH) on the
+  Sofia Flint answers the home LAN and forwards only `.lan`, `.me` and reverse
+  names to Technitium, so Technitium's log lost the household. AGH keeps its
+  query log in memory only (`querylog` `file_enabled: false`, a ring of
+  `size_memory` entries, emptied when AGH restarts). Deployment `netsec-agh`
+  (`stacks/netsec/files/agh_pull.py`, tests `agh_pull_test.py`) opens one SSH
+  session to `root@192.168.1.1` a minute with the key in Vault
+  `secret/netsec#agh_flint_ssh_key`; the router's `authorized_keys` pins that
+  key (comment `netsec-agh@k8s`) to `files/sofia_agh_querylog.sh`. That script
+  prints whether AGH is on, then answers each request line on stdin (AGH
+  query-string parameters, checked against `[0-9A-Za-z=:.&-]`) with one
+  `/control/querylog` page from `/usr/bin/sofia-agh-querylog`, the router's own
+  reader (`scripts/sofia-flint/sofia-agh-querylog.sh`, which makes and removes
+  the GL session token AGH's `--glinet` mode wants). The collector asks for the entries newer than its newest
+  stored row less 60 s, pads each page boundary by 30 s (AGH stamps an entry
+  with its start time but cuts pages in the order lookups ended), and inserts
+  the rows not already stored into `netsec.technitium` as `instance = 'agh'`,
+  `server = 'flint'`, `dlid = 0`, in Technitium's column vocabulary
+  (`response` blocked, cached, recursive or rewritten; `rcode` and `qtype` as
+  text). Every query on `technitium` and the `technitium_hourly` rollup covers
+  the household with no change. A ClickHouse restart or a collector restart
+  loses nothing while AGH's ring holds the missed minutes; a cluster outage
+  longer than that is a gap, accepted. Alerts `NetsecAghStale`,
+  `NetsecAghEntriesLost`.
 - **Inbound coverage, checked 2026-11-11** (one hour of `flows`): 40,963 IPv4
   and 3,748 IPv6 flows from the internet into VLAN 20 with the client's own
   address, site-to-site WireGuard as its 10.3.x addresses, mail through
   `haproxy`. Tailscale clients appear as 10.0.20.1, because OPNsense rewrites
   their source on the way in. Alerts: `NetsecFlowsStale`, `NetsecEveStale`,
-  `NetsecHaproxyStale`, `NetsecTechnitiumStale`.
+  `NetsecHaproxyStale`, `NetsecTechnitiumStale`, `NetsecAghStale`.
 - **Not covered**: Suricata `anomaly` events stay in `eve.json` on OPNsense
   only, because Suricata allows one anomaly logger. Inbound IPv4 to ports
   without a forward is dropped by the ISP router before OPNsense. CrowdSec
@@ -494,6 +560,32 @@ flowchart TD
   drops that batch and logs the loss instead of queueing it.
 - **Alert**: `NetsecLondonStale`, one of the three kinds writing no row for
   30 minutes while the tunnel is up.
+- **Device names** (ADR-0059, `logs.resolve-at-query`): rows keep the MAC
+  only. The dictionary `netsec.devices_by_mac` (`mac`, `device`, `owner`)
+  reads the Device registry's `GET /api/registry/macs.tsv` (`stacks/wifi`)
+  over HTTP every 4 to 6 minutes, and keeps its last good copy when a reload
+  fails. It lists the MACs of Known devices that have a name or an owner, so a
+  rename or a **Device merge** relabels old rows too. Its URL and bearer
+  header come from the named collection `wifi_registry` in
+  `stacks/claude-sessions/files/config.xml`, whose header value is read from
+  the env var `WIFI_REGISTRY_AUTH`; the ExternalSecret `wifi-registry` fills
+  it from Vault `secret/wifi` `registry_token_clickhouse`. The token is in
+  neither the public repo nor the DDL. The `wifi` NetworkPolicy admits the
+  `claude-sessions` namespace on port 3000. The DDL is in `schema.sql` and is
+  applied by hand (`docs/runbooks/site-agent.md`, "ClickHouse dictionary").
+  `netsec_reader` and `netsec_alerts` may call it:
+
+  ```sql
+  SELECT dictGet('netsec.devices_by_mac', 'device', mac) AS device,
+         dictGet('netsec.devices_by_mac', 'owner', mac) AS owner,
+         sum(upload + download) AS bytes
+  FROM netsec.london_apps
+  WHERE ts > now() - INTERVAL 1 DAY
+  GROUP BY device, owner ORDER BY bytes DESC
+  ```
+
+  An unknown MAC gives empty strings. `london_dns` has no MAC column; its
+  `client_ip` maps to a MAC through `london_apps`, which records both.
 
 ## Open questions
 

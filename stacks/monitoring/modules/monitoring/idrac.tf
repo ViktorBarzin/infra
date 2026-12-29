@@ -36,7 +36,6 @@ resource "kubernetes_deployment" "idrac-redfish" {
         }
       }
       spec {
-        priority_class_name = "tier-1-cluster"
         container {
           # https://github.com/mrlhansen/idrac_exporter?tab=readme-ov-file
           # Upstream emits idrac_power_supply_input_voltage from the legacy Power
@@ -47,6 +46,19 @@ resource "kubernetes_deployment" "idrac-redfish" {
           name  = "redfish-exporter"
           port {
             container_port = 9610
+          }
+
+          # It had no resources and took the LimitRange default (256Mi, 100m).
+          # Request 128Mi against a 30-day working-set peak of 26 MiB (infra
+          # audit 2026-12-26); CPU and the 256Mi limit stay as they were.
+          resources {
+            requests = {
+              cpu    = "100m"
+              memory = "128Mi"
+            }
+            limits = {
+              memory = "256Mi"
+            }
           }
 
           volume_mount {
@@ -73,6 +85,7 @@ resource "kubernetes_deployment" "idrac-redfish" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

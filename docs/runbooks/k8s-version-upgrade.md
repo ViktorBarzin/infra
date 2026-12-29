@@ -85,7 +85,8 @@ Job 6 — postflight       (no pinning)
   ├── Verify all 5 nodes at target version
   ├── Verify no firing Upgrade Gates alerts
   ├── Compute pod-ready ratio (should be ≥ 0.9)
-  ├── CoreDNS to kubeadm's image for the target (coredns-sync.py, forward only)
+  ├── CoreDNS to kubeadm's image for the target (coredns-sync.py, forward only),
+  │   then its required anti-affinity back from kube-system/coredns-affinity
   ├── Clear k8s-upgrade-* annotations on namespace
   ├── Push k8s_upgrade_in_flight=0, k8s_upgrade_snapshot_taken=0, k8s_upgrade_started_timestamp=0
   └── Log: ✅ K8s upgrade complete (the Monday report shows it in Slack)
@@ -122,6 +123,15 @@ them in Loki with `{namespace="k8s-upgrade"} |= "[k8s-upgrade-"`.
   `K8sVersionSkew` and the healthcheck's node check leave it out too.
   `test_upgrade_step_opportunistic.py` fails if a new `get nodes` misses the
   exclusion.
+- **Flatcar workers are upgraded in place** (`stacks/k8s-flatcar-workers`).
+  They have no apt: the worker phase runs `scripts/update_k8s_flatcar.sh` on a
+  node whose kubelet reports a Flatcar `osImage`. It swaps the kubelet's
+  system extension, runs the new `kubeadm upgrade node` and reboots the node;
+  the phase uncordons it once the new boot is Ready. The apt-only steps (the
+  containerd skew probe, the minor-upgrade apt repo rewrite) skip Flatcar
+  workers, and preflight holds while the target's extension is missing from
+  the Flatcar sysext bakery's `SHA256SUMS` (`docs/runbooks/flatcar-workers.md`,
+  "Upgrade Kubernetes"). `test_upgrade_step_flatcar.py` checks the selections.
 
 ### Auto-upgrade compat gate
 
@@ -210,7 +220,7 @@ it current**; the gate reads it on every run. Gate logic:
 ### Pushgateway metrics
 
 Pushed by upgrade-step.sh during phase execution; observed by the
-`Upgrade Gates` alert group in `stacks/monitoring/.../prometheus_chart_values.tpl`:
+`Upgrade Gates` alert group in `stacks/monitoring/.../alert_rules/upgrade-gates.yaml`:
 
 | Metric | Pushed by | Cleared by |
 |---|---|---|
@@ -223,7 +233,7 @@ Pushed by upgrade-step.sh during phase execution; observed by the
 | `k8s_upgrade_available{kind,running,target}` | detection CronJob | next detection run (overwrite) |
 | `k8s_version_check_last_run_timestamp` | detection CronJob | (cumulative) |
 
-### Upgrade Gates alerts (`Upgrade Gates` group in prometheus_chart_values.tpl)
+### Upgrade Gates alerts (`Upgrade Gates` group in alert_rules/upgrade-gates.yaml)
 
 - **`K8sVersionSkew`** — `count(count by (kubelet_version)(kube_node_info)) > 1 unless on() (<chain job>.active > 0)` for 15m (warning). Catches a half-done rollout **at rest** (master ahead of workers after an interrupted chain — the resting state a leaked-latch incident leaves). **REBUILT 2026-07-25**: the old expr keyed on `kubernetes_build_info{job=~"kubernetes-nodes|kubernetes-apiservers"}`, which is **not scraped anywhere**, so this alert could never fire and the half-done state had no working detector (RC5). Rebuilt on `kube_node_info.kubelet_version`. The `unless … active>0` guard suppresses it only during a genuinely-running phase (keyed on active>0, not mere series existence — lingering terminal Jobs do not mask a real skew); it fails open and is Pushgateway-independent.
 - **`EtcdPreUpgradeSnapshotMissing`** — `k8s_upgrade_in_flight==1 && k8s_upgrade_snapshot_taken==0` for 10m. Catches preflight Stage 2 failing silently. (Deliberately **not** given the live-Job guard: its snapshot runs while the master Job is Active, so a guard would only mask a real failure — the reconcile below clears any leaked latch for it instead.)
@@ -302,10 +312,18 @@ Postflight runs `scripts/coredns-sync.py`, which:
    change if that already fails;
 4. runs `kubectl set image deploy/coredns coredns=<kubeadm image>`, waits for
    `rollout status` (5 min) and repeats the DNS check;
-5. on a failed rollout or check, runs `kubectl rollout undo` and checks again.
+5. on a failed rollout or check, runs `kubectl rollout undo` and checks again;
+6. when the image step ended in `upgraded`, `unchanged`, `newer` or `unknown`,
+   reads the anti-affinity rule the technitium stack publishes in the
+   `kube-system/coredns-affinity` ConfigMap (one CoreDNS pod per node,
+   `docs/architecture/dns.md`). If the live pod template differs, it checks DNS,
+   sets the whole `spec.template.spec.affinity` with one JSON patch, and then
+   runs the same rollout wait, DNS check and rollback as steps 4 and 5. The
+   chain's ClusterRole may `get` that one ConfigMap.
 
-The last line it prints is `result=<r> live=<image> kubeadm=<image>`, and
-postflight logs it, and posts the WARN rows to Slack:
+The last line it prints is
+`result=<r> live=<image> kubeadm=<image> affinity=<a>`, and postflight logs it,
+and posts the WARN rows to Slack:
 
 | result | meaning | postflight |
 |---|---|---|
@@ -314,6 +332,13 @@ postflight logs it, and posts the WARN rows to Slack:
 | `newer` / `unknown` | live tag is ahead of kubeadm's, or not `X.Y.Z` | log only, left as is |
 | `rolled-back` / `dns-broken-before` | change not applied, CoreDNS on its previous image | Slack WARN, chain continues |
 | `rollback-failed` or no result | DNS may be broken | postflight fails (smoke test) |
+
+| affinity | meaning | postflight |
+|---|---|---|
+| `applied` | rule re-applied, 3 pods on 3 nodes, DNS answers from every pod | log only |
+| `in-sync` / `skipped` | already matched, or the image step failed (already reported above) | nothing |
+| `no-source` / `rolled-back` / `dns-broken-before` | rule not applied; the technitium stack's next apply repairs it | Slack WARN, chain continues |
+| `rollback-failed` | DNS may be broken | postflight fails (smoke test) |
 
 Status on 2026-10-19: live CoreDNS is v1.13.2 (Keel moved it there on
 2026-06-26), and kubeadm v1.35.9 ships v1.13.1, so the sync reports `newer`
@@ -542,8 +567,8 @@ kill %1
 `kubeadm` does **not** support in-place downgrade. If a run fails:
 
 #### Master broke during/after kubeadm upgrade
-1. Identify the etcd snapshot: `kubectl get ns k8s-upgrade -o jsonpath='{.metadata.annotations.viktorbarzin\.me/k8s-upgrade-snapshot-path}'`
-2. Restore etcd per `infra/docs/runbooks/restore-etcd.md`.
+1. Identify the etcd snapshot: `kubectl get ns k8s-upgrade -o jsonpath='{.metadata.annotations.viktorbarzin\.me/k8s-upgrade-snapshot-path}'`. It is an `etcd-snapshot-<ts>.db.gz.age`: gzip, then age encryption (an age-only `.db.age` on 2026-12-26).
+2. Restore etcd per `infra/docs/runbooks/restore-etcd.md`, which starts with the decrypt and decompress.
 3. Manually downgrade master `kubeadm`/`kubelet`/`kubectl` to the pre-upgrade version. Find versions in `/var/log/apt/history.log` on the node:
    ```bash
    ssh wizard@k8s-master 'sudo cat /var/log/apt/history.log | tail -40'
@@ -604,7 +629,7 @@ kill %1
 | Compat matrix (addon → highest supported k8s minor) | `infra/stacks/k8s-version-upgrade/scripts/addon-compat.json` |
 | Job template | `infra/stacks/k8s-version-upgrade/job-template.yaml` |
 | Per-node upgrade script | `infra/scripts/update_k8s.sh` |
-| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` (group "Upgrade Gates") |
+| Upgrade Gates alerts | `infra/stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` (group "Upgrade Gates") |
 | Vault secrets | `secret/k8s-upgrade/{ssh_key, ssh_key_pub, slack_webhook}` |
 | Architecture doc | `infra/docs/architecture/automated-upgrades.md` (K8s Version Upgrades section) |
 | Related (OS reboots) | `infra/docs/runbooks/k8s-node-auto-upgrades.md` |

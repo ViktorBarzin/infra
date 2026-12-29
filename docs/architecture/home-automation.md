@@ -31,11 +31,24 @@ of it, and cut the writes instead (2026-12-12):
 - **The Paradox add-on logs at INFO, not DEBUG** (`LOGGING_LEVEL_CONSOLE`
   20). At DEBUG it logged 28,000 lines an hour, 83% of the journal, which
   journald turned into about 10.8 GB a day.
-- **The recorder saves every 120 s** (`commit_interval`, was 30) and no
-  longer records `sensor.shelly_p2s_printer_p2s_printer_current` (20,000
-  rows a day; the printer's power stays). A crash loses up to 2 minutes of
-  history. The settings are in `configuration.yaml`, in the
-  `ha-sofia-config` repo.
+- **The recorder saves every 300 s** (`commit_interval`; 30 until
+  2026-12-12, then 120 until 2026-12-29). Almost all of HA's disk writes
+  are the recorder rewriting the index pages of every entity that changed
+  since the last save: about 1,000 pages per save. A longer interval means
+  fewer rewrites. The 5-minute statistics run forces an extra save, so the
+  database saves every 2.5 minutes in practice. A crash loses up to 5
+  minutes of history.
+- **The recorder skips noise that nothing reads**:
+  `sensor.shelly_p2s_printer_p2s_printer_current` (20,000 rows a day; the
+  printer's power stays), the two alarm-panel clock sensors, and the
+  `hikvision_next_event` events (Вълчедръм camera 02 reports motion every
+  2 s in daylight; automations still get the live events).
+- **The Tuya thermostat sync automations** (`packages/tuya_extras.yaml`)
+  set a helper only when its value differs from the thermostat. Before
+  2026-12-29 they re-set every value every minute, which wrote 34,000
+  `call_service` events a day.
+- The recorder and package settings live in `ha-sofia-config`, which the
+  Version Control add-on commits automatically.
 - **Backups skip the local disk** (below).
 - **The journal is in RAM and goes to Loki** as
   `{job="systemd-journal", host="ha-sofia"}`, through the same
@@ -76,6 +89,13 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
   `home-assistant_v2.db` passed `PRAGMA integrity_check` with 8.7 M state rows.
 - **Alert:** `HomeAssistantSofiaBackupStale` pages Slack when the last
   successful automatic backup is older than 36 h.
+- **Guest agent:** Home Assistant OS runs `qemu-ga` itself. VM 103's
+  `agent: enabled=1` is set by hand (`qm set 103 --agent enabled=1`, VM 103's
+  config is outside Terraform, `playbooks/pve-host.yml`), so the Proxmox host
+  and the break-glass host's `vmexec 103` reach it without its network, and
+  `qm shutdown 103` shuts HAOS down through the agent. A change to the flag
+  applies only at a cold start (`qm shutdown 103 && qm start 103` or a host
+  restart); check with `qm agent 103 ping`.
 - **To rebuild:** recreate VM 103 from the PVE config copy that `daily-backup`
   keeps, install HAOS, and restore the newest Synology backup with the key.
 
@@ -87,8 +107,8 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
 | `stacks/tuya-bridge` | HTTP bridge to the Tuya cloud; HA sends switch commands through it, and its poller pushes planter sensors in |
 | `stacks/frigate` | NVR for the cameras, with a go2rtc endpoint HA uses for live view |
 | `stacks/wealthfolio` | pushes net worth into HA for the watch face (ADR-0034) |
-| `stacks/openclaw`, the `ha-mcp` add-on | let the AI assistants read and act on HA |
-| `stacks/reverse-proxy` | the Traefik route to HA |
+| the `ha-mcp` add-on | lets the AI assistants read and act on HA |
+| `stacks/reverse-proxy` | the Traefik route to HA, and the `ha-tokens` Secret behind `homelab ha token` |
 
 ## Add-ons built from our repos
 

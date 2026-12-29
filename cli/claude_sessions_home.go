@@ -21,10 +21,11 @@ package main
 // (homeExtraFiles; claude_sessions_claudejson.go says what the copy holds).
 //
 // Never sent: credentials (.credentials.json, auth.json, key files, anything
-// named token, secret or credential), caches, runtime state, symlinks and
-// downloadable binaries. Settings files go with their secret values replaced;
-// restore writes them under the real name without those keys, and
-// provisioning fills the secrets back in from Vault.
+// named token, secret or credential, the Session viewer's langfuse.json key
+// files), caches, runtime state, symlinks and downloadable binaries.
+// Settings files go with their secret values replaced; restore writes them
+// under the real name without those keys, and provisioning fills the secrets
+// back in from Vault.
 
 import (
 	"bytes"
@@ -117,6 +118,12 @@ var piNeverStored = map[string]bool{
 	".pi/agent/web-search.json":   true,
 }
 
+// sessionViewerKeyFile is the base name of the files that hold a user's
+// Langfuse project keys for the Session viewer (specs/006-session-viewer):
+// ~/.claude/langfuse.json, ~/.codex/langfuse.json and ~/.pi/agent/langfuse.json.
+// The provisioner writes them again from Vault after a restore.
+const sessionViewerKeyFile = "langfuse.json"
+
 // skipHomeDir reports whether a directory (relative to the home) is pruned.
 func skipHomeDir(rel string) bool {
 	if homeSkipDirs[rel] {
@@ -136,6 +143,9 @@ func homeFileExcluded(rel string) bool {
 		return true
 	}
 	base := path.Base(rel)
+	if base == sessionViewerKeyFile {
+		return true
+	}
 	lb := strings.ToLower(base)
 	for _, s := range []string{"token", "credential", "secret", "oauth"} {
 		if strings.Contains(lb, s) {

@@ -1,0 +1,13 @@
+# Runs homelab-restart-auto.service a minute after the devvm boots and a
+# minute after each run ends. A release that fails runs again on the next
+# tick and skips what it already released.
+[Unit]
+Description=Run homelab restart auto every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

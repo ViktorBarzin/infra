@@ -7,7 +7,7 @@
 # any tier but `default`. The reconciler holds `networkpolicies` with every
 # verb and no resource name; only the per-tier pseudo-resource
 # `tier.networkpolicies` (resource names `default.*`) and `get` on tier
-# `default` keep it out of tier `cloud`. kind has no calico-apiserver and no
+# `default` keep it out of tier `cloud`. The bare API server has no calico-apiserver and no
 # tier authorization, so tests/cloud-access.test.sh cannot prove this.
 #
 # Run it once after `stacks/cloud` is applied, and from M4's live isolation

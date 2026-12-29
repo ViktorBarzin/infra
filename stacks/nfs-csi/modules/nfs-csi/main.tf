@@ -5,7 +5,8 @@ resource "kubernetes_namespace" "nfs_csi" {
   metadata {
     name = "nfs-csi"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -113,18 +114,24 @@ resource "helm_release" "nfs_csi_driver" {
       }
     }
     node = {
+      # csi-nfs-node runs on all 7 nodes, and if it dies every NFS mount on
+      # that node breaks, so each value keeps at least 1.5x the measured max.
+      # Working-set max per container on 2026-12-28 (30 days / 90 days, the
+      # window includes node drains): nfs 53 / 56 MiB, liveness-probe 32 /
+      # 32 MiB, node-driver-registrar 35 / 35 MiB. Was 128/64/64 MiB; the trim
+      # frees 56 MiB per pod, 392 MiB across the cluster.
       resources = {
         nfs = {
-          requests = { cpu = "10m", memory = "128Mi" }
-          limits   = { memory = "128Mi" }
+          requests = { cpu = "10m", memory = "88Mi" }
+          limits   = { memory = "88Mi" }
         }
         livenessProbe = {
-          requests = { cpu = "10m", memory = "64Mi" }
-          limits   = { memory = "64Mi" }
+          requests = { cpu = "10m", memory = "56Mi" }
+          limits   = { memory = "56Mi" }
         }
         nodeDriverRegistrar = {
-          requests = { cpu = "10m", memory = "64Mi" }
-          limits   = { memory = "64Mi" }
+          requests = { cpu = "10m", memory = "56Mi" }
+          limits   = { memory = "56Mi" }
         }
       }
     }
@@ -132,6 +139,14 @@ resource "helm_release" "nfs_csi_driver" {
       create = false
     }
   })]
+
+  # Slower leader-election renewals for the three controller sidecars: 15 s
+  # instead of 5 s, lease 60 s. The chart has no setting for this, so a
+  # post-renderer adds the flags (files/nfs-csi-lease-postrender.sh, which says
+  # why; tests/nfs-csi-lease-postrender.test.sh).
+  postrender = {
+    binary_path = "${path.module}/files/nfs-csi-lease-postrender.sh"
+  }
 }
 
 # Legacy name, now being migrated away from (Viktor, 2026-09-01 — this reverses

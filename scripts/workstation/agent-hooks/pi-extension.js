@@ -1,7 +1,7 @@
 // agent-hooks' extension for Pi (https://pi.dev): runs the shared agent hooks
 // that hooks.json assigns to Pi's extension (harnesses.pi = "extension"), so a
 // Pi session gets the same fixer reminders, presence heartbeats and releases,
-// auto-learn and Codex budget gate as Claude Code and Codex
+// and auto-learn as Claude Code and Codex
 // (docs/plans/2026-12-18-shared-agent-hooks-and-mcp.md). The guards that must
 // run before a command (harnesses.pi = "shell") are agent-shell's job, not
 // this file's.
@@ -32,9 +32,7 @@
 //                                      as a notice and as a displayed message
 //                                      in the transcript.
 //
-// Other events have no Pi counterpart here and are ignored. A hook's
-// when.piProvider limits it to sessions on that model provider (the Codex
-// budget hooks run for openai-codex only).
+// Other events have no Pi counterpart here and are ignored.
 //
 // pi-subagents' child sessions: a foreground child runs inside the parent's
 // process and loads none of its extensions, so t3-provision-users lists
@@ -43,8 +41,8 @@
 // pi-subagents' runner (PI_SUBAGENT_CHILD=1), which loads the ambient copy of
 // this file too; there this file is the child's copy and the subagent entry
 // stays out, so the hooks run once. In child mode agent_settled runs the
-// SubagentStop hooks, as Claude Code does for its subagents: presence and the
-// Codex budget close the child's turn, and auto-learn, a Stop hook, never
+// SubagentStop hooks, as Claude Code does for its subagents: presence closes
+// the child's turn, and auto-learn, a Stop hook, never
 // judges a task prompt the parent model wrote. An agent that sets its own
 // subagentOnlyExtensions, or a foreground one with its own extensions list,
 // runs without these hooks.
@@ -80,8 +78,8 @@
 //     registers no hooks, so they are quietly absent; the scratchpad stays.
 //   - No handler ever throws into Pi. A hook that is missing, crashes or times
 //     out changes nothing; it is logged with console.error once per hook.
-//   - Pi has no turn id, so one is made per run and handed to both the gate
-//     and the Stop hooks, as Codex does with its turn_id.
+//   - Pi has no turn id, so one is made per run and handed to both the
+//     UserPromptSubmit and the Stop hooks, as Codex does with its turn_id.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -203,9 +201,7 @@ export function setupAgentHooks(pi, { subagent }) {
 		}
 	};
 
-	const applies = (hook, ctx) => {
-		const provider = hook.when?.piProvider;
-		if (provider && safe(() => ctx.model.provider) !== provider) return false;
+	const applies = (hook) => {
 		if (hook.requires && !fs.existsSync(hook.requires)) return false;
 		return true;
 	};
@@ -234,7 +230,7 @@ export function setupAgentHooks(pi, { subagent }) {
 		pi.on("tool_result", async (event, ctx) => {
 			try {
 				const toolName = CLAUDE_TOOL_NAMES[event.toolName] || String(event.toolName || "");
-				const matched = postToolUse.filter((h) => matches(h.matcher, toolName) && applies(h, ctx));
+				const matched = postToolUse.filter((h) => matches(h.matcher, toolName) && applies(h));
 				if (matched.length === 0) return undefined;
 				const text = contentText(event.content);
 				const payload = {
@@ -264,7 +260,7 @@ export function setupAgentHooks(pi, { subagent }) {
 	if (userPromptSubmit.length > 0) {
 		pi.on("input", async (event, ctx) => {
 			try {
-				const matched = userPromptSubmit.filter((h) => applies(h, ctx));
+				const matched = userPromptSubmit.filter((h) => applies(h));
 				if (matched.length === 0) return undefined;
 				const idle = !event.streamingBehavior;
 				if (!turnId) turnId = randomUUID();
@@ -323,7 +319,7 @@ export function setupAgentHooks(pi, { subagent }) {
 				runMessages = [];
 				personText = "";
 				turnId = null;
-				const matched = stop.filter((h) => applies(h, ctx));
+				const matched = stop.filter((h) => applies(h));
 				if (matched.length === 0) return;
 				const payload = {
 					...sessionFields(ctx),
@@ -381,7 +377,7 @@ export function matches(matcher, toolName) {
 
 // blockReason reads a UserPromptSubmit hook's answer: the reason the prompt is
 // refused, or null to let it run. Refusals are Claude's {"decision":"block"},
-// Codex's {"continue":false} (what `homelab codex budget gate` prints), or exit
+// Codex's {"continue":false}, or exit
 // 2 with the reason on stderr. Exit 2 with an empty stderr is a failure, not a
 // refusal, as in Codex.
 export function blockReason(result) {

@@ -1,0 +1,54 @@
+groups:
+  - name: Infra CI
+    # Is infra CI applying? Infra applies in an hourly Scheduled run
+    # (ADR-0064, cron ci-scheduled on Woodpecker repo 1). Two series feed
+    # these rules, both pushed by the runs themselves:
+    # - job="infra-ci-status": each Scheduled run reports its outcome
+    #   (scripts/ci-run status): green at the end of its apply step or when
+    #   it skips (streak 0, last success, last finish), red from its
+    #   notify-failure step (streak + 1, newest red, last finish). A run
+    #   killed or failing at lint time reports nothing, so its last finish
+    #   ages. Until 2026-12-28 a CronJob polled Woodpecker for these;
+    # - job="infra-ci-pending": each run pushes ci_pending_stacks and
+    #   ci_oldest_pending_seconds after it records the last good apply
+    #   (scripts/ci-apply-marker metrics).
+    #
+    # From 2026-11-26 12:08 every infra pipeline ended `error` at lint
+    # time with no steps, so default.yml's notify-failure step never ran,
+    # nothing applied for a day, and nothing alerted. A failed step (a
+    # stack apply, helm-unstick, ci-jobs) counts as red; a lint or config
+    # error and a killed run report nothing and show as a missing run;
+    # running and pending count neither way. Runbook:
+    # docs/runbooks/infra-ci-red.md.
+    rules:
+      - alert: InfraCIRed
+        # Two red Scheduled runs in a row: one failed apply is retried by
+        # the next hour. Or a stack still pending after 2 h: a run that
+        # stays green while one stack keeps failing (each run applies it
+        # again) or a run that silently applies nothing.
+        expr: |
+          max(infra_ci_red_streak{job="infra-ci-status"}) >= 2
+          or
+          max(ci_oldest_pending_seconds{job="infra-ci-pending"}) > 7200
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Infra CI is red: {{ with query `max(infra_ci_red_streak{job="infra-ci-status"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }} Scheduled runs in a row failed (newest #{{ with query `max(infra_ci_newest_red_pipeline{job="infra-ci-status"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }}), and {{ with query `max(ci_pending_stacks{job="infra-ci-pending"}) or vector(0)` }}{{ . | first | value | printf "%.0f" }}{{ end }} stack(s) are pending, the oldest for {{ with query `max(ci_oldest_pending_seconds{job="infra-ci-pending"}) or vector(0)` }}{{ . | first | value | humanizeDuration }}{{ end }}.'
+          description: 'Either the newest two Scheduled runs (cron ci-scheduled, Woodpecker repo 1) ended red (a step failed), or a stack has stayed pending (failed in every run since) for over 2 h. While this fires, master is not fully applied to the cluster. Pending stacks: kubectl -n woodpecker get cm infra-last-applied -o yaml. The run: GET https://ci.viktorbarzin.me/api/repos/1/pipelines/<n> and look at .errors (a lint or config error has no steps), else the failed step log. Runbook: docs/runbooks/infra-ci-red.md'
+      - alert: InfraCIScheduledRunMissing
+        # The cron stopped firing, was disabled, every run is stuck, killed
+        # or fails at lint time (none of them reports): nothing applies and
+        # InfraCIRed cannot see it. 2 h is two missed hours. It is also the
+        # dead-man of the reports: absent() covers a Pushgateway that lost
+        # them.
+        expr: |
+          (time() - max(infra_ci_last_finished_timestamp_seconds{job="infra-ci-status"})) > 7200
+          or
+          absent(infra_ci_last_finished_timestamp_seconds{job="infra-ci-status"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No infra Scheduled run has reported a finish for over 2 h, or the report is missing: master is not being applied'
+          description: 'No pipeline of the cron ci-scheduled on Woodpecker repo 1 reported a finish in the last 2 h (a run that is killed or fails at lint time reports none). Check the cron (GET https://ci.viktorbarzin.me/api/repos/1/cron, enabled and next_exec), the newest repo-1 pipelines, and the apply lock (kubectl -n woodpecker get cm infra-apply-lock -o yaml: a Scheduled run skips while a live pipeline holds it). The vault-woodpecker-sync job recreates the cron. Start one now: homelab ci run. Runbook: docs/runbooks/infra-ci-red.md'

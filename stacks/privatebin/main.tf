@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "privatebin" {
     name = "privatebin"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -145,7 +146,8 @@ resource "kubernetes_deployment" "privatebin" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
@@ -189,7 +191,7 @@ module "ingress" {
   # encrypted; AI scrapers gain nothing from indexing them. anti_ai_scraping
   # defaults on for auth=none, which is the existing protection.
   # auth = "none": Client-side encrypted pastes — AI scrapers gain nothing from indexing; anti-AI middleware fronts the ingress. No backend user auth by design.
-  auth                           = "none"
+  auth = "none"
   # No Turnstile gate either (infra#319): when Turnstile fails, the gate falls
   # back to the shared Anubis, whose post-challenge redirect is built server-side
   # and drops the URL fragment, which is the paste's decryption key, so the first

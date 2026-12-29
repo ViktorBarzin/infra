@@ -23,6 +23,7 @@ resource "kubernetes_namespace" "monitoring" {
       "istio-injection" : "disabled"
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "2-user-facing"
     }
   }
   lifecycle {
@@ -45,41 +46,11 @@ resource "kubernetes_namespace" "monitoring" {
 
 
 
-resource "kubernetes_cron_job_v1" "monitor_prom" {
-  metadata {
-    name = "monitor-prometheus"
-  }
-  spec {
-    concurrency_policy        = "Replace"
-    failed_jobs_history_limit = 5
-    schedule                  = "*/30 * * * *"
-    job_template {
-      metadata {
-
-      }
-      spec {
-        template {
-          metadata {
-
-          }
-          spec {
-            container {
-              name = "monitor-prometheus"
-              # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["/bin/sh", "-c", "curl --connect-timeout 2 prometheus-server.monitoring.svc.cluster.local || curl https://webhook.viktorbarzin.me/fb/message-viktor -d 'Prometheus is down!'"]
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
+# The monitor-prometheus CronJob (default ns, every 30 minutes: curl
+# prometheus-server, message Viktor on failure) was deleted on 2026-12-27
+# (Viktor, R730 disk-operations plan). Prometheus's dead-man outside
+# Prometheus is the Uptime Kuma monitor "Prometheus", which notifies Slack
+# directly (stacks/uptime-kuma, local.internal_monitors, notify = true).
 
 # -----------------------------------------------------------------------------
 # Phase 4 of forgejo-registry-consolidation 2026-05-07: registry-private
@@ -105,6 +76,11 @@ resource "kubernetes_cron_job_v1" "monitor_prom" {
 # -----------------------------------------------------------------------------
 # REG_USER/REG_PASS come from Secret forgejo-probe-credentials, which an
 # ExternalSecret fills (secrets.tf).
+#
+# Daily at 04:30 UTC since 2026-12-27 (every 30 minutes before; Viktor, R730
+# disk-operations plan): after the forgejo-cleanup package-retention CronJob
+# (stacks/forgejo/cleanup.tf, 04:00) and Forgejo's own package cleanup cron
+# (midnight), the runs that can orphan an index.
 resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
   metadata {
     name      = "forgejo-integrity-probe"
@@ -114,7 +90,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 3
-    schedule                      = "*/30 * * * *"
+    schedule                      = "30 4 * * *"
     job_template {
       metadata {}
       spec {
@@ -126,8 +102,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
             container {
               name = "forgejo-integrity-probe"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               env {
                 name = "REG_USER"
                 value_from {
@@ -355,7 +330,7 @@ resource "kubernetes_manifest" "yotovski_ingress_route" {
 # Custom ResourceQuota for monitoring — larger than the default 1-cluster tier quota
 # because monitoring runs 29+ pods (Prometheus, Grafana, Loki, Alloy, exporters, etc.)
 # Headroom: cluster grew from 5 → 7 workers (k8s-node5/6 added 2026-05-26); per-pod
-# DaemonSets (alloy 562Mi, node-exporter 100Mi, loki-canary 128Mi, sysctl-inotify 4Mi)
+# DaemonSets (alloy 562Mi, node-exporter 100Mi, loki-canary 128Mi, sysctl-inotify 16Mi)
 # now consume ~+2Gi vs. pre-expansion. 20Gi gives ~3-4Gi safe headroom.
 resource "kubernetes_resource_quota" "monitoring" {
   metadata {

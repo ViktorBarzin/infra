@@ -30,6 +30,7 @@ func buildRegistry() []Command {
 	reg = append(reg, netsecCommands()...)
 	reg = append(reg, haCommands()...)
 	reg = append(reg, yikoCommands()...)
+	reg = append(reg, haWhoCommands()...)
 	reg = append(reg, yikoDriveCommands()...)
 	reg = append(reg, browserCommands()...)
 	reg = append(reg, messageCommands()...)
@@ -48,9 +49,13 @@ func buildRegistry() []Command {
 	reg = append(reg, crowdsecCommands()...)
 	reg = append(reg, iosCommands()...)
 	reg = append(reg, cameraCommands()...)
+	reg = append(reg, vm300Commands()...)
 	reg = append(reg, fleetCommands()...)
 	reg = append(reg, codexBudgetCommands()...)
 	reg = append(reg, maintenanceCommands()...)
+	reg = append(reg, restartCommands()...)
+	reg = append(reg, nodeCommands()...)
+	reg = append(reg, routerCommands()...)
 	return reg
 }
 

@@ -3,6 +3,9 @@ variable "tls_secret_name" {
   sensitive = true
 }
 locals {
+  # The Immich Postgres server image. The weekly base backup runs the same
+  # image and records it: a physical base restores only on the same build.
+  immich_postgres_image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
   # Immich owner ids. Used by the thumbnail reconciler, which has to route each
   # repair to its owner's API key: POST /api/assets/jobs checks asset.update per
   # asset and admin does not inherit that across users.
@@ -103,6 +106,71 @@ module "nfs_postgresql_host" {
   nfs_path   = "/srv/nfs/immich/postgresql"
 }
 
+# WAL archive of the Immich Postgres (2026-12-27). Postgres's archive_command,
+# files/archive-wal.sh, writes each finished WAL segment here compressed; the
+# weekly base backup and this archive cover the days between the weekly pg_dumpall
+# (docs/plans/2026-12-27-mysql-immich-delta-backups.md). Under /srv/nfs/immich/,
+# so it reaches the Synology straight from NFS like the dumps, skipping sda.
+# The directory is made by hand once, owned by the image's postgres uid:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-wal && chown 999:33 /srv/nfs/immich/postgresql-wal && chmod 2770 /srv/nfs/immich/postgresql-wal'
+module "nfs_postgresql_wal" {
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-postgresql-wal"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich/postgresql-wal"
+}
+
+resource "kubernetes_config_map" "immich_postgresql_archive" {
+  metadata {
+    name      = "immich-postgresql-archive"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  data = {
+    "archive-wal.sh" = file("${path.module}/files/archive-wal.sh")
+  }
+}
+
+# Weekly physical base backups of the Immich Postgres (2026-12-27), one
+# directory per base, written by files/base-backup.sh. Made by hand once:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich/postgresql-base && chown 999:33 /srv/nfs/immich/postgresql-base && chmod 2770 /srv/nfs/immich/postgresql-base'
+module "nfs_postgresql_base" {
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-postgresql-base"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich/postgresql-base"
+}
+
+# The Synology's copy of the archive folders, pulled back to the host by
+# immich-synology-pull (scripts/, first Friday 12:00 UTC) for the monthly
+# restore test from the off-host copy. The cluster cannot mount the
+# Synology's Backup share: its export squashes every uid. Every restore-test
+# pod mounts it, so the directory exists from the start, made by hand once:
+#   ssh root@192.168.1.127 'mkdir -p /srv/nfs/immich-synology-copy && chown 999:33 /srv/nfs/immich-synology-copy && chmod 2770 /srv/nfs/immich-synology-copy'
+module "nfs_synology_immich_copy" {
+  source     = "../../modules/kubernetes/nfs_volume"
+  name       = "immich-synology-pulled"
+  namespace  = kubernetes_namespace.immich.metadata[0].name
+  nfs_server = var.proxmox_host
+  nfs_path   = "/srv/nfs/immich-synology-copy"
+}
+
+# Scripts of the base backup, archive probe and restore test CronJobs. A ConfigMap apart
+# from immich-postgresql-archive, which the Postgres pod mounts, so changing
+# them never restarts Postgres.
+resource "kubernetes_config_map" "immich_postgresql_backup_scripts" {
+  metadata {
+    name      = "immich-postgresql-backup-scripts"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  data = {
+    "base-backup.sh"   = file("${path.module}/files/base-backup.sh")
+    "archive-probe.sh" = file("${path.module}/files/archive-probe.sh")
+    "restore-test.sh"  = file("${path.module}/files/restore-test.sh")
+  }
+}
+
 # Migrated 2026-04-25: PG live data moved off NFS to LUKS-encrypted block.
 # WAL fsync per commit on NFS contributed to the 2026-04-22 NFS writeback storm
 # (see post-mortems/2026-04-22-vault-raft-leader-deadlock.md).
@@ -153,6 +221,7 @@ resource "kubernetes_namespace" "immich" {
       # so this stack can own the tier-quota with a higher memory cap.
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.gpu
+      "restart-group"                    = "2-user-facing"
     }
   }
   lifecycle {
@@ -370,7 +439,8 @@ resource "kubernetes_deployment" "immich_server" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -407,7 +477,6 @@ resource "kubernetes_deployment" "immich_server" {
         # Pinned to the GPU node for NVENC hardware video transcoding (Tesla T4,
         # time-sliced). The immich-server image's ffmpeg ships h264/hevc_nvenc;
         # activation is via system-config ffmpeg.accel=nvenc.
-        priority_class_name = "gpu-workload"
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -425,8 +494,8 @@ resource "kubernetes_deployment" "immich_server" {
         # logs and exits 0. Alert on the failure mode:
         # InternalMailAuthFailure (stacks/monitoring/modules/monitoring/loki.tf).
         init_container {
-          name    = "seed-smtp-password"
-          image   = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
+          name  = "seed-smtp-password"
+          image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
           command = ["/bin/sh", "-c", <<-EOT
             if [ -z "$SMTP_PASSWORD" ]; then
               echo "[seed-smtp-password] SMTP_PASSWORD is empty; leaving the stored value alone"
@@ -701,7 +770,8 @@ resource "kubernetes_deployment" "immich_api" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -1009,6 +1079,7 @@ resource "kubernetes_deployment" "immich-postgres" {
 
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -1032,7 +1103,7 @@ resource "kubernetes_deployment" "immich-postgres" {
       }
       spec {
         container {
-          image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
+          image = local.immich_postgres_image
           name  = "immich-postgresql"
           port {
             container_port = 5432
@@ -1063,6 +1134,15 @@ resource "kubernetes_deployment" "immich-postgres" {
           volume_mount {
             name       = "postgresql-persistent-storage"
             mount_path = "/var/lib/postgresql/data"
+          }
+          volume_mount {
+            name       = "wal-archive"
+            mount_path = "/wal-archive"
+          }
+          volume_mount {
+            name       = "archive-script"
+            mount_path = "/scripts"
+            read_only  = true
           }
           lifecycle {
             post_start {
@@ -1138,7 +1218,18 @@ resource "kubernetes_deployment" "immich-postgres" {
             shared_preload_libraries = 'vchord.so, vectors.so, pg_prewarm'
             pg_prewarm.autoprewarm = on
             pg_prewarm.autoprewarm_interval = 300
+            # WAL archive (2026-12-27): each finished segment goes to the NFS
+            # archive; a quiet database still closes a segment every 15 min,
+            # so at most 15 min of commits are outside the archive.
+            archive_mode = on
+            archive_command = 'sh /scripts/archive-wal.sh %p %f'
+            archive_timeout = 15min
             PGCONF
+            # pg_basebackup for the weekly base backup connects over the pod
+            # network as immich; the image's pg_hba allows replication only
+            # from localhost. pg_hba.conf lives in PGDATA, so add the line here.
+            grep -q '^host replication immich all scram-sha-256$' /data/pg_hba.conf \
+              || echo 'host replication immich all scram-sha-256' >> /data/pg_hba.conf
           EOT
           ]
           volume_mount {
@@ -1150,6 +1241,18 @@ resource "kubernetes_deployment" "immich-postgres" {
           name = "postgresql-persistent-storage"
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim.immich_postgresql_encrypted.metadata[0].name
+          }
+        }
+        volume {
+          name = "wal-archive"
+          persistent_volume_claim {
+            claim_name = module.nfs_postgresql_wal.claim_name
+          }
+        }
+        volume {
+          name = "archive-script"
+          config_map {
+            name = kubernetes_config_map.immich_postgresql_archive.metadata[0].name
           }
         }
       }
@@ -1207,7 +1310,8 @@ resource "kubernetes_deployment" "immich-machine-learning" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
     ]
@@ -1230,7 +1334,6 @@ resource "kubernetes_deployment" "immich-machine-learning" {
         }
       }
       spec {
-        priority_class_name = "gpu-workload"
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -1344,6 +1447,40 @@ resource "kubernetes_deployment" "immich-machine-learning" {
             failure_threshold     = 3
           }
         }
+        # Keeps the CLIP *textual* (smart-search) model resident on the shared
+        # T4. MACHINE_LEARNING_MODEL_TTL=600 is one GLOBAL knob (immich has no
+        # per-model pin), so without traffic CLIP unloads after 600 s idle like
+        # OCR and face, and the next search pays the cold load. A ping every
+        # 300 s keeps it loaded while idle OCR/face still free their VRAM. The
+        # TTL must stay > 0: at 0 nothing unloads and onnxruntime's arena
+        # starved the shared T4 (2026-06-02, commit 579974bea).
+        #
+        # A sidecar since 2026-12-27 (Viktor, R730 disk-operations plan). It
+        # was the warmup container of the immich-search-probe CronJob, which
+        # had to run every 9 minutes only to beat the TTL; before 2026-08-16 it
+        # was its own clip-keepalive CronJob (commit 4ebb412fb). Textual only:
+        # smart search is text -> embedding -> vector index, and the visual
+        # encoder is import-time and left to unload. The modelName MUST match
+        # MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL above. A failed ping is logged
+        # and retried on the next loop: ImmichSmartSearchSlow covers the effect.
+        container {
+          name  = "clip-keepalive"
+          image = "docker.io/curlimages/curl:8.24.0"
+          command = ["/bin/sh", "-c", <<-EOT
+            while true; do
+              sleep 300
+              curl -sf -m 30 -o /dev/null \
+                -F 'entries={"clip":{"textual":{"modelName":"ViT-B-16-SigLIP2__webli"}}}' \
+                -F 'text=keepalive' \
+                http://127.0.0.1:3003/predict || echo "$(date -u +%FT%TZ) clip keepalive ping failed"
+            done
+          EOT
+          ]
+          resources {
+            requests = { cpu = "5m", memory = "8Mi" }
+            limits   = { memory = "32Mi" }
+          }
+        }
         volume {
           name = "cache"
           persistent_volume_claim {
@@ -1374,8 +1511,15 @@ resource "kubernetes_service" "immich-machine-learning" {
   }
 }
 
-# Smart-search maintenance + probe. Does all three jobs that keep context
-# search fast, in ONE pod per tick.
+# Smart-search maintenance + probe: prewarms the vector working set and times
+# a real search, every 4 hours.
+#
+# Every 4 hours since 2026-12-27 (was */9; Viktor, R730 disk-operations plan,
+# docs/plans/2026-12-27-iops-ci-programme.md). The CLIP keep-alive ping that
+# needed a run inside the 600 s model TTL moved to the clip-keepalive sidecar
+# of the immich-machine-learning Deployment above, so this job no longer has a
+# reason to run often: the index decays out of shared_buffers over days, and
+# the residency and latency alerts read the last pushed value.
 #
 # Consolidated 2026-08-16 from three separate */5 CronJobs — clip-index-prewarm,
 # clip-keepalive and immich-search-probe — which fired on the same tick against
@@ -1391,10 +1535,10 @@ resource "kubernetes_service" "immich-machine-learning" {
 # alerts and cluster-health check #46 all key on it; renaming would move metrics
 # for no benefit.
 #
-# Per tick:
+# Per run:
 #   init  measure  (postgres image — has psql)
 #         · re-prewarms clip_index, the smart_search TOAST, smart_search and
-#           the face_search TOAST, but only on :00/:30 ticks
+#           the face_search TOAST
 #         · times a representative random-vector ANN query two ways: what
 #           Postgres says the query took (the alerting series) and how long
 #           the psql process took end to end (context only)
@@ -1404,19 +1548,15 @@ resource "kubernetes_service" "immich-machine-learning" {
 #           re-ranks with (in the TOAST up to Immich v3.x, inline in the heap
 #           as halfvec from v4.0.0).
 #         · writes Prometheus exposition text to a shared emptyDir
-#   then, in parallel:
+#   then:
 #     push    (curl image) — POSTs those metrics to the Pushgateway
-#     warmup  (curl image) — pings the CLIP textual encoder so it stays resident
 #
 # A random probe vector each run samples different vchord lists, so the metric
 # reflects true cache warmth rather than one hot list. Stock images only — never
 # apt/pip install at runtime (see the status-page-pusher disk-write incident).
 #
-# Failure coupling, accepted deliberately: a failing keepalive now fails the
-# whole Job, where before it failed its own. That is arguably an improvement —
-# a standalone clip-keepalive failing was easy to miss — and the probe's own
-# health is reported by immich_smart_search_probe_success in the metrics, not by
-# the Job's exit code, so alerting is unaffected either way.
+# The probe's own health is reported by immich_smart_search_probe_success in
+# the metrics, not by the Job's exit code.
 resource "kubernetes_cron_job_v1" "immich-search-probe" {
   metadata {
     name      = "immich-search-probe"
@@ -1426,8 +1566,8 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "*/9 * * * *" # was */5 until 2026-11-03 (sdc write load). */9 keeps the longest gap at 9 min, under the 600 s CLIP model TTL the warmup ping must beat.
-    starting_deadline_seconds     = 60
+    schedule                      = "23 */4 * * *" # every 4 hours since 2026-12-27 (was */9, */5 until 2026-11-03)
+    starting_deadline_seconds     = 900            # a missed start waits 4 hours otherwise
     job_template {
       metadata {}
       spec {
@@ -1457,33 +1597,30 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                 # pressure from thumbnail/OCR/library jobs — the postgres
                 # postStart hook prewarms once at pod start and
                 # pg_prewarm.autoprewarm only reloads at startup, so nothing
-                # else re-warms it during runtime. 288 re-warms a day was far
-                # more than that decay rate needs, so this now fires on the
-                # :00 and :30 ticks only (48/day). ImmichClipIndexColdCache
+                # else re-warms it during runtime. Every run since 2026-12-27
+                # (6 a day; 48 on the :00/:30 ticks before), still far more
+                # often than that decay needs. ImmichClipIndexColdCache
                 # watches the actual residency percentage and is the backstop
                 # if that assumption is ever wrong.
                 #
-                # 10# forces base 10 — bash reads a bare "05" as octal and errors.
-                if [ $(( 10#$(date +%M) % 30 )) -eq 0 ]; then
-                  # Ordered deliberately: clip_index and the smart_search TOAST
-                  # are the smart-search read path and go in first, so that under
-                  # buffer pressure face_search's TOAST is the one that loses.
-                  # pg_prewarm does NOT descend into TOAST (proven 2026-09-06:
-                  # pg_prewarm('smart_search') warms 1,632 blocks of a 13MB stub and
-                  # 0 of the 88,320 TOAST blocks holding the vectors), which is why
-                  # a 100% clip_index residency reading could sit next to a 19.3s
-                  # query. reltoastrelid, not the pg_toast_NNNNN name, which is
-                  # OID-derived and changes across a dump/restore.
-                  if psql -v ON_ERROR_STOP=1 \
-                      -c "SELECT pg_prewarm('clip_index');" \
-                      -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='smart_search' AND relnamespace='public'::regnamespace;" \
-                      -c "SELECT pg_prewarm('smart_search');" \
-                      -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='face_search' AND relnamespace='public'::regnamespace;" \
-                      >/dev/null 2>&1; then
-                    echo "prewarm ok"
-                  else
-                    echo "prewarm FAILED" >&2
-                  fi
+                # Ordered deliberately: clip_index and the smart_search TOAST
+                # are the smart-search read path and go in first, so that under
+                # buffer pressure face_search's TOAST is the one that loses.
+                # pg_prewarm does NOT descend into TOAST (proven 2026-09-06:
+                # pg_prewarm('smart_search') warms 1,632 blocks of a 13MB stub and
+                # 0 of the 88,320 TOAST blocks holding the vectors), which is why
+                # a 100% clip_index residency reading could sit next to a 19.3s
+                # query. reltoastrelid, not the pg_toast_NNNNN name, which is
+                # OID-derived and changes across a dump/restore.
+                if psql -v ON_ERROR_STOP=1 \
+                    -c "SELECT pg_prewarm('clip_index');" \
+                    -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='smart_search' AND relnamespace='public'::regnamespace;" \
+                    -c "SELECT pg_prewarm('smart_search');" \
+                    -c "SELECT pg_prewarm(reltoastrelid) FROM pg_class WHERE relname='face_search' AND relnamespace='public'::regnamespace;" \
+                    >/dev/null 2>&1; then
+                  echo "prewarm ok"
+                else
+                  echo "prewarm FAILED" >&2
                 fi
 
                 # Two numbers, deliberately separate (2026-09-04, bead code-9hb8):
@@ -1584,7 +1721,7 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                   echo "# TYPE immich_clip_index_cached_pct gauge"
                   echo "immich_clip_index_cached_pct $pct"
                   # Consumed by ImmichSmartSearchToastColdCache in
-                  # stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl.
+                  # stacks/monitoring/modules/monitoring/alert_rules/immich-smart-search.yaml.
                   # Renaming this gauge without changing that alert leaves the
                   # alert silently never firing, so the two move together.
                   echo "# HELP immich_smart_search_index_seconds Postgres-reported time of a bare ANN scan that DOES use the vchordrq index (no owner filter, no tiebreaker). Index and cache health only; not what a user waits for. -1 means the query failed."
@@ -1649,42 +1786,6 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                 name       = "shared"
                 mount_path = "/shared"
               }
-              resources {
-                requests = { cpu = "10m", memory = "16Mi" }
-                limits   = { memory = "32Mi" }
-              }
-            }
-            # Keeps the CLIP *textual* (smart-search) model resident on the
-            # shared T4. Was its own clip-keepalive CronJob on */5 until
-            # 2026-08-16; folded in here because it was firing on the same tick
-            # against the same app, and a pod that is already being created
-            # costs nothing extra to carry it.
-            #
-            # MACHINE_LEARNING_MODEL_TTL=600 is a single GLOBAL knob — without
-            # traffic CLIP unloads after 600s idle exactly like OCR/face (immich
-            # has no per-model pin). Pinging every 5 min keeps a search query
-            # off the cold-load path while idle OCR/face still free their VRAM.
-            # Textual only: smart search is text->embedding->pgvector, and the
-            # visual encoder is import-time and intentionally left to unload.
-            # The modelName MUST match MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL
-            # on the deployment above.
-            #
-            # Deliberately a SEPARATE container rather than another line in a
-            # shell: exec form (no shell) is what lets the JSON quotes pass
-            # through verbatim, and sibling containers start in parallel, so
-            # this does not delay the push above.
-            container {
-              name = "warmup"
-              # curl baked into the image — never apt/apk/pip install at
-              # runtime in a CronJob (writes to the node container layer on
-              # every run; see status-page-pusher disk-write incident).
-              image = "docker.io/curlimages/curl:8.24.0"
-              command = [
-                "curl", "-sf", "-m", "30",
-                "-F", "entries={\"clip\":{\"textual\":{\"modelName\":\"ViT-B-16-SigLIP2__webli\"}}}",
-                "-F", "text=keepalive",
-                "http://immich-machine-learning:3003/predict",
-              ]
               resources {
                 requests = { cpu = "10m", memory = "16Mi" }
                 limits   = { memory = "32Mi" }
@@ -1763,9 +1864,13 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
     name      = "postgresql-backup"
     namespace = kubernetes_namespace.immich.metadata[0].name
     # Run by the Proxmox host's nightly-chain (scripts/nightly-chain.sh), not by
-    # this schedule: "daily" means every night.
+    # this schedule: "sunday" means every night that is a Sunday (UTC). Weekly
+    # since 2026-12-28 (plan docs/plans/2026-12-27-mysql-immich-delta-backups.md,
+    # step 7, which planned monthly; Viktor chose weekly, with the main
+    # Postgres): the WAL archive and the Thursday base cover the days between,
+    # and the Friday postgresql-restore-test checks them.
     annotations = {
-      "backup.viktorbarzin.me/nightly-chain" = "daily"
+      "backup.viktorbarzin.me/nightly-chain" = "sunday"
     }
   }
   spec {
@@ -1820,11 +1925,12 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 mv "$out.partial" "$out"
                 trap - EXIT
 
-                # 14 day retention. dump_*.sql are the uncompressed dumps from
-                # before 2026-10-20; they age out under the same rule.
+                # 28 day retention: four weekly dumps. dump_*.sql are the
+                # uncompressed dumps from before 2026-10-20; they age out under
+                # the same rule.
                 cd /backup
-                find . -name "dump_*.sql" -type f -mtime +14 -delete
-                find . -name "dump_*.sql.gz" -type f -mtime +14 -delete
+                find . -name "dump_*.sql" -type f -mtime +28 -delete
+                find . -name "dump_*.sql.gz" -type f -mtime +28 -delete
                 # A SIGKILLed run (OOM, node loss) skips the EXIT trap and leaves
                 # its .partial. The patterns above never match it, so clear those
                 # older than a day; the running dump's .partial is minutes old.
@@ -1877,6 +1983,368 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
               name = "postgresql-backup"
               persistent_volume_claim {
                 claim_name = module.nfs_postgresql_host.claim_name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Weekly base backup for the WAL archive (plan step 2). Outside the nightly
+# chain: Thursday 13:00 UTC, away from the Wednesday 13:00 CNPG base and the
+# Tuesday 10:00 password rotation. Runs the server's own image, as the
+# server's postgres uid, so pg_basebackup matches the server and the files
+# match the archive's owner.
+resource "kubernetes_cron_job_v1" "postgresql_base" {
+  metadata {
+    name      = "postgresql-base"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "0 13 * * 4"
+    starting_deadline_seconds     = 3600
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        # One retry: a second base is harmless, and a failed push of the
+        # success metric must show as a failed Job.
+        backoff_limit = 1
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+            }
+            container {
+              name    = "postgresql-base"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/base-backup.sh"]
+              env {
+                name  = "PGHOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name  = "PGDATABASE"
+                value = "immich"
+              }
+              env {
+                name  = "POSTGRES_IMAGE"
+                value = local.immich_postgres_image
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "100m"
+                  memory = "256Mi"
+                }
+                limits = {
+                  memory = "1Gi"
+                }
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/base"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "base"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_base.claim_name
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Hourly (every 15 min until 2026-12-27; Viktor, R730 disk-operations plan): a
+# restore marker for the weekly restore test, and the WAL archiver's state for
+# the ImmichWal* alerts (files/archive-probe.sh). The marker is also the WAL
+# activity that makes archive_timeout close a segment on an idle database, so
+# ImmichWalArchivingFailing compares the newest archive with this probe's own
+# run time, not with now.
+resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
+  metadata {
+    name      = "postgresql-archive-probe"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "17 * * * *"
+    starting_deadline_seconds     = 300
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 1
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit           = 0
+        active_deadline_seconds = 900
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+            }
+            container {
+              name    = "postgresql-archive-probe"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/archive-probe.sh"]
+              env {
+                name  = "PGHOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "128Mi"
+                }
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Weekly restore test of the WAL archive (files/restore-test.sh, plan step
+# 5), Friday 13:00 UTC, the day after the base. The init container restores
+# the newest base and replays the archive to a marker of
+# postgresql-archive-probe, with every source mounted read-only; the host
+# copy on most Fridays, the Synology copy on the first Friday of a month.
+# Only after it passes does the prune container delete bases older than the
+# one before the tested base, and the WAL before that.
+resource "kubernetes_cron_job_v1" "postgresql_restore_test" {
+  metadata {
+    name      = "postgresql-restore-test"
+    namespace = kubernetes_namespace.immich.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "0 13 * * 5"
+    starting_deadline_seconds     = 3600
+    failed_jobs_history_limit     = 3
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit           = 0
+        active_deadline_seconds = 14400
+        # The pod's scratch volume (10Gi) lives until the pod is deleted;
+        # the Job and its logs go after 3 days (logs stay in Loki).
+        ttl_seconds_after_finished = 259200
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            security_context {
+              run_as_user  = 999
+              run_as_group = 999
+              fs_group     = 999
+            }
+            init_container {
+              name    = "restore"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/restore-test.sh", "restore"]
+              env {
+                name  = "LIVE_HOST"
+                value = "immich-postgresql"
+              }
+              env {
+                name  = "PGUSER"
+                value = "immich"
+              }
+              env {
+                name  = "POSTGRES_IMAGE"
+                value = local.immich_postgres_image
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "immich-secrets"
+                    key  = "db_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "200m"
+                  memory = "1Gi"
+                }
+                limits = {
+                  memory = "2Gi"
+                }
+              }
+              volume_mount {
+                name       = "scratch"
+                mount_path = "/scratch"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/src/host/postgresql-base"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "wal"
+                mount_path = "/src/host/postgresql-wal"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "synology"
+                mount_path = "/src/synology"
+                read_only  = true
+              }
+            }
+            container {
+              name    = "prune"
+              image   = local.immich_postgres_image
+              command = ["bash", "/scripts/restore-test.sh", "prune"]
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "128Mi"
+                }
+              }
+              volume_mount {
+                name       = "scratch"
+                mount_path = "/scratch"
+              }
+              volume_mount {
+                name       = "script"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              volume_mount {
+                name       = "base"
+                mount_path = "/prune/postgresql-base"
+              }
+              volume_mount {
+                name       = "wal"
+                mount_path = "/prune/postgresql-wal"
+              }
+            }
+            volume {
+              name = "scratch"
+              ephemeral {
+                volume_claim_template {
+                  metadata {}
+                  spec {
+                    access_modes       = ["ReadWriteOnce"]
+                    storage_class_name = "proxmox-lvm-encrypted-sas-scratch"
+                    resources {
+                      requests = {
+                        storage = "10Gi"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            volume {
+              name = "script"
+              config_map {
+                name = kubernetes_config_map.immich_postgresql_backup_scripts.metadata[0].name
+              }
+            }
+            volume {
+              name = "base"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_base.claim_name
+              }
+            }
+            volume {
+              name = "wal"
+              persistent_volume_claim {
+                claim_name = module.nfs_postgresql_wal.claim_name
+              }
+            }
+            volume {
+              name = "synology"
+              persistent_volume_claim {
+                claim_name = module.nfs_synology_immich_copy.claim_name
+                read_only  = true
               }
             }
           }

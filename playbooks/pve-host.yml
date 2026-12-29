@@ -404,13 +404,57 @@
         state: "{{ 'restarted' if pve_ksmtuned_conf is changed else 'started' }}"
       tags: ksm
 
-    # ---- journald in RAM -----------------------------------------------------
-    # This host was the last one still writing its journal to disk, and that
-    # disk is pve-root on sdc. Measured 2026-09-13: 258.9 GB over 57.6 days of
-    # uptime = 4.5 GB/day, and 30 writes/s in a live 60-second sample, 15% of
-    # the whole thin pool. The k8s nodes were moved to volatile on 2026-06-30
-    # under code-oflt and node5's OS-disk writes fell about 94%. The reasoning
-    # and the trade live in the file itself.
+    # ---- weekly fstrim at 05:30 UTC --------------------------------------------
+    # Debian's fstrim.timer runs weekly at Mon 00:00 host time plus up to 100
+    # minutes, so Sun 22:17 UTC on 2026-12-27: the start of the devvm's busy
+    # evening. After the 2026-12-26 reboot it trimmed all 484 GiB of free space
+    # on nfs-data in 46 minutes; thin-pool metadata writes rose to 200-300/s and
+    # the devvm's reads took 15-37 ms longer than sdc's own
+    # (docs/research/2026-12-27-devvm-disk/stack-and-schedule.md). Sunday 05:30
+    # UTC is in the quietest window (05:00-08:00) and after the nightly chain.
+    # UTC is written out because the host clock is EET. No delay, so the run
+    # stays in that window.
+    - name: Make room for the fstrim timer drop-in
+      ansible.builtin.file:
+        path: /etc/systemd/system/fstrim.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: fstrim
+
+    - name: Run the weekly fstrim on Sunday at 05:30 UTC
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/fstrim.timer.d/50-quiet-hour.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/pve-host.yml (tag fstrim). Why: there.
+          [Timer]
+          OnCalendar=
+          OnCalendar=Sun *-*-* 05:30:00 UTC
+          RandomizedDelaySec=0
+          AccuracySec=1min
+      register: pve_fstrim_timer
+      tags: fstrim
+
+    # Restarting a timer only recomputes its next run; fstrim does not start.
+    - name: Reschedule the fstrim timer
+      ansible.builtin.systemd_service:
+        name: fstrim.timer
+        state: restarted
+        daemon_reload: true
+      when: pve_fstrim_timer is changed and not ansible_check_mode
+      tags: fstrim
+
+    # ---- journald on disk, capped ---------------------------------------------
+    # From 2026-09-13 to 2026-12-26 the journal lived in RAM, to stop 4.5 GB a
+    # day of writes to pve-root on sdc. Then the 2026-12-26 boot hung for 5 h,
+    # and that boot's journal was gone after the power cycle (spec 008,
+    # journal.persistent). snoopy, 70% of the lines, now writes to its own file
+    # in RAM (the snoopy section below), so the journal that comes back to disk
+    # is the other 30%, capped at 256M. The reasoning lives in the file itself.
     - name: Make room for journald drop-ins
       ansible.builtin.file:
         path: /etc/systemd/journald.conf.d
@@ -418,36 +462,29 @@
         owner: root
         group: root
         mode: "0755"
+      tags: host-boot
 
-    # Anything reading this host's journal from disk has to be told where it
-    # went. Promtail was not, and shipping to Loki stopped at the moment of
-    # the switch on 2026-09-13, which cost the host its 30 days of searchable
-    # history until it was noticed on 2026-09-15. Its path now says
-    # /run/log/journal (scripts/pve-promtail.yaml).
-    - name: Put the journal in RAM
+    # The restart handler flushes the RAM journal to /var/log/journal and then
+    # restarts promtail. promtail's journal path is unset, which follows both
+    # directories, but it does not see a directory that appears after it
+    # started. Moving the journal the other way on 2026-09-13 stopped shipping
+    # to Loki for two days, unnoticed (scripts/pve-promtail.yaml).
+    - name: Keep the journal on disk
       ansible.builtin.copy:
-        src: files/pve/90-journald-volatile.conf
-        dest: /etc/systemd/journald.conf.d/90-journald-volatile.conf
+        src: files/pve/90-journald-persistent.conf
+        dest: /etc/systemd/journald.conf.d/90-journald-persistent.conf
         mode: "0644"
         owner: root
         group: root
       notify: restart journald
+      tags: host-boot
 
-    # Restart journald BEFORE deleting the directory, not after. Handlers run
-    # at the end of the play, and journald keeps its journal files open, so a
-    # delete that happens first frees no space until the restart closes the
-    # descriptors. Flushing here makes the order explicit.
-    - name: Switch journald over before reclaiming its files
-      ansible.builtin.meta: flush_handlers
-
-    # Storage=volatile makes journald use /run and stop writing
-    # /var/log/journal, but it does not remove what is already there. Without
-    # this the 3.9 GB measured on 2026-09-13 would sit on sdc forever, read by
-    # nothing.
-    - name: Reclaim the on-disk journal
+    - name: Drop the journal-in-RAM setting
       ansible.builtin.file:
-        path: /var/log/journal
+        path: /etc/systemd/journald.conf.d/90-journald-volatile.conf
         state: absent
+      notify: restart journald
+      tags: host-boot
 
     # ---- xfs_scrub_all -------------------------------------------------------
     # xfsprogs enables a weekly xfs_scrub_all.timer, and on this host the run
@@ -469,6 +506,31 @@
       loop:
         - xfs_scrub_all.timer
         - xfs_scrub_all.service
+
+    # ---- NUT removed -----------------------------------------------------------
+    # NUT was installed by hand in 2025 for the Huawei UPS2000, with blazer_ser on
+    # /dev/ttyUSB0. The driver has never started on this host: it times out
+    # (restart 805 on 2026-12-26, 48,866 by 2026-09) and each try logs a
+    # deprecation banner. That was about 1,000 of the 5,000 journal lines an hour
+    # on 2026-12-26, and on a persistent journal every line costs disk writes
+    # (docs/research/2026-12-26-write-sources.md). Nothing reads it: the UPS is
+    # read over SNMP by Prometheus and by the NAS, whose power-cut watchdog
+    # gates the host. Removing the packages keeps /etc/nut for reference.
+    - name: Remove the NUT packages that never ran
+      ansible.builtin.apt:
+        name: [nut, nut-cgi, nut-client, nut-monitor, nut-server]
+        state: absent
+      tags: journal-noise
+
+    # Every root SSH login started and stopped user@0, root's user manager,
+    # about 940 journal lines an hour on 2026-12-26 (CI, the NAS watchdog and
+    # agents log in as root many times an hour). Lingering keeps one user
+    # manager running, so a login adds only its session lines.
+    - name: Keep root's user manager running between logins
+      ansible.builtin.command: loginctl enable-linger root
+      args:
+        creates: /var/lib/systemd/linger/root
+      tags: journal-noise
 
     # ---- fan control ---------------------------------------------------------
     # The IPMI fan actuator applies the setpoint Home Assistant computes
@@ -515,6 +577,76 @@
         group: root
         validate: /usr/local/bin/promtail -check-syntax -config.file=%s
       notify: restart promtail
+      tags: host-boot
+
+    # ---- snoopy command audit --------------------------------------------------
+    # snoopy logs every execve on the host (loaded through /etc/ld.so.preload,
+    # still a hand step). Since 2026-12-26 it writes to a file in RAM instead of
+    # the journal (spec 008, journal.snoopy-file), and promtail's snoopy job
+    # ships that file to the same Loki stream as before (journal.snoopy-shipped).
+    # snoopy reads /etc/snoopy.ini at each exec and only opens its file, so the
+    # directory has to exist before the config points at it, and again after
+    # every boot: the tmpfiles line covers the boot, the directory task covers
+    # this run. A missing directory would make snoopy log nothing, silently.
+    - name: Recreate snoopy's RAM directory at every boot
+      ansible.builtin.copy:
+        src: files/pve/snoopy-tmpfiles.conf
+        dest: /etc/tmpfiles.d/snoopy.conf
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    - name: Create snoopy's RAM directory now
+      ansible.builtin.file:
+        path: /run/snoopy
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      tags: host-boot
+
+    - name: Point snoopy at its RAM file
+      ansible.builtin.copy:
+        src: ../scripts/pve-snoopy.ini
+        dest: /etc/snoopy.ini
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    # Caps the file at 64M plus one rotated copy, so it never takes more than
+    # 128M of RAM. The reasoning lives in snoopy-logrotate.conf.
+    - name: Install snoopy's log rotation
+      ansible.builtin.copy:
+        src: files/pve/snoopy-logrotate.conf
+        dest: /etc/snoopy-logrotate.conf
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    - name: Install the snoopy-rotate unit and timer
+      ansible.builtin.copy:
+        src: "files/pve/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - snoopy-rotate.service
+        - snoopy-rotate.timer
+      register: pve_snoopy_rotate_units
+      tags: host-boot
+
+    - name: Enable the snoopy-rotate timer
+      ansible.builtin.systemd:
+        name: snoopy-rotate.timer
+        enabled: true
+        state: started
+        daemon_reload: "{{ pve_snoopy_rotate_units is changed }}"
+      when: not (ansible_check_mode and pve_snoopy_rotate_units is changed)
+      tags: host-boot
 
     # ---- LVM metadata archive ------------------------------------------------
     # LVM archives a volume group's metadata before every change, and the CSI
@@ -533,6 +665,163 @@
           backup {
               retain_days = 7
           }
+
+    # ---- boot: the thin pool check ---------------------------------------------
+    # At boot, thin_check on the pve/data thin pool read 140.5M chunk mappings
+    # (2.86 GiB of metadata) from sdc in about 179 s, inside an initramfs udev
+    # worker that udevd kills at its 180 s event_timeout. When the kill came
+    # first, pve/nfs-data was never activated, /srv/nfs failed and the host
+    # entered emergency mode: the likely cause of the 5 h hang on 2026-12-26
+    # (spec 008, infra#328). --skip-mappings checks the superblock and the
+    # space maps and skips the mapping tree, the part that took the time.
+    # LVM reads lvmlocal.conf over lvm.conf, and the initramfs-tools lvm2 hook
+    # copies all of /etc/lvm into the initramfs, so this one block applies in
+    # the initramfs and after it. Each installed kernel's initramfs is rebuilt
+    # so that any of them boots with it (boot.skip-mappings).
+    - name: Skip the mapping tree in thin_check
+      ansible.builtin.blockinfile:
+        path: /etc/lvm/lvmlocal.conf
+        marker: "# {mark} pve-host.yml: thin_check options"
+        block: |
+          global {
+              thin_check_options = [ "-q", "--clear-needs-check-flag", "--skip-mappings" ]
+          }
+      notify: rebuild every initramfs
+      tags: host-boot
+
+    # The second guard on the same race: should a udev event still take long,
+    # udevd waits 600 s before it kills the worker, not 180 s
+    # (boot.udev-timeout). GRUB_CMDLINE_LINUX reaches every GRUB entry, the
+    # fallback kernels and their recovery modes included;
+    # GRUB_CMDLINE_LINUX_DEFAULT would miss the recovery modes.
+    - name: Give udev events 600 s at boot
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: "^{{ item.key }}="
+        line: '{{ item.key }}="{{ item.value }}"'
+      loop:
+        - { key: GRUB_CMDLINE_LINUX_DEFAULT, value: "quiet" }
+        - { key: GRUB_CMDLINE_LINUX, value: "udev.event_timeout=600" }
+      loop_control:
+        label: "{{ item.key }}"
+      notify: update grub
+      tags: host-boot
+
+    # ---- boot: PVC snapshots stay inactive -------------------------------------
+    # lvm-pvc-snapshot creates its snapshots with autoactivation off since
+    # 2026-12-26 (snapshot.no-autoactivate). The ones made before had it on,
+    # 213 that day, and every boot activated each of them. This turns it off
+    # on any PVC snapshot that still has it (snapshot.existing-off). In check
+    # mode it only counts them. lvm-pvc-snapshot restore activates the
+    # snapshot it restores (snapshot.restore-activates).
+    - name: Turn off autoactivation on the PVC snapshots
+      ansible.builtin.shell: |
+        set -euo pipefail
+        snaps=$(lvs --noheadings --separator : -o vg_name,lv_name,autoactivation \
+          | tr -d ' ' \
+          | awk -F: '$2 ~ /^vm-[0-9]+-pvc-.*_snap_[0-9]{8}_[0-9]{4}$/ && $3 == "enabled" { print $1 "/" $2 }')
+        [ -n "$snaps" ] || exit 0
+        [ "$CHECK" = True ] || echo "$snaps" | xargs -r -n 20 lvchange --setautoactivation n >/dev/null
+        echo "$(echo "$snaps" | wc -l) PVC snapshots with autoactivation on"
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: pve_snap_autoactivation
+      changed_when: pve_snap_autoactivation.stdout | length > 0
+      tags: host-boot
+
+    # ---- boot: a missing data volume degrades the boot -------------------------
+    # Without nofail, a data volume that does not appear fails local-fs.target
+    # and the whole boot stops in emergency mode, with no ssh and no Proxmox.
+    # With it, that one mount fails after 10 min and the boot goes on
+    # (mount.nofail). The units that need a mount say so with
+    # RequiresMountsFor: nfs-server for /srv/nfs and /srv/nfs-ssd, through the
+    # unit nfs-server-generator writes from /etc/exports, and the backup units
+    # for /mnt/backup and the trees they copy from (mount.backup-guard).
+    # nofail also stops local-fs.target waiting for these mounts, so a unit
+    # that uses one and lacks that line could start before it.
+    # state: present edits fstab and mounts nothing. A remount of /srv/nfs
+    # would break the NFS mounts of every pod, so the handler only reloads
+    # systemd, and the new options apply at the next boot.
+    - name: Mount the data volumes with nofail
+      ansible.posix.mount:
+        path: "{{ item.path }}"
+        src: "{{ item.src }}"
+        fstype: ext4
+        opts: "{{ item.opts }},nofail,x-systemd.device-timeout=10min"
+        dump: "0"
+        passno: "2"
+        state: present
+      loop:
+        - { path: /srv/nfs, src: /dev/pve/nfs-data, opts: "defaults,noatime,commit=30" }
+        - { path: /srv/nfs-ssd, src: /dev/ssd/nfs-ssd-data, opts: "defaults,noatime,commit=30" }
+        - { path: /mnt/backup, src: /dev/backup/data, opts: "defaults,noatime" }
+      loop_control:
+        label: "{{ item.path }}"
+      notify: reload systemd
+      tags: host-boot
+
+    # ---- root filesystem: fewer journal commits ---------------------------------
+    # pve/root sits on sdc with every VM. Its steady load is writes, 6-7 a
+    # second, and jbd2 commits were the largest share (47% of root's write
+    # bios in a 15-minute trace on 2026-12-27). The default commit=5 and
+    # promtail's positions fsync every 10 s set that cadence; promtail now
+    # syncs every 60 s (scripts/pve-promtail.yaml), so commit=60 lets ext4
+    # batch metadata. noatime stops reads from dirtying inodes. The minutely
+    # units log at notice only (their unit files), which keeps PID 1's
+    # Starting and Finished lines out of the journal on this disk. Estimate:
+    # 2-3 fewer writes a second (docs/research/2026-12-29-r730-host-io/host.md,
+    # cut 2). Cost: a crash loses up to 60 s of root metadata. pmxcfs and
+    # journald fsync their own data.
+    # Unlike the data volumes above, a remount of / is safe live: it restarts
+    # nothing and no client holds it. The second task remounts whenever the
+    # live options lack these, so it also corrects drift; in --check it only
+    # reports.
+    - name: Mount the root filesystem with noatime and a 60 s commit
+      ansible.posix.mount:
+        path: /
+        src: /dev/pve/root
+        fstype: ext4
+        opts: errors=remount-ro,noatime,commit=60
+        dump: "0"
+        passno: "1"
+        state: present
+      notify: reload systemd
+      tags: host-root
+
+    - name: Apply the root mount options live
+      ansible.builtin.shell: |
+        set -euo pipefail
+        opts=$(findmnt -no OPTIONS /)
+        case ",$opts," in *,noatime,*commit=60,*|*,commit=60,*noatime,*) exit 0 ;; esac
+        [ "$CHECK" = True ] || mount -o remount,noatime,commit=60 /
+        echo "remounted / (was $opts)"
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: pve_root_remount
+      changed_when: pve_root_remount.stdout | length > 0
+      tags: host-root
+
+    # inotify on /srv/nfs and /srv/nfs-ssd, logging to /mnt/backup, for
+    # offsite-sync-backup's change list. Started before its mounts, it would
+    # watch the empty mount points and log to the root filesystem, and the
+    # offsite copy would miss every change. Until 2026-12-26 nothing deployed
+    # the repo copy; the host's was the same bytes. No restart: a restart
+    # re-walks both trees on sdc, and the new line counts from the next start.
+    - name: Install the NFS change tracker unit
+      ansible.builtin.copy:
+        src: ../scripts/nfs-change-tracker.service
+        dest: /etc/systemd/system/nfs-change-tracker.service
+        mode: "0644"
+        owner: root
+        group: root
+      notify: reload systemd
+      tags: host-boot
 
     # ---- NFS server: no delegations --------------------------------------------
     # nfsd grants delegations through kernel leases, so leases-enable=0 makes it
@@ -814,19 +1103,25 @@
     # folder covers them all. emo also holds a key in root's authorized_keys,
     # by Viktor's choice, so this is hygiene against the non-root login, not a
     # boundary against emo.
+    # /mnt/backup is 0710, not 0700: its group bits are the mask of the ACL
+    # that lets vm300-rest traverse it ("VM 300 backup" below), and group root
+    # has no members. 0700 would clear that mask, cut VM 300's backups off
+    # until the ACL task put it back, and leave every --check with a change.
     - name: Keep backup trees that hold secrets root-only
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: "{{ item.path }}"
         state: directory
         owner: root
         group: root
-        mode: "0700"
+        mode: "{{ item.mode }}"
       loop:
-        - /srv/nfs/meshcentral
-        - /mnt/backup
-        - /mnt/backup/meshcentral
-        - /mnt/backup/vzdump
-      when: item is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
+        - { path: /srv/nfs/meshcentral, mode: "0700" }
+        - { path: /mnt/backup, mode: "0710" }
+        - { path: /mnt/backup/meshcentral, mode: "0700" }
+        - { path: /mnt/backup/vzdump, mode: "0700" }
+      loop_control:
+        label: "{{ item.path }}"
+      when: item.path is not match('/mnt/backup') or (ansible_mounts | selectattr('mount', 'equalto', '/mnt/backup') | list | length > 0)
       tags: backup-perms
 
     # ---- drive SMART -----------------------------------------------------------
@@ -915,27 +1210,6 @@
          | regex_search('scsi0:.*size=([0-9]+)G', '\\1') | first | int) < 150
       tags: registry-disk
 
-    # ---- cloud-init snippets for k8s-node4 and k8s-node5 ---------------------
-    # VMs 204 and 205 were built from hand-made snippets that were never in
-    # git. Their runcmd uninstalled unattended-upgrades and reset containerd,
-    # and cloud-init re-ran it on node5 twice. The versions here keep only the
-    # identity settings; the reasoning is in the files. Each copy keeps the
-    # previous file next to it as a timestamped backup. The snippets the
-    # template stack writes (k8s_cloud_init.yaml and the others) stay with
-    # stacks/infra.
-    - name: Install the k8s-node4 and k8s-node5 cloud-init snippets
-      ansible.builtin.copy:
-        src: "files/pve/snippets/{{ item }}"
-        dest: "/var/lib/vz/snippets/{{ item }}"
-        mode: "0644"
-        owner: root
-        group: root
-        backup: true
-      loop:
-        - node4_bootstrap.yaml
-        - k8s_node5_bootstrap.yaml
-      tags: snippets
-
     # ---- stacks/devvm: the Terraform devvm definition ----------------------
     # The vendor snippet every Terraform-built devvm boots with
     # (modules/proxmox-devvm). It embeds scripts/devvm-bootstrap, so a change to
@@ -956,10 +1230,8 @@
     # 4c) copies /mnt/backup/t3-state from here with this key, so provisioning
     # restores each user's T3 threads before their serve first starts. The key
     # reads that one directory and nothing else. from= lists where a new devvm
-    # on VLAN 10 arrives from: 192.168.1.2 while OPNsense source-NATs VLAN
-    # traffic to the home LAN, its own VLAN 10 address once it stops (step 6
-    # of docs/plans/2026-12-15-sofia-network-simplification.md). 192.168.1.2
-    # goes at step 7. The private key, this public key and the host's
+    # on VLAN 10 arrives from: its own VLAN 10 address, since OPNsense stopped
+    # source-NATing to the home LAN (ADR-0049). The private key, this public key and the host's
     # known_hosts line are Vault secret/devvm-t3-seed, which the
     # devvm-bootstrap token reads. docs/architecture/backup-dr.md, "T3
     # snapshots".
@@ -973,26 +1245,33 @@
       no_log: true
       tags: [t3-snapshot]
 
+    # lineinfile, not authorized_key: see "root keys used from the VLANs".
     - name: Let a new devvm read /mnt/backup/t3-state and nothing else
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ devvm_t3_seed_key.stdout }}"
-        key_options: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="192.168.1.2,10.0.10.0/24"'
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24" {{ devvm_t3_seed_key.stdout }}'
+        create: false
         state: present
       tags: [t3-snapshot]
 
     # ---- root keys used from the VLANs ---------------------------------------
     # Two more root keys come from behind OPNsense, and their from= follows the
     # same sources (docs/architecture/security.md, "Two privileged
-    # footholds"): 192.168.1.2 while OPNsense source-NATs, a node's VLAN 20
-    # address once the host has its own VLAN 20 leg (10.0.20.3, task below),
-    # the devvm's 10.0.10.10 after step 6. Pods leave from their node's
-    # address (Calico natOutgoing). The public halves come from Vault.
+    # footholds"): a node's VLAN 20 address over the host's own VLAN 20 leg
+    # (10.0.20.3, task below) and the devvm's 10.0.10.10. Pods leave from
+    # their node's address (Calico natOutgoing). The public halves come from Vault.
     #   claude-breakglass@cluster: the warm break-glass pod's VM 102 power
     #     verbs, forced to /usr/local/bin/breakglass-pve.
     #   infra-stack-automation: CI and devvm applies of stacks/infra.
-    # Only /root/.ssh/authorized_keys counts: since 2026-06-10 it is a file of
-    # its own, and sshd does not read /etc/pve/priv/authorized_keys.
+    #   k8s-flatcar-workers-stack: CI and devvm applies of
+    #     stacks/k8s-flatcar-workers, which upload its Ignition snippets.
+    # /root/.ssh/authorized_keys is a symlink to /etc/pve/priv/authorized_keys
+    # (pmxcfs): pveproxy's ExecStartPre runs `pvecm updatecerts`, which turns a
+    # file of its own back into that link at every start and merges its lines
+    # in. So the file repeats some keys, and two of them also carry
+    # from="192.168.1.2", which Viktor keeps. These tasks add their exact line
+    # with lineinfile and leave every other line as it is; authorized_key
+    # would rewrite the file and keep one line per key, dropping those.
     - name: Read the public halves of the VLAN root keys
       ansible.builtin.command: "vault kv get -field={{ item.field }} {{ item.path }}"
       delegate_to: localhost
@@ -1002,23 +1281,71 @@
       check_mode: false
       loop:
         - { path: secret/claude-breakglass/ssh_key, field: public_key,
-            options: 'command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2,10.0.20.0/24"' }
+            options: 'command="/usr/local/bin/breakglass-pve",restrict,from="10.0.20.0/24"' }
         - { path: secret/infra, field: ssh_public_key,
-            options: 'from="192.168.1.2,10.0.20.0/24,10.0.10.10",no-agent-forwarding,no-port-forwarding,no-X11-forwarding' }
+            options: 'from="10.0.20.0/24,10.0.10.10",no-agent-forwarding,no-port-forwarding,no-X11-forwarding' }
+        - { path: secret/k8s-flatcar-workers, field: ssh_public_key,
+            options: 'from="10.0.20.0/24,10.0.10.10",no-agent-forwarding,no-port-forwarding,no-X11-forwarding' }
       loop_control:
         label: "{{ item.path }}"
       tags: [vlan-keys]
 
     - name: Let the VLAN root keys in from their sources
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ item.stdout }}"
-        key_options: "{{ item.item.options }}"
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: "{{ item.item.options }} {{ item.stdout }}"
+        create: false
         state: present
       loop: "{{ pve_vlan_root_keys.results }}"
       loop_control:
         label: "{{ item.item.path }}"
       tags: [vlan-keys]
+
+    # ---- the NAS boot watchdog's key and wrapper (spec 008) ------------------
+    - name: Boot watchdog access
+      ansible.builtin.import_tasks: tasks/pve/boot-watchdog.yml
+      tags: [boot-watchdog]
+
+    # ---- break-glass host keys (stacks/breakglass) ---------------------------
+    # The OCI break-glass host reaches this host over the tailnet through the
+    # Sofia router, which source-NATs subnet-route traffic to its LAN address
+    # 192.168.1.1 (tailscale's default --snat-subnet-routes). Both keys go in
+    # authorized_keys.breakglass, the file sshd reads on :52222 only
+    # (scripts/sshd-10-breakglass.conf), next to the laptop key placed by
+    # docs/runbooks/breakglass-ssh.md, which this task leaves alone.
+    #   pve_root:     Claude on the host; a full root shell. Every login with
+    #                 it alerts (PVEsshLoginWithBreakglassHostKey in loki.tf).
+    #   pve_selftest: the daily self-test; runs `true` and nothing else.
+    # Revoke by deleting the line here and on the host (runbook
+    # docs/runbooks/breakglass-host.md).
+    - name: Read the break-glass host's public keys
+      ansible.builtin.command: "vault kv get -field={{ item.field }} secret/breakglass"
+      delegate_to: localhost
+      become: false
+      register: pve_breakglass_host_keys
+      changed_when: false
+      check_mode: false
+      loop:
+        - { field: pve_root_ssh_public_key, options: 'from="192.168.1.1,192.168.1.10",no-agent-forwarding,no-X11-forwarding' }
+        - { field: pve_selftest_ssh_public_key, options: 'command="true",restrict,from="192.168.1.1"' }
+      loop_control:
+        label: "{{ item.field }}"
+      tags: [breakglass-host]
+
+    # pve_root also from rpi-sofia (192.168.1.10): the second way in, when the
+    # router's routing or tailscale is down (alias pve-via-pi on the host).
+    - name: Let the break-glass host's keys in on :52222 from the router's address
+      ansible.posix.authorized_key:
+        user: root
+        path: /root/.ssh/authorized_keys.breakglass
+        manage_dir: false
+        key: "{{ item.stdout }}"
+        key_options: "{{ item.item.options }}"
+        state: present
+      loop: "{{ pve_breakglass_host_keys.results }}"
+      loop_control:
+        label: "{{ item.item.field }}"
+      tags: [breakglass-host]
 
     # What stacks/devvm's token may touch: VMs in the pool `devvm` and the
     # VMID slots in pve_devvm_tf_vmids, plus the storage, network and node
@@ -1203,6 +1530,193 @@
       when: pve_devvm_tf_acl_script.stat.exists
       tags: devvm-tf
 
+    # ---- OPNsense Terraform token (stacks/opnsense) -------------------------
+    # stacks/opnsense owns the hardware of VM 100 with the privilege-separated
+    # token terraform-opnsense@pve!tf (Vault secret/opnsense pve_api_token).
+    # Its role TFOpnsense applies only on VM 100, the storages that hold its
+    # image and disk, the node and the bridge zone (ADR-0038). The user, the
+    # token and the grants were made by hand at the 2026-11 cutover; these
+    # tasks keep the role and the grants in code. sas-lvm was added on
+    # 2026-12-27, when the disk moved off the HDD mirror (stacks/opnsense).
+    - name: Read the PVE roles and ACLs for the OPNsense token
+      ansible.builtin.command: "pvesh get {{ item }} --output-format json"
+      loop: [/access/roles, /access/acl]
+      register: pve_opnsense_access
+      changed_when: false
+      check_mode: false
+      tags: opnsense-tf
+
+    - name: Declare the TFOpnsense role
+      ansible.builtin.command: >-
+        pveum role {{ 'modify' if 'TFOpnsense' in (pve_opnsense_access.results[0].stdout | from_json | map(attribute='roleid')) else 'add' }}
+        TFOpnsense --privs {{ pve_opnsense_tf_privs | join(',') }}
+      when: >-
+        'TFOpnsense' not in (pve_opnsense_access.results[0].stdout | from_json | map(attribute='roleid'))
+        or ((pve_opnsense_access.results[0].stdout | from_json | selectattr('roleid', 'equalto', 'TFOpnsense') | first).privs.split(',') | sort)
+           != (pve_opnsense_tf_privs | sort)
+      vars:
+        pve_opnsense_tf_privs:
+          - Datastore.AllocateSpace
+          - Datastore.AllocateTemplate
+          - Datastore.Audit
+          - SDN.Use
+          - Sys.AccessNetwork
+          - Sys.Audit
+          - VM.Allocate
+          - VM.Audit
+          - VM.Config.CDROM
+          - VM.Config.CPU
+          - VM.Config.Cloudinit
+          - VM.Config.Disk
+          - VM.Config.HWType
+          - VM.Config.Memory
+          - VM.Config.Network
+          - VM.Config.Options
+          - VM.Console
+          - VM.PowerMgmt
+      tags: opnsense-tf
+
+    - name: Grant TFOpnsense where it is missing
+      ansible.builtin.command: >-
+        pveum acl modify {{ item.0 }} --roles TFOpnsense
+        {{ '--tokens' if '!' in item.1 else '--users' }} '{{ item.1 }}' --propagate 1
+      loop: "{{ ['/vms/100', '/storage/local', '/storage/local-lvm', '/storage/sas-lvm', '/nodes/pve', '/sdn/zones/localnetwork']
+                | product(['terraform-opnsense@pve', 'terraform-opnsense@pve!tf']) | list }}"
+      when: >-
+        (pve_opnsense_access.results[1].stdout | from_json
+         | selectattr('path', 'equalto', item.0)
+         | selectattr('ugid', 'equalto', item.1)
+         | selectattr('roleid', 'equalto', 'TFOpnsense') | list | length) == 0
+      tags: opnsense-tf
+
+    # ---- Flatcar worker Terraform token (stacks/k8s-flatcar-workers) --------
+    # stacks/k8s-flatcar-workers builds the Flatcar k8s workers: a read-only OS
+    # on the ssd VG and image layers on local-lvm (docs/agents/nodes.md,
+    # "Flatcar workers"). Its privilege-separated token terraform-workers@pve!tf
+    # (Vault secret/k8s-flatcar-workers pve_api_token) has the role TFWorkers on
+    # the pool k8s-flatcar-workers, the storages the workers use, the node and
+    # the bridge zone, plus TFWorkersStorageConfig on
+    # /storage/local: bpg reads that storage's config (GET /storage/local) to
+    # check it takes snippets, and PVE gates the read behind Datastore.Allocate.
+    # That adds no reach: the stack's SSH key (same Vault path) is root on this
+    # host, because it uploads the Ignition snippet, which the API cannot.
+    # A pool, not /vms/<id>: every VM destroy deletes the ACLs on its
+    # /vms/<id> (PVE::API2::Qemu remove_vm_access), so a per-VMID grant is gone
+    # after the first worker rebuild and the create that follows gets 403.
+    # The stack creates each worker in the pool, and pool members inherit the
+    # pool's ACLs. Rotate the token:
+    # `pveum user token remove terraform-workers@pve tf`, then rerun with
+    # --tags workers-tf.
+    - name: Read the PVE roles, users, ACLs and pools for the worker token
+      ansible.builtin.command: "pvesh get {{ item }} --output-format json"
+      loop: [/access/roles, /access/users, /access/acl, /pools]
+      register: pve_workers_access
+      changed_when: false
+      check_mode: false
+      tags: workers-tf
+
+    - name: Declare the TFWorkers roles
+      ansible.builtin.command: >-
+        pveum role {{ 'modify' if item.key in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid')) else 'add' }}
+        {{ item.key }} --privs {{ item.value | join(',') }}
+      loop: "{{ pve_workers_tf_roles | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      when: >-
+        item.key not in (pve_workers_access.results[0].stdout | from_json | map(attribute='roleid'))
+        or ((pve_workers_access.results[0].stdout | from_json | selectattr('roleid', 'equalto', item.key) | first).privs.split(',') | sort)
+           != (item.value | sort)
+      vars:
+        pve_workers_tf_roles:
+          TFWorkersStorageConfig: [Datastore.Allocate]
+          TFWorkers:
+          - Datastore.AllocateSpace
+          - Datastore.AllocateTemplate
+          - Datastore.Audit
+          - Pool.Audit
+          - SDN.Use
+          - Sys.AccessNetwork
+          - Sys.Audit
+          - VM.Allocate
+          - VM.Audit
+          - VM.Config.CDROM
+          - VM.Config.CPU
+          - VM.Config.Cloudinit
+          - VM.Config.Disk
+          - VM.Config.HWType
+          - VM.Config.Memory
+          - VM.Config.Network
+          - VM.Config.Options
+          - VM.Console
+          - VM.GuestAgent.Audit
+          - VM.PowerMgmt
+      tags: workers-tf
+
+    - name: Create the k8s-flatcar-workers pool
+      ansible.builtin.command: pveum pool add k8s-flatcar-workers --comment "Flatcar k8s workers stacks/k8s-flatcar-workers owns."
+      when: "'k8s-flatcar-workers' not in (pve_workers_access.results[3].stdout | from_json | map(attribute='poolid'))"
+      tags: workers-tf
+
+    - name: Create the terraform-workers user
+      ansible.builtin.command: pveum user add terraform-workers@pve --comment "Terraform stacks/k8s-flatcar-workers (bpg/proxmox), worker VMIDs only."
+      when: "'terraform-workers@pve' not in (pve_workers_access.results[1].stdout | from_json | map(attribute='userid'))"
+      tags: workers-tf
+
+    - name: Read the terraform-workers tokens
+      ansible.builtin.command: pveum user token list terraform-workers@pve --output-format json
+      register: pve_workers_tokens
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      tags: workers-tf
+
+    # The secret is shown once, at creation, so it goes straight to Vault.
+    - name: Create the tf token
+      ansible.builtin.shell: |
+        set -euo pipefail
+        secret=$(pveum user token add terraform-workers@pve tf --privsep 1 \
+          --comment "stacks/k8s-flatcar-workers" --output-format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')
+        printf '%s' "terraform-workers@pve!tf=$secret"
+      args:
+        executable: /bin/bash
+      register: pve_workers_new_token
+      when: "'tf' not in ((pve_workers_tokens.stdout | default('[]', true) | from_json) | map(attribute='tokenid'))"
+      no_log: true
+      tags: workers-tf
+
+    # kv patch, not put: the same path holds the stack's SSH key.
+    - name: Write the new worker token to Vault
+      ansible.builtin.shell: vault kv patch secret/k8s-flatcar-workers pve_api_token=-
+      args:
+        stdin: "{{ pve_workers_new_token.stdout }}"
+        stdin_add_newline: false
+      delegate_to: localhost
+      become: false
+      when: pve_workers_new_token is changed
+      no_log: true
+      tags: workers-tf
+
+    - name: Grant the TFWorkers roles where they are missing
+      ansible.builtin.command: >-
+        pveum acl modify {{ item.0.path }} --roles {{ item.0.role }}
+        {{ '--tokens' if '!' in item.1 else '--users' }} '{{ item.1 }}' --propagate 1
+      loop: >-
+        {{ ((['/pool/k8s-flatcar-workers', '/storage/local', '/storage/local-lvm', '/storage/ssd', '/nodes/pve', '/sdn/zones/localnetwork'])
+            | map('community.general.dict_kv', 'path') | map('combine', {'role': 'TFWorkers'}) | list
+            + [{'path': '/storage/local', 'role': 'TFWorkersStorageConfig'}])
+           | product(['terraform-workers@pve', 'terraform-workers@pve!tf']) | list }}
+      loop_control:
+        label: "{{ item.0.role }} {{ item.0.path }} {{ item.1 }}"
+      when: >-
+        (pve_workers_access.results[2].stdout | from_json
+         | selectattr('path', 'equalto', item.0.path)
+         | selectattr('ugid', 'equalto', item.1)
+         | selectattr('roleid', 'equalto', item.0.role) | list | length) == 0
+      tags: workers-tf
+
+    # The stack uploads the Flatcar workers' Ignition configs as snippets on
+    # `local`; "storage content types" below lists `snippets` for it.
+
     # ---- Infra (stacks/infra-map) read-only token --------------------------
     # Infra draws the Proxmox guests with their NICs and Bridges. Its token
     # gets the built-in role PVEAuditor (audit privileges only, no change and
@@ -1277,11 +1791,16 @@
       tags: infra-map
 
     # ---- storage content types --------------------------------------------
+    # This task is the one owner of `local`'s content list; a second task that
+    # edits it fights this one on every run.
     # `local` also holds `import` content (raw/qcow2 disk images) since
     # 2026-11-03, so stacks/opnsense can upload the OPNsense nano image over
     # the API and attach it with import_from. The alternative, a compressed
     # image through file_id, needs the bpg provider to SSH in as a
     # root-equivalent user, which the stack's scoped token avoids (ADR-0038).
+    # `snippets` since 2026-12-28: stacks/k8s-flatcar-workers uploads each
+    # worker's Ignition config as a snippet, and the provider refuses the
+    # upload to a storage without that content type.
     - name: Read the content types of the local storage
       ansible.builtin.shell: >-
         awk '/^dir: local$/{f=1;next} f&&/^[[:space:]]+content /{print $2;exit} /^[^[:space:]]/{f=0}' /etc/pve/storage.cfg
@@ -1290,9 +1809,9 @@
       check_mode: false
       tags: storage-content
 
-    - name: local storage accepts vztmpl, backup, iso and import content
-      ansible.builtin.command: pvesm set local --content vztmpl,backup,iso,import
-      when: (local_content.stdout.split(',') | sort) != (['vztmpl', 'backup', 'iso', 'import'] | sort)
+    - name: local storage accepts vztmpl, backup, iso, import and snippets content
+      ansible.builtin.command: pvesm set local --content vztmpl,backup,iso,import,snippets
+      when: (local_content.stdout.split(',') | sort) != (['vztmpl', 'backup', 'iso', 'import', 'snippets'] | sort)
       tags: storage-content
 
     # ---- outgoing mail --------------------------------------------------------
@@ -1342,6 +1861,163 @@
       notify: reload postfix
       tags: mail-relay
 
+    # --- VM 300 backup: restic rest-server, append-only (ADR-0056) ---------
+    # VM 300 sends its nightly restic backup here. Append-only: everyone on
+    # VM 300 is a local admin, so the VM must not be able to delete snapshots.
+    # vm300-restic-prune prunes on this host and queues the repository for the
+    # offsite copy. Secrets: Vault secret/vm300-backup.
+    - name: VM 300 backup | read the secrets from Vault
+      ansible.builtin.command: "vault kv get -field={{ item }} secret/vm300-backup"
+      loop: [repo_password, rest_user, rest_password]
+      register: vm300_backup_vault
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | restic and rest-server
+      ansible.builtin.apt:
+        name: [restic, restic-rest-server, apache2-utils, acl]
+        state: present
+      tags: vm300-backup
+
+    - name: VM 300 backup | the Debian rest-server unit stays off (vm300-rest-server replaces it)
+      ansible.builtin.systemd_service:
+        name: restic-rest-server
+        state: stopped
+        enabled: false
+      tags: vm300-backup
+
+    - name: VM 300 backup | system user
+      ansible.builtin.user:
+        name: vm300-rest
+        system: true
+        home: /mnt/backup/vm300-restic
+        create_home: false
+        shell: /usr/sbin/nologin
+      tags: vm300-backup
+
+    - name: VM 300 backup | directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: vm300-rest
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /mnt/backup/vm300-restic, owner: vm300-rest, mode: "0700"}
+        - {path: /etc/vm300-rest-server, owner: root, mode: "0750"}
+      tags: vm300-backup
+
+    # /mnt/backup is root-only (0700). Traverse alone, so the rest-server user
+    # reaches its own directory and none of the other backups.
+    - name: VM 300 backup | rest-server user may traverse /mnt/backup
+      ansible.posix.acl:
+        path: /mnt/backup
+        entity: vm300-rest
+        etype: user
+        permissions: x
+        state: present
+      tags: vm300-backup
+
+    - name: VM 300 backup | repository password (prune and init read it)
+      ansible.builtin.copy:
+        dest: /etc/vm300-rest-server/repo-password
+        content: "{{ vm300_backup_vault.results[0].stdout }}"
+        owner: vm300-rest
+        group: vm300-rest
+        mode: "0400"
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | is the rest-server login current
+      ansible.builtin.command: htpasswd -v -i /etc/vm300-rest-server/htpasswd {{ vm300_backup_vault.results[1].stdout }}
+      args:
+        stdin: "{{ vm300_backup_vault.results[2].stdout }}"
+      register: vm300_htpasswd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | rest-server login (bcrypt)
+      ansible.builtin.command: htpasswd -B -i -c /etc/vm300-rest-server/htpasswd {{ vm300_backup_vault.results[1].stdout }}
+      args:
+        stdin: "{{ vm300_backup_vault.results[2].stdout }}"
+      when: vm300_htpasswd.rc != 0
+      no_log: true
+      notify: restart vm300-rest-server
+      tags: vm300-backup
+
+    - name: VM 300 backup | htpasswd readable by rest-server only
+      ansible.builtin.file:
+        path: /etc/vm300-rest-server/htpasswd
+        owner: root
+        group: vm300-rest
+        mode: "0640"
+      ignore_errors: "{{ ansible_check_mode }}"  # a first --check has not created it
+      tags: vm300-backup
+
+    - name: VM 300 backup | self-signed TLS certificate (VM 300 pins it with --cacert)
+      ansible.builtin.command: >-
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650
+        -subj /CN=pve-vm300-backup -addext subjectAltName=IP:192.168.1.127
+        -keyout /etc/vm300-rest-server/key.pem -out /etc/vm300-rest-server/cert.pem
+      args:
+        creates: /etc/vm300-rest-server/cert.pem
+      notify: restart vm300-rest-server
+      tags: vm300-backup
+
+    - name: VM 300 backup | key and certificate owned by rest-server
+      ansible.builtin.file:
+        path: "/etc/vm300-rest-server/{{ item }}"
+        owner: vm300-rest
+        group: vm300-rest
+        mode: "{{ '0400' if item == 'key.pem' else '0444' }}"
+      loop: [key.pem, cert.pem]
+      ignore_errors: "{{ ansible_check_mode }}"  # a first --check has not created them
+      tags: vm300-backup
+
+    - name: VM 300 backup | repository exists
+      ansible.builtin.command: >-
+        runuser -u vm300-rest -- restic init -r /mnt/backup/vm300-restic/vm300
+        --password-file /etc/vm300-rest-server/repo-password
+      args:
+        creates: /mnt/backup/vm300-restic/vm300/config
+      tags: vm300-backup
+
+    - name: VM 300 backup | prune script
+      ansible.builtin.copy:
+        src: ../scripts/vm300-restic-prune.sh
+        dest: /usr/local/bin/vm300-restic-prune
+        owner: root
+        group: root
+        mode: "0755"
+      tags: vm300-backup
+
+    - name: VM 300 backup | systemd units
+      ansible.builtin.copy:
+        src: "../scripts/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [vm300-rest-server.service, vm300-restic-prune.service, vm300-restic-prune.timer]
+      notify: [reload systemd, restart vm300-rest-server]
+      tags: vm300-backup
+
+    - name: VM 300 backup | rest-server and prune timer running
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+      loop: [vm300-rest-server.service, vm300-restic-prune.timer]
+      tags: vm300-backup
+
   handlers:
     - name: postmap sasl_passwd
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd
@@ -1356,6 +2032,22 @@
       ansible.builtin.systemd_service:
         name: systemd-journald
         state: restarted
+      notify:
+        - flush the journal
+        - restart promtail
+
+    # Moves what journald holds in /run/log/journal to /var/log/journal.
+    - name: flush the journal
+      ansible.builtin.command: journalctl --flush
+      changed_when: true
+
+    - name: rebuild every initramfs
+      ansible.builtin.command: update-initramfs -u -k all
+      changed_when: true
+
+    - name: update grub
+      ansible.builtin.command: update-grub
+      changed_when: true
 
     - name: reload systemd
       ansible.builtin.systemd_service:
@@ -1371,3 +2063,8 @@
         name: promtail
         state: restarted
 
+    - name: restart vm300-rest-server
+      ansible.builtin.systemd_service:
+        name: vm300-rest-server
+        state: restarted
+        daemon_reload: true

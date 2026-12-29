@@ -1,0 +1,794 @@
+groups:
+  - name: "Application Health"
+    rules:
+      - alert: NotifyPipeDown
+        # stacks/notify: the adapter Alertmanager posts every alert to, or
+        # apprise-api behind it. While either is down no alert reaches
+        # anyone, so this also goes straight to #alerts (slack-fallback).
+        expr: |
+          (max(up{job="kubernetes-service-endpoints", namespace="notify", service="notify-adapter"}) or on() vector(0)) < 1
+          or (max(kube_deployment_status_replicas_available{namespace="notify", deployment="apprise"}) or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The notify pipe (notify-adapter or apprise in namespace notify) has been down for 10m: alerts are not reaching anyone except through #alerts directly"
+      - alert: NotifyDeliveryFailing
+        # result="failed": a Channel refused the Notification (a wrong HA
+        # notify service, an expired HA token, SMTP refused, a Slack error)
+        # or the adapter crashed. A send that may work later (Slack timeout,
+        # Apprise or Authentik down) answers 503 and counts as
+        # result="retry", not "failed": until 2026-12-22 it counted as
+        # failed, and one Slack timeout during a WAN blip that Alertmanager's
+        # retry delivered 3 s later fired this alert. A send that keeps
+        # failing until Alertmanager gives up lands in the second half,
+        # Alertmanager's own failed posts to the adapter.
+        # Runbook: docs/runbooks/notify-pipe.md.
+        expr: |
+          sum(increase(notify_notifications_total{result="failed"}[30m])) > 0
+          or sum(increase(alertmanager_notifications_failed_total{integration="webhook"}[30m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The notify pipe failed to deliver a Notification in the last 30m: check `kubectl -n notify logs deploy/notify-adapter` and docs/runbooks/notify-pipe.md"
+      - alert: AlertFixerPollStale
+        # The alert fixer in claude-agent-service polls Prometheus, Loki and
+        # Alertmanager every 2 minutes (docs/architecture/alert-fixer.md).
+        # No successful poll for 15 minutes while its pod is up means no
+        # alert reaches an agent. The fixer never handles AlertFixer*
+        # alerts itself, so these two reach people only through the notify
+        # pipe.
+        expr: |
+          (time() - max(alert_fixer_last_poll_success_timestamp_seconds)) > 900
+          and on() max(kube_deployment_status_replicas_available{namespace="claude-agent", deployment="claude-agent-service"}) >= 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The alert fixer has not polled alerts successfully for over 15m: check `kubectl -n claude-agent logs deploy/claude-agent-service | grep alert_fixer` and docs/architecture/alert-fixer.md"
+      - alert: FixerLoopStale
+        # The issue fixer's ticks run in claude-agent-service
+        # (app/fixer/loop.py): on a fixer run's end, a dispatch, an infra
+        # apply, and a sweep at least hourly. 3 h without a tick that worked
+        # is three missed sweeps: queued `broken` issues stop starting and
+        # pushed fixes stop being followed through CI. Replaced the
+        # fixer-tick CronJob's CronJobFailingRepeatedly cover on 2026-12-28.
+        expr: |
+          (time() - max(fixer_loop_last_success_timestamp_seconds)) > 3 * 3600
+          and on() max(kube_deployment_status_replicas_available{namespace="claude-agent", deployment="claude-agent-service"}) >= 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The issue fixer has not completed a tick for over 3h: check `kubectl -n claude-agent logs deploy/claude-agent-service | grep -E 'fixer.loop|fixer.tick'` and claude-agent-service app/fixer/loop.py"
+      - alert: TripitWorkerStale
+        # TripIt's sweeps run inside its pods since 2026-12-28 (tripit
+        # ADR-0081): run-reminders, poll-flights, watcher-sync and
+        # sound-autofill in the API, ingest-plans in tripit-mail-listener.
+        # Each passes at least every hour and retries a failed pass after
+        # 5 minutes, so 2 h without a good pass is a sweep that keeps failing
+        # or has stopped. Replaced CronJobFailingRepeatedly for these sweeps.
+        expr: (time() - tripit_worker_last_success_timestamp_seconds) > 2 * 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TripIt's {{ $labels.worker }} sweep has not completed a pass for over 2h: check `kubectl -n tripit logs deploy/tripit | grep -i {{ $labels.worker }}` (deploy/tripit-mail-listener for ingest-plans) and tripit docs/adr/0081"
+      - alert: AlertFixerBacklogStuck
+        # Alerts are ready for a run (queued and past any backoff) and no agent run
+        # has started for 4 hours.
+        # A run lasts at most 3 h, so 4 h means dispatch is stuck: a run the
+        # fixer lost, an issue fixer run holding infra for hours, or a bug.
+        expr: |
+          max(alert_fixer_ready_alerts) > 0
+          and on() (time() - max(alert_fixer_last_run_start_timestamp_seconds)) > 4 * 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} alerts wait for the alert fixer, and no agent run started in 4h: check `python -m app.alert_fixer show` in the claude-agent-service pod and docs/architecture/alert-fixer.md"
+      - alert: ClickHouseDown
+        # ClickHouse (rybbit analytics event store) exposes its built-in
+        # Prometheus endpoint since 2026-10-10. `or on() vector(0)` makes a
+        # missing pod (no series at all) count as down too. One series, so
+        # at most one notification.
+        expr: (max(up{job="kubernetes-pods", namespace="rybbit", app="clickhouse"}) or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ClickHouse in rybbit has been unreachable for 10m — Rybbit analytics ingestion and dashboards are failing"
+      - alert: EventPipelineDown
+        # Vector in rybbit (ADR-0041, docs/runbooks/product-analytics.md).
+        # While it is down, SDKs retry and then drop events; nothing else
+        # notices, because browsers still load the Rybbit script.
+        expr: (max(up{job="kubernetes-pods", namespace="rybbit", app="event-pipeline"}) or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event pipeline (Vector) in rybbit has been unreachable for 10m: SDK product events are not being accepted"
+      - alert: EventPipelineDeliveryErrors
+        # A sink that fails a request drops it (Rybbit answers 4xx to a
+        # payload it rejects). events_raw keeps the event when only Rybbit
+        # fails, so a gap can be replayed (runbook, "Replay events").
+        expr: sum by (component_id) (increase(vector_component_errors_total{namespace="rybbit", component_id=~"rybbit_track|rybbit_identify|raw_events"}[30m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Event pipeline sink {{ $labels.component_id }} failed requests in the last 30m"
+      - alert: NetsecVectorDown
+        # The netsec Vector (stacks/netsec, docs/runbooks/network-ids.md).
+        # While it is down, NetFlow records and Suricata events are lost:
+        # the goflow2 sidecar drops when its buffer fills.
+        expr: (max(up{job="kubernetes-pods", namespace="netsec", app="netsec-vector"}) or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "netsec Vector has been unreachable for 10m: network IDS data is not reaching ClickHouse"
+      - alert: NetsecSinkErrors
+        expr: sum by (component_id) (increase(vector_component_errors_total{namespace="netsec", component_id=~"flows_ch|eve_ch"}[30m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "netsec Vector sink {{ $labels.component_id }} failed ClickHouse writes in the last 30m"
+      - alert: NetsecFlowsStale
+        # OPNsense exports ~100 flows/s, so 30 minutes with no row written to
+        # netsec.flows means goflow2, its sidecar or the sink is stuck.
+        expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="flows_ch"}[30m])) or on() vector(0)) == 0
+        for: 5m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No NetFlow rows written to netsec.flows for 30m"
+      - alert: NetsecHaproxyStale
+        # HAProxy on OPNsense logs every connection to the mail ports, about
+        # 150-240 an hour on 2026-11-11, and the mailserver's own health probes
+        # keep it above zero. An hour with no row written to netsec.haproxy
+        # means the log-format, syslog-ng's netsec-haproxy.conf or the sink is
+        # stuck (docs/runbooks/network-ids.md).
+        expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="haproxy_ch"}[1h])) or on() vector(0)) == 0
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No HAProxy mail connections written to netsec.haproxy for 1h"
+      - alert: NetsecTechnitiumStale
+        # netsec-technitium (stacks/netsec) copies Technitium's Postgres query
+        # log every 6 hours (every 15 minutes until 2026-12-27) and pushes the
+        # newest copied row's time. Technitium logs thousands of lookups an
+        # hour, so 13 hours without a newer row (two missed runs) means the
+        # job, Postgres logging or ClickHouse is stuck. Postgres keeps one day
+        # (maxLogDays=1), so rows start to be lost about 11 hours after this
+        # fires (docs/runbooks/network-ids.md, "Technitium query log").
+        expr: (time() - max(netsec_technitium_newest_row_timestamp)) > 46800 or absent(netsec_technitium_newest_row_timestamp)
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No new Technitium lookups copied to netsec.technitium for 13h; Postgres keeps them one day"
+      - alert: NetsecAlertsStale
+        # netsec-alerts, the `alerts` container of the netsec-agh Deployment
+        # (stacks/netsec, a CronJob until 2026-12-27), posts home-host
+        # Suricata malware and C2 hits to Alertmanager every 15 minutes and
+        # pushes this timestamp after each successful run. 45 minutes is
+        # three missed runs: the security path that reports an infected home
+        # host is down (ClickHouse, the netsec_alerts login or the container).
+        expr: (time() - netsec_alerts_last_success_timestamp{job="netsec-alerts"}) > 2700 or absent(netsec_alerts_last_success_timestamp{job="netsec-alerts"})
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "netsec-alerts has not finished a run for 45m: home-host malware and C2 hits are not reaching Slack. kubectl -n netsec logs deploy/netsec-agh -c alerts"
+      - alert: NetsecAghStale
+        # netsec-agh (stacks/netsec) copies the Sofia Flint's AdGuard Home
+        # query log into netsec.technitium every minute; AGH answers the
+        # household since 2026-12-26 and keeps its log in memory only. The
+        # quietest 15 minutes of household lookups in 7 days of Dec 2026 held
+        # 204 at the 1st percentile, so 15 minutes without a newer row while
+        # AGH is on, or 15 minutes without a finished run, means the
+        # collector, its SSH login to the Flint, AGH or ClickHouse is stuck,
+        # and lookups are being lost from AGH's ring
+        # (docs/runbooks/network-ids.md, "AdGuard Home query log").
+        expr: |
+          ((time() - max(netsec_agh_newest_row_timestamp)) > 900 and on() max(netsec_agh_enabled) == 1)
+          or (time() - max(netsec_agh_pull_last_success_timestamp)) > 900
+          or absent(netsec_agh_pull_last_success_timestamp)
+        for: 10m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No new Sofia household lookups copied from AdGuard Home to netsec for 15m"
+      - alert: NetsecAghEntriesLost
+        # netsec-agh found AdGuard Home's in-memory ring already past the
+        # last stored lookup: entries were lost because the ring
+        # (querylog size_memory) holds less than a minute or two of
+        # lookups, or AGH restarted. Gaps from before the collector's own
+        # start are not counted.
+        expr: increase(netsec_agh_gaps_total[1h]) > 0
+        labels:
+          severity: info
+          lane: security
+        annotations:
+          summary: "AdGuard Home's query log dropped Sofia lookups before netsec-agh read them; raise querylog size_memory on the Flint"
+      - alert: NetsecLondonStale
+        # london-netify on the London Flint posts connections, per-app bytes
+        # and DNS lookups (hundreds a minute each). 30 minutes with no row
+        # written for one of them means its shipper, netifyd or the Vector
+        # source is stuck (docs/runbooks/network-ids.md, "London DPI").
+        # A tunnel outage has its own alert, LondonTunnelDown.
+        expr: |
+          (
+            sum by (component_id) (increase(vector_component_sent_events_total{namespace="netsec", component_id=~"london_(flows|apps|dns)_ch"}[30m])) == 0
+            or (count(vector_component_sent_events_total{namespace="netsec", component_id=~"london_(flows|apps|dns)_ch"}) or on() vector(0)) < 3
+          ) unless on() (probe_success{job="london-flint-icmp"} == 0)
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No London {{ $labels.component_id }} rows written to netsec for 30m"
+      - alert: NetsecEveStale
+        # Suricata's eve-meta.json carries every DNS response crossing VLAN 10
+        # and 20, so 30 minutes with no row written to netsec.eve means
+        # Suricata, syslog-ng's tail on OPNsense (netsec-eve.conf) or the sink
+        # is stuck (docs/runbooks/network-ids.md).
+        expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="eve_ch"}[30m])) or on() vector(0)) == 0
+        for: 5m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No Suricata events written to netsec.eve for 30m"
+      - alert: NetsecDnsStale
+        # Pods resolve external names all the time (~67 queries/s cluster
+        # wide, a share of them outside cluster.local), so 30 minutes with no
+        # row in netsec.dns_queries means node-local-dns lost its log line
+        # (stacks/nodelocal-dns), the Alloy route or the sink is stuck.
+        expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="dns_ch"}[30m])) or on() vector(0)) == 0
+        for: 5m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No pod DNS queries written to netsec.dns_queries for 30m"
+      - alert: NetsecTetragonStale
+        # Pods start processes and reach the internet every minute, so 30
+        # minutes with no row in netsec.tetragon means Tetragon, its
+        # export-stdout sidecar, the Alloy route or the sink is stuck
+        # (stacks/tetragon, docs/runbooks/network-ids.md "Tetragon").
+        expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="tetragon_ch"}[30m])) or on() vector(0)) == 0
+        for: 5m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "No Tetragon events written to netsec.tetragon for 30m"
+      - alert: TetragonNotReady
+        # A node without a ready Tetragon agent records nothing. Agents on an
+        # Opportunistic worker do not count (record
+        # opportunistic_node:daemonset_pods_not_ready:count), same as
+        # DaemonSetMissingPods.
+        expr: |
+          (
+            kube_daemonset_status_desired_number_scheduled{namespace="tetragon", daemonset="tetragon"}
+            - on(namespace, daemonset) kube_daemonset_status_number_ready{namespace="tetragon", daemonset="tetragon"}
+            - on(namespace, daemonset) (
+                opportunistic_node:daemonset_pods_not_ready:count{namespace="tetragon", daemonset="tetragon"}
+                or on(namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{namespace="tetragon", daemonset="tetragon"} * 0)
+              )
+          ) > 0
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "Tetragon has fewer ready agents than nodes scheduled for 15m"
+      - alert: SuricataCaptureMetricsMissing
+        # netsec-suricata-metrics (cron on OPNsense, tasks/opnsense/suricata.yml)
+        # writes the capture counters below; without them SuricataCaptureDrops
+        # cannot fire.
+        expr: absent(netsec_suricata_capture_kernel_packets_total{job="opnsense-node"})
+        for: 30m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "OPNsense stopped reporting Suricata capture metrics for 30m"
+      - alert: SuricataCaptureDrops
+        # Suricata on OPNsense (IDS, VLAN 10 + 20) missed more than 1% of the
+        # packets it should have inspected over the last hour: blind spots, not
+        # dropped traffic. Counters come from netsec-suricata-metrics (cron on
+        # OPNsense, stats.log every 5 minutes). Before the 32 MB capture buffer
+        # and stream bypass (2026-11-11) bursts of video reached 26%.
+        # Runbook: docs/runbooks/opnsense.md, "Suricata tuning".
+        expr: (sum(increase(netsec_suricata_capture_kernel_drops_total{job="opnsense-node"}[1h])) / sum(increase(netsec_suricata_capture_kernel_packets_total{job="opnsense-node"}[1h]))) > 0.01
+        for: 15m
+        labels:
+          severity: warning
+          lane: security
+        annotations:
+          summary: "Suricata on OPNsense missed {{ $value | humanizePercentage }} of packets over the last hour"
+          description: "Capture buffer overflow or CPU saturation; see docs/runbooks/opnsense.md, Suricata tuning."
+      - alert: OPNsenseMemoryLow
+        # The edge firewall VM has 8 GB and a 2 GB swap file (tasks/opnsense/
+        # swap.yml, 2026-11-11). Suricata holds about 3.8 GB and a rule reload
+        # briefly needs about 1 GB more. Free + inactive + cache is what the
+        # FreeBSD kernel can hand out without swapping; under 512 MiB for 10m
+        # means swap is carrying the box. Runbook: docs/runbooks/opnsense.md.
+        expr: sum(node_memory_free_bytes{job="opnsense-node"} + node_memory_inactive_bytes{job="opnsense-node"} + node_memory_cache_bytes{job="opnsense-node"}) < 512 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OPNsense has {{ $value | humanize1024 }}B of memory left without swapping"
+          description: "Check Suricata's size (top -o res on the firewall) and the ruleset count; see docs/runbooks/opnsense.md, Suricata tuning."
+      - alert: OPNsenseSwapHeavy
+        # FreeBSD moves idle pages (Suricata's, up for weeks) to swap and
+        # keeps them there until they are touched again, so swap in use only
+        # climbs. That is not pressure; reading swap back is. Over 14 days to
+        # 2026-12-15 the hourly peak was under 300 KiB/s except on 12-08, when
+        # the 2 GB file was full (3.7 MiB/s).
+        expr: max(rate(node_memory_swap_in_bytes_total{job="opnsense-node"}[10m])) > 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OPNsense reads {{ $value | humanize1024 }}B/s back from swap"
+          description: "The firewall's working set no longer fits in its 8 GB: check Suricata and tailscaled resident sizes (top -o res); see docs/runbooks/opnsense.md."
+      - alert: OPNsenseSwapNearlyFull
+        expr: max(node_memory_swap_used_bytes{job="opnsense-node"} / node_memory_swap_size_bytes{job="opnsense-node"}) > 0.75
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OPNsense swap is {{ $value | humanizePercentage }} full"
+          description: "Swap fills with idle pages over weeks; restarting Suricata empties it. See docs/runbooks/opnsense.md."
+      - alert: LangfuseDown
+        # The Session viewer (stacks/langfuse, ADR-0057, spec 006
+        # ops.monitored): web, worker and its Valkey must each have a ready
+        # replica. While it is down, sessions still end normally and stay
+        # in the Session store; the backfill can load the missing ones.
+        expr: (count(kube_deployment_status_replicas_available{namespace="langfuse", deployment=~"langfuse-web|langfuse-worker|langfuse-valkey"} >= 1) or on() vector(0)) < 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Langfuse (Session viewer) has had a deployment without a ready replica for 15m"
+          description: "Check `kubectl -n langfuse get pods` and the web logs; its stores are the claude-sessions ClickHouse, the shared Postgres and the langfuse Garage bucket."
+      - alert: ClaudeSessionsDBDown
+        # The claude-sessions ClickHouse (ADR-0039). While it is down the
+        # devvm ingest timer fails and keeps its offsets, so nothing is
+        # lost; ClaudeSessionsIngestStale fires after 3 h as well.
+        expr: (max(up{job="kubernetes-pods", namespace="claude-sessions", app="clickhouse"}) or on() vector(0)) < 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude session store (ClickHouse) has been unreachable for 10m"
+      - alert: ClaudeSessionsIngestStale
+        # Written by `homelab claude-sessions ingest` (claude-sessions-ingest.timer,
+        # hourly) to the devvm node_exporter textfile. The timestamp only
+        # moves on a run with no database error. 2.5 h lets one hourly run
+        # fail without firing; two in a row fire. Local transcripts are kept
+        # 180 days, so a long gap still loses nothing once it is fixed.
+        expr: |
+          (time() - max(claude_sessions_ingest_last_success_timestamp_seconds{job="devvm"})) > 9000
+          or absent(claude_sessions_ingest_last_success_timestamp_seconds{job="devvm"})
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude session ingest on the devvm has not succeeded for over 2.5 hours"
+          description: "Check `journalctl -u claude-sessions-ingest` on the devvm and the claude-sessions ClickHouse. Offsets are kept, so the next good run catches up."
+      - alert: ClaudeSessionsUserWaitingForRestore
+        # The same textfile. On a rebuilt devvm the ingest skips a user
+        # until t3-provision-users' `restore --rebuild` has put their
+        # stored ~/.claude back (claude_sessions_rebuild.go). A user stuck
+        # here has new sessions that never reach the store and would be
+        # lost at the next rebuild.
+        expr: max(claude_sessions_ingest_users_waiting_for_restore{job="devvm"}) > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} devvm user(s) wait for their agent state restore, so their sessions are not stored"
+          description: "Check `journalctl -u t3-provision-users | grep 'restore'` on the devvm. Runbook: docs/runbooks/restore-claude-sessions.md."
+      - alert: ClaudeSessionsMCPSecretsUncaptured
+        # The same textfile. MCP server secrets (headers, env keys, the
+        # ha URL path) are kept in Vault only by a manual `mcp-secrets
+        # capture`; the ingest compares the live entries with the digests
+        # that capture recorded. A count here is a secret a rebuild would
+        # lose or put back stale.
+        expr: max(claude_sessions_ingest_mcp_entries_uncaptured{job="devvm"}) > 0
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} devvm MCP server entries hold secrets not captured to Vault"
+          description: "`journalctl -u claude-sessions-ingest | grep WARN` on the devvm names the user and entries; run `homelab claude-sessions mcp-secrets capture --user <user>` (docs/runbooks/devvm-credentials.md, MCP server secrets)."
+      - alert: ClaudeSessionsMCPSecretsUnfilled
+        # The same textfile. The other half: entries the capture record
+        # names that the live files lack or hold redacted. After a
+        # rebuild that is a fill that never ran (no admin provisioning
+        # pass) or could not put an entry back, so those MCP servers
+        # stay broken; on the live box, a server dropped since capture.
+        expr: max(claude_sessions_ingest_mcp_entries_unfilled{job="devvm"}) > 0
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} captured devvm MCP server entries are missing their secrets"
+          description: "`journalctl -u claude-sessions-ingest | grep WARN` on the devvm names the user and entries. After a rebuild run `homelab claude-sessions mcp-secrets fill --user <user>` with an admin token, or add the entry back by hand; if it was removed on purpose, run `mcp-secrets capture --user <user>` (docs/runbooks/devvm-credentials.md, MCP server secrets)."
+      - alert: MailServerDown
+        expr: (kube_deployment_status_replicas_available{namespace="mailserver", deployment="mailserver"} or on() vector(0)) < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mail server has no available replicas - mail may not be received"
+      # Note: no BankSyncFailing alert — GoCardless enforces per-account
+      # PSD2 quotas (4 successful pulls per account per 24h). Manual UI
+      # syncs consume the same quota, so the nightly cron routinely hits
+      # rate-limits without any real outage. Alert only on staleness.
+      - alert: BankSyncStale
+        expr: (time() - bank_sync_last_success_timestamp) > 172800
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank sync (instance {{ $labels.instance }}): NO account has synced in over 48h. Likely a real outage — check CronJob, http-api logs, and GoCardless re-auth."
+      - alert: BankSyncAccountStale
+        expr: (time() - bank_sync_account_last_success_timestamp) > 259200
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank sync (instance {{ $labels.instance }}): account {{ $labels.account }} has not synced in over 72h. GoCardless requisition may have expired — re-link in Settings → Bank Sync."
+      # Both alerts above only detect ABSENCE of syncing. From 2024-12 to
+      # 2026-08-16 the bank sync ran nightly, returned HTTP 200 for every
+      # account, and kept these two green while re-importing the same
+      # transactions every night (a rule with a `set account` action moved
+      # each imported row out of the account being synced, and Actual's
+      # dedupe is scoped to that account). ~93% of rows created per run were
+      # duplicates. These two alert on the CORRECTNESS of the import instead.
+      # `delta`, not `increase`: this is a Pushgateway gauge that DROPS when
+      # duplicates are cleaned up, and increase() reads a drop as a counter
+      # reset and extrapolates — firing precisely when a cleanup succeeds.
+      - alert: BankSyncDuplicateImports
+        expr: delta(bank_sync_excess_imported_rows[25h]) > 20
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank sync (instance {{ $labels.instance }}): duplicate transaction rows grew by more than 20 in 24h. A rule with a `set account` action breaks import dedupe — see docs/runbooks/actualbudget-bank-sync.md."
+      - alert: BankSyncDupCheckFailing
+        expr: bank_sync_dupcheck_success == 0
+        for: 26h
+        labels:
+          severity: info
+        annotations:
+          summary: "Bank sync (instance {{ $labels.instance }}): the duplicate-import check did not complete. The run-query endpoint is experimental upstream and may have changed. NOTE this cannot fire when the job dies before pushing at all — BankSyncStale covers that case."
+      # The nightly run takes 30-95s. A run that takes minutes means the
+      # http-api is on the slow downloadBudget path (see the CronJob comment
+      # in stacks/actualbudget/factory/main.tf). Before 2026-08-16 neither
+      # curl had a timeout and a wedged run sat Running until the next day's
+      # schedule replaced it, silently losing a day's sync while the
+      # pushgateway still showed the previous run's success.
+      # A PSD2 consent lasts 90 days and renewing one needs the account
+      # holder's own bank MFA, so this is the one bank-sync alert that has to
+      # arrive BEFORE the failure. On 2026-07-18..07-24 anca's consents expired
+      # and the nightly job wrote nothing for seven nights; BankSyncStale
+      # reported it 48h in and nothing had warned. 14 days covers two weekends,
+      # which is what re-authorising three banks by phone realistically needs.
+      # Since 2026-12-11 new links get 730-day consents, and the
+      # bank-reconfirm-<user> CronJob renews them every 90 days from 14 days
+      # out (series with action="reconfirm"). Those alert at 10 days, so this
+      # fires only after four nights of failed reconfirmation.
+      - alert: BankSyncConsentExpiring
+        expr: |
+          (
+            (bank_sync_consent_expiry_timestamp{action!="reconfirm"} - time()) < 1209600
+            or
+            (bank_sync_consent_expiry_timestamp{action="reconfirm"} - time()) < 864000
+          ) > 0
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} consent expires in {{ $value | humanizeDuration }}. {{ if eq $labels.action \"reconfirm\" }}The bank-reconfirm CronJob did not reconfirm it: read its last job log, which holds the reconfirmation link to open by hand (docs/runbooks/actualbudget-bank-sync.md).{{ else }}Re-authorise in Actual: Settings -> Bank Sync -> the account -> re-link, which needs the account holder's bank login and MFA.{{ end }}"
+      # Separate from the warning because the remedy is the same but the state is
+      # not: past expiry the nightly import returns ITEM_ERROR and no transaction
+      # arrives at all, so this is the one that should wake somebody.
+      - alert: BankSyncConsentExpired
+        expr: (bank_sync_consent_expiry_timestamp - time()) <= 0
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} consent HAS EXPIRED. Imports for its accounts are dead until {{ if eq $labels.action \"reconfirm\" }}it is reconfirmed, possible for 14 days after the deadline: open the link from the last bank-reconfirm job log (docs/runbooks/actualbudget-bank-sync.md).{{ else }}it is re-authorised by hand in Actual.{{ end }}"
+      # The check needs a GoCardless API credential that lives in each Actual
+      # server's own account.sqlite and is copied into secret/actualbudget.
+      # Rotating it in the web UI without updating Vault lands here rather than
+      # silently leaving the two alerts above with no series to evaluate.
+      # bank-reconfirm-<user> could not finish: GoCardless refused, or the
+      # reconfirmation page changed and the button press did not register.
+      # The job log holds the page text and a link to open by hand.
+      - alert: BankReconfirmFailing
+        expr: bank_reconfirm_success == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank consent reconfirmation ({{ $labels.job }}) failed. Read the last job log in namespace actualbudget; docs/runbooks/actualbudget-bank-sync.md, Consent reconfirmation."
+      # Every bank link made after the actual-server start-up patch went live
+      # should carry the reconfirmation flag. One without it means an
+      # actual-server upgrade moved the patch anchors.
+      - alert: BankSyncConsentNotReconfirmable
+        expr: bank_sync_consent_not_reconfirmable == 1
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} was linked with a 90-day consent. The actual-server start-up patch did not apply; check the server log for 'reconfirmation patch' and stacks/actualbudget/factory/reconfirm/patch-actual.sh."
+      - alert: BankSyncConsentCheckFailing
+        expr: bank_sync_consent_check_success == 0
+        for: 26h
+        labels:
+          severity: info
+        annotations:
+          summary: "Bank sync ({{ $labels.instance }}): the GoCardless consent-expiry check did not complete, so consent expiry is currently unmonitored for this instance. Usually a stale gocardless_secret_id/_key in secret/actualbudget."
+      - alert: BankSyncSlow
+        expr: bank_sync_duration_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bank sync (instance {{ $labels.instance }}) took {{ $value }}s (normal is 30-95s). Check the http-api for the slow budget-download path."
+      - alert: EmailRoundtripFailing
+        # The probe runs hourly (:53) since 2026-12-27. 65m needs the next
+        # run to fail too: two failed round trips in a row.
+        expr: email_roundtrip_success{job="email-roundtrip-monitor"} == 0
+        for: 65m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email round-trip probe failing. Check MX DNS, Postfix, Mailgun API, and IMAP."
+      - alert: EmailRoundtripStale
+        expr: (time() - email_roundtrip_last_success_timestamp{job="email-roundtrip-monitor"}) > 7200
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email round-trip probe (hourly) has not succeeded in >2 h"
+      - alert: EmailRoundtripNeverRun
+        expr: absent(email_roundtrip_success{job="email-roundtrip-monitor"})
+        for: 60m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Email round-trip monitor never reported - check CronJob in mailserver namespace"
+      - alert: ShareLinkGeoStale
+        # Daily job; >49h without success = two missed runs. Counters
+        # (Loki recording rules) are unaffected — only the geo/unique-IP
+        # gauges freeze at their last values while this fires.
+        expr: (time() - share_link_geo_last_success_timestamp) > 176400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "share-link-geo CronJob (monitoring ns) hasn't succeeded in >49h — geo/unique-IP share-link gauges are stale"
+      - alert: T3ProbeLegDown
+        expr: t3probe_connected{job="t3-probe"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A t3 path-probe leg has been down >5m (leg label says which)"
+          description: "cloudflare-only = Cloudflare/WAN segment; cloudflare+internal = Traefik/dispatch/devvm; t3serve = the serve process. See docs/runbooks/t3-drop-attribution.md."
+      - alert: T3ProbeDropBurst
+        expr: increase(t3probe_disconnects_total{job="t3-probe"}[15m]) > 6
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A t3 path-probe leg is dropping repeatedly (>6 in 15m; see leg/reason labels)"
+          description: "Users on the same segment are seeing 'disconnected, reconnecting' at this rate. Compare legs to attribute; correlate with devvm node_pressure_* metrics."
+      # Rewired 2026-08-16 from the viktorbarzin-apex-probe CronJob's pushed gauge
+      # to a blackbox dns_apex scrape. probe_success is 0 when Technitium answers
+      # with anything other than the live Traefik LB IP, AND when it fails to
+      # answer at all — both are the same emergency from a caller's point of view.
+      # The former ProbeStale / ProbeNeverRun pair are gone: a scrape target that
+      # stops reporting shows up as `up == 0` below rather than as a stale push.
+      - alert: ViktorBarzinApexDrift
+        expr: probe_success{job="apex-dns"} == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "viktorbarzin.me apex is not resolving to 10.0.20.203 via Technitium"
+          description: "Technitium serves the split-horizon apex that ~80 *.viktorbarzin.me CNAMEs resolve through. If it is wrong or unanswered, every internal service (auth, vault, immich, ha-sofia, ...) breaks and fresh image pulls degrade to the public hairpin. Check the Technitium primary zone A record, and that Traefik's LB IP is still 10.0.20.203 — if the LB moved, update the dns_apex module regexp too."
+      - alert: ViktorBarzinApexProbeDown
+        expr: up{job="apex-dns"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "apex DNS canary is not being scraped"
+          description: "blackbox-exporter is not answering the apex-dns probe, so apex drift would now go undetected. Check the blackbox-exporter deployment in the monitoring namespace."
+      - alert: ClaudeOAuthTokenExpiringSoon
+        expr: (claude_oauth_token_expiry_timestamp{job="claude-oauth-expiry-monitor"} - time()) < (30 * 86400)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude OAuth token {{ $labels.path }} expires in <30 days"
+          description: "Run `claude setup-token` to mint a new 1-year token and update the corresponding Vault path + mint_epoch in stacks/claude-agent-service/main.tf."
+      - alert: ClaudeOAuthTokenCritical
+        expr: (claude_oauth_token_expiry_timestamp{job="claude-oauth-expiry-monitor"} - time()) < (7 * 86400)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Claude OAuth token {{ $labels.path }} expires in <7 days — rotate NOW"
+          description: "The long-lived CLAUDE_CODE_OAUTH_TOKEN is within 1 week of expiry. Automated upgrades will break when it expires. Harvest via `claude setup-token` and update Vault + TF."
+      - alert: ClaudeOAuthTokenMonitorStale
+        expr: (time() - claude_oauth_expiry_monitor_last_push_timestamp) > (48 * 3600)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude OAuth expiry monitor hasn't pushed in >48h"
+          description: "CronJob claude-oauth-expiry-monitor in claude-agent ns isn't running. Check `kubectl -n claude-agent get cronjob claude-oauth-expiry-monitor`."
+      - alert: ClaudeOAuthTokenMonitorNeverRun
+        expr: absent(claude_oauth_expiry_monitor_last_push_timestamp)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude OAuth expiry monitor has never pushed — CronJob not running"
+          description: "Expected `claude_oauth_expiry_monitor_last_push_timestamp` to appear once the CronJob runs. Check the CronJob in claude-agent namespace."
+      # Down = unavailable while the deployment WANTS replicas (spec > 0).
+      # spec=0 is deliberate parking (hackmd is hand-parked 2026-07-12;
+      # privatebin is sablier-enrolled and parks by design, ADR-0022) —
+      # not an outage. Sablier-enrolled apps are additionally excluded
+      # entirely: their woke-but-broken signal is SablierWakeFailed.
+      - alert: HackmdDown
+        expr: |
+          (kube_deployment_status_replicas_available{namespace="hackmd"} < 1)
+          and on(namespace, deployment) (kube_deployment_spec_replicas > 0)
+          unless on(namespace, deployment) (kube_deployment_labels{label_sablier_enable="true"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Hackmd has no available replicas (and is not parked)"
+      - alert: PrivatebinDown
+        expr: |
+          (kube_deployment_status_replicas_available{namespace="privatebin"} < 1)
+          and on(namespace, deployment) (kube_deployment_spec_replicas > 0)
+          unless on(namespace, deployment) (kube_deployment_labels{label_sablier_enable="true"} == 1)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Privatebin has no available replicas (and is not parked/enrolled)"
+      # The gauges below are pushed by the hourly CronJob
+      # ingestion-freshness-monitor (stacks/dawarich/main.tf), so they lag
+      # the database by up to 1 h. It ran daily until 2026-12-17, which let
+      # a 24 h stale snapshot fire this alert after uploads had resumed.
+      - alert: DawarichIngestionStale
+        expr: (time() - dawarich_last_point_ingested_timestamp{user="viktor"}) > 172800
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich: no points from viktor in >2 days"
+          description: "Viktor's phone (Overland, tracker iphone-15pro) likely stopped sending location points. Open the app, verify it's running, and check Location Services is Always and Background App Refresh is on. Server-side is usually healthy when this alert fires; the issue is client-side."
+      - alert: DawarichIngestionMonitorStale
+        expr: (time() - dawarich_ingestion_monitor_last_push_timestamp{user="viktor"}) > 129600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich ingestion freshness monitor (hourly) hasn't pushed in >36h"
+          description: "CronJob ingestion-freshness-monitor in dawarich ns isn't running or failing. Check `kubectl -n dawarich get cronjob ingestion-freshness-monitor` and recent Job logs."
+      - alert: DawarichIngestionMonitorNeverRun
+        expr: absent(dawarich_ingestion_monitor_last_push_timestamp{user="viktor"})
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich ingestion freshness monitor has never pushed"
+          description: "Expected `dawarich_ingestion_monitor_last_push_timestamp` to appear once the hourly CronJob runs. Check the CronJob in dawarich namespace."
+      # Camera import (stacks/camera-import): the uploader container pushes
+      # these gauges every 30 s round. A photo the camera has sent sits in
+      # the inbox until Immich takes it, and the camera already shows it as
+      # sent, so a stuck inbox is a silent gap in the library.
+      - alert: CameraImportStuck
+        expr: camera_import_oldest_waiting_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Camera import: {{ $value | humanizeDuration }} since the oldest photo reached the inbox, still not in Immich"
+          description: "Photos from the Z5 II reached the SFTP inbox but the Immich CLI has not taken them. `kubectl -n camera-import logs deploy/camera-import -c uploader` shows the CLI's reason per file. Runbook: docs/runbooks/camera-import.md."
+      - alert: CameraImportUploaderStale
+        expr: (time() - camera_import_last_run_timestamp) > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Camera import uploader has not reported for 30m"
+          description: "The uploader loop in camera-import pushes every 30 s. Check `kubectl -n camera-import get pods` and the uploader container's logs. Runbook: docs/runbooks/camera-import.md."
+      # Dawarich Sidekiq, from the yabeda exporter enabled 2026-09-04
+      # (code-1q5). Metric names below were read off the live endpoint, not
+      # the yabeda-sidekiq README — note `sidekiq_queue_latency` carries no
+      # _seconds suffix while `sidekiq_job_runtime_seconds` does.
+      # Sidekiq is what turns raw points into tracks, stats and digests, so
+      # when it stops the map keeps accepting writes and quietly stops
+      # updating. That is the failure code-459 hit.
+      - alert: DawarichSidekiqDown
+        # The exporter thread lives inside the Sidekiq server process, so a
+        # failed scrape means that process is not serving. `absent` covers
+        # the case where the target disappears from discovery entirely.
+        expr: |
+          up{job="dawarich-sidekiq-metrics"} == 0
+          or absent(up{job="dawarich-sidekiq-metrics"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich Sidekiq metrics endpoint unreachable for 15m"
+          description: "The exporter runs inside the Sidekiq server process, so this usually means Sidekiq is down or wedged, and imports, track building and stats have stopped. `kubectl -n dawarich get pods` then `kubectl -n dawarich logs deploy/dawarich -c dawarich-sidekiq`. Sidekiq is the container with the 4Gi limit that the hourly stats job has outgrown before."
+      - alert: DawarichSidekiqQueueLatencyHigh
+        # sidekiq_queue_latency is the age of the oldest job still queued.
+        # Every queue sat at 0 when this was written, with concurrency 2.
+        expr: max by (queue) (sidekiq_queue_latency) > 1800
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich Sidekiq queue {{ $labels.queue }} backed up {{ $value | printf \"%.0f\" }}s"
+          description: "The oldest job in {{ $labels.queue }} has been waiting over 30 minutes for 15 minutes running. A large import can do this legitimately. If nothing is importing, check whether Sidekiq is alive and whether reverse_geocoding is throttled to one worker (config/initializers/sidekiq.rb limits it when Photon points at komoot.io)."
+      - alert: DawarichSidekiqDeadGrowing
+        # The dead set already held 667 jobs when this alert was written, so
+        # an absolute threshold says nothing. Sidekiq keeps dead jobs for
+        # six months by default, which puts the accumulated background rate
+        # near four a day. Ten in an hour is a burst, not the background.
+        expr: delta(sidekiq_jobs_dead_count[1h]) > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich Sidekiq dead set grew by {{ $value | printf \"%.0f\" }} in an hour"
+          description: "Jobs are exhausting their retries. Open the Sidekiq dead set and read the backtrace on the newest entries. A burst usually means one repeating input the worker cannot handle, not a general outage."
+      - alert: DawarichSidekiqFailureRateHigh
+        # Volume floor so a single failure in a quiet hour cannot page. Both
+        # counters are per-process and reset when the container restarts,
+        # which increase() already accounts for.
+        expr: |
+          (
+            sum(increase(sidekiq_jobs_failed_total[15m]))
+            /
+            sum(increase(sidekiq_jobs_executed_total[15m]))
+          ) > 0.2
+          and
+          sum(increase(sidekiq_jobs_executed_total[15m])) >= 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dawarich Sidekiq failing {{ $value | humanizePercentage }} of jobs"
+          description: "Over a fifth of executed jobs raised in the last 15 minutes, across at least five jobs. `kubectl -n dawarich logs deploy/dawarich -c dawarich-sidekiq` and look for a repeating exception class. Check the database and Redis are reachable before blaming the worker."

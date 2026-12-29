@@ -391,7 +391,7 @@ resource "kubernetes_cron_job_v1" "immich_thumbnail_reconcile" {
 #
 # Window: created more than 15 minutes ago (a healthy upload takes ~2-3 s) and
 # less than 6 hours ago. Alert rules: ImmichThumbnailsLagging and
-# ImmichThumbnailFreshnessStale in monitoring's prometheus_chart_values.tpl.
+# ImmichThumbnailFreshnessStale in monitoring's alert_rules/immich-smart-search.yaml.
 #
 # The job also reads the depth of the three queues an upload passes through.
 # The alert needs both: uploads without a thumbnail AND jobs still queued. A
@@ -413,7 +413,7 @@ resource "kubernetes_cron_job_v1" "immich_thumbnail_freshness" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "*/20 * * * *"
+    schedule                      = "37 * * * *" # hourly since 2026-12-27 (was */20; R730 disk-operations plan)
     starting_deadline_seconds     = 300
     job_template {
       metadata {}

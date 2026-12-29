@@ -27,6 +27,9 @@ PROJECT="${T3_ESCALATE_PROJECT:-$HOME/code/infra}"
 WEB="${T3_ESCALATE_WEB:-https://t3.viktorbarzin.me}"
 ENV_ID_FILE="${T3_ESCALATE_ENV_ID_FILE:-$HOME/.t3/userdata/environment-id}"
 MAX_BYTES=65536
+# The user's own t3 CLI (`t3 install`). A forced command's PATH does not
+# include ~/.local/bin; appended, so a t3 earlier on PATH (the tests' stub) wins.
+PATH="$PATH:$HOME/.local/bin"
 
 answer() { # <exit code> <error message>
   jq -cn --arg e "$2" '{error: $e}'

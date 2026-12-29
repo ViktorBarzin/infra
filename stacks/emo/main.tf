@@ -11,10 +11,17 @@
 # namespace, the same pattern as stacks/novelapp.
 #
 # No limits, by Viktor's choice: both opt-out labels below stop Kyverno from
-# generating the tier quota and the tier LimitRange. Tier 4-aux gives his
-# pods the lowest priority, so they are evicted first under node pressure.
-# A GPU pod should still declare viktorbarzin.me/gpumem
-# (docs/adr/0016-gpu-vram-extended-resource-budget.md).
+# generating the tier quota and the tier LimitRange. The 3-nice-to-have
+# restart group gives his pods the nice-to-have class, so they are evicted
+# first under node pressure.
+#
+# GPU jobs (infra#287, Viktor 2026-12-27: "He should be allowed to use the
+# gpu"): emo runs GPU Jobs here himself. Kyverno makes a GPU pod declare
+# viktorbarzin.me/gpumem (docs/adr/0016-gpu-vram-extended-resource-budget.md)
+# and gives it nice-to-have-gpu, which outranks only nice-to-have pods. The
+# quota below keeps his pods at those two classes, so they share the card
+# without evicting frigate, immich, llama-swap or the tv Transcoder.
+# How to run one: docs/agents/contributor-onboarding.md, "GPU jobs".
 
 resource "kubernetes_namespace" "emo" {
   metadata {
@@ -24,6 +31,7 @@ resource "kubernetes_namespace" "emo" {
       tier                                    = local.tiers.aux
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -52,5 +60,38 @@ resource "kubernetes_role_binding" "emo_owner" {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Group"
     name      = "agent:kubernetes-namespace-owner-emo"
+  }
+  # emo's headless kubectl identity: the provisioner installs this SA's token
+  # as his default context (stacks/chrome-service/rbac.tf). Without it his
+  # agent can only use oidc@homelab, which needs a browser sign-in and hangs
+  # in an agent session.
+  subject {
+    kind      = "ServiceAccount"
+    name      = "emo-browser"
+    namespace = "chrome-service"
+  }
+}
+
+# Pods here run only at nice-to-have (Kyverno's class for this namespace's
+# restart group) or nice-to-have-gpu (what Kyverno gives a GPU pod here). Any
+# other PriorityClass would let a pod here evict the other GPU tenants or the
+# node's workloads, so it is refused at admission. A pod with no class also matches, which only happens if Kyverno
+# is down. The admin role cannot edit ResourceQuotas, so this holds.
+resource "kubernetes_resource_quota_v1" "priority_classes" {
+  metadata {
+    name      = "priority-classes"
+    namespace = kubernetes_namespace.emo.metadata[0].name
+  }
+  spec {
+    hard = {
+      pods = "0"
+    }
+    scope_selector {
+      match_expression {
+        scope_name = "PriorityClass"
+        operator   = "NotIn"
+        values     = ["nice-to-have", "nice-to-have-gpu"]
+      }
+    }
   }
 }

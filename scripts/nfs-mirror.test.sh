@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for scripts/nfs-mirror.sh's offsite manifest. Local directories stand
+# Tests for scripts/nfs-mirror.sh's sync manifest. Local directories stand
 # in for /srv/nfs (SRC), /mnt/backup (DST) and the Synology (SYN). After each
 # mirror run the test copies DST to SYN the way offsite-sync-backup Step 1's
 # incremental pass does (rsync -rltH --files-from=<manifest>) and checks that
@@ -38,8 +38,13 @@ run_mirror() { # -> rc of nfs-mirror; its log is in $WORK/log
     export PATH="$WORK/bin:$PATH" LC_ALL=C
     export NFS_MIRROR_SRC="$SRC/" NFS_MIRROR_DST="$DST/"
     export NFS_MIRROR_LOG="$WORK/log" NFS_MIRROR_LOCKFILE="$WORK/lock"
-    export NFS_MIRROR_PUSHGATEWAY=http://stub
-    bash "$HERE/nfs-mirror.sh"
+    export NFS_MIRROR_PUSHGATEWAY=http://stub NFS_MIRROR_STATE="$WORK/state"
+    export NFS_CHANGES_TAKE="$HERE/nfs-changes-take.sh"
+    export NFS_CHANGES_INBOX="$WORK/take/inbox" NFS_CHANGES_LOCK="$WORK/take/lock"
+    export OFFSITE_NFS_PENDING="$WORK/take/offsite.pending"
+    # Every night a full walk: the incremental mode has its own tests in
+    # nfs-mirror-incremental.test.sh.
+    bash "$HERE/nfs-mirror.sh" --full
   ) >/dev/null 2>&1
 }
 
@@ -169,6 +174,54 @@ same_as_dst "after the next full walk: Synology equals sda"
 run_mirror
 lines=$(wc -l <"$MANIFEST")
 [ "$lines" -eq 0 ] && ok "nothing changed: manifest stays empty" || bad "nothing changed: manifest stays empty ($lines lines)"
+
+# --- night 3: a dump still being written ---
+# The postgresql and mysql backup Jobs write each dump under a .part name and
+# rename it when complete. A .part is a dump still being written (or one whose
+# Job died), so the mirror must not copy it (2026-12-27: nfs-mirror started
+# while pg_dump still wrote wrongmove's 4.5 GB dump in place).
+mkdir -p "$SRC/postgresql-backup/per-db/wrongmove" "$SRC/mysql-backup/per-db/app"
+echo done >"$SRC/postgresql-backup/per-db/wrongmove/dump_2026_12_26_00_00.dump"
+echo half >"$SRC/postgresql-backup/per-db/wrongmove/dump_2026_12_27_00_00.dump.part"
+echo half >"$SRC/mysql-backup/per-db/app/dump_2026_12_27_00_00.sql.gz.part"
+run_mirror
+[ -f "$DST/postgresql-backup/per-db/wrongmove/dump_2026_12_26_00_00.dump" ] \
+  && ok "a finished dump is mirrored" || bad "a finished dump is mirrored"
+[ ! -e "$DST/postgresql-backup/per-db/wrongmove/dump_2026_12_27_00_00.dump.part" ] \
+  && [ ! -e "$DST/mysql-backup/per-db/app/dump_2026_12_27_00_00.sql.gz.part" ] \
+  && ok "a dump still being written (.part) is not mirrored" || bad "a dump still being written (.part) is not mirrored"
+
+# --- night 4: the Postgres WAL archive bucket ---
+# The SQLite sidecar excludes (*-wal) also matched the directory
+# cloud-buckets/current/pg-cluster-v18-wal, so the main Postgres WAL archive
+# never reached sda or the Synology (found 2026-12-28, 38 GB missing).
+mkdir -p "$GB/current/pg-cluster-v18-wal/wals/0000000100000001"
+echo seg >"$GB/current/pg-cluster-v18-wal/wals/0000000100000001/000000010000000100000002.zst"
+echo side >"$SRC/app/queue.db-wal"
+run_mirror
+[ -f "$DST/cloud-buckets/current/pg-cluster-v18-wal/wals/0000000100000001/000000010000000100000002.zst" ] \
+  && ok "a directory named *-wal is mirrored" || bad "a directory named *-wal is mirrored"
+[ ! -e "$DST/app/queue.db-wal" ] && ok "a SQLite -wal file is still left out" || bad "a SQLite -wal file is still left out"
+
+# --- night 5: Lidarr's music and its soulseek downloads ---
+# Re-downloadable, so Viktor chose not to back them up (2026-12-28): 5.4 GB
+# and 1.7 GB on sda. Lidarr's database and config still are.
+L=$SRC/servarr/lidarr
+mkdir -p "$L/music/Artist/Album" "$L/soulseek/complete" "$L/Backups/scheduled"
+echo flac >"$L/music/Artist/Album/01.flac"
+echo flac >"$L/soulseek/complete/02.flac"
+echo db >"$L/lidarr.db"; echo cfg >"$L/config.xml"; echo zip >"$L/Backups/scheduled/lidarr_backup.zip"
+run_mirror
+[ ! -e "$DST/servarr/lidarr/music/Artist/Album/01.flac" ] && [ ! -e "$DST/servarr/lidarr/soulseek/complete/02.flac" ] \
+  && ok "Lidarr's music and soulseek downloads are not mirrored" || bad "Lidarr's music and soulseek downloads are not mirrored"
+[ -f "$DST/servarr/lidarr/lidarr.db" ] && [ -f "$DST/servarr/lidarr/config.xml" ] && [ -f "$DST/servarr/lidarr/Backups/scheduled/lidarr_backup.zip" ] \
+  && ok "Lidarr's database, config and backups are mirrored" || bad "Lidarr's database, config and backups are mirrored"
+# The excludes leave a copy already on sda in place: rsync --delete skips
+# excluded paths, and the mirror passes no --delete-excluded.
+mkdir -p "$DST/servarr/lidarr/music/Old"; echo old >"$DST/servarr/lidarr/music/Old/03.flac"
+run_mirror
+[ -f "$DST/servarr/lidarr/music/Old/03.flac" ] && ok "a copy of an excluded path already on sda is left alone" \
+  || bad "a copy of an excluded path already on sda is left alone"
 
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

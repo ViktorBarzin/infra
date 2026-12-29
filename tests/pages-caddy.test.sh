@@ -48,6 +48,9 @@ t="$work/tree"
 mkdir -p "$t"/{wizard/2026-12-14-b,wizard/2026-12-14-n,shared/2026-12-14-s,emo/2026-12-14-e,anca,valia,p/$tok_p,c,assets}
 for d in wizard emo shared anca valia; do echo "<title>$d</title>" >"$t/$d/index.html"; done
 echo "<title>page</title>" >"$t/wizard/page.html"
+# /healthz answers 200 only once git-sync has checked out the tree, which it
+# tells by assets/page.css.
+echo "body {}" >"$t/assets/page.css"
 for b in wizard/2026-12-14-b wizard/2026-12-14-n shared/2026-12-14-s emo/2026-12-14-e; do
   echo "<title>$b</title>" >"$t/$b/index.html"
   echo "{\"cap\": \"$cap_w\"}" >"$t/$b/.pages-bundle.json"

@@ -181,6 +181,17 @@ eq "a container with no known start time is not excused" "rc=1" "$(tail -1 <<<"$
 out=$(LOGS="$L_START" run_after_start "$RE" 0)
 eq "grace 0 behaves like expect_no_log_errors" "rc=1" "$(tail -1 <<<"$out")"
 
+# kubectl --timestamps prints the kubelet's local time with an offset, not
+# UTC (pipeline #6062, infra#324: +02:00 lines all counted as late).
+L_START_TZ='[pod/traefik-a/traefik] 2026-10-12T02:03:46.512557067+02:00 ERR error="middleware \"traefik-anti-ai-headers@kubernetescrd\" does not exist"'
+L_LATE_TZ='[pod/traefik-a/traefik] 2026-10-12T02:09:02.100+02:00 ERR error="middleware \"traefik-broken@kubernetescrd\" does not exist"'
+L_START_NEG='[pod/traefik-a/traefik] 2026-10-11T19:03:46.000-05:00 ERR error="middleware \"traefik-neg@kubernetescrd\" does not exist"'
+out=$(LOGS="$L_START_TZ"$'\n'"$L_START_NEG" run_after_start "$RE" 60)
+eq "startup errors with a +02:00 or -05:00 timestamp pass" "rc=0" "$(tail -1 <<<"$out")"
+out=$(LOGS="$L_START_TZ"$'\n'"$L_LATE_TZ" run_after_start "$RE" 60)
+eq "a late error with a +02:00 timestamp fails" "rc=1" "$(tail -1 <<<"$out")"
+grep -q "anti-ai-headers" <<<"$out" && bad "+02:00 startup error reported: $out" || ok "the +02:00 startup error is not reported"
+
 # --- check names carry the workload ----------------------------------------------
 # The Renovate rails compare failed check names before and after a bump, so a
 # name must say which workload failed, not only which floor.
@@ -291,6 +302,35 @@ grep -qx "passed=0 failed=1" <<<"$out" && ok "restarts: two restarts fail" || ba
 
 out=$(PODS="$(pod 2026-10-11T18:50:00Z 3)" VERIFY_SINCE=0 run_restarts)
 grep -qx "passed=1 failed=0" <<<"$out" && ok "restarts: no VERIFY_SINCE skips the check" || bad "restarts no since: $out"
+
+# --- floor_alerts: verdict at the end of a restarted window -----------------------
+# The Renovate rails restart a bump's alert window when another pipeline
+# applies a stack in its namespaces (scripts/renovate-rails verify_stack). In
+# that run (VERIFY_ALERTS_AT_END=1) an alert counts only if it still fires at
+# the end; the normal watch fails on the first one.
+run_alerts() { # prints the log, then "passed=N failed=M queries=Q waited=S"
+  (
+    # shellcheck source=lib.sh
+    . "$HERE/lib.sh"
+    log() { echo "$*"; }
+    : >"$WORK/q"; : >"$WORK/slept"
+    sleep() { echo "$1" >>"$WORK/slept"; }
+    waited() { awk '{s += $1} END {print s + 0}' "$WORK/slept"; }
+    date() { if [ "${1:-}" = +%s ]; then echo $((1000 + $(waited))); else command date "$@"; fi; }
+    # The alert fires for the first $FIRING_FOR seconds of the window, then resolves.
+    new_alerts() { echo x >>"$WORK/q"; [ "$(date +%s)" -ge $((1000 + FIRING_FOR)) ] || echo "PodCrashLooping{namespace=app} active since 2026-12-26T10:00:00Z"; }
+    VERIFY_NAMESPACES=app VERIFY_ALERT_WINDOW=120
+    floor_alerts
+    echo "passed=$PASS_COUNT failed=$FAIL_COUNT queries=$(wc -l <"$WORK/q") waited=$(waited)"
+  )
+}
+out=$(FIRING_FOR=60 run_alerts)
+eq "alerts: the normal watch fails on the first new alert" "passed=0 failed=1 queries=1 waited=0" "$(tail -1 <<<"$out")"
+out=$(FIRING_FOR=60 VERIFY_ALERTS_AT_END=1 run_alerts)
+eq "alerts at end: an alert that resolved before the end passes" "passed=1 failed=0 queries=1 waited=120" "$(tail -1 <<<"$out")"
+out=$(FIRING_FOR=1000 VERIFY_ALERTS_AT_END=1 run_alerts)
+eq "alerts at end: an alert still firing at the end fails" "passed=0 failed=1 queries=1 waited=120" "$(tail -1 <<<"$out")"
+grep -q "FAIL  floor: new firing alerts" <<<"$out" && ok "alerts at end: same check name as the normal watch (baseline comparison)" || bad "alerts at end check name: $out"
 
 # --- redis_session ------------------------------------------------------------
 # A fake Redis that answers +OK to AUTH and SELECT and an error to anything else.

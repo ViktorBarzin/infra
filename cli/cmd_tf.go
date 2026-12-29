@@ -113,6 +113,9 @@ func tfApply(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkTfApplyRace(stackName); err != nil {
+		return err
+	}
 	label := "stack:" + stackName
 	fmt.Fprintf(os.Stderr,
 		"homelab: out-of-band apply of %q — CI applies canonically on push to master.\n", stackName)

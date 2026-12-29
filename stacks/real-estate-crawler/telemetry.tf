@@ -1,8 +1,7 @@
 # Telemetry for wrongmove (infra ADR-0041, docs/runbooks/product-analytics.md;
 # realestate-crawler docs/adr/0004-product-events.md). The API sends Product
-# events to the Event pipeline in rybbit, and the API and Celery processes send
-# errors to GlitchTip, both over the cluster network rather than the public
-# Ingest path.
+# events to the Event pipeline in rybbit, and the server sends errors to
+# GlitchTip, both over the cluster network rather than the public Ingest path.
 
 # ESO copies the values from Vault secret/rybbit and secret/glitchtip, so no
 # state holds them (ADR-0046). dsn_wrongmove is the browser form,
@@ -18,14 +17,9 @@ locals {
     { secretKey = "dsn_wrongmove", remoteRef = { key = "glitchtip", property = "dsn_wrongmove" } },
   ]
   wrongmove_telemetry_secrets = {
-    # The API and Celery processes of the old app.
-    crawler = {
-      namespace = kubernetes_namespace.realestate-crawler.metadata[0].name
-      data      = local.wrongmove_telemetry_template
-    }
-    # The new app (wrongmove.tf), in its own namespace: a pod reads a Secret
-    # only from its own namespace. The browser sends through the Ingest path
-    # on the app's host, so it gets dsn_wrongmove itself.
+    # The app (wrongmove.tf), in its own namespace: a pod reads a Secret only
+    # from its own namespace. The browser sends through the Ingest path on the
+    # app's host, so it gets dsn_wrongmove itself.
     web = {
       namespace = module.wrongmove.namespace
       data = merge(local.wrongmove_telemetry_template, {

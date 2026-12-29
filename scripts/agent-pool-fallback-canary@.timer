@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily direct-path canary for %i's agent pool fallback (spec 003 fallback.canary)
+
+[Timer]
+# Once a day finds a change to what a setup-token needs before the pool next
+# fails. Persistent= runs a canary missed while the box was down.
+OnCalendar=*-*-* 06:20:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

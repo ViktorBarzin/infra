@@ -90,29 +90,47 @@ is_tier0() {
 
 # ── Advisory lock via Vault KV ──
 LOCK_MAX_AGE=1800  # 30 minutes — stale lock threshold
-acquire_lock() {
-  local stack="$1"
-  local lock_path="secret/data/locks/$stack"
-  local holder="pid=$$,host=$(hostname -s),user=$(whoami)"
+# CI sets TG_VAULT_LOCK_WAIT (seconds): a held lock is polled every
+# TG_VAULT_LOCK_POLL seconds until it clears or the wait ends, instead of
+# failing at once. Unset (a person's run), a held lock fails at once.
+LOCK_WAIT="${TG_VAULT_LOCK_WAIT:-0}"
+LOCK_POLL="${TG_VAULT_LOCK_POLL:-15}"
 
-  # Check if lock exists and is not stale
-  local existing
+# Prints the holder and age when <stack>'s lock is held and not stale.
+lock_held() {
+  local stack="$1" existing locked acquired holder age
   existing=$(vault kv get -format=json "secret/locks/$stack" 2>/dev/null || echo '{}')
-  local locked=$(echo "$existing" | jq -r '.data.data.locked // "false"')
-  local acquired=$(echo "$existing" | jq -r '.data.data.acquired // "0"')
-  local existing_holder=$(echo "$existing" | jq -r '.data.data.holder // ""')
+  locked=$(echo "$existing" | jq -r '.data.data.locked // "false"')
+  acquired=$(echo "$existing" | jq -r '.data.data.acquired // "0"')
+  holder=$(echo "$existing" | jq -r '.data.data.holder // ""')
+  [ "$locked" = "true" ] || return 1
+  age=$(( $(date +%s) - acquired ))
+  if [ "$age" -ge "$LOCK_MAX_AGE" ]; then
+    echo "WARNING: Breaking stale lock on '$stack' (held ${age}s by $holder)" >&2
+    return 1
+  fi
+  echo "$holder (${age}s ago)"
+}
 
-  if [ "$locked" = "true" ]; then
-    local now=$(date +%s)
-    local age=$((now - acquired))
-    if [ "$age" -lt "$LOCK_MAX_AGE" ]; then
-      echo "ERROR: Stack '$stack' is locked by: $existing_holder (${age}s ago)"
+# Returns once <stack>'s lock is free; fails when it stays held past LOCK_WAIT.
+wait_for_lock() {
+  local stack="$1" held deadline
+  deadline=$(( $(date +%s) + LOCK_WAIT ))
+  while held=$(lock_held "$stack"); do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "ERROR: Stack '$stack' is locked by: $held"
       echo "       Wait for it to finish or run: vault kv delete secret/locks/$stack"
       return 1
     fi
-    echo "WARNING: Breaking stale lock on '$stack' (held ${age}s by $existing_holder)"
-  fi
+    echo "[tg] stack '$stack' is locked by $held; waiting (up to ${LOCK_WAIT}s)"
+    sleep "$LOCK_POLL"
+  done
+}
 
+acquire_lock() {
+  local stack="$1"
+  local holder="pid=$$,host=$(hostname -s),user=$(whoami)"
+  wait_for_lock "$stack" || return 1
   vault kv put "secret/locks/$stack" locked=true holder="$holder" acquired="$(date +%s)" >/dev/null
 }
 
@@ -187,16 +205,15 @@ for arg in "$@"; do
   esac
 done
 
-# Maintenance gate (spec 005 marker.fail-closed, ADR-0053): while a
-# maintenance window is open, a listed app runs on the island, and a plan or
+# Maintenance gate (spec 005 gate.window-wide, ADR-0055): while a
+# maintenance window is open, the Moved apps run on the island, and a plan or
 # apply here would act on the Sofia copy that the window replaces. Every op
-# that reads or writes state is refused for a listed app's stack and for
-# cloudflared when either marker (Vault secret/maintenance, Workers KV) is
-# set or cannot be read. init, validate and fmt still run. An unlisted stack
-# passes at once with no outside call. The list is maintenance-apps.yaml.
+# that reads or writes state is refused on every stack when the Vault marker
+# secret/maintenance is set or cannot be read. init, validate and fmt still
+# run. Each gated op costs one Vault read and no Cloudflare call.
 if { $is_tf_op || $is_mutating; } && [ -n "$STACK_NAME" ]; then
   if ! "$REPO_ROOT/scripts/maintenance-gate.py" stack "$STACK_NAME"; then
-    echo "ERROR: stack '$STACK_NAME' is held by the maintenance gate (docs/runbooks/maintenance-window.md)." >&2
+    echo "ERROR: stack '$STACK_NAME' was refused by the maintenance gate; its reason is above (docs/runbooks/maintenance-window.md)." >&2
     exit 1
   fi
 fi
@@ -236,6 +253,12 @@ if $is_mutating && [ -n "$STACK_NAME" ] && is_tier0 "$STACK_NAME"; then
   if command -v vault &>/dev/null && [ -n "${VAULT_TOKEN:-}" ]; then
     acquire_lock "$STACK_NAME"
     trap 'release_lock "$STACK_NAME"' EXIT
+  elif command -v vault &>/dev/null && [ "$LOCK_WAIT" -gt 0 ] && [ -s "$HOME/.vault-token" ]; then
+    # CI (Woodpecker sets TG_VAULT_LOCK_WAIT; its token is in ~/.vault-token):
+    # wait for a person's lock to clear. CI does not take the lock, since the
+    # ci Vault policy cannot write secret/locks, so a killed CI apply never
+    # leaves one behind.
+    wait_for_lock "$STACK_NAME"
   fi
 fi
 
@@ -285,45 +308,32 @@ if $is_tf_op && [ -f .terraform.lock.hcl ]; then
   fi
 fi
 
-# Build the terragrunt invocation:
-#  - add -auto-approve right after `apply` for --non-interactive runs (CI)
-#  - add -lock-timeout for state-locking verbs (plan/apply/destroy/refresh) so
-#    a contended state lock WAITS instead of failing instantly (see
-#    LOCK_TIMEOUT above). Non-locking verbs (init/validate/output/fmt) skip it.
-args=("$@")
-has_non_interactive=false
-for arg in "${args[@]}"; do
-  case "$arg" in
-    --non-interactive) has_non_interactive=true ;;
-  esac
-done
-
-tg_args=()
-for arg in "${args[@]}"; do
-  tg_args+=("$arg")
-  if [ "$arg" = "apply" ] && $has_non_interactive; then
-    tg_args+=("-auto-approve")
-  fi
-done
-if $is_tf_op; then
-  tg_args+=("-lock-timeout=$LOCK_TIMEOUT")
+# Run terragrunt: -auto-approve right after `apply` for --non-interactive runs
+# (CI), -lock-timeout for the state-locking verbs (plan/apply/destroy/refresh)
+# so a contended state lock WAITS instead of failing instantly (see
+# LOCK_TIMEOUT above), and a non-interactive apply plans first and applies only
+# when the plan has changes, so an unchanged stack writes no new state
+# (scripts/tg-plan-gate.sh; TG_PLAN_GATE=0 turns that off).
+# shellcheck source=scripts/tg-plan-gate.sh
+. "$REPO_ROOT/scripts/tg-plan-gate.sh"
+# A mutating run keeps a copy of the apply's output, so the step below knows
+# what it changed.
+TG_APPLY_LOG=""
+if $is_mutating && [ -n "$STACK_NAME" ]; then
+  TG_APPLY_LOG=$(mktemp)
 fi
-terragrunt "${tg_args[@]}"
+tg_rc=0
+tg_run "$@" || tg_rc=$?
 
-# After an apply that can change public viktorbarzin.me records, start an
-# internal-view-sync run so the LAN view follows in about a minute instead of
-# at the next hourly run (ADR-0047). Best effort: without access to the
-# technitium namespace this only warns, and the hourly run catches up.
-is_apply=false
-for arg in "$@"; do [ "$arg" = "apply" ] && is_apply=true; done
-if $is_apply && [ -n "$STACK_NAME" ] \
-  && grep -rqsE --include='*.tf' 'cloudflare_(dns_)?record|cloudflare_workers_route|ingress_factory|dns_type' "$REPO_ROOT/stacks/$STACK_NAME"; then
-  if kubectl -n technitium create job "internal-view-sync-apply-$(date +%s)" --from=cronjob/internal-view-sync >/dev/null 2>&1; then
-    echo "[tg] started an internal-view-sync run for the LAN view of viktorbarzin.me" >&2
-  else
-    echo "[tg] WARN: could not start internal-view-sync; the hourly run will catch up" >&2
-  fi
+# Start the sync jobs this apply made necessary, and only those: the LAN view
+# of viktorbarzin.me after a Cloudflare record changed (ADR-0047), the Uptime
+# Kuma monitors after an Ingress or a Service changed. They run after a failed
+# apply too, for what it did change. Best effort: scripts/tg-after-apply.
+if [ -n "$TG_APPLY_LOG" ]; then
+  python3 "$REPO_ROOT/scripts/tg-after-apply" "$TG_APPLY_LOG" || true
+  rm -f "$TG_APPLY_LOG"
 fi
+[ "$tg_rc" = 0 ] || exit "$tg_rc"
 
 # After mutating operations: commit the encrypted state (Tier 0) or no-op
 # (Tier 1 — PG is authoritative)

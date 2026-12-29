@@ -27,13 +27,13 @@ const mtWindowUsage = `usage: homelab maintenance %s
 %s
 
 It reads maintenance-apps.yaml from the infra checkout (end, abort: the list
-saved when the window opened). Design: docs/plans/2026-12-21-planned-maintenance-failover-design.md.
+saved when the window opened). How it works: docs/architecture/maintenance-window.md.
 `
 
 var mtWindowHelp = map[string]string{
 	"start": `Opens a Maintenance window: sets the marker in Vault and Workers KV, wakes
 the Precision through its HA London plug, pauses the Tether, builds the
-Island, moves each Listed app to its Twin, joins the tunnels, stops the
+Island, moves each Moved app to its Twin, joins the tunnels, stops the
 Sofia connectors and checks the local and public paths. It ends with
 "R730 safe to shut down". Run it again after a failure: it skips what is
 done. A window that is already open is resumed.`,
@@ -45,7 +45,7 @@ stops after the marker is cleared, end (or abort) finishes the rest.`,
 	"abort": `Undoes a started window. An app that has not reached its database copy is
 put back as it was; an app past it runs end's steps. Then the window closes
 as in end. With no window open it says so and exits 0.`,
-	"purge": `Drops every <db>_prewindow_* database of the listed apps on Sofia, then
+	"purge": `Drops every <db>_prewindow_* database on Sofia, then
 deletes the Island data on the Precision (/var/lib/state/island). If the
 Precision is off, its Island data stays and the next start wipes it.
 Refuses while a window is open.`,
@@ -125,30 +125,30 @@ func mtRealWindowEnv(list mtList, raw []byte, out io.Writer) mtWindowEnv {
 		Sleep:    time.Sleep,
 		Out:      out,
 		Closing:  mtVaultClosing{kv: vaultCLIKV{run: realRunner, runStdin: realRunnerStdin}, path: list.Marker.VaultPath},
-		Preflight: func(ctx context.Context) error {
-			rep, err := mtCheck(ctx, mtCheckEnv{list: list, kube: kube, marker: marker, ha: ha, resolve: resolve})
-			if err != nil {
-				return err
-			}
-			var lines []string
-			for _, b := range mtStartBlockers(rep.Blockers, list.Precision.Node) {
-				lines = append(lines, b.App+": "+b.Reason)
-			}
-			if len(lines) == 0 {
-				return nil
-			}
-			return fmt.Errorf("%d blocker(s); `homelab maintenance check` shows them:\n  %s", len(lines), strings.Join(lines, "\n  "))
+		Plan: func(ctx context.Context) (mtCheckReport, error) {
+			return mtCheck(ctx, mtCheckEnv{list: list, kube: kube, marker: marker, ha: ha, resolve: resolve, sizes: newMtDBSizes()})
 		},
-		Twin: func(ctx context.Context, l mtList, app mtApp) (mtTwin, []mtBlocker, error) {
-			src, err := mtLoadSource(ctx, kube, l, app)
+		Twins: func(ctx context.Context, l mtList, apps []mtApp) (map[string]mtTwin, []mtBlocker, error) {
+			snap, err := mtReadSnapshot(ctx, kube, l.Precision.Node)
 			if err != nil {
-				return mtTwin{}, nil, err
+				return nil, nil, fmt.Errorf("read the cluster: %w", err)
 			}
-			tw, blockers := mtBuildTwin(ctx, src, l.Precision, resolve)
-			return tw, blockers, nil
+			return mtBuildTwins(ctx, snap, l, apps), nil, nil
 		},
 		Buckets: func(ctx context.Context, id string) ([]string, error) { return mtGarageBuckets(ctx, kube, id) },
 	}
+}
+
+// mtBuildTwins builds the Twins of a saved moved set from one snapshot. It
+// never reassigns hostPorts: they come with the apps.
+func mtBuildTwins(ctx context.Context, snap mtSnapshot, l mtList, apps []mtApp) map[string]mtTwin {
+	set := mtMovedSet{Moved: apps}
+	out := map[string]mtTwin{}
+	for _, a := range apps {
+		tw, _ := mtBuildTwin(ctx, mtSourceFor(snap, l, set, a), l.Precision)
+		out[a.key()] = tw
+	}
+	return out
 }
 
 // mtStartBlockers drops check's "not Ready" blocker for the Precision:

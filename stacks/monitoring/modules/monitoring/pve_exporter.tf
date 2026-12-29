@@ -42,10 +42,12 @@ resource "kubernetes_deployment" "pve_exporter" {
             container_port = 9221
           }
 
+          # Request 128Mi against a 30-day working-set peak of 58 MiB (infra
+          # audit 2026-12-26); the 256Mi limit stays as headroom.
           resources {
             requests = {
               cpu    = "15m"
-              memory = "256Mi"
+              memory = "128Mi"
             }
             limits = {
               memory = "256Mi"
@@ -82,6 +84,7 @@ resource "kubernetes_deployment" "pve_exporter" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
     ]
   }

@@ -351,8 +351,16 @@ sinks:
       password: "SECRET[k8s.clickhouse_password]"
     date_time_best_effort: true
     skip_unknown_fields: true
+    # segment_in has end-to-end acknowledgements on, so every browser and
+    # server request to /_t/e/ waits until this sink has written its event.
+    # At our traffic a batch never fills, so the request waits out the whole
+    # batch timeout. At 5 s, the 30 days to 2026-12-28 had a daily median of
+    # 6.5-7.1 s and a p95 of ~9.7 s on the Traefik route, and
+    # IngressTTFBCritical fired once tatkovagradina's ad traffic lifted the
+    # route over the rule's 0.05 req/s floor. 0.5 s keeps inserts at no more
+    # than 2 a second (MergeTree merges that easily) and answers under 1 s.
     batch:
-      timeout_secs: 5
+      timeout_secs: 0.5
     # Memory buffer: a disk buffer held small writes without the sink ever
     # reading them (seen 2026-11-09 on 0.61.0). events_raw is the durable
     # record; events lost in a restart can be replayed from it.

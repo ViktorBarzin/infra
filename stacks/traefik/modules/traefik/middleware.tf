@@ -5,8 +5,8 @@
 # Rate limiting middleware.
 #
 # THIS IS A CHAIN, NOT THE LIMITER. `rate-limit` is the name ~115 ingresses
-# reference (ingress_factory auto-attaches it, plus two hand-rolled ingresses in
-# stacks/owntracks and stacks/freedify and the reverse_proxy factory), so the
+# reference (ingress_factory auto-attaches it, plus a hand-rolled ingress in
+# stacks/freedify and the reverse_proxy factory), so the
 # name stays and the chain expands in place: real-ip first, then the limiter.
 #
 # WHY A CHAIN. Until 2026-09-09 this was a bare rateLimit with no
@@ -465,6 +465,37 @@ resource "kubernetes_manifest" "middleware_strip_client_identity" {
   depends_on = [helm_release.traefik]
 }
 
+# Marks every answer that leaves the cluster, Traefik's own 502-504 included,
+# at the websecure ENTRYPOINT (main.tf). The outage Worker (stacks/cloudflared,
+# worker_failover.js, spec 004 serve.edge-5xx-unreachable) reads it: a 502-504
+# without it was made by Cloudflare or cloudflared, so the cluster is
+# unreachable and the visitor gets the outage page, not Cloudflare's. That
+# happens when the cluster loses its internet link while Cloudflare still holds
+# the tunnel's connections (OPNsense restart, 2026-12-27).
+resource "kubernetes_manifest" "middleware_origin_stamp" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "origin-stamp"
+      namespace = kubernetes_namespace.traefik.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customResponseHeaders = {
+          "X-Homelab-Origin" = "traefik"
+        }
+      }
+    }
+  }
+
+  field_manager {
+    force_conflicts = true
+  }
+
+  depends_on = [helm_release.traefik]
+}
+
 # Same strip, but LEAVES X-Auth-Fallback intact. For routes where this runs after
 # traefik-authentik-forward-auth, so the header was stamped by our own auth layer
 # rather than sent by the client. Used by the reverse-proxy factory (gw, idrac),
@@ -649,8 +680,8 @@ resource "kubernetes_manifest" "middleware_authentik_rate_limit" {
 # the map view adds a points/API burst on load — a single page load from one
 # client IP blows past the default 10/50 limiter and 429s the asset tail
 # (seventh instance of the burst pattern, after ha-sofia, ActualBudget, noVNC,
-# tripit, health and authentik). Background location ingestion (OwnTracks
-# bridge + mobile api_key POSTs) rides the same host, so 429s here also risk
+# tripit, health and authentik). Background location ingestion (mobile
+# api_key POSTs) rides the same host, so 429s here also risk
 # dropped pings. Burst absorbs a couple of full page loads back-to-back.
 resource "kubernetes_manifest" "middleware_dawarich_rate_limit" {
   manifest = {
@@ -932,10 +963,10 @@ locals {
     # First-party apps (Instrumented apps), which load the script themselves.
     "viktorbarzin.me", "www.viktorbarzin.me", "tv.viktorbarzin.me", "f1.viktorbarzin.me",
     "tripit.viktorbarzin.me", "tripit-api.viktorbarzin.me", "health.viktorbarzin.me", "health-api.viktorbarzin.me",
-    "offline-reader.viktorbarzin.me", "learn.viktorbarzin.me",
-    "interview-prep.viktorbarzin.me", "priority-pass.viktorbarzin.me", "vpn.viktorbarzin.me",
+    "offline-reader.viktorbarzin.me",
+    "priority-pass.viktorbarzin.me", "vpn.viktorbarzin.me",
     "plotting-book.viktorbarzin.me", "wrongmove.viktorbarzin.me", "kms.viktorbarzin.me",
-    "tasks.viktorbarzin.me", "alexa-assistant.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
+    "tasks.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
     "pages.viktorbarzin.me", "pages-publish.viktorbarzin.me",
     "tatkovagradina.viktorbarzin.me", "tatkovagradina.com", "www.tatkovagradina.com", "new.tatkovagradina.com",
   ]
@@ -1075,10 +1106,7 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           # backend: webhook-handler answers 403 to any POST whose
           # X-Hub-Signature (HMAC-SHA1 of the body with the app secret) does not
           # match (chatbot/fbapi ValidSignature), and the GET handshake needs
-          # the verify token. wa.viktorbarzin.me/webhook is reserved for the
-          # wa-bot service, which does not exist yet; it must serve its Meta
-          # callback on exactly that path and check X-Hub-Signature-256 on
-          # every POST before it goes live.
+          # the verify token.
           # tatkovagradina.com and www are exempt on every path ("host/*"),
           # approved by Viktor on 2026-12-18: since the shop moved there from
           # Shopify that day, the Meta list refused Meta's link-preview bot
@@ -1092,7 +1120,6 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           exemptScenarios = ["static-blocklist/meta-asn"]
           exemptRoutes = [
             "webhook.viktorbarzin.me/fb/webhook",
-            "wa.viktorbarzin.me/webhook",
             "tatkovagradina.com/*",
             "www.tatkovagradina.com/*",
           ]

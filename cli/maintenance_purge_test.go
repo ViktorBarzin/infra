@@ -22,22 +22,24 @@ func TestMaintenancePurge_PurgeExplicit_RefusesWhileOpen(t *testing.T) {
 	}
 }
 
-// purge.explicit: with no window, purge deletes the island data and the
-// _prewindow databases of the listed apps.
-func TestMaintenancePurge_PurgeExplicit_Deletes(t *testing.T) {
+// purge.explicit: with no window, purge drops every database named the way
+// prewindowName names them, builds no Twin, and deletes the island data.
+func TestMaintenancePurge_PurgeExplicit_ByPatternWithoutTwins(t *testing.T) {
 	w := newWfWorld(t)
 	w.plug, w.nodeUp = "on", true
-	w.prewindow = []string{"tatkovagradina_prewindow_20261221", "tatkovagradina_prewindow_20261228"}
+	w.prewindow = []string{"tatkovagradina_prewindow_20261221t093000", "gone_app_prewindow_20261228t101500_2", "notes_prewindow_draft"}
 	var out bytes.Buffer
 	if err := mtPurge(context.Background(), w.env(&out)); err != nil {
 		t.Fatalf("purge: %v\n%s", err, wfDump(w.all))
 	}
 	wfAssertOrder(t, w.log,
-		`DROP DATABASE "tatkovagradina_prewindow_20261221"`,
-		`DROP DATABASE "tatkovagradina_prewindow_20261228"`,
+		`DROP DATABASE "gone_app_prewindow_20261228t101500_2"`,
+		`DROP DATABASE "tatkovagradina_prewindow_20261221t093000"`,
 		"node rm -rf /var/lib/state/island",
 	)
-	wfAssertOrder(t, w.all, `starts_with(datname, 'tatkovagradina_prewindow_')`)
+	wfNone(t, w.log, "notes_prewindow_draft")
+	wfNone(t, w.all, "twins")
+	wfNone(t, w.all, "preflight")
 	if !strings.Contains(out.String(), "Deleted /var/lib/state/island on dell-worker.") {
 		t.Fatalf("output:\n%s", out.String())
 	}

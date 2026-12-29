@@ -24,6 +24,14 @@
 # dynamic mode. Its waiting page is a 200 text/html with Cache-Control
 # no-store, so the Worker does not keep a no-store page from such a host.
 #
+# network_only (spec 009 swap.statuses) is a separate flag on the site list
+# below, not a class: it is true when EVERY router of the host uses an
+# ipAllowList or ipWhiteList middleware, one chain level deep. basicAuth does
+# not count. "Every", not "any": three path-scoped IngressRoutes use the
+# deny-all allow-list (127.0.0.1/32) on public hosts (frigate, langfuse, wifi
+# and devices), and "any" would give those whole hosts the network-block page
+# for an app's own 403 (spec 009 User Story 5, scenario 3).
+#
 # Route set (coverage.rule): every host under viktorbarzin.me that an Ingress
 # or IngressRoute routes, except hosts with dns-type non-proxied or internal
 # on any Ingress and hosts in var.cloudflare_non_proxied_names. Cloud
@@ -32,47 +40,26 @@
 # every new Cloud app, and they are Cloud-owned objects (AGENTS.md scope
 # rule).
 
-# One query per namespace: with namespace omitted, kubernetes_resources lists
-# only "default" for a namespaced kind (provider 3.3.0).
-data "kubernetes_all_namespaces" "all" {}
-
-locals {
-  failover_namespaces = toset([for ns in data.kubernetes_all_namespaces.all.namespaces : ns if !startswith(ns, "p-")])
-}
-
-data "kubernetes_resources" "failover_ingresses" {
-  for_each    = local.failover_namespaces
-  api_version = "networking.k8s.io/v1"
-  kind        = "Ingress"
-  namespace   = each.key
-}
-
-data "kubernetes_resources" "failover_ingressroutes" {
-  for_each    = local.failover_namespaces
-  api_version = "traefik.io/v1alpha1"
-  kind        = "IngressRoute"
-  namespace   = each.key
-}
-
-data "kubernetes_resources" "failover_middlewares" {
-  for_each    = local.failover_namespaces
-  api_version = "traefik.io/v1alpha1"
-  kind        = "Middleware"
-  namespace   = each.key
+# One list call per kind over every namespace (modules/kubernetes/live_objects;
+# a kubernetes_resources read per namespace and kind was 576 reads per plan).
+module "failover_live" {
+  source           = "../../../../modules/kubernetes/live_objects"
+  kube_config_path = var.kube_config_path
+  resources        = ["ingresses.networking.k8s.io", "ingressroutes.traefik.io", "middlewares.traefik.io"]
 }
 
 locals {
   # Rank 0 anonymous, 1 forward-auth, 2 never; the index into this list.
   _fo_class_names = ["anonymous", "forward-auth", "never"]
 
-  _fo_middlewares = flatten([for q in data.kubernetes_resources.failover_middlewares : q.objects if q.objects != null])
+  _fo_ingresses     = [for o in module.failover_live.objects["ingresses.networking.k8s.io"] : o if !startswith(o.metadata.namespace, "p-")]
+  _fo_ingressroutes = [for o in module.failover_live.objects["ingressroutes.traefik.io"] : o if !startswith(o.metadata.namespace, "p-")]
+  _fo_middlewares   = [for o in module.failover_live.objects["middlewares.traefik.io"] : o if !startswith(o.metadata.namespace, "p-")]
 
   # Each middleware's own rank, keyed "<namespace>/<name>".
-  # kubernetes_resources gives every Middleware in a namespace every field of
-  # the others, filled with nulls (an ipAllowList object whose sourceRange is
-  # null, for example). So a field's presence says nothing; each test reads a
-  # value inside it instead. length() and regex() fail on null, so try() and
-  # can() turn a filled-in field into "absent".
+  # A field can be absent or null, so a field's presence says nothing; each
+  # test reads a value inside it instead. length() and regex() fail on null
+  # and on a missing attribute, so try() and can() turn either into "absent".
   _fo_mw_own_rank = {
     for m in local._fo_middlewares : "${m.metadata.namespace}/${m.metadata.name}" => (
       try(length(m.spec.ipAllowList.sourceRange), 0) > 0 ||
@@ -97,6 +84,25 @@ locals {
 
   _fo_mw_by_ref = { for k, r in local._fo_mw_rank : "${replace(k, "/", "-")}@kubernetescrd" => r }
 
+  # Allow-list middlewares (network_only), keyed both ways. Same null rule as
+  # _fo_mw_own_rank; a chain counts when any member is one, one level deep.
+  _fo_mw_own_allow = {
+    for m in local._fo_middlewares : "${m.metadata.namespace}/${m.metadata.name}" => (
+      try(length(m.spec.ipAllowList.sourceRange), 0) > 0 ||
+      try(length(m.spec.ipWhiteList.sourceRange), 0) > 0
+    )
+  }
+  _fo_mw_own_allow_by_ref = { for k, a in local._fo_mw_own_allow : "${replace(k, "/", "-")}@kubernetescrd" => a }
+  _fo_mw_allow = {
+    for m in local._fo_middlewares : "${m.metadata.namespace}/${m.metadata.name}" => anytrue(concat(
+      [local._fo_mw_own_allow["${m.metadata.namespace}/${m.metadata.name}"]],
+      try([
+        for c in m.spec.chain.middlewares : lookup(local._fo_mw_own_allow_by_ref, c.name, lookup(local._fo_mw_own_allow, "${m.metadata.namespace}/${c.name}", false))
+      ], []),
+    ))
+  }
+  _fo_mw_allow_by_ref = { for k, a in local._fo_mw_allow : "${replace(k, "/", "-")}@kubernetescrd" => a }
+
   # Sablier middlewares in dynamic mode (a waiting page), keyed both ways.
   _fo_mw_waiting = {
     for m in local._fo_middlewares : "${m.metadata.namespace}/${m.metadata.name}" => anytrue([for f in ["displayName", "theme", "refreshFrequency"] : can(length(m.spec.plugin.sablier.dynamic[f]))])
@@ -106,7 +112,7 @@ locals {
   # One row per (router, host). order sorts the homepage annotations so the
   # chosen name is stable.
   _fo_ingress_rows = flatten([
-    for ing in flatten([for q in data.kubernetes_resources.failover_ingresses : q.objects if q.objects != null]) : [
+    for ing in local._fo_ingresses : [
       for r in try(ing.spec.rules, []) : {
         host = try(lower(r.host), "")
         rank = max(0, [
@@ -114,6 +120,9 @@ locals {
         ]...)
         waiting = anytrue([
           for ref in split(",", try(ing.metadata.annotations["traefik.ingress.kubernetes.io/router.middlewares"], "")) : lookup(local._fo_mw_waiting_by_ref, trimspace(ref), false)
+        ])
+        allow_list = anytrue([
+          for ref in split(",", try(ing.metadata.annotations["traefik.ingress.kubernetes.io/router.middlewares"], "")) : lookup(local._fo_mw_allow_by_ref, trimspace(ref), false)
         ])
         dns_type    = try(ing.metadata.annotations["cloudflare.viktorbarzin.me/dns-type"], "")
         order       = "${ing.metadata.namespace}/${ing.metadata.name}"
@@ -127,7 +136,7 @@ locals {
   # cannot be listed. A route's middleware without a namespace is in the
   # IngressRoute's own namespace.
   _fo_route_rows = flatten([
-    for ir in flatten([for q in data.kubernetes_resources.failover_ingressroutes : q.objects if q.objects != null]) : [
+    for ir in local._fo_ingressroutes : [
       for rt in try(ir.spec.routes, []) : [
         for h in try(flatten([for m in regexall("Host\\(([^)]*)\\)", rt.match) : [for n in regexall("`([^`]+)`", m[0]) : lower(n[0])]]), []) : {
           host = h
@@ -136,6 +145,9 @@ locals {
           ], [])...)
           waiting = anytrue(try([
             for mw in rt.middlewares : strcontains(mw.name, "@") ? lookup(local._fo_mw_waiting_by_ref, mw.name, false) : lookup(local._fo_mw_waiting, "${coalesce(try(mw.namespace, null), ir.metadata.namespace)}/${mw.name}", false)
+          ], []))
+          allow_list = anytrue(try([
+            for mw in rt.middlewares : strcontains(mw.name, "@") ? lookup(local._fo_mw_allow_by_ref, mw.name, false) : lookup(local._fo_mw_allow, "${coalesce(try(mw.namespace, null), ir.metadata.namespace)}/${mw.name}", false)
           ], []))
           dns_type    = try(ir.metadata.annotations["cloudflare.viktorbarzin.me/dns-type"], "")
           order       = "~${ir.metadata.namespace}/${ir.metadata.name}"
@@ -146,10 +158,34 @@ locals {
     ]
   ])
 
+  _fo_all_rows = concat(local._fo_ingress_rows, local._fo_route_rows)
+
   _fo_rows = [
-    for r in concat(local._fo_ingress_rows, local._fo_route_rows) : r
+    for r in local._fo_all_rows : r
     if r.host == "viktorbarzin.me" || endswith(r.host, ".viktorbarzin.me")
   ]
+
+  # Site list (spec 009 site.named): host => {name, description, networkOnly}
+  # for the error-page Middleware (error_page_middleware.tf). Its host set is
+  # wider than the Worker's route set: every host any Ingress or IngressRoute
+  # outside the p-* namespaces routes, in any domain (viktorbarzin.me,
+  # viktorbarzin.lan, tatkovagradina.com), proxied or not. Home and VPN
+  # visitors reach the cluster directly, so the cluster's pages must name the
+  # home-only (dns-type internal) and .lan hosts too, and those are the hosts
+  # the network-block 403 is for. A host missing from the list gets the
+  # shared name (site.fallback); Cloud apps are such hosts. A wildcard host
+  # stays in the list (host_classes reads it) but the plugin matches only an
+  # exact host, so it never applies.
+  # host_classes takes its name and description from this list.
+  _site_rows_by_host = { for r in local._fo_all_rows : r.host => r... if r.host != "" }
+
+  site_list = {
+    for host, rows in local._site_rows_by_host : host => {
+      name        = try(replace(sort([for r in rows : "${r.order}|${r.name}" if r.name != ""])[0], "/^[^|]*[|]/", ""), "")
+      description = try(replace(sort([for r in rows : "${r.order}|${r.description}" if r.description != ""])[0], "/^[^|]*[|]/", ""), "")
+      networkOnly = alltrue([for r in rows : r.allow_list])
+    }
+  }
 
   _fo_unproxied = toset(concat(
     [for r in local._fo_rows : r.host if contains(["non-proxied", "internal"], r.dns_type)],
@@ -165,8 +201,8 @@ locals {
   host_classes = {
     for host, rows in local._fo_rows_by_host : host => {
       class        = local._fo_class_names[max([for r in rows : r.rank]...)]
-      name         = try(replace(sort([for r in rows : "${r.order}|${r.name}" if r.name != ""])[0], "/^[^|]*[|]/", ""), "")
-      description  = try(replace(sort([for r in rows : "${r.order}|${r.description}" if r.description != ""])[0], "/^[^|]*[|]/", ""), "")
+      name         = local.site_list[host].name
+      description  = local.site_list[host].description
       waiting_page = anytrue([for r in rows : r.waiting])
     }
   }

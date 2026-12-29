@@ -1,0 +1,13 @@
+[Unit]
+Description=Check every 5 minutes for devpg databases nobody uses
+
+[Timer]
+# A finished agent's database holds a few hundred MB of RAM; five minutes of
+# that is cheap, and each run is one `docker ps`.
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=devpg-reaper.service
+
+[Install]
+WantedBy=timers.target

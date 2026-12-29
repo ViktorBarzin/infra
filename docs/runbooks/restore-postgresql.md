@@ -1,6 +1,6 @@
 # Restore PostgreSQL (CNPG)
 
-Last updated: 2026-08-15
+Last updated: 2026-12-26
 
 ## Prerequisites
 - `kubectl` access to the cluster
@@ -12,11 +12,159 @@ Last updated: 2026-08-15
 - NFS: `/mnt/main/postgresql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz`
 - Mirrored to sda: `/mnt/backup/nfs-mirror/postgresql-backup/` (PVE host 192.168.1.127)
 - Replicated to Synology NAS: `Synology/Backup/Viki/pve-backup/nfs-mirror/postgresql-backup/`
-- Retention: 14 days (on NFS), latest only (on sda), unlimited (on Synology)
+- Schedule: weekly, the nightly chain's Sunday run (starts Sunday 00:00 UTC), since 2026-12-28
+- Retention: 28 days (on NFS), latest only (on sda), unlimited (on Synology)
 
-There is no CNPG-level backup on `pg-cluster` (`spec.backup` is unset, no
-barman object store), so these dumps are the whole recovery story — there is no
-PITR to fall back on.
+Since 2026-12-26 `pg-cluster-v18` also has a WAL archive and weekly base
+backups, so it can be restored to any second of the last 14 days. Try that
+first ("Point-in-time restore" below); the weekly dumps are the fallback,
+and a single database from a day between dumps comes from a point-in-time
+restore into a scratch cluster followed by `pg_dump` of that database.
+
+## Point-in-time restore (WAL archive)
+
+What exists:
+
+- Bucket `pg-cluster-v18-wal` in the in-cluster Garage, written by the Barman
+  Cloud plugin (ObjectStore `dbaas/pg-cluster-v18-wal`, server name
+  `pg-cluster-v18`). `base/` holds the base backups, `wals/` every WAL
+  segment, zstd-compressed.
+- Base backups: Wednesday 13:00 UTC (ScheduledBackup
+  `pg-cluster-v18-weekly`), plus one after each failover (CronJob
+  `pg-wal-timeline-backup`). List them with `kubectl -n dbaas get backups`.
+- The primary archives a segment at least every 5 minutes
+  (`archive_timeout`), so a restore loses at most the last 5 minutes.
+- Retention 14 days: the plugin deletes a base and its WAL once a newer base
+  covers the window.
+- Off-host copy: `garage-backup` copies the bucket each night to
+  `/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal` (no dated history), and
+  the nightly chain copies that to sda (`/mnt/backup/cloud-buckets/`) and the
+  Synology. It is up to a day behind Garage.
+
+A recovery never touches the running cluster: it bootstraps a new Cluster from
+a base backup and replays WAL up to the target time. Pick the target in UTC.
+It must be later than the end of some base backup
+(`kubectl -n dbaas get backup <name> -o jsonpath='{.status.stoppedAt}'`).
+
+### Restore one database, or look at old data
+
+Bootstrap a scratch Cluster next to the live one, then copy out what you need.
+Make a scratch namespace with the `tier: 4-aux` and `restart-group:
+3-nice-to-have` labels, or reuse `pg-restore-test` between Thursday runs. The
+ObjectStore must be in the Cluster's namespace; copy the live one with the
+same Secret, or serve the off-host copy (next section).
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pitr
+  namespace: <scratch>
+spec:
+  instances: 1
+  imageName: <kubectl -n dbaas get cluster pg-cluster-v18 -o jsonpath='{.spec.imageName}'>
+  postgresql:
+    parameters:
+      max_connections: "400"   # at least the source's, or WAL replay stops
+      shared_buffers: 256MB
+  resources:
+    requests: {cpu: 100m, memory: 1Gi}
+    limits: {memory: 3Gi}
+  storage: {size: 80Gi, storageClass: proxmox-lvm-encrypted-sas}
+  bootstrap:
+    recovery:
+      source: origin
+      recoveryTarget:
+        targetTime: "2026-12-26T18:00:00Z"
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: <ObjectStore in this namespace>
+          serverName: pg-cluster-v18
+```
+
+Do not add `spec.plugins` with `isWALArchiver` to the scratch Cluster: it
+would archive into the bucket. Wait for `kubectl -n <scratch> get cluster pitr`
+to show `Cluster in healthy state`, then:
+
+```bash
+kubectl -n <scratch> exec pitr-1 -c postgres -- pg_dump -U postgres -Fc -d <db> > <db>.dump
+# load into the live cluster as in "Restore Single Database" below
+```
+
+Delete the scratch Cluster and its namespace when done.
+
+### Restore from the off-host copy
+
+If Garage or its volume is lost, serve the NFS copy read-only as S3 and point
+an ObjectStore at it. `stacks/dbaas/modules/dbaas/files/pg-restore-test.sh`
+does exactly this every week (rclone `serve s3` Deployment, ObjectStore
+`offsite-copy`, Cluster `restore`); copy its manifests, or run its Job by hand
+with a target and read the result:
+
+```bash
+kubectl -n dbaas create job --from=cronjob/pg-restore-test pg-restore-test-manual-$(date +%s)
+```
+
+The Job deletes the restored Cluster at the end. For a real recovery apply the
+same manifests by hand and keep the Cluster. From the Synology, copy
+`cloud-buckets/current/pg-cluster-v18-wal` back to NFS first.
+
+### Roll the whole server back
+
+Restore into a new Cluster in `dbaas` as above (name it, for example,
+`pg-cluster-v18-pitr`, with the live Cluster's parameters), check it, then
+switch consumers to it the way the major upgrade did: `var.pg_active_cluster`
+moves the `postgresql` Services and the CoreDNS answer for `pg-cluster-rw`
+(`docs/runbooks/pg-cluster-major-upgrade.md`). Give the new Cluster its own
+archive before it takes writes: a new ObjectStore or a new `serverName`. The
+plugin refuses to archive into a server name that already holds WAL.
+
+## WAL archive
+
+Alerts: `PGWalArchivingFailing`, `PGBaseBackupStale`,
+`PGWalArchiveBucketNearQuota`.
+
+```bash
+kubectl -n dbaas get backups                              # newest Completed base
+kubectl -n dbaas logs <primary pod> -c plugin-barman-cloud --tail=50
+kubectl -n cnpg-system get deploy plugin-barman-cloud     # the plugin itself
+kubectl -n garage exec deploy/garage -- /garage bucket info pg-cluster-v18-wal
+```
+
+- Archiving failing: Garage down (`GarageDown`), the bucket at its quota, or
+  the plugin Deployment down. While archiving fails, `pg_wal` grows on the
+  80Gi volume; fix it before the volume fills.
+- The plugin runs without leader election (a postrender in `stacks/cnpg`):
+  with the default 15 s lease an etcd stall crashed it, and while it is down
+  the operator cannot reconcile the Cluster, failover included.
+- A base backup runs on a standby and takes about an hour. Start one by hand
+  with a `Backup` (`method: plugin`, `pluginConfiguration.name:
+  barman-cloud.cloudnative-pg.io`, cluster `pg-cluster-v18`).
+- Removing or adding `spec.plugins` on the Cluster restarts the primary in
+  place, not by switchover (CNPG 1.30). Do it in a maintenance window.
+
+## Restore test
+
+CronJob `dbaas/pg-restore-test`, Thursday 10:00 UTC. It reads the last
+successful `garage-backup` run from the Pushgateway and restores to 30 minutes
+before that run started, from the off-host copy, into namespace
+`pg-restore-test`. Pass: the newest hourly marker row
+(`verify_probe.wal_restore_marker`, CronJob `pg-wal-marker` at :17) at or
+before the target is present and less than 65 minutes older than it, no marker
+is after it, and `pg_dump` of `terraform_state` succeeds. It pushes
+`pg_restore_test_success` and `pg_restore_test_last_success_timestamp`.
+
+Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
+Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`).
+The log names the target and the marker it found. A leftover Cluster or
+Deployment in `pg-restore-test` is deleted by the next run. Run it with a
+chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
+Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
+`Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
+stays behind as a Released PV.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
@@ -42,7 +190,7 @@ the data disappeared.
 
 Since 2026-11-03 the nightly `postgresql-backup` job no longer writes a single
 `pg_dumpall` file. It writes `globals_<ts>.sql.gz` (roles, tablespaces) and one
-`pg_dump -Fc` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
+`pg_dump -Fc --compress=zstd:1` per database under `per-db/<db>/dump_<ts>.dump`. Cloud's
 Project databases (`p_*`) go to `cloud-per-db/<db>/dump_<ts>.dump` instead,
 apart from the homelab's, because Cloud's backup Jobs read that directory
 ([cloud.md](cloud.md), "Restore a Project database"). To restore everything
@@ -64,6 +212,14 @@ age -d -i age/offline-identity.txt /backup/per-db/terraform_state/dump_<ts>.dump
 ```
 
 The identity is in the emergency kit (`age/offline-identity.txt`) and in Vaultwarden ("sops age offline recovery key"). The states inside stay OpenTofu-encrypted, so a Tier-1 stack still needs Vault's transit key `tofu-state` to plan.
+
+`technitium` is restored without the rows of `dns_logs`: since 2026-12-28 its
+dump holds the table's definition, indexes, primary key and id sequence, not
+its rows (`--exclude-table-data=public.dns_logs`). The table is Technitium's
+query log of the last day, and it is UNLOGGED, so the WAL archive and the base
+backups do not hold its rows either. ClickHouse `netsec.technitium` holds
+every lookup (ADR-0062; `restore-clickhouse.md`). After a restore the table
+starts empty and Technitium fills it again.
 
 The full-dump procedure below still applies to the older `dump_*.sql.gz` files,
 which age out of the 14-day retention by 2026-11-17.
@@ -123,7 +279,7 @@ PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.passwo
 PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -c "\l"
 
 # Check table counts for critical databases
-for db in health linkwarden affine woodpecker claude_memory; do
+for db in health linkwarden woodpecker claude_memory; do
   echo "=== $db ==="
   PGPASSWORD=$PGPASSWORD psql -h 127.0.0.1 -p 5433 -U postgres -d $db -c \
     "SELECT schemaname, tablename, n_live_tup FROM pg_stat_user_tables ORDER BY n_live_tup DESC LIMIT 5;"
@@ -140,7 +296,7 @@ kubectl rollout restart deployment -n linkwarden
 
 ## Restore Single Database (from per-db backup)
 
-Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
+Per-database backups use `pg_dump -Fc --compress=zstd:1` (custom format, zstd since 2026-12-28; `pg_restore` 16 or newer reads them, older gzip dumps read as before) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
 
 ### 1. List available per-db backups
 ```bash
@@ -149,6 +305,8 @@ ls -lt /mnt/main/postgresql-backup/per-db/<dbname>/
 # Or on the NFS host:
 ssh root@192.168.1.127 ls -lt /srv/nfs/postgresql-backup/per-db/<dbname>/
 ```
+
+The newest file may be older than last night: since 2026-12-27 a database whose dump failed or came out empty keeps all its older dumps (the job log says `<db>: no good dump tonight, older dumps kept`), so pick by date, not by position.
 
 ### 2. Restore a single database
 ```bash

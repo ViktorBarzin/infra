@@ -201,10 +201,9 @@ def test_check_is_quiet_when_the_lists_agree() -> None:
 
 
 def test_cli_check_reads_uci_on_stdin() -> None:
-    out = subprocess.run([sys.executable, str(HERE / "forwards.py"), "check", str(REPO_LIST), TRANSIT,
-                          "breakglass_ssh tcp 52222 192.168.1.127 52222"],
+    out = subprocess.run([sys.executable, str(HERE / "forwards.py"), "check", str(REPO_LIST), TRANSIT],
                          input=UCI_SHOW, check=True, capture_output=True, text=True).stdout
-    assert "WARNING forward: tcp 52222 -> 192.168.1.127:52222 (breakglass_ssh) is missing from GL's Port Forwarding page" in out
+    assert "WARNING forward: udp 9999 -> 192.168.1.50:9999 is on the Flint but not in nat_port_forwards.yml" in out
 
 
 def test_cli_prints_one_line_per_forward() -> None:

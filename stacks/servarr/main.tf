@@ -40,7 +40,8 @@ resource "kubernetes_namespace" "servarr" {
   metadata {
     name = "servarr"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -71,14 +72,9 @@ module "qbittorrent" {
   nfs_server      = var.nfs_server
 }
 
-module "mam_farming" {
-  source    = "./mam-farming"
-  namespace = kubernetes_namespace.servarr.metadata[0].name
-  depends_on = [
-    kubernetes_manifest.external_secret,
-    module.qbittorrent,
-  ]
-}
+# The mam-farming module (its janitor CronJob, every 30 minutes) was retired on
+# 2026-12-27 (Viktor, R730 disk-operations plan): the MAM account is disabled,
+# the grabber is gone, and the janitor had deleted nothing in 30 days.
 
 module "flaresolverr" {
   source          = "./flaresolverr"
@@ -97,13 +93,6 @@ module "flaresolverr" {
 #   tls_secret_name = var.tls_secret_name
 # tier            = local.tiers.aux
 # }
-
-module "listenarr" {
-  source          = "./listenarr"
-  tls_secret_name = var.tls_secret_name
-  tier            = local.tiers.aux
-  nfs_server      = var.nfs_server
-}
 
 module "aiostreams" {
   source          = "./aiostreams"

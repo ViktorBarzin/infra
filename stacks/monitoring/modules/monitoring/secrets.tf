@@ -13,6 +13,14 @@ locals {
         SLACK_WEBHOOK_URL = { key = "platform", property = "alertmanager_slack_api_url" }
       }
     }
+    # dns-digest's read-only ClickHouse login (netsec_alerts: SELECT on
+    # netsec.eve and netsec.technitium, stacks/claude-sessions/files/users.xml).
+    dns_digest_clickhouse = {
+      name = "dns-digest-clickhouse"
+      data = {
+        CH_PASSWORD = { key = "claude-sessions", property = "netsec_alerts_password" }
+      }
+    }
     # The cluster-puller PAT of the Forgejo registry integrity probe.
     forgejo_probe_credentials = {
       name = "forgejo-probe-credentials"
@@ -70,6 +78,16 @@ locals {
         admin-password = { key = "platform", property = "grafana_admin_password" }
       }
       template_data = { admin-user = "admin" }
+    }
+    # Credentials of the Home Assistant webhook contact points in
+    # grafana_alerting.yaml, read by Grafana as $GRAFANA_HA_WEBHOOK_* through
+    # envFromSecrets. The token is a Home Assistant long-lived access token.
+    grafana_alerting = {
+      name = "grafana-alerting-secrets"
+      data = {
+        GRAFANA_HA_WEBHOOK_TOKEN    = { key = "platform", property = "grafana_ha_webhook_token" }
+        GRAFANA_HA_WEBHOOK_PASSWORD = { key = "platform", property = "grafana_ha_webhook_password" }
+      }
     }
     # GitGuardian personal access token of the gitguardian CronJob
     # (gitguardian.tf): incidents:read and incidents:write.

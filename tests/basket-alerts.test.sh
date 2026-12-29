@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the Basket alerts offline: the Basket alert group in
-# stacks/monitoring (prometheus_chart_values.tpl) passes `promtool check
+# stacks/monitoring (alert_rules/basket.yaml) passes `promtool check
 # rules` and tests/basket-alerts/alerts.test.yml. An active Source whose
 # newest Run ended blocked, failed or empty pages at once and clears with
 # its next ok Run; an active Source whose newest ok Run is older than its
@@ -12,21 +12,14 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${BASKET_PROM_IMAGE:-prom/prometheus:v3.16.0}"
-TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 
-# The rule group, cut out of the chart values. Rule groups sit at six spaces;
-# the group ends at the next one.
-awk '
-  /^      - name: Basket$/ { on = 1; print "groups:"; print substr($0, 7); next }
-  on && /^      - name: / { exit }
-  on { print substr($0, 7) }
-' "$TPL" >"$TMP/basket.rules.yml"
-if ! grep -q '^- name: Basket$' "$TMP/basket.rules.yml"; then
-  echo "FAIL: no \"- name: Basket\" rule group in $TPL"; exit 1
-fi
+# The rule group is one file of the monitoring stack's alert_rules/.
+. "$HERE/tests/lib/alert-rules.sh"
+RULES="$(alert_rules_file "Basket")" || exit 1
+cp "$RULES" "$TMP/basket.rules.yml"
 cp "$HERE/tests/basket-alerts/alerts.test.yml" "$TMP/"
 # promtool runs as nobody in the container; mktemp -d is 0700.
 chmod 755 "$TMP" && chmod 644 "$TMP"/*.yml

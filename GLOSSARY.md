@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, and the devvm's T3 data; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, router configuration, office documents and repositories; add other areas as their terms settle.
 
 ## Language
 
@@ -54,6 +54,14 @@ _Avoid_: client, IoT device (for the whole set)
 The WireGuard tunnel that ends on the **Home router** itself, so it still lets an admin in when the **Server firewall** or the R730 is down.
 _Avoid_: emergency VPN, backdoor, bgwg
 
+**Break-glass host**:
+The always-on machine outside Sofia where an admin opens Claude to fix the homelab when the R730 is down. It reaches the **Home LAN** through the **Home router**, over a tailnet that does not depend on the homelab.
+_Avoid_: old CI container, T3 node, fallback box, mx2
+
+**Backup WAN**:
+The **Home router**'s second internet connection, through the Vermont complex's line. The whole flat uses it, household and homelab alike, and only while the main ISP line is down.
+_Avoid_: uplink, second ISP, failover link
+
 **Complex network**:
 The Vermont building's own network, separate from the **Home LAN** although it uses the same addresses. Homelab hosts reach it only through rpi-sofia, under the alias 10.77.1.0/24.
 _Avoid_: Vermont LAN, guest network, guestns
@@ -75,6 +83,10 @@ _Avoid_: location, region, datacenter
 **Off-site copy**:
 A backup copy kept at a different Site from the data it protects.
 _Avoid_: offsite (for a copy in the same Site), remote backup
+
+**On-site copy**:
+A backup copy on a different device at the same Site as the data it protects, such as the Synology copy of the R730's backups in Sofia. It survives the loss of one machine, not the loss of the Site.
+_Avoid_: offsite, offsite copy, Copy 3 (offsite)
 
 **Opportunistic worker**:
 A machine that runs non-critical, retryable work whenever it is online; nothing depends on it being up.
@@ -100,21 +112,37 @@ _Avoid_: offload, overflow, burst
 A planned period when the Sofia R730 is off, opened and closed by command.
 _Avoid_: downtime, outage (an outage is unplanned)
 
-**Listed app**:
-An app named in the maintenance list that keeps running read-write on the **Island** during a **Maintenance window**.
-_Avoid_: critical app, tagged app, tier-1 app
+**Moved app**:
+An app namespace that keeps running read-write on the **Island** during a **Maintenance window**. Every app namespace that meets the rules moves, unless the maintenance list excludes it.
+_Avoid_: listed app (retired), critical app, tagged app
 
 **Island**:
-The set of services on the Dell Precision that serves the **Listed apps** without anything from Sofia during a **Maintenance window**.
+The set of services on the Dell Precision that serves the **Moved apps** without anything from Sofia during a **Maintenance window**.
 _Avoid_: standby cluster, DR site, failover cluster
 
+**Island service**:
+A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It runs in restart group `1-critical`, so no **Twin** outranks it.
+_Avoid_: platform app, core app
+
 **Twin**:
-The copy of a **Listed app** that runs on the **Island**, generated from that app's live Deployment.
+The copy of one Deployment of a **Moved app** that runs on the **Island**, generated from that Deployment.
 _Avoid_: replica, clone, shadow
+
+**Absent service**:
+A Sofia service that the **Island** does not run and that a **Moved app** works without during a **Maintenance window**, such as mail or error reporting.
+_Avoid_: allowed failure, optional dependency, soft dependency
 
 **Saved page**:
 A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
 _Avoid_: cached page, snapshot, mirror
+
+**Error page**:
+The page a browser gets when a request to one of our sites fails. Every Error page has the same design; its words name the site and the cause.
+_Avoid_: themed error page, Cloudflare error page (Cloudflare's own pages are not ours)
+
+**Outage page**:
+The **Error page** for a site that cannot be reached at all, served from Cloudflare so it shows while the homelab is down.
+_Avoid_: failover page, maintenance page, downtime page
 
 ### Deal watches
 
@@ -346,18 +374,11 @@ _Avoid_: telemetry, recorder data, logs
 Hourly summaries of a numeric entity's **History**, kept with no end date. They feed the energy dashboard and graphs older than the **History** window. An entity with no **History** gets none.
 _Avoid_: LTS, statistics (alone)
 
-### Borrowing Anca's Codex account
+### Anca's shared Codex account
 
 **Shared Codex account**:
-Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**.
+Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**. Viktor manages its use by hand; nothing gates a prompt.
 _Avoid_: Codex subscription, Viktor's Codex login
-
-**Owner**:
-Anca, whose **Shared Codex account** it is. Her own use is never gated.
-
-**Borrower**:
-A devvm user other than the **Owner** who uses the **Shared Codex account** within the **Allowance**: Viktor and emo.
-_Avoid_: guest, we, other users
 
 **Usage window**:
 One of the two rolling limits on the **Shared Codex account**, five-hourly and weekly, each with a percent used and a reset time.
@@ -367,29 +388,26 @@ _Avoid_: quota, bucket, rate limit
 One snapshot of both **Usage windows** for the whole account, taken from OpenAI.
 _Avoid_: sample, poll
 
-**Reserve**:
-The part of a **Usage window** kept free for the **Owner**. The weekly reserve shrinks as the reset comes closer.
-_Avoid_: buffer, headroom
+**Stop**:
+The state after the usage endpoint refused a **Reading** with 401, 403 or 429, in which no further **Reading** is taken until an admin clears it.
 
-**Allowance**:
-How far **Borrowers** may push a **Usage window**'s account total: everything above the **Reserve**.
-_Avoid_: quota, cap, budget
+**Weekly pace**:
+The even rate of use that would take the **Shared Codex account** to 90% of its weekly **Usage window** over seven days. Everyone's use counts toward this shared target.
+_Avoid_: daily allowance, daily quota
 
-**Yield**:
-The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
-_Avoid_: pause, backoff, cooldown
+**Pace recommendation**:
+The share of the weekly **Usage window** suggested for the next 24 hours or until reset, whichever comes first. It spreads the points left to the 90% target over the time left.
+_Avoid_: daily limit
 
-**Override**:
-A time-boxed permission for **Borrowers** to go past the **Allowance**, still bounded by the **Ceiling** and the **Yield**.
-_Avoid_: bypass, force
+**Provisional window**:
+A weekly **Usage window** whose reset time is still an estimate after reported use returns to zero. Its **Readings** are separate from the previous week's history.
 
-**Owner away**:
-A state, set on the **Owner**'s word, in which **Borrowers** may use the account up to the **Ceiling** and the **Reserve** rules pause.
-_Avoid_: owner absent, vacation mode
+**Automatic second opinion**:
+An independent review that the main agent requests from a different model family to resolve a specific blocker or a high-stakes choice between credible alternatives.
 
-**Ceiling**:
-The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
-_Avoid_: hard cap, max
+**Pace block**:
+A pause on new **Automatic second opinions** from Astra while account use exceeds the **Weekly pace** target. It ends when the target catches up.
+_Avoid_: shared account closure
 
 ### The agent pool
 
@@ -405,14 +423,212 @@ _Avoid_: proxy (alone), CLIProxy, gateway
 The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
 _Avoid_: API key, token, proxy key
 
+**Fallback proxy**:
+A small proxy each switched devvm user runs as themselves. Their harnesses send to it, and it sends each request to the **Pool**. Only when the **Pool** cannot be reached does it send the request to Anthropic with the user's own setup-token.
+_Avoid_: failover, local pool, sidecar
+
+**Session store**:
+The one lasting record of every agent session on the devvm, kept so the sessions can be queried and restored. Every view of past sessions is a copy that can be rebuilt from it.
+_Avoid_: claude-sessions DB, transcript DB, ClickHouse (alone)
+
+**Session viewer**:
+The web page where a person reads their own past agent sessions, turn by turn. Its devvm sessions are a copy of the **Session store**; it is never the lasting record.
+_Avoid_: Langfuse (alone), tracing, observability
+
 ### T3 environments
 
 **Linked environment**:
 A T3 server on another machine that a devvm user's T3 is linked to, so that user's agents can run threads there.
 _Avoid_: native node, T3 node, remote node
 
+### VM 300, the shared Windows machine
+
+**Session app**:
+An app that must run inside one named Windows user's desktop session on VM 300, such as emo's iVMS-4200, his Viber and his Viber relay. It runs only while that user is signed in.
+_Avoid_: user service, desktop service, background app
+
+**Machine service**:
+Work on VM 300 that runs with nobody signed in, such as SQL Server, the nightly backup or the metrics exporter.
+_Avoid_: daemon, background task
+
+**Second sign-in**:
+The boot step that signs emo in on VM 300 after Windows has signed wizard in by itself, then gives the screen back to wizard, so emo's **Session apps** run without anyone at the keyboard.
+_Avoid_: auto-login (alone), RDP sign-in
+
 ### The devvm's T3 data
 
 **T3 data volume**:
 The devvm volume, on the HDD and separate from the root disk, that holds each user's T3 database, so T3's constant rewrites stay off the root disk.
 _Avoid_: T3 disk, userdata disk
+
+### Host restarts
+
+**Restart group**:
+One of three ranks of a namespace: critical, user-facing, nice-to-have. It says how early the namespace's apps come back after the R730 restarts, and its **Priority class** says whose pods are evicted first when the cluster is full. It is the only ranking of a service.
+_Avoid_: wave, tier, P0
+
+**Priority class**:
+The eviction rank a pod gets from its namespace's **Restart group**: critical, user-facing or nice-to-have, a GPU twin of each that wins only inside its group, ci for CI pods and guest for Cloud Project namespaces. No workload picks its own.
+_Avoid_: tier-0-core and the other tier-* names, gpu-workload
+
+**Hold**:
+Keeping the apps of restart groups 2 to 4 stopped from before a shutdown until they are released or the hold's end time passes.
+_Avoid_: freeze, pause
+
+**Release**:
+Bringing held apps back after a restart, one group after another, in batches that each wait until their apps are Ready.
+_Avoid_: unhold, resume
+
+**Auto-release**:
+A release that starts by itself once every Sofia node has booted again since the hold, or a quarter of an hour after the first one did, with no person or agent.
+
+**Rehearsal**:
+A hold and a release with every VM left running, to test the order and the timing of the apps.
+_Avoid_: dry run, simulation
+
+**Guest restart**:
+Stopping and starting every VM on the R730 in boot order while the host itself stays up: the closest test of a host restart.
+_Avoid_: VM reboot, soft reboot
+
+**Power watchdog**:
+The NAS job that powers the R730 off when the UPS runs low and back on when mains and charge are safe.
+_Avoid_: powercheck, UPS script, shutdown watchdog
+
+**Boot watchdog**:
+The part of the **Power watchdog** that checks the R730, the VMs that start with it and its Kubernetes nodes during a **Boot window**, and fixes each problem it finds once.
+_Avoid_: restart watcher, boot monitor
+
+**Boot window**:
+The time from a boot of the R730 until the host, its boot VMs and its nodes are healthy, at most two hours. The **Boot watchdog** fixes things only inside it.
+_Avoid_: grace period, boot phase
+
+**Boot report**:
+The running account of one boot of the R730: each milestone and fix as it happens, in one thread, and an issue for each fix.
+_Avoid_: restart timeline, boot log
+
+### CI runs
+
+**Scheduled run**:
+The hourly infra CI run that applies every **Pending stack**.
+_Avoid_: batch, periodic CI, nightly build
+
+**Pending stack**:
+A stack whose code has changed since its last successful apply. It stays pending until an apply of it succeeds, whichever run that is.
+_Avoid_: changed stack (it says nothing about whether it was applied)
+
+**Run now**:
+A **Scheduled run** started on request instead of at the next hour.
+_Avoid_: early release (a **Release** is the return of held apps), manual build, hotfix deploy
+
+**In-cluster build**:
+An app build that runs on a CI node in Sofia instead of on GitHub's hosted runners, used while the month's free private GitHub minutes are used up.
+_Avoid_: fallback runner, self-hosted build
+
+
+**Build rule**:
+What makes a push to an app's repo start a build: by default a push to its default branch. A repo may narrow it by path, tag or branch.
+_Avoid_: relay, route step, trigger config
+### Device identity across sites
+
+**Known device**:
+One physical device as the homelab knows it at every **Site**, whatever MAC addresses it uses there. It owns all of its MACs, one name and at most one **Device owner**. Every device seen on a site's main LAN becomes one; guest-network devices do not.
+_Avoid_: client, host, device (alone, which collides with the phpIPAM Device), identity
+
+**Device owner**:
+The household person a **Known device** belongs to. A shared device, such as a TV or a plug, has none.
+_Avoid_: user, assignee
+
+**Device registry**:
+The one place where **Known devices** are recorded and named. Every site router, DNS, Home Assistant, the security logs and the address inventory follow it.
+_Avoid_: inventory (that is phpIPAM), IPAM, device database
+
+**Site reservation**:
+The fixed LAN address one MAC of a **Known device** gets at one **Site**, recorded in the **Device registry** whether it was set there or on the site's router. Each MAC has at most one per site, so a device with two interfaces in use has two. Its addresses at different sites differ, because each site has its own range. The address that stays the same everywhere is its tailnet address.
+_Avoid_: static IP, central DHCP lease
+
+**Device role**:
+What a **Known device** may reach in the homelab beyond its own LAN. A device has at most one, and it holds at every **Site** the device visits; on the tailnet it adds to what the device's user already reaches. A device with none is treated as a guest at every site. It does not cover traffic between neighbours on one LAN.
+_Avoid_: London role, permission, group, VLAN, zone
+
+**Role request**:
+A signed-in person's ask for one **Device role** on one **Known device**, with an optional reason and an optional end date. It may be for the device the person is using or for one they own. Any role may be asked for, and an admin approves it, approves it with another role or end date, or refuses it. Approving a newcomer's first request also lets them use the **Device registry**. A role given until an end date falls back to the device's earlier role when the date passes.
+_Avoid_: access request, permission request, ticket
+
+**Device merge**:
+Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
+_Avoid_: dedupe, link (alone)
+
+### Service dependency graph
+
+**Service**:
+One node of the dependency graph: a Kubernetes namespace, or a dependency outside the cluster such as the NFS server.
+_Avoid_: stack, app, workload
+
+**Dependency edge**:
+A directed link saying one **Service** needs another to work. Each edge has exactly one kind: observed, declared or live.
+_Avoid_: link, connection
+
+**Observed edge**:
+A **Dependency edge** seen as network traffic between two **Services**. It records that they talk, not that one is declared to need the other.
+
+**Declared edge**:
+A **Dependency edge** that the Terraform code says should exist, such as a volume on the NFS server, a secret read from Vault, a database role or forward-auth through Authentik.
+
+**Live edge**:
+A **Dependency edge** that the running cluster's configuration shows exists, whoever created it.
+
+**Edge drift**:
+A **Live edge** with no matching **Declared edge**, or a **Declared edge** with no matching **Live edge**. **Observed edges** never count as edge drift.
+_Avoid_: missing dependency
+
+**Dependent**:
+A **Service** with a **Dependency edge** pointing at the Service in question; it may break when that Service breaks.
+_Avoid_: consumer, client
+
+**Blast radius**:
+The set of **Dependents** a change or outage of one **Service** can reach.
+
+
+### Node disk load
+
+**Memory thrash**:
+A container held at its memory limit that keeps re-reading its own program files from the node's disk, because the kernel evicts them to stay under the limit.
+_Avoid_: OOM, memory pressure
+
+### Router configuration
+
+**Router apply**:
+Applying the routers' configuration from the repo to the **Home router** and the London router, done by hand. Nothing applies it on a schedule, so the repo is the record of what was last applied.
+_Avoid_: router provisioning run, router sync
+
+### Office documents
+
+**Office host**:
+docs.viktorbarzin.me or sheets.viktorbarzin.me. Each is the household Nextcloud under another name. Its bare address opens a **Blank file** of one kind, a document or a spreadsheet, creating one only when none exists, and its /home address lists the files of that kind. Files opened there are the same files as on nextcloud.viktorbarzin.me.
+_Avoid_: Google Docs clone, docs app
+
+**Blank file**:
+An "Untitled document" or "Untitled spreadsheet" in a person's Documents folder whose contents are still the editor's empty template, with no editor holding it open and no share. An office host reopens the newest and moves the older ones to the trash bin.
+_Avoid_: empty file, draft
+
+**Edit link**:
+A Nextcloud share link that lets anyone who holds it edit one file in the browser, without an account.
+_Avoid_: public link (a link can also be read-only)
+
+**Linked account**:
+A Nextcloud account that one Authentik user signs into, paired by an explicit mapping, never by matching names or emails.
+_Avoid_: SSO user, OIDC user
+
+### Repositories
+
+**Canonical repo**:
+The Forgejo copy of a repo, where every change lands. Its visibility and description are the ones that count.
+_Avoid_: origin, main repo
+
+**GitHub mirror**:
+The read-only GitHub copy of a **Canonical repo**, pushed from Forgejo so GitHub Actions can build it. It carries the canonical repo's visibility and description, plus a note naming the canonical repo.
+_Avoid_: GitHub repo (it may also mean the **Profile repo**), fork
+
+**Profile repo**:
+The public GitHub repo named after the account, ViktorBarzin/ViktorBarzin, whose README GitHub shows on the profile page. It lives only on GitHub and has no **Canonical repo**.
+_Avoid_: profile README repo, about repo

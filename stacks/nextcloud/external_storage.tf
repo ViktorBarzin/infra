@@ -156,7 +156,7 @@ resource "kubernetes_job_v1" "nextcloud_external_storage_bootstrap" {
 
         container {
           name  = "bootstrap"
-          image = "bitnami/kubectl:latest"
+          image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
 
           # bitnami/kubectl (debian-12 base) ships jq — no apt-get needed.
           # HCL heredoc: only $${...} needs escaping; bare $VAR and $(...)
@@ -193,6 +193,14 @@ resource "kubernetes_job_v1" "nextcloud_external_storage_bootstrap" {
             # NO files_accesscontrol — that app is not used in this model.
             # Photos is a bundled app and is not used (Viktor, 2026-10-15).
             nc_occ app:disable photos || true
+            # Only the user's own address books go to CardDAV clients. iOS
+            # leaves a CardDAV account out of Settings > Contacts > Default
+            # Account when it also holds a read-only book, so the iPhone could
+            # sync Nextcloud contacts but not save new ones there (Viktor,
+            # 2026-12-23). The two read-only books are the system "Accounts"
+            # book and contactsinteraction's "Recently contacted".
+            nc_occ app:disable contactsinteraction || true
+            nc_occ config:app:set dav system_addressbook_exposed --value=false --type=boolean
 
             # ── 5. Helpers ──────────────────────────────────────────────────
 

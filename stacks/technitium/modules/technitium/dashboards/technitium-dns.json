@@ -12,7 +12,7 @@
       }
     ]
   },
-  "description": "Technitium DNS query logs from PostgreSQL",
+  "description": "Technitium's own query log in PostgreSQL, which keeps 14 days (ADR-0062). Older lookups, and the home LAN's from AdGuard Home, are in ClickHouse netsec.technitium: homelab netsec sql.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -480,7 +480,16 @@
   "tags": ["dns", "technitium", "postgresql"],
   "templating": { "list": [] },
   "time": { "from": "now-24h", "to": "now" },
-  "timepicker": {},
+  "timepicker": {
+    "quick_ranges": [
+      { "display": "Last 1 hour", "from": "now-1h", "to": "now" },
+      { "display": "Last 6 hours", "from": "now-6h", "to": "now" },
+      { "display": "Last 24 hours", "from": "now-24h", "to": "now" },
+      { "display": "Last 2 days", "from": "now-2d", "to": "now" },
+      { "display": "Last 7 days", "from": "now-7d", "to": "now" },
+      { "display": "Last 14 days", "from": "now-14d", "to": "now" }
+    ]
+  },
   "timezone": "",
   "title": "Technitium DNS",
   "uid": "technitium-dns",

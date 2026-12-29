@@ -1,0 +1,21 @@
+#!/bin/sh
+# mosquitto_pub stand-in. Logs the arguments and the options directory, and
+# keeps retained messages as files under $SA_ROOT/mqtt (topic / as %). An
+# empty retained message (-n) clears the topic. $SA_ROOT/fail/mqtt fails it.
+mkdir -p "$SA_ROOT/log" "$SA_ROOT/mqtt"
+echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-} $*" >>"$SA_ROOT/log/mosquitto_pub"
+[ -e "$SA_ROOT/fail/mqtt" ] && { echo "Error: Connection refused" >&2; exit 1; }
+topic=''
+msg=''
+null=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	-t) topic=$2; shift ;;
+	-m) msg=$2; shift ;;
+	-n) null=1 ;;
+	-h | -p | -q | -i | -u | -P) shift ;;
+	esac
+	shift
+done
+f=$SA_ROOT/mqtt/$(echo "$topic" | tr / %)
+if [ "$null" = 1 ]; then rm -f "$f"; else printf '%s' "$msg" >"$f"; fi

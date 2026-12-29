@@ -19,14 +19,14 @@ The research note compared ClickHouse, Postgres on CNPG, DuckDB over an archive,
 2. **The database plus its backups is the archive.** Each line is stored verbatim (`raw`); every other column is computed by ClickHouse from it, so a change in Claude Code's record format is fixed in SQL. Backups are native `BACKUP` to NFS, a full on Sunday and incrementals on other days.
 3. **A oneshot root timer ingests**, not a resident daemon and not a hook. `claude-sessions-ingest.timer` runs `homelab claude-sessions ingest` every hour (every 15 minutes until 2026-12-12, when the directory walk each run makes was cut to save disk reads). It stats each transcript file and reads only the bytes appended since its stored offset. Hooks were considered and not chosen because they miss subagent files, tool-result files and sessions that were killed.
 4. **Admins query it** through `homelab claude-sessions sql` and `schema`. The reader account is read-only with time, memory and result limits, so an agent-written query cannot take the server down.
-5. **Local transcripts are kept 180 days** (`cleanupPeriodDays: 180`) once the store is proven, so the devvm disk does not fill.
+5. **Local transcripts are kept 30 days** (`cleanupPeriodDays: 30`), so the devvm disk does not fill. The value was 180 from 2026-11-08 to 2026-12-26; see "Update 2026-12-26".
 6. **No redaction.** Transcripts contain tool output, which can include secrets. The store is on an encrypted volume, reachable only from the LAN and VPN, and readable only by admins.
 
 ## What this changes in ADR-0025
 
 ADR-0025 chose not to add a transcript-tailing daemon, for two reasons: a resident process, and read access across every user's home directory. This ADR keeps the first boundary (the ingester is a oneshot timer that exits after each run) and accepts the second deliberately: the ingester runs as root and reads every user's `~/.claude/projects`. It opens files with `O_NOFOLLOW`, skips symlinks, and only reads files owned by the home directory's owner.
 
-ADR-0025's statement that the on-disk path has no retention limit is superseded: local transcripts are bounded at 180 days, and the long-term copy is this store.
+ADR-0025's statement that the on-disk path has no retention limit is superseded: local transcripts are bounded at 30 days (180 until 2026-12-26), and the long-term copy is this store.
 
 ## Consequences
 
@@ -45,3 +45,9 @@ For the disposable devvm (`docs/plans/2026-11-11-disposable-devvm.md`) the inges
 
 - How large the text indexes get relative to the data at full scale. The trial load was one session.
 - Whether non-admin users should query their own sessions. That needs a ClickHouse user per OS user with a row policy.
+
+## Update 2026-12-26: local transcripts kept 30 days, not 180
+
+Viktor lowered point 5 from 180 days to 30, Claude Code's default. 180 days did not fit the devvm disk. Wizard's main-session transcripts grew from 1.5 GB in October to 4.7 GB in November and 10.6 GB in the first 26 days of December, and his `~/.claude` reached 34.6 GB, with subagent transcripts beside them. At about 0.8 GB a day, 180 days settles near 140 GB on a 321 GiB root filesystem that had 22 GB free that evening.
+
+Before the change, every local transcript older than 30 days was checked against the store: 1,041 main transcripts (wizard 911, emo 128, ancamilea 2) and their 1,143 subagent transcripts. Each had a stored copy at least as long as the local file. `homelab claude-sessions restore --user <name> --session <id>` writes one back for `claude --resume`. Claude Code applies the setting when a session starts, so old files go at each user's next session after the playbook apply.

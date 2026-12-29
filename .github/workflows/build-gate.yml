@@ -1,0 +1,49 @@
+name: build-gate
+
+# ADR-0002: the devvm build gate's checks run here, not in the cluster.
+# The playbook builds the daemon on the devvm from the committed BPF object
+# and bpf2go bindings (the box has no clang), so this job regenerates them
+# with clang 18 on Ubuntu 24.04, as they were made, and fails on any
+# difference. Go is Ubuntu 24.04's golang-go, the devvm's Go.
+on:
+  push:
+    paths:
+      - 'scripts/build-gate/**'
+      - '.github/workflows/build-gate.yml'
+  pull_request:
+    paths:
+      - 'scripts/build-gate/**'
+      - '.github/workflows/build-gate.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    defaults:
+      run:
+        working-directory: scripts/build-gate
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Install Go, clang 18 and libbpf headers
+        working-directory: /
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends golang-go clang llvm libbpf-dev git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -count=1 ./...
+      - name: Regenerate the BPF object and bindings
+        run: go generate ./...
+      - name: The committed output matches
+        run: git diff --exit-code -- . && test -z "$(git status --porcelain -- .)"

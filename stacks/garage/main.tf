@@ -19,12 +19,16 @@
 # hot volumes and databases go; docs/architecture/storage.md), each its own PVC:
 #   metadata (LMDB)  1Gi, grows to 10Gi. Never on NFS: LMDB needs real locks
 #                    and fsync.
-#   data (blocks)    20Gi, grows to 100Gi. On 2026-11-21 the SAS thin pool
+#   data (blocks)    20Gi, grows to 260Gi. On 2026-11-21 the SAS thin pool
 #                    (sas/data, 537.6 GiB) had 189.6 GiB written (21.5%), with
-#                    530 GiB already promised to its volumes; SASThinPoolFilling
-#                    warns at 80% (430 GiB), so about 240 GiB is really free.
-#                    100Gi keeps Garage under half of that. Each copy on NFS
-#                    adds to the 3.3 of 4.0 TB already used there (87%).
+#                    530 GiB already promised to its volumes; 100Gi kept
+#                    Garage under half of what was free below the 80% line.
+#                    260Gi since 2026-12-26: the Postgres WAL archive
+#                    (bucket pg-cluster-v18-wal, quota 160 GiB, peak about
+#                    130 GB) came on top of the 100Gi. Viktor accepted the
+#                    pool reaching 74-82% at that peak (pool 58.6% used that
+#                    day), and SASThinPoolFilling moved to 85%. Each copy on
+#                    NFS adds to the 3.3 of 4.0 TB already used there (87%).
 #                    Raise the limit only after checking both.
 #
 # Credentials (Vault, written here write-only from ephemeral random values,
@@ -66,7 +70,8 @@ resource "kubernetes_namespace" "garage" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -194,8 +199,13 @@ resource "kubernetes_persistent_volume_claim" "meta" {
   }
   lifecycle {
     # The autoresizer grows requests.storage; PVCs cannot shrink, so Terraform
-    # must not try to set it back.
-    ignore_changes = [spec[0].resources[0].requests]
+    # must not try to set it back. After its first resize it also leaves
+    # resize.topolvm.io/pre_capacity_bytes on the PVC for good; Terraform must
+    # not strip it, or every resize shows as drift.
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 
@@ -207,7 +217,7 @@ resource "kubernetes_persistent_volume_claim" "data" {
     annotations = {
       "resize.topolvm.io/threshold"     = "20%"
       "resize.topolvm.io/increase"      = "50%"
-      "resize.topolvm.io/storage_limit" = "100Gi"
+      "resize.topolvm.io/storage_limit" = "260Gi"
     }
   }
   spec {
@@ -220,7 +230,10 @@ resource "kubernetes_persistent_volume_claim" "data" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].resources[0].requests]
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 
@@ -373,6 +386,7 @@ resource "kubernetes_deployment" "garage" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
@@ -495,7 +509,8 @@ resource "kubernetes_network_policy_v1" "garage" {
 #                      the env names Cloud gives an App with a Bucket. The
 #                      app's stack reads it with an ExternalSecret.
 #   Job                garage-app-buckets (files/app_buckets.py) makes the
-#                      bucket, sets its quota, imports the key as
+#                      bucket, sets its quota and its lifecycle rule
+#                      (below), imports the key as
 #                      app:<bucket> with read and write on that bucket, and
 #                      deletes any older app:<bucket> key. It runs again when
 #                      the script, the map or a key changes.
@@ -518,8 +533,9 @@ locals {
   app_buckets = {
     # realestate-crawler web/ worker (bead wm-c4fg): listing photos and
     # floorplans (images/), LiDAR squares (lidar/), police.uk and Defra
-    # answers, the ONSPD and OS Open Roads zips. 50 GiB is half of the data
-    # volume's 100Gi limit, so Cloud Buckets keep the other half.
+    # answers, the ONSPD and OS Open Roads zips. 50 GiB was half of the data
+    # volume's 100Gi limit before the WAL archive, so Cloud Buckets keep the
+    # other half.
     wrongmove = { namespace = "wrongmove", quota_gib = 50, key_version = 1 }
     # The HA fleet's backup store (stacks/ha-fleet-backups): every Site's
     # nightly and pre-Reset Home Assistant backups and the golden backup.
@@ -535,7 +551,33 @@ locals {
     # (receipts/<sub>/). 20 GiB holds the gov archive to its sunset (about
     # 5.5 GB by August 2027) plus receipts.
     basket = { namespace = "basket", quota_gib = 20, key_version = 1 }
+    # Langfuse, the Session viewer (stacks/langfuse, ADR-0057): the event
+    # upload queue, one JSON object per ingested batch, which the worker reads
+    # back into ClickHouse. Media upload stays off: Garage is cluster-only and
+    # a browser could not fetch the files.
+    # backup = false: the events are a week-long copy (stacks/langfuse
+    # events_cleanup.tf deletes older ones); the Session store is the record.
+    langfuse = { namespace = "langfuse", quota_gib = 20, key_version = 1, backup = false }
+    # The WAL archive and weekly base backups of dbaas/pg-cluster-v18,
+    # written by the CNPG Barman Cloud plugin (stacks/cnpg, ObjectStore in
+    # stacks/dbaas; docs/plans/2026-12-26-postgres-wal-archive.md). The
+    # ObjectStore keeps a 14-day recovery window, and barman keeps the newest
+    # base older than that: up to 4 bases and 28 days of WAL, about 130 GB at
+    # 45 GB of databases and 4-9 GB of WAL a day. 160 GiB leaves margin. A
+    # full bucket stops archiving and WAL piles up in pg_wal, so the alerts
+    # in stacks/monitoring (group "Postgres WAL archive") fire at 80%.
+    # history = false: the backup copies it to current/ only (files/backup_sync.sh).
+    "pg-cluster-v18-wal" = { namespace = "dbaas", quota_gib = 160, key_version = 1, history = false }
   }
+
+  # Every app bucket aborts a multipart upload still unfinished this many
+  # days after it began; Garage's lifecycle worker checks once a day at
+  # midnight UTC and frees the parts. Viktor's call (2026-12-27): an upload
+  # still unfinished after a day is garbage. A failed barman-cloud base
+  # backup on 2026-12-26 left about 1.1 GB of parts in pg-cluster-v18-wal
+  # that nothing removed. The Job owns each bucket's whole lifecycle configuration, so a
+  # rule set by other means is replaced at its next run.
+  app_bucket_abort_incomplete_upload_days = 1
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
   # The key versions the Job must see in garage-app-keys before it runs.
@@ -612,7 +654,10 @@ resource "kubernetes_config_map" "app_buckets" {
   data = {
     "app_buckets.py" = file("${path.module}/files/app_buckets.py")
     "app_buckets.json" = jsonencode({
-      for b, v in local.app_buckets : b => { quota_bytes = v.quota_gib * 1024 * 1024 * 1024 }
+      for b, v in local.app_buckets : b => {
+        quota_bytes                  = v.quota_gib * 1024 * 1024 * 1024
+        abort_incomplete_upload_days = local.app_bucket_abort_incomplete_upload_days
+      }
     })
   }
 }
@@ -739,7 +784,8 @@ resource "kubernetes_job_v1" "app_buckets" {
 # deletes moved to /srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/; the newest 7
 # dated directories stay (files/backup_sync.sh). Cloud's `cloud bucket
 # restore` (B26c) reads that layout. So an object that changed every night has
-# up to 8 copies: current plus 7 dated ones. /srv/nfs goes on to sda by
+# up to 8 copies: current plus 7 dated ones. An app bucket marked
+# history = false gets current/ only (NO_HISTORY_BUCKETS). /srv/nfs goes on to sda by
 # nfs-mirror and to the Synology by offsite-sync, like every other dump.
 #
 # The directory must exist on the PVE host before the first run, owned by the
@@ -820,6 +866,11 @@ resource "kubernetes_cron_job_v1" "backup" {
                 value = local.s3_url
               }
               env {
+                # App buckets marked backup = false (local.app_buckets).
+                name  = "NO_BACKUP_BUCKETS"
+                value = join(",", sort([for b, v in local.app_buckets : b if !try(v.backup, true)]))
+              }
+              env {
                 name = "GARAGE_ADMIN_TOKEN"
                 value_from {
                   secret_key_ref {
@@ -863,17 +914,41 @@ resource "kubernetes_cron_job_v1" "backup" {
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
               }
               env {
+                # App buckets marked history = false (local.app_buckets).
+                name  = "NO_HISTORY_BUCKETS"
+                value = join(",", sort([for b, v in local.app_buckets : b if !try(v.history, true)]))
+              }
+              env {
                 # rclone keeps its cache and lock files here.
                 name  = "HOME"
                 value = "/tmp"
+              }
+              env {
+                # Keeps rclone from writing faster than NFS takes the data;
+                # see the memory limit below. 40 MB/s copies a 10 GB base
+                # backup in about 4 minutes.
+                name  = "RCLONE_BWLIMIT"
+                value = "40M"
               }
               resources {
                 requests = {
                   cpu    = "50m"
                   memory = "128Mi"
                 }
+                # Page cache of the files rclone writes counts against this
+                # limit. The WAL bucket's base backup is one ~10 GB object, and
+                # at 512Mi its dirty NFS pages got the container OOM-killed
+                # (2026-12-26). At 2Gi it happened again on 2026-12-27 19:51
+                # (rails-garage-backup-18b774f-1000, a new base backup): the
+                # kernel's memcg dump showed 1.78 GB dirty and 0.28 GB under
+                # writeback against 60 MB of rclone itself. NFS has no
+                # per-cgroup writeback, so only the node-wide dirty limit
+                # (vm.dirty_ratio 20% of ~20 GB dirtyable, about 4 GB) slows
+                # the writer, and a limit below that fills first. 4Gi is the
+                # namespace LimitRange maximum; RCLONE_BWLIMIT above keeps the
+                # dirty backlog small in the first place.
                 limits = {
-                  memory = "512Mi"
+                  memory = "4Gi"
                 }
               }
               volume_mount {

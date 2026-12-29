@@ -13,8 +13,9 @@
 # k8s-node1 to 3, PXE-rebuilt nodes) get the route from Kea option 121
 # (playbooks/files/opnsense/dhcp.yml). This playbook covers the hosts whose
 # address comes from Proxmox cloud-init (ipconfig0), which cannot carry a
-# route: k8s-node4, k8s-node5 and the registry VM. A host whose default route
-# is from DHCP is skipped, so a host that moves to DHCP needs nothing here.
+# route: the registry VM. A host whose default route is from
+# DHCP is skipped, so a host that moves to DHCP needs nothing here. The Flatcar
+# workers (stacks/k8s-flatcar-workers) set the route in their own networkd unit.
 #
 # HOW. /etc/netplan/60-vlan20-nfs-route.yaml, which netplan merges into the
 # interface's existing definition (checked first in a scratch root), then
@@ -23,7 +24,7 @@
 # networkd's generated config, so a later reconfigure keeps it.
 #
 # RUN (from repo root; claim presence first, e.g.
-#      presence claim node:k8s-node4 --purpose "VLAN 20 NFS route"):
+#      presence claim host:docker-registry --purpose "VLAN 20 NFS route"):
 #   dry-run  : ansible-playbook -i playbooks/inventory.ini playbooks/vlan20-nfs-route.yml --check --diff
 #   apply    : ansible-playbook -i playbooks/inventory.ini playbooks/vlan20-nfs-route.yml
 #   one host : ... -e vlan20_target=10.0.20.104

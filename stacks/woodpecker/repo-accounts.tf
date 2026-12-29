@@ -55,8 +55,6 @@ locals {
     "378" = "goldmane-edge-aggregator" # ViktorBarzin/goldmane-edge-aggregator
     "616" = "browser-bridge"           # ViktorBarzin/browser-bridge (public since 2026-12-11; 411 was the private repo, now browser-bridge-history)
     "444" = "crowdsec"                 # ViktorBarzin/crowdsec_web
-    "445" = "wa-bot"                   # ViktorBarzin/wa-bot
-    "478" = "alexa-assistant"          # ViktorBarzin/alexa-assistant
     "511" = "reels"                    # ViktorBarzin/trip-reel
     "512" = "cloud"                    # ViktorBarzin/cloud
     "545" = "infra-map"                # ViktorBarzin/infra-map
@@ -87,8 +85,17 @@ locals {
     "617" = "bite-to-watch"            # ViktorBarzin/bite-to-watch
     "618" = "tatkovagradina"           # ViktorBarzin/tatkovagradina
     "619" = "basket"                   # ViktorBarzin/basket (lands with stacks/basket: the RoleBinding needs the namespace)
+    "620" = "jobs"                     # ViktorBarzin/jobs (lands after stacks/jobs: the RoleBinding needs the namespace)
+    "622" = "chess-coach"              # ViktorBarzin/chess-coach (lands with stacks/chess-coach: the RoleBinding needs the namespace)
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
+  # Accounts whose namespace is gone but whose name a binding elsewhere still
+  # uses. realestate-crawler: the old Wrongmove app's namespace was deleted on
+  # 2026-12-26, and the deploy pipeline of repos 7 and 83 keeps running as
+  # ci-deploy-realestate-crawler, bound in namespace wrongmove by
+  # stacks/real-estate-crawler/wrongmove-deploy.tf. These get the account and
+  # no woodpecker-ci-deploy RoleBinding.
+  ci_deploy_unbound = toset(["realestate-crawler"])
 
   ci_repo_accounts = merge(
     { for id, ns in local.ci_deploy_repos : id => "ci-deploy-${ns}" },
@@ -173,7 +180,7 @@ resource "kubernetes_cluster_role" "ci_deployer" {
 }
 
 resource "kubernetes_role_binding" "ci_deploy" {
-  for_each = local.ci_deploy_namespaces
+  for_each = setsubtract(local.ci_deploy_namespaces, local.ci_deploy_unbound)
   metadata {
     name      = "woodpecker-ci-deploy"
     namespace = each.value

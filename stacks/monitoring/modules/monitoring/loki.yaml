@@ -39,7 +39,7 @@ loki:
     # still held. tests/loki-wal-durable.test.sh guards this block.
     wal:
       dir: /var/loki/wal
-      # 50% of the 6Gi limit. The 4GB default plus Loki's baseline could
+      # Set at 50% of the 6Gi limit (limit 8Gi since 2026-12-28). The 4GB default plus Loki's baseline could
       # OOM the pod during replay; past the ceiling Loki flushes and goes on.
       replay_memory_ceiling: 3GB
       # 30m, not the 5m default. Each checkpoint rewrites every in-memory
@@ -52,6 +52,13 @@ loki:
     enabled: true
   limits_config:
     allow_structured_metadata: true
+    # 1MB, not the 64KB default. Claude Code's OTLP records (ADR-0025) carry
+    # the prompt (twice: prompt and prompt_text) and the assistant response
+    # as structured metadata, so a long paste or answer goes past 64KB and
+    # Loki drops the record (reason=structured_metadata_too_large, which
+    # fires LokiDiscardingSamples). 2026-12-20..27: 173 records dropped, all
+    # service_name="claude-code", 68KB to 513KB (p50 152KB, p99 501KB).
+    max_structured_metadata_size: 1MB
     volume_enabled: true
     # 26 weeks (4368h) since 2026-11-09, matching Prometheus; was 720h (30d).
     # At ~0.49 GB/day of stored chunks (7-day average that day) the full window
@@ -138,12 +145,22 @@ loki:
 # lines all day (~4,600 queries/h), and nothing used the result: no alert,
 # recording rule or dashboard read loki_canary_* (the series were not even
 # scraped). Loki health is covered by the Loki ruler and the loki_* alerts in
-# prometheus_chart_values.tpl. The chart refuses to render with the helm test
+# alert_rules/loki.yaml. The chart refuses to render with the helm test
 # on and the canary off, so the test goes too.
 lokiCanary:
   enabled: false
 test:
   enabled: false
+
+# The loki-sc-rules sidecar. It had no resources and took the LimitRange
+# default (256Mi); its 30-day working-set peak was 101 MiB (infra audit
+# 2026-12-26).
+sidecar:
+  resources:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 256Mi
 
 # Community chart 12.x renamed SingleBinary to Monolithic (old name still
 # accepted; the render is identical).
@@ -151,14 +168,8 @@ deploymentMode: Monolithic
 
 singleBinary:
   replicas: 1
-  # Explicit, not left to Kyverno's inject-priority-class-from-tier. That
-  # policy runs as a mutating webhook with failurePolicy Ignore, so a pod
-  # created while Kyverno is unreachable starts with NO priority class and
-  # keeps none for its whole life. loki-0 was created that way on 2026-09-28
-  # and was preempted by a tier-3-edge pod during the 2026-10-02 kured reboot
-  # of k8s-node3, leaving Loki returning 503 for about 5 minutes.
-  # tier-1-cluster is what the monitoring namespace's tier label maps to.
-  priorityClassName: tier-1-cluster
+  # Empty: Kyverno sets the class from the namespace's restart group.
+  priorityClassName: ""
   # Loki was not scraped at all until 2026-08-15 — no loki_* series existed in
   # Prometheus, so the stream-limit exhaustion above ran silently and could not
   # have alerted. The cluster's scrape job discovers endpoints by annotation.
@@ -196,7 +207,18 @@ singleBinary:
       # 6Gi is 1.5x the failing cap and sits under the monitoring namespace's
       # 8Gi LimitRange ceiling. The REQUEST stays 1Gi deliberately: limits do
       # not reserve, and node2 is at 89.6% of memory requests.
-      memory: 6Gi
+      # 6Gi -> 8Gi, 2026-12-28 (alert ContainerMemoryThrashing). Not an OOM:
+      # page-cache thrash at the limit. memory.stat on k8s-node1 read anon
+      # 1.35 GiB + file 4.45 GiB (inactive_file 4.4 GiB) against 6 GiB,
+      # memory.events max=26,182 in 16h, workingset_refault_file 6.2M pages
+      # (~24 GiB re-read) and ~1,400 refaults/s while ad-hoc queries
+      # (cluster-wide regex counts, `| json` over the traefik stream) ran;
+      # io.pressure full avg300 26%. The chunks and TSDB index Loki reads
+      # are page cache charged to this cgroup, so the limit is also its
+      # read cache. 8Gi is the monitoring LimitRange max; the node had
+      # 21 GiB available. If it thrashes again at 8Gi, the next lever is
+      # an embedded chunks cache or a custom LimitRange, not a bigger guess.
+      memory: 8Gi
 
 # Zero out replica counts of other deployment modes
 backend:

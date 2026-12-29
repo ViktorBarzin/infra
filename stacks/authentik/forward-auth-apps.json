@@ -12,19 +12,17 @@
   "grafana.viktorbarzin.me": {"users": ["vbarzin@gmail.com", "emil.barzin@gmail.com", "svc-agent", "akadmin", "ancaelena98@gmail.com"]},
   "immich-rate.viktorbarzin.me": ["Home Users"],
   "k8s.viktorbarzin.me": ["kubernetes-admins", "kubernetes-power-users", "kubernetes-namespace-owners"],
-  "listenarr.viktorbarzin.me": ["Home Users"],
+  "langfuse.viktorbarzin.me": ["T3 Users"],
   "notify.viktorbarzin.me": ["Home Users"],
   "pages.viktorbarzin.me": ["Home Users"],
   "plotting-book.viktorbarzin.me": ["Home Users"],
   "proxy.viktorbarzin.me": ["Proxy Users"],
   "qbittorrent.viktorbarzin.me": ["Home Users"],
   "speedtest.viktorbarzin.me": ["Home Users"],
-  "stacks.viktorbarzin.me": ["Home Users"],
+  "stremio.viktorbarzin.me": ["Stremio Users"],
   "t3-emo.viktorbarzin.me": {"users": ["emil.barzin@gmail.com", "vbarzin@gmail.com"]},
   "t3-ivanpetrov.viktorbarzin.me": {"users": ["vanka7aflamee@gmail.com", "vbarzin@gmail.com"]},
   "t3.viktorbarzin.me": {"users": ["vbarzin@gmail.com"]},
   "torrserver.viktorbarzin.me": ["Home Users"],
-  "trek.viktorbarzin.me": ["Home Users"],
-  "yt-highlights.viktorbarzin.me": ["Home Users"],
-  "yt.viktorbarzin.me": ["Home Users"]
+  "trek.viktorbarzin.me": ["Home Users"]
 }

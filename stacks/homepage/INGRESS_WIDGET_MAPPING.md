@@ -1,24 +1,21 @@
 # Homepage Ingress Mapping
 
-Total mapped services: **114**\
-Widget-capable matches (candidate): **27**
+Total mapped services: **107**\
+Widget-capable matches (candidate): **26**
 
 | Namespace | Ingress | URL | Homepage widget candidate |
 |---|---|---|---|
 | `actualbudget` | `budget-anca` | `https://budget-anca.viktorbarzin.me` | `link-only` |
 | `actualbudget` | `budget-emo` | `https://budget-emo.viktorbarzin.me` | `link-only` |
 | `actualbudget` | `budget-viktor` | `https://budget-viktor.viktorbarzin.me` | `link-only` |
-| `affine` | `affine` | `https://affine.viktorbarzin.me` | `link-only` |
 | `aiostreams` | `aiostreams` | `https://aiostreams.viktorbarzin.me` | `link-only` |
 | `audiobookshelf` | `audiobookshelf` | `https://audiobookshelf.viktorbarzin.me` | `audiobookshelf` |
 | `authentik` | `authentik` | `https://authentik.viktorbarzin.me` | `authentik` |
 | `calibre` | `calibre` | `https://calibre.viktorbarzin.me` | `link-only` |
-| `calibre` | `stacks` | `https://stacks.viktorbarzin.me` | `link-only` |
 | `changedetection` | `changedetection` | `https://changedetection.viktorbarzin.me` | `changedetectionio` |
 | `city-guesser` | `city-guesser` | `https://city-guesser.viktorbarzin.me` | `link-only` |
 | `crowdsec` | `crowdsec-web` | `https://crowdsec-web.viktorbarzin.me` | `crowdsec` |
 | `cyberchef` | `cc` | `https://cc.viktorbarzin.me` | `link-only` |
-| `dashy` | `dashy` | `https://dashy.viktorbarzin.me` | `link-only` |
 | `dawarich` | `dawarich` | `https://dawarich.viktorbarzin.me` | `link-only` |
 | `dbaas` | `pgadmin` | `https://pgadmin.viktorbarzin.me` | `link-only` |
 | `dbaas` | `pma` | `https://pma.viktorbarzin.me` | `link-only` |
@@ -29,7 +26,6 @@ Widget-capable matches (candidate): **27**
 | `forgejo` | `forgejo` | `https://forgejo.viktorbarzin.me` | `link-only` |
 | `freedify` | `music-emo` | `https://music-emo.viktorbarzin.me` | `link-only` |
 | `freedify` | `music-viktor` | `https://music-viktor.viktorbarzin.me` | `link-only` |
-| `freshrss` | `rss` | `https://rss.viktorbarzin.me` | `freshrss` |
 | `frigate` | `frigate` | `https://frigate.viktorbarzin.me` | `frigate` |
 | `frigate` | `frigate-lan` | `https://frigate-lan.viktorbarzin.lan` | `frigate` |
 | `grampsweb` | `family` | `https://family.viktorbarzin.me` | `link-only` |
@@ -55,20 +51,17 @@ Widget-capable matches (candidate): **27**
 | `monitoring` | `snmp-exporter` | `https://snmp-exporter.viktorbarzin.lan` | `link-only` |
 | `n8n` | `n8n` | `https://n8n.viktorbarzin.me` | `link-only` |
 | `navidrome` | `navidrome` | `https://navidrome.viktorbarzin.me` | `navidrome` |
-| `netbox` | `netbox` | `https://netbox.viktorbarzin.me` | `link-only` |
 | `networking-toolbox` | `networking-toolbox` | `https://networking-toolbox.viktorbarzin.me` | `link-only` |
 | `nextcloud` | `nextcloud` | `https://nextcloud.viktorbarzin.me` | `nextcloud` |
 | `nextcloud` | `whiteboard` | `https://whiteboard.viktorbarzin.me` | `nextcloud` |
 | `ntfy` | `ntfy` | `https://ntfy.viktorbarzin.me` | `link-only` |
 | `nvidia` | `nvidia-exporter` | `https://nvidia-exporter.viktorbarzin.lan` | `link-only` |
 | `onlyoffice` | `onlyoffice` | `https://onlyoffice.viktorbarzin.me` | `link-only` |
-| `openclaw` | `openclaw` | `https://openclaw.viktorbarzin.me` | `link-only` |
-| `owntracks` | `owntracks` | `https://owntracks.viktorbarzin.me` | `link-only` |
 | `paperless-ngx` | `paperless-ngx` | `https://pdf.viktorbarzin.me` | `paperlessngx` |
 | `plotting-book` | `plotting-book` | `https://plotting-book.viktorbarzin.me` | `link-only` |
 | `poison-fountain` | `poison-fountain` | `https://poison.viktorbarzin.me` | `link-only` |
 | `privatebin` | `privatebin` | `https://pb.viktorbarzin.me` | `link-only` |
-| `realestate-crawler` | `wrongmove` | `https://wrongmove.viktorbarzin.me` | `link-only` |
+| `wrongmove` | `wrongmove` | `https://wrongmove.viktorbarzin.me` | `link-only` |
 | `resume` | `resume` | `https://resume.viktorbarzin.me` | `link-only` |
 | `reverse-proxy` | `files` | `https://files.viktorbarzin.me` | `link-only` |
 | `reverse-proxy` | `gw` | `https://gw.viktorbarzin.me` | `link-only` |
@@ -88,7 +81,6 @@ Widget-capable matches (candidate): **27**
 | `rybbit` | `rybbit` | `https://rybbit.viktorbarzin.me` | `link-only` |
 | `send` | `send` | `https://send.viktorbarzin.me` | `link-only` |
 | `servarr` | `flaresolverr` | `https://flaresolverr.viktorbarzin.me` | `link-only` |
-| `servarr` | `listenarr` | `https://listenarr.viktorbarzin.me` | `link-only` |
 | `servarr` | `prowlarr` | `https://prowlarr.viktorbarzin.me` | `prowlarr` |
 | `servarr` | `qbittorrent` | `https://qbittorrent.viktorbarzin.me` | `qbittorrent` |
 | `speedtest` | `speedtest` | `https://speedtest.viktorbarzin.me` | `speedtest-tracker` |
@@ -113,5 +105,3 @@ Widget-capable matches (candidate): **27**
 | `xray` | `xray-grpc` | `https://xray-grpc.viktorbarzin.me` | `link-only` |
 | `xray` | `xray-vless` | `https://xray-vless.viktorbarzin.me` | `link-only` |
 | `xray` | `xray-ws` | `https://xray-ws.viktorbarzin.me` | `link-only` |
-| `ytdlp` | `yt-highlights` | `https://yt-highlights.viktorbarzin.me` | `link-only` |
-| `ytdlp` | `ytdlp` | `https://yt.viktorbarzin.me` | `link-only` |

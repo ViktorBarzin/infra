@@ -25,7 +25,13 @@ verify_component() {
   check "Traefik serves metrics to Prometheus" expect_prom 'sum(up{job=~".*traefik.*"})' -ge 1
   check "websecure requests are flowing" expect_prom 'sum(rate(traefik_entrypoint_requests_total{entrypoint="websecure"}[5m]))' -gt 0
   check "websecure 5xx share under 5%" expect_prom '(sum(rate(traefik_entrypoint_requests_total{entrypoint="websecure",code=~"5.."}[5m])) or vector(0)) / sum(rate(traefik_entrypoint_requests_total{entrypoint="websecure"}[5m]))' -lt 0.05
-  check "no plugin load or fatal errors in the last 15m" expect_no_log_errors traefik app.kubernetes.io/name=traefik 'plugin.*(error|fail)|level=fatal'
+  # Match Traefik's ERR level with a plugin mention, the FTL level, or
+  # "Plugins are disabled" (one plugin failing to load disables them all).
+  # The level sits in ANSI colour codes ("\e[90m...Z\e[0m \e[31mERR\e[0m"),
+  # hence the [^ ]* around it. A bare plugin.*(error|fail) matched the healthy
+  # "Plugins loaded. plugins=[... "error-page"]" line on every pod start once
+  # the error-page plugin existed, and reverted traefik 43.4.0 (infra#369).
+  check "no plugin load or fatal errors in the last 15m" expect_no_log_errors traefik app.kubernetes.io/name=traefik '[0-9]Z[^ ]* [^ ]*(ERR[^ ]* .*plugin|FTL)|plugins are disabled|level=fatal'
   # A new Traefik pod can log "middleware ... does not exist" for every router
   # in its first second: the Ingress provider builds routers before the CRD
   # provider has listed the Middlewares. Loki 2026-10-05..12: 2 of 24 pod

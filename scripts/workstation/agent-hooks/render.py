@@ -52,8 +52,7 @@ HARNESS_MODES = {"claude": ("hook",), "pi": ("shell", "extension"), "codex": ("h
 PI_EXTENSION_EVENTS = ("PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit")
 PI_SHELL_EVENTS = ("PreToolUse",)
 HOOK_KEYS = {"name", "event", "matcher", "command", "requires", "timeout", "async",
-             "harnesses", "when"}
-WHEN_KEYS = {"piProvider"}
+             "harnesses"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml")
 CODEX_HOOKS_DESCRIPTION = ("Rendered from infra scripts/workstation/agent-hooks/hooks.json by "
@@ -143,12 +142,6 @@ def _validate_hook(h, seen):
         raise ManifestError(f"{where}: pi shell hooks run before a command, on {PI_SHELL_EVENTS} only")
     if pi == "extension" and event not in PI_EXTENSION_EVENTS:
         raise ManifestError(f"{where}: pi extension hooks map {PI_EXTENSION_EVENTS} only")
-    if "when" in h:
-        when = h["when"]
-        if not isinstance(when, dict) or set(when) - WHEN_KEYS:
-            raise ManifestError(f"{where}: when takes only {sorted(WHEN_KEYS)}")
-        if "piProvider" in when and (pi != "extension" or not isinstance(when["piProvider"], str)):
-            raise ManifestError(f"{where}: when.piProvider is a string, for pi extension hooks only")
 
 
 def _for(data, harness, mode):

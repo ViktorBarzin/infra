@@ -4,9 +4,12 @@
 # skips every already-done step.
 #
 # What it does:
-#   1. Ensures the GitHub mirror repo exists (right visibility; unarchives).
+#   1. Ensures the GitHub mirror repo exists with the Forgejo repo's visibility
+#      (private or public there decides it here); unarchives.
 #   2. Sets GHA secrets (WOODPECKER_TOKEN, FORGEJO_GIT_TOKEN, SLACK_WEBHOOK).
-#   3. Ensures the Forgejo push-mirror (sync_on_commit) + fires an initial sync.
+#   3. Ensures the Forgejo push-mirror (sync_on_commit) + fires an initial sync,
+#      then copies the Forgejo description to the mirror (scripts/mirror-description;
+#      the Canonical repo needs a description).
 #   4. Registers the mirror in Woodpecker (github forge) → deploy repo id.
 #   4b. Sets the GitHub repo variable WOODPECKER_REPO_ID to that id (workflows
 #      that read `${{ vars.WOODPECKER_REPO_ID }}`, e.g. the app template's),
@@ -19,7 +22,7 @@
 #   7. Flips the GitHub default branch to master once the mirror has synced.
 #
 # Usage:
-#   offinfra-onboard <name> --clone <path> --visibility private|public \
+#   offinfra-onboard <name> --clone <path> \
 #     --namespace <ns> --deploy "<deployment>=<container>[,<container>...]" \
 #     [--image <ghcr-image-name>] [--context <docker-context>] [--dockerfile <path>] \
 #     [--test-steps <yaml-file>] [--keep-workflows] [--no-deploy] [--dry-run]
@@ -28,9 +31,9 @@
 #   (an app made from viktor/app-template ships tested ones) instead of
 #   rendering the generic templates over them.
 #
-#   --deploy is repeatable. --test-steps points at a YAML fragment of extra
-#   steps for the lint-and-test job (indented for a `steps:` list); omitted =
-#   a no-op test job.
+#   --deploy is repeatable. --test-steps points at a YAML fragment of test
+#   steps (indented for a `steps:` list) that run in the build job while the
+#   image builds, and gate its push; omitted = no test steps.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -41,12 +44,11 @@ FORGEJO_LB="10.0.20.203"
 WP_API="https://ci.viktorbarzin.me/api"
 
 NAME=${1:?usage: offinfra-onboard <name> [flags]}; shift
-CLONE="" VISIBILITY="" NAMESPACE="" IMAGE="" CONTEXT="." DOCKERFILE="Dockerfile" TEST_STEPS_FILE="" DRY_RUN=0 NO_DEPLOY=0 KEEP_WORKFLOWS=0
+CLONE="" NAMESPACE="" IMAGE="" CONTEXT="." DOCKERFILE="Dockerfile" TEST_STEPS_FILE="" DRY_RUN=0 NO_DEPLOY=0 KEEP_WORKFLOWS=0
 DEPLOYS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --clone) CLONE=$2; shift 2;;
-    --visibility) VISIBILITY=$2; shift 2;;
     --namespace) NAMESPACE=$2; shift 2;;
     --image) IMAGE=$2; shift 2;;
     --context) CONTEXT=$2; shift 2;;
@@ -61,7 +63,6 @@ while [ $# -gt 0 ]; do
 done
 IMAGE=${IMAGE:-$NAME}
 [ -n "$CLONE" ] && [ -d "$CLONE/.git" ] || { echo "--clone must point at a git clone" >&2; exit 1; }
-[ "$VISIBILITY" = "private" ] || [ "$VISIBILITY" = "public" ] || { echo "--visibility private|public" >&2; exit 1; }
 [ -n "$NAMESPACE" ] || { echo "--namespace required" >&2; exit 1; }
 [ ${#DEPLOYS[@]} -gt 0 ] || [ "$NO_DEPLOY" = 1 ] || { echo "at least one --deploy required (or --no-deploy for CronJob-only repos)" >&2; exit 1; }
 
@@ -95,6 +96,10 @@ FORGEJO_OWNER=$(git -C "$CLONE" remote get-url "$FORGEJO_REMOTE" | sed -nE "s#.*
 FORGEJO_REPO="$FORGEJO_OWNER/$NAME"
 
 FJ() { curl -sf --resolve "$FORGEJO_HOST:443:$FORGEJO_LB" -H "Authorization: token $FORGEJO_TOKEN" -H 'Content-Type: application/json' "$@"; }
+# The GitHub mirror carries the Canonical repo's visibility (GLOSSARY.md,
+# "GitHub mirror"): change it on Forgejo, then re-run this script.
+VISIBILITY=$(FJ "https://$FORGEJO_HOST/api/v1/repos/$FORGEJO_REPO" | jq -r 'if .private == true then "private" elif .private == false then "public" else empty end') || true
+[ -n "$VISIBILITY" ] || { echo "could not read the visibility of $FORGEJO_REPO on Forgejo" >&2; exit 1; }
 
 # Clone must be clean and CURRENT — the final push goes straight to master
 # (hit live on job-hunter: stale clone -> rejected push + rebase conflict).
@@ -119,8 +124,7 @@ if state=$(gh api "repos/$GH_OWNER/$NAME" --jq '{archived,private}' 2>/dev/null)
   fi
 else
   log "creating GitHub mirror repo ($VISIBILITY)"
-  run gh repo create "$GH_OWNER/$NAME" "--$VISIBILITY" \
-    --description "One-way mirror of forgejo $FORGEJO_REPO — do NOT commit here (ADR-0002)" >/dev/null
+  run gh repo create "$GH_OWNER/$NAME" "--$VISIBILITY" >/dev/null
 fi
 
 # --- 2) GHA secrets ---
@@ -142,6 +146,12 @@ else
 fi
 log "firing initial mirror sync"
 run FJ -X POST "https://$FORGEJO_HOST/api/v1/repos/$FORGEJO_REPO/push_mirrors-sync" >/dev/null || true
+log "copying the Forgejo description to the mirror"
+if [ "$DRY_RUN" = 1 ]; then
+  FORGEJO_TOKEN=$FORGEJO_TOKEN "$SCRIPT_DIR/mirror-description" --dry-run "$FORGEJO_REPO" || true
+else
+  FORGEJO_TOKEN=$FORGEJO_TOKEN "$SCRIPT_DIR/mirror-description" "$FORGEJO_REPO"
+fi
 
 # --- 4) Woodpecker registration (github forge) ---
 if [ "$NO_DEPLOY" = 1 ]; then
@@ -202,7 +212,7 @@ done
 if [ -n "$TEST_STEPS_FILE" ]; then
   TEST_STEPS=$(cat "$TEST_STEPS_FILE")
 else
-  TEST_STEPS='      - run: echo "no test steps configured"'
+  TEST_STEPS=''
 fi
 
 export T_NAME=$NAME T_IMAGE=$IMAGE T_CONTEXT=$CONTEXT T_DOCKERFILE=$DOCKERFILE T_WPID=$WP_REPO_ID T_TEST="$TEST_STEPS" T_DEPLOY="$DEPLOY_CMDS"
@@ -254,23 +264,21 @@ fi
 cd "$CLONE"
 OLD_REMOVED=""
 for f in .woodpecker.yml .woodpecker/build.yml .woodpecker/build-fallback.yml; do
-  # A .woodpecker/build.yml with a ci-route step is the routing file, not an
-  # old in-cluster build.
-  [ "$f" = .woodpecker/build.yml ] && grep -qs 'ci-route --request' "$f" && continue
   [ -f "$f" ] && { run git rm -q "$f"; OLD_REMOVED="$OLD_REMOVED $f"; }
 done
 if [ "$KEEP_WORKFLOWS" = 0 ]; then
   run git add .github/workflows/build.yml
   [ -f .woodpecker/deploy.yml ] && run git add .woodpecker/deploy.yml
 fi
-# Woodpecker starts every build and picks GitHub's runners or the homelab's
-# (docs/architecture/ci-cd.md, "Routing builds through Woodpecker"): the
-# workflows' push triggers move to a ci-route step in .woodpecker/build.yml.
-if [ "$DRY_RUN" = 0 ] && ! grep -qs 'ci-route --request' .woodpecker/build.yml; then
-  log "moving the GitHub push triggers to .woodpecker/build.yml (ci/route/migrate.py)"
+# ci-route starts every build from the Forgejo push and picks GitHub's runners
+# or the homelab's (docs/architecture/ci-cd.md, "ci-route"): the workflows'
+# push triggers become its rules, in .ci-route.yml unless build.yml on master
+# is all there is. A second run finds no push trigger and changes nothing.
+if [ "$DRY_RUN" = 0 ]; then
+  log "moving the GitHub push triggers to ci-route's rules (ci/route/migrate.py)"
   python3 "$SCRIPT_DIR/../ci/route/migrate.py" . || { echo "migrate.py failed" >&2; exit 1; }
   run git add .github/workflows
-  [ -f .woodpecker/build.yml ] && run git add .woodpecker/build.yml
+  [ -f .ci-route.yml ] && run git add .ci-route.yml
 fi
 if git diff --cached --quiet 2>/dev/null; then
   log "no changes to commit — SKIP (already migrated)"
@@ -278,7 +286,7 @@ else
   log "committing + pushing to forgejo master (this fires the chain)"
   run git commit -q -m "ci: move image build off-infra to GHA -> ghcr (ADR-0002)
 
-Generated by infra/scripts/offinfra-onboard: Woodpecker starts the GHA
+Generated by infra/scripts/offinfra-onboard: ci-route starts the GHA
 build on the GitHub mirror (GitHub's runners, or the homelab's when the
 private minutes are used up), which pushes ghcr.io/viktorbarzin/$IMAGE,
 then triggers the Woodpecker deploy (repo $WP_REPO_ID). Old in-cluster build pipeline
@@ -306,5 +314,5 @@ echo "  - ghcr tags:  (token exchange) https://ghcr.io/v2/viktorbarzin/$IMAGE/ta
 echo "  - WP deploy:  $WP_API/repos/$WP_REPO_ID/pipelines"
 echo "  - rollout:    kubectl -n $NAMESPACE get deploy"
 echo "  - pull secret: ensure the Deployment carries ghcr-credentials (Kyverno allowlist + stack imagePullSecrets)"
-echo "  - routing: add \"$WP_REPO_ID\" to woodpecker_api_token in ci_repo_secrets (stacks/woodpecker/main.tf) and apply woodpecker; until then a push starts no build"
+echo "  - routing: add $FORGEJO_REPO to stacks/ci-route/repos.txt and land it; until then a push starts no build"
 [ "$NO_DEPLOY" = 1 ] || echo "  - deploy rights: add \"$WP_REPO_ID\" = \"$NAMESPACE\" to ci_deploy_repos in stacks/woodpecker/repo-accounts.tf and apply woodpecker; until then the deploy step has no rights"

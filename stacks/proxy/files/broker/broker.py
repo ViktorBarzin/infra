@@ -94,29 +94,21 @@ NEKO_PORT = int(os.environ.get("NEKO_PORT", "8080"))
 # is in its own gluetun netns, and no per-user NodePort is needed (external reach
 # is via the coturn relay candidate, not this host candidate).
 NEKO_UDPMUX = int(os.environ.get("NEKO_UDPMUX", "59000"))
+# The input-helper sidecar (modules/kubernetes/neko_web/files/input_helper.py), at /_input/.
+INPUT_HELPER_PORT = int(os.environ.get("INPUT_HELPER_PORT", "8090"))
 # Default virtual-desktop resolution. neko admins can change it LIVE from the UI
 # (screen-size menu, any value via xrandr). GPU/NVENC hardware-encodes it, so
 # 1440p is smooth (~0.9 core, ~230 MiB VRAM); admins can push to 4K live.
 NEKO_SCREEN = os.environ.get("NEKO_SCREEN", "2560x1440@30")
-# GPU hardware-H.264 (NVENC) capture pipeline — offloads the encode from CPU x264
-# (~4.4 cores at 1440p) to the T4 (~0.9 core). Verified end-to-end (memory #10279):
-# the stock nvidia-chromium image runs once GLX is disabled in Xorg (initContainer
-# below; we only need the GPU for encode, not render).
-# Encoder element: nvcudah264enc (GStreamer's newer CUDA NVENC element, present in
-# the pinned 3.1.4 image's GStreamer 1.24.2), NOT the legacy nvh264enc. The T4
-# driver 595.91.07 rejects every legacy nvh264enc preset ("Selected preset not
-# supported" -> caps not-negotiated -> the viewer gets no video), infra#129.
-# preset p4 + tune ultra-low-latency + CBR is the new-API equivalent of the old
-# preset=2 (hq) + rc-mode=6 (cbr-ld-hq). The element keeps name=encoder because
-# neko looks it up by that name to change the bitrate at runtime.
+# GPU hardware H.264 (NVENC on the T4) instead of CPU x264 (~4.4 cores at
+# 1440p, ~0.9 core on the GPU; memory #10279). The stock nvidia-chromium image
+# runs once GLX is disabled in Xorg (initContainer below; the GPU only encodes).
+# The capture pipeline and the neko settings every browser shares come from the
+# shared neko setup (modules/kubernetes/neko_web, outputs `pipelines.nvenc` and
+# `env`), passed in by stacks/proxy/main.tf as NEKO_PIPELINE and NEKO_BASE_ENV.
 NEKO_GPU = os.environ.get("NEKO_GPU", "1") == "1"
-NEKO_PIPELINE = os.environ.get(
-    "NEKO_PIPELINE",
-    "ximagesrc display-name={display} show-pointer=true use-damage=false "
-    "! videoconvert ! queue ! video/x-raw,format=NV12 "
-    "! nvcudah264enc name=encoder preset=p4 tune=ultra-low-latency rate-control=cbr "
-    "gop-size=25 spatial-aq=true temporal-aq=true bitrate=8000 vbv-buffer-size=8000 "
-    "! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream ! appsink name=appsink")
+NEKO_PIPELINE = os.environ.get("NEKO_PIPELINE", "")
+NEKO_BASE_ENV = json.loads(os.environ.get("NEKO_BASE_ENV", "{}"))
 # per-browser T4 VRAM budget slot (measured ~311 MiB actual). 384 fits the current
 # ~400 MiB free budget without a gpumem_total_mib bump; a 2nd GPU browser needs the
 # budget raised (stacks/nvidia gpumem_total_mib) or a smaller per-slot value.
@@ -276,7 +268,10 @@ def _url(token):
     # member password, so ?usr=proxy&pwd=<token> auto-connects with no prompt
     # (the token is already the subdomain — no new secret exposed). Rides the *
     # wildcard DNS + wildcard TLS. Entry is Authentik-gated upstream at the broker.
-    return "https://%s/?usr=proxy&pwd=%s" % (_br_host(token), token)
+    # ui=<n> changes the page URL whenever the web client changes in a way a
+    # cached copy would hide: it bypasses copies cached before the no-cache
+    # header existed (2026-12-24, phone layer).
+    return "https://%s/?usr=proxy&pwd=%s&ui=3" % (_br_host(token), token)
 
 
 # ------------------------------------------------------------------ gateway objects
@@ -413,23 +408,15 @@ def _neko_env(userkey, token):
         ice_backend.append({"urls": [COTURN_BACKEND_URL], "username": u, "credential": p})
         ice_frontend.insert(0, {"urls": [COTURN_FRONTEND_URL], "username": u, "credential": p})
     locked_pw = hmac.new(TOKEN_SALT, (userkey + ":locked").encode(), hashlib.sha256).hexdigest()[:24]
-    env = [
+    env = [{"name": k, "value": v} for k, v in sorted(NEKO_BASE_ENV.items())] + [
         {"name": "NEKO_DESKTOP_SCREEN", "value": NEKO_SCREEN},
-        {"name": "NEKO_MEMBER_PROVIDER", "value": "multiuser"},
         {"name": "NEKO_MEMBER_MULTIUSER_USER_PASSWORD", "value": locked_pw},
         {"name": "NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD", "value": token},
-        {"name": "NEKO_SESSION_IMPLICIT_HOSTING", "value": "true"},
-        {"name": "NEKO_SESSION_MERCIFUL_RECONNECT", "value": "true"},
-        {"name": "NEKO_SERVER_BIND", "value": "0.0.0.0:%d" % NEKO_PORT},
-        {"name": "NEKO_SERVER_PROXY", "value": "true"},
-        {"name": "NEKO_WEBRTC_ICELITE", "value": "false"},
-        {"name": "NEKO_WEBRTC_UDPMUX", "value": str(NEKO_UDPMUX)},
         {"name": "NEKO_WEBRTC_ICESERVERS_BACKEND", "value": json.dumps(ice_backend)},
         {"name": "NEKO_WEBRTC_ICESERVERS_FRONTEND", "value": json.dumps(ice_frontend)},
     ]
     if NEKO_GPU:
         env += [
-            {"name": "NEKO_CAPTURE_VIDEO_CODEC", "value": "h264"},
             {"name": "NEKO_CAPTURE_VIDEO_PIPELINE", "value": NEKO_PIPELINE},
             {"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"},
             {"name": "NVIDIA_DRIVER_CAPABILITIES", "value": "all"},
@@ -446,13 +433,27 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
         # that appends --remote-debugging-port=9222 so the visit-collector
         # sidecar can read page navigations over CDP on loopback.
         {"name": "visit-collector", "mountPath": "/etc/chromium.d/50-remote-debug",
-         "subPath": "50-remote-debug", "readOnly": True}]
+         "subPath": "50-remote-debug", "readOnly": True},
+        # The stock web client plus the phone layer (trackpad touch input,
+        # full-screen picture), assembled by the neko-client initContainer.
+        {"name": "www", "mountPath": "/var/www", "readOnly": True}]
     volumes = [
         {"name": "profile", "persistentVolumeClaim": {"claimName": _pvc_name(userkey)}},
         {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}},
         {"name": "chrome-policy", "configMap": {"name": "proxy-chrome-policy"}},
-        {"name": "visit-collector", "configMap": {"name": "proxy-visit-collector"}}]
-    init_containers = []
+        {"name": "visit-collector", "configMap": {"name": "proxy-visit-collector"}},
+        {"name": "www", "emptyDir": {"sizeLimit": "64Mi"}},
+        {"name": "neko-client", "configMap": {"name": "proxy-neko-client"}}]
+    # Copies the image's own /var/www and patches the phone layer into it
+    # (modules/kubernetes/neko_web/files/patch-www.sh). The token goes into the home screen
+    # app's start URL; it is already this browser's hostname and password.
+    init_containers = [{
+        "name": "neko-client", "image": NEKO_IMAGE, "imagePullPolicy": "IfNotPresent",
+        "command": ["sh", "/client/patch-www.sh"],
+        "env": [{"name": "NEKO_TOKEN", "value": token}],
+        "volumeMounts": [{"name": "www", "mountPath": "/www"},
+                         {"name": "neko-client", "mountPath": "/client", "readOnly": True}],
+        "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}}}]
     # Software x264 default: ~1.2 cores at 1080p (bursts, no CPU limit). Spread
     # browsers across the node2-5 workers.
     neko_resources = {"requests": {"cpu": "1", "memory": "2560Mi"}, "limits": {"memory": "2560Mi"}}
@@ -464,7 +465,7 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
         # a time-sliced GPU slice + a gpumem budget slot, and fix the stock nvidia
         # image's Xorg crash via an initContainer that prepends a GLX-disabling
         # Module section to /etc/neko/xorg.conf (we only need the GPU for ENCODE).
-        init_containers = [{
+        init_containers += [{
             "name": "xorg-glx-fix", "image": NEKO_IMAGE, "imagePullPolicy": "IfNotPresent",
             "command": ["sh", "-c",
                         'printf \'Section "Module"\\n  Disable "glx"\\nEndSection\\n\' '
@@ -507,7 +508,8 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
                      {"name": "WIREGUARD_PUBLIC_KEY", "value": gw_pub},
                      {"name": "WIREGUARD_ADDRESSES", "value": wg_ip + "/32"},
                      # 8080 signaling (from Traefik) + the WebRTC media mux port.
-                     {"name": "FIREWALL_INPUT_PORTS", "value": "%d,%d" % (NEKO_PORT, NEKO_UDPMUX)},
+                     {"name": "FIREWALL_INPUT_PORTS",
+                      "value": "%d,%d,%d" % (NEKO_PORT, NEKO_UDPMUX, INPUT_HELPER_PORT)},
                      # Cluster CIDRs + the coturn LB IP so neko reaches coturn DIRECT
                      # (not through the NordVPN tunnel) for its relay allocation.
                      {"name": "FIREWALL_OUTBOUND_SUBNETS", "value": "10.10.0.0/16,10.96.0.0/12,10.0.20.205/32"},
@@ -547,6 +549,27 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
                                    "subPath": "visit_collector.py", "readOnly": True}],
                  "resources": {"requests": {"cpu": "10m", "memory": "32Mi"},
                                "limits": {"memory": "96Mi"}}},
+                # input-helper: answers the phone client's "is the pointer over a
+                # text box?" from Chromium's CDP on loopback, so a tap there can
+                # open the iPhone keyboard in the same touch (modules/kubernetes/neko_web/files/
+                # input_helper.py). Served at /_input/ on this browser's host and
+                # gated by the same token.
+                {"name": "input-helper",
+                 "image": "docker.io/library/python:3.12-alpine",
+                 "imagePullPolicy": "IfNotPresent",
+                 "command": ["python3", "/app/input_helper.py"],
+                 "env": [{"name": "OWNER", "value": owner},
+                         {"name": "TOKEN", "value": token},
+                         {"name": "PORT", "value": str(INPUT_HELPER_PORT)},
+                         {"name": "CDP_URL", "value": "http://127.0.0.1:9222"}],
+                 "ports": [{"name": "input", "containerPort": INPUT_HELPER_PORT}],
+                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": INPUT_HELPER_PORT},
+                                    "periodSeconds": 10},
+                 "volumeMounts": [{"name": "neko-client",
+                                   "mountPath": "/app/input_helper.py",
+                                   "subPath": "input_helper.py", "readOnly": True}],
+                 "resources": {"requests": {"cpu": "10m", "memory": "24Mi"},
+                               "limits": {"memory": "64Mi"}}},
             ],
             "initContainers": init_containers,
             "volumes": volumes,
@@ -560,7 +583,9 @@ def build_br_service(userkey):
             "metadata": {"name": _br_name(userkey), "namespace": NS,
                          "labels": {"app": "proxy-browser", "proxy/user": userkey}},
             "spec": {"selector": {"proxy/user": userkey},
-                     "ports": [{"name": "http", "port": NEKO_PORT, "targetPort": NEKO_PORT}]}}
+                     "ports": [{"name": "http", "port": NEKO_PORT, "targetPort": NEKO_PORT},
+                               {"name": "input", "port": INPUT_HELPER_PORT,
+                                "targetPort": INPUT_HELPER_PORT}]}}
 
 
 def build_br_ingress(userkey, token):
@@ -573,12 +598,21 @@ def build_br_ingress(userkey, token):
                          # subdomain (+ the token as neko's member password) is the
                          # gate. Entry is Authentik-gated upstream at the broker UI.
                          "annotations": {
-                             "traefik.ingress.kubernetes.io/router.entrypoints": "websecure"}},
+                             "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+                             # neko's file server sends no Cache-Control, so phones
+                             # kept serving a months-old index.html from cache and
+                             # never loaded the phone layer (neko.tf).
+                             "traefik.ingress.kubernetes.io/router.middlewares":
+                                 "proxy-browser-no-cache@kubernetescrd"}},
             "spec": {"ingressClassName": "traefik",
                      "tls": [{"hosts": [host], "secretName": TLS_SECRET}],
-                     "rules": [{"host": host, "http": {"paths": [{
-                         "path": "/", "pathType": "Prefix",
-                         "backend": {"service": {"name": _br_name(userkey), "port": {"number": NEKO_PORT}}}}]}}]}}
+                     "rules": [{"host": host, "http": {"paths": [
+                         {"path": "/_input/", "pathType": "Prefix",
+                          "backend": {"service": {"name": _br_name(userkey),
+                                                  "port": {"number": INPUT_HELPER_PORT}}}},
+                         {"path": "/", "pathType": "Prefix",
+                          "backend": {"service": {"name": _br_name(userkey),
+                                                  "port": {"number": NEKO_PORT}}}}]}}]}}
 
 
 # ------------------------------------------------------------------ state reads
@@ -974,11 +1008,20 @@ def create_browser(user, country, force=False):
         _apply("/api/v1/namespaces/%s/persistentvolumeclaims" % NS, _pvc_name(userkey), build_pvc(userkey))
         _apply("/api/v1/namespaces/%s/secrets" % NS, _br_name(userkey) + "-wg", build_br_secret(userkey, priv))
         body = build_br_pod(userkey, country, gw["idx"], wg_ip, gw["pubkey"], gw["endpoint_ip"], pub, token, owner=user)
-        for _ in range(30):   # wait out a terminating same-name pod (switch-country / recreate race)
-            st, _ = k8s("POST", "/api/v1/namespaces/%s/pods" % NS, body)
-            if st != 409:
+        # Wait for a terminating same-name pod (switch country, recreate) to be
+        # gone, then create once. Retrying the create on 409 instead charged the
+        # namespace quota on every attempt, and the quota controller only gives
+        # those charges back minutes later: six retries during a 33 s shutdown
+        # used up the 28Gi and the seventh was refused.
+        pod_path = "/api/v1/namespaces/%s/pods" % NS
+        for _ in range(120):
+            if k8s("GET", "%s/%s" % (pod_path, _br_name(userkey)))[0] == 404:
                 break
             time.sleep(1)
+        st, resp = k8s("POST", pod_path, body)
+        if st not in (200, 201, 202):
+            raise RuntimeError("browser pod create failed (HTTP %s): %s; launch again in a minute"
+                               % (st, (resp or {}).get("message", "")))
         _apply("/api/v1/namespaces/%s/services" % NS, _br_name(userkey), build_br_service(userkey))
         _apply("/apis/networking.k8s.io/v1/namespaces/%s/ingresses" % NS, _br_name(userkey),
                build_br_ingress(userkey, token))

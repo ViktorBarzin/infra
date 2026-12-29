@@ -10,3 +10,10 @@ ExecStart=/usr/local/bin/devvm-cleanup
 Nice=15
 IOSchedulingClass=idle
 TimeoutStartSec=2h
+# IOWeight 10 of the default 100 (2026-12-28). It made 57-150k reads a run,
+# and the idle class and Nice above do nothing under the `none` scheduler.
+# iocost (devvm-iocost.service) honours weights: while the disk is saturated
+# this run gets a tenth of the share of each busy sibling in system.slice, and
+# all of it while the disk is idle. Weights are per level, so against the
+# user slices it still gets what system.slice (weight 200) gets.
+IOWeight=10

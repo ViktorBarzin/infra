@@ -117,7 +117,7 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
 
         init_container {
           name    = "fix-perms"
-          image   = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+          image   = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
           command = ["sh", "-c", "mkdir -p /workspace/infra /persistent && chown -R 1000:1000 /workspace /persistent && chmod 0775 /workspace/infra /persistent"]
           security_context {
             run_as_user = 0
@@ -138,7 +138,7 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
 
         init_container {
           name    = "copy-claude-creds"
-          image   = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+          image   = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
           command = ["sh", "-c", "cp /secrets/claude/.credentials.json /home/agent/.claude/.credentials.json && chown 1000:1000 /home/agent/.claude/.credentials.json"]
           security_context {
             run_as_user = 0
@@ -183,6 +183,22 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
           }
         }
 
+        # uv and the Langfuse plugin's hook script (langfuse.tf). Last in the list so
+        # the CI_SETS_IMAGE indices in ignore_changes stay where they are.
+        init_container {
+          name    = "install-uv"
+          image   = local.uv_image
+          command = local.install_uv_command
+          volume_mount {
+            name       = "uv-bin"
+            mount_path = "/opt/uv/bin"
+          }
+          resources {
+            requests = { memory = "32Mi" }
+            limits   = { memory = "64Mi" }
+          }
+        }
+
         container {
           name  = "claude-agent-service"
           image = "${local.image}:${local.image_tag}"
@@ -221,6 +237,40 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
             value = ""
           }
 
+          # Session viewer (langfuse.tf): the plugin's settings and the Agents
+          # organisation's keys. Without the keys the plugin sends nothing.
+          dynamic "env" {
+            for_each = local.langfuse_env
+            content {
+              name  = env.key
+              value = env.value
+            }
+          }
+          env {
+            name  = "LANGFUSE_USER_ID"
+            value = "claude-agent-error-runner"
+          }
+          env {
+            name = "LANGFUSE_PUBLIC_KEY"
+            value_from {
+              secret_key_ref {
+                name     = "claude-agent-langfuse-untrusted"
+                key      = "LANGFUSE_PUBLIC_KEY"
+                optional = true
+              }
+            }
+          }
+          env {
+            name = "LANGFUSE_SECRET_KEY"
+            value_from {
+              secret_key_ref {
+                name     = "claude-agent-langfuse-untrusted"
+                key      = "LANGFUSE_SECRET_KEY"
+                optional = true
+              }
+            }
+          }
+
           liveness_probe {
             http_get {
               path = "/health"
@@ -249,6 +299,16 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
           volume_mount {
             name       = "claude-home"
             mount_path = "/home/agent/.claude"
+          }
+          volume_mount {
+            name       = "uv-bin"
+            mount_path = "/opt/uv/bin"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "claude-managed-settings"
+            mount_path = "/etc/claude-code"
+            read_only  = true
           }
 
           resources {
@@ -280,6 +340,16 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
         volume {
           name = "claude-home"
           empty_dir {}
+        }
+        volume {
+          name = "uv-bin"
+          empty_dir {}
+        }
+        volume {
+          name = "claude-managed-settings"
+          config_map {
+            name = kubernetes_config_map.claude_managed_settings.metadata[0].name
+          }
         }
       }
     }

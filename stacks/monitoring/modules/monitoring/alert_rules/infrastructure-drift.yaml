@@ -1,0 +1,61 @@
+groups:
+  - name: Infrastructure Drift
+    # Metrics pushed by .woodpecker/drift-detection.yml after each cron run.
+    # See Wave 7 of the state-drift consolidation plan.
+    rules:
+      - alert: DriftDetectionStale
+        # Drift detection pipeline hasn't reported in 26h. Either the cron
+        # didn't fire, or the job is failing before the push step.
+        expr: time() - max(drift_detection_last_run_timestamp) > 26 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Drift detection hasn't reported in {{ $value | humanizeDuration }} — check Woodpecker pipeline 'drift-detection'"
+      - alert: DriftUnaddressed
+        # Any stack drifted for >72h without being reconciled. Either apply
+        # to bring config in line, or update HCL to match desired state.
+        expr: max(drift_stack_age_hours) > 72
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "A stack has been drifted for {{ $value | printf \"%.0f\" }}h — read the latest drift-detection report: Terraform drift shows in scripts/tg plan <stack>, Edge drift (edge lines, or pseudo-stack _edges, which is not a stack) has a clean plan; see docs/runbooks/goldmane-flow-trail.md section 'Edge drift in the drift report'"
+      - alert: DriftStacksMany
+        # More than 10 stacks drifting simultaneously usually means a
+        # systemic issue (cluster upgrade, new admission controller,
+        # provider version bump) rather than individual misconfigurations.
+        expr: drift_stack_count > 10
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} stacks drifting — likely a systemic cause (new admission webhook, provider upgrade). Check the most recent drift-detection run in Woodpecker."
+      - alert: DriftStackErrored
+        # A stack whose `terragrunt plan` EXITS 1 is invisible to every other
+        # rule in this group: it cannot be planned, so it is never counted in
+        # drift_stack_count and never gets a drift_stack_age_hours, meaning
+        # DriftStacksMany and DriftUnaddressed both look straight past it.
+        # Only drift_error_count moves, and until 2026-08-14 nothing watched
+        # that.
+        #
+        # This is not theoretical. stacks/learning carried
+        # `wait_until_bound` inside the PVC's spec{} block instead of at the
+        # resource top level, so every plan died with "Unsupported argument".
+        # The stack could be neither planned nor applied for ~18 days: its
+        # Service and Ingress existed while the Deployment and PVC did not,
+        # so learn.viktorbarzin.me had an ingress pointing at a Service with
+        # `endpoints: <none>`. The drift run had been reporting
+        # drift_error_count=1 the whole time.
+        #
+        # A stack that cannot be planned is strictly worse than a drifted one
+        # — its real drift is unknowable — so this pages on any error rather
+        # than a threshold. `for: 2h` rides out a transient plan failure
+        # (a contended state lock, a brief Vault/PG blip) without waiting a
+        # whole extra cron cycle.
+        expr: drift_error_count > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} stack(s) FAILED to plan in the drift run — those stacks cannot be planned or applied and their real drift is unknown. The failing stack names and their last 30 plan lines are in the drift-detection step log."

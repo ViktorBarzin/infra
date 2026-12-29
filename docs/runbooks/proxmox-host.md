@@ -1,6 +1,6 @@
 # Runbook: Proxmox host (pve, 192.168.1.127)
 
-Last updated: 2026-10-21
+Last updated: 2026-12-26
 
 The Proxmox host is a baremetal hypervisor on the storage LAN
 (192.168.1.0/24) with a single IP `192.168.1.127`. It hosts every
@@ -102,12 +102,20 @@ ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml
 | zram swap, two 8 GiB zstd devices at priority 100 (`systemd-zram-generator`, `/etc/systemd/zram-generator.conf`, tag `zram`): zram0 added 2026-11-12, zram1 2026-12-10 | New swap-outs go to compressed RAM instead of the swap LV on sdc, where each swap-in was a ~15 ms seek that stalled a guest vCPU. zram1 was added when zram0 filled and the overflow wrote 2-2.6 GB a day to sdc again; at the measured 2.4:1 a full device costs ~3.4 GiB of RAM. The swap LV stays at priority -1 as overflow and is never swapoff'd, since that would re-read its contents from sdc at once. The playbook never recreates a zram device either, because a reset swaps its contents back into RAM; a size change to an existing device takes effect at the next boot. Check with `swapon --show` and `zramctl`. Overflow to the LV is what `ProxmoxHostSwapping` alerts on |
 | THP defrag `never` and `khugepaged/defrag` 0 (`/etc/tmpfiles.d/90-thp-defrag.conf`, tag `thp`), added 2026-12-05, defrag `never` since 2026-12-06; THP `enabled` `never` since 2026-12-11 | THP compaction and KSM undid each other's work: 2.2M compaction stalls in 43 days, 83% failed, and about 10 GiB a day swapped to sdc. The first value, `defer+madvise`, still reclaimed inline for QEMU guest RAM, which is marked `MADV_HUGEPAGE`; swap-out rose to 10.6 GiB in the next 27 h. With `never` a page fault takes a huge page only from a free 2 MB block and never reclaims or compacts for one, and khugepaged no longer compacts. khugepaged still collapsed guest RAM into every free 2 MB block and KSM split it again (1.54M collapses, 1.26M splits in 49 days), so the host kept no free 2 MB block and swapped in bursts with 31 GiB free. KSM saves about 27 GiB, so THP is now off. Check `grep -E 'compact_stall|thp_collapse_alloc|pswpout' /proc/vmstat`. `ProxmoxHostSwapping` (warning) fires when swap writes to the swap LV on sdc pass 200 pages/s (800 KiB/s) for 10 minutes, so it pages only once zram is full or bypassed. `ProxmoxHostZramPageOut` (info) fires on any page-out over 200 pages/s, zram included, as the early sign of RAM pressure. Until 2026-12-18 the warning watched all page-out and paged for zram-only bursts that left memory PSI at 0 |
 | `vm.watermark_boost_factor` 0 (`/etc/sysctl.d/90-watermark-boost.conf`, tag `thp`), added 2026-12-11 | At the default 15000, every fragmenting allocation made kswapd reclaim extra memory, so the host swapped with RAM free. node_exporter also exports buddyinfo and the reclaim, compaction and THP counters from `/proc/vmstat` (`node_vmstat_*`, `node_buddyinfo_blocks`) to show the next burst's cause |
+| Weekly `fstrim.timer` on Sunday at 05:30 UTC, no random delay (`/etc/systemd/system/fstrim.timer.d/50-quiet-hour.conf`, tag `fstrim`), since 2026-12-28 | Debian's default, Monday 00:00 host time (EET) plus up to 100 minutes, fell on Sunday evening UTC, when the devvm is busy. A trim of `nfs-data` raises thin-pool metadata writes on sdc to 200-300/s and slows every VM's reads; after a host reboot it trims all free space, 484 GiB in 46 minutes on 2026-12-27. 05:30 UTC is after the nightly chain and in the quietest hours. Check with `systemctl list-timers fstrim.timer` |
 | `ksmtuned` with `KSM_NPAGES_MAX=300` (`/etc/ksmtuned.conf`, tag `ksm`), added 2026-12-05 | The default 1250 kept KSM at its fastest scan rate all the time. Check `cat /sys/kernel/mm/ksm/pages_sharing` (6.97M pages, 26.6 GiB, before the change) |
 | Routes to the networks behind OPNsense (`pve_behind_opnsense`: 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs) via `10.0.20.1` on the VLAN 20 leg `vmbr1.20` (10.0.20.3), as `post-up` lines in `/etc/network/interfaces` plus the live routes (tags `routes`, `vlan20`), since 2026-12-16 | OPNsense routes `192.168.1.127/32` back via `10.0.20.3`, so both directions take the same leg (ADR-0049). The host's own connections to the homelab leave from `10.0.20.3`. The old route `10.0.0.0/16 via 192.168.1.2` on `vmbr0` is removed. See `docs/architecture/networking.md`, "Proxmox host to the cluster" |
-| journald in RAM (`Storage=volatile`) | The on-disk journal wrote about 4.5 GB/day to sdc |
+| journald on disk, at most 256M (`/etc/systemd/journald.conf.d/90-journald-persistent.conf`, tag `host-boot`), since 2026-12-26 | The journal of the boot that hung on 2026-12-26 was lost, because it lived in RAM (`Storage=volatile`, 2026-09-13 to 2026-12-26, to save sdc 4.5 GB/day). `journalctl -b -1` reads the previous boot. snoopy, 70% of the lines, moved out first (next row) |
+| snoopy writes to `/run/snoopy/snoopy.log` (`/etc/snoopy.ini` from `scripts/pve-snoopy.ini`, `/etc/tmpfiles.d/snoopy.conf`, `snoopy-rotate.timer` every 5 min, tag `host-boot`), since 2026-12-26 | Keeps the command audit out of the on-disk journal. The file is in RAM, root only, at most 64M plus one rotated copy. promtail's `snoopy` job ships it to the same Loki stream, `{job="pve-journal", identifier="snoopy"}`, with the same redaction |
+| `thin_check_options` with `--skip-mappings` (`/etc/lvm/lvmlocal.conf`, tag `host-boot`), and every installed kernel's initramfs rebuilt, since 2026-12-26 | At boot `thin_check` read the pve/data pool's 140.5M chunk mappings in about 179 s, inside a udev worker killed at 180 s. When the kill came first, `/srv/nfs` never mounted and the host stopped in emergency mode, the likely cause of the 5 h hang on 2026-12-26 (spec 008). The initramfs-tools lvm2 hook copies all of `/etc/lvm`. Check with `lvmconfig global/thin_check_options`; after a boot, `dmesg | grep "thin: Data device"` should show under 30 s |
+| `udev.event_timeout=600` in `GRUB_CMDLINE_LINUX` (`/etc/default/grub`, tag `host-boot`), since 2026-12-26 | The second guard on the same race: udevd waits 600 s, not 180 s, before it kills a worker. `GRUB_CMDLINE_LINUX` reaches every entry, recovery modes included. Check `cat /proc/cmdline` after a boot |
+| Autoactivation off on every PVC snapshot (tag `host-boot`), since 2026-12-26 | Every boot activated all of them, 213 on 2026-12-26. `lvm-pvc-snapshot` creates new ones with it off, and `lvm-pvc-snapshot restore` activates the snapshot it restores. Check `lvs -o lv_name,autoactivation` |
+| `nofail,x-systemd.device-timeout=10min` on `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` (`/etc/fstab`, tag `host-boot`), since 2026-12-26 | A data volume that does not appear fails its own mount after 10 min, and the host still reaches ssh and Proxmox instead of emergency mode. The playbook edits fstab and reloads systemd; it never remounts, since a remount of `/srv/nfs` breaks every pod's NFS mounts. The units that use a mount carry `RequiresMountsFor` (below) |
+| Root `/` mounted `errors=remount-ro,noatime,commit=60` (`/etc/fstab`, applied live with `mount -o remount`, tag `host-root`), promtail `positions.sync_period: 60s`, and `SyslogLevel=notice` plus `LogLevelMax=notice` on `pve-devvm-tf-acl`, `snoopy-rotate` and `csi-leak-reconcile`, since 2026-12-29 | pve/root sits on sdc with every VM, and its steady load is 6-7 writes/s, most of them ext4 journal commits. The default `commit=5` and promtail's positions fsync every 10 s forced a commit about every 5 s (82% of root's commits were "requested"); both now allow 60 s. The three units run every 1, 5 and 15 minutes, and PID 1's Starting and Finished lines for each run went to the journal on this disk; their own output and every failure still log. The playbook remounts whenever the live options lack these, so drift is corrected too. A crash loses up to 60 s of root metadata, and promtail may re-ship up to 60 s of lines. Check with `findmnt -no OPTIONS /`, `grep sync_period /etc/promtail/config.yml` and `systemctl show -p LogLevelMax pve-devvm-tf-acl.service`; `/proc/fs/jbd2/dm-*/info` gives the share of requested commits |
+| `nfs-change-tracker.service` (`scripts/nfs-change-tracker.service`, tag `host-boot`), since 2026-12-26 | It needs its three mounts now that `nofail` stops `local-fs.target` waiting for them. Nothing deployed the repo copy before. The playbook does not restart it, since a restart re-walks both trees on sdc |
 | `xfs_scrub_all.timer` and `xfs_scrub_all.service` masked | The host has no XFS filesystems, and the scrub deadlocks here on its own `lsblk` output, which kept systemd reporting "starting" from 2026-07-18 to 2026-09-24 |
 | Fan actuator (`scripts/fan-control.sh` and its unit) | Replaces the old scp deploy. The script passes the Home Assistant token through a file descriptor, so it no longer appears in the host's command audit |
-| promtail config (`scripts/pve-promtail.yaml`) | Redacts secret-shaped values before the journal reaches Loki |
+| promtail config (`scripts/pve-promtail.yaml`) | Redacts secret-shaped values before the journal reaches Loki, and saves its read positions every 60 s (row above) |
 | LVM metadata archive kept 7 days (`/etc/lvm/lvmlocal.conf`) | The default 30 days held 9,810 files and 1.9 GB for the `pve` volume group |
 | unattended-upgrades, Debian-Security origin only, no automatic reboot (tag `patching`) | Nothing installed updates on the host until 2026-10-19, when 29 security updates were waiting. Proxmox packages (kernel, QEMU, pve-manager) and Debian point releases are still upgraded by hand, because they need a reboot or a VM stop/start to take effect. Kernel autoremoval is off, after the first run removed the fallback kernel 6.14.11-3 |
 | `host-patch-status` (script, service, hourly timer) and the node_exporter textfile collector (tag `patching`) | Reports how many Proxmox packages are waiting and since when, and whether the running kernel is older than the newest installed one. `ProxmoxHostUpdatesWaiting` and `ProxmoxHostRebootWaiting` fire after 30 days, `ProxmoxHostPatchStatusStale` when the script stops running |
@@ -121,12 +129,18 @@ The measurements and reasoning for each item sit next to its task in
 the playbook.
 
 The host-local bulk-copy units of the nightly chain (`nfs-mirror`,
-`daily-backup`, `offsite-sync-backup`, `t3-state-pull`, under `scripts/`,
+`daily-backup`, `offsite-sync-backup` (a legacy name for the On-site copy job), `t3-state-pull`, under `scripts/`,
 deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
 `MemoryHigh=4G` since 2026-12-12. Without it their page cache pushed guest
 RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with
 9-10 GiB free. The cap makes the kernel reclaim the unit's own cache inside
 its cgroup first. Check with `systemctl show -p MemoryHigh,MemoryCurrent nfs-mirror`.
+Since 2026-12-26 the same units, `nightly-chain`, `devvm-home-backup` and
+`router-config-backup` carry `RequiresMountsFor` for `/mnt/backup`, and
+`nfs-mirror` and `offsite-sync-backup` for the `/srv/nfs` trees they copy
+with `--delete`. With the mounts `nofail`, a missing volume fails the unit
+instead of letting it write into, or mirror, an empty mount point
+(`docs/architecture/backup-dr.md`, the 2026-12-26 note).
 
 ## Drive health
 
@@ -188,6 +202,9 @@ Alerts (group "R730 Drives", plus two in "Server Health"):
 | `DiskSmartDriveMissing` | warning | fewer drives answer smartctl than the iDRAC reports |
 | `DiskSmartCollectorStale` | warning | the collector has not run for 2 hours |
 | `DiskSSDWearPace` | warning | at the SSD's 7-day write pace, its remaining rated writes (150 TB total) would run out within 10 years: about 29 GB/day on 2026-11-09 |
+| `DiskSSDVolumeWrites` | warning | one volume on the SSD (VG `ssd`) writes over 20 GB/day (2 h rate) for 6 hours; names the LV |
+| `DiskSSDWearLevelingPace` | warning | at the last 30 days' climb of `Wear_Leveling_Count`, the flash's cycle budget (raw / (1 - normalized/100), 1600 on 2026-12-29) would run out within 10 years |
+| `DiskSSDWearMetricsMissing` | warning | a series the SSD wear rules read is gone for 2 hours, so they cannot fire |
 | `DiskHDDWorkloadAboveRating` | warning | a hard-disk pair's 7-day load per drive (writes + reads/2) is above the 550 TB/yr workload rating |
 | `DiskWorkloadJump` | warning | a hard-disk pair doing over 200 GB/day per drive ran 1.5x its previous 4-week average this week. Backtested over 90 days it would have fired once, for sdc on 2026-10-13..19 |
 | `iDRACStorageUnhealthy` | critical | the iDRAC storage roll-up is not OK: a degraded virtual disk, the PERC or its battery |
@@ -201,7 +218,7 @@ an hour, and a temperature rise within about an hour plus the alert's
 `for`; `FanFailure` and `HighCPUTemperature` react faster to the
 cooling faults that would cause it.
 
-The last three are the wear-pace alerts Viktor asked for on 2026-11-09:
+`DiskSSDWearPace`, `DiskHDDWorkloadAboveRating` and `DiskWorkloadJump` are the wear-pace alerts Viktor asked for on 2026-11-09:
 they catch a workload, possibly one started by accident, that wears a
 drive faster than intended. Hard disks have no write budget the way
 flash does; their wear follows mechanical duty, which Seagate states as
@@ -210,6 +227,38 @@ both the Exos and the 10K drives comes from reseller listings of
 Seagate's spec, not a Seagate datasheet. They read host-side disk
 counters, so they have history from day one, and the SSD rule reads
 the drive's own `Total_LBAs_Written`.
+
+The SSD has three views of its wear, each on its own time scale:
+
+- **Per volume, within about 8 hours**: `DiskSSDVolumeWrites` joins the
+  host's `dm-N` write counters to their LV names
+  (`node_disk_device_mapper_info`). Over the 30 days to 2026-12-29 HA
+  Sofia (`vm-103-disk-0`) wrote a median 10.8 GB/day and never held 20
+  for more than 2.5 hours, and the backtest fires only for the devvm disk
+  that sat on the SSD on 2026-12-17..18 (up to 172 GB/day). A host boot
+  or a VM build renumbers the `dm-N` devices, so a 2-hour window can
+  charge one volume's writes to another; the 6-hour hold rides over it.
+  Flatcar worker OS disks also have the finer `FlatcarWorkerSSDWrites`
+  (`docs/runbooks/flatcar-workers.md`).
+- **Whole drive, over a week**: `DiskSSDWearPace` against the 150 TB
+  rating. A worker build writes about 15 GB, so a rollout of several
+  workers fires it until those days leave the 7-day window.
+- **The flash itself, over a month**: `DiskSSDWearLevelingPace` reads the
+  drive's average erase count, which also counts write amplification.
+  No TRIM reaches the SSD through the PERC, so amplification can grow as
+  the drive fills with blocks it cannot know are free.
+
+`DiskSSDWearMetricsMissing` and `FlatcarWorkerSSDWritesBlind` fire when
+the series these rules read go missing, so a silent rule shows up as an
+alert. A rule reaches a person only after they switch it on at
+https://notify.viktorbarzin.me (`docs/runbooks/notify-pipe.md`).
+
+Writes per SSD volume now:
+
+```promql
+sum by (lv_name) (rate(node_disk_written_bytes_total{job="proxmox-host",device=~"dm-.*"}[6h])
+  * on(device, instance) group_left(lv_name) node_disk_device_mapper_info{job="proxmox-host",vg_name="ssd"}) * 86400
+```
 
 No SMART self-tests are scheduled. The drives run their own background
 media scans, the PERC runs patrol reads, and a long test on an Exos
@@ -220,6 +269,77 @@ one drive by hand:
 ssh root@192.168.1.127 smartctl -a -d megaraid,0 /dev/bus/0          # health, errors, defects
 ssh root@192.168.1.127 smartctl -l farm -d megaraid,0 /dev/bus/0     # Seagate FARM (Exos only)
 ```
+
+## Storage forecast
+
+`StorageForecastFull` (group "Storage forecast", warning) fires when a
+least-squares line through the last 7 or 28 days says a target fills
+within 30 days. The summary gives the target, the days left and the
+window. It watches four targets:
+
+| Target | Metric | What fills it |
+|---|---|---|
+| Thin pool `pve/data` (sdc, 10.54 TB) | `lvm_snapshot_thinpool_free_pct{vg="pve"}` | PVCs on the sdc classes, the VM disks, the thin LV `pve/nfs-data` under `/srv/nfs`, and 3 days of PVC snapshots |
+| Thin pool `sas/data` (sdd, 537.6 GiB) | `lvm_snapshot_thinpool_free_pct{vg="sas"}` | PVCs on the `proxmox-lvm*-sas` classes and their snapshots |
+| `/srv/nfs` (LV `pve/nfs-data`) | `node_filesystem_avail_bytes{mountpoint="/srv/nfs"}` | NFS volumes, the database dumps and the ClickHouse backups |
+| `/mnt/backup` (sda, VG `backup`) | `node_filesystem_avail_bytes{mountpoint="/mnt/backup"}` | nfs-mirror, daily-backup and t3-state-pull |
+
+The thin-pool gauge is free percent (100 minus `lvs` `data_percent`).
+`lvm-pvc-snapshot` pushes it once a day at the end of its nightly-chain
+step, after it prunes old snapshots. An `lvs` run before the prune can
+read about 3 points fuller on `sas`, so compare with the journal line
+(`journalctl -u lvm-pvc-snapshot`), not with an `lvs` taken later. Since
+2026-12-28 the run prunes first, so the journal's `Thin pool free space`
+line is after the prune as well.
+
+1. Read both trends in GB a day (or points a day for a pool):
+
+   ```sh
+   homelab metrics query 'deriv(node_filesystem_avail_bytes{job="proxmox-host",mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) * 86400 / 1e9'
+   homelab metrics query 'deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"}[7d]) * 86400'
+   ```
+
+   Repeat with `[28d]`. If only the 28-day trend fires, look for a one-off
+   fill early in the window, such as a library that grew to its cap. The
+   alert clears when the window moves past it.
+2. Find what grew. Prefer an app's own size metric (for example
+   `tv_recorder_stored_bytes`, `backup_output_bytes`). For a thin pool,
+   `lvs -o lv_name,lv_size,data_percent <vg>` on the host. For a
+   filesystem, size one top-level directory at a time with `timeout`; a
+   `du` of a whole share on the HDDs takes many minutes and loads sdc for
+   every VM.
+3. Free space first: data that no job expires (a retired app, a hand-made
+   copy), then a retention that kept too much. For `/mnt/backup` see
+   "Backup Disk Full" in `docs/architecture/backup-dr.md`.
+4. Grow only after that. `/srv/nfs` grows with
+   `docs/runbooks/grow-pve-nfs-lv.md`, which takes the space from
+   `pve/data`, so check that pool's trend too. `sas/data` is for small,
+   hot volumes; move a bulk volume off it instead of growing it.
+
+### Filling within hours: `ThinPoolFillingFast`
+
+`ThinPoolFillingFast` (same group, critical) covers what the daily gauge
+cannot: a thin pool that fills overnight. It reads the Proxmox exporter's
+`pve_disk_usage_bytes` and `pve_disk_size_bytes` for `storage/pve/sas-lvm`
+(`sas/data`) and `storage/pve/local-lvm` (`pve/data`), scraped every
+5 minutes, and fires when the last hour's slope fills the pool within
+24 hours and that lasts 2 hours. The value is hours until full. A single
+bulk write, such as a VM disk move, leaves the 1-hour window before the
+2 hours pass, so the alert means a writer that keeps going.
+
+1. Find the LV that grows. On the host, `lvs -o lv_name,lv_size,data_percent,lv_time --sort -lv_time <vg>`
+   lists the newest LVs first. Or rank the writers over the last 15 minutes:
+
+   ```sh
+   homelab metrics query 'topk(8, increase(node_disk_written_bytes_total{job="proxmox-host"}[15m]) * on(device) group_left(lv_name, vg_name) node_disk_device_mapper_info{job="proxmox-host"})'
+   ```
+
+2. Many new `vm-9999-pvc-*` LVs and Released PVs (`kubectl get pv | grep Released`)
+   mean a short-lived claim on a Retain class; every `proxmox-lvm*` class is
+   Retain. On 2026-12-27 the Woodpecker builder's pipeline volumes did this,
+   one 0.9 GB volume per pipeline. Stop the writer first. A Released PV is
+   removed with its LV by setting `persistentVolumeReclaimPolicy` to `Delete`
+   once nothing needs its data.
 
 ## Monthly Proxmox updates
 
@@ -261,8 +381,11 @@ everything was off.
    connectivity, look at the `wan-gateway-icmp` and `internet-egress-icmp`
    probes and the router before touching the host.
 2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
-   pre-flight, a watcher on the NAS that sees the whole restart, the
-   iDRAC shutdown and power-on, and the done checks. Pods stay on their
+   pre-flight, the iDRAC shutdown and power-on, and the done checks. The
+   NAS boot watchdog watches every boot, planned or not, with nothing to
+   arm: one #alerts thread per boot, and one heal per problem while the
+   boot window is open (spec 008; that runbook's "The NAS watchdog").
+   Pods stay on their
    nodes because the NotReady toleration is 1800 s (commit 863d23065), so
    they find their images and volumes where they left them; recovery that
    runs past 30 minutes moves pods and needs image pulls, which need
@@ -271,7 +394,7 @@ everything was off.
 ## Related docs
 
 - `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
-  watched from the NAS.
+  and the NAS boot watchdog that watches every boot.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this

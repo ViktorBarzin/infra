@@ -1,15 +1,21 @@
+# variables.job_paths: the files this job deploys. A Scheduled run
+# (scripts/ci-jobs, ADR-0064) starts the job when one of them changed since
+# its last successful run.
+variables:
+  job_paths: &job_paths
+    - 'docs/post-mortems/*.md'
+
 when:
-  event: push
-  branch: master
-  path:
-    include:
-      - 'docs/post-mortems/*.md'
-    exclude:
-      - '.woodpecker/**'
+  - event: manual
+    evaluate: 'PIPELINE == "postmortem-todos"'
+    # Only on the GitHub registration (Woodpecker repo 1), where
+    # scripts/ci-jobs and API callers start it: a bare manual run on repo 82
+    # is a Run now of default.yml (emo's button), not a request for this job.
+    repo: ViktorBarzin/infra
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       depth: 5
@@ -22,7 +28,7 @@ steps:
       - sh scripts/postmortem-pipeline.sh
 
   - name: notify-slack
-    image: alpine
+    image: alpine:3.25
     environment:
       SLACK_WEBHOOK:
         from_secret: slack_webhook

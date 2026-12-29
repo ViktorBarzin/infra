@@ -1,0 +1,62 @@
+groups:
+  # Alerts on Home Assistant sensors at ha-sofia (the Sofia home). emo builds
+  # the sensors in Home Assistant; Prometheus scrapes every HA entity as
+  # haos_* metrics with an `entity` label (job haos), and the alert rules
+  # live here. emo is subscribed to this whole group on his phone at
+  # notify.viktorbarzin.me, and a group choice covers rules added later, so a
+  # new rule here reaches him with no other step. Rules move here from
+  # ha-sofia automations that only notified; automations that also act
+  # (reload an integration, set a helper, switch something) stay in Home
+  # Assistant. How emo adds one: ha-sofia's AGENTS.md, "Alerts". Text for
+  # people: notification_* annotations in Bulgarian, summary in English.
+  - name: "Sofia home (Home Assistant)"
+    rules:
+      # Was the ha-sofia automation "Disk usage alert" (2026-11-21).
+      - alert: HaSofiaDiskUsageHigh
+        expr: max(haos_sensor_unit_percent{job="haos", entity="sensor.disk_usage_percent"}) > 70
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ha-sofia's disk is {{ $value | printf \"%.0f\" }}% full (threshold 70%): check storage and consider a lower recorder purge_keep_days"
+          notification_title: "ha-sofia: дискът е {{ $value | printf \"%.0f\" }}% пълен"
+          notification_body: "Дискът на Home Assistant в София е запълнен над 70%. Провери мястото; може да намалиш purge_keep_days на recorder."
+          notification_resolved_title: "ha-sofia: дискът отново е под 70%"
+          notification_resolved_body: "Мястото на диска на Home Assistant в София е нормално."
+      # Was the ha-sofia automation "Гараж — прегряване (независим пазач)"
+      # (2026-11-21): R730 inlet above 34 °C (its rated ceiling is 35) or the
+      # garage above 30 °C. The two readings come by separate paths, so one
+      # frozen source does not blind the other: the inlet straight from the
+      # iDRAC over SNMP (job snmp-idrac, every 30s, in tenths of a degree),
+      # the garage from Tuya through Home Assistant. Home Assistant's own
+      # inlet sensor is itself read from this Prometheus series, so going
+      # through it only added a round trip. A missing source has its own
+      # alerts (iDRACSNMPMetricsMissing, HomeAssistantMetricsMissing).
+      - alert: GarageOverheating
+        expr: |
+          max(r730_idrac_temperatureProbeReading{job="snmp-idrac", temperatureProbeLocationName="System Board Inlet Temp"}) / 10 > 34
+          or max(haos_sensor_temperature_celsius{job="haos", entity="sensor.temperatura_vlazhnost_garazh_temperature"}) > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Garage overheating: R730 inlet {{ with query `max(r730_idrac_temperatureProbeReading{job="snmp-idrac", temperatureProbeLocationName="System Board Inlet Temp"}) / 10` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}no reading{{ end }} (limit 34, rated ceiling 35), garage {{ with query `max(haos_sensor_temperature_celsius{entity="sensor.temperatura_vlazhnost_garazh_temperature"})` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}no reading{{ end }} (limit 30)'
+          notification_title: "Гаражът прегрява"
+          notification_body: 'Вход на R730: {{ with query `max(r730_idrac_temperatureProbeReading{job="snmp-idrac", temperatureProbeLocationName="System Board Inlet Temp"}) / 10` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}няма данни{{ end }} (каталожен таван 35 °C). Гараж: {{ with query `max(haos_sensor_temperature_celsius{entity="sensor.temperatura_vlazhnost_garazh_temperature"})` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}няма данни{{ end }}. Влажност: {{ with query `max(haos_sensor_humidity_percent{entity="sensor.temperatura_vlazhnost_garazh_humidity"})` }}{{ . | first | value | printf "%.0f" }} %{{ else }}няма данни{{ end }}.'
+          notification_resolved_title: "Гаражът вече не прегрява"
+          notification_resolved_body: "Входът на R730 е под 34 °C и гаражът е под 30 °C."
+      # Sofia Flint 4 router (2026-12-15): when the connection table is
+      # full, the router drops new connections and the internet looks down.
+      # The limit is 65536 (scripts/sofia-flint/cutover.py); on the day of
+      # the swap it peaked at 19,733 against GL's default of 23,768.
+      - alert: FlintSofiaConntrackHigh
+        expr: max(node_nf_conntrack_entries{job="flint-sofia"} / node_nf_conntrack_entries_limit{job="flint-sofia"}) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sofia Flint connection table is {{ $value | humanizePercentage }} full: new connections are dropped at 100%. Find the source host in /proc/net/nf_conntrack on 192.168.1.1."
+          notification_title: "Рутерът Flint: таблицата с връзки е {{ $value | humanizePercentage }} пълна"
+          notification_body: "При 100% рутерът спира нови връзки и интернетът изглежда спрял. Виж кое устройство отваря толкова връзки (табло Мрежа и IT, изглед Flint)."
+          notification_resolved_title: "Рутерът Flint: таблицата с връзки е под 85%"
+          notification_resolved_body: "Броят връзки през рутера в София е нормален."

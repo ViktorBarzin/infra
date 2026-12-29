@@ -1,6 +1,9 @@
 # Virtual IPs (misc.yml virtual_ips): the WAN alias on the link to the Sofia
 # Flint, which ends the HE tunnel. Production only.
-- name: Virtual IPs
+# Imported twice: before NAT it adds and updates, after NAT (opn_vip_prune) it
+# deletes the unlisted ones. OPNsense refuses to delete a virtual IP whose
+# address a port forward or outbound NAT rule still uses.
+- name: "Virtual IPs{{ ' no longer listed' if opn_vip_prune | default(false) else '' }}"
   opnsense_mvc:
     controller: interfaces/vip_settings
     item: item
@@ -12,5 +15,5 @@
       {%-   set _ = out.append({'interface': v.interface, 'mode': v.mode, 'network': v.network, 'descr': v.description}) -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
+    prune: "{{ opn_vip_prune | default(false) }}"
     reconfigure: interfaces/vip_settings/reconfigure

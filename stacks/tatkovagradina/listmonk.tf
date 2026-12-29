@@ -226,7 +226,7 @@ resource "kubernetes_deployment" "listmonk" {
   metadata {
     name      = "listmonk"
     namespace = module.app.namespace
-    labels    = merge(local.listmonk_labels, { tier = local.tiers.aux })
+    labels    = merge(local.listmonk_labels, { tier = local.tiers.edge })
     annotations = {
       # Listmonk reads the database password and settings only at start.
       "secret.reloader.stakater.com/reload"    = "listmonk-db,listmonk-secrets,${local.mail_secret}"
@@ -399,6 +399,7 @@ resource "kubernetes_deployment" "listmonk" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]

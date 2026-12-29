@@ -105,7 +105,7 @@ resource "forgejo_collaborator" "infra_map_reader" {
 locals {
   error_bridge_repos = toset([
     "tv", "tripit", "health", "tasks", "vpn-portal", "priority-pass",
-    "offline-reader", "nextcloud-todos", "trip-reel", "cloud", "alexa-assistant",
+    "offline-reader", "nextcloud-todos", "trip-reel", "cloud",
   ])
   error_bridge_grants = merge(
     { for r in local.error_bridge_repos : "${r}/error-bot" => { repo = r, user = "error-bot" } },
@@ -179,4 +179,40 @@ data "forgejo_team" "ha_fleet_owners" {
 resource "forgejo_team_member" "ha_fleet_bot" {
   team_id = data.forgejo_team.ha_fleet_owners.id
   user    = "ha-fleet-bot"
+}
+
+# The boot server's repo lives outside the ha-fleet org, and `homelab fleet
+# mirror` gives it a private GitHub copy through a Forgejo push mirror, as it
+# does every fleet repo (fleet manager repo specs/002-ha-reset-backups,
+# research R15). Forgejo lets only a repo admin read or create push mirrors,
+# and the bot, a restricted account, gets 404 on this repo without a grant.
+# Admin on this one repo is the narrowest grant that works; moving the repo
+# into the org would change Cloud's build source and every clone's address.
+data "forgejo_repository" "fleet_boot" {
+  owner = "viktor"
+  name  = "fleet-boot"
+}
+
+resource "forgejo_collaborator" "ha_fleet_bot_fleet_boot" {
+  repository_id = data.forgejo_repository.fleet_boot.id
+  user          = "ha-fleet-bot"
+  permission    = "admin"
+}
+
+# ci-route-bot: the Woodpecker user whose token the ci-route service holds
+# (stacks/ci-route, docs/architecture/ci-cd.md "ci-route"). Woodpecker lets a
+# user start a pipeline only in a repo the user can push to, so Write here,
+# and nowhere else, lets ci-route start the gha-runner pipeline and no infra
+# pipeline. A restricted account made with the in-pod CLI; its password is in
+# Vault secret/ci-route bot_password, used only to sign in to Woodpecker for a
+# new token.
+data "forgejo_repository" "gha_runner" {
+  owner = "viktor"
+  name  = "gha-runner"
+}
+
+resource "forgejo_collaborator" "gha_runner_ci_route_bot" {
+  repository_id = data.forgejo_repository.gha_runner.id
+  user          = "ci-route-bot"
+  permission    = "write"
 }

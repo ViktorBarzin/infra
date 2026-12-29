@@ -53,7 +53,7 @@ variable "auth" {
         Django sessions, OAuth, bearer-token API, etc.) and Authentik would
         only get in the way. No Authentik middleware is attached; the app's
         own login is the gate. Examples: immich, linkwarden, tandoor,
-        freshrss, affine, actualbudget, audiobookshelf, novelapp.
+        actualbudget, audiobookshelf, novelapp.
         **Functionally identical to "none"** — the distinct name exists to
         record intent at the call site so future readers don't have to guess.
 
@@ -175,14 +175,6 @@ variable "sablier" {
   }
 }
 variable "skip_default_rate_limit" {
-  type    = bool
-  default = false
-}
-# true for JSON/API backends whose browser clients read the error status: the
-# shared error-pages middleware swaps a backend 5xx body for an HTML page and
-# drops the backend's CORS headers, so a cross-origin fetch() sees an opaque
-# network error ("Failed to fetch" / Safari "Load failed") instead of the status.
-variable "skip_error_pages" {
   type    = bool
   default = false
 }
@@ -493,8 +485,10 @@ resource "kubernetes_ingress_v1" "proxied-ingress" {
         # The Turnstile gate keys on X-Real-Ip too, so it gets real-ip as well.
         local.anubis_backend || local.effective_turnstile ? "traefik-real-ip@kubernetescrd" : null,
         local.turnstile_strip ? "turnstile-gate-strip@kubernetescrd" : null,
+        # No error-page middleware here: the error-page plugin on the websecure
+        # entrypoint swaps 500-504 and the network-block 403 for the shared
+        # Error page on browser page loads only, for every host (spec 009).
         "traefik-retry@kubernetescrd",
-        var.skip_error_pages ? null : "traefik-error-pages@kubernetescrd",
         var.skip_default_rate_limit ? null : "traefik-rate-limit@kubernetescrd",
         var.custom_content_security_policy == null && !var.skip_default_csp ? "traefik-csp-headers@kubernetescrd" : null,
         local.effective_anti_ai ? "traefik-ai-bot-block@kubernetescrd" : null,

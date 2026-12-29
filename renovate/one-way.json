@@ -1,0 +1,41 @@
+{
+  "description": "Apps whose upgrade migrates data one way: the previous version cannot read what the new one wrote, so reverting the bump breaks the app. When a bump of one of these packages fails its apply or its checks, the Renovate rails keep it, page Viktor (alert RenovateRailsOneWayHeld) and file a broken issue, instead of reverting it. Matched by package name against the Renovate-Dep trailers of the bump commit (any datasource). Add an app only with evidence that its old version refuses the new version's data. Runbook: docs/runbooks/renovate.md, Rails.",
+  "apps": [
+    {
+      "app": "nextcloud",
+      "packages": ["nextcloud", "docker.io/library/nextcloud", "library/nextcloud"],
+      "why": "The new image runs occ upgrade on start; the old one then refuses to start: 'the version of the data is higher than the docker image version and downgrading is not supported'.",
+      "evidence": "infra#188 and infra#189: the rails reverted 35.0.3 to 35.0.2 on 2026-11-14 and Nextcloud was down from 02:01 to 03:18 UTC."
+    },
+    {
+      "app": "langfuse",
+      "packages": ["langfuse", "langfuse/langfuse"],
+      "why": "The web pod applies forward-only ClickHouse migrations on start; the old image then crash-loops on 'no migration found for version N'.",
+      "evidence": "infra#327: the rails reverted 4.105.0 on 2026-12-24 and langfuse-web crash-looped; again for 4.106.0 (infra#345, infra#346)."
+    },
+    {
+      "app": "aiostreams",
+      "packages": ["viren070/aiostreams"],
+      "why": "Each release applies database migrations; an older build refuses a database at a newer migration ('Database is at migration 46 but this build only knows up to 42').",
+      "evidence": "Commit c82a237ff: the rails reverted v2.36.0 on 2026-10-14 and AIOStreams crash-looped for 20 hours."
+    },
+    {
+      "app": "authentik",
+      "packages": ["authentik", "ghcr.io/goauthentik/server", "goauthentik/server"],
+      "why": "The server migrates the database on start, and authentik does not support downgrades.",
+      "evidence": "Commit 01002abdc (2026-11-04): after 2026.8.5 migrated the database, the rails revert was undone and the version rolled forward by hand."
+    },
+    {
+      "app": "wardrowbe",
+      "packages": ["ghcr.io/anyesh/wardrowbe"],
+      "why": "The backend's init container runs 'alembic upgrade head' on every start; the old image then fails with alembic's \"Can't locate revision identified by '<new revision>'\" and wardrobe-backend stays in Init:CrashLoopBackOff.",
+      "evidence": "Alembic refuses a database stamped with a revision missing from its script directory, and upstream's README says to replace the code before migrating so that old code never runs against the migrated database (specs/013-wardrobe/research.md R2). Not yet seen live: added with the stack on 2026-12-28, before its first deploy."
+    },
+    {
+      "app": "redis",
+      "packages": ["redis", "docker.io/library/redis"],
+      "why": "An older Redis cannot read RDB files a newer one wrote, and restarts in a loop.",
+      "evidence": "Commit 14664dbf3: a node-cached 8.8.0 image refused 8.10.0's data files and took Redis down for every user of it."
+    }
+  ]
+}

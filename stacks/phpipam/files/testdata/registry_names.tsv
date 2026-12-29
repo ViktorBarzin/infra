@@ -1,0 +1,9 @@
+name	site	ip	macs
+viktor-iphone	london	192.168.8.199	46:ae:bb:74:a8:e6,F8:2A:E2:64:7C:F7
+emil-laptop	sofia	192.168.1.57	aa:bb:cc:00:00:01
+printer	london	192.168.8.20	aa:bb:cc:00:00:02
+Bad Name!	london	192.168.8.21	aa:bb:cc:00:00:03
+nowhere	london	8.8.8.8	aa:bb:cc:00:00:04
+v6-only	london	fd00::1	aa:bb:cc:00:00:05
+short-row	london
+

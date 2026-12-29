@@ -1,0 +1,49 @@
+# Managed by infra playbooks/devvm.yml ("The T3 user service"). Local edits are
+# overwritten. Every user's T3 server: upstream's t3code.service, which
+# `t3 service install` writes to ~/.config/systemd/user/ and never this file.
+# The per-user port is in ~/.config/systemd/user/t3code.service.d/
+# 50-devvm-port.conf (t3-provision-users). Nothing here goes in
+# ~/.t3/service.env: the launcher reads that file last, so it would override.
+# docs/architecture/t3-user-service.md
+[Unit]
+# ~/.t3/userdata is a bind mount of /srv/t3-data/<user>
+# (docs/runbooks/devvm-t3-data.md). A user manager cannot order on a system
+# mount, so this refuses to start on the empty directory underneath when the
+# volume is missing, and the unit shows it as failed.
+AssertPathIsMountPoint=%h/.t3/userdata
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+# All interfaces: t3-dispatch and the lobby reach it on
+# 127.0.0.1 and the firewall admits only the owner and the dispatch. An
+# explicit host also keeps the session cookie name t3-dispatch expects, and
+# wins over the T3CODE_LAN=false that `t3 service install` writes to
+# ~/.t3/service.env.
+Environment=T3CODE_HOST=0.0.0.0
+# The user's long-lived Claude token, materialized by claude-auth-sync.
+EnvironmentFile=-%h/.config/claude-auth-sync/claude-oauth.env
+# Name the OS user in the telemetry of every Claude session T3 starts
+# (specs/003-agent-pool, switch.telemetry-user).
+Environment=OTEL_RESOURCE_ATTRIBUTES=host.name=devvm,deployment.environment=homelab,os.user=%u
+# T3's trace file keeps warnings and worse (0.85 GB a day at Info, 2026-12-10).
+Environment=T3CODE_TRACE_MIN_LEVEL=Warn
+# Memory containment (post-mortem 2026-06-22 and its
+# 2026-07-02 addendum): straight to OOM at the cap, no swap, no MemoryHigh
+# band, and a killed agent does not stop the server. The cap sits below the
+# user slice's, so a runaway agent dies inside T3's cgroup first.
+MemoryHigh=infinity
+MemoryMax={{ devvm_t3_memory_max }}
+MemorySwapMax=0
+OOMPolicy=continue
+# Keeps the database in the page cache. The kernel caps it at the floor of
+# user@<uid>.service and app.slice, which the playbook sets per user from
+# devvm_t3_memory_low, so the largest floor here is safe for everyone.
+MemoryLow={{ devvm_t3_memory_low.values() | max }}G
+# The score T3 has always run at; the user manager runs at 0 (its drop-in).
+OOMScoreAdjust=0
+# The server runs in <unit>/server; devvm-io-guard moves every agent process
+# into <unit>/agents, and only that group is capped, so agent builds cannot
+# starve the server's database reads (2026-12-16).
+Delegate=yes
+DelegateSubgroup=server

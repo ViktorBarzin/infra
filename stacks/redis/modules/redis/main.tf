@@ -6,7 +6,8 @@ resource "kubernetes_namespace" "redis" {
   metadata {
     name = "redis"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -90,8 +91,9 @@ resource "kubernetes_config_map" "redis_v2_conf" {
       #   2. Redis performs a final blocking SAVE on clean SIGTERM only when
       #      at least one save point is configured, so every pod roll leaves
       #      a fresh dump.rdb rather than a stale one.
-      # Durability is unchanged-or-better either way: appendfsync everysec
-      # caps loss at ~1s versus the ~4min the old RDB cadence delivered.
+      # Durability is unchanged-or-better either way: the AOF caps loss at
+      # ~30s (appendfsync below) versus the ~4min the old RDB cadence
+      # delivered.
       # Explicit BGSAVE is unaffected by save points, so the weekly
       # redis-backup CronJob below still works. DO NOT restore the old
       # three save points while appendonly is yes.
@@ -101,7 +103,18 @@ resource "kubernetes_config_map" "redis_v2_conf" {
       stop-writes-on-bgsave-error no
 
       appendonly yes
-      appendfsync everysec
+      # no (was everysec), 2026-12-29 (Viktor: "we can rely more on daily
+      # backups. I am not worried about power loss losing some chunks of
+      # data"). everysec fsynced the AOF once a second, about 5 physical
+      # writes/s on the SAS mirror with the AOF data and journal writes
+      # (docs/research/2026-12-29-r730-host-io/sas.md). With no, Redis writes
+      # the AOF and the kernel writes it back, about every 30 s. Cost: a node
+      # crash or power loss loses up to ~30 s of writes instead of ~1 s. A
+      # Redis crash alone loses nothing (the data is in the page cache), and
+      # a clean shutdown still fsyncs. A crash leaves a truncated AOF, which
+      # aof-load-truncated below loads. Dynamic: CONFIG SET applies it, but
+      # checksum/conf rolls the pod on any change here.
+      appendfsync no
       no-appendfsync-on-rewrite no
       auto-aof-rewrite-percentage 200
       # 1gb (was 128mb), 2026-12-10. A rewrite writes the whole dataset again
@@ -449,6 +462,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,
       # The VCT is immutable on a live StatefulSet (see the annotations note
       # above); ignoring it lets the record above change without a failed apply.
@@ -519,7 +533,7 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
                 echo "duration: $${_dur}s"
                 echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
                 echo "written: $(( (_wb1 - _wb0) / 1048576 )) MiB"
-                echo "output:  $(ls -lh /backup/redis-$$TIMESTAMP.rdb | awk '{print $5}')"
+                echo "output:  $(ls -lh /backup/redis-$TIMESTAMP.rdb | awk '{print $5}')"
 
                 _out_bytes=$(stat -c%s /backup/redis-$TIMESTAMP.rdb)
                 wget -qO- --post-data "backup_duration_seconds $${_dur}
@@ -591,10 +605,12 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # CONFIGURED but idle (3): authentik (5 running pods carry the env; it opens
 #   connections lazily), redis itself (the redis-backup CronJob below runs
 #   weekly and connects to redis-master.redis), uptime-kuma (Redis monitor).
-# PARKED at 0/0 replicas but configured (4): affine, grampsweb, netbox, ytdlp
-#   (its yt-highlights deployment). Each live Deployment spec still names
-#   redis-master, so scaling one back up must not hit a closed port. Drop a
-#   name here if its stack is ever retired.
+# PARKED at 0/0 replicas but configured (1): grampsweb. Its Deployment spec
+#   still names redis-master, so scaling it back up must not hit a closed
+#   port. Drop the name here if its stack is ever retired.
+# Retired since the snapshot, and dropped from the list: realestate-crawler
+#   (the old Wrongmove app) and netbox, on 2026-12-26; ytdlp (yt-highlights)
+#   and affine on 2026-12-28.
 #
 # Two extra rules cover the exporter sidecar on 9121: Prometheus scrapes the
 # pod IP directly from the monitoring namespace, and the sidecar's httpGet
@@ -606,7 +622,6 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # Ingress-only: egress is deliberately left unpoliced, and no pod restarts.
 locals {
   redis_client_namespaces = [
-    "affine",
     "authentik",
     # browser-bridge, added 2026-09-20. Every record it keeps lives in Redis
     # under the bb: prefix, so without this entry the pod starts, answers
@@ -633,10 +648,8 @@ locals {
     # mailserver, added 2026-10-31: rspamd keeps Bayes, history and replies
     # state in db 5.
     "mailserver",
-    "netbox",
     "nextcloud",
     "paperless-ngx",
-    "realestate-crawler",
     "redis",
     # rybbit, added 2026-11-09: Rybbit 2.9 keeps sessions, sticky identity and
     # bot counters in Redis (ADR-0041). It cannot pick a database, so it uses
@@ -655,8 +668,10 @@ locals {
     # verify, added 2026-10-10: the redis verify Job (stacks/redis/verify.sh,
     # docs/runbooks/verify-jobs.md) writes, reads and deletes one key in db 15.
     "verify",
+    # wardrobe, added 2026-12-28: Wardrowbe's arq queues (arq:tagging,
+    # arq:images) and caches in db 6, as ACL user wardrobe (specs/013-wardrobe).
+    "wardrobe",
     "website",
-    "ytdlp",
   ]
 }
 

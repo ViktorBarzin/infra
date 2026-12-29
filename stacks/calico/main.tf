@@ -21,7 +21,8 @@ resource "kubernetes_namespace" "calico_system" {
   metadata {
     name = "calico-system"
     labels = {
-      name = "calico-system"
+      name            = "calico-system"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -61,7 +62,8 @@ resource "kubernetes_namespace" "tigera_operator" {
       name = "tigera-operator"
       # Cluster networking's operator. Without a tier label Kyverno injects no
       # priority class, so the operator ran preemptible (found 2026-10-02).
-      tier = local.tiers.core
+      tier            = local.tiers.core
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -219,8 +221,8 @@ resource "helm_release" "tigera_operator" {
   # With client-go's defaults (lease 15s, renew deadline 10s, retry 2s) the
   # operator rewrote its Lease 0.5 times a second, one of the five 2s leases
   # that made up most of etcd's ~7.5 writes/s on 2026-12-10. The values are the
-  # ones stacks/rbac/modules/rbac/leader-election-tuning.tf gives the
-  # controller-manager and scheduler (60 > 45 > 15 * 1.2), and the 45s renew
+  # ones the controller-manager and scheduler ran from 2026-09 until their
+  # leader election was turned off (60 > 45 > 15 * 1.2), and the 45s renew
   # deadline also rides out an etcd fsync stall that used to cost the lease.
   # Cost: after an operator crash the new pod waits up to 60s for the lease;
   # the data plane (calico-node) does not depend on the operator being up.
@@ -260,11 +262,10 @@ resource "helm_release" "tigera_operator" {
 # Whisker alone is a ~60-min in-memory live view. Reversible: delete to disable.
 #
 # Priority class (2026-10-20): calico-system is excluded from Kyverno's
-# inject-priority-class-from-tier, and the operator renders these Deployments
-# without a class, so goldmane, whisker and both calico-apiserver pods ran at
-# priority 0 and could be preempted by any tiered pod. The operator's
-# per-component override sets it; tier-1-cluster, like the rest of the
-# cluster plumbing.
+# inject-priority-class-from-restart-group, and the operator renders these
+# Deployments without a class, so goldmane, whisker and both calico-apiserver
+# pods ran at priority 0 and could be preempted by any other pod. The
+# operator's per-component override sets it to critical.
 resource "kubectl_manifest" "goldmane" {
   depends_on = [helm_release.tigera_operator]
   yaml_body = yamlencode({
@@ -273,7 +274,7 @@ resource "kubectl_manifest" "goldmane" {
     metadata   = { name = "default" }
     spec = {
       goldmaneDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })
@@ -288,7 +289,7 @@ resource "kubectl_manifest" "whisker" {
     spec = {
       notifications = "Disabled"
       whiskerDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })
@@ -356,6 +357,36 @@ resource "kubectl_manifest" "installation_dual_stack" {
         # 5,833 new pods, p50 0.5 s, p99 6.3 s, max 19.8 s.
         linuxPolicySetupTimeoutSeconds = 30
       }
+      # No FlexVolume driver: this drops calico-node's flexvol-driver init
+      # container. Only Istio's app-layer policy uses it, and no pod here
+      # mounts a flexVolume. On the 2026-12-26 cold boot that init container
+      # took 2m23s on k8s-node5, and a node keeps its network-unavailable
+      # taint until all of calico-node's init containers finish (infra#329).
+      flexVolumePath = "None"
+      # No Calico CSI driver: this removes the csi-node-driver DaemonSet (one
+      # pod per node, about 200 MiB in all). The driver exists only for
+      # Dikastes, Calico's app-layer policy sidecar. On 2026-12-28 no pod
+      # mounted a csi.tigera.io volume, no FelixConfiguration set
+      # policySyncPathPrefix, and the ApplicationLayer CRD was not installed.
+      kubeletVolumePluginPath = "None"
+      # A CPU request for calico-node. The operator renders the container with
+      # no resources, so its cgroup gets the minimum CPU weight, and on a
+      # saturated node Felix starves: on 2026-12-29 chess-coach-engine (~6
+      # cores on a 1-CPU request) filled k8s-node5, Felix's dataplane loop
+      # took up to 2m25s, its health probe timed out and calico-node went
+      # not Ready (CalicoNodeNotReady). 250m covers its normal use: over 14
+      # days the per-pod p99 was 0.10-0.27 cores and the peak 0.37. No limit
+      # (cluster-wide no-CPU-limits rule, docs/agents/resources.md). The
+      # memory request, 192Mi, is the median per-pod 14-day p95 working set
+      # (171 MiB) rounded up, so the scheduler counts what calico-node uses;
+      # no memory limit, an OOM kill here takes the node's networking down.
+      # Changing this rolls calico-node, one node at a time.
+      calicoNodeDaemonSet = {
+        spec = { template = { spec = { containers = [{
+          name      = "calico-node"
+          resources = { requests = { cpu = "250m", memory = "192Mi" } }
+        }] } } }
+      }
     }
   })
 }
@@ -409,7 +440,7 @@ resource "kubectl_manifest" "apiserver" {
     metadata   = { name = "default" }
     spec = {
       apiServerDeployment = {
-        spec = { template = { spec = { priorityClassName = "tier-1-cluster" } } }
+        spec = { template = { spec = { priorityClassName = "critical" } } }
       }
     }
   })
@@ -704,7 +735,7 @@ resource "kubernetes_cron_job_v1" "whisker_watchdog" {
             service_account_name = kubernetes_service_account.whisker_watchdog.metadata[0].name
             container {
               name  = "watchdog"
-              image = "bitnami/kubectl:latest"
+              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/sh", "-c", <<-EOT
                 set -eu
                 NS=calico-system

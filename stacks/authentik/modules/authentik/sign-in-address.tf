@@ -77,8 +77,8 @@
 #
 # Every App's sign-in hangs on this Deployment, and Authentik's own probes
 # stay green while it is down, so it has its own alert:
-# AuthentikSignInAddressDown (stacks/monitoring prometheus_chart_values.tpl;
-# no available pod for 5 minutes). Its usual causes are a missing tls-secret
+# AuthentikSignInAddressDown (stacks/monitoring
+# alert_rules/critical-services.yaml; no available pod for 5 minutes). Its usual causes are a missing tls-secret
 # (the pods cannot mount it) and a bad config after a Caddy bump. Runbook:
 # docs/runbooks/cloud.md, "An App's sign-in". test_sign_in_address.py checks
 # the alert exists.

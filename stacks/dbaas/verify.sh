@@ -12,7 +12,7 @@ VERIFY_ALERTNAMES="^(CNPG.*|PostgreSQL.*|PgCluster.*|Mysql.*|MySQL.*)$"
 PG_IMAGE=docker.io/library/postgres:18.6-trixie
 MYSQL_IMAGE=docker.io/library/mysql:26.7.0
 # Apps on MySQL (Vault static roles and the static users in stacks/dbaas).
-MYSQL_APP_NAMESPACES="forgejo mailserver nextcloud monitoring speedtest realestate-crawler hackmd technitium phpipam"
+MYSQL_APP_NAMESPACES="forgejo mailserver nextcloud monitoring speedtest hackmd technitium phpipam"
 
 _cluster_healthy() {
   local j
@@ -80,7 +80,7 @@ _pg_apps() {
   dbs=$(kubectl get clusters.postgresql.cnpg.io -n dbaas pg-cluster-v18 >/dev/null && \
     run_pod pg-dblist "$PG_IMAGE" 'PGPASSWORD="$PG_VERIFY_PASSWORD" psql -X -h pg-cluster-rw.dbaas.svc.cluster.local -U verify_probe -d verify_probe -Atc "select datname from pg_database where datallowconn and not datistemplate"' secret=verify-db-creds timeout=120 memory=96Mi) || { echo "cannot list databases"; return 1; }
   # shellcheck disable=SC2046
-  apps_healthy $(printf '%s\n' "$dbs" | grep -Ev '^(postgres|verify_probe|immich|terraform_state)$' | tr '_' '-') trading-bot
+  apps_healthy $(printf '%s\n' "$dbs" | grep -Ev '^(postgres|verify_probe|terraform_state)$' | tr '_' '-') trading-bot
 }
 
 _backups() {

@@ -13,8 +13,9 @@ contended lock waits rather than fails.
 Hermetic: a stub `terragrunt` on PATH records the args tg forwards; PG_CONN_STR
 is pre-set so the Tier-1 Vault credential fetch is skipped (no network/Vault).
 A stub `tofu` satisfies tg's OpenTofu check (ADR-0046). A stub `vault` logs
-every call, and a copy of scripts/maintenance-gate.py with a small list fixture
-backs the maintenance gate (spec 005 marker.fail-closed).
+every call and answers the maintenance marker as set. By default a stub
+scripts/maintenance-gate.py logs how tg calls it and passes; the gate tests
+copy the real gate instead (spec 005 gate.window-wide).
 """
 import os
 import shutil
@@ -29,28 +30,33 @@ TG = SCRIPTS_DIR / "tg"
 CHECKS = sorted(SCRIPTS_DIR.glob("check-*.py"))
 GATE = SCRIPTS_DIR / "maintenance-gate.py"
 
-# A maintenance list naming one app, in the shape of maintenance-apps.yaml.
-LIST_FIXTURE = """\
-marker:
-  vault_path: secret/maintenance
-  kv_namespace_title: maintenance-marker
-  kv_key: active
-  cloudflare_account_id: acct0123
-apps:
-  - namespace: listedapp
-    deployment: listedapp
-    stack: listedapp
+# Stands in for scripts/maintenance-gate.py: logs its arguments and passes.
+STUB_GATE = """\
+#!/usr/bin/env bash
+echo "$*" >> "{log}"
+exit 0
 """
 
 
-def _setup(tmp_path, stack_name="faketest"):
-    """Build an isolated fake repo with a copy of scripts/tg and stub tools."""
+def _setup(tmp_path, stack_name="faketest", real_gate=False, marker="set"):
+    """Build an isolated fake repo with a copy of scripts/tg and stub tools.
+
+    real_gate copies scripts/maintenance-gate.py; otherwise a stub gate logs
+    its arguments to tmp/gate_calls.txt and passes. marker is what the stub
+    vault answers for secret/maintenance: "set", or "denied" for a token
+    without read on it.
+    """
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    for src in [TG, GATE, *CHECKS]:
+    for src in [TG, *CHECKS]:
         shutil.copy(src, repo / "scripts" / src.name)
         os.chmod(repo / "scripts" / src.name, 0o755)
-    (repo / "maintenance-apps.yaml").write_text(LIST_FIXTURE)
+    gate = repo / "scripts" / GATE.name
+    if real_gate:
+        shutil.copy(GATE, gate)
+    else:
+        gate.write_text(STUB_GATE.format(log=tmp_path / "gate_calls.txt"))
+    os.chmod(gate, 0o755)
 
     # "faketest" is NOT in TIER0_STACKS; no ingress auth lines.
     stack = repo / "stacks" / stack_name
@@ -79,13 +85,18 @@ def _setup(tmp_path, stack_name="faketest"):
     tofu = bindir / "tofu"
     tofu.write_text("#!/usr/bin/env bash\nexit 0\n")
     os.chmod(tofu, 0o755)
-    # Stub vault: logs every call; the maintenance marker reads as set.
+    # Stub vault: logs every call; the maintenance marker reads as `marker`.
+    answer = {
+        "set": 'echo \'{"data": {"data": {"active": "true"}}}\'',
+        "denied": "echo 'Code: 403. Errors: * permission denied' >&2; exit 2",
+    }[marker]
     vault = bindir / "vault"
     vault.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> "{tmp_path}/vault_calls.txt"\n'
         'case "$*" in\n'
-        '  *secret/maintenance) echo \'{"data": {"data": {"active": "true"}}}\' ;;\n'
+        f"  *secret/maintenance) {answer} ;;\n"
+        "  'token lookup') exit 0 ;;\n"
         "  *) exit 1 ;;\n"
         "esac\n"
     )
@@ -277,19 +288,24 @@ def _vault_calls(tmp_path):
     return log.read_text().splitlines() if log.exists() else []
 
 
-def test_unlisted_stack_plan_reads_no_marker(tmp_path):
-    """marker.fail-closed: a plan of an unlisted stack makes no Vault call for the gate."""
+def _gate_calls(tmp_path):
+    log = tmp_path / "gate_calls.txt"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_plan_asks_the_gate_for_its_stack(tmp_path):
+    """gate.window-wide: tg hands the gate the stack it is about to plan."""
     args = _run(tmp_path, "plan")
     assert "plan" in args
-    assert _vault_calls(tmp_path) == []
+    assert _gate_calls(tmp_path) == ["stack faketest"]
 
 
-@pytest.mark.parametrize("stack_name", ["listedapp", "cloudflared"])
+@pytest.mark.parametrize("stack_name", ["faketest", "cloudflared"])
 @pytest.mark.parametrize("verb", ["plan", "apply", "destroy", "refresh", "import", "state"])
-def test_listed_stack_refused_while_marker_set(tmp_path, stack_name, verb):
-    """marker.fail-closed (US4 scenario 1): tg refuses a listed stack, or cloudflared,
-    before terragrunt runs while the maintenance marker is set."""
-    repo, stack, bindir, capture = _setup(tmp_path, stack_name)
+def test_any_stack_refused_while_marker_set(tmp_path, stack_name, verb):
+    """gate.window-wide (US4 scenario 1): tg refuses every stack's state verbs before
+    terragrunt runs while the maintenance marker is set."""
+    repo, stack, bindir, capture = _setup(tmp_path, stack_name, real_gate=True)
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", PG_CONN_STR="postgres://stub",
                TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
     proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), verb], cwd=str(stack),
@@ -300,8 +316,112 @@ def test_listed_stack_refused_while_marker_set(tmp_path, stack_name, verb):
     assert not capture.exists(), "terragrunt must not run while the marker is set"
 
 
-def test_listed_stack_init_is_not_gated(tmp_path):
-    """marker.fail-closed: init, validate and fmt touch no state, so the gate skips them."""
-    args = _run(tmp_path, "validate", stack_name="listedapp")
-    assert "validate" in args
-    assert _vault_calls(tmp_path) == []
+def test_refusal_for_an_unreadable_marker_does_not_claim_a_window(tmp_path):
+    """gate.window-wide (US4 scenario 2): when the token cannot read the marker,
+    tg's own line must not say the stack is held, which reads as an open window."""
+    repo, stack, bindir, capture = _setup(tmp_path, real_gate=True, marker="denied")
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", PG_CONN_STR="postgres://stub",
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), "plan"], cwd=str(stack),
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode != 0, proc.stderr
+    assert "cannot read secret/maintenance" in proc.stderr
+    assert "held by" not in proc.stderr
+    assert "refused by the maintenance gate" in proc.stderr
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize("verb", ["init", "validate", "fmt"])
+def test_stateless_verbs_are_not_gated(tmp_path, verb):
+    """gate.window-wide: init, validate and fmt touch no state, so tg does not call the gate."""
+    args = _run(tmp_path, verb)
+    assert verb in args
+    assert _gate_calls(tmp_path) == []
+
+
+# ── Tier-0 Vault advisory lock: CI waits for it (TG_VAULT_LOCK_WAIT) ──
+# Tier-0 stacks keep their state in git, and a person applying one holds
+# secret/locks/<stack> in Vault. CI sets TG_VAULT_LOCK_WAIT, so a CI apply
+# waits up to that many seconds for the lock to clear instead of failing (or,
+# before 2026-12-26, never looking at it: tg only checked the lock with
+# VAULT_TOKEN set, which CI never exports). CI reads the lock and does not take
+# it: the ci policy has no write on secret/locks. A person's run is unchanged.
+
+def _tier0_apply(tmp_path, held_polls, env_extra):
+    """Apply the Tier-0 stack `vault` in a fake git repo. The stub vault reports
+    secret/locks/vault as held by a person for the first `held_polls` reads."""
+    calls = tmp_path / "vault_calls.txt"
+    counter = tmp_path / "lock_reads"
+
+    def tier0_repo(repo, stack, bindir):
+        sync = repo / "scripts" / "state-sync"
+        sync.write_text("#!/usr/bin/env bash\nexit 0\n")
+        os.chmod(sync, 0o755)
+        (repo / "state" / "stacks" / "vault").mkdir(parents=True)
+        (repo / "state" / "stacks" / "vault" / "terraform.tfstate.tofu").write_text("{}\n")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        vault = bindir / "vault"
+        vault.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> "{calls}"\n'
+            'case "$*" in\n'
+            "  *secret/maintenance) echo '{\"data\": {\"data\": {\"active\": \"true\"}}}' ;;\n"
+            "  'kv get -format=json secret/locks/vault')\n"
+            f'    n=$(cat "{counter}" 2>/dev/null || echo 0); echo $((n + 1)) > "{counter}"\n'
+            f'    if [ "$n" -lt {held_polls} ]; then\n'
+            '      echo "{\\"data\\": {\\"data\\": {\\"locked\\": \\"true\\", \\"holder\\": \\"pid=1,host=devvm,user=wizard\\", \\"acquired\\": \\"$(date +%s)\\"}}}"\n'
+            "    else exit 2; fi ;;\n"
+            "  'kv put'*) exit 0 ;;\n"
+            "  'kv delete'*) exit 0 ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        os.chmod(vault, 0o755)
+
+    repo, stack, bindir, capture = _setup(tmp_path, "vault")
+    tier0_repo(repo, stack, bindir)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".vault-token").write_text("ci-token")
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", HOME=str(home),
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"), TOFU_TIER0_PASSPHRASE="p",
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@x", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@x")
+    env.pop("VAULT_TOKEN", None)
+    env.update(env_extra)
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), "apply", "--non-interactive"],
+                          cwd=str(stack), env=env, capture_output=True, text=True)
+    vault_calls = calls.read_text().splitlines() if calls.exists() else []
+    return proc, capture.exists(), vault_calls
+
+
+def test_ci_waits_for_a_tier0_lock_then_applies(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=2,
+                                        env_extra={"TG_VAULT_LOCK_WAIT": "30", "TG_VAULT_LOCK_POLL": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied, "the apply runs once the lock clears"
+    assert calls.count("kv get -format=json secret/locks/vault") == 3
+    assert "waiting" in proc.stdout + proc.stderr
+    assert not any(c.startswith("kv put secret/locks") for c in calls), "CI reads the lock and never takes it"
+
+
+def test_ci_fails_when_the_tier0_lock_outlasts_the_wait(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000,
+                                        env_extra={"TG_VAULT_LOCK_WAIT": "2", "TG_VAULT_LOCK_POLL": "1"})
+    assert proc.returncode != 0
+    assert "is locked by" in proc.stdout + proc.stderr, "the apply loops match this text"
+    assert not applied, "no apply while a person holds the lock"
+    assert calls.count("kv get -format=json secret/locks/vault") >= 2
+
+
+def test_without_the_wait_ci_still_ignores_the_tier0_lock(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000, env_extra={})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert applied
+    assert not any("secret/locks" in c for c in calls), "unchanged: no VAULT_TOKEN, no wait, no lock"
+
+
+def test_a_person_with_a_token_still_fails_at_once(tmp_path):
+    proc, applied, calls = _tier0_apply(tmp_path, held_polls=1000, env_extra={"VAULT_TOKEN": "human"})
+    assert proc.returncode != 0
+    assert "is locked by" in proc.stdout + proc.stderr
+    assert calls.count("kv get -format=json secret/locks/vault") == 1, "no wait for a person"

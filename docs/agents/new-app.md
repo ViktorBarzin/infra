@@ -1,12 +1,12 @@
 # New first-party app
 
-New apps use the default stack from ADR-0001 (app-kit `docs/adr/0001-default-app-stack.md`):
+New apps use the default stack from ADR-0001 (app-stack `docs/adr/0001-default-app-stack.md`):
 TanStack Start on Bun, Drizzle on the shared CNPG Postgres, sign-in through
 an Authentik OAuth2 application. On the infra side one module call deploys
 it: `modules/kubernetes/tanstack_app` (README there). `stacks/tasks` is the
 reference caller.
 
-The app's own code starts from the app template (app-kit `template/`, later
+The app's own code starts from the app template (app-stack `template/`, later
 exported to `viktor/app-template`), whose `docs/new-app.md` covers the app
 side. This page is the infra half.
 
@@ -52,6 +52,7 @@ same name with underscores.
        name            = "<slug>"
        display_name    = "<Display Name>"
        tier            = local.tiers.aux
+       restart_group   = "3-nice-to-have" # see "Restart group" below
        image           = "ghcr.io/viktorbarzin/<slug>"
        image_tag       = var.image_tag
        postgresql_host  = var.postgresql_host
@@ -73,8 +74,8 @@ same name with underscores.
      Vault `secret/glitchtip`, and gives the pod `SENTRY_DSN` and
      `SENTRY_BROWSER_DSN` (module README, "Env contract"). Do not set those
      two names yourself.
-5. Apply in order: dbaas, vault, then the new stack (CI does this on push to
-   master; check each one landed, see `docs/agents/terraform.md`). The stack
+5. Apply in order: dbaas, vault, then the new stack (the hourly infra
+   Scheduled run does this, or `homelab work land --now`; check each one landed, see `docs/agents/terraform.md`). The stack
    can go in before the app's first image exists: the module does not wait
    for the rollout, and the pod sits in `ImagePullBackOff` until the first
    build pushes `:latest` and the Woodpecker deploy sets the tag. That pod
@@ -85,7 +86,7 @@ same name with underscores.
 6. CI: from a clean clone of the app repo, run
 
    ```sh
-   scripts/offinfra-onboard <slug> --clone <path-to-clone> --visibility public \
+   scripts/offinfra-onboard <slug> --clone <path-to-clone> \
      --namespace <slug> --deploy "<slug>=migrate,<slug>" --keep-workflows
    ```
 
@@ -101,27 +102,62 @@ same name with underscores.
    `no forgejo remote`. Make a throwaway HTTPS clone with the remote named
    `forgejo` and Viktor's token from `~/.git-credentials` in its URL, pass
    it as `--clone`, and delete it afterwards.
-7. Routing and deploy rights: the script prints the app's Woodpecker repo
-   id. Add `"<id>"` to the `woodpecker_api_token` list in `ci_repo_secrets`
-   (`stacks/woodpecker/main.tf`), or a push starts no build, and
-   `"<id>" = "<slug>"` to `ci_deploy_repos` in
-   `stacks/woodpecker/repo-accounts.tf`, or the deploy step runs with no
-   rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
-   ends. Apply it from the main checkout, not a worktree: the stack reads
-   `.git/git-crypt/keys/default`, and a worktree's `.git` is a file.
+7. Routing and deploy rights: add `viktor/<slug>` to
+   `stacks/ci-route/repos.txt`, or a push starts no build; the ci-route
+   service reads the list again once the ci-route stack applies. The
+   template's `build.yml` on `master` is ci-route's default, so the app needs
+   no `.ci-route.yml` (`docs/runbooks/ci-route.md`, "Add a repo"). The script
+   prints the app's Woodpecker repo id: add `"<id>" = "<slug>"` to
+   `ci_deploy_repos` in `stacks/woodpecker/repo-accounts.tf`, or the deploy
+   step runs with no rights (`docs/agents/ci-cd.md`). Apply ci-route and
+   woodpecker before the first build ends. The stacks read the git-crypt key
+   from the common git dir, so a `homelab work` worktree applies them as well
+   as the main checkout.
+8. First build: check that GitHub registered the workflow,
+   `gh api repos/ViktorBarzin/<slug>/actions/workflows --jq .total_count`.
+   On a new mirror it can stay 0, and then ci-route's dispatch answers 404
+   and no run starts. A Forgejo commit that changes
+   `.github/workflows/build.yml` makes the mirror push register it.
+9. Resources: the `aux` tier's ResourceQuota allows 2 CPU of requests per
+   namespace. A Deployment that requests more applies cleanly but its pods
+   are refused (`FailedCreate`, `exceeded quota`). There are no CPU limits,
+   so a bursty worker requests what it uses at rest and bursts into spare
+   cores.
 
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in
 `stacks/kyverno/modules/kyverno/ghcr-credentials.tf`, pass
-`image_pull_secrets = ["ghcr-credentials"]` to the module and
-`--visibility private` to the script.
+`image_pull_secrets = ["ghcr-credentials"]` to the module. The script makes
+the GitHub mirror private because the Forgejo repo is.
+
+## Restart group
+
+Every namespace carries the label `restart-group`. After a Proxmox host
+restart, `homelab restart` holds groups 2 and 3 at zero and brings them back
+one group at a time (`docs/runbooks/proxmox-host-restart.md`, spec
+`specs/007-restart-waves/spec.md`). The module sets the label from
+`restart_group`, default `3-nice-to-have`. The group also sets the priority
+class of the namespace's pods, which decides who is evicted when the cluster
+is full (ADR-0066). Pick the first group that fits:
+
+| Group | Pick it when |
+|---|---|
+| `1-critical` | Other apps cannot start or be reached without it: networking, DNS, ingress, sign-in, secrets, databases, storage. A hold never stops it. |
+| `2-user-facing` | People use it every day and notice when it is down, or losing it for an hour hurts: the shop, photos, files, TV, mail, passwords, monitoring and alerts, home security. |
+| `3-nice-to-have` | Everything else. Most new apps belong here. |
+
+A stack that makes its own `kubernetes_namespace` sets the same label in
+`metadata.labels`. `homelab restart check` names every namespace with no
+label, or with a value that is not one of the three, and exits non-zero.
+`kube-system`, `kube-public`, `kube-node-lease`, `default` and Cloud's
+`p-*` namespaces need no label: they count as group 1.
 
 ## An app owned by a non-admin
 
 Since 2026-11-14 a non-admin's new app goes on **Cloud**, not through this
 page: `cloud new <app>` creates the repo from the template, a Project with a
 Postgres and the App, and a push deploys it. The guide is
-`~/code/app-kit/docs/stack.md`, "Running on Cloud"; Cloud's side is
+`~/code/app-stack/docs/stack.md`, "Running on Cloud"; Cloud's side is
 `docs/architecture/cloud.md`. The rest of this section describes the infra
 path that emo's apps from before that date still use.
 
@@ -184,11 +220,13 @@ Prometheus query, not by curling `/metrics`.
 ## Connection budget
 
 Each pod holds a pool of 4 plus 1 LISTEN connection on the shared primary
-(`max_connections` 350), and the `migrate` init container holds 1 while it
+(`max_connections` 400), and the `migrate` init container holds 1 while it
 runs. More replicas, CronJobs or workers multiply this. An app whose peak is
 large enough to matter sets `connection_limit` on its `app_databases` entry
 (`stacks/dbaas/modules/dbaas/app_databases.tf`), which puts that figure on its
-role as a CONNECTION LIMIT; wrongmove carries 31.
+role as a CONNECTION LIMIT; wrongmove carries 40. Size it for a rollout:
+with `RollingUpdate` the surge pod and the old pod still in its `preStop`
+sleep both hold their connections, so 3 replicas peak at 5 pods.
 
 ## Rotation
 

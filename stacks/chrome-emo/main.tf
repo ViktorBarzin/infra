@@ -46,6 +46,7 @@ resource "kubernetes_namespace" "chrome_emo" {
       # The tier-4-aux quota (3Gi requests) cannot fit the hub plus pool workers
       # at 2Gi each; the quota below replaces it.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -54,7 +55,8 @@ resource "kubernetes_namespace" "chrome_emo" {
   }
 }
 
-# Hub (~1Gi) plus up to three of emo's pool workers (2Gi request, 4Gi limit each).
+# Hub (768Mi request, 3Gi limit) plus up to three of emo's pool workers (2Gi
+# request, 4Gi limit each): 15Gi of limits under the 16Gi cap.
 # The broker's own MAX_WORKERS (6, shared across hubs) still applies.
 resource "kubernetes_resource_quota" "chrome_emo" {
   metadata {
@@ -208,9 +210,15 @@ resource "kubernetes_deployment" "hub" {
             period_seconds        = 30
             failure_threshold     = 4
           }
+          # The limit covers driving pages, not just holding cookies: a
+          # `homelab browser run --shared-context` script opens tabs in this
+          # Chrome. Daily peaks were 270-920Mi over the 21 days to 2026-12-26;
+          # that afternoon two bursts of page work went past 1.38Gi and were
+          # OOMKilled at the old 1536Mi limit (KernelOOMKiller on k8s-node2).
+          # The 512Mi /dev/shm tmpfs below also counts against this limit.
           resources {
             requests = { cpu = "100m", memory = "768Mi" }
-            limits   = { memory = "1536Mi" }
+            limits   = { memory = "3Gi" }
           }
           volume_mount {
             name       = "profile"
@@ -318,8 +326,9 @@ resource "kubernetes_deployment" "hub" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
   depends_on = [kubernetes_manifest.external_secret]

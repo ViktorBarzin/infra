@@ -236,11 +236,17 @@ class InternalView(BaseProcessor):
 def worker_hosts_from_routes(
     routes: list[dict], zone_name: str, cluster_scripts: set[str]
 ) -> set[str]:
-    """Relative names of exact-host Worker routes whose script is off-cluster."""
+    """Relative names of exact-host Worker routes whose script is off-cluster.
+
+    A route without a script is a bypass: no Worker runs on it and Cloudflare
+    proxies to the host's own origin, so it says nothing about where the host
+    is served.
+    """
     suffix = "." + zone_name.rstrip(".")
     hosts = set()
     for route in routes:
-        if route.get("script") in cluster_scripts:
+        script = route.get("script")
+        if not script or script in cluster_scripts:
             continue
         host = route["pattern"].split("/", 1)[0]
         if "*" in host or not host.endswith(suffix):

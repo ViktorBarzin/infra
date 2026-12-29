@@ -18,6 +18,7 @@ func TestYikoPreflight(t *testing.T) {
 		{"low battery", map[string]map[string]any{"sensor.yiko_battery": {"state": "15"}}, false, "battery"},
 		{"battery unknown is allowed", map[string]map[string]any{"sensor.yiko_battery": {"state": "unknown"}}, false, ""},
 		{"robot error", map[string]map[string]any{"sensor.yiko_error": {"state": "102", "attributes": map[string]any{"description": "HostHang"}}}, false, "error 102"},
+		{"clean water tank empty is allowed", map[string]map[string]any{"sensor.yiko_error": {"state": "322", "attributes": map[string]any{"description": "Clean Water Tank is empty or not installed"}}}, false, ""},
 		{"photo running", map[string]map[string]any{"script.yiko_photo": {"state": "on"}}, true, "photo"},
 		{"photo running, idle not needed", map[string]map[string]any{"script.yiko_photo": {"state": "on"}}, false, ""},
 	}

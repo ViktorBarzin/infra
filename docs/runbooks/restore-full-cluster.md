@@ -9,7 +9,7 @@ Last updated: 2026-12-07
 
 ## Prerequisites
 - Proxmox host (192.168.1.127) accessible, with NFS exports on `/srv/nfs` and `/srv/nfs-ssd`
-- Synology NAS (192.168.1.13) accessible for offsite backup restore if the PVE host backup disk is also lost
+- Synology NAS (192.168.1.13) accessible for a restore from the On-site copy if the PVE host backup disk is also lost
 - sda backup disk mounted at `/mnt/backup` on PVE host (or restore from Synology first)
 - Git repo with infra code, unlocked with the git-crypt key from the
   emergency kit or Vaultwarden ("infra git-crypt key", base64):
@@ -67,6 +67,7 @@ Every Stack state is encrypted (ADR-0046). Open them in this order:
 | Tier-0 states: `infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets` | git, `state/stacks/<stack>/terraform.tfstate.tofu` | pbkdf2 passphrase: `export TOFU_TIER0_PASSPHRASE="$(cat tofu/tier0-passphrase.txt)"` from the kit; `scripts/tg` reads `secret/tofu-state` instead once Vault is back | Phase 1, Vault not needed |
 | Tier-1 states: every other stack | Postgres `terraform_state`, one schema per stack | the Vault transit key `tofu-state` (each state holds its own wrapped data key) plus the login `database/static-creds/pg-terraform-state` | after Vault is unsealed with its raft snapshot (Phase 4) and Postgres is back (Phase 6) |
 | Nightly `terraform_state` dumps | `per-db/terraform_state/dump_*.dump.age` on the PVE host NFS, sda and the Synology | the offline age identity, `age/offline-identity.txt` in the kit | any time; the states inside still need the transit key ([restore-postgresql](restore-postgresql.md)) |
+| Nightly etcd snapshots (not a state; they hold every Kubernetes Secret) | `etcd-backup/etcd-snapshot-*.db.gz.age` (gzip inside age) on the PVE host NFS, sda and the Synology `pve-backup/` | the same offline age identity | any time ([restore-etcd](restore-etcd.md)) |
 | SOPS Tier-0 states from before 2026-12-07 | git history only (`terraform.tfstate.enc`, removed from the tree) | the same offline age identity, with `sops -d` (sops is no longer installed; fetch it) | any time |
 
 The transit key `tofu-state` exists only inside Vault's raft data. Without
@@ -76,6 +77,10 @@ re-imported into a new state. Keep the raft backups (`vault-raft-backup`).
 Order: unlock the repo (git-crypt) → Tier-0 stacks with the passphrase →
 Vault raft snapshot restored and unsealed → Postgres, with `terraform_state`
 from its dump if the data directory is lost → Tier-1 stacks.
+
+The recovery drill ([recovery-drill.md](recovery-drill.md)) runs the Vault,
+`terraform_state` and Tier-1 part of this order with the kit's unseal key and
+age identity, on a VM that cannot reach production.
 
 ## Rebuild Order
 
@@ -101,7 +106,10 @@ sudo kubeadm init --config /etc/kubernetes/kubeadm-config.yaml
 # Get join command from master, run on each node
 
 # 5. OR restore etcd from snapshot (see restore-etcd.md)
-# This restores all K8s objects from the snapshot time
+# This restores all K8s objects from the snapshot time. Snapshots since
+# 2026-12-26 are etcd-snapshot-*.db.gz.age: decrypt with the kit's
+# age/offline-identity.txt, then gzip -dc (the age-only *.db.age of
+# 2026-12-26 skip the gzip -dc).
 ```
 
 ### Phase 3: Storage Layer
@@ -155,12 +163,15 @@ rsync -avP --delete /mnt/backup/pvc-data/$WEEK/$NAMESPACE/$PVC_NAME/ /mnt/restor
 umount /mnt/restore-temp
 lvchange -an pve/$LV_NAME
 
-# 8c. Repeat for all critical PVCs (prioritize: vaultwarden, vault, redis, nextcloud)
+# 8c. Repeat for all critical PVCs (prioritize: vaultwarden, vault, redis, nextcloud).
+#     Volumes daily-backup skips have no pvc-data copy (vault's audit volumes and
+#     Raft followers among them): restore-pvc-from-backup.md, "Not here", says
+#     where each one restores from.
 ```
 
 **Note on edge firewall restore**: the firewall is OPNsense (VM 100) since 2026-11-10. Its configuration is code in `playbooks/files/opnsense/`; rebuild it with `docs/runbooks/opnsense.md` (Rebuild from nothing). The daily `config.xml` copy is `/mnt/backup/opnsense/config-YYYYMMDD.xml`. There is no pfSense fallback: VM 101 was destroyed on 2026-12-15.
 
-**Note on PVE config restore**: If custom scripts/timers are lost, restore from `/mnt/backup/pve-config/` (daily-backup, offsite-sync-backup, lvm-pvc-snapshot scripts + timers).
+**Note on PVE config restore**: If custom scripts/timers are lost, restore from `/mnt/backup/pve-config/` (the daily-backup, lvm-pvc-snapshot and offsite-sync-backup scripts + timers; offsite-sync-backup is a legacy name for the On-site copy job).
 
 ### Phase 4: Vault (secrets foundation)
 ```bash

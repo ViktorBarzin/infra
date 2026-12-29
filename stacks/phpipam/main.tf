@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "phpipam" {
   metadata {
     name = "phpipam"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -159,6 +160,10 @@ resource "kubernetes_manifest" "external_secret_import" {
             # ones `homelab ha token` reads.
             HA_SOFIA_TOKEN  = "{{ .skill_secrets | fromJson | dig \"home_assistant_sofia_token\" \"\" }}"
             HA_LONDON_TOKEN = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
+            # The device registry's names (stacks/wifi GET /api/registry/names).
+            REGISTRY_TOKEN = "{{ .registry_token_phpipam }}"
+            # The code the import sets on phpIPAM's read-only API app wifi.
+            WIFI_API_CODE = "{{ .wifi_api_code }}"
           }
         }
       }
@@ -173,10 +178,28 @@ resource "kubernetes_manifest" "external_secret_import" {
         { secretKey = "proxmox_pm_api_token_id", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_id" } },
         { secretKey = "proxmox_pm_api_token_secret", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_secret" } },
         { secretKey = "skill_secrets", remoteRef = { key = "openclaw", property = "skill_secrets" } },
+        # Accepted only on /api/registry/names (wifi specs/001-device-registry).
+        { secretKey = "registry_token_phpipam", remoteRef = { key = "wifi", property = "registry_token_phpipam" } },
+        # module.wifi_api_code below.
+        { secretKey = "wifi_api_code", remoteRef = { key = "generated/phpipam/api-wifi", property = "app_code" } },
       ]
     }
   }
-  depends_on = [kubernetes_namespace.phpipam]
+  depends_on = [kubernetes_namespace.phpipam, module.wifi_api_code]
+}
+
+# The app code of phpIPAM's read-only API app wifi (ADR-0046): the device
+# registry (stacks/wifi, PHPIPAM_API_CODE) reads the subnets and their
+# custom_registry_kind with it. phpipam-import writes it into the api table on
+# every run (ensure_api_apps), so this path is the only copy that matters.
+# phpIPAM's app_code is varchar(32). Rotating: bump wo_version; the next import
+# run sets the new code, and the registry's next read uses it once ESO and
+# Reloader have restarted it.
+module "wifi_api_code" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/phpipam/api-wifi"
+  keys       = { app_code = { length = 32 } }
+  wo_version = 1
 }
 
 # PHP2Shell (CVE-2026-109618, CVE-2026-109619) interim mitigation, 2026-10-21.
@@ -340,6 +363,7 @@ resource "kubernetes_deployment" "phpipam_web" {
   }
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       # Stakater Reloader stamps this on every secret-triggered restart. The
       # 2026-08-14 switch to reloadStrategy = annotations (stacks/reloader) moved
       # the marker onto this pod-template annotation on the expectation that
@@ -391,6 +415,31 @@ module "ingress" {
     "gethomepage.dev/group"        = "Infrastructure"
     "gethomepage.dev/pod-selector" = ""
   }
+}
+
+# The REST API for machine clients on the LAN and VPN: the agents' phpIPAM MCP
+# on the devvm (playbooks/devvm.yml pins PHPIPAM_URL to this host). On the
+# main host /api sits behind Authentik, which answers a 302 to its login page
+# and broke every MCP call (infra#366). Path /api only, internal DNS, the
+# local-only allowlist; Traefik sets X-Forwarded-Proto https, which phpIPAM
+# trusts (IPAM_TRUST_X_FORWARDED) for its ssl_code apps. Same pattern as
+# stacks/langfuse ingress_ingest.
+module "ingress_api" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": phpIPAM's API gates every request itself: an app in ssl_code mode answers 401 without its code in the token header (apps claude and wifi); allow_local_access_only keeps the host on the LAN and VPN.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.phpipam.metadata[0].name
+  name                    = "phpipam-api"
+  service_name            = kubernetes_service.phpipam.metadata[0].name
+  ingress_path            = ["/api"]
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
+  dns_type                = "internal"
+  external_monitor        = false
+  # Machine clients only: no AI-crawler filter, no browser-sized rate limit.
+  anti_ai_scraping        = false
+  skip_default_rate_limit = true
+  homepage_enabled        = false
 }
 
 # The address inventory (ADR-0032, docs/plans/2026-10-13-phpipam-inventory.md).
@@ -451,6 +500,46 @@ resource "kubernetes_cluster_role_binding" "phpipam_import" {
   }
 }
 
+# The device registry (stacks/wifi, ADR-0059) starts phpipam-import when what
+# it serves changed: a name, a MAC, a sighting or a reservation (wifi
+# specs/001-device-registry inventory.import-on-change). Its pod's service
+# account copies this CronJob's job template into a new Job, after checking
+# that no phpipam-import Job is still running.
+resource "kubernetes_role" "phpipam_import_trigger" {
+  metadata {
+    name      = "phpipam-import-trigger"
+    namespace = kubernetes_namespace.phpipam.metadata[0].name
+  }
+  rule {
+    api_groups     = ["batch"]
+    resources      = ["cronjobs"]
+    resource_names = ["phpipam-import"]
+    verbs          = ["get"]
+  }
+  rule {
+    api_groups = ["batch"]
+    resources  = ["jobs"]
+    verbs      = ["list", "create"]
+  }
+}
+
+resource "kubernetes_role_binding" "phpipam_import_trigger" {
+  metadata {
+    name      = "phpipam-import-trigger"
+    namespace = kubernetes_namespace.phpipam.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.phpipam_import_trigger.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = "wifi"
+    namespace = "wifi"
+  }
+}
+
 # The live network topology page (files/topology/, design in
 # docs/plans/2026-10-13-phpipam-inventory.md). index.html polls data.php every
 # 30 s; data.php reads phpIPAM's database and pings each network device through
@@ -471,15 +560,27 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
     namespace = kubernetes_namespace.phpipam.metadata[0].name
   }
   spec {
-    # */30 since 2026-10-15 (was */5, ADR-0032): most runs found 0 new
-    # addresses, and each pod start costs node-disk writes on sdc. A new
-    # device's name now reaches Technitium within 30 minutes instead of 5.
-    schedule                      = "*/30 * * * *"
+    # Daily since 2026-12-28 (was */30 from 2026-10-15, */5 before, ADR-0032).
+    # The device registry starts a run within a minute of a change to a name,
+    # a MAC, a sighting or a reservation (kubernetes_role.phpipam_import_trigger
+    # above), which is what made new names wait. This run covers the sources
+    # the registry does not see: Kubernetes, Headscale, the Valchedrym and
+    # Mladost 3 routers, OPNsense and the enrichment. Each pod start costs about
+    # 40 etcd writes and hundreds of node-disk writes on the R730's HDDs.
+    schedule                      = "41 4 * * *"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
-    concurrency_policy            = "Forbid"
+    # Forbid covers only this CronJob's Jobs; the registry's runs wait on the
+    # script's MySQL lock (RUN_LOCK in files/phpipam_import.py).
+    concurrency_policy = "Forbid"
     job_template {
-      metadata {}
+      metadata {
+        # The registry lists Jobs by this label to see whether a run is going,
+        # and copies it onto the Jobs it starts.
+        labels = {
+          app = "phpipam-import"
+        }
+      }
       spec {
         backoff_limit = 0
         # A normal run takes about 15 s. With Forbid, one hung run (an apk
@@ -487,13 +588,14 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
         # block every run after it; PhpipamImportStale fires if that happens.
         #
         # 900, was 240 until 2026-12-10. The deadline counts from Job start,
-        # so it includes the image pull, and job-runtime:latest is pulled
-        # Always on a node whose kubelet serialises pulls behind every other
+        # so it includes the image pull, and job-runtime:latest was pulled
+        # Always (digest-pinned since 2026-12-29) on a node whose kubelet
+        # serialises pulls behind every other
         # CronJob starting at :00/:30. On 2026-12-10 06:30 the script ran 11 s
         # but the pod waited 3m07s for its pull and finished at 233 s; the
         # 01:00 run and two on 2026-12-06 hit the 240 s line the same way and
-        # raised CronJobFailingRepeatedly. 15 minutes still ends a hung run
-        # well before the next */30 slot.
+        # raised CronJobFailingRepeatedly. 15 minutes ends a hung run, and
+        # leaves a run that waits on the lock (up to 600 s) time to finish.
         active_deadline_seconds = 900
         template {
           metadata {
@@ -508,8 +610,7 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               name = "import"
               # Tools baked into job-runtime (images/job-runtime): an apk add
               # on every run wrote ~60 MB to the node disk, 288 times a day.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 set -eu
                 mkdir -p /root/.ssh
@@ -522,8 +623,9 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               EOT
               ]
               # TECH_USER, TECH_PASS, TECH_API_TOKEN, HA_SOFIA_TOKEN,
-              # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET and
-              # HEADSCALE_API_KEY, from the phpipam-import-secrets ExternalSecret.
+              # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET,
+              # HEADSCALE_API_KEY, REGISTRY_TOKEN and WIFI_API_CODE, from
+              # the phpipam-import-secrets ExternalSecret.
               env_from {
                 secret_ref {
                   name = "phpipam-import-secrets"
@@ -559,6 +661,13 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               env {
                 name  = "HEADSCALE_URL"
                 value = "http://headscale.headscale.svc.cluster.local:8080"
+              }
+              # The device registry: each named device once, at its last-seen
+              # site (research R4). The wifi NetworkPolicy admits this
+              # namespace on 3000; nginx and Traefik refuse /api/registry/.
+              env {
+                name  = "REGISTRY_URL"
+                value = "http://wifi.wifi.svc.cluster.local:3000"
               }
               env {
                 name  = "DB_HOST"

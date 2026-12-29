@@ -9,7 +9,7 @@
 # history: viktor/learn docs/adr/0002 (supersedes 0001, the devvm design).
 # Since 2026-07-10 the same pod also serves the published HTML pages
 # (infra#72), and since 2026-07-27 that is ALL it serves: learn.viktorbarzin.me
-# moved to the separate 'learning' app stack, so the learn/ tree has no route
+# moved to the separate 'learning' app (retired 2026-12-28), so the learn/ tree has no route
 # here. The pod name is historical.
 #
 # Content source (2026-11-03): the PRIVATE Forgejo repo viktor/pages, whose
@@ -50,7 +50,8 @@ resource "kubernetes_namespace" "learn" {
     name = "learn"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -244,10 +245,25 @@ resource "kubernetes_config_map" "caddyfile" {
       			respond "Not Found" 404
       		}
       	}
-      	# host/auth-agnostic health endpoint so the caddy readiness probe
-      	# stays green now that the learn.* handler was removed (repointed).
+      	# host/auth-agnostic health endpoint for the caddy readiness probe.
+      	# It answers 200 only once git-sync has checked out the tree
+      	# (/repo/src/current/assets/page.css exists). The repo volume is an
+      	# emptyDir, so a new pod starts empty and the first checkout of the
+      	# ~195 MB tree took ~4 min on 2026-12-29; before this check the pod
+      	# went Ready in 5 s and served 404 for every page until then
+      	# (PagesPublicPathDown), and a rollout swapped the old pod out for
+      	# the empty one.
       	handle /healthz {
-      		respond "ok" 200
+      		@pages_synced file {
+      			root /repo/src/current
+      			try_files /assets/page.css
+      		}
+      		handle @pages_synced {
+      			respond "ok" 200
+      		}
+      		handle {
+      			respond "waiting for git-sync" 503
+      		}
       	}
       	# pages.viktorbarzin.me/prep/ — PUBLIC, no login (2026-09-03). Viktor asked
       	# for a link anyone can open and edit, for Anca's interview prep, so this
@@ -330,7 +346,7 @@ resource "kubernetes_config_map" "caddyfile" {
       	# to their author's page; the other spaces are the fallback, which is what
       	# makes a handed-over link work instead of 404ing. /assets/* is the shared
       	# stylesheet+mermaid. plans.viktorbarzin.me 301-redirects here (renamed
-      	# from plans/ 2026-07-26). learn.viktorbarzin.me is served by the separate 'learning' app stack
+      	# from plans/ 2026-07-26). learn.viktorbarzin.me went to the separate 'learning' app
       	# (PWA; repointed 2026-07-27).
       	# In-cluster callers can still spoof the header (same trust class as
       	# ttyd, per ADR) — accepted for this 3-user homelab (Viktor, 2026-07-26).
@@ -689,8 +705,9 @@ resource "kubernetes_deployment" "learn" {
               path = "/healthz"
               port = 8080
             }
-            # /healthz is host/auth-agnostic (Caddyfile handler), so readiness
-            # stays green after the learn.* handler was removed (2026-07-27)
+            # /healthz is host/auth-agnostic (Caddyfile handler) and fails
+            # until git-sync's first checkout lands, so an empty pod never
+            # takes traffic.
             initial_delay_seconds = 5
             period_seconds        = 10
             failure_threshold     = 6
@@ -730,8 +747,9 @@ resource "kubernetes_deployment" "learn" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 
@@ -969,8 +987,9 @@ resource "kubernetes_deployment" "prep_sync" {
 
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
 }

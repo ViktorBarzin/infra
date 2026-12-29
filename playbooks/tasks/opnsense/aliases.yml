@@ -2,13 +2,17 @@
 # so the built-in external/internal tables (bogons, sshlockout, CrowdSec) are left alone.
 # urltable is listed so that a URL table dropped from the file is deleted too
 # (crowdsec_c2, 2026-12-15, when the Sofia Flint took over the C2 block).
-- name: Aliases
+# Imported twice: before the filter rules and NAT it adds and updates, after
+# them (opn_alias_prune) it deletes the unlisted ones. OPNsense refuses to
+# delete an alias a rule or another alias still uses ("Alias in use"), and a
+# new rule can need a new alias, so neither order works in one pass.
+- name: "Aliases{{ ' no longer listed' if opn_alias_prune | default(false) else '' }}"
   opnsense_mvc:
     controller: firewall/alias
     item: item
     item_root: alias
     match_key: name
     items: "{{ (lookup('file', opn_dir + '/aliases.yml') | from_yaml).aliases | opn_active(opnsense_profile) | opn_render(fw) | opn_aliases }}"
-    prune: true
+    prune: "{{ opn_alias_prune | default(false) }}"
     prune_match: {type: '^(host|network|port|networkgroup|urltable)$'}
     reconfigure: firewall/alias/reconfigure

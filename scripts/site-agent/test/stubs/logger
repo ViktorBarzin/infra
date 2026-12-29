@@ -1,0 +1,4 @@
+#!/bin/sh
+# logger stand-in (SA_LOGGER).
+mkdir -p "$SA_ROOT/log"
+echo "$*" >>"$SA_ROOT/log/logger"

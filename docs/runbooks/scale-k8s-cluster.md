@@ -8,11 +8,10 @@ Use when block-PVC pressure, memory pressure, or planned workload growth require
 |------|------|--------|------|---------|
 | k8s-master | 200 | 16 GiB | 64G | Control plane, no worker workloads. Right-sized 32->16 GiB on 2026-09-15; guest working set is 7.2 GiB |
 | k8s-node1 | 201 | 40 GiB | 256G | GPU host (NVIDIA Tesla T4 passthrough), DNS primary |
-| k8s-node2 | 202 | 32 GiB | 256G | |
-| k8s-node3 | 203 | 32 GiB | 256G | |
-| k8s-node4 | 204 | 32 GiB | 256G | |
-| k8s-node5 | 205 | 32 GiB | 256G | Added 2026-05-26 (LUN-cap incident) |
-| ~~k8s-node6~~ | ~~206~~ | — | — | Added 2026-05-26; **removed + VM destroyed 2026-07-18** (zombie-rejoined after the power-outage reboot — see post-mortem) |
+| k8s-node2 | 202 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node3 | 203 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node4 | 204 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md` |
+| k8s-node5 | 205 | 32 GiB | 30G SSD + 256G | Flatcar worker (`stacks/k8s-flatcar-workers`), built and removed by that stack, not by `scripts/provision-k8s-worker`: `docs/runbooks/flatcar-workers.md`. Added 2026-05-26 (LUN-cap incident) |
 
 Capacity envelope (5 workers): **~145 block-PVC slots**, ~160 GiB memory, ~80 vCPU, GPU on node1 only. Pod cap is kubelet-default 110/node.
 
@@ -20,7 +19,7 @@ Capacity envelope (5 workers): **~145 block-PVC slots**, ~160 GiB memory, ~80 vC
 
 The cluster has 6 capacity dimensions. The one that bites first depends on workload shape; check each before adding/removing nodes.
 
-1. **Per-VM block-PVC ceiling = 29** — hardcoded by `sergelogvinov/proxmox-csi-plugin` at `pkg/csi/utils.go:662` in v0.22.0 (`for lun = 1; lun < 30; lun++`). Symptom: pods stuck `ContainerCreating` with `FailedAttachVolume … no free lun found`. `CSINode.allocatable.count` advertises `20`/node since 2026-11-09 (was 28; set by `local.max_volume_attachments` in `stacks/proxmox-csi/modules/proxmox-csi/main.tf`). Switching `scsihw` to `virtio-scsi-single` does NOT raise this — it's a plugin constraint, not a Proxmox/QEMU one. See `docs/architecture/storage.md` § "Per-VM SCSI-LUN cap".
+1. **Per-VM block-PVC ceiling = 29** — hardcoded by `sergelogvinov/proxmox-csi-plugin` at `pkg/csi/utils.go:662` in v0.22.0 (`for lun = 1; lun < 30; lun++`). Symptom: pods stuck `ContainerCreating` with `FailedAttachVolume … no free lun found`. `CSINode.allocatable.count` advertises `20`/node since 2026-11-09 (was 28; set by `local.max_volume_attachments` in `stacks/proxmox-csi/modules/proxmox-csi/main.tf`). Switching `scsihw` to `virtio-scsi-single` does NOT raise this — it's a plugin constraint, not a Proxmox/QEMU one. Node initrds are built with `MODULES=dep` (docs/agents/nodes.md, "Small initrd"): virtio-scsi types are safe because the driver is built into the kernel, but before moving a node to any other disk controller set `MODULES=most` and run `update-initramfs -u` first. See `docs/architecture/storage.md` § "Per-VM SCSI-LUN cap".
 
 2. **Memory commitment** — node1 has historically run hot (was 117% of limits before the 2026-06 memory bump to 48 GiB; cut to 40 GiB on 2026-12-10 after a 14-day peak of 31.6 GiB, to stop the Proxmox host swapping). Treat memory as the next-binding constraint after PVC slots, especially since limits-vs-requests divergence isn't enforced by the scheduler.
 
@@ -39,7 +38,7 @@ Add a worker when **any** of these is true for ≥7 days:
 | Trigger | Threshold | How to observe |
 |---------|-----------|----------------|
 | PVC slots, cluster | attached block volumes > 80% of `20 × (workers − 1)`, alert `BlockVolumeHeadroomLow` (since 2026-11-09; the per-node cap is 20 and the scheduler enforces it, so a full node is not itself a trigger) | `kubectl get volumeattachment -o json \| jq -r '.items[].spec.nodeName' \| sort \| uniq -c` |
-| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's protected requests, meaning not DaemonSet and not tier-4-aux or unclassed, do not fit on the other nodes even after every tier-4-aux pod there is preempted) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
+| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's protected requests, meaning not DaemonSet and not nice-to-have, nice-to-have-gpu, ci, guest or unclassed, do not fit on the other nodes even after every such low pod there is preempted) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
 | Planned PVC additions | ≥3 net-new block PVCs in next sprint AND current max VA ≥ 22 | Project-tracker / beads |
 | LUN-cap incident | Even one `no free lun found` event, or alert `NodeBlockVolumesOverCap` | `kubectl get events -A --field-selector reason=FailedAttachVolume` |
 | Sustained pod-eviction churn | Eviction count > 20/day for ≥3 days | `kubectl get events -A --field-selector reason=Evicted` |
@@ -74,7 +73,12 @@ kubectl get pods -A -o wide --field-selector spec.nodeName=$NAME | grep -E "csi|
 # 7. Confirm Goldilocks / Kyverno / Prometheus targets it (DaemonSets populate within ~2 min)
 kubectl get ds -A -o wide | awk '{print $7,$8}' | head -20
 
-# 8. Update this runbook's "Current shape" table
+# 8. Add the node to the four mailserver pools in playbooks/files/opnsense/haproxy.yml
+#    (mailserver_nodes_smtp/smtps/sub/imaps), then apply with --tags haproxy
+#    (docs/runbooks/opnsense.md). mailserver-proxy is externalTrafficPolicy Local:
+#    if the mail pod lands on a node outside the pools, inbound IPv4 mail stops.
+
+# 9. Update this runbook's "Current shape" table
 ```
 
 **Post-add validation:**
@@ -106,9 +110,9 @@ NODE=k8s-node5
 kubectl get pods -A -o wide --field-selector spec.nodeName=$NODE \
   | awk 'NR>1 {print $1}' | sort | uniq -c   # pods per namespace
 
-# 2. List drain blockers (local-path PVCs in use, GPU pods, single-replica services)
+# 2. List drain blockers (node-local PVCs in use, GPU pods, single-replica services)
 kubectl get pvc -A -o json | jq -r --arg n "$NODE" '.items[]
-  | select(.spec.storageClassName == "local-path")
+  | select(.spec.storageClassName == "local-path" or .spec.storageClassName == "ci-scratch")
   | select(.status.phase == "Bound")
   | "\(.metadata.namespace)/\(.metadata.name)"'
 
@@ -170,11 +174,11 @@ kubectl get volumeattachment -o json \
 
 These services are single-replica and incur ~30s-2min outages while their PVC reattaches to the new node:
 
-- **Stateful databases**: `mysql-v26-0`, `pg-cluster-v18-*` members (the rollback copies `mysql-standalone` and `pg-cluster` run no pods since 2026-10-19) (CNPG handles failover gracefully)
+- **Stateful databases**: `mysql-v26-0`, `pg-cluster-v18-*` members (CNPG handles failover gracefully)
 - **Mail**: `mailserver`, `roundcubemail` (Dovecot maildir locking — defer if mid-incident)
 - **Browser-trust services**: `nextcloud` (sessions reset), `vaultwarden` (active sessions blip)
 - **Observability**: `prometheus-server` (scrape data gap), `claude-memory`
-- **Self-hosted apps with SQLite**: hackmd, paperless-ngx, freshrss, navidrome, audiobookshelf
+- **Self-hosted apps with SQLite**: hackmd, paperless-ngx, navidrome, audiobookshelf
 
 Coordinate the drain timing with users if any of these is on the node being drained. Single-pod Postgres/MySQL DBs are the most painful — schedule during low-traffic windows.
 

@@ -28,7 +28,7 @@
 # so a change to cli/fleet*.go needs a new worker build and a bump here too.
 
 locals {
-  worker_image_tag = "598dd287-d434835e"
+  worker_image_tag = "376c2a1f-a90cff88"
   worker_image     = "ghcr.io/viktorbarzin/ha-fleet-manager-worker:${local.worker_image_tag}"
   ops_namespace    = kubernetes_namespace.ops.metadata[0].name
   worker_labels    = { app = "ha-fleet-worker" }
@@ -42,6 +42,7 @@ resource "kubernetes_namespace" "ops" {
     labels = {
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
+      "restart-group"   = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -97,17 +98,22 @@ resource "kubernetes_role_binding" "tailscale_state" {
 }
 
 # The infra git-crypt key, as stacks/claude-agent-service and
-# stacks/woodpecker get it: from the applying checkout's own key file. Apply
-# this stack from a checkout whose .git is a directory (the main checkout or
-# CI), not from a worktree, where .git is a file. ADR-0046 lists the key as a
-# Residual secret; its Vault copy in secret/recovery is admin-only.
+# stacks/woodpecker get it: from the applying checkout's own key file in the
+# common git dir (terragrunt.hcl), so the main checkout, CI and a `homelab work`
+# worktree all apply it. ADR-0046 lists the key as a Residual secret; its Vault
+# copy in secret/recovery is admin-only.
+variable "git_crypt_key_path" {
+  type        = string
+  description = "The infra git-crypt key file in the common git dir; set by terragrunt.hcl."
+}
+
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
     namespace = local.ops_namespace
   }
   binary_data = {
-    "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
+    "key" = filebase64(var.git_crypt_key_path)
   }
 }
 
@@ -503,6 +509,7 @@ resource "kubernetes_deployment" "worker" {
 
   lifecycle {
     ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
       metadata[0].labels["tier"],                                                              # stamped by Kyverno sync-tier-label-from-namespace

@@ -2,14 +2,14 @@ variable "tls_secret_name" {
   type = string
 }
 variable "nfs_server" { type = string }
-variable "mysql_host" { type = string }
 
 resource "kubernetes_namespace" "hackmd" {
   metadata {
     name = "hackmd"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -19,7 +19,7 @@ resource "kubernetes_namespace" "hackmd" {
 }
 
 # Image uploads on NFS. Migrated off proxmox-lvm-encrypted 2026-06-05 for
-# LUN-cap relief — codimd is MySQL-backed; this PVC holds only pasted image
+# LUN-cap relief — the codimd DB was external; this PVC holds only pasted image
 # uploads (low-sensitivity), so dropping LUKS-at-rest for NFS is accepted.
 # No embedded DB. See docs/plans/2026-06-05-block-storage-harden-nfs-design.md
 module "nfs_hackmd" {
@@ -47,7 +47,12 @@ resource "kubernetes_deployment" "hackmd" {
   }
   spec {
     # PARKED (2026-07-12, Viktor) — unused; WebSocket-core so it can't
-    # wake-on-request (ADR-0022 ineligible). Revive: set to 1.
+    # wake-on-request (ADR-0022 ineligible). Its MySQL database `codimd` was
+    # dropped on 2026-12-26 with the other unused MySQL schemas; the final dump
+    # is /srv/nfs/mysql-backup/archive/codimd_final_2026-12-26.sql.gz on the
+    # PVE host. Revive: restore that into a Postgres database (CodiMD supports
+    # it), add a Vault static role and an ExternalSecret `hackmd-secrets` with
+    # CMD_DB_URL, then set replicas to 1.
     replicas = 0
     strategy {
       type = "Recreate"
@@ -62,9 +67,6 @@ resource "kubernetes_deployment" "hackmd" {
         labels = {
           app                             = "hackmd"
           "kubernetes.io/cluster-service" = "true"
-        }
-        annotations = {
-          "dependency.kyverno.io/wait-for" = "mysql.dbaas:3306"
         }
       }
       spec {
@@ -154,7 +156,8 @@ resource "kubernetes_deployment" "hackmd" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -196,43 +199,6 @@ module "ingress" {
     "gethomepage.dev/group"        = "Development & CI"
     "gethomepage.dev/pod-selector" = ""
   }
-}
-
-resource "kubernetes_manifest" "external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "hackmd-secrets"
-      namespace = "hackmd"
-    }
-    spec = {
-      refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "hackmd-secrets"
-        template = {
-          data = {
-            CMD_DB_URL = "mysql://codimd:{{ .db_password }}@mysql.dbaas.svc.cluster.local/codimd"
-          }
-        }
-      }
-      data = [{
-        secretKey = "db_password"
-        remoteRef = {
-          key      = "static-creds/mysql-codimd"
-          property = "password"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.hackmd]
 }
 
 # CI retrigger 2026-05-16T13:42:57+00:00 — bulk enrollment apply (pipeline #689 killed)

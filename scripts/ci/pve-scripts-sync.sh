@@ -25,11 +25,17 @@
 set -eu
 
 PVE_HOST="${PVE_HOST:-192.168.1.127}"
-NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull}"
+# vm300-restic-prune joined 2026-12-27: playbooks/pve-host.yml (tag
+# vm300-backup) installs it with the rest of VM 300's backup, but nothing ran
+# that playbook on a push, so a fix to the script would sit undeployed. Both
+# copy the same repo files.
+NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull vm300-restic-prune immich-synology-pull}"
 # Scripts with no units of their own, copied to /usr/local/bin/<name>.
 # kured-lock is sourced by nightly-chain (and by the k8s upgrade chain, which
-# gets it from its ConfigMap instead).
-HELPERS="${HELPERS:-kured-lock}"
+# gets it from its ConfigMap instead). nfs-changes-take (2026-12-26) hands
+# nfs-change-tracker's log to nfs-mirror and offsite-sync-backup, which both
+# run it. Helpers deploy before the scripts that call them.
+HELPERS="${HELPERS:-kured-lock nfs-changes-take}"
 
 # Timers that are deployed but must stay off. Their script and units keep
 # arriving with everyone else's, so re-enabling one is a single systemctl
@@ -56,7 +62,13 @@ HELPERS="${HELPERS:-kured-lock}"
 # t3-state-pull joined them on 2026-11-11, a chain step between
 # devvm-home-backup and offsite-sync-backup.
 DISABLED_TIMERS="${DISABLED_TIMERS:-vzdump-vms nfs-mirror lvm-pvc-snapshot daily-backup devvm-home-backup t3-state-pull offsite-sync-backup}"
-SSH="ssh -o BatchMode=yes root@$PVE_HOST"
+# One SSH connection for the whole run. Without it each command was its own
+# root login, about 84 a run and 2,415 on 2026-12-26, and every login writes
+# about ten lines to the host's journal, which is on disk since 2026-12-26
+# (docs/research/2026-12-26-write-sources.md, section 5).
+SSH_OPTS="-o BatchMode=yes -o ControlMaster=auto -o ControlPath=/tmp/pve-sync-%C -o ControlPersist=300"
+SSH="ssh $SSH_OPTS root@$PVE_HOST"
+trap 'ssh $SSH_OPTS -O exit root@$PVE_HOST 2>/dev/null || true' EXIT
 
 echo "---diff---"
 for n in $NAMES; do
@@ -76,16 +88,24 @@ for n in $NAMES; do
     done
 done
 
+# put copies a script beside its target and renames it into place. scp onto
+# the live file would rewrite the bytes a running job is still reading: bash
+# reads a script as it goes, so a job that was running when CI deployed
+# failed mid-run (offsite-sync-backup, 2026-12-26). A rename leaves the
+# running job on the old file, and the next run gets the new one.
+put() { # repo file, host path
+    scp $SSH_OPTS "$1" "root@$PVE_HOST:$2.new"
+    $SSH "chmod 755 '$2.new' && bash -n '$2.new' && mv -f '$2.new' '$2'"
+}
+
 echo "---applying---"
 for n in $HELPERS; do
-    scp -o BatchMode=yes "scripts/$n.sh" "root@$PVE_HOST:/usr/local/bin/$n"
-    $SSH "chmod 755 /usr/local/bin/$n && bash -n /usr/local/bin/$n"
+    put "scripts/$n.sh" "/usr/local/bin/$n"
     echo "$n: deployed (helper)"
 done
 for n in $NAMES; do
-    scp -o BatchMode=yes "scripts/$n.sh" "root@$PVE_HOST:/usr/local/bin/$n"
-    $SSH "chmod 755 /usr/local/bin/$n && bash -n /usr/local/bin/$n"
-    scp -o BatchMode=yes "scripts/$n.service" "scripts/$n.timer" \
+    put "scripts/$n.sh" "/usr/local/bin/$n"
+    scp $SSH_OPTS "scripts/$n.service" "scripts/$n.timer" \
         "root@$PVE_HOST:/etc/systemd/system/"
     echo "$n: deployed"
 done

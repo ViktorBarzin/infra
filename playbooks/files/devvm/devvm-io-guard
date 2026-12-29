@@ -21,12 +21,11 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
   1. Clamp. Pressure above TRIGGER for TRIGGER_SECS, while the devvm itself
      completes at least OWN_RIOPS reads a second: every user's cgroups get an
      io.max read ceiling of CLAMP_RIOPS split evenly between the cgroups that
-     read in the last RANK_WINDOW seconds. A user has two: their login slice
-     (user.slice/user-<uid>.slice: tmux, ssh, terminal agents) and their T3
-     unit (system-t3\\x2dserve.slice/t3-serve@<user>.service), which holds the
-     T3 server and every T3 agent with the commands it runs. Until 2026-12-11
-     only login slices were seen, while T3 agents made 57% of the devvm's
-     reads. A lone user is clamped too. More readers tighten the ceiling;
+     read in the last RANK_WINDOW seconds. That cgroup is the user's login
+     slice (user.slice/user-<uid>.slice): tmux, ssh, terminal agents, and
+     their T3 (t3code.service in their own systemd), which holds the T3
+     server and every T3 agent with the commands it runs. A lone user is
+     clamped too. More readers tighten the ceiling;
      fewer never loosen it before release. The per-cgroup value goes in
      /run/devvm-io-guard/clamp so the fairshare timer applies the same
      ceiling instead of undoing it two minutes later.
@@ -40,8 +39,14 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      read-only scanner with the most disk wait plus bytes read over the last
      RANK_WINDOW seconds is stopped, at most once every KILL_COOLDOWN seconds,
      provided it read at least KILL_MIN_MB or its scope made KILL_MIN_RIOS
-     disk reads in that window. Waiting alone is not enough: on a busy host a
-     small grep waits too, and stopping it does not help.
+     disk reads in that window, or it has waited KILL_MIN_WAIT_SECS on block
+     IO in total since it started. A few seconds of waiting are not enough:
+     on a busy host a small grep waits too, and stopping it does not help.
+     Minutes of waiting are: on 2026-12-26 an agent's `du -sxm` over each
+     child of every home ran for 1h45m. Under the clamp each du read 0.0-0.4
+     MB per 10 s and its cgroup could make only 25-50 reads a second, so the
+     two window gates could never pass, and the guard logged no-victim with
+     top_wait_s=8-9 while that du walked one directory for 14 minutes.
      A note is appended to the command's output first, so the agent reading it
      learns why and what to use instead.
   3. Stop a session. Clamped for SESSION_AFTER_SECS, pressure still above
@@ -76,18 +81,15 @@ grep, find and rg are shell-snapshot functions that run the claude binary with
 argv0 set to ugrep, bfs or rg, and its comm is a version string, so matching is
 on argv0 and never on comm. The claude process itself, tmux, sshd, builds,
 Python and git are never candidates; they get the throttle. Only processes in
-user.slice or in a T3 unit are considered.
+user.slice, which holds each user's T3, are considered.
 
-HOW MUCH IT KILLS. A Bash tool command runs in its own scope,
-user@<uid>.service/app.slice/run-u<N>.scope (claude-command-scope). When that
-scope holds nothing but shells, scanners and text tools (xargs, head, sort...),
-the scan IS the command, and the whole scope goes, which is what stops the next
-xargs batch. When it also holds something else (make, npm, python), only the
-scanner goes, plus its xargs parent if it has one. A scanner anywhere else, such
-as the built-in Grep tool's ugrep in the pane scope, is killed alone: the pane
-scope also holds claude and tmux. So is every scanner in a T3 unit, which
-also holds the T3 server and all of that user's agents. SIGTERM first; 2 s later SIGKILL, through
-cgroup.kill for a whole scope, after checking the pid was not reused.
+HOW MUCH IT KILLS. The scanner, plus its xargs parent if it has one, which is
+what stops the next xargs batch. Never a whole scope: an agent's Bash commands
+share one scope per conversation (agent-scope, claude-<session>.scope or
+pi-<session>.scope) with the conversation's other commands, a pane scope
+holds claude and tmux, and a T3 unit holds the T3 server and all of that
+user's agents. SIGTERM first; 2 s later SIGKILL, after checking the pid was not
+reused.
 
 WHAT IT RANKS BY. Bytes alone miss the du/find shape: `du -s` on a cold tree
 read 7 MB but made 6,100 IOs over 38 s. So the score is seconds of block-IO
@@ -111,6 +113,7 @@ pairs. Loki labels them with the unit, so the calibration query is:
 """
 
 import collections
+import glob
 import json
 import os
 import pwd
@@ -130,28 +133,21 @@ SCANNERS = frozenset((
     "ugrep", "grep", "egrep", "fgrep", "rg", "bfs", "find", "du", "tree",
     "locate", "plocate", "mlocate",
 ))
-# What else may share a Bash scope with a scanner for the scope to count as
-# "just a scan": the shell Claude runs the command in, and the text tools a
-# search pipes through.
-PIPE_TOOLS = frozenset((
-    "zsh", "bash", "sh", "dash", "xargs", "head", "tail", "sort", "uniq", "wc",
-    "cut", "tr", "cat", "tee", "awk", "sed", "timeout", "env", "nice", "ionice",
-    "time", "less",
-))
-BASH_SCOPE = re.compile(r"/app\.slice/run-u\d+\.scope$")
 SLICE_UID = re.compile(r"/user-(\d+)\.slice(?:/|$)")
 # A T3 server and everything it starts, as /proc/<pid>/cgroup prints it:
-# systemd's escape for the dash stays a literal backslash sequence.
-T3_UNIT = re.compile(
-    r"^/system\.slice/system-t3\\x2dserve\.slice/t3-serve@([^/]+)\.service(?:/|$)")
+# upstream's t3code.service in the user's own systemd, inside their login
+# slice. Group 1 is the uid.
+T3_USER_UNIT = re.compile(
+    r"^/user\.slice/user-(\d+)\.slice/user@\d+\.service/app\.slice/t3code\.service(?:/|$)")
+T3_USER_UNIT_GLOB = "user-*.slice/user@*.service/app.slice/t3code.service"
 USER_SLICE_DIR = re.compile(r"^user-(\d+)\.slice$")
-T3_UNIT_DIR = re.compile(r"^t3-serve@([^/]+)\.service$")
 LS_RECURSIVE = re.compile(r"^-[A-Za-z]*R")
 
 ADVICE = (
     "Narrow the path, use `git grep` inside a repo, "
-    "`homelab claude-usage --session <id>` for past Claude sessions, "
-    "or `homelab logs query` for logs."
+    "`homelab claude-sessions sql` for past agent sessions, "
+    "`homelab logs query` for logs (T3's included), or "
+    "`homelab how \"find what fills the devvm disk\"` for what fills or loads it."
 )
 
 
@@ -194,6 +190,11 @@ class Config:
         # find, which read few bytes in many small reads.
         self.kill_min_mb = get("KILL_MIN_MB", 20, float)
         self.kill_min_rios = get("KILL_MIN_RIOS", 1000, int)
+        # Or, it has spent this long blocked on IO since it started. Under the
+        # clamp a cgroup makes at most CLAMP_RIOPS reads a second, shared, so
+        # a du or find walking a big tree never reaches the two gates above;
+        # what gives it away is how long it has been stuck.
+        self.kill_min_wait_secs = get("KILL_MIN_WAIT_SECS", 120, float)
         self.interval = get("INTERVAL", 2, float)
         self.rank_window = get("RANK_WINDOW", 10, float)
         self.read_unit_mb = get("READ_UNIT_MB", 4, float)
@@ -222,9 +223,6 @@ class Config:
         self.cgroup_root = get("CGROUP_ROOT", "/sys/fs/cgroup", str)
         self.clamp_root = get("CLAMP_ROOT",
                               os.path.join(self.cgroup_root, "user.slice"), str)
-        self.t3_root = get("T3_ROOT",
-                           os.path.join(self.cgroup_root, "system.slice",
-                                        "system-t3\\x2dserve.slice"), str)
         self.state_dir = get("STATE_DIR", "/run/devvm-io-guard", str)
         self.textfile_dir = get("TEXTFILE_DIR",
                                 "/var/lib/node_exporter/textfile", str)
@@ -284,9 +282,17 @@ def is_scanner(argv):
     return False
 
 
+def t3_owner(cgroup, uid_name):
+    """The OS user whose T3 server or agent runs in cgroup, else None."""
+    m = T3_USER_UNIT.match(cgroup)
+    if m:
+        return uid_name(int(m.group(1)))
+    return None
+
+
 def in_scope(cgroup):
-    """A cgroup holding one user's work: their login slice or their T3 unit."""
-    return cgroup.startswith("/user.slice/") or bool(T3_UNIT.match(cgroup))
+    """A cgroup holding one user's work: their login slice, T3 included."""
+    return cgroup.startswith("/user.slice/")
 
 
 def eligible(argv, cgroup):
@@ -296,6 +302,11 @@ def eligible(argv, cgroup):
 class Proc:
     __slots__ = ("pid", "start", "ppid", "argv", "cgroup", "read_bytes",
                  "ticks", "score", "mb", "wait", "rios")
+
+    @property
+    def total_wait(self):
+        """Seconds blocked on IO since the process started."""
+        return self.ticks / float(CLK_TCK)
 
     def __init__(self, pid, start, ppid, argv, cgroup, read_bytes, ticks):
         self.pid, self.start, self.ppid = pid, start, ppid
@@ -310,9 +321,9 @@ class Proc:
         return int(m.group(1)) if m else -1
 
     def owner(self, uid_name):
-        m = T3_UNIT.match(self.cgroup)
-        if m:
-            return "t3:" + m.group(1)
+        t3 = t3_owner(self.cgroup, uid_name)
+        if t3 is not None:
+            return "t3:" + t3
         return uid_name(self.uid) if self.uid >= 0 else "-"
 
     def cmd(self, limit=200):
@@ -382,7 +393,7 @@ class Guard:
         self.above_since = None
         self.quiet_since = None
         self.last_decision = None
-        self.pending = None          # (deadline, [(pid, start)], scope or None)
+        self.pending = None          # (deadline, [(pid, start)])
         self.per_slice = None
         self.applied = {}            # cgroup dir name -> riops written to io.max
         self.procs = {}              # pid -> Proc from the latest sweep
@@ -493,8 +504,9 @@ class Guard:
         self.procs = procs
         self.attribute_threads(now, procs.values(), seen)
 
-        # Disk reads per scope, only where a scanner lives: a Bash command has
-        # a scope of its own, so this counts what that command read.
+        # Disk reads per scope, only where a scanner lives. An agent's Bash
+        # commands share their conversation's scope (agent-scope), so this
+        # counts what that conversation read, the scanner included.
         scopes = {p.cgroup for p in procs.values() if eligible(p.argv, p.cgroup)}
         for cgroup in scopes:
             rios = self.cgroup_rios(cgroup)
@@ -518,8 +530,8 @@ class Guard:
 
     def read_thread(self, p):
         """(thread id, user, port) for a process an agent in T3 started."""
-        m = T3_UNIT.match(p.cgroup)
-        if not m:
+        user = t3_owner(p.cgroup, self.uid_name)
+        if user is None:
             return None
         try:
             raw = read_file(os.path.join(self.cfg.proc_root, str(p.pid), "environ"))
@@ -533,7 +545,7 @@ class Guard:
             port = int(env.get("T3_PORT") or 3773)
         except ValueError:
             port = 3773
-        return thread, m.group(1), port
+        return thread, user, port
 
     def attribute_threads(self, now, procs, seen):
         """Add what each process read since the last sweep to its thread."""
@@ -569,37 +581,25 @@ class Guard:
 
     def user_slices(self):
         """(dir name, path) of every cgroup holding a user's work: each login
-        slice of a uid >= 1000, then each T3 unit."""
+        slice of a uid >= 1000, which holds that user's T3 too."""
         out = []
-        for root, pattern in ((self.cfg.clamp_root, USER_SLICE_DIR),
-                              (self.cfg.t3_root, T3_UNIT_DIR)):
-            try:
-                names = os.listdir(root)
-            except OSError:
-                continue
-            for name in names:
-                m = pattern.match(name)
-                if not m:
-                    continue
-                if pattern is USER_SLICE_DIR and int(m.group(1)) < 1000:
-                    continue
-                out.append((name, os.path.join(root, name)))
+        try:
+            names = os.listdir(self.cfg.clamp_root)
+        except OSError:
+            return out
+        for name in names:
+            m = USER_SLICE_DIR.match(name)
+            if m and int(m.group(1)) >= 1000:
+                out.append((name, os.path.join(self.cfg.clamp_root, name)))
         return sorted(out)
 
     # ---- T3 placement ------------------------------------------------------
-    # A T3 unit holds the T3 server and every agent it runs. With one io.max
+    # A T3 unit holds the T3 server and every agent it runs. With one cgroup
     # for all of them, agent builds starved the server's own database and git
-    # reads, and the T3 UI stalled. A delegated unit (Delegate=yes,
+    # reads, and the T3 UI stalled (2026-12-16). A delegated unit (Delegate=yes,
     # DelegateSubgroup=server) starts the server in <unit>/server; agents are
-    # moved here into <unit>/agents, and only that group is capped. A unit
-    # without a server group is left as it is.
-
-    def cap_path(self, path):
-        """Where a cgroup's io.max goes: <unit>/agents for a split T3 unit."""
-        agents = os.path.join(path, "agents")
-        if os.path.isdir(os.path.join(path, "server")) and os.path.isdir(agents):
-            return agents
-        return path
+    # moved here into <unit>/agents. A unit without a server group is left as
+    # it is.
 
     def is_agent(self, pid):
         """pid or one of its ancestors carries T3's per-thread marker. Chrome
@@ -621,17 +621,21 @@ class Guard:
                 return False
         return False
 
+    def t3_units(self):
+        """(name, path) of each user's t3code.service. It sits inside the
+        login slice, so the clamp on that slice already covers it once; only
+        the agent split is done here."""
+        out = []
+        for path in glob.glob(os.path.join(self.cfg.clamp_root, T3_USER_UNIT_GLOB)):
+            out.append((os.path.relpath(path, self.cfg.clamp_root), path))
+        return sorted(out)
+
     def place_t3_agents(self):
         if self.cfg.dry_run:
             return
-        try:
-            names = os.listdir(self.cfg.t3_root)
-        except OSError:
-            return
-        for name in names:
-            unit = os.path.join(self.cfg.t3_root, name)
+        for name, unit in self.t3_units():
             server = os.path.join(unit, "server")
-            if not T3_UNIT_DIR.match(name) or not os.path.isdir(server):
+            if not os.path.isdir(server):
                 continue
             agents = os.path.join(unit, "agents")
             try:
@@ -655,12 +659,9 @@ class Guard:
                     pass        # exited between the read and the move
 
     def display(self, key):
-        """wizard for user-1000.slice, t3:wizard for t3-serve@wizard.service."""
+        """wizard for user-1000.slice."""
         m = USER_SLICE_DIR.match(key)
-        if m:
-            return self.uid_name(int(m.group(1)))
-        m = T3_UNIT_DIR.match(key)
-        return "t3:" + m.group(1) if m else key
+        return self.uid_name(int(m.group(1))) if m else key
 
     def cgroup_rios(self, cgroup):
         path = os.path.join(self.cfg.cgroup_root, cgroup.lstrip("/"), "io.stat")
@@ -763,7 +764,7 @@ class Guard:
             if self.applied.get(key) == per:
                 continue
             try:
-                with open(os.path.join(self.cap_path(path), "io.max"), "w") as fh:
+                with open(os.path.join(path, "io.max"), "w") as fh:
                     fh.write("%s riops=%d" % (self.cfg.devnum, per))
                 self.applied[key] = per
             except OSError as exc:
@@ -805,35 +806,15 @@ class Guard:
 
     # ---- stage 2: kill ---------------------------------------------------
 
-    def scope_procs(self, scope):
-        path = os.path.join(self.cfg.cgroup_root, scope.lstrip("/"),
-                            "cgroup.procs")
-        out = []
-        try:
-            pids = [int(x) for x in read_file(path).split()]
-        except (OSError, ValueError):
-            return out
-        for pid in dict.fromkeys(pids):
-            p = self.procs.get(pid) or self.read_proc(pid)
-            if p is not None:
-                out.append(p)
-        return out
-
     def plan_kill(self, victim):
-        """(targets, whole-scope path or None, process whose output gets the note)."""
-        if BASH_SCOPE.search(victim.cgroup):
-            members = self.scope_procs(victim.cgroup)
-            if members and all(argv_name(p.argv) in PIPE_TOOLS or is_scanner(p.argv)
-                               for p in members):
-                leader = min(members, key=lambda p: p.start)
-                return members, victim.cgroup, leader
+        """The processes to stop: the scanner, after its xargs parent."""
         targets = []
         parent = self.procs.get(victim.ppid)
         if (parent is not None and parent.cgroup == victim.cgroup
                 and argv_name(parent.argv) == "xargs"):
             targets.append(parent)   # first, so it cannot start the next batch
         targets.append(victim)
-        return targets, None, victim
+        return targets
 
     def notify(self, procs, text):
         for p in procs:
@@ -862,7 +843,8 @@ class Guard:
         pool = [p for p in self.procs.values()
                 if eligible(p.argv, p.cgroup)
                 and (p.mb >= self.cfg.kill_min_mb
-                     or p.rios >= self.cfg.kill_min_rios)
+                     or p.rios >= self.cfg.kill_min_rios
+                     or p.total_wait >= self.cfg.kill_min_wait_secs)
                 and (not self.cfg.only_cgroup or self.cfg.only_cgroup in p.cgroup)]
         victim = max(pool, key=lambda p: p.score, default=None)
         if victim is None or victim.score < self.cfg.min_score:
@@ -873,51 +855,44 @@ class Guard:
                      top_pid=top.pid if top else 0,
                      top_read_mb=top.mb if top else 0.0,
                      top_wait_s=top.wait if top else 0.0,
+                     top_total_wait_s=top.total_wait if top else 0.0,
                      top_cmd=top.cmd() if top else "-")
             return
 
-        targets, scope, noted = self.plan_kill(victim)
+        targets = self.plan_kill(victim)
         action = "would-kill" if self.cfg.dry_run else "kill"
         self.counters[action] += 1
         self.log(action, user=victim.owner(self.uid_name), pid=victim.pid,
-                 target=("scope:" + os.path.basename(scope)) if scope
-                 else "pids:" + ",".join(str(p.pid) for p in targets),
+                 target="pids:" + ",".join(str(p.pid) for p in targets),
                  read_mb=victim.mb, rios=victim.rios, wait_s=victim.wait,
+                 total_wait_s=victim.total_wait,
                  window_s=self.cfg.rank_window, cmd=victim.cmd())
         if self.cfg.dry_run:
             return
 
         note = (
             "\n[devvm-io-guard] Stopped `%s`: in the last %ds it read %.0f MB "
-            "and waited %.1fs on disk while the disk was saturated "
-            "(%.0f%% of the time every task was stalled on IO). This disk is "
-            "shared with the Kubernetes control plane (etcd). %s Re-running "
-            "the same command will be stopped again while the disk is busy.\n"
+            "and waited %.1fs on disk (%.0fs since it started) while the disk "
+            "was saturated (%.0f%% of the time every task was stalled on IO). "
+            "This disk is shared with the Kubernetes control plane (etcd). %s "
+            "Re-running the same command will be stopped again while the disk "
+            "is busy.\n"
             % (victim.cmd(120), self.cfg.rank_window, victim.mb, victim.wait,
-               self.psi[0] * 100, ADVICE))
-        self.notify([noted, victim] if noted is not victim else [victim], note)
+               victim.total_wait, self.psi[0] * 100, ADVICE))
+        self.notify([victim], note)
         for p in targets:
             try:
                 self.kill_fn(p.pid, signal.SIGTERM)
             except OSError:
                 pass
         self.pending = (now + self.cfg.term_grace,
-                        [(p.pid, p.start) for p in targets], scope)
+                        [(p.pid, p.start) for p in targets])
 
     def finish_kill(self, now):
         if self.pending is None or now < self.pending[0]:
             return
-        _, targets, scope = self.pending
+        _, targets = self.pending
         self.pending = None
-        if scope:
-            path = os.path.join(self.cfg.cgroup_root, scope.lstrip("/"),
-                                "cgroup.kill")
-            try:
-                with open(path, "w") as fh:
-                    fh.write("1")
-                return
-            except OSError:
-                pass   # scope already gone, or no cgroup.kill: per pid below
         for pid, start in targets:
             p = self.read_proc(pid)
             if p is None or p.start != start:
@@ -1123,10 +1098,10 @@ class Guard:
                               if wall - s.at < self.cfg.session_keep]
         c = self.counters
         lines = [
-            "# HELP devvm_io_guard_clamp 1 while the guard is clamping users' login slices and T3 units (or would be, in dry run).",
+            "# HELP devvm_io_guard_clamp 1 while the guard is clamping users' login slices (or would be, in dry run).",
             "# TYPE devvm_io_guard_clamp gauge",
             "devvm_io_guard_clamp %d" % self.clamped,
-            "# HELP devvm_io_guard_clamp_riops_per_slice Read IOPS ceiling per login slice or T3 unit while clamped; 0 when not.",
+            "# HELP devvm_io_guard_clamp_riops_per_slice Read IOPS ceiling per login slice while clamped; 0 when not.",
             "# TYPE devvm_io_guard_clamp_riops_per_slice gauge",
             "devvm_io_guard_clamp_riops_per_slice %d" % (self.per_slice or 0),
             "# HELP devvm_io_guard_dry_run 1 when the guard only logs what it would do.",

@@ -103,8 +103,7 @@ mirror sync of the old files runs no build.
 ```sh
 vault login -method=oidc
 export GH_TOKEN="$(vault kv get -field=github_pat secret/viktor)"
-gh repo create ViktorBarzin/cloud --private \
-  --description "One-way mirror of forgejo viktor/cloud. Do NOT commit here (ADR-0002)"
+gh repo create ViktorBarzin/cloud --private
 gh api -X PUT repos/ViktorBarzin/cloud/actions/permissions -F enabled=false
 ```
 
@@ -128,7 +127,7 @@ git switch master && git status --porcelain   # must print nothing
 
 ```sh
 cd ~/code/infra
-scripts/offinfra-onboard cloud --clone ~/code/cloud --visibility private \
+scripts/offinfra-onboard cloud --clone ~/code/cloud \
   --namespace cloud --deploy "cloud=migrate,cloud" \
   --deploy "cloud-reconciler=reconciler" --keep-workflows
 ```
@@ -614,7 +613,7 @@ UPDATE projects SET purge_after = purge_after + interval '7 days'
  WHERE slug = '<p>' AND deleted_at IS NOT NULL AND purged_at IS NULL;
 ```
 
-After the purge only the nightly dumps are left; see "Restore a Project
+After the purge only the weekly dumps are left; see "Restore a Project
 database" below.
 
 **Rolling back** the console and reconciler to a release before B28d:
@@ -853,7 +852,7 @@ How it works (`stacks/crowdsec/modules/crowdsec/main.tf`,
   the address or a registered prefix that holds it. The agent logs each one
   and sends no alert: no decision, no Central API signal.
 - Blocklists may not ban the address. Every 5 minutes the
-  `crowdsec-lapi-reconcile` CronJob deletes decisions that hold it with
+  `crowdsec-reconciler` Deployment deletes decisions that hold it with
   origin `CAPI`, `lists` or `cscli-import`. It keeps origin `crowdsec` (our
   scenarios) and `cscli` (manual bans). A blocklist ban can last up to 5
   minutes before the CronJob deletes it.
@@ -910,7 +909,7 @@ Decisions made before the revert stay until they expire: lift each with
 `homelab crowdsec unban <ip|cidr>`.
 
 Follow-up: the crawl alert in
-`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl` still has
+`stacks/monitoring/modules/monitoring/alert_rules/scrape-and-traffic-anomalies.yaml` still has
 a comment about `crowdsec-shadow`. Its `job="crowdsec-agent"` filter is
 still correct. Fix the comment with the next change to that stack, because
 any change to it applies the whole monitoring stack.
@@ -984,8 +983,8 @@ into its own directory: `/backup/cloud-per-db/<db>/dump_<ts>.dump`
 (`/srv/nfs/postgresql-backup/cloud-per-db/` on the Proxmox host), apart from
 the homelab's `/backup/per-db/`. Dumps a User takes on demand are in
 `/backup/cloud-manual/<db>/manual_<ts>.dump`, a directory owned by uid 999
-that only Cloud's backup Jobs write. Both keep 14 days; the nightly job
-deletes older files. Before 2026-11-19 the nightly dumps of `p_*` databases
+that only Cloud's backup Jobs write. Both keep 28 days; the weekly job
+deletes older files (since 2026-12-28; 14 days while it ran nightly). Before 2026-11-19 the nightly dumps of `p_*` databases
 were in `/backup/per-db/` and age out of it by 2026-12-03.
 [restore-postgresql.md](restore-postgresql.md), "Restore Single Database",
 has the general steps.
@@ -1010,7 +1009,7 @@ run, so a Job that cannot write there means the directory was changed by
 hand. Rollback of the task Jobs: delete the `cloud-pg-task` and
 `cloud-pg-task-secret` policies with their bindings and the Role `cloud-reconciler-tasks` (in `stacks/cloud`
 `pg_backups.tf` and `access_rules.tf`); every task then fails as
-`job_refused`, and the nightly dumps keep running. Restores below are the
+`job_refused`, and the weekly dumps keep running. Restores below are the
 Operator's way into the existing database.
 
 1. Find the database:
@@ -1416,8 +1415,8 @@ expand release whose schema accepts and ignores the four fields.
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is
 encrypted with AES-GCM. The key comes from one passphrase in Vault
 `secret/cloud/state-key`, field `passphrase`. Of the workload policies only
-`cloud-reconciler` reads it: the four broad `secret/data/*` readers in
-`stacks/vault/main.tf` (`ci`, `eso-reader`, `openclaw-k8s`,
+`cloud-reconciler` reads it: the three broad `secret/data/*` readers in
+`stacks/vault/main.tf` (`ci`, `eso-reader`,
 `terraform-state`) deny it and its metadata, and no workload writes it.
 `tests/cloud-state-key.test.sh` checks this against a dev Vault in
 seconds, and fails when a new `secret/data/*` reader appears without the

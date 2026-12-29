@@ -13,8 +13,10 @@
 # someone turns on input_boolean.yiko_camera, and back to 0 after 10 minutes or
 # when it is turned off (ServiceAccount camera-switch below). With
 # ACTIVE_ONLY_VIDEO=false the bridge streams for as long as the pod runs, so
-# "pod up" is "camera on". The camera-cap CronJob scales it down if a pod has
-# run for more than 15 minutes, in case HA never sends the stop.
+# "pod up" is "camera on". If HA never sends the stop, YikoCameraLeftOn alerts
+# after 25 minutes. The camera-cap CronJob that forced 0 after 15 minutes was
+# retired on 2026-12-27 (Viktor, R730 disk-operations plan): it started 96 pods
+# a day to cover a stop HA has not missed.
 #
 # Runbook: docs/runbooks/london-yiko.md.
 
@@ -29,7 +31,8 @@ resource "kubernetes_namespace" "this" {
     name = local.namespace
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-nice-to-have"
     }
   }
   lifecycle {
@@ -82,8 +85,8 @@ resource "kubernetes_deployment" "this" {
     }
   }
   spec {
-    # Off until HA London turns the camera on. HA and the camera-cap CronJob
-    # own the live replica count, so Terraform ignores it after creation.
+    # Off until HA London turns the camera on. HA owns the live replica count,
+    # so Terraform ignores it after creation.
     replicas = 0
     strategy {
       type = "Recreate" # one WebRTC session to the robot at a time
@@ -167,8 +170,9 @@ resource "kubernetes_deployment" "this" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].replicas,                       # set by HA London and the camera-cap CronJob
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].replicas,                                                                 # set by HA London
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
     ]
   }
 }
@@ -265,111 +269,4 @@ resource "kubernetes_secret" "camera_switch_token" {
   }
   type                           = "kubernetes.io/service-account-token"
   wait_for_service_account_token = true
-}
-
-# --- Safety cap ---------------------------------------------------------------
-# If HA London never sends the stop (HA down, tunnel down), scale to 0 once a
-# pod has run for more than 15 minutes. HA's own auto-off is 5 minutes.
-resource "kubernetes_service_account" "camera_cap" {
-  metadata {
-    name      = "camera-cap"
-    namespace = kubernetes_namespace.this.metadata[0].name
-  }
-}
-
-resource "kubernetes_role" "camera_cap" {
-  metadata {
-    name      = "camera-cap"
-    namespace = kubernetes_namespace.this.metadata[0].name
-  }
-  rule {
-    api_groups     = ["apps"]
-    resources      = ["deployments"]
-    resource_names = [local.name]
-    verbs          = ["get", "patch"]
-  }
-  # list cannot be limited by name
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list"]
-  }
-}
-
-resource "kubernetes_role_binding" "camera_cap" {
-  metadata {
-    name      = "camera-cap"
-    namespace = kubernetes_namespace.this.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.camera_cap.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.camera_cap.metadata[0].name
-    namespace = kubernetes_namespace.this.metadata[0].name
-  }
-}
-
-resource "kubernetes_cron_job_v1" "camera_cap" {
-  metadata {
-    name      = "camera-cap"
-    namespace = kubernetes_namespace.this.metadata[0].name
-  }
-  spec {
-    schedule                      = "*/15 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 2
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 0
-        ttl_seconds_after_finished = 3600
-        template {
-          metadata {}
-          spec {
-            service_account_name = kubernetes_service_account.camera_cap.metadata[0].name
-            restart_policy       = "Never"
-            container {
-              name    = "cap"
-              image   = "bitnami/kubectl:latest"
-              command = ["/bin/bash", "-c"]
-              args = [<<-EOT
-                set -eu
-                NS=${local.namespace}
-                DEPLOY=${local.name}
-                LIMIT_SECONDS=900
-                spec=$(kubectl -n $NS get deploy $DEPLOY -o jsonpath='{.spec.replicas}')
-                [ "$spec" = "0" ] && { echo "camera off"; exit 0; }
-                started=$(kubectl -n $NS get pods -l app=$DEPLOY -o jsonpath='{.items[*].metadata.creationTimestamp}' | tr ' ' '\n' | sort | head -n1)
-                [ -z "$started" ] && { echo "replicas=$spec but no pod yet"; exit 0; }
-                age=$(( $(date -u +%s) - $(date -u -d "$started" +%s) ))
-                echo "camera pod up for $age s (limit $LIMIT_SECONDS s)"
-                if [ "$age" -gt "$LIMIT_SECONDS" ]; then
-                  kubectl -n $NS patch deploy $DEPLOY --type=merge -p '{"spec":{"replicas":0}}'
-                  echo "scaled to 0"
-                fi
-              EOT
-              ]
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "64Mi"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
-  }
 }

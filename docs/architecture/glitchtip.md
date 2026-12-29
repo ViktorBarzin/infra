@@ -25,6 +25,7 @@ flowchart LR
 | Queue, cache, sessions | Postgres. `VALKEY_URL` is empty, which GlitchTip supports, so the stack does not use the shared Redis |
 | Uploads | Source maps, ProGuard mappings and debug files on `glitchtip-uploads-encrypted` (`proxmox-lvm-encrypted`, 1Gi, autoresized to 10Gi) at `/code/uploads` |
 | Retention | `GLITCHTIP_RETENTION_DAYS=90`. Events, transactions, logs, uptime checks and files inherit it |
+| Uptime monitoring | Off since 2026-12-26 (`GLITCHTIP_ENABLE_UPTIME=false`). When on, GlitchTip schedules a check every second even with no monitors, about 27 statements/s and 85% of GlitchTip's WAL with the queue in Postgres. Uptime Kuma and Gatus watch the services |
 
 ## Ingest
 
@@ -77,7 +78,7 @@ It files an unresolved production Error with 3 or more events in the last 24 hou
 
 The fixer runs the error playbook on the Deployment `claude-agent-error-runner` (`stacks/claude-agent-service/error_runner.tf`), never on the main pod: no Vault, no cluster rights, and the only pod holding `error-fixer`'s push token. At most 2 fixer runs go at once, each with a 2-hour limit. The run reproduces the fault, adds a failing test, pushes the fix, waits for the deploy, checks the Error has stopped, resolves it and closes the issue. Brakes: the `paused` label on one issue, or removing a repo from `AFK_ALLOWLIST`.
 
-Apps outside the bridge: wrongmove, plotting-book, interview-prep and learning keep their code on GitHub; blog, kms, pages and terminal-lobby send no server Errors.
+Apps outside the bridge: wrongmove and plotting-book keep their code on GitHub; blog, kms, pages and terminal-lobby send no server Errors.
 
 ## Sign-in and access
 
@@ -116,7 +117,7 @@ The Authentik client secret is in `secret/generated/glitchtip/oidc` (key `client
 
 ## Backups
 
-The events live in Postgres, and the nightly `postgresql-backup` job dumps every database on the shared cluster (`pg_dump -Fc` per database), which reaches the offsite copy (`docs/agents/storage-backup.md`). The uploads volume has no backup job: its files are build artifacts that CI uploads again with each release. Losing it means older releases' crashes stay obfuscated until they age out.
+The events live in Postgres, and the nightly `postgresql-backup` job dumps every database on the shared cluster (`pg_dump -Fc` per database), which reaches the On-site copy on the Synology (`docs/agents/storage-backup.md`). The uploads volume has no backup job: its files are build artifacts that CI uploads again with each release. Losing it means older releases' crashes stay obfuscated until they age out.
 
 ## Monitoring
 

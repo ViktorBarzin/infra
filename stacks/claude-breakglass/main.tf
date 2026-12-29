@@ -8,7 +8,7 @@
 # See claude-agent-service/docs/adr/0001-breakglass-security-architecture.md.
 #
 # Scope is the WARM case: devvm wedged while the cluster is healthy. The cold,
-# cluster-down path is the break-glass SSH on PVE :52222 (docs/runbooks/breakglass-ssh.md)
+# cluster-down path is the break-glass WireGuard on the Sofia Flint, then SSH to PVE :52222 (docs/runbooks/breakglass-ssh.md)
 # + the server-lifecycle iDRAC CLI — out of scope here.
 
 variable "tls_secret_name" {
@@ -33,7 +33,8 @@ resource "kubernetes_namespace" "breakglass" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -138,14 +139,12 @@ resource "kubernetes_deployment" "breakglass" {
           name = "registry-credentials"
         }
 
-        # Survive the very pressure event the breakglass exists to fix: high
-        # priority (resist eviction), tolerate node pressure, and prefer NOT to
-        # land on the contended GPU node1. Pull policy is Always: nodes already
+        # Survive the very pressure event the breakglass exists to fix:
+        # tolerate node pressure, and prefer NOT to land on the contended GPU
+        # node1. Pull policy is Always: nodes already
         # cache the OLD claude-agent-service:latest (no breakglass entrypoint),
         # so IfNotPresent would run stale code. A registry-down-on-restart is
         # the cluster-down (cold) case, which this UI doesn't cover anyway.
-        priority_class_name = "tier-0-core"
-
         toleration {
           key      = "node.kubernetes.io/memory-pressure"
           operator = "Exists"
@@ -315,9 +314,10 @@ resource "kubernetes_deployment" "breakglass" {
 
   lifecycle {
     ignore_changes = [spec[0].template[0].spec[0].dns_config,
-      metadata[0].labels["tier"],                     # stamped by Kyverno sync-tier-label-from-namespace
-      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: first-party image, deployed by its own CI
-    ]                                                 # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      metadata[0].labels["tier"],                                                       # stamped by Kyverno sync-tier-label-from-namespace
+      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE: first-party image, deployed by its own CI
+    ]                                                                                   # KYVERNO_LIFECYCLE_V1
   }
 
   depends_on = [

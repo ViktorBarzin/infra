@@ -33,10 +33,12 @@ Last updated: 2026-12-16
 > the ACL's `autoApprovers`.
 >
 > Three corrections that matter when reading the body below:
-> - **The Headscale ACL is no longer in Vault.** Source of truth is
->   `stacks/headscale/acl.hujson` (**git-crypt** encrypted, main-checkout only),
->   rendered by `stacks/headscale/main.tf`. `secret/platform.headscale_acl` is a
->   stale break-glass copy — do not edit it.
+> - **The Headscale ACL is no longer in Vault.** Source of truth for the base
+>   policy is `stacks/headscale/acl.hujson` (**git-crypt** encrypted; apply only
+>   where it reads as plaintext), rendered by `stacks/headscale/main.tf`.
+>   `secret/platform.headscale_acl` is a stale break-glass copy — do not edit
+>   it. Since ADR-0059 phase 2 the live policy is that base plus Device roles,
+>   pushed by the device registry ("Tailnet policy" below).
 > - **Client `.lan` DNS is `10.0.20.201`, not `10.0.20.200`.** The `dns.split`
 >   entries, the `technitium` `extra_record`, and the ACL `technitium` host all
 >   pointed at `.200`, where nothing listens on :53 — so name-based LAN browsing
@@ -217,9 +219,49 @@ cannot run a browser — mx2 uses one, see [`backup-mx.md`](../runbooks/backup-m
 **Reachability**: a non-admin user's nodes reach the Sofia LAN, the internet via
 the exit node, and **their own other devices** (the `autogroup:self` rule in
 `acl.hujson`). They do not reach another user's devices. `group:admin` reaches
-everything. Full policy: `stacks/headscale/acl.hujson`.
+everything. Base policy: `stacks/headscale/acl.hujson`. A device linked to its
+tailnet node in the device registry also reaches its Device role's
+destinations, on top of its user's rules.
 
 **Connectivity test**: `ping 10.0.20.100` (Sofia K8s API server) verifies full access to the homelab network.
+
+### Tailnet policy
+
+Headscale keeps the policy in its database: the env var
+`HEADSCALE_POLICY_MODE=database` on the headscale container overrides
+`policy.mode: file` in the Vault config. The live policy has two parts:
+
+- **Base**: `stacks/headscale/acl.hujson`. An apply writes it to the ConfigMap
+  `headscale-acl` and, as canonical JSON, to Vault `secret/headscale`
+  `base_policy`.
+- **Device roles**: the device registry (`stacks/wifi`, ADR-0059) adds a host
+  `kd-<name>` per Known device linked to a tailnet node, and one grant per row
+  of the role's table, the same table the site routers get. The admin role's
+  `0.0.0.0/0` is written as `0.0.0.0/1` and `128.0.0.0/1`, because Headscale
+  grants reject `0.0.0.0/0`. Per-user rules stay the floor; roles add to them.
+  Roles use host aliases, not tags: a tagged node stops being user-owned and
+  loses its user's rules.
+
+The registry is the only writer. Every minute it compares the live policy
+with base plus roles, runs Headscale's check, and sets the result through the
+API. A failed check or call keeps the last good policy. It also restores any
+other write and counts it as drift. `TAILNET_PUSH=off` in `stacks/wifi` stops
+the push. Its API key is Vault `secret/wifi` `headscale_api_key`.
+
+In database mode an empty database has no policy, and Headscale then allows
+everything. The init container `policy-seed` therefore loads the ConfigMap's
+base into an empty database before the server starts, and stops the pod on
+any other database error. The Deployment's `Recreate` strategy keeps it from
+running next to a live server.
+
+Alerts: `HeadscalePolicyPushStale` (no sync for 1 h),
+`HeadscalePolicyPushFailing` (every pass failed for 10 min, for example a role
+grant that breaks a base test; `/admin` shows why), `HeadscalePolicyDrift`
+(an out-of-band write was restored), `HeadscaleApiKeyExpiring` (14 days), and
+`TailscaleProbeReachesApiServer`: the subnet-router probe's role-less
+`tag:probe` node must not reach the k8s API server `10.0.20.100:6443` through
+the tunnel (checked only while `10.0.20.0/24` is in its netmap).
+Operations and undo: [`headscale-policy.md`](../runbooks/headscale-policy.md).
 
 ### Post-quantum key exchange
 
@@ -238,6 +280,27 @@ Results of the post-quantum plan (`docs/plans/2026-12-06-post-quantum-hardening.
 **REALITY.** A client with `fp: chrome` (uTLS) offers X25519MLKEM768 first, and both servers select it, so REALITY needs no PQ-specific inbound. Check it with a throwaway Xray client built from the portal's `vless://` format, `tcpdump` on its network namespace, and `tshark -d tcp.port==8080,tls -d tcp.port==8443,tls -Y 'tls.handshake.type==2' -T fields -e tls.handshake.extensions_key_share_group`. `4588` (`0x11ec`) is X25519MLKEM768; `29` is X25519.
 
 **Status page.** mx2 runs Ubuntu 24.04 with OpenSSL 3.0.13 and nginx 1.24, and OpenSSL 3.0 has no ML-KEM. OpenSSL 3.5 puts X25519MLKEM768 first in its default groups, and nginx keeps that default when `ssl_ecdh_curve` is unset. Ubuntu 26.04 ships OpenSSL 3.5.5 and nginx 1.28.3. The route is a rebuild of mx2 on 26.04 (`operating_system_version` in `stacks/backup-mx/main.tf`, cloud-init as the recipe) or a `do-release-upgrade` in place.
+
+### Break-glass tailnet (tailscale.com)
+
+Headscale runs in the cluster, so it is gone when the homelab is. A second
+tailnet on tailscale.com, under Viktor's own account (`tail87ee0.ts.net`), is the
+way in for that case (plan `docs/plans/2026-12-26-home-resilience.md`). It is
+separate from Headscale: different control server, different nodes, no shared
+keys. A client is in one of the two at a time.
+
+| Node | Tag | Role |
+|---|---|---|
+| `breakglass` (OCI Frankfurt, `stacks/breakglass`) | `tag:breakglass` | Claude Code and T3 (Tailscale Serve HTTPS) |
+| `sofia-router`, the Sofia Flint (`100.104.225.3`, since 2026-12-26) | `tag:sofia-router` | subnet router for `192.168.1.0/24`; its own tailscaled service `sofia-tailscale`, not GL's app, with the router's own SNAT to `192.168.1.1` (`docs/architecture/networking.md`, "Tailscale on the home router"). Reachable over A1 or the backup WAN |
+| `sofia-pi`, rpi-sofia (`100.109.213.89`, since 2026-12-26) | `tag:sofia-pi` | the break-glass host's second way into the flat; its tailscaled leaves over the Vermont complex line (`docs/runbooks/breakglass-host.md`, "Second way in: rpi-sofia"). No routes advertised |
+| Viktor's Mac and phone | none (`autogroup:admin`) | clients |
+
+The policy in `stacks/breakglass/tailscale.tf` is the whole policy: the
+break-glass host reaches `192.168.1.0/24` and the router, Viktor's devices reach
+the break-glass host, and nothing else. The route is auto-approved for
+`tag:sofia-router`. Tagged nodes do not expire. Runbook:
+`docs/runbooks/breakglass-host.md`.
 
 ### DERP Relay for NAT Traversal
 
@@ -297,14 +360,15 @@ Removing a user from the group revokes VPN access on next re-authentication (eve
 
 | Stack | Path | Resources |
 |-------|------|-----------|
-| Headscale | `stacks/headscale/` | Deployment, Service, Ingress, ExternalSecrets `headscale-config` and `headscale-ui`, ConfigMap `headscale-acl` |
+| Headscale | `stacks/headscale/` | Deployment (with the `policy-seed` init container), Service, Ingress, ExternalSecrets `headscale-config` and `headscale-ui`, ConfigMap `headscale-acl` (base policy), Vault `secret/headscale` `base_policy` |
 | AdGuard | `stacks/adguard/` | Deployment, Service, PVC |
 | Technitium | `stacks/technitium/` | Deployment, Service, PVC |
 | OPNsense (Sofia) | `stacks/opnsense/` (VM only) | WireGuard hub and Tailscale node in `playbooks/files/opnsense/wireguard.yml` and `tailscale.yml`, applied by `playbooks/opnsense.yml` |
+| Break-glass tailnet | `stacks/breakglass/` | tailscale.com policy, tailnet settings and auth keys; the OCI break-glass VM (see below) |
 
 ### Headscale Configuration
 
-**Config**: Vault `secret/platform` fields `headscale_config` (`config.yaml`) and `headscale_derp_map` (`derp.yaml`). The ExternalSecret `headscale-config` copies them into a Secret, and the pod mounts it with the ConfigMap `headscale-acl` (from `stacks/headscale/acl.hujson`) at `/etc/headscale`. The UI's `COOKIE_SECRET` and `ROOT_API_KEY` come from `headscale_ui_cookie_secret` and `headscale_ui_api_key` through the ExternalSecret `headscale-ui`. Edit a value in Vault; ESO syncs it within an hour (refresh 1h) and Reloader restarts the pod. The config, without values:
+**Config**: Vault `secret/platform` fields `headscale_config` (`config.yaml`) and `headscale_derp_map` (`derp.yaml`). The ExternalSecret `headscale-config` copies them into a Secret, and the pod mounts it with the ConfigMap `headscale-acl` (from `stacks/headscale/acl.hujson`) at `/etc/headscale`. The config still says `policy.mode: file`; the env var `HEADSCALE_POLICY_MODE=database` overrides it ("Tailnet policy" above), so Headscale reads `acl.yaml` only through the seed. The UI's `COOKIE_SECRET` and `ROOT_API_KEY` come from `headscale_ui_cookie_secret` and `headscale_ui_api_key` through the ExternalSecret `headscale-ui`. Edit a value in Vault; ESO syncs it within an hour (refresh 1h) and Reloader restarts the pod. The config, without values:
 ```yaml
 server_url: https://headscale.viktorbarzin.me
 listen_addr: 0.0.0.0:8080
@@ -340,8 +404,10 @@ dns_config:
   magic_dns: true
 ```
 
-**Secrets (Vault)**:
-- `secret/headscale/oidc_client_secret`
+**Vault**:
+- `secret/platform`: `headscale_config` (holds the OIDC client secret), `headscale_derp_map`, `headscale_ui_cookie_secret`, `headscale_ui_api_key`, `headscale_probe_preauthkey`.
+- `secret/headscale`: `base_policy`, written by `stacks/headscale` from `acl.hujson`; not a credential.
+- `secret/wifi`: `headscale_api_key`, the device registry's API key.
 
 **Ingress**: Standard `ingress_factory` with `protected = false` (OIDC is handled by Headscale itself).
 
@@ -425,7 +491,7 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.0.0/24`
 - Keepalive: 25 seconds
 - Policy routing: GL-iNet marks traffic via iptables mangle → routing table 1001 (ipset `dst_net10`)
-- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `london_roles` chain (`london-site.md`, "Device roles").
+- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `site_agent` chain, which `site-agent` builds from the Device registry's roles (`scripts/site-agent/`, installed by `scripts/london-flint/provision.sh`; `london-site.md`, "Device roles").
 - Persistence: `/etc/firewall.user` injects LOCAL_POLICY mangle rule (GL-iNet's `gl-tertf` creates TUNNEL10_ROUTE_POLICY but not the LOCAL_POLICY rule for router-originated traffic)
 
 **GL-iNet AllowedIPs format**: UCI `list allowed_ips` entries are concatenated by the `wgclient` protocol handler. Use a **single comma-separated entry** (`'10.0.0.0/8,192.168.1.0/24,192.168.0.0/24'`), NOT multiple list entries. Multiple entries cause a parse error like `10.0.0.0/8192.168.1.0/24` (no separator).
@@ -483,7 +549,7 @@ flowchart LR
 - Firewall: `lan → vpn` and `vpn → lan` forwarding. The `vpn` zone does not masquerade since 2026-12-16 (ADR-0050, set by [`scripts/mladost3-openwrt/provision.sh`](../../scripts/mladost3-openwrt/provision.sh)), so Sofia sees Mladost 3 devices as `192.168.3.x`; the Sofia Flint routes `192.168.3.0/24` back through OPNsense (ADR-0049). SSH (key only, dropbear on 22 and the PQ OpenSSH on 2222) and LuCI answer on the LAN and tunnel addresses for `10.0.0.0/8` sources. Since 2026-10-05 SSH is also open on the public address 77.85.22.145 to any source (firewall rule `mladost3-ssh-wan`, IPv4, key only; Viktor's choice over a Sofia + mx2 allowlist) as the way in when the tunnel is down: `ssh root@77.85.22.145`, or `ssh -J ubuntu@92.5.132.215 root@77.85.22.145` when Sofia's own internet is down (mx2 needs `-i ~/.ssh/backup-mx`). LuCI and everything else stay closed on the WAN.
 - banIP 1.0.1 (OpenWrt's nftables ban tool, chosen over fail2ban because Python would take most of the router's ~46 MB spare RAM) guards the WAN: it watches logread for dropbear `Exit before auth from` and LuCI `failed login`, bans an address after 3 hits for 24 h (`ban_logcount=3`, `ban_nftexpiry=24h`), and loads the firehol level 1 blocklist (~3,900 entries). Never banned (`/etc/banip/banip.allowlist`): 10.0.0.0/8, 192.168.0.0/16, Sofia WAN 176.12.22.76, mx2 92.5.132.215 and the router's own address (`ban_autoallowuplink=ip`, not the whole ISP /21). Its events reach Loki as `{job="syslog", host="mladost3-openwrt"} |= "banIP"`. Unban: `nft delete element inet banIP blocklistv4 { <ip> }`, or LuCI → Services → banIP. Verified 2026-10-05: four failed logins from mx2 (before it was allowlisted) banned it within 4 s while key login from Sofia kept working. The address is ISP DHCP and has not changed so far; if it does, the hub's peer endpoint shows the new one once the tunnel is back. uhttpd serves plain HTTP on :80 with `redirect_https=0`, so the reverse-proxy ingress can reach it.
 - DNS: dnsmasq forwards to `9.9.9.9` / `8.8.4.4`, with `rebind_domain viktorbarzin.me` so internal names (A = 10.0.20.203) resolve, as on Valchedrym.
-- Names: `mladost3.viktorbarzin.lan` = 10.3.2.7, `mladost3-openwrt.viktorbarzin.lan` = 192.168.3.1 (PTR in `3.168.192.in-addr.arpa`), all declared in `stacks/technitium/modules/technitium/static_records.tf`. LuCI is public at `mladost3.viktorbarzin.me` behind Authentik.
+- Names: `mladost3.viktorbarzin.lan` = 10.3.2.7, declared in `stacks/technitium/modules/technitium/static_records.tf`; `mladost3-openwrt.viktorbarzin.lan` = 192.168.3.1 (PTR in `3.168.192.in-addr.arpa`), a hand row in phpIPAM that `phpipam-import` publishes. LuCI is public at `mladost3.viktorbarzin.me` behind Authentik.
 - Hostname `mladost3-openwrt`, the same name it carries in DNS, Loki, Prometheus and Uptime Kuma. It doubles as a residential external vantage for testing the homelab from outside (public 77.85.22.145, BTC/Vivacom AS8866): [`../runbooks/external-vantages.md`](../runbooks/external-vantages.md).
 - Credentials: root SSH by key; LuCI root password in Vaultwarden `mladost3.viktorbarzin.me`.
 - Backup: weekly automatic backups by `router-config-backup` on the PVE host (Sunday 04:30, to `/mnt/backup/routers/mladost3-openwrt/` and on to the Synology, 8 kept; see backup-dr.md). Each holds the settings and the installed-package list. A one-time full snapshot sits next to them in `full-20261127/`: raw flash (including the `art` Wi-Fi calibration), the stick's files, a ready stick image, and 23.05.0 firmware with the packages built in. It contains the WireGuard private key and the root password hash. Restore steps: [`docs/runbooks/mladost3-router-restore.md`](../runbooks/mladost3-router-restore.md). An older one-off copy of the config, `backup-mladost3-openwrt-2026-10-05.tar.gz`, is in Nextcloud (top level, no share link).
@@ -679,6 +745,7 @@ Vault versions (below).
   - `docs/runbooks/add-headscale-user.md`
   - `docs/runbooks/reset-derp-relay.md`
   - `docs/runbooks/update-wireguard-peer.md`
+  - `docs/runbooks/breakglass-host.md`
 - **Architecture Docs**:
   - `docs/architecture/networking.md` — Core network architecture
   - `docs/architecture/dns.md` — Full DNS architecture (coming soon)

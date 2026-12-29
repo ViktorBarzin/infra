@@ -1,0 +1,3 @@
+#!/bin/sh
+# flock stand-in: the tests run one agent at a time.
+exit 0
