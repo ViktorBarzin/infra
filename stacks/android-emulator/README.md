@@ -134,7 +134,11 @@ watcher check both before they put the emulator to sleep, and wait up to
   `ANDROID_EGL_ON_EGL=1`, the NVIDIA EGL vendor forced, and the system
   libEGL ahead of the emulator's bundled SwiftShader one. Check the renderer
   with `adb shell dumpsys SurfaceFlinger | grep GLES:`; it should name the
-  Tesla T4.
+  Tesla T4. Its priority class is `nice-to-have-gpu`, which cannot preempt
+  the higher-class pods that fill node1's memory, so a new pod can wait
+  Pending until the descheduler moves some off node1. The Deployment sets
+  `wait_for_rollout = false` (since 2026-12-29, infra#357) so that wait does
+  not fail a Terraform apply.
 - The noVNC view shows a scrcpy window in Xvfb, not the emulator's own
   window. scrcpy starts when a viewer connects to x11vnc and stops 30s after
   the last one leaves, because its H.264 encoding runs in software inside the

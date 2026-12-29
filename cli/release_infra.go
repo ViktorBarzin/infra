@@ -214,6 +214,7 @@ func (c *wpClient) startManualPipeline(repoID int, vars map[string]string) (int,
 type wpPipelineDetail struct {
 	Number    int    `json:"number"`
 	Status    string `json:"status"`
+	Created   int64  `json:"created"` // unix seconds
 	Workflows []struct {
 		Name     string `json:"name"`
 		State    string `json:"state"`
