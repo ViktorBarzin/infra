@@ -81,6 +81,10 @@ case "$*" in
       n=$(($(cat "$WORK_DIR/get_errs" 2>/dev/null || echo 0) + 1)); echo "$n" >"$WORK_DIR/get_errs"
       [ "$n" -le "${GET_ERR##*:}" ] && { echo 'Unable to connect to the server: dial tcp 10.0.20.100:6443: i/o timeout' >&2; exit 1; }
     fi
+    # HOLD_FOR=<unit>: every dump runs until that host step has started.
+    if [ -n "${HOLD_FOR:-}" ] && [ ! -e "$WORK_DIR/started-$HOLD_FOR" ] && grep -qx "$5" "$WORK_DIR/created" 2>/dev/null; then
+      echo '{"status":{}}'; exit 0
+    fi
     # A missing Job: NotFound, or exit 0 with no output under --ignore-not-found,
     # as kubectl does.
     gone() { [[ "$*" == *--ignore-not-found* ]] && exit 0; echo 'Error from server (NotFound): jobs.batch not found' >&2; exit 1; }
@@ -111,6 +115,11 @@ STUB
 cat >"$WORK/systemctl" <<'STUB'
 #!/bin/bash
 echo "systemctl $*" >>"$CALLS"
+touch "$WORK_DIR/started-${3%.service}"
+# SLOW_UNIT=<unit>: that step takes a moment, so a step that does not wait
+# for it starts first.
+[ "$3" = "${SLOW_UNIT:-none}.service" ] && /bin/sleep 1
+echo "systemctl done $3" >>"$CALLS"
 [ "$3" = "${FAIL_UNIT:-none}.service" ] && exit 1
 exit 0
 STUB
@@ -140,7 +149,7 @@ run_chain() { # [args...] -> prints the log; leaves $CALLS and $WORK_METRICS
   : >"$CALLS"
   : >"$WORK_METRICS"
   rm -f "$WORK/fails" "$WORK/created" "$WORK/readyz" "$WORK/get_errs" "$WORK/cj_errs" "$WORK/list_errs" \
-    "$WORK/clock" "$WORK/created_at" "$WORK/active" "$WORK/max_active" "$WORK/finished"
+    "$WORK/clock" "$WORK/created_at" "$WORK/active" "$WORK/max_active" "$WORK/finished" "$WORK"/started-*
   [ -n "${FAKE_START:-}" ] && echo "$FAKE_START" >"$WORK/clock"
   # SEED_SECONDS: last nights' dump durations, "<ns>/<cronjob> <seconds>" lines
   rm -rf "$WORK/state"
@@ -175,17 +184,29 @@ grep -q "create job -n vault vault-raft-backup-chain" "$CALLS" && ok "Sunday: th
 
 out=$(NIGHTLY_CHAIN_DOW=3 run_chain)
 steps=$(grep -o 'systemctl start --wait [a-z0-9.-]*' "$CALLS" | awk '{print $4}' | tr '\n' ' ')
-[ "$steps" = "nfs-mirror.service lvm-pvc-snapshot.service daily-backup.service t3-state-pull.service offsite-sync-backup.service " ] \
-  && ok "host steps run in dependency order" || bad "host order: [$steps]"
-# t3-state-pull writes /mnt/backup/t3-state, so it must finish before
-# offsite-sync-backup copies /mnt/backup to the Synology.
-[ "$(order 'systemctl start --wait t3-state-pull')" -lt "$(order 'systemctl start --wait offsite-sync-backup')" ] \
-  && ok "the T3 snapshot pull runs before the offsite copy" || bad "t3 vs offsite: $(cat "$CALLS")"
+vol=$(tr ' ' '\n' <<<"$steps" | grep -E '^(lvm-pvc-snapshot|daily-backup|t3-state-pull)\.' | tr '\n' ' ')
+[ "$vol" = "lvm-pvc-snapshot.service daily-backup.service t3-state-pull.service " ] \
+  && ok "volume steps run in order: snapshot, copy, T3 pull" || bad "volume order: [$steps]"
+[ "${steps##*nfs-mirror.service }" = "offsite-sync-backup.service " ] \
+  && ok "the offsite copy runs last, after nfs-mirror" || bad "host order: [$steps]"
 last_dump=$(grep -n 'get job' "$CALLS" | tail -1 | cut -d: -f1)
 [ "$last_dump" -lt "$(order 'systemctl start --wait nfs-mirror')" ] && ok "host steps start only after every dump finished" || bad "dumps vs host: $(cat "$CALLS")"
 [ "$(order 'lock acquire')" -lt "$(order 'create job')" ] && [ "$(order 'lock release')" -gt "$(order 'offsite-sync-backup')" ] \
   && ok "the kured lock covers the whole night" || bad "lock span: $(cat "$CALLS")"
 grep -q 'nightly_chain_last_success_timestamp' "$WORK_METRICS" && ok "a clean night records last success" || bad "success metric: $(cat "$WORK_METRICS")"
+grep -q 'nightly_chain_step_ok{step="daily-backup"} 1' "$WORK_METRICS" && grep -q 'nightly_chain_step_seconds{step="t3-state-pull"} ' "$WORK_METRICS" \
+  && ok "the volume steps' metrics reach the Pushgateway" || bad "volume metrics: $(cat "$WORK_METRICS")"
+
+# The volume steps run while the dumps do. Here the dumps cannot finish until
+# daily-backup has started, so steps that waited for the dumps would end the
+# night on a dump timeout.
+out=$(NIGHTLY_CHAIN_DOW=3 FAKE_START=1000000 NIGHTLY_CHAIN_DUMP_TIMEOUT=3600 HOLD_FOR=daily-backup run_chain)
+! grep -q 'dump timeout' <<<"$out" && [ "$(tail -1 <<<"$out")" = "rc=0" ] \
+  && ok "the volume steps run alongside the dumps" || bad "volumes vs dumps: $(grep -E 'dump|step' <<<"$out")"
+# The offsite copy sends what the volume steps wrote, so it waits for them.
+out=$(NIGHTLY_CHAIN_DOW=3 SLOW_UNIT=t3-state-pull run_chain)
+[ "$(order 'systemctl done t3-state-pull')" -lt "$(order 'systemctl start --wait offsite-sync-backup')" ] \
+  && ok "the offsite copy waits for the volume steps" || bad "offsite vs volumes: $(cat "$CALLS")"
 
 out=$(NIGHTLY_CHAIN_DOW=3 FAIL_UNIT=lvm-pvc-snapshot run_chain)
 grep -q 'systemctl start --wait offsite-sync-backup' "$CALLS" && ok "a failed step does not stop the later ones" || bad "continue after fail: $(cat "$CALLS")"

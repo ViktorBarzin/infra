@@ -135,8 +135,8 @@ last good apply (ConfigMap `woodpecker/infra-last-applied`,
 (`homelab ci run`, `homelab work land --now`, the fixer, emo's "Run pipeline"
 button on repo 82) does the same at once. `homelab ci status|watch` in infra
 read that marker. A killed run loses nothing (`docs/architecture/ci-cd.md`,
-"Which stacks a run applies", "Scheduled runs and Run now"). Renovate waits
-until the rails handled its last bump, so one bump lands per hour. Runbook: `docs/runbooks/renovate.md` ("Rails").
+"Which stacks a run applies", "Scheduled runs and Run now"). Renovate runs every 3 hours
+and waits until the rails handled its last bump, so at most one bump lands per run. Runbook: `docs/runbooks/renovate.md` ("Rails").
 
 **Woodpecker now runs only:** per-app `deploy.yml` (manual, `kubectl set
 image`), `default.yml` (terragrunt apply), `renew-tls.yml` (certbot),
