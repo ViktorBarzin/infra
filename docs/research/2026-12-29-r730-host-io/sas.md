@@ -178,6 +178,7 @@ The 5-minute profile by minute of the hour has a flat median (62-98 ops/s). The 
 - 1: MySQL `innodb_idle_flush_pct=0` (`stacks/dbaas`, cnf and `SET GLOBAL`). `innodb_flush_log_at_trx_commit` was already 2.
 - 2: Renovate every 3 hours, `47 */3 * * *` (`stacks/renovate`), not the long-lived pod.
 - 3: Postgres `synchronous_commit=off` cluster-wide, every database, and `wal_writer_delay=1s` (`stacks/dbaas`).
+- 4: Wrongmove image retention once a day at 06:17 UTC instead of hourly, still 1,200 deletes a run (realestate-crawler 0be2eb85, ADR-0009 there). The December backfills' images now take months to age out instead of days.
 - 7: Redis `appendfsync no` (`stacks/redis`).
 
 Savings are physical sdd ops/s, a day average, unless marked as volume. The shares are of 220.
