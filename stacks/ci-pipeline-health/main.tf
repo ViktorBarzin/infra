@@ -24,10 +24,10 @@ variable "schedule" {
   default = "30 7 * * *"
 }
 
-# :latest + Always per the owned-app CronJob convention. NOTE: the registry
-# no longer holds the sha tag the other claude-agent-service CronJobs pin
-# (2fd7670d) — they survive on node image caches only. When issue infra#19
-# migrates claude-agent-service to ghcr, repoint this image too.
+# The tag Terraform creates the CronJob with. After that the
+# claude-agent-service deploy (its .woodpecker/deploy.yml) sets each new
+# build's tag on it, as on the app's own workloads (CI_SETS_IMAGE below), so
+# it runs a pinned image that each node pulls once.
 variable "image_tag" {
   type    = string
   default = "latest"
@@ -144,10 +144,9 @@ resource "kubernetes_cron_job_v1" "sweep" {
               name = "registry-credentials"
             }
             container {
-              name              = "sweep"
-              image             = local.image
-              image_pull_policy = "Always"
-              command           = ["/bin/sh", "/scripts/sweep.sh"]
+              name    = "sweep"
+              image   = local.image
+              command = ["/bin/sh", "/scripts/sweep.sh"]
               env_from {
                 secret_ref {
                   name = "ci-pipeline-health-creds"
@@ -180,8 +179,10 @@ resource "kubernetes_cron_job_v1" "sweep" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: claude-agent-service/.woodpecker/deploy.yml
+    ]
   }
   depends_on = [kubernetes_manifest.external_secret]
 }
