@@ -22,8 +22,10 @@ variable "tls_secret_name" {
 # through the connector's callback, so a restart only drops sessions that are
 # open at that moment.
 #
-# Nextcloud side (app config in the Nextcloud DB, set with occ, not managed
-# here): the `eurooffice` connector app with
+# Nextcloud side: the `eurooffice` connector app, built from
+# images/eurooffice-nextcloud (upstream release plus our patches) and mounted
+# read-only by stacks/nextcloud (local.connector_image). Its app config is in
+# the Nextcloud DB, set with occ, not managed here:
 #   DocumentServerUrl         = https://eurooffice.viktorbarzin.me/
 #   DocumentServerInternalUrl = http://eurooffice.eurooffice.svc.cluster.local/
 #   StorageUrl                = https://nextcloud.viktorbarzin.me/
