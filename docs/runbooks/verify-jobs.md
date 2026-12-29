@@ -155,7 +155,7 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | nvidia | gpu | `nvidia.com/gpu` allocatable 100; ClusterPolicy ready with the time-slicing config; driver, device plugin, DCGM converged; validator init containers passed; test pod runs `nvidia-smi` and CUDA vectorAdd; every GPU pod running; one inference each on llama-swap (chat completion, using the loaded model), Immich ML (`/predict`) and Frigate (detector inference speed); DCGM metrics fresh; exporters up |
 | payslip-ingest | app | full only: `payslip-freshness-export` Job completes (its alpine image runs nowhere else) and its push reaches Prometheus |
 | proxmox-csi | chart | controller and node plugin converged; worker nodes report attach capacity; every volume attachment attached; no ghost disks; full only: provision a 1Gi LV on `verify-proxmox-lvm`, write, expand to 2Gi, read on a second pod, delete |
-| pvc-autoresizer | chart | converged; the lease holder runs the resize loop with no API client failures |
+| pvc-autoresizer | chart | converged; no leader-election Lease renewed; the controller runs the resize loop with no API client failures |
 | redis | db | PING; scratch key set, read, deleted in db 15; AOF and RDB status ok; clients connected; exporter up; an Anubis-fronted site answers; full only: `redis-backup` Job |
 | reloader | chart | converged; annotations reload strategy; reload counter served; no RBAC errors |
 | rybbit | db | ClickHouse answers; events readable, no detached parts; scratch MergeTree written, merged, read, dropped; metrics scraped; rybbit backend healthy; full only: `clickhouse-backup` Job |

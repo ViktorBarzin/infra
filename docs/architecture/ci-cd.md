@@ -82,8 +82,14 @@ graph LR
    SA is `cluster-admin`, so the `bitnami/kubectl` step needs no
    kubeconfig/RBAC. The Deployment image is in `lifecycle.ignore_changes`
    (`# CI_SETS_IMAGE`) so the SHA tag sticks and `terragrunt apply` doesn't
-   fight it. CronJobs in owned apps track `:latest` + `imagePullPolicy: Always`
-   instead of a deploy step.
+   fight it. After the Deployments roll out, the same step runs `kubectl set
+   image cronjob/<name> <container>=<image>` on every CronJob that runs the
+   app image, whose image is `CI_SETS_IMAGE` too. A CronJob therefore starts
+   from a pinned tag, which Kyverno `set-image-pull-policy` gives
+   `IfNotPresent`, and each node pulls a build once. Until 2026-12-29 CronJobs
+   tracked `:latest` with `imagePullPolicy: Always` and pulled at every start,
+   about 25 pulls a day on the node disks. An app whose image runs only in
+   CronJobs (broker-sync, chesscom-streak) has a deploy pipeline for them.
 
 Keel was a redundant net here (it found the deployed SHA already running)
 until it was retired on 2026-10-11.
@@ -978,7 +984,11 @@ homelab's at run time:
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
   two slots since 2026-12-26, label `builder=true`) and registers one-shot
   self-hosted runners (image `ghcr.io/viktorbarzin/gha-runner`, source
-  `images/gha-runner/`) next to a Docker-in-Docker service until no `homelab`
+  `images/gha-runner/`, pinned as `:latest@sha256:<digest>` so Kyverno gives
+  the step `IfNotPresent` and a node pulls each build once; the renovate-apps
+  job moves the digest, limited by `renovate.json` in `viktor/gha-runner` to
+  that one pin, and renovate-bot is a Write collaborator there through
+  `stacks/forgejo-acl`) next to a Docker-in-Docker service until no `homelab`
   job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
   job after 25 minutes: Woodpecker kills the pipeline at repo 621's 60-minute
   timeout, and a build job may take 30. A job still waiting then goes to the
@@ -1193,7 +1203,7 @@ any label under that prefix a pipeline sets, and the Kyverno MutatingPolicy
 | repo | ServiceAccount | rights |
 |---|---|---|
 | infra (Woodpecker repos 82 and 1) | `ci-infra` | cluster-admin; the only account the Vault `ci` role trusts |
-| an app that deploys | `ci-deploy-<namespace>` | `woodpecker-ci-deployer` in that namespace: set image, rollout, a smoke Job |
+| an app that deploys | `ci-deploy-<namespace>` | `woodpecker-ci-deployer` in that namespace: set image on Deployments and CronJobs, rollout, a smoke Job; plus get and patch on the named CronJobs of `ci_deploy_foreign_cronjobs` in other namespaces |
 | any other | `default` | none |
 
 Until then every step ran as `default`, bound to cluster-admin and trusted by

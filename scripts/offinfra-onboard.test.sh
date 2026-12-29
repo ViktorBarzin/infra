@@ -144,6 +144,31 @@ PY
 git -C "$clone" ls-files --error-unmatch .ci-route.yml >/dev/null 2>&1 \
   && pass "the rules file is committed" || fail "the rules file is not committed"
 
+# A CronJob on the app image moves with each deploy, after the Deployments
+# roll out: infra keeps its image under CI_SETS_IMAGE, so it runs a pinned tag
+# and its nodes pull it once.
+clone=$(new_clone cronjob)
+run_onboard "$clone" --deploy "demo=demo" --cronjob "demo-nightly=worker,migrate"
+[ "$RC" = 0 ] && pass "--cronjob runs" || { fail "--cronjob exits $RC"; echo "$OUT"; }
+python3 - "$clone/.woodpecker/deploy.yml" <<'PY' && pass "--cronjob sets the CronJob image after the rollout" || fail "--cronjob did not render the CronJob step"
+import sys, yaml
+cmds = yaml.safe_load(open(sys.argv[1]))["steps"][0]["commands"]
+want = "kubectl -n demo set image cronjob/demo-nightly worker=${IMAGE_NAME}:${IMAGE_TAG} migrate=${IMAGE_NAME}:${IMAGE_TAG}"
+assert want in cmds, cmds
+assert cmds.index(want) > cmds.index("kubectl -n demo rollout status deployment/demo --timeout=300s"), cmds
+PY
+
+# A repo with CronJobs only gets a deploy pipeline too, and the build triggers it.
+clone=$(new_clone cronjobonly)
+run_onboard "$clone" --cronjob "demo-sync=sync"
+[ "$RC" = 0 ] && pass "--cronjob without --deploy runs" || { fail "--cronjob without --deploy exits $RC"; echo "$OUT"; }
+grep -q "kubectl -n demo set image cronjob/demo-sync sync=" "$clone/.woodpecker/deploy.yml" \
+  && pass "a CronJob-only repo gets deploy.yml" || fail "a CronJob-only repo got no deploy.yml"
+grep -q "api/repos/77/pipelines" "$clone/.github/workflows/build.yml" \
+  && pass "a CronJob-only build triggers the deploy" || fail "a CronJob-only build does not trigger the deploy"
+grep -qx "gh variable set WOODPECKER_REPO_ID -R ViktorBarzin/demo --body 77" "$CALLS" \
+  && pass "a CronJob-only repo is registered in Woodpecker" || fail "a CronJob-only repo was not registered"
+
 # --no-deploy registers nothing in Woodpecker, so there is no id to set.
 clone=$(new_clone nodeploy)
 run_onboard "$clone" --no-deploy --keep-workflows

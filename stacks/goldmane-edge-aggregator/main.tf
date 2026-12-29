@@ -717,11 +717,10 @@ resource "kubernetes_cron_job_v1" "digest" {
             }
             container {
               name = "digest"
-              # CronJobs track :latest + imagePullPolicy: Always (fleet
-              # convention) so the daily run picks up the current image.
-              image             = "ghcr.io/viktorbarzin/goldmane-edge-aggregator:latest"
-              image_pull_policy = "Always"
-              args              = ["digest"]
+              # Placeholder :latest, as on the Deployment: each deploy sets
+              # the build's tag here too (CI_SETS_IMAGE below).
+              image = "ghcr.io/viktorbarzin/goldmane-edge-aggregator:latest"
+              args  = ["digest"]
 
               env {
                 name = "DATABASE_URL"
@@ -771,6 +770,7 @@ resource "kubernetes_cron_job_v1" "digest" {
     ignore_changes = [
       spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,
       spec[0].job_template[0].spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image,                                          # CI_SETS_IMAGE: goldmane-edge-aggregator .woodpecker/deploy.yml
     ]
   }
 }

@@ -14,6 +14,17 @@ resource "kubernetes_namespace" "pvc_autoresizer" {
   }
 }
 
+# Our build of the release with the leader-election flags of
+# topolvm/pvc-autoresizer#418 (images/pvc-autoresizer). The release hardcodes
+# leader election, so its leader renewed the Lease 49e22f61.topolvm.io every
+# 2 s: about 0.49 etcd writes/s, and a restart whenever etcd was slow enough
+# to cost the lease. Go back to ghcr.io/topolvm/pvc-autoresizer once a release
+# carries the flags.
+locals {
+  image      = "ghcr.io/viktorbarzin/pvc-autoresizer:0.23.0@sha256:b0f25efaf4e439f6cac18a2256b84fb73006efc06347af45d2350c367128d0c4"
+  image_repo = split(":", local.image)[0]
+}
+
 resource "helm_release" "pvc_autoresizer" {
   namespace        = kubernetes_namespace.pvc_autoresizer.metadata[0].name
   create_namespace = false
@@ -27,10 +38,23 @@ resource "helm_release" "pvc_autoresizer" {
   version    = "0.22.0"
 
   values = [yamlencode({
+    image = {
+      repository = local.image_repo
+      reference  = trimprefix(local.image, "${local.image_repo}:")
+    }
     controller = {
+      # One replica with no leader election. Nothing needs a standby: the
+      # webhook is off and the loop resizes every 10 min. A rollout briefly
+      # runs the old and new pod side by side (the chart has no strategy
+      # value), but the new pod's first pass waits one interval, so two passes
+      # never overlap. With one replica the chart's PodDisruptionBudget
+      # (minAvailable 1) would block every node drain.
+      replicas            = 1
+      podDisruptionBudget = { enabled = false }
       args = {
-        prometheusURL = "http://prometheus-server.monitoring.svc.cluster.local:80"
-        interval      = "10m"
+        prometheusURL  = "http://prometheus-server.monitoring.svc.cluster.local:80"
+        interval       = "10m"
+        additionalArgs = ["--leader-election=false"]
       }
       resources = {
         requests = {

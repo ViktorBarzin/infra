@@ -3,7 +3,8 @@
 All facts checked against the live cluster or upstream source on 2026-12-28.
 
 ## R1 Home page per file type
-- **Decision**: Nextcloud's bundled Office app, `/apps/office/documents` and `/apps/office/spreadsheets`.
+- **Decision** (2026-12-29): the Documents folder in Nextcloud Files, `/apps/files/files?dir=/Documents`, on both hosts. It has the per-file menu (rename, move or copy, delete, share, download, versions) and a New button for documents and spreadsheets.
+- **Earlier decision** (2026-12-28): Nextcloud's bundled Office app, `/apps/office/documents` and `/apps/office/spreadsheets`. Office 1.1.0 has no per-file menu, and nextcloud/office has no issue or PR for one.
 - **Rationale**: it already shows Create new, recent files, Mine and Shared with me; checked at 1280 and 390 px.
 - **Alternatives**: CryptPad (own accounts, encrypted files agents cannot read), a custom landing app, OnlyOffice DocSpace.
 

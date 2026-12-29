@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for stacks/renovate/files/run-renovate.sh (the Renovate CronJob wrapper).
+# Tests for stacks/renovate/files/run-renovate.sh (the wrapper of every Renovate run).
 # A fake `renovate` on PATH stands in for the real binary, and a small node HTTP
 # server stands in for Pushgateway and records every push body.
 # Run: bash scripts/run-renovate.test.sh   (needs bash and node; no cluster access)
@@ -72,6 +72,7 @@ run_wrapper() { # -> sets OUT, RC, SECS
   local start; start=$(date +%s)
   OUT=$(env -u RAILS_MARKER_CHECK PATH="$WORK/bin:$PATH" PUSHGATEWAY_URL="$PGW" PROMETHEUS_URL="$PGW" \
     ${RM:+RAILS_MARKER_CHECK=1 KUBERNETES_API=$PGW FORGEJO_URL=$PGW SA_DIR=$WORK/sa} \
+    ${DEADLINE:+RENOVATE_DEADLINE=$DEADLINE} \
     RENOVATE_STOP_GRACE=3 RENOVATE_STOP_AFTER_AUTOMERGE="${STOP_AFTER_AUTOMERGE:-}" timeout 60 bash "$WRAPPER" 2>&1)
   RC=$?
   SECS=$(($(date +%s) - start))
@@ -209,6 +210,35 @@ echo "       \"result\": \"done\","
 exit 0'
 run_wrapper
 [ "$RC" = 0 ] && [ "$(last_exit_code)" = 0 ] && has_success && pass "result done: success" || fail "result done: rc=$RC recorded=$(last_exit_code)"
+
+# 14. Deadline (RENOVATE_DEADLINE, set on the long-lived infra pod, which has
+#     no Job activeDeadlineSeconds): a run still going after it is stopped,
+#     SIGTERM to Renovate's process group, and recorded as failed.
+fake_renovate 'echo " INFO: Repository started (repository=viktor/infra)"
+for i in $(seq 40); do sleep 1; done
+echo "SHOULD-NOT-PRINT"'
+DEADLINE=2 run_wrapper
+[ "$RC" != 0 ] && pass "deadline: non-zero exit ($RC)" || fail "deadline: exit 0"
+[ "$SECS" -lt 15 ] && pass "deadline: stopped in ${SECS}s" || fail "deadline: took ${SECS}s"
+grep -q "SHOULD-NOT-PRINT" <<<"$OUT" && fail "deadline: renovate kept running" || pass "deadline: renovate stopped"
+code=$(last_exit_code)
+[ -n "$code" ] && [ "$code" != 0 ] && pass "deadline: records $code" || fail "deadline: records '$code'"
+has_success && fail "deadline: pushed a success timestamp" || pass "deadline: no success timestamp"
+grep -q "deadline" <<<"$OUT" && pass "deadline: says why" || fail "deadline: no reason printed: $OUT"
+
+# 15. A Renovate that ignores SIGTERM at the deadline is killed after the grace.
+fake_renovate 'trap "" TERM
+for i in $(seq 40); do sleep 1; done'
+DEADLINE=2 run_wrapper
+[ "$SECS" -lt 15 ] && pass "deadline, TERM ignored: killed after grace (${SECS}s)" || fail "deadline, TERM ignored: took ${SECS}s"
+[ "$RC" != 0 ] && pass "deadline, TERM ignored: non-zero exit" || fail "deadline, TERM ignored: exit 0"
+
+# 16. A run that ends before the deadline returns at once: the deadline timer
+#     does not outlive it (it would hold the output open until it expires).
+fake_renovate 'echo " INFO: Repository finished (repository=viktor/infra)"; exit 0'
+DEADLINE=30 run_wrapper
+[ "$RC" = 0 ] && [ "$(last_exit_code)" = 0 ] && has_success && pass "deadline not reached: success" || fail "deadline not reached: rc=$RC recorded=$(last_exit_code)"
+[ "$SECS" -lt 10 ] && pass "deadline not reached: returns in ${SECS}s" || fail "deadline not reached: took ${SECS}s"
 
 echo
 [ "$fails" = 0 ] && { echo "all passed"; exit 0; } || { echo "$fails failed"; exit 1; }

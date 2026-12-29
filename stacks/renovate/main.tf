@@ -1,5 +1,8 @@
 # Renovate: lands third-party version bumps on viktor/infra master, one per run,
-# every 3 hours (skipped while the rails have not handled the last bump).
+# every 3 hours (skipped while the rails have not handled the last bump). It
+# runs in one long-lived pod, Deployment renovate (since 2026-12-29), whose
+# loop (files/renovate-loop.sh) starts a run on each slot and keeps the
+# renovate-cache page cache warm between runs.
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
 # repos: bun.lock dependencies on the default app stack (app-stack
@@ -36,7 +39,7 @@
 
 variable "suspended" {
   type        = bool
-  description = "Kill switch. true sets the CronJob to suspend: no Renovate run starts until it is false."
+  description = "Kill switch. true scales the renovate Deployment to 0 replicas: no Renovate run starts until it is false."
   # Unsuspended 2026-10-11 (software-currency wave 6). Set back to true to stop Renovate.
   default = false
 }
@@ -50,8 +53,9 @@ variable "apps_suspended" {
 variable "apps_schedule" {
   type = string
   # Every 6 hours at :47, the same minute as the 3-hourly infra job, so every
-  # other infra run starts beside it. Both fit the namespace's 3Gi request
-  # quota.
+  # other infra run starts beside it. The infra pod's 1Gi stays requested
+  # between runs; with this job and renovate-cloud-apps (768Mi each) the
+  # namespace requests 2.5Gi of its 3Gi quota.
   default = "47 */6 * * *"
 }
 
@@ -74,8 +78,23 @@ variable "cloud_apps_schedule" {
   default = "7 */2 * * *"
 }
 
-variable "schedule" {
-  type = string
+# The infra job's slots: every run_every_hours hours at minute run_at_minute,
+# UTC (files/renovate-loop.sh; the hours must divide 24). The history below
+# is that of the CronJob schedule these replaced on 2026-12-29.
+variable "run_every_hours" {
+  type    = number
+  default = 3
+}
+
+variable "run_at_minute" {
+  type    = number
+  default = 47
+  # One long-lived pod instead of the CronJob (2026-12-29, Viktor: "Yes, warm
+  # long-lived pod"). Each Job pod mounted renovate-cache with a cold page
+  # cache and a full run read about 62k blocks of 4.7 KiB from the SAS
+  # mirror; the pod keeps the volume mounted, so later runs read from its
+  # page cache. Same slots as before.
+  #
   # Every 3 hours at :47 (2026-12-29, Viktor, the R730 SAS IO cuts). Each
   # run's fresh pod mounts renovate-cache with a cold page cache and a full
   # run reads about 62k small blocks: 12.5 reads/s on the SAS mirror at
@@ -111,7 +130,6 @@ variable "schedule" {
   # chose this over raising prCommitsPerRunLimit, which would push several
   # bumps per run and let their pipelines cancel each other. The wrapper still
   # skips a run while an infra pipeline is running or queued.
-  default = "47 */3 * * *"
 }
 
 locals {
@@ -140,11 +158,12 @@ resource "kubernetes_namespace" "renovate" {
   }
 }
 
-# The CronJob sets no priority class. Its pod takes the namespace's class,
+# The Deployment sets no priority class. Its pod takes the namespace's class,
 # nice-to-have, which ci step pods can preempt; Viktor chose that on
-# 2026-12-27 (ADR-0066). files/run-renovate.sh says what to do if
-# preemptions mid-run return. From 2026-10-11 to 2026-12-27 it had its own
-# renovate class (400000, never preempts).
+# 2026-12-27 (ADR-0066). A preempted pod is recreated and starts with a cold
+# cache once. files/run-renovate.sh says what to do if preemptions mid-run
+# return. From 2026-10-11 to 2026-12-27 it had its own renovate class
+# (400000, never preempts).
 
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
@@ -201,9 +220,10 @@ resource "kubernetes_config_map" "renovate" {
     namespace = kubernetes_namespace.renovate.metadata[0].name
   }
   data = {
-    "config.js"       = file("${path.module}/files/config.js")
-    "run-renovate.sh" = file("${path.module}/files/run-renovate.sh")
-    "cve-priority.js" = file("${path.module}/files/cve-priority.js")
+    "config.js"        = file("${path.module}/files/config.js")
+    "renovate-loop.sh" = file("${path.module}/files/renovate-loop.sh")
+    "run-renovate.sh"  = file("${path.module}/files/run-renovate.sh")
+    "cve-priority.js"  = file("${path.module}/files/cve-priority.js")
     # After each successful run: pending fixes for images with CVEs, read from
     # Renovate's report, for the UpgradeFixNotLanded alert (2026-11-10).
     "cve-fix-pending.js" = file("${path.module}/files/cve-fix-pending.js")
@@ -211,7 +231,8 @@ resource "kubernetes_config_map" "renovate" {
 }
 
 # Repo clone (persistRepoData), repository cache and package lookup cache, so
-# a 30-minute run does not re-clone or re-query every registry. Holds only
+# a run does not re-clone or re-query every registry. The renovate pod keeps
+# it mounted between runs, so a run reads it from the page cache. Holds only
 # public data (the infra repo is public, secrets in it are git-crypt
 # ciphertext) and is rebuilt by the next run if lost, so it has no backup.
 resource "kubernetes_persistent_volume_claim" "cache" {
@@ -246,7 +267,7 @@ resource "kubernetes_persistent_volume_claim" "cache" {
   }
 }
 
-# The infra CronJob reads the Renovate rails marker, ConfigMap
+# The infra job reads the Renovate rails marker, ConfigMap
 # woodpecker/renovate-rails, to skip a run while the last bump is not handled
 # (files/run-renovate.sh, RAILS_MARKER_CHECK). This account may read that one
 # ConfigMap and nothing else; the apps and cloud-apps CronJobs keep the
@@ -288,129 +309,145 @@ resource "kubernetes_role_binding" "rails_marker_reader" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "renovate" {
+# The infra job: one long-lived pod (2026-12-29; a CronJob before). The loop
+# in files/renovate-loop.sh sleeps to the next slot and starts
+# files/run-renovate.sh, the same wrapper the CronJob ran, with the same gates
+# and Pushgateway metrics. Recreate, because renovate-cache is ReadWriteOnce.
+resource "kubernetes_deployment" "renovate" {
   metadata {
     name      = "renovate"
     namespace = kubernetes_namespace.renovate.metadata[0].name
     labels    = local.labels
   }
   spec {
-    schedule                      = var.schedule
-    suspend                       = var.suspended
-    concurrency_policy            = "Forbid"
-    starting_deadline_seconds     = 600
-    successful_jobs_history_limit = 3
-    failed_jobs_history_limit     = 3
-    job_template {
+    replicas = var.suspended ? 0 : 1
+    strategy {
+      type = "Recreate"
+    }
+    selector {
+      match_labels = local.labels
+    }
+    template {
       metadata {
         labels = local.labels
       }
       spec {
-        backoff_limit              = 0
-        active_deadline_seconds    = 1500
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = local.labels
+        service_account_name = kubernetes_service_account.renovate.metadata[0].name
+        security_context {
+          # The image runs as uid 12021; fsGroup makes the cache PVC writable.
+          fs_group = 12021
+          # Only chown the volume when its root has the wrong group. The
+          # default (Always) re-chowned all ~12,000 cache files on every pod
+          # start, which took about 10 minutes per run on 2026-10-11.
+          fs_group_change_policy = "OnRootMismatch"
+        }
+        container {
+          name  = "renovate"
+          image = local.image
+          # The image entrypoint (renovate-entrypoint.sh) initialises
+          # containerbase and execs the loop, which starts run-renovate.sh
+          # on each slot. Extra args are passed through to renovate.
+          args = ["/opt/renovate/renovate-loop.sh"]
+          env_from {
+            secret_ref {
+              name = "renovate-env"
+            }
           }
-          spec {
-            restart_policy       = "Never"
-            service_account_name = kubernetes_service_account.renovate.metadata[0].name
-            security_context {
-              # The image runs as uid 12021; fsGroup makes the cache PVC writable.
-              fs_group = 12021
-              # Only chown the volume when its root has the wrong group. The
-              # default (Always) re-chowned all ~12,000 cache files on every pod
-              # start, which took about 10 minutes per run on 2026-10-11.
-              fs_group_change_policy = "OnRootMismatch"
+          env {
+            name  = "RUN_EVERY_HOURS"
+            value = tostring(var.run_every_hours)
+          }
+          env {
+            name  = "RUN_AT_MINUTE"
+            value = tostring(var.run_at_minute)
+          }
+          env {
+            # A run still going after 25 minutes is stopped and recorded as
+            # failed; the CronJob's Job had activeDeadlineSeconds 1500.
+            name  = "RENOVATE_DEADLINE"
+            value = "1500"
+          }
+          env {
+            name  = "RENOVATE_CONFIG_FILE"
+            value = "/opt/renovate/config.js"
+          }
+          env {
+            name  = "LOG_LEVEL"
+            value = "info"
+          }
+          env {
+            # Skip the run while the last Renovate bump is not handled by
+            # the rails yet (files/run-renovate.sh).
+            name  = "RAILS_MARKER_CHECK"
+            value = "1"
+          }
+          env {
+            name  = "RENOVATE_INSTANCE"
+            value = "infra"
+          }
+          env {
+            # Order pending updates by fixable Critical/High CVE count
+            # from Trivy (files/cve-priority.js, 2026-11-04; known-exploited
+            # CVEs first since 2026-12-21), and after a
+            # successful run push the pending fixes for images with CVEs
+            # (files/cve-fix-pending.js, 2026-11-10).
+            name  = "CVE_PRIORITY"
+            value = "1"
+          }
+          env {
+            # Saturday (UTC): pending majors go ahead of everything but fixes
+            # for known-exploited CVEs (2026-12-21), so
+            # they do not wait behind a queue that never empties
+            # (files/cve-priority.js, 2026-11-05). 0 = Sunday ... 6 = Saturday.
+            name  = "MAJORS_FIRST_WEEKDAY"
+            value = "6"
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/opt/renovate"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "cache"
+            mount_path = "/tmp/renovate"
+          }
+          resources {
+            # A run's working set peaked at 0.8-1.2 GB (Job pods, 2026-12-27
+            # to 2026-12-29). Between runs the pod holds only the page cache
+            # of renovate-cache, about 300 MB (62k blocks of 4.7 KiB). The
+            # request covers that cache and a typical run, so the scheduler
+            # counts the memory the pod keeps; the limit leaves the cache
+            # about 1.5 GB above a run's peak, so a run does not evict it.
+            requests = {
+              cpu    = "250m"
+              memory = "1Gi"
             }
-            container {
-              name  = "renovate"
-              image = local.image
-              # The image entrypoint (renovate-entrypoint.sh) initialises
-              # containerbase and execs this script, which calls renovate.
-              # Extra args are passed through to renovate, e.g. --dry-run=full.
-              args = ["/opt/renovate/run-renovate.sh"]
-              env_from {
-                secret_ref {
-                  name = "renovate-env"
-                }
-              }
-              env {
-                name  = "RENOVATE_CONFIG_FILE"
-                value = "/opt/renovate/config.js"
-              }
-              env {
-                name  = "LOG_LEVEL"
-                value = "info"
-              }
-              env {
-                # Skip the run while the last Renovate bump is not handled by
-                # the rails yet (files/run-renovate.sh).
-                name  = "RAILS_MARKER_CHECK"
-                value = "1"
-              }
-              env {
-                name  = "RENOVATE_INSTANCE"
-                value = "infra"
-              }
-              env {
-                # Order pending updates by fixable Critical/High CVE count
-                # from Trivy (files/cve-priority.js, 2026-11-04; known-exploited
-                # CVEs first since 2026-12-21), and after a
-                # successful run push the pending fixes for images with CVEs
-                # (files/cve-fix-pending.js, 2026-11-10).
-                name  = "CVE_PRIORITY"
-                value = "1"
-              }
-              env {
-                # Saturday (UTC): pending majors go ahead of everything but fixes
-                # for known-exploited CVEs (2026-12-21), so
-                # they do not wait behind a queue that never empties
-                # (files/cve-priority.js, 2026-11-05). 0 = Sunday ... 6 = Saturday.
-                name  = "MAJORS_FIRST_WEEKDAY"
-                value = "6"
-              }
-              volume_mount {
-                name       = "config"
-                mount_path = "/opt/renovate"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "cache"
-                mount_path = "/tmp/renovate"
-              }
-              resources {
-                requests = {
-                  cpu    = "250m"
-                  memory = "768Mi"
-                }
-                limits = {
-                  memory = "3Gi"
-                }
-              }
+            limits = {
+              memory = "3Gi"
             }
-            volume {
-              name = "config"
-              config_map {
-                name         = kubernetes_config_map.renovate.metadata[0].name
-                default_mode = "0755"
-              }
-            }
-            volume {
-              name = "cache"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.cache.metadata[0].name
-              }
-            }
+          }
+        }
+        volume {
+          name = "config"
+          config_map {
+            name         = kubernetes_config_map.renovate.metadata[0].name
+            default_mode = "0755"
+          }
+        }
+        volume {
+          name = "cache"
+          persistent_volume_claim {
+            claim_name = kubernetes_persistent_volume_claim.cache.metadata[0].name
           }
         }
       }
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+    ]
   }
   depends_on = [kubernetes_manifest.external_secret]
 }

@@ -33,6 +33,27 @@
 #     pending page without signing them in (f1-stream ADR-0042, 2026-10-18).
 #     The match is by name, so it guards against an accidental binding, not
 #     against an admin who names another policy that way.
+#   - a second rule, for Cloud's Apps (Cloud spec 002-app-sign-in): an
+#     application whose slug starts with cloud-app- is gated when it runs
+#     policy_engine_mode "all" with an enabled, non-negated binding to each
+#     of cloud-app-vouched and cloud-app-member (app-signup.tf,
+#     local.cloud_app_gate_policies), by name. Its group bindings are kept
+#     disabled, so it has no enabled group binding. Under "all" every
+#     enabled binding must pass, so the account must pass the vouched-email
+#     rule of cloud-apps-active-users (or be Cloud's agent service account
+#     of the App) AND be in one of the App's groups, on a public App, or on
+#     the join path: an authorize request in the Sign-up mode the App's
+#     Users group names (request or open), which writes nothing. The App's
+#     authorization flow, cloud-app-authorization (app-signup.tf), then asks
+#     that person for consent every time, and only after Allow records a
+#     request (request mode; the App shows its pending page) or adds the
+#     account to the App's Users group (open mode, which is that mode's
+#     decision). Cloud's reconciler makes those applications and binds the
+#     policies (cloud-reconciler.tf). The match is by name, as above, and
+#     the reconciler, which holds global rights over bindings (D33), is
+#     trusted to bind them as specified. Under "any" no Cloud policy is
+#     accepted beside the group bindings: either would admit an account
+#     outside the App's groups on its own.
 #
 # To fix a failure, bind the application to the groups that should reach it:
 # here for UI-managed applications, or next to the application resource in
@@ -57,10 +78,12 @@ locals {
     public = "public ingress tier, reachable by anonymous visitors"
     # Cloud's shared sign-in client (cloud-apps.tf, M2 contract point 7). It
     # is bound to a policy that admits every active account but guest and
-    # service accounts. Every App, public or private, has an oauth2-proxy on
-    # it: a private App's admits only its own email allowlist, and a public
-    # App's admits any account cloud-apps admits. The application belongs to
-    # this repo; Cloud creates no Authentik object.
+    # service accounts. Every App made before Cloud spec 002-app-sign-in has
+    # an oauth2-proxy on it: a private App's admits only its own email
+    # allowlist, and a public App's admits any account cloud-apps admits. The
+    # application belongs to this repo. It goes when no App uses it (002's
+    # infra item 9); each App's own application is checked like any other,
+    # with the exception above.
     "cloud-apps" = "Every Cloud App, public or private: a private App's oauth2-proxy admits its email allowlist, a public App's any account cloud-apps admits"
   }
 
@@ -184,6 +207,13 @@ locals {
         for b in local.live_bindings : b
         if b.target == app.pbm_uuid && b.enabled && (b.negate || b.policy != null || (b.group == null && b.user == null)) && !(!b.negate && b.policy != null && try(b.policy_obj.name, "") == "${app.slug}-access-request")
       ])
+      # A Cloud App: mode "all" with both gate policies bound, enabled and
+      # not negated.
+      cloud_gated = startswith(app.slug, local.cloud_app_slug_prefix) && app.policy_engine_mode == "all" && alltrue([
+        for name in local.cloud_app_gate_policies : anytrue([
+          for b in local.live_bindings : b.target == app.pbm_uuid && b.enabled && !b.negate && b.policy != null && try(b.policy_obj.name, "") == name
+        ])
+      ])
     }
   }
 
@@ -193,7 +223,7 @@ locals {
       ? "has no enabled group or user binding"
       : "uses policy_engine_mode \"any\" with a policy or negated binding, which can admit an account outside its groups"
     )
-    if !contains(keys(local.app_access_exempt), a.slug) && (a.membership == 0 || (a.mode == "any" && a.other > 0))
+    if !contains(keys(local.app_access_exempt), a.slug) && !a.cloud_gated && (a.membership == 0 || (a.mode == "any" && a.other > 0))
   }
 }
 

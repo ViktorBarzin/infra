@@ -142,110 +142,12 @@ resource "kubernetes_manifest" "wal_archive_weekly_base" {
   depends_on = [kubernetes_manifest.wal_archive_store]
 }
 
-# After a failover or switchover the new primary writes a new timeline, and a
-# point-in-time restore needs a base backup on it. This hourly CronJob takes
-# one as soon as the timeline has none (files/wal-timeline-backup.sh, tests in
-# tests/pg-wal-timeline.test.sh), outside the nightly chain window.
-resource "kubernetes_service_account_v1" "wal_timeline_backup" {
-  metadata {
-    name      = "pg-wal-timeline-backup"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-}
-
-resource "kubernetes_role_v1" "wal_timeline_backup" {
-  metadata {
-    name      = "pg-wal-timeline-backup"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  rule {
-    api_groups     = ["postgresql.cnpg.io"]
-    resources      = ["clusters"]
-    resource_names = ["pg-cluster-v18"]
-    verbs          = ["get"]
-  }
-  rule {
-    api_groups = ["postgresql.cnpg.io"]
-    resources  = ["backups"]
-    verbs      = ["list", "create"]
-  }
-}
-
-resource "kubernetes_role_binding_v1" "wal_timeline_backup" {
-  metadata {
-    name      = "pg-wal-timeline-backup"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role_v1.wal_timeline_backup.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account_v1.wal_timeline_backup.metadata[0].name
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-}
-
-resource "kubernetes_config_map" "wal_timeline_backup" {
-  metadata {
-    name      = "pg-wal-timeline-backup"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  data = {
-    "wal-timeline-backup.sh" = file("${path.module}/files/wal-timeline-backup.sh")
-  }
-}
-
-resource "kubernetes_cron_job_v1" "wal_timeline_backup" {
-  metadata {
-    name      = "pg-wal-timeline-backup"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  spec {
-    schedule                      = "7 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 0
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = { app = "pg-wal-timeline-backup" }
-          }
-          spec {
-            service_account_name = kubernetes_service_account_v1.wal_timeline_backup.metadata[0].name
-            restart_policy       = "Never"
-            container {
-              name    = "check"
-              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
-              command = ["bash", "/scripts/wal-timeline-backup.sh"]
-              resources {
-                requests = { cpu = "10m", memory = "32Mi" }
-                limits   = { memory = "128Mi" }
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name = kubernetes_config_map.wal_timeline_backup.metadata[0].name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}
+# No base backup after a failover or switchover. A restore crosses timelines
+# from the weekly base: the archive holds each new timeline's .history file
+# and the WAL on both sides of the switch. Tested on 2026-12-29 with a scratch
+# cluster on this operator and plugin: a restore from a timeline-1 base
+# replayed two switchovers and a failover (timelines 1 to 4) and kept every
+# row. That needs every old-timeline segment in the archive. CNPG archives a
+# former primary's leftover WAL before it rejoins, so the one gap is a
+# primary lost with its volume while archiving lagged: then take a Backup by
+# hand (docs/runbooks/restore-postgresql.md, "Point-in-time restore").

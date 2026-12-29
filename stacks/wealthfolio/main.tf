@@ -798,11 +798,10 @@ resource "kubernetes_cron_job_v1" "wealthfolio_sync" {
             }
             container {
               name = "sync"
-              # Phase 4 of forgejo-registry-consolidation 2026-05-07 +
-              # post-cutover wealthfolio-sync rebuild: image is now
-              # produced by /home/wizard/code/broker-sync (Forgejo
-              # viktor/broker-sync, DockerHub viktorbarzin/broker-sync,
-              # Forgejo viktor/wealthfolio-sync as the cluster pull path).
+              # Built from Forgejo viktor/broker-sync on GitHub Actions.
+              # Terraform creates the CronJob with :latest; after that each
+              # broker-sync deploy sets its build's tag here (CI_SETS_IMAGE,
+              # rights in stacks/woodpecker/repo-accounts.tf).
               image = "ghcr.io/viktorbarzin/wealthfolio-sync:latest"
               env {
                 name = "IMAP_HOST"
@@ -879,8 +878,10 @@ resource "kubernetes_cron_job_v1" "wealthfolio_sync" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: broker-sync .woodpecker/deploy.yml
+    ]
   }
 }
 
