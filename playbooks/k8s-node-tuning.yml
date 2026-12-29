@@ -176,7 +176,7 @@
 # code-yypr, which also found that five documents claimed this playbook was
 # "reconciled hourly" when nothing scheduled it anywhere.
 
-- name: Kubernetes node network tuning
+- name: Kubernetes node sysctls
   hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
   gather_facts: false
   tags: sysctl
@@ -198,6 +198,20 @@
       loop:
         - net.core.rmem_max
         - net.core.wmem_max
+
+    # Background writeback every 30 s instead of 5 s, so the 6.8 kernel stops
+    # writing container logs and ext4 metadata every 5 s. Why, and the live
+    # copy on every node: the sysctl-inotify DaemonSet in
+    # stacks/monitoring/modules/monitoring/loki.tf. Flatcar workers carry it in
+    # their Butane sysctl file.
+    - name: Writeback wakeup every 30 s
+      ansible.posix.sysctl:
+        name: vm.dirty_writeback_centisecs
+        value: "3000"
+        sysctl_file: "{{ sysctl_conf_file }}"
+        sysctl_set: true
+        state: present
+        reload: true
 
     - name: Read back the live values
       ansible.builtin.command: sysctl -n net.core.rmem_max net.core.wmem_max

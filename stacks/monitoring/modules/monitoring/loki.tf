@@ -104,7 +104,21 @@ resource "helm_release" "alloy_syslog" {
   depends_on = [helm_release.loki]
 }
 
-# inotify limits raised for Alloy pod log tailing (one watch per container).
+# Machine-wide sysctls, set with `sysctl -w` on every node each time the pod
+# starts, a node boot included. fs.* and vm.* are not namespaced, so the
+# privileged init container writes the node's own values.
+#
+# - inotify limits, for Alloy's pod log tailing (one watch per container).
+# - vm.dirty_writeback_centisecs 500 -> 3000 (2026-12-29). On the 6.8 and 6.12
+#   kernels (k8s-node1, the Flatcar workers) each cgroup's writeback starts a
+#   background pass after every periodic wakeup, and that pass writes every
+#   dirty inode whatever its age: container logs and ext4 metadata went to the
+#   HDD every 5 s. At 3000 the wakeup comes every 30 s, the same as
+#   dirty_expire_centisecs. k8s-master's 7.0 kernel already wrote them every
+#   25-60 s. Cost: up to 30 s more unsynced data from writers that never fsync.
+#   docs/research/2026-12-29-r730-host-io/nodes.md, "Candidate cuts" item 1.
+#   The same value is persisted in the Flatcar Butane sysctl file
+#   (stacks/k8s-flatcar-workers) and in playbooks/k8s-node-tuning.yml.
 resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
   metadata {
     name      = "sysctl-inotify"
@@ -131,7 +145,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
           image = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
           command = [
             "sh", "-c",
-            "sysctl -w fs.inotify.max_user_watches=1048576 && sysctl -w fs.inotify.max_user_instances=8192 && sysctl -w fs.inotify.max_queued_events=1048576"
+            "sysctl -w fs.inotify.max_user_watches=1048576 && sysctl -w fs.inotify.max_user_instances=8192 && sysctl -w fs.inotify.max_queued_events=1048576 && sysctl -w vm.dirty_writeback_centisecs=3000"
           ]
           security_context {
             privileged = true
