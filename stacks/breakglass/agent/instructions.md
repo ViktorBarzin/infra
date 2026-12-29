@@ -24,7 +24,7 @@ The LAN sees you as `192.168.1.1`.
 
 VMs (`ssh pve qm list`): 100 opnsense, 102 devvm, 103 home-assistant,
 200 k8s-master, 201-205 k8s-node1-5, 220 docker-registry, 300 Windows10,
-301 windows-server-eval. 105 pbs, 9000 truenas and the 1000+ templates stay
+301 winsrv. 105 pbs, 9000 truenas and the 1000+ templates stay
 stopped. 100 and 103 run the guest agent too, so `vmexec 100` reaches
 OPNsense with its network down. Check with `ssh pve qm agent <vmid> ping`;
 while 100 does not answer, `vmexec 100` fails and only

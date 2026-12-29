@@ -1,24 +1,24 @@
-# Windows Server 2025 Standard (Desktop Experience) evaluation, Proxmox VM 301.
+# Windows Server 2025 with RD Session Host, Proxmox VM 301 (Windows name
+# WINSRV): the shared Windows machine at 192.168.1.230 since it took over
+# from VM 300 on 2026-12-29 (docs/plans/2026-12-26-vm300-to-server-2025.md).
+# It was installed from Microsoft's evaluation ISO, converted out of
+# evaluation and KMS-activated (kms-activation.tf); the machine side of its
+# apps and users is playbooks/vm300.yml.
 #
-# A test box for multi-user remote desktop (docs/research/2026-12-26-multi-user-
-# remote-desktop.md). It runs Microsoft's free 180-day evaluation and stays
-# unlicensed: no product key, no KMS. It sits on VLAN 10 next to the devvm,
-# not on the home LAN with VM 300, and shares no disk or network with VM 300.
-#
-# Windows installs itself from Microsoft's evaluation ISO, the VM's one CD,
-# and reads autounattend.xml from a read-only USB stick image that
+# Windows installs itself from the ISO, the VM's one CD, and reads
+# autounattend.xml from a read-only USB stick image that
 # terraform_data.unattend_usb builds on the Proxmox host. The stick also holds
 # the virtio-win guest tools (network driver, QEMU guest agent), which the
-# first logon installs. The Administrator
-# password is in Vault at secret/windows-server-eval (administrator_password)
-# and in Vaultwarden as "winsrv-eval".
+# first logon installs. The Administrator password is in Vault at
+# secret/winsrv (administrator_password) and in Vaultwarden as "winsrv-eval".
 #
-# The VM holds no data anyone needs. The evaluation ends 180 days after
-# install; remove the VM then by deleting this stack's resources.
+# The stack was stacks/windows-server-eval (state schema windows_server_eval)
+# until 2026-12-29. The unattend image keeps its old file name: it is in the
+# VM's QEMU args, and a change there applies only at the next restart.
 
 ephemeral "vault_kv_secret_v2" "eval" {
   mount = "secret"
-  name  = "windows-server-eval"
+  name  = "winsrv"
 }
 
 # The stacks/infra key: root on the Proxmox host from VLAN 20 and the devvm.
@@ -131,7 +131,7 @@ resource "proxmox_virtual_environment_vm" "eval" {
   name        = "winsrv"
   node_name   = "pve"
   vm_id       = local.vm_id
-  description = "Windows Server 2025 with RD Session Host, the shared Windows machine that replaced VM 300 on 2026-12-29 (192.168.1.230). stacks/windows-server-eval."
+  description = "Windows Server 2025 with RD Session Host, the shared Windows machine that replaced VM 300 on 2026-12-29 (192.168.1.230). stacks/winsrv."
   tags        = ["windows", "terraform"]
 
   # The shared Windows machine since the switch from VM 300 (2026-12-29,

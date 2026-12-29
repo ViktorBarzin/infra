@@ -1,5 +1,5 @@
-# A Windows Server 2025 Standard evaluation VM (Proxmox VM 301) for remote
-# desktop tests, next to VM 300 and apart from it. See main.tf.
+# Proxmox VM 301, the shared Windows machine (Windows Server 2025, WINSRV).
+# See main.tf. State schema winsrv (windows_server_eval until 2026-12-29).
 #
 # Standalone like stacks/ha-fleet-sim and stacks/opnsense: it does not include
 # the root terragrunt.hcl, whose providers.tf already declares the local name
@@ -15,7 +15,7 @@ remote_state {
   config = {
     # No conn_str: the pg backend reads PG_CONN_STR from the environment
     # (scripts/tg sets it), so the state password stays out of generated files.
-    schema_name = "windows_server_eval"
+    schema_name = "winsrv"
   }
 }
 

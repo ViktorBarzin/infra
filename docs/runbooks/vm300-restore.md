@@ -57,7 +57,7 @@ Run in an elevated PowerShell on the machine (`ssh wizard@192.168.1.230` from th
 
 ### Create the Windows VM in Terraform
 
-A new Windows VM on the Proxmox host (as VM 301, `stacks/windows-server-eval`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
+A new Windows VM on the Proxmox host (as VM 301, `stacks/winsrv`) uses the `proxmoxbpg` provider. Copy the disk and agent settings below, not those of a Linux VM stack such as `stacks/ha-fleet-sim`. Windows Setup has no fault in these settings; the Linux ones made it hang.
 
 - **System disk:** a plain SATA disk, as on VM 300 and VM 301: `interface = "sata3"`, `datastore_id = "local-lvm"`, a `size`, and nothing else. Setup has the SATA driver built in. Do not set `discard`, `ssd` or a `speed {}` block (I/O caps). With them, Setup writes the partition table and then stays at "Searching for disks"; `diskpart` hangs too. This happens on virtio-scsi as well. Setting the I/O limit to 0 on the running VM does not release it.
 - **Install media:** the provider allows one `cdrom` block, the Windows ISO. Give extra media through `kvm_arguments`: VM 301 puts the answer file and the guest tools on a FAT image attached as `usb-storage` on its own `qemu-xhci` controller. Do not add more CDs on the SATA controller; Setup hangs the same way. `kvm_arguments` needs the provider to sign in as `root@pam` (password in `secret/ha-fleet-sim`, `pve_root_password`); an API token cannot set QEMU args.
@@ -178,7 +178,7 @@ DPAPI binds a Windows secret to the account SID and its password-derived master 
 
 ### Steps
 
-Run from the devvm. A pull from VM 301 cannot read other users' files: over the network Windows takes admin rights away from a local account (remote UAC; `LocalAccountTokenFilterPolicy` is unset on both machines). So VM 300 pushes, signed in to the share as VM 301's built-in `Administrator` (Vault `secret/windows-server-eval`, `administrator_password`), which keeps its admin rights.
+Run from the devvm. A pull from VM 301 cannot read other users' files: over the network Windows takes admin rights away from a local account (remote UAC; `LocalAccountTokenFilterPolicy` is unset on both machines). So VM 300 pushes, signed in to the share as VM 301's built-in `Administrator` (Vault `secret/winsrv`, `administrator_password`), which keeps its admin rights.
 
 1. `presence claim vm301:profiles --purpose "..."`. Sign everyone out of VM 301: `quser` must list none of the three. A signed-in user's apps hold files open, the T3 logon task among them, and a loaded hive cannot be loaded again.
 2. On VM 300, take one shadow copy and link it. Write down its ID for step 7:
@@ -193,7 +193,7 @@ Run from the devvm. A pull from VM 301 cannot read other users' files: over the 
 3. Save the copy script below as `C:\Windows\Temp\profile-copy.ps1` on VM 300 and run it per user. For wizard add `-Skip` with his leftovers, separated by `;`: `Desktop\android-studio-2023.1.1.27-windows.exe;Desktop\telstory-converter.exe;Desktop\USBip-0.9.7.4-x64-release.exe;Desktop\storytel-audiobooks-and-ebooks.apk;Desktop\meshagent64-sofia.exe;Desktop\immich-go_Windows_x86_64.zip;Downloads\virtio-win-0.1.285.iso;Downloads\ffmpeg-6.1.1-essentials_build;Downloads\ffmpeg-6.1.1-essentials_build.zip;Downloads\node-v21.2.0-x64.msi`. With these exclusions his copy is 11,800 files and 3.2 GB, down from 69,000 files and 15.8 GB. The password goes in on stdin, so it is in no command line. On a second run, run `-Mode List` first: its `*EXTRA` lines are what `/MIR` will delete on VM 301.
 
    ```sh
-   vault kv get -field=administrator_password secret/windows-server-eval | ssh wizard@192.168.1.230 \
+   vault kv get -field=administrator_password secret/winsrv | ssh wizard@192.168.1.230 \
      'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\profile-copy.ps1 -Src C:\Windows\Temp\p300vss\Users\Emo -Dst \\10.0.10.100\C$\Users\Emo -Mode Copy'
    ```
 
