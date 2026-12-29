@@ -173,6 +173,13 @@ The 5-minute profile by minute of the hour has a flat median (62-98 ops/s). The 
 
 ## Candidate cuts
 
+**Applied 2026-12-29** (Viktor: "go with all your picks. Also we can rely more on daily backups. I am not worried about power loss losing some chunks of data"):
+
+- 1: MySQL `innodb_idle_flush_pct=0` (`stacks/dbaas`, cnf and `SET GLOBAL`). `innodb_flush_log_at_trx_commit` was already 2.
+- 2: Renovate every 3 hours, `47 */3 * * *` (`stacks/renovate`), not the long-lived pod.
+- 3: Postgres `synchronous_commit=off` cluster-wide, every database, and `wal_writer_delay=1s` (`stacks/dbaas`).
+- 7: Redis `appendfsync no` (`stacks/redis`).
+
 Savings are physical sdd ops/s, a day average, unless marked as volume. The shares are of 220.
 
 | # | Change | Saves (estimate) | How estimated | Effort | Risk | Needs Viktor? |

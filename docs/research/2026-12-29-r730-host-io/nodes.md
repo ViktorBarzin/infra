@@ -113,6 +113,14 @@ Host numbers are 12-29 00:00-09:00 UTC means. Mechanism numbers are guest reques
 
 ## Candidate cuts
 
+**Applied 2026-12-29** (Viktor approved items 1-5; he accepts losing a few seconds of data at power loss and relies on the daily backups). No canary was run first.
+
+- #1: `vm.dirty_writeback_centisecs=3000` on every node, master included, through the `sysctl-inotify` DaemonSet, the Flatcar Butane sysctl file and `playbooks/k8s-node-tuning.yml`.
+- #2: `Options=noatime,commit=60` in the Butane config only. It reaches each Flatcar worker at its next planned rebuild; the running workers keep `commit=5` until then.
+- #3: `scannerReportTTL` 168h.
+- #4: `--logtostderr=true` through the post-renderer, now `stacks/openebs-hostpath/files/postrender.sh`.
+- #5: `--backend-batch-interval=5s`, in the etcd manifest and in kubeadm-config.
+
 Host ops/s saved are estimates. Each needs a before/after over at least 24 h against the 7-day distribution (memory #13161).
 
 | # | Change | Est. host ops/s saved | How estimated | Effort | Risk | Needs Viktor |

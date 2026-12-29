@@ -1,0 +1,13 @@
+[Unit]
+Description=Check every hour for leftover dev servers and Terraform providers
+
+[Timer]
+# It only stops processes older than an hour, so an hourly check leaves one
+# running at most two hours.
+OnBootSec=20min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Unit=orphan-reaper.service
+
+[Install]
+WantedBy=timers.target

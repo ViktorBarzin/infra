@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Stop a Docker container that has been idle for 12 hours in a row.
+
+On 2026-12-29 the devvm sat at 96% IO pressure. Its memory was full, so the
+page cache thrashed, and three test Postgres containers that had had no
+client for days re-read their own binaries from the shared spinning disk,
+177 reads a second between them. Agents are told to clean up after
+themselves; this is the backstop for when they do not.
+
+Each hourly run looks at every running container and skips one that:
+  - has the label devvm.keep=true, or
+  - was started less than 12 hours ago.
+Any other container counts as active this hour when either holds:
+  - its network namespace has an established TCP connection, read from
+    /proc/<container pid>/net/tcp and tcp6. That namespace is the
+    container's, so it sees clients on published ports and from other
+    containers alike;
+  - its cgroup's CPU time (cpu.stat usage_usec under
+    docker.slice/docker-<id>.scope) grew by more than 30 s since the last run.
+Otherwise the hour counts as idle. After 12 idle hours in a row it runs
+`docker stop` (not rm: a container started with --rm then goes by itself,
+and any other can be started again). A run less than 50 minutes after the
+last one changes nothing, so starting the service by hand does not count
+extra hours.
+
+State is one JSON file per container id in /run/idle-container-reaper; a
+container that is gone, restarted, skipped or stopped loses its file.
+
+Installed by playbooks/devvm.yml with idle-container-reaper.service and .timer.
+Tests: python3 playbooks/files/devvm/idle-container-reaper-test.py
+"""
+import calendar
+import json
+import os
+import subprocess
+import sys
+import time
+
+DOCKER = os.environ.get("IDLE_REAPER_DOCKER", "docker")
+CGROUP_ROOT = os.environ.get("IDLE_REAPER_CGROUP_ROOT", "/sys/fs/cgroup")
+PROC_ROOT = os.environ.get("IDLE_REAPER_PROC_ROOT", "/proc")
+STATE_DIR = os.environ.get("IDLE_REAPER_STATE_DIR", "/run/idle-container-reaper")
+
+MIN_AGE = 12 * 3600
+IDLE_HOURS = 12
+CPU_ACTIVE_USEC = 30 * 1000000
+MIN_INTERVAL = 50 * 60
+
+INSPECT_FORMAT = ('{{.Id}}\t{{.Name}}\t{{.Config.Image}}\t{{.State.Pid}}\t'
+                  '{{.State.StartedAt}}\t{{index .Config.Labels "devvm.keep"}}')
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def docker(*args):
+    return subprocess.run([DOCKER, *args], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def containers():
+    ids = docker("ps", "-q", "--no-trunc").split()
+    if not ids:
+        return []
+    out = []
+    for line in docker("inspect", "--format", INSPECT_FORMAT, *ids).splitlines():
+        f = line.split("\t")
+        if len(f) < 6:
+            continue
+        out.append({"id": f[0], "name": f[1].lstrip("/"), "image": f[2],
+                    "pid": f[3], "started": f[4], "keep": f[5] == "true"})
+    return out
+
+
+def started_epoch(started):
+    # 2026-12-29T10:00:00.123456789Z; the fraction does not matter here.
+    return calendar.timegm(time.strptime(started[:19], "%Y-%m-%dT%H:%M:%S"))
+
+
+def cpu_usec(cid):
+    path = os.path.join(CGROUP_ROOT, "docker.slice", "docker-%s.scope" % cid, "cpu.stat")
+    with open(path) as f:
+        for line in f:
+            key, _, value = line.partition(" ")
+            if key == "usage_usec":
+                return int(value)
+    raise ValueError("no usage_usec in " + path)
+
+
+def has_connection(pid):
+    """True when the network namespace of pid has an established TCP connection."""
+    for table in ("tcp", "tcp6"):
+        try:
+            with open(os.path.join(PROC_ROOT, pid, "net", table)) as f:
+                next(f, None)
+                for line in f:
+                    fields = line.split()
+                    if len(fields) > 3 and fields[3] == "01":
+                        return True
+        except OSError:
+            pass
+    return False
+
+
+def load(cid):
+    try:
+        with open(os.path.join(STATE_DIR, cid)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save(cid, state):
+    tmp = os.path.join(STATE_DIR, cid + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, os.path.join(STATE_DIR, cid))
+
+
+def main():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    now = time.time()
+    tracked = set()
+    for c in containers():
+        cid = c["id"]
+        if c["keep"] or now - started_epoch(c["started"]) < MIN_AGE:
+            continue
+        try:
+            usage = cpu_usec(cid)
+        except (OSError, ValueError) as e:
+            log("%s: cannot read its CPU time, skipping: %s" % (c["name"], e))
+            continue
+        tracked.add(cid)
+        prev = load(cid)
+        if prev is None or prev.get("started") != c["started"]:
+            save(cid, {"started": c["started"], "usage_usec": usage,
+                       "sampled": now, "idle_hours": 0})
+            continue
+        if now - prev["sampled"] < MIN_INTERVAL:
+            continue
+        active = has_connection(c["pid"]) or usage - prev["usage_usec"] > CPU_ACTIVE_USEC
+        idle = 0 if active else prev["idle_hours"] + 1
+        if idle < IDLE_HOURS:
+            save(cid, {"started": c["started"], "usage_usec": usage,
+                       "sampled": now, "idle_hours": idle})
+            continue
+        log("%s (%s): idle for %d h, no TCP connection and under 30 s of CPU "
+            "an hour; stopping it" % (c["name"], c["image"], idle))
+        r = subprocess.run([DOCKER, "stop", cid], capture_output=True, text=True)
+        if r.returncode != 0:
+            log("%s: docker stop failed: %s" % (c["name"], r.stderr.strip()))
+        tracked.discard(cid)
+
+    for name in os.listdir(STATE_DIR):
+        if name not in tracked:
+            os.remove(os.path.join(STATE_DIR, name))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,5 +1,5 @@
 # Renovate: lands third-party version bumps on viktor/infra master, one per run,
-# every 2 hours (skipped while an infra pipeline runs).
+# every 3 hours (skipped while the rails have not handled the last bump).
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
 # repos: bun.lock dependencies on the default app stack (app-stack
@@ -49,8 +49,9 @@ variable "apps_suspended" {
 
 variable "apps_schedule" {
   type = string
-  # Every 6 hours, at :47, 30 minutes after the hourly infra job starts. The
-  # two can overlap; both fit the namespace's 3Gi request quota.
+  # Every 6 hours at :47, the same minute as the 3-hourly infra job, so every
+  # other infra run starts beside it. Both fit the namespace's 3Gi request
+  # quota.
   default = "47 */6 * * *"
 }
 
@@ -75,6 +76,14 @@ variable "cloud_apps_schedule" {
 
 variable "schedule" {
   type = string
+  # Every 3 hours at :47 (2026-12-29, Viktor, the R730 SAS IO cuts). Each
+  # run's fresh pod mounts renovate-cache with a cold page cache and a full
+  # run reads about 62k small blocks: 12.5 reads/s on the SAS mirror at
+  # hourly, about 4 at 3-hourly (docs/research/2026-12-29-r730-host-io/sas.md).
+  # Cost: the ceiling falls from 24 to 8 bumps a day; 1 to 9 landed a day
+  # from 2026-12-22 to 2026-12-29. The :47 minute and the marker check below
+  # are unchanged.
+  #
   # Every hour at :47 (2026-12-27, ADR-0064). An infra push starts nothing:
   # the Scheduled run at :00 applies the bump, and the rails hand it to its
   # verify pipeline and move their marker by about :25. run-renovate.sh skips
@@ -102,7 +111,7 @@ variable "schedule" {
   # chose this over raising prCommitsPerRunLimit, which would push several
   # bumps per run and let their pipelines cancel each other. The wrapper still
   # skips a run while an infra pipeline is running or queued.
-  default = "47 * * * *"
+  default = "47 */3 * * *"
 }
 
 locals {

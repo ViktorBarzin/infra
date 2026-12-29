@@ -95,12 +95,15 @@ resource "helm_release" "trivy_operator" {
       # latency trouble from report volume before; see stacks/kyverno).
       sbomGenerationEnabled = false
 
-      # Vulnerability and exposed-secret reports expire after 72h (24h until
-      # 2026-10-10), which triggers a rescan against the latest DB. Unchanged
-      # layers are cached on trivy-server, so a rescan only fetches the
-      # manifest and config; the longer TTL cuts the job and report churn to a
-      # third. A new CVE in an unchanged image shows up within 3 days.
-      scannerReportTTL = "72h"
+      # Vulnerability and exposed-secret reports expire after 168h (24h until
+      # 2026-10-10, 72h until 2026-12-29), which triggers a rescan against the
+      # latest DB. Unchanged layers are cached on trivy-server, so a rescan
+      # only fetches the manifest and config, but each is a pod start: at 72h
+      # scan Jobs were 26% of the pod starts on the workers, about 800 HDD
+      # writes each (docs/research/2026-12-29-r730-host-io/nodes.md). A new
+      # workload revision is still scanned at once; a new CVE in an unchanged
+      # image shows up within 7 days.
+      scannerReportTTL = "168h"
 
       # Scan jobs talk to the built-in trivy-server (ClientServer mode) instead
       # of each downloading the vulnerability DB into an emptyDir.

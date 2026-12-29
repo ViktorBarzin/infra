@@ -82,6 +82,15 @@ Last updated: 2026-12-28
 >    `systemctl start --wait`; a failed step is reported and the rest still run;
 > 8. release the lock.
 >
+> **2026-12-29: the volume steps run alongside the dumps.** lvm-pvc-snapshot,
+> daily-backup and t3-state-pull read LVM snapshots and the devvm, never
+> `/srv/nfs`, so the chain starts them, one after the other, as the dumps
+> start. nfs-mirror still waits for every dump; offsite-sync-backup waits for
+> nfs-mirror and the volume steps. On 2026-12-29 the dumps took about 8 min and
+> the volume steps about 8 min more after them. The early Synology batch
+> still skips the first night of a week, judged by whether that week's
+> `pvc-data/` directory existed when the chain started.
+>
 > **2026-11-12: devvm-home-backup retired.** It was step 6. The devvm is
 > disposable now (`docs/plans/2026-11-11-disposable-devvm.md`) and the second
 > rebuild drill passed with nothing lost, so the file copy of `/home` stopped.
@@ -336,15 +345,15 @@ graph TB
         sda["sda: 1.1TB RAID1 SAS<br/>VG backup, LV data (ext4)<br/>/mnt/backup"]
 
         subgraph Layer1["Layer 1: LVM Thin Snapshots"]
-            Snap["Nightly chain step 4<br/>3-day retention<br/>excludes dbaas+monitoring"]
+            Snap["Nightly chain, alongside the dumps<br/>3-day retention<br/>excludes dbaas+monitoring"]
         end
 
         subgraph Layer2a["Layer 2a: Daily NFS Mirror (nfs-mirror)"]
-            NFSMirror["Nightly chain step 3<br/>/srv/nfs/* → /mnt/backup/<svc>/<br/>excludes: immich, frigate, temp, anca-elements"]
+            NFSMirror["Nightly chain, after the dumps<br/>/srv/nfs/* → /mnt/backup/<svc>/<br/>excludes: immich, frigate, temp, anca-elements"]
         end
 
         subgraph Layer2b["Layer 2b: Daily PVC File Backup (daily-backup)"]
-            PVCBackup["PVC File Copy<br/>Nightly chain step 5<br/>4 weekly versions via --link-dest<br/>/mnt/backup/pvc-data/<YYYY-WW>/"]
+            PVCBackup["PVC File Copy<br/>Nightly chain, after the snapshots<br/>4 weekly versions via --link-dest<br/>/mnt/backup/pvc-data/<YYYY-WW>/"]
             SQLiteBackup["Auto SQLite Backup<br/>magic number check + ?mode=ro<br/>from PVC snapshots"]
             PfsenseBackup["OPNsense Backup<br/>config.xml via scp<br/>newest 14 kept"]
             PVEConfig["PVE Config<br/>/etc/pve + scripts"]
@@ -364,7 +373,7 @@ graph TB
         NFS_Backup["NFS *-backup dirs<br/>(populated by in-cluster CronJobs)"]
 
         subgraph AppBackups["App-Level Backup CronJobs"]
-            CronDaily["Nightly chain step 2<br/>MySQL, etcd and other dumps; PostgreSQL weekly<br/>14d retention, PostgreSQL 28d, etcd 7d"]
+            CronDaily["Nightly chain dumps<br/>MySQL, etcd and other dumps; PostgreSQL weekly<br/>14d retention, PostgreSQL 28d, etcd 7d"]
             CronWeekly["Weekly Sunday<br/>Vault, Redis<br/>Vaultwarden 6h<br/>30d retention"]
         end
 
@@ -526,16 +535,16 @@ graph LR
 
 | Component | Version/Schedule | Location | Purpose |
 |-----------|-----------------|----------|---------|
-| LVM Thin Snapshots | Nightly chain step 4, 3d retention | PVE host: `lvm-pvc-snapshot` | CoW snapshots of 62 proxmox-lvm PVCs |
-| Daily PVC Backup | Nightly chain step 5, 4 weeks | PVE host: `daily-backup` | File-level PVC copy to sda |
-| Auto SQLite Backup | Nightly chain step 5 (daily-backup) | PVE host: magic number check + ?mode=ro + VACUUM INTO | Safe SQLite backup from PVC snapshots |
+| LVM Thin Snapshots | Nightly chain, alongside the dumps, 3d retention | PVE host: `lvm-pvc-snapshot` | CoW snapshots of 62 proxmox-lvm PVCs |
+| Daily PVC Backup | Nightly chain, after the snapshots, 4 weeks | PVE host: `daily-backup` | File-level PVC copy to sda |
+| Auto SQLite Backup | Nightly chain (daily-backup) | PVE host: magic number check + ?mode=ro + VACUUM INTO | Safe SQLite backup from PVC snapshots |
 | NFS Change Tracker | Continuous (inotifywait) | PVE host: `nfs-change-tracker.service` | Logs changed NFS file paths to `/mnt/backup/.nfs-changes.log` |
-| OPNsense Backup | Nightly chain step 5 (daily-backup) | PVE host: `scp` over SSH | `/conf/config.xml`, newest 14 copies kept |
+| OPNsense Backup | Nightly chain (daily-backup) | PVE host: `scp` over SSH | `/conf/config.xml`, newest 14 copies kept |
 | Site-router config | Weekly, Sunday 04:30 | PVE host: `router-config-backup` | `sysupgrade -k -b` archive (settings plus installed-package list) per OpenWrt router (mladost3-openwrt, flint-sofia), 8 kept |
-| Sync to Synology (On-site copy) | Nightly chain step 8, last | PVE host: `offsite-sync-backup` | Two-step: sda→pve-backup + NFS→nfs/nfs-ssd via inotify |
+| Sync to Synology (On-site copy) | Nightly chain, last | PVE host: `offsite-sync-backup` | Two-step: sda→pve-backup + NFS→nfs/nfs-ssd via inotify |
 | VM Image Backup (vzdump) | **Retired 2026-09-15** (timer disabled) | PVE host: `vzdump-vms` | Was a weekly live `vzdump` of devvm → `/mnt/backup/vzdump/`. Its last three images were deleted on 2026-11-22; the devvm is rebuilt from code (`docs/plans/2026-11-11-disposable-devvm.md`) |
 | devvm /home (incremental) | **Retired 2026-11-12** (removed from the nightly chain; last generations deleted 2026-11-22) | PVE host: `devvm-home-backup` | `rsync --link-dest` hardlink generations of devvm `/home` → `/mnt/backup/devvm-home/` |
-| T3 snapshots | Nightly chain step 7, keep 3 per user | PVE host: `t3-state-pull` | devvm `/var/backups/t3-state/<user>/` daily snapshots → `/mnt/backup/t3-state/<user>/`, gzipped; restored by `t3-restore-state` on the devvm |
+| T3 snapshots | Nightly chain, after daily-backup, keep 3 per user | PVE host: `t3-state-pull` | devvm `/var/backups/t3-state/<user>/` daily snapshots → `/mnt/backup/t3-state/<user>/`, gzipped; restored by `t3-restore-state` on the devvm |
 | VM 300 app data (restic) | Nightly 04:30 Sofia on VM 300; prune daily 10:00 UTC on the host; 7d/4w/12m | VM 300 task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
 | PostgreSQL Backup (per-db) | Nightly chain, Sunday run only (weekly since 2026-12-28), 28d retention | CronJob in `dbaas` namespace | pg_dump -Fc (zstd:1) per database → `/backup/per-db/<db>/`; Cloud `p_*` databases → `/backup/cloud-per-db/<db>/` |
 | PostgreSQL WAL archive | Continuous WAL, base Wednesday 13:00 UTC, 14d | Barman Cloud plugin (`cnpg-system`), ObjectStore and ScheduledBackup in `dbaas` | WAL and base backups of `pg-cluster-v18` → Garage bucket `pg-cluster-v18-wal`; weekly restore test `dbaas/pg-restore-test` |
@@ -604,7 +613,7 @@ own disk. Three pieces carry it:
 | Piece | Where | What it does |
 |---|---|---|
 | `t3-backup-state` | devvm, own timer, Sundays ~03:30 UTC + up to 20 min jitter (daily until 2026-12-05; a week-old copy is enough) | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read once more for the gzip instead of a second night-time pass (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Each copy is written as a hidden `.state-<ts>.partial` and renamed when complete, so no other tool sees a half-written snapshot (since 2026-11-14, after `devvm-cleanup` gzipped an unfinished copy on 2026-11-12 and left a truncated `state-20261112-034332.sqlite.gz`). Updates need no copy from here: T3's launcher takes its own database copy in `~/.t3/runtime` before each update (`docs/architecture/t3-user-service.md`) |
-| `t3-state-pull` | PVE host, nightly chain step 7 | pulls the newest 3 weekly snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
+| `t3-state-pull` | PVE host, nightly chain, after daily-backup | pulls the newest 3 weekly snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
 | `t3-restore-state` | devvm, `/usr/local/bin` | puts the newest snapshot back as the user's live database |
 | `devvm-bootstrap` step 4c | a Terraform-built devvm's first boot | copies `/mnt/backup/t3-state` from the host back into `/var/backups/t3-state` before provisioning |
 
@@ -1179,17 +1188,17 @@ Nothing in this set is deployed by hand any more.
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` (source `infra/scripts/nfs-change-tracker.service`, installed by `playbooks/pve-host.yml` since 2026-12-26) |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
 | `/etc/systemd/system/nightly-chain.timer` | 00:00 UTC daily, the only nightly backup timer |
-| `/etc/systemd/system/lvm-pvc-snapshot.timer` | **Disabled since 2026-11-10**: nightly-chain step 4 |
-| `/etc/systemd/system/daily-backup.timer` | **Disabled since 2026-11-10**: nightly-chain step 5 |
-| `/etc/systemd/system/offsite-sync-backup.timer` | **Disabled since 2026-11-10**: nightly-chain step 8 |
+| `/etc/systemd/system/lvm-pvc-snapshot.timer` | **Disabled since 2026-11-10**: nightly-chain, alongside the dumps |
+| `/etc/systemd/system/daily-backup.timer` | **Disabled since 2026-11-10**: nightly-chain, after lvm-pvc-snapshot |
+| `/etc/systemd/system/offsite-sync-backup.timer` | **Disabled since 2026-11-10**: nightly-chain, last |
 | `/etc/systemd/system/devvm-home-backup.timer` | **Disabled since 2026-11-10**; the step itself retired from the nightly chain 2026-11-12 |
-| `/usr/local/bin/t3-state-pull` | PVE host: nightly-chain step 7, the devvm's daily T3 snapshots → `/mnt/backup/t3-state/<user>/` (source `infra/scripts/t3-state-pull.{sh,service,timer}`; timer disabled, the chain starts it) |
+| `/usr/local/bin/t3-state-pull` | PVE host: nightly-chain, after daily-backup, the devvm's daily T3 snapshots → `/mnt/backup/t3-state/<user>/` (source `infra/scripts/t3-state-pull.{sh,service,timer}`; timer disabled, the chain starts it) |
 | `/mnt/backup/t3-state/` | PVE host: newest 3 T3 snapshots per user as `state-<ts>.sqlite.gz`, mode 0700/0600, carried to the Synology nightly through the manifest |
 | `/usr/local/bin/t3-restore-state` | devvm: puts a user's newest snapshot back as `~/.t3/userdata/statev2.sqlite` (source `infra/scripts/t3-restore-state.sh`, installed by `playbooks/devvm.yml`) |
 | `/etc/systemd/system/vzdump-vms.timer` | **Disabled since 2026-09-15** on purpose (`DISABLED_TIMERS` in `scripts/ci/pve-scripts-sync.sh`) |
 | `/etc/systemd/system/vzdump-vms.service` | oneshot: `vzdump-vms` (source `infra/scripts/vzdump-vms.{sh,service,timer}`) |
-| `/usr/local/bin/nfs-mirror` | PVE host: nightly-chain step 3, mirror of /srv/nfs/* → sda /mnt/backup/<svc>/ (Layer 3a) |
-| `/etc/systemd/system/nfs-mirror.timer` | **Disabled since 2026-11-10**: nightly-chain step 3 |
+| `/usr/local/bin/nfs-mirror` | PVE host: nightly-chain, after the dumps, mirror of /srv/nfs/* → sda /mnt/backup/<svc>/ (Layer 3a) |
+| `/etc/systemd/system/nfs-mirror.timer` | **Disabled since 2026-11-10**: nightly-chain, after the dumps |
 | `stacks/dbaas/` | Terraform: PostgreSQL/MySQL backup CronJobs |
 | `stacks/vault/` | Terraform: Vault backup CronJob |
 | `stacks/vaultwarden/` | Terraform: Vaultwarden backup + integrity CronJobs |

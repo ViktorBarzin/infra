@@ -425,3 +425,68 @@ groups:
         annotations:
           summary: "devvm credential check has not run for {{ $value | humanizeDuration }}"
           description: "While it is stale nothing watches the devvm tokens. Check systemctl status devvm-credential-expiry.timer and journalctl -u devvm-credential-expiry.service -n 20 on the devvm."
+      - alert: DevvmTmpEntryLarge
+        # /tmp is an 8G tmpfs, so a large entry there is RAM the page cache
+        # cannot use. On 2026-12-29 /tmp/node-compile-cache reached 3.2 GB
+        # in a day, unaged, while the disk sat at 96% IO pressure, and
+        # nothing said so. devvm-tmp-usage (ExecStartPost of the hourly
+        # tmpfiles-clean-tmp.service) writes each top-level entry of 100 MB
+        # or more after the sweep, so this sees what the aging rules missed.
+        # for: 2h is two sweeps that left it over 500 MB.
+        expr: devvm_tmp_entry_bytes{job="devvm"} > 500 * 1024 * 1024
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "devvm {{ $labels.path }} holds {{ $value | humanize1024 }}B in /tmp"
+          description: "/tmp on the devvm is RAM (an 8G tmpfs), so {{ $labels.path }} takes memory from the page cache, and the hourly sweep did not age it. Find its owner (ls -la {{ $labels.path }}) and age it: a cache gets a rule in playbooks/files/devvm/tmpfiles-build-caches.conf, test scratch a prefix in playbooks/files/devvm/tmp-scratch-reaper; then apply playbooks/devvm.yml."
+      - alert: DevvmTmpUsageStale
+        # The sweep runs hourly; 3h is two missed runs. absent() only while
+        # the box is up, so a down devvm stays DevvmDown's alert alone.
+        expr: |
+          (time() - devvm_tmp_entries_last_run_timestamp_seconds{job="devvm"}) > 3 * 3600
+          or (absent(devvm_tmp_entries_last_run_timestamp_seconds{job="devvm"}) and on() (up{job="devvm"} == 1))
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm /tmp size metric has not been written in 3h"
+          description: "Without it DevvmTmpEntryLarge cannot fire, and the hourly /tmp sweep is likely failing too, since the metric is its ExecStartPost. Check on the devvm: systemctl status tmpfiles-clean-tmp.timer tmpfiles-clean-tmp.service; journalctl -u tmpfiles-clean-tmp.service -n 30."
+      # scripts/devvm-drift-check runs devvm.yml --check --diff from
+      # origin/master daily at 05:30 UTC (devvm-drift-check.timer) and pushes
+      # these gauges. Added 2026-12-29: an expired apt key had failed every
+      # run of the playbook and 7 landed tasks sat unapplied, unnoticed.
+      - alert: DevvmPlaybookDrift
+        expr: devvm_drift_changed_tasks{job="devvm-drift-check"} > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm no longer matches playbooks/devvm.yml ({{ $value | printf \"%.0f\" }} task(s) would change)"
+          description: "Either a playbook change landed and was not applied, or something on the box changed outside the playbook. Which tasks: journalctl -u devvm-drift-check -n 80 on the devvm, or homelab logs query '{job=\"devvm-journal\", unit=\"devvm-drift-check.service\"}' --since 48h. Fix: move an out-of-band change into the playbook and land it; then, from a fresh origin/master checkout, flock /tmp/devvm-playbook.lock ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff, then without --check."
+      - alert: DevvmPlaybookCheckFailing
+        expr: |
+          devvm_drift_failed_tasks{job="devvm-drift-check"} > 0
+          or devvm_drift_could_not_check{job="devvm-drift-check"} == 1
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The daily devvm playbook check failed or could not run"
+          description: "A failed task stops the play, so every task after it is unchecked and an apply would stop there too (2026-12-29: an expired apt key). Which task and why: journalctl -u devvm-drift-check -n 80 on the devvm. Fix the task in playbooks/devvm.yml, land it and apply. Could-not-check means no PLAY RECAP (timeout, Vault, SSH) or another devvm.yml run held /tmp/devvm-playbook.lock for 20 min. Rerun: sudo systemctl start devvm-drift-check.service."
+      - alert: DevvmDriftCheckStale
+        expr: (time() - devvm_drift_last_run_timestamp_seconds{job="devvm-drift-check"}) > 36 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm playbook check last ran {{ $value | humanizeDuration }} ago (daily, threshold 36h)"
+          description: "A drift check that stops running hides the drift it exists to catch. Check on the devvm: systemctl status devvm-drift-check.timer devvm-drift-check.service."
+      - alert: DevvmDriftCheckNeverRun
+        expr: absent(devvm_drift_last_run_timestamp_seconds{job="devvm-drift-check"})
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The devvm playbook check has never pushed metrics to the Pushgateway"
+          description: "Either devvm-drift-check.timer was never installed (apply playbooks/devvm.yml) or the Pushgateway lost its data. Run it once: sudo systemctl start devvm-drift-check.service on the devvm."

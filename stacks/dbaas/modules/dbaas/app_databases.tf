@@ -149,22 +149,12 @@ locals {
   # keep the old value until they reconnect. A session can still override it
   # with SET. Removing an entry leaves the setting in place; set the value to
   # the server default first, or RESET it by hand.
-  pg_database_settings = {
-    # synchronous_commit off, 2026-12-10 (Viktor approved). These four
-    # databases hold data that is regenerated or low value (scraped listings,
-    # DNS query logs, anime catalogue reloads, error events). Each synchronous
-    # commit rewrites the current partial WAL page, so WAL written to disk
-    # was 2.6-3.3x the WAL generated, and these databases made ~71% of the
-    # cluster's WAL (wrongmove 49%, technitium 11%, aiostreams 8%, glitchtip
-    # 2.5%). Off lets the WAL writer batch them, every wal_writer_delay
-    # (200 ms). Cost: a Postgres or node crash loses up to ~0.6 s of commits
-    # these apps were already told succeeded. No corruption, and replication
-    # and switchovers are unaffected.
-    "wrongmove/synchronous_commit"  = "off"
-    "technitium/synchronous_commit" = "off"
-    "aiostreams/synchronous_commit" = "off"
-    "glitchtip/synchronous_commit"  = "off"
-  }
+  #
+  # Empty since 2026-12-29: synchronous_commit = off for wrongmove,
+  # technitium, aiostreams and glitchtip (2026-12-10) moved into the cluster
+  # parameters in main.tf, which now set it for every database. Their ALTER
+  # DATABASE settings were RESET by hand when the entries went.
+  pg_database_settings = {}
 
   # Per-table storage parameters: ALTER TABLE <table> SET (<parameter> =
   # <value>) in <db> (null_resource.pg_table_setting below), keyed

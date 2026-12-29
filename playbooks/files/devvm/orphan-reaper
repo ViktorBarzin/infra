@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Stop two kinds of leftover process that outlive the work that started them.
+
+On 2026-12-29, while the devvm sat at 96% IO pressure with its memory full,
+two such processes were found by hand:
+  - a `bun .output/server/index.mjs` dev server, 4 hours old, whose cwd was a
+    worktree that had been removed (`... (deleted)`);
+  - a `terraform-provider-vault` process, 4 hours old, whose tofu had exited
+    and which systemd --user had adopted.
+`homelab work clean` now stops processes in a worktree before removing it,
+and agents are told to clean up; this hourly timer is the backstop.
+
+It stops a process older than an hour (ORPHAN_REAPER_MIN_AGE seconds, for a
+test run) that is one of:
+  1. a holder of a listening TCP socket whose cwd was deleted and was a
+     directory below /home/<user>/code/<something>;
+  2. a terraform-provider-* process whose parent is pid 1 or a
+     `systemd --user` manager, so its tofu or terraform has gone.
+Nothing else, whatever it looks like. Each stop is SIGTERM, then SIGKILL if it
+still runs 10 s later, and is logged with user, pid, age, cwd and command.
+
+Installed by playbooks/devvm.yml with orphan-reaper.service and .timer.
+Tests: python3 playbooks/files/devvm/orphan-reaper-test.py
+"""
+import os
+import pwd
+import re
+import signal
+import sys
+import time
+
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+GRACE = 10
+DELETED_CHECKOUT = re.compile(r"^/home/[^/]+/code/.+ \(deleted\)$")
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read().decode(errors="replace")
+
+
+def stat_fields(root, pid):
+    """(comm, ppid, starttime ticks) from /proc/<pid>/stat."""
+    s = read(os.path.join(root, pid, "stat"))
+    comm = s[s.index("(") + 1:s.rindex(")")]
+    rest = s[s.rindex(")") + 2:].split()
+    # rest[0] is field 3 (state); ppid is field 4, starttime field 22.
+    return comm, int(rest[1]), int(rest[19])
+
+
+def cmdline(root, pid):
+    return [a for a in read(os.path.join(root, pid, "cmdline")).split("\0") if a]
+
+
+def listening_inodes(root, pid):
+    """Inodes of the listening TCP sockets in pid's network namespace."""
+    inodes = set()
+    for table in ("tcp", "tcp6"):
+        try:
+            lines = read(os.path.join(root, pid, "net", table)).splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) > 9 and f[3] == "0A":
+                inodes.add(f[9])
+    return inodes
+
+
+def holds_listener(root, pid):
+    listening = listening_inodes(root, pid)
+    if not listening:
+        return False
+    fd_dir = os.path.join(root, pid, "fd")
+    try:
+        fds = os.listdir(fd_dir)
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            target = os.readlink(os.path.join(fd_dir, fd))
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target[8:-1] in listening:
+            return True
+    return False
+
+
+def orphaned(root, ppid):
+    if ppid == 1:
+        return True
+    try:
+        comm, _, _ = stat_fields(root, str(ppid))
+        return comm == "systemd" and "--user" in cmdline(root, str(ppid))[1:]
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def user_of(root, pid):
+    for line in read(os.path.join(root, pid, "status")).splitlines():
+        if line.startswith("Uid:"):
+            uid = int(line.split()[1])
+            try:
+                return pwd.getpwuid(uid).pw_name
+            except KeyError:
+                return str(uid)
+    return "?"
+
+
+def candidates(root, min_age):
+    uptime = float(read(os.path.join(root, "uptime")).split()[0])
+    for pid in os.listdir(root):
+        if not pid.isdigit() or pid == "1":
+            continue
+        try:
+            comm, ppid, start = stat_fields(root, pid)
+            age = uptime - start / CLK_TCK
+            if age < min_age:
+                continue
+            argv = cmdline(root, pid)
+            if not argv:
+                continue  # kernel thread
+            cwd = os.readlink(os.path.join(root, pid, "cwd"))
+            if DELETED_CHECKOUT.match(cwd) and holds_listener(root, pid):
+                why = "listens on TCP in a deleted checkout"
+            elif (os.path.basename(argv[0]).startswith("terraform-provider-")
+                  and orphaned(root, ppid)):
+                why = "Terraform provider whose tofu or terraform has gone"
+            else:
+                continue
+            yield {"pid": int(pid), "start": start, "age": age, "cwd": cwd,
+                   "argv": argv, "user": user_of(root, pid), "why": why}
+        except (OSError, ValueError, IndexError):
+            continue  # exited while we looked, or not ours to read
+
+
+def same_process(root, pid, start):
+    try:
+        return stat_fields(root, str(pid))[2] == start
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def run(root, min_age, kill=os.kill, sleep=time.sleep, log=print):
+    for c in list(candidates(root, min_age)):
+        log("stopping pid %d of %s, %.1f h old (%s): cwd %s, command %s"
+            % (c["pid"], c["user"], c["age"] / 3600, c["why"], c["cwd"],
+               " ".join(c["argv"])))
+        try:
+            kill(c["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+        for _ in range(GRACE * 2):
+            if not same_process(root, c["pid"], c["start"]):
+                break
+            sleep(0.5)
+        else:
+            log("pid %d still runs %d s after SIGTERM; sending SIGKILL" % (c["pid"], GRACE))
+            try:
+                kill(c["pid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def main():
+    min_age = int(os.environ.get("ORPHAN_REAPER_MIN_AGE", "3600"))
+    run("/proc", min_age, log=lambda m: print(m, flush=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

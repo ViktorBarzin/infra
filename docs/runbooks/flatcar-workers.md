@@ -15,7 +15,7 @@ The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB).
 
 - **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
 - **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
-- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes. `vm.dirty_writeback_centisecs` also reaches running workers through the `sysctl-inotify` DaemonSet (`docs/agents/nodes.md`, "Writeback every 30 s"), so it needs no rebuild.
 
 ## SSD writes
 
@@ -74,6 +74,14 @@ Ignition runs once, at a worker's first boot, so whatever it sets changes only w
 
 A rebuild writes about 15 GB to the SSD (importing the 13.2 GB image writes its zeros too, then the first boot) and re-pulls every image the worker runs.
 
+## Rebuild pending workers
+
+A Butane change never rebuilds a worker by itself: CI only rewrites its Ignition snippet. Each worker's VM description records the fingerprint of the Ignition it was built from (`local.ignition_fingerprint`: the rendering without its bootstrap token and kubernetes sysext, which change without a rebuild). The output `rebuild_pending` lists every worker built from another fingerprint, or before 2026-12-29, when the record began.
+
+- **See it**: `cd stacks/k8s-flatcar-workers && ../../scripts/tg output rebuild_pending`. `homelab tf plan k8s-flatcar-workers` shows it under "Changes to Outputs" when a change moves it, and every CI apply prints it.
+- **Change Butane, do not rebuild**: land the change and say in the runbook that it takes effect at the next rebuild. Changes from several sessions then add up, and one pass brings each of them to every worker with one rebuild each.
+- **The pass**: claim `presence claim stack:k8s-flatcar-workers`, then rebuild the listed workers one at a time ("Rebuild a worker", below). A worker drops off the list when its new VM is created.
+
 ## Rebuild a worker
 
 For a row above that says rebuild.
@@ -83,6 +91,8 @@ For a row above that says rebuild.
 3. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
 4. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
 5. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+6. `ansible-playbook -i playbooks/inventory.ini playbooks/reboot-boot-order.yml`: the new VM has no `startup` order (PVE needs `Sys.Modify` on `/` to set it, which the stack's token lacks). `--check` does not show this: the step that sets it is a command, which check mode skips.
+7. After 10 min, `boot-images-sync` has copied the boot-critical layers (`journalctl -u boot-images-sync`); the next boot starts them from the SSD.
 
 The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
 
@@ -111,6 +121,7 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 ## Constraints and why
 
 - **The data disk has no discard.** QEMU counts discards against the disk's 60 MB/s write cap: mkfs's default discard pass over 256 GB took over 40 minutes, stalled udev and timed out `/usr` at the first pilot boot. The filesystem is made with `-E nodiscard,assume_storage_prezeroed=1`, the disk has `discard = "ignore"`, and the thin volume keeps its high-water mark (at most 256 GB per worker).
+- **The data disk commits its journal every 60 s** (`var-mnt-data.mount`, `Options=noatime,commit=60`), as the SSD root (`root-remount.service`) and the Ubuntu nodes do. With ext4's default of 5 s, each timer commit re-dirtied 40-50 metadata blocks that writeback then wrote home: 2.3-5.3 HDD writes/s per worker. A crash loses up to 60 s of metadata that no program fsynced. Ignition writes the unit, so a worker built before 2026-12-29 keeps the 5 s commit until its next planned rebuild; `findmnt -no OPTIONS /var/mnt/data` on the node shows `commit=60` once it has it. Do not rebuild for this alone: a rebuild costs about 15 GB of SSD writes and a 30-60 min burst of image pulls on the HDD.
 - **The token's grant is on a pool.** PVE deletes a VM's `/vms/<id>` ACLs when it destroys the VM, so the worker token (`terraform-workers@pve!tf`, `playbooks/pve-host.yml` tag `workers-tf`) has its role on pool `k8s-flatcar-workers`. The VMs carry no tags: `create_vm` checks tag rights on `/vms/<id>` without the pool and returns 403.
 - **The VM ignores disk changes after creation.** Proxmox CSI hotplugs PVC disks as `scsi2`-`scsi30`, and the provider deletes every disk its plan does not name when it changes the disk list.
 - **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
@@ -145,6 +156,16 @@ The same test with the boot-critical layers on the SSD (a hand-built prototype o
 | Cluster down to 1 Pending pod, a slow app start | 131 s |
 
 In the first 85 s the SSD served 1.24 GB at 0.7 ms per read and the HDD data disk 0.68 GB at 24 ms.
+
+After the rebuild that installed the two units (generation 2), back-to-back power-cycles of k8s-node4 with about 20 pods on it, once as built and once with `boot-images-bind` disabled, the host HDD 22-50% busy in both:
+
+| From `qm start` | SSD copies | HDD only |
+|---|---|---|
+| Node Ready | 63 s | 52 s |
+| calico-node init (`ebpf-bootstrap`, `cni-plugins`, `install-cni`) | 1 s, under 1 s, 5 s | 10 s, under 1 s, 8 s |
+| `network-unavailable` taint gone | about 80 s | about 90 s |
+
+On a lightly loaded HDD the copies save about 10 s; the 2 min 54 s gap of the first test came from reading the same layers, and `/opt/cni/bin`, from an HDD 72-79% busy. A host restart boots every VM from that HDD at once, which is the case the copies are for; it has not been measured.
 
 ## Measured on the pilot k8s-node6 (2026-12-28)
 
