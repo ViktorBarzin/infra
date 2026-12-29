@@ -38,8 +38,7 @@ variable "nextcloud_image_tag" {
 # A new connector version makes the next start run an app-only `occ upgrade`
 # (files/upgrade-hook.sh, before-starting).
 locals {
-  # TODO(parent): replace the digest with the first GitHub build's :latest digest.
-  connector_image = "ghcr.io/viktorbarzin/eurooffice-nextcloud:latest@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  connector_image = "ghcr.io/viktorbarzin/eurooffice-nextcloud:latest@sha256:d5d990dde98ff4acb1c53fef1bd489453d862efd2159e7ffa38314f83ccef7c0"
 }
 
 
