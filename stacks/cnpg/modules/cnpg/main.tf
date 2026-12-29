@@ -42,28 +42,48 @@ resource "helm_release" "cnpg" {
       create = true
     }
 
-    # One replica with no leader election. With leader election the leader
-    # renewed the Lease db9c8771.cnpg.io every 2 s, 0.49 etcd writes/s (12% of
-    # the apiserver's writes on 2026-12-27), and the controller has no flag for
-    # the retry period: 1.30.x, 1.31.0 and main expose only
-    # --leader-lease-duration and --leader-renew-deadline, and leave
-    # controller-runtime's 2 s default (internal/cmd/manager/controller/cmd.go).
-    # The chart always passes --leader-elect; the flag parser keeps the last
-    # value, so --leader-elect=false below turns it off. Without leader
-    # election two pods must never reconcile at once: one replica, and Recreate
-    # so a rollout stops the old pod before it starts the new one.
-    #
-    # Cost: the admission webhooks run in this pod, so Cluster creates and
-    # updates fail while it moves (about 30 s on a drain, up to about 7 min if
-    # its node dies without a drain). Running Postgres instances, failover
-    # inside an instance and WAL archiving do not need the operator. This
-    # undoes the 2 replicas of 2026-12-27 (a restore test failed on 2026-12-26
-    # while the single pod's node rebooted). Viktor chose the etcd saving on
-    # 2026-12-29 (docs/research/2026-12-27-r730-iops-baseline/etcd-cuts.md,
-    # item 2). Two replicas need an upstream retry-period flag first.
-    replicaCount   = 1
-    updateStrategy = { type = "Recreate" }
-    additionalArgs = ["--leader-elect=false"]
+    # Two replicas, one per node. The chart always passes --leader-elect, so
+    # one pod reconciles and the other waits for the lease. Both serve the
+    # admission webhooks behind the Service, so a Cluster create still passes
+    # while one node reboots. On 2026-12-26 the single pod was on a rebooting
+    # k8s-node5, the webhook refused a Cluster create and a restore test
+    # failed. The spread is hard (DoNotSchedule): 6 nodes leave room for a
+    # rollout's extra pod.
+    # Kept on purpose over the etcd saving (Viktor, 2026-12-29): the leader
+    # renews the Lease db9c8771.cnpg.io every 2 s, about 0.49 etcd writes/s,
+    # and the controller has no flag for that interval (1.30.x, 1.31.0, main).
+    # Failover must never wait for a single operator pod to move. Do not turn
+    # leader election off or drop to one replica to save those writes.
+    replicaCount = 2
+    topologySpreadConstraints = [{
+      maxSkew           = 1
+      topologyKey       = "kubernetes.io/hostname"
+      whenUnsatisfiable = "DoNotSchedule"
+      labelSelector = {
+        matchLabels = {
+          "app.kubernetes.io/name"     = "cloudnative-pg"
+          "app.kubernetes.io/instance" = "cnpg"
+        }
+      }
+    }]
+
+    # Longer leader election, same reasoning as the control plane in
+    # stacks/rbac/modules/rbac/leader-election-tuning.tf. With the defaults
+    # (lease 15s, renew deadline 10s) the lease client's request timeout is
+    # renew/2 = 5s, and a slow etcd write turns into
+    #   Put .../leases/db9c8771.cnpg.io?timeout=5s: context deadline exceeded
+    # then "leader election lost" and exit 1. Measured 2026-10-15: 67 restarts
+    # in 2d13h on operator 1.30.1 (about 21 in the last 24h). These are the
+    # only two knobs the 1.30 controller exposes (internal/cmd/manager/
+    # controller/cmd.go); the retry period stays at controller-runtime's 2s,
+    # which keeps 45 > 2 * 1.2. Cost: when the leader dies the standby replica
+    # can wait up to 60s for the lease before it reconciles. Running Postgres
+    # instances do not depend on the operator being up. Changing these args
+    # restarts only the operator pods.
+    additionalArgs = [
+      "--leader-lease-duration=60",
+      "--leader-renew-deadline=45",
+    ]
 
     resources = {
       requests = {
