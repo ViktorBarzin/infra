@@ -159,6 +159,26 @@ alertmanager:
           - alertname = NodeMaintenanceInProgress
         target_matchers:
           - alertname =~ "NodeDown|NodeNotReady|NodeConditionBad|CalicoNodeNotReady|RecentNodeReboot|TraefikDown|AuthentikDown|AuthentikRootRouter5xxHigh|ForwardAuthFallbackActive|MailServerDown|DaemonSetMissingPods|DeploymentReplicasMismatch|StatefulSetReplicasMismatch|PodCrashLooping|ContainerOOMKilled|KernelOOMKiller|ScrapeTargetDown|HighMemoryUsage|HighSystemLoad|HighPowerUsage|ServerHighPowerUsage|KubeletRunningContainersDrop|GPUVRAMLow|MysqlStandaloneDown|PostgreSQLDown|RedisDown|CloudflaredDown|HeadscaleDown|HeadscaleReplicasMismatch|ClusterCannotTolerateNonGpuNodeLoss|PodStuckPending|PVCStuckPending|NodeExporterDown|NodeLowFreeMemory|WorkerPoolMemoryRequestsHigh|KubeletImagePullErrors|PodsStuckContainerCreating|TechnitiumDNSDown|EmailRoundtripFailing|TailscaleSubnetRouterDown|TailscaleLanUnreachableViaTailnet|CrowdSecAppsecBreakerOpen"
+      # Low-priority single-replica data pipelines across a drain or rebuild.
+      # Both ClickHouses (rybbit, claude-sessions; 1-2Gi requests, Recreate,
+      # RWO PVC) are low priority, and Viktor accepted that low pods stop on
+      # a node loss (ClusterCannotTolerateNonGpuNodeLoss comment). With the
+      # workers at ~99% memory requests, the evicted pod cannot fit
+      # elsewhere (and the namespace tier-quota still counts the terminating
+      # pod), so it waits for the node to come back. Everything that waits
+      # on those ClickHouses goes with them: event-pipeline, netsec-vector
+      # (its init container waits for the claude-sessions ClickHouse), every
+      # Netsec*Stale sink check, langfuse. Measured on the k8s-node5 rebuild
+      # 2026-12-29: evicted 11:39, Pending until the uncordon at 11:57, ready
+      # 12:02-12:08 (CSI registration, then a cold image pull); 12-28 node5
+      # and 12-29 node2 rebuilds the same, 20-45 min each. The cordon alone
+      # ends before they recover, so RecentNodeReboot (the 1 h after a
+      # kubelet start) carries the mute past it. Delays only: an outage
+      # still firing an hour after the node came back notifies then.
+      - source_matchers:
+          - alertname =~ "NodeMaintenanceInProgress|RecentNodeReboot"
+        target_matchers:
+          - alertname =~ "ClickHouseDown|EventPipelineDown|ClaudeSessionsDBDown|LangfuseDown|NetsecVectorDown|NetsecSinkErrors|Netsec[A-Za-z]+Stale"
       # NFS down causes mass pod failures and NFS-dependent service outages
       - source_matchers:
           - alertname = NFSServerUnresponsive
