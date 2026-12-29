@@ -855,6 +855,8 @@ class Saves:
         self._cycle_due = False
         # Tapped saves the worker serves first: (account, video) -> [deadline, tried].
         self.urgent: dict[tuple[str, str], list] = {}
+        self.tap_wake = threading.Event()  # wakes the taps thread
+        self._closed = threading.Event()
         # Saves that answered with the "Saving" clip: (account, video) -> last request.
         self._clip_held: dict[tuple[str, str], float] = {}
         self._links: dict[int, tuple[str, float]] = {}
@@ -880,6 +882,9 @@ class Saves:
             return self.db.execute(sql, args).lastrowid or 0
 
     def close(self) -> None:
+        self._closed.set()  # the worker and taps threads end
+        self.wake.set()
+        self.tap_wake.set()
         with self.lock:
             self.db.close()
 
@@ -1265,25 +1270,39 @@ class Saves:
                 entry[0] = now + TAP_WAIT
             else:
                 self.urgent[(account, vid)] = [now + TAP_WAIT, False]
-        self.wake.set()
+        self.tap_wake.set()
 
     def start(self) -> None:
         def loop() -> None:
             next_cycle = 0.0
-            while True:
+            while not self._closed.is_set():
                 self.wake.clear()
                 try:
-                    self.serve_urgent()
                     if self._cycle_due or self.clock() >= next_cycle:
                         self._cycle_due = False
                         self.run_cycle()
                         next_cycle = self.clock() + ADVANCE_EVERY
                 except Exception:  # keep the worker alive; the next cycle tries again
                     self.log("cycle failed:\n" + traceback.format_exc())
-                self.wake.wait(TAP_POLL if self.urgent else max(0.0, next_cycle - self.clock()))
+                self.wake.wait(max(0.0, next_cycle - self.clock()))
+
+        def taps() -> None:
+            # Taps have their own thread: one background search can take a
+            # minute (AIOStreams, Prowlarr), longer than a tap waits.
+            while not self._closed.is_set():
+                self.tap_wake.clear()
+                try:
+                    self.serve_urgent()
+                except Exception:
+                    self.log("serving a tap failed:\n" + traceback.format_exc())
+                if self.urgent:
+                    self.tap_wake.wait(TAP_POLL)
+                else:
+                    self.tap_wake.wait()
 
         self._thread = threading.Thread(target=loop, name="saves", daemon=True)
         self._thread.start()
+        threading.Thread(target=taps, name="saves-taps", daemon=True).start()
 
     def serve_urgent(self) -> None:
         """Tapped saves first: try each once at once (no 6-hour wait), then move
@@ -1461,7 +1480,10 @@ class Saves:
         """Find copies for saves that have none. True when a save got one."""
         got = False
         for save in self.q("SELECT * FROM saves WHERE state='wanted' ORDER BY created_at, rowid"):
-            self.serve_urgent()  # a tap during a long cycle does not wait for its end
+            with self.lock:
+                tapped = (save["account"], save["video_id"]) in self.urgent
+            if tapped:
+                continue  # the taps thread has it; two searches would place two copies
             got = self.work_save(save, now) or got
         return got
 

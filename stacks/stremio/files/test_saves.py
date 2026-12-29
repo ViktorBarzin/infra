@@ -1194,6 +1194,37 @@ class WatchWhileSavingTests(Base):
         self.saves.run_cycle()
         self.assertEqual({c["infohash"] for c in self.copies()}, {HASH_B})
 
+    def test_tap_plays_while_a_background_search_hangs(self):
+        # Seen live 2026-12-29: a tap right after a restart waited behind the
+        # first cycle's slow searches and got the clip. Taps run on their own thread.
+        import time as real_time
+        hang = threading.Event()
+        web = self.web
+
+        def fetch(method, url, form=None, headers=None, timeout=60):
+            if "/stream/series/" in url:  # the background save's search never answers
+                hang.wait(30)
+            return web(method, url, form=form, headers=headers, timeout=timeout)
+
+        self.saves.close()
+        self.saves = self.make()
+        self.saves.fetch = fetch
+        self.saves.aio.fetch = fetch
+        self.saves.clock = real_time.monotonic
+        self.saves.wait = real_time.sleep
+        self.saves.put_save("viktor", f"{UNDERCOVER}:6:8", real_time.monotonic())
+        self.film()
+        self.web.qb.contents[HASH_A] = [("Inception.2010.1080p.mkv", 1000)]
+        try:
+            self.saves.start()
+            real_time.sleep(0.5)  # the cycle is now stuck in the series search
+            started = real_time.monotonic()
+            kind, _ = self.saves.tap("viktor", "v", INCEPTION)
+            self.assertLess(real_time.monotonic() - started, 10)
+            self.assertIn(kind, ("stream", "rd"))
+        finally:
+            hang.set()
+
     def test_tap_clip_after_20s_when_nothing_can_play(self):
         self.worker = True
         start = self.now
