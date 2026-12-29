@@ -1,0 +1,14 @@
+[Unit]
+Description=Check every hour for Docker containers nobody uses
+
+[Timer]
+# Each run decides whether the past hour was idle for each container; twelve
+# idle hours in a row stop it. The reaper ignores a run under 50 minutes
+# after the last, so a late or early tick does not count twice.
+OnBootSec=15min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Unit=idle-container-reaper.service
+
+[Install]
+WantedBy=timers.target
