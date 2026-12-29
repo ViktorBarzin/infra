@@ -218,8 +218,8 @@ resource "kubernetes_config_map" "mailserver_config" {
         }
         # Follow the sender domain's own DMARC policy: mail failing DMARC for
         # a domain that publishes p=reject or p=quarantine (a forged
-        # @paypal.com) goes at least to Junk, instead of only scoring
-        # +5.5 / +1.5. least = true makes Junk a floor, not a cap: a forgery
+        # @paypal.com) goes at least to Junk, instead of only adding to the
+        # score. least = true makes Junk a floor, not a cap: a forgery
         # that also scores 11 or more is still rejected. The dmarc module's
         # own actions {} would cap it at Junk instead.
         DMARC_POLICY_TO_JUNK {
