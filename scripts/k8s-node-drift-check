@@ -112,9 +112,9 @@ while read -r line; do
   [ "${ch:-0}" -gt 0 ] && { DRIFTED_NODES=$((DRIFTED_NODES+1)); RECAP+="  $host: $ch task(s) would change"$'\n'; }
   [ "${un:-0}" -gt 0 ] && { UNREACHABLE_NODES=$((UNREACHABLE_NODES+1)); RECAP+="  $host: UNREACHABLE"$'\n'; }
   [ "${fa:-0}" -gt 0 ] && { FAILED_NODES=$((FAILED_NODES+1)); RECAP+="  $host: task FAILED"$'\n'; }
-done < <(sed -n '/PLAY RECAP/,$p' "$RECAP_FILE" | grep -E 'ok=[0-9]+')
+done < <(sed -n '/PLAY RECAP/,$p' "$RECAP_FILE" | grep -E '^[^[:space:]+-][^[:space:]]* +: ok=[0-9]+')
 
-RECAP_LINES=$(sed -n '/PLAY RECAP/,$p' "$RECAP_FILE" | grep -cE 'ok=[0-9]+')
+RECAP_LINES=$(sed -n '/PLAY RECAP/,$p' "$RECAP_FILE" | grep -cE '^[^[:space:]+-][^[:space:]]* +: ok=[0-9]+')
 if [ "$RECAP_LINES" -eq 0 ]; then
   log "ansible produced no PLAY RECAP (rc=$ANSIBLE_RC) — cannot judge drift"
   sed -n '$!{/./p}' "$RECAP_FILE" | tail -25

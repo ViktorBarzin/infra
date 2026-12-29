@@ -763,6 +763,50 @@
       notify: reload systemd
       tags: host-boot
 
+    # ---- root filesystem: fewer journal commits ---------------------------------
+    # pve/root sits on sdc with every VM. Its steady load is writes, 6-7 a
+    # second, and jbd2 commits were the largest share (47% of root's write
+    # bios in a 15-minute trace on 2026-12-27). The default commit=5 and
+    # promtail's positions fsync every 10 s set that cadence; promtail now
+    # syncs every 60 s (scripts/pve-promtail.yaml), so commit=60 lets ext4
+    # batch metadata. noatime stops reads from dirtying inodes. The minutely
+    # units log at notice only (their unit files), which keeps PID 1's
+    # Starting and Finished lines out of the journal on this disk. Estimate:
+    # 2-3 fewer writes a second (docs/research/2026-12-29-r730-host-io/host.md,
+    # cut 2). Cost: a crash loses up to 60 s of root metadata. pmxcfs and
+    # journald fsync their own data.
+    # Unlike the data volumes above, a remount of / is safe live: it restarts
+    # nothing and no client holds it. The second task remounts whenever the
+    # live options lack these, so it also corrects drift; in --check it only
+    # reports.
+    - name: Mount the root filesystem with noatime and a 60 s commit
+      ansible.posix.mount:
+        path: /
+        src: /dev/pve/root
+        fstype: ext4
+        opts: errors=remount-ro,noatime,commit=60
+        dump: "0"
+        passno: "1"
+        state: present
+      notify: reload systemd
+      tags: host-root
+
+    - name: Apply the root mount options live
+      ansible.builtin.shell: |
+        set -euo pipefail
+        opts=$(findmnt -no OPTIONS /)
+        case ",$opts," in *,noatime,*commit=60,*|*,commit=60,*noatime,*) exit 0 ;; esac
+        [ "$CHECK" = True ] || mount -o remount,noatime,commit=60 /
+        echo "remounted / (was $opts)"
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: pve_root_remount
+      changed_when: pve_root_remount.stdout | length > 0
+      tags: host-root
+
     # inotify on /srv/nfs and /srv/nfs-ssd, logging to /mnt/backup, for
     # offsite-sync-backup's change list. Started before its mounts, it would
     # watch the empty mount points and log to the root filesystem, and the

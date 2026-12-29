@@ -70,6 +70,19 @@ PLAY RECAP *********************************************************************
 10.0.10.10                 : ok=40   changed=1    unreachable=0    failed=1    skipped=3    rescued=0    ignored=0
 EOF
 printf 'ERROR! the playbook could not be read\n' > "$FAKE_STATE/norecap"
+# A --diff of a deployed file that itself quotes a recap (this script's own
+# test does), ahead of the real one. Seen on the first live run, 2026-12-29.
+cat > "$FAKE_STATE/quoted" <<'EOF2'
+TASK [Install the devvm drift check] ****
+--- before: /usr/local/bin/x
++++ after: /usr/local/bin/x
++echo "PLAY RECAP *****"
++10.0.10.10                 : ok=301  changed=0    unreachable=0    failed=0    skipped=40   rescued=0    ignored=0
+changed: [10.0.10.10]
+
+PLAY RECAP *********************************************************************
+10.0.10.10                 : ok=302  changed=1    unreachable=0    failed=0    skipped=40   rescued=0    ignored=0
+EOF2
 
 seed() {  # seed <dir> <version>
   mkdir -p "$1/playbooks" "$1/scripts" "$1/cli"
@@ -116,6 +129,11 @@ ok "drift: failed 0" test "$(metric devvm_drift_failed_tasks)" = 0
 ok "the log names a changed task" grep -q 'would change: Install the k8s node drift check$' <<<"$out"
 ok "the log names a changed loop task" grep -q 'would change: Install the hourly /tmp sweep units$' <<<"$out"
 no "an ok task is not named" grep -q 'Enable the hourly /tmp sweep' <<<"$out"
+
+# --- a recap quoted inside a --diff --------------------------------------------
+out="$(run quoted)"; rc=$?
+ok "a quoted recap is not read as the verdict" test "$(metric devvm_drift_changed_tasks)" = 1
+ok "and the run is drift" test "$rc" -eq 1
 
 # --- a task failed (the 2026-12-29 apt key expiry) ---------------------------
 out="$(run failed 2)"; rc=$?
