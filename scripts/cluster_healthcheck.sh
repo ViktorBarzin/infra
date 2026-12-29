@@ -3118,11 +3118,24 @@ if not status_view:
     print("ERROR:status view not found in dashboard-barzini")
     sys.exit(0)
 
+def walk_cards(node):
+    """Yield every card dict in document order, however deeply it is nested
+    (stacks, conditional cards, custom:button-card custom_fields)."""
+    if isinstance(node, list):
+        for item in node:
+            yield from walk_cards(item)
+    elif isinstance(node, dict):
+        if "type" in node:
+            yield node
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                yield from walk_cards(value)
+
 # Collect (section, primary, secondary, entity) per template card.
 cards = []
 for section in status_view.get("sections", []):
     section_title = "?"
-    for c in section.get("cards", []):
+    for c in walk_cards(section.get("cards", [])):
         if c.get("type") == "heading" and c.get("heading"):
             section_title = c["heading"]
         elif c.get("type") == "custom:mushroom-template-card":
@@ -3137,7 +3150,9 @@ for section in status_view.get("sections", []):
             })
 
 if not cards:
-    print("0:0:0:no cards")
+    # The view always holds status cards; finding none means this parser no
+    # longer matches the dashboard's layout, not that every device is fine.
+    print("ERROR:no mushroom-template status cards found in dashboard-barzini/status")
     sys.exit(0)
 
 # Bulk-render: concatenate all card templates with a separator. One POST
