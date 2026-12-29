@@ -11,7 +11,7 @@ The family opens two garage doors by hand on every arrival. Home Assistant Sofia
 
 Viktor switched off the whole garage automation at 22:30. The outer gate pulses only when cam 10 sees the car at the gate. It needs about 10 s to open, so at 22:09 the car waited.
 
-Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia. The admin dashboard "Гараж автоматично" (`/garage-auto`) has these steps, the switches, live status, the last events and the cameras.
+Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia. The "Гараж автоматично" tab of the Сигурност dashboard (`/alarmena-s-ma/garage-auto`, shown only to Viktor and Emil) has these steps, the switches, live status, the last events and the cameras.
 
 | Step | Where |
 |---|---|

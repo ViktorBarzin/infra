@@ -259,6 +259,13 @@ ssh vbarzin@ha-sofia.viktorbarzin.lan "cat /config/configuration.yaml"
 - **Location**: Sofia, Bulgaria (Вермонт / Vermont neighborhood)
 - **4 tracked people**: Viktor Barzin, Emil Barzin, Valia Barzina, MQTT
 
+### Dashboards and sidebar
+The sidebar is shared by the whole family, so keep it short.
+- **Default page for everyone** is Начало (`dashboard-barzini`), set in the system frontend data (`frontend/set_system_data` key `core`, `default_panel`). It replaces HA's built-in Home. Keep the url_path: cluster health check 45 reads its `status` view.
+- **Experiments go in Тестове** (`testove-i-probi`, visible to everyone): add a tab (view) per experiment, delete it when done, or promote it to its own dashboard only with Viktor's OK. Never create a new sidebar dashboard to try something; use a tab here or a hidden draft dashboard (`show_in_sidebar: false`), and delete the draft afterwards.
+- **A new sidebar dashboard needs Viktor's OK.** Prefer a new tab on the topic dashboard. Admin-only tabs use the view's `visible: [{user: <id>}]` list. For example, Сигурност's `garage-auto` tab is limited to Viktor and Emil.
+- **Hidden for everyone** with `frontend/update_panel {url_path, show_in_sidebar: false}`, stored in `.storage/frontend_panels`: Energy (Енергия и захранване is the energy page; the built-in one cannot hold custom cards), Activity, History, Media, Calendar, ESPHome Builder, Studio Code Server, Version Control. They still open by URL and from Settings. Do not remove their integrations, because history-graph cards need `history`.
+
 ### Key Systems
 
 #### 1. Heating & Gas Boiler (EMS-ESP)
