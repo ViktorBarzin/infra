@@ -297,6 +297,27 @@ resource "kubernetes_config_map" "mailserver_config" {
     extended_spam_headers = true;
     use = ["authentication-results"];
     EOF
+    # Follow the sender domain's own DMARC policy: mail that fails DMARC for
+    # a domain publishing p=reject or p=quarantine (a forged @paypal.com)
+    # goes to Junk instead of only scoring +2.0 / +1.5. Junk, not reject,
+    # because forwarders can break DKIM on real mail. override.d replaces
+    # the whole module section, so the reporting block repeats what DMS
+    # writes to local.d/dmarc.conf for RSPAMD_DMARC_REPORTS.
+    "dmarc.conf" = <<-EOF
+    actions {
+      reject = "add header";
+      quarantine = "add header";
+      softfail = "no action";
+    }
+    reporting {
+      enabled = true;
+      email = "postmaster@viktorbarzin.me";
+      domain = "viktorbarzin.me";
+      org_name = "viktorbarzin.me";
+      smtp = "127.0.0.1";
+      smtp_port = 10026;
+    }
+    EOF
     "brand_names.map"     = file("${path.module}/extra/rspamd/brand_names.map")
     "brand_domains.map"   = file("${path.module}/extra/rspamd/brand_domains.map")
     # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
@@ -785,7 +806,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           dynamic "volume_mount" {
-            for_each = ["multimap.conf", "composites.conf", "settings.conf", "milter_headers.conf", "brand_names.map", "brand_domains.map"]
+            for_each = ["multimap.conf", "composites.conf", "settings.conf", "milter_headers.conf", "dmarc.conf", "brand_names.map", "brand_domains.map"]
             content {
               name       = "config"
               mount_path = "/tmp/docker-mailserver/rspamd/override.d/${volume_mount.value}"
