@@ -31,11 +31,24 @@ of it, and cut the writes instead (2026-12-12):
 - **The Paradox add-on logs at INFO, not DEBUG** (`LOGGING_LEVEL_CONSOLE`
   20). At DEBUG it logged 28,000 lines an hour, 83% of the journal, which
   journald turned into about 10.8 GB a day.
-- **The recorder saves every 120 s** (`commit_interval`, was 30) and no
-  longer records `sensor.shelly_p2s_printer_p2s_printer_current` (20,000
-  rows a day; the printer's power stays). A crash loses up to 2 minutes of
-  history. The settings are in `configuration.yaml`, in the
-  `ha-sofia-config` repo.
+- **The recorder saves every 300 s** (`commit_interval`; 30 until
+  2026-12-12, then 120 until 2026-12-29). Almost all of HA's disk writes
+  are the recorder rewriting the index pages of every entity that changed
+  since the last save: about 1,000 pages per save. A longer interval means
+  fewer rewrites. The 5-minute statistics run forces an extra save, so the
+  database saves every 2.5 minutes in practice. A crash loses up to 5
+  minutes of history.
+- **The recorder skips noise that nothing reads**:
+  `sensor.shelly_p2s_printer_p2s_printer_current` (20,000 rows a day; the
+  printer's power stays), the two alarm-panel clock sensors, and the
+  `hikvision_next_event` events (Вълчедръм camera 02 reports motion every
+  2 s in daylight; automations still get the live events).
+- **The Tuya thermostat sync automations** (`packages/tuya_extras.yaml`)
+  set a helper only when its value differs from the thermostat. Before
+  2026-12-29 they re-set every value every minute, which wrote 34,000
+  `call_service` events a day.
+- The recorder and package settings live in `ha-sofia-config`, which the
+  Version Control add-on commits automatically.
 - **Backups skip the local disk** (below).
 - **The journal is in RAM and goes to Loki** as
   `{job="systemd-journal", host="ha-sofia"}`, through the same
