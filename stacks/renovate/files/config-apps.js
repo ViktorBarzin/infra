@@ -66,6 +66,12 @@ module.exports = {
     { repository: 'viktor/Website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/wifi', baseBranchPatterns: ['master'] },
     { repository: 'viktor/x402-gateway', baseBranchPatterns: ['master'] },
+    // The gha-runner pipeline: its own renovate.json limits Renovate to the
+    // digest pin of ghcr.io/viktorbarzin/gha-runner:latest in
+    // .woodpecker/gha-runner.yml, which infra's images/gha-runner build moves
+    // (2026-12-29). Pinned, the step gets IfNotPresent and each node pulls a
+    // build once; on :latest with pull: true it pulled at every run.
+    { repository: 'viktor/gha-runner', baseBranchPatterns: ['master'] },
     // Last: repos with long-running work in progress on 2026-12-08, so their
     // first Renovate commit comes after the rest.
     { repository: 'viktor/chesscom-streak', baseBranchPatterns: ['master'] },
