@@ -37,7 +37,7 @@ locals {
   vm_id    = 301
   pve_host = "192.168.1.127"
   # A FAT image of the answer-file stick, in the iso store under an .iso name.
-  unattend = "windows-server-eval-unattend.iso"
+  unattend = "winsrv-unattend.iso"
   # Bump to rebuild the unattend ISO after the password in Vault changes.
   # The state holds no hash of the password, so it cannot see the change.
   unattend_secrets_version = 1
