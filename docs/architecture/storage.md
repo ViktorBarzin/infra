@@ -21,17 +21,15 @@ Three NFS StorageClasses exist, all served by the nfs-csi driver and all `reclai
 
 - **`nfs-pve`** — the Proxmox host at `192.168.1.127`. Use this for new volumes.
 - **`nfs-synology`** — the Synology NAS at `192.168.1.13`.
-- **`nfs-truenas`** — the historical name, also pointing at the Proxmox host. TrueNAS was decommissioned on 2026-04-13, so this name no longer describes where the data is.
+- **`nfs-truenas`** — the historical name, also pointing at the Proxmox host. TrueNAS was decommissioned on 2026-04-13. No PV or PVC uses it since 2026-12-29; it stays only as the `nfs_volume` module's default.
 
 `nfs-pve` and `nfs-synology` were added on 2026-08-31 so a volume's class says which server holds it. Both names work, and volumes move across one stack at a time rather than in a single pass: a PVC's `storageClassName` is immutable, so terraform destroys and recreates the PVC to change it.
 
-Counts on 2026-09-03: **67** on `nfs-pve`, **8** on `nfs-truenas`, 1 on `nfs-synology`. They were 15 / 59 / 1 two days earlier, so the bulk moved on 2026-09-02 and 09-03. Any number written here goes stale while the migration runs, so read it live rather than trusting the line:
+Since 2026-12-29 every NFS volume on the Proxmox host is on `nfs-pve`; the last 8 claims (dbaas MySQL and Postgres backups, headscale data, the four Immich Postgres dump, WAL, base and Synology-copy volumes, vault backup) moved that night. Read the live split with:
 
 ```bash
 kubectl get pv -o jsonpath='{range .items[*]}{.spec.storageClassName}{"\n"}{end}' | sort | uniq -c
 ```
-
-The six still on `nfs-truenas` are `dbaas/dbaas-mysql-backup-host`, `dbaas/dbaas-postgresql-backup-host`, `headscale/headscale-data-host`, `immich/immich-postgresql-data-host`, `vault/vault-backup-host`, and one unbound 2Gi PV with no `claimRef`. Two of those stacks are Tier 0 (`dbaas`, `vault`), where the destroy-recreate costs a database or Vault restart, so they are worth scheduling rather than sweeping up with the rest. Tracked as `code-yizt`.
 
 Moving a volume copies no data — the PV keeps its `volumeHandle`, server and share. Two things stall the apply if unhandled, both documented in `modules/kubernetes/nfs_volume/main.tf`: the Retain PV keeps the deleted claim's `claimRef` so the new PVC cannot bind until it is cleared, and a Succeeded CronJob pod still holds `kubernetes.io/pvc-protection` so the old PVC stays in `Terminating`.
 
@@ -146,7 +144,7 @@ graph TB
 | nfs-csi | Helm chart | Namespace: nfs-csi | NFS CSI driver |
 | StorageClass `nfs-pve` | RWX, soft mount | Cluster-wide | Proxmox host at 192.168.1.127. **Use this for new volumes.** Added 2026-08-31; 67 PVs on 2026-09-03. |
 | StorageClass `nfs-synology` | RWX, soft mount | Cluster-wide | Synology NAS at 192.168.1.13. Added 2026-08-31; 1 PV on 2026-09-03. |
-| StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. 8 PVs on 2026-09-03, down from 59 on 09-01, migrating to `nfs-pve` per stack. (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
+| StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. No volume uses it since 2026-12-29 (59 on 2026-09-01). (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
 | StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
 | openebs-hostpath | Helm chart `localpv-provisioner` 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes, unprivileged, analytics off | Namespace: openebs-hostpath, `stacks/openebs-hostpath` | Makes and deletes `ci-scratch` folders in its own container, so no helper pod starts; local-path starts two per claim. The pod mounts only `/opt/ci-scratch` from the node, at `/host/opt/ci-scratch`: the chart mounts the whole `/`, and a post-renderer (`stacks/openebs-hostpath/files/postrender.sh`) narrows it. The same post-renderer adds `--logtostderr=true`, so klog does not also write and fsync a log file on the CI node's HDD every 5 s. |
