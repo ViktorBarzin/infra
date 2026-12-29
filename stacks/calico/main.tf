@@ -369,6 +369,21 @@ resource "kubectl_manifest" "installation_dual_stack" {
       # mounted a csi.tigera.io volume, no FelixConfiguration set
       # policySyncPathPrefix, and the ApplicationLayer CRD was not installed.
       kubeletVolumePluginPath = "None"
+      # A CPU request for calico-node. The operator renders the container with
+      # no resources, so its cgroup gets the minimum CPU weight, and on a
+      # saturated node Felix starves: on 2026-12-29 chess-coach-engine (~6
+      # cores on a 1-CPU request) filled k8s-node5, Felix's dataplane loop
+      # took up to 2m25s, its health probe timed out and calico-node went
+      # not Ready (CalicoNodeNotReady). 250m covers its normal use: over 14
+      # days the per-pod p99 was 0.10-0.27 cores and the peak 0.37. No limit
+      # (cluster-wide no-CPU-limits rule, docs/agents/resources.md). Changing
+      # this rolls calico-node, one node at a time.
+      calicoNodeDaemonSet = {
+        spec = { template = { spec = { containers = [{
+          name      = "calico-node"
+          resources = { requests = { cpu = "250m" } }
+        }] } } }
+      }
     }
   })
 }
