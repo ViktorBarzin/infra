@@ -1896,19 +1896,33 @@ class AdoptionTests(Base):
         self.assertIsNone(copy["infohash"])
         self.assertNotIn(meta, [f.get("hashes") for p, f in self.web.qb.calls if p == "/torrents/setShareLimits"])
 
-    def test_adopt_existing_files_a_wrong_hash_from_before_is_cleared_on_start(self):
-        # Rows adopted with another title's torrent hash (the bug above) are repaired.
+    def test_adopt_existing_files_deleting_a_hashless_copy_spares_a_torrent_still_fetching_its_metadata(self):
+        # delete_server falls back to the listing for a copy without a hash; content_path "" matched every file.
         self.put(1)
+        self.web.qb.torrents.pop(f"{1:040x}")  # the file's own torrent is gone from qBittorrent
+        self.saves.run_cycle()
+        meta = "e" * 40
+        self.web.qb.torrents[meta] = self.web.qb.torrent(meta, "stremio", "/downloads/stremio/tt1277953", "", [])
+        (copy,) = self.saves.q("SELECT * FROM copies")
+        self.assertIsNone(copy["infohash"])
+        self.assertTrue(self.saves.delete_server(copy, "test"))
+        self.assertIn(meta, self.web.qb.torrents)
+        self.assertNotIn("/torrents/delete", [p for p, _ in self.web.qb.calls])
+
+    def test_adopt_existing_files_a_wrong_hash_from_before_is_cleared(self):
+        # Rows adopted with the hash of a torrent still fetching metadata (the bug above) are repaired.
+        self.put(1)
+        self.web.qb.torrents[f"{1:040x}"]["category"] = "alabala"
         self.saves.run_cycle()
         wrong = "e" * 40
+        self.web.qb.torrents[wrong] = self.web.qb.torrent(wrong, "stremio", "/downloads/stremio/tt1277953", "", [])
         self.saves.x("UPDATE copies SET infohash=?, release_key=?", (wrong, wrong))
         self.saves.x(
             "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, size, progress, created_at, progress_at) "
             "VALUES ('tt1277953', 'server', 'downloading', 'original', 'Madagascar', ?, ?, 'magnet:?xt=urn:btih:' || ?, 1, 0, 0, 0)",
             (wrong, wrong, wrong),
         )
-        self.saves.close()
-        self.saves = self.make()
+        self.saves.run_cycle()
         adopted = self.saves.one("SELECT * FROM copies WHERE video_id LIKE ?", (UNDERCOVER + "%",))
         self.assertIsNone(adopted["infohash"])
         self.assertTrue(adopted["release_key"].startswith("file:"))

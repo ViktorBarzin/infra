@@ -828,6 +828,16 @@ def seeded_enough(torrent: dict) -> bool:
     return float(torrent.get("ratio") or 0) >= 1 or int(torrent.get("seeding_time") or 0) >= PRIVATE_SEED_MINUTES * 60
 
 
+def holding_torrent(torrents: list[dict], full: str) -> dict | None:
+    """The torrent whose content is the file at qBittorrent path full, or its folder.
+    A torrent still fetching its metadata has content_path "": it holds no file yet."""
+    return next(
+        (t for t in torrents
+         if t.get("content_path") and (full == t["content_path"] or full.startswith(str(t["content_path"]) + "/"))),
+        None,
+    )
+
+
 class Prowlarr:
     """Prowlarr's API, for the sources in PROWLARR_SOURCES. A result's download
     URL carries Prowlarr's API key: the database keeps it without (bare_url),
@@ -917,7 +927,6 @@ class Saves:
         ):
             if column not in have:
                 self.db.execute(f"ALTER TABLE copies ADD COLUMN {column} {decl}")
-        self.repair_adopted_hashes()
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self._cycle_due = False
@@ -1606,6 +1615,7 @@ class Saves:
             return
         known = {f"{r['video_id'].split(':')[0]}/{r['path']}" for r in self.q("SELECT video_id, path FROM copies WHERE place='server' AND path IS NOT NULL")}
         busy = {r["video_id"] for r in self.q("SELECT video_id FROM copies WHERE place='server' AND status='downloading'")}
+        self.check_adopted_hashes()
         torrents: list[dict] | None = None
         for imdb in sorted(os.listdir(self.root)):
             for rel in videos(self.root, imdb):
@@ -1622,12 +1632,8 @@ class Saves:
                         self.log(f"qBittorrent listing failed, adopting without hashes: {e}")
                         torrents = []
                 full = f"{QB_ROOT}/{imdb}/{rel}"
-                # A torrent still fetching its metadata has content_path "": it holds no file yet.
-                infohash = next(
-                    (t.get("infohash_v1") or t.get("hash") for t in torrents
-                     if t.get("content_path") and (full == t["content_path"] or full.startswith(str(t["content_path"]) + "/"))),
-                    None,
-                )
+                held = holding_torrent(torrents, full)
+                infohash = (held.get("infohash_v1") or held.get("hash")) if held else None
                 path = os.path.join(self.root, imdb, rel)
                 st = os.stat(path)
                 self.x(
@@ -1642,22 +1648,33 @@ class Saves:
                         self.log(f"could not set ratio 1 on {imdb}/{rel}: {e}")
                 self.log(f"adopted {imdb}/{rel}")
 
-    def repair_adopted_hashes(self) -> None:
-        """Until 2026-12-29 adoption gave files the hash of any torrent still fetching
-        its metadata (content_path ""). A torrent's files sit in one title's folder, so
-        an adopted copy (no magnet, .torrent or link of its own) sharing its hash with
-        another title's copy has the wrong one: it becomes a plain file copy."""
-        rows = self.db.execute(
-            "SELECT a.id, a.video_id, a.path FROM copies a WHERE a.place='server' AND a.infohash IS NOT NULL "
-            "AND a.magnet IS NULL AND a.torrent IS NULL AND a.link IS NULL AND EXISTS (SELECT 1 FROM copies b "
-            "WHERE b.infohash=a.infohash AND b.id!=a.id AND substr(b.video_id, 1, instr(b.video_id || ':', ':') - 1) "
-            "!= substr(a.video_id, 1, instr(a.video_id || ':', ':') - 1))"
-        ).fetchall()
+    def check_adopted_hashes(self) -> None:
+        """An adopted copy's hash must name the torrent that holds its file. Until
+        2026-12-29 adoption gave files the hash of any torrent still fetching its
+        metadata (content_path ""): a hash whose torrent in our category does not
+        hold the file is cleared, and the copy becomes a plain file copy. A hash not
+        in our listing (another category's torrent) is left alone."""
+        rows = self.q("SELECT * FROM copies WHERE place='server' AND status!='deleted' AND infohash IS NOT NULL "
+                      "AND magnet IS NULL AND torrent IS NULL AND link IS NULL AND path IS NOT NULL")
+        if not rows:
+            return
+        try:
+            listing = self.qb.listing()
+        except (OSError, ValueError, ServiceError) as e:
+            self.log(f"qBittorrent listing failed, adopted hashes not checked: {e}")
+            return
+        content = {}
+        for t in listing:
+            for h in {t.get("hash"), t.get("infohash_v1")} - {None}:
+                content[str(h)] = str(t.get("content_path") or "")
         for r in rows:
+            cp = content.get(r["infohash"])
             imdb = r["video_id"].split(":")[0]
-            self.db.execute("UPDATE copies SET infohash=NULL, release_key=? WHERE id=?", (f"file:{imdb}/{r['path']}", r["id"]))
-        if rows:
-            self.log(f"cleared another title's torrent hash from {len(rows)} adopted copies")
+            full = f"{QB_ROOT}/{imdb}/{r['path']}"
+            if cp is None or (cp and (full == cp or full.startswith(cp + "/"))):
+                continue
+            self.x("UPDATE copies SET infohash=NULL, release_key=? WHERE id=?", (f"file:{imdb}/{r['path']}", r["id"]))
+            self.log(f"cleared torrent {r['infohash'][:8]} from adopted copy {r['id']} {r['video_id']}: that torrent does not hold {r['path']}")
 
     def apply_seeds(self, now: float) -> None:
         """One-time follows from the Terraform (SEED_FOLLOWS), each applied once."""
@@ -2175,11 +2192,7 @@ class Saves:
         imdb = copy["video_id"].split(":")[0]
         torrent = self.qb.find(copy["infohash"]) if copy["infohash"] else None
         if torrent is None and copy["path"]:
-            full = f"{QB_ROOT}/{imdb}/{copy['path']}"
-            torrent = next(
-                (t for t in self.qb.listing() if full == t.get("content_path") or full.startswith(str(t.get("content_path")) + "/")),
-                None,
-            )
+            torrent = holding_torrent(self.qb.listing(), f"{QB_ROOT}/{imdb}/{copy['path']}")
         if torrent is None:
             self.log(f"{imdb}/{copy['path']} is not in qBittorrent; its file stays on the share")
         elif torrent.get("category") != QB_CATEGORY:
