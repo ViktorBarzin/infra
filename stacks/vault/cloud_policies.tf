@@ -35,16 +35,20 @@
 #                               by the reconciler, filled through Cloud's API)
 #                               or a Postgres Service's credentials.
 #   secret/cloud/<namespace>/_cloud/...
-#                               Cloud's own entries for the Project: the
-#                               registry pull token and each private App's
-#                               oauth2-proxy secrets (a copy of the shared
-#                               client secret and the App's own cookie secret).
+#                               Cloud's own entries for the Project:
+#                               _cloud/registry (the pull token),
+#                               _cloud/oauth2-proxy/<app> (the App's cookie
+#                               secret, made by Cloud's modules/app),
+#                               _cloud/sign-in-<app> (cloud spec 002),
+#                               _cloud/bucket-<service> (cloud B26) and
+#                               _cloud/grants-<service> (cloud spec 001).
 #                               A Service name starts with a letter, so it
-#                               never collides. A Bucket Service's key is
-#                               _cloud/bucket-<service> (cloud B26): written
-#                               by the reconciler, read by the Project's
+#                               never collides. A Bucket's key is written by
+#                               the reconciler, read by the Project's
 #                               SecretStore and by Cloud's console (policy
-#                               cloud-console-buckets below).
+#                               cloud-console-buckets below). The paths
+#                               below already cross '/', so the
+#                               oauth2-proxy/ folder needs no policy change.
 #   secret/cloud/garage         written by Terraform (stacks/garage): Garage's
 #                               admin token, which only Cloud's reconciler
 #                               gets, through ExternalSecret

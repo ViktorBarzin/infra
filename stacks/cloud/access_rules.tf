@@ -180,7 +180,11 @@
 #     is free, the upstreams are the App's own Services, and the list strips
 #     at least the homelab's cookies. Or it is the fixed page of a suspended
 #     App or an App in maintenance (cloud_caddyfile_page): every request
-#     answers 503 with that page, and nothing is proxied.
+#     answers 503 with that page, and nothing is proxied. Or it is the
+#     pass-through file of an App that signs people in itself, which is
+#     admitted only on a ConfigMap labelled cloud.viktorbarzin.me/sign-in
+#     app or oidc (local.cloud_sign_in_mode); Kyverno's cloud-edge-sign-in
+#     then needs the App's Deployment to carry the same label.
 #   cloud-managed-secretstore  a SecretStore is the in-cluster Vault, KV v2 at
 #     secret/, Kubernetes auth role cloud-project as service account
 #     cloud-secrets, and nothing else. Any other provider would let the ESO
@@ -216,6 +220,30 @@
 # connects. Cloud's edge.test.ts runs the
 # Caddyfile in the pinned image against a stand-in oauth2-proxy; M4's live
 # cookie test checks it end to end.
+#
+# App sign-in (the cloud repo's spec 002-app-sign-in). Each App that is not
+# internal gets its own public Authentik client, cloud-app-<app>-<6 hex>,
+# which Cloud's reconciler makes (stacks/authentik cloud-reconciler.tf). The
+# App's signIn picks who uses it: edge (the default) keeps the oauth2-proxy,
+# now on the App's own client and gated by its groups; app and oidc run no
+# oauth2-proxy, and the edge passes every request to the App, which signs
+# people in itself. Either way the edge still deletes forged identity
+# headers and strips the homelab's cookies. App, oauth2-proxy, migrate and
+# one-off job pods reach Authentik at its own in-cluster address
+# (local.cloud_authentik_sign_in, a TLS terminator that serves only
+# authentik.viktorbarzin.me) through one hostAliases entry, never through
+# Traefik, whose address stays denied. Expand and contract: until Cloud's
+# release has moved every App to its own client, the policies admit both
+# today's oauth2-proxy on the shared cloud-apps client and the new shape,
+# and the egress floor keeps the oauth2-proxy's Allow to the Authentik
+# server on 9000. The contract step a week after the release drops the old
+# oauth2-proxy shape and the 9000 rule (the cloud repo's
+# docs/build/sign-in-infra.md). The edge's Caddyfile of signIn edge is the
+# same bytes as before, so its variants stay; signIn app and oidc add the
+# pass-through variant. That file asks nobody who is signed in, so it is
+# bound to the mode the render gives the App (local.cloud_sign_in_mode): the
+# ConfigMap's label, the App pods' label and their sign-in wiring must agree,
+# or admission refuses the edge.
 #
 # Network. Calico tier "cloud" (main.tf) sits before the default tier and
 # holds two infra-owned GlobalNetworkPolicies for every managed namespace,
@@ -375,7 +403,10 @@ locals {
   # Most strip or add headers, compress, redirect or retry; crowdsec is a
   # plugin that asks CrowdSec's AppSec about the request, and rate-limit is a
   # chain of real-ip and rate-limit-per-client. Both are allowed on purpose.
-  # Cloud names retry and rate-limit on public Apps (PUBLIC_MIDDLEWARES).
+  # Cloud names retry and rate-limit (PUBLIC_MIDDLEWARES) on every App that
+  # is not internal, private ones too since its spec 002-app-sign-in (BD11:
+  # a private App's own sign-in pages sit behind the rate limit). The rule
+  # below does not tell public from private, so it admits both.
   cloud_ingress_shared_middlewares = [
     "traefik-strip-client-identity@kubernetescrd",
     "traefik-strip-auth-headers@kubernetescrd",
@@ -672,8 +703,83 @@ locals {
   }
 
   # The shared Authentik client (stacks/authentik cloud-apps.tf, the same
-  # literal there). Pinned so an oauth2-proxy pod signs in only through it.
+  # literal there). Pinned so an oauth2-proxy pod of today's shape signs in
+  # only through it. It goes with the contract step of the cloud repo's spec
+  # 002-app-sign-in, once no App runs on it.
   cloud_apps_client_id = "cloud-apps"
+
+  # Authentik's own in-cluster address (the cloud repo's spec 002-app-sign-in,
+  # infra item 6, build decision BD2): Service authentik-sign-in in namespace
+  # authentik, a TLS terminator that serves only authentik.viktorbarzin.me
+  # with the public certificate (stacks/authentik
+  # modules/authentik/sign-in-address.tf, the same literals there;
+  # tests/cloud-access.test.sh compares them). Its cluster IP is pinned
+  # there, so every pod's hostAliases entry stays right.
+  #   address       the Service's cluster IP: the one hostAliases entry an
+  #                 App, oauth2-proxy, migrate or one-off job pod may carry
+  #                 maps the host to it (cloud_pod_rules), and the
+  #                 reconciler renders it (AUTHENTIK_ADDRESS, deploy_rules.tf)
+  #   pod_selector  the terminator's pods and port, which Calico sees: it
+  #   port          checks egress after kube-proxy rewrote the cluster IP to
+  #                 a pod address and the target port. The egress floor
+  #                 passes them, and Cloud's Project policy allows them for
+  #                 those four components only (AUTHENTIK_SIGN_IN_*).
+  # Traefik's address stays denied: Calico matches addresses, not host
+  # names, so a rule for Traefik on 443 would open every LAN-only route.
+  cloud_authentik_sign_in = {
+    host         = "authentik.viktorbarzin.me"
+    address      = "10.101.169.237"
+    namespace    = "authentik"
+    pod_selector = "app.kubernetes.io/name == 'authentik-sign-in' && app.kubernetes.io/component == 'sign-in-address'"
+    port         = 8443
+    # The pods that sign people in or redeem codes: an App's own code (its
+    # pods, its migrations and one-off jobs run the App's image with its
+    # sign-in env) and the oauth2-proxy. Workers, crons, edges and
+    # toolboxes do not.
+    components = ["app", "oauth2-proxy", "migrate", "job"]
+  }
+  cloud_sign_in_url = "https://${local.cloud_authentik_sign_in.host}"
+  # Each App's own client id and application slug (the cloud repo's
+  # src/lib/sign-in.ts, SIGN_IN_SLUG_PREFIX and slugFor):
+  # cloud-app-<app>-<6 hex>, the slug equal to the client id.
+  cloud_app_client_prefix = "cloud-app-"
+
+  # Who signs people in to an App (the cloud repo's spec 002-app-sign-in,
+  # its signIn): Cloud's modules/app puts it as label
+  # cloud.viktorbarzin.me/sign-in on the edge ConfigMap edge-<app> and on
+  # the App's pod template. edge keeps the oauth2-proxy gate; with app or
+  # oidc (self) the App's own code signs people in and its edge passes every
+  # request through (cloud_caddyfile_passthrough). The label binds that
+  # Caddyfile to the mode, so admission learns it from the render and not
+  # only from the reconciler's word:
+  #   cloud-managed-edge-config  the pass-through Caddyfile only on a
+  #     ConfigMap labelled app or oidc, and a so-labelled ConfigMap holds
+  #     only that Caddyfile or a page;
+  #   cloud_pod_rules  an App pod labelled app reads Secret
+  #     sign-in-<its App> and the discovery URL of its own client, one
+  #     labelled oidc gets its own client's issuer and the public client's
+  #     secret, and an oauth2-proxy pod is never labelled app or oidc;
+  #   cloud-edge-sign-in (Kyverno, cloud_edge_sign_in_guard below)  a
+  #     ConfigMap labelled app or oidc is admitted only while Deployment
+  #     app-<app> in its namespace carries the same label on its pod
+  #     template, so an App whose pods run on the edge's sign-in never gets
+  #     a pass-through edge.
+  # A Caddyfile with no label is today's (before Cloud's release), always
+  # the oauth2-proxy shape.
+  cloud_sign_in_mode = {
+    label          = "cloud.viktorbarzin.me/sign-in"
+    modes          = ["edge", "app", "oidc"]
+    self           = ["app", "oidc"]
+    secret_prefix  = "sign-in-"
+    discovery_env  = "OIDC_DISCOVERY_URL"
+    discovery_path = ".well-known/openid-configuration"
+    # The public client's placeholder secret (PKCE), oidc's third env value.
+    public_secret = "public"
+  }
+  # CEL: the regex prefix of the pod's own App's issuer,
+  # https://authentik.viktorbarzin.me/application/o/cloud-app-<app>-<6 hex>/
+  # (needs variables.service).
+  cloud_sign_in_issuer_re = "'^${replace(local.cloud_oauth2_proxy_app_client.issuer_base, ".", "[.]")}${local.cloud_app_client_prefix}' + variables.service + '-[0-9a-f]{6}/'"
 
   # The oauth2-proxy, as Cloud renders it for every App (app-kit K1): it
   # proxies nothing (upstream static://202) and answers the edge's
@@ -749,6 +855,86 @@ locals {
   cloud_oauth2_proxy_fixed          = [for a in concat(local.cloud_oauth2_proxy_head, local.cloud_oauth2_proxy_tail) : a if !startswith(a, local.cloud_oauth2_proxy_redirect_flag) && !startswith(a, local.cloud_oauth2_proxy_whitelist_flag)]
   # The most --whitelist-domain flags one oauth2-proxy may carry.
   cloud_oauth2_proxy_max_hosts = 32
+
+  # The oauth2-proxy on the App's own client (the cloud repo's spec
+  # 002-app-sign-in, modules/app/auth.tf, byte for byte), admitted beside
+  # the shape above until the contract step. What changes:
+  #   --client-id=cloud-app-<its App>-<6 hex>, the App's own public client;
+  #     the issuer and JWKS URLs name the same slug, on Authentik's public
+  #     host, which the pod reaches at local.cloud_authentik_sign_in;
+  #   --client-secret=public, the fixed placeholder of a public client:
+  #     Authentik checks no secret, PKCE (S256) binds the code, and the
+  #     client's one redirect URI binds it to the App;
+  #   --email-domain=* always, with --oidc-groups-claim=groups and zero to
+  #     cloud_oauth2_proxy_max_groups --allowed-group flags (the App's Users,
+  #     Admins and Agents groups and the groups its Project File admits; a
+  #     public App has none), so the groups are the gate and no emails file
+  #     is mounted (the mount rule below admits none with --email-domain=*);
+  #     oauth2-proxy starts only with an email domain or an emails file;
+  #   --scope adds offline_access and --cookie-refresh=15m renews the
+  #     session from the refresh token, so a person removed from the groups
+  #     loses access within 15 minutes;
+  #   --skip-jwt-bearer-tokens=true lets an agent's bearer token for this
+  #     client through the same gate. The issuer is the App's own, so a
+  #     token for another client fails the audience check; no
+  #     --extra-jwt-issuers is admitted.
+  # The redirect and --whitelist-domain flags are the shape above's.
+  cloud_oauth2_proxy_app_client = {
+    client_flag  = "--client-id="
+    client_issue = "--oidc-issuer-url="
+    client_keys  = "--oidc-jwks-url="
+    issuer_base  = "${local.cloud_sign_in_url}/application/o/"
+    group_flag   = "--allowed-group="
+    # The App's three groups and at most 20 admitted ones (the cloud repo's
+    # MAX_GROUPS), each at most 150 characters (MAX_GROUP_NAME; the App's
+    # own names are shorter).
+    max_groups     = 23
+    max_group_name = 150
+    fixed = concat([
+      "--provider=oidc",
+      "--client-secret=public",
+      "--skip-oidc-discovery=true",
+      "--login-url=${local.cloud_sign_in_url}/application/o/authorize/",
+      "--redeem-url=${local.cloud_sign_in_url}/application/o/token/",
+      "--profile-url=${local.cloud_sign_in_url}/application/o/userinfo/",
+      "--scope=openid profile email offline_access",
+      "--code-challenge-method=S256",
+      local.cloud_oauth2_proxy_any_email,
+      "--oidc-groups-claim=groups",
+      "--skip-jwt-bearer-tokens=true",
+      ], [for a in local.cloud_oauth2_proxy_tail : a if !startswith(a, local.cloud_oauth2_proxy_whitelist_flag)], [
+      "--cookie-refresh=15m",
+    ])
+  }
+  # The args checks of both shapes, as CEL over one container c (used in
+  # cloud_pod_rules). The client id's prefix for the pod's App, and a flag
+  # the App's own: --whitelist-domain for its host or a custom zone host.
+  cloud_oauth2_proxy_client_prefix = "'${local.cloud_oauth2_proxy_app_client.client_flag}${local.cloud_app_client_prefix}' + variables.service + '-'"
+  cloud_oauth2_proxy_whitelist_ok  = "(a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}') && (a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)}) == variables.service + '.viktorbarzin.me' || ${replace(local.cloud_zone_host_ok, "@H", "a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)})")}))"
+  cloud_oauth2_proxy_redirect_ok   = "a in ${jsonencode(local.cloud_oauth2_proxy_redirects)}.map(f, f.replace('@APP@', variables.service))"
+  # Today's shape, on cloud-apps.
+  cloud_oauth2_proxy_shared_args = join(" && ", [
+    "size(c.args) <= ${length(local.cloud_oauth2_proxy_fixed) + 2 + local.cloud_oauth2_proxy_max_hosts}",
+    "${jsonencode(local.cloud_oauth2_proxy_fixed)}.all(f, c.args.exists_one(a, a == f.replace('@APP@', variables.service)))",
+    "c.args.exists_one(a, a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])})",
+    "c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_redirect_flag}'))",
+    "c.args.exists(a, a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}'))",
+    "c.args.all(a, a in ${jsonencode(local.cloud_oauth2_proxy_fixed)}.map(f, f.replace('@APP@', variables.service)) || a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])} || ${local.cloud_oauth2_proxy_redirect_ok} || ${local.cloud_oauth2_proxy_whitelist_ok})",
+  ])
+  # The App's own client. One --client-id, one issuer and one JWKS URL, each
+  # once and each naming the same cloud-app-<its App>-<6 hex>.
+  cloud_oauth2_proxy_app_client_args = join(" && ", [
+    "size(c.args) <= ${length(local.cloud_oauth2_proxy_app_client.fixed) + 4 + local.cloud_oauth2_proxy_max_hosts + local.cloud_oauth2_proxy_app_client.max_groups}",
+    "${jsonencode(local.cloud_oauth2_proxy_app_client.fixed)}.all(f, c.args.exists_one(a, a == f))",
+    "c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_app_client.client_flag}'))",
+    "c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_app_client.client_issue}'))",
+    "c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_app_client.client_keys}'))",
+    "c.args.exists(a, a.startsWith(${local.cloud_oauth2_proxy_client_prefix}) && size(a) == size(${local.cloud_oauth2_proxy_client_prefix}) + 6 && a.substring(size(${local.cloud_oauth2_proxy_client_prefix})).matches('^[0-9a-f]{6}$') && c.args.exists(b, b == '${local.cloud_oauth2_proxy_app_client.client_issue}${local.cloud_oauth2_proxy_app_client.issuer_base}' + a.substring(${length(local.cloud_oauth2_proxy_app_client.client_flag)}) + '/') && c.args.exists(b, b == '${local.cloud_oauth2_proxy_app_client.client_keys}${local.cloud_oauth2_proxy_app_client.issuer_base}' + a.substring(${length(local.cloud_oauth2_proxy_app_client.client_flag)}) + '/jwks/'))",
+    "c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_redirect_flag}'))",
+    "c.args.exists(a, a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}'))",
+    "size(c.args.filter(a, a.startsWith('${local.cloud_oauth2_proxy_app_client.group_flag}'))) <= ${local.cloud_oauth2_proxy_app_client.max_groups}",
+    "c.args.all(a, a in ${jsonencode(local.cloud_oauth2_proxy_app_client.fixed)} || a.startsWith('${local.cloud_oauth2_proxy_app_client.client_flag}') || a.startsWith('${local.cloud_oauth2_proxy_app_client.client_issue}') || a.startsWith('${local.cloud_oauth2_proxy_app_client.client_keys}') || (a.startsWith('${local.cloud_oauth2_proxy_app_client.group_flag}') && size(a) > ${length(local.cloud_oauth2_proxy_app_client.group_flag)} && size(a) <= ${length(local.cloud_oauth2_proxy_app_client.group_flag) + local.cloud_oauth2_proxy_app_client.max_group_name}) || ${local.cloud_oauth2_proxy_redirect_ok} || ${local.cloud_oauth2_proxy_whitelist_ok})",
+  ])
 
   # The edge's Caddyfile (ConfigMap edge-<app>, key Caddyfile), line by line,
   # from the cloud repo's modules/app/Caddyfile.tftpl. The policy
@@ -854,9 +1040,21 @@ locals {
       "}", "}",
     ])
   }
+  # An App with signIn app or oidc (the cloud repo's spec 002-app-sign-in,
+  # edge.none-for-app-sign-in) has no oauth2-proxy: the edge deletes the
+  # forged identity headers, then proxies every request, /oauth2/ too, to
+  # the App with the cookies stripped and the edge secret added. It asks
+  # nobody who is signed in and sets no X-Cloud-User-* header; the App's
+  # own code signs people in. The first nine lines of k1.start (route { and
+  # the header deletes) and k1.end after its two closing braces.
+  cloud_caddyfile_passthrough = concat(
+    slice(local.cloud_caddyfile_k1.start, 0, 9),
+    slice(local.cloud_caddyfile_k1.end, 2, length(local.cloud_caddyfile_k1.end)),
+  )
   cloud_caddyfile_variants = merge({
-    public  = concat(local.cloud_caddyfile_head, local.cloud_caddyfile_k1.start, local.cloud_caddyfile_k1.public, local.cloud_caddyfile_k1.end)
-    private = concat(local.cloud_caddyfile_head, local.cloud_caddyfile_k1.start, local.cloud_caddyfile_k1.private, local.cloud_caddyfile_k1.end)
+    public      = concat(local.cloud_caddyfile_head, local.cloud_caddyfile_k1.start, local.cloud_caddyfile_k1.public, local.cloud_caddyfile_k1.end)
+    private     = concat(local.cloud_caddyfile_head, local.cloud_caddyfile_k1.start, local.cloud_caddyfile_k1.private, local.cloud_caddyfile_k1.end)
+    passthrough = concat(local.cloud_caddyfile_head, local.cloud_caddyfile_passthrough)
   }, { for k, lines in local.cloud_caddyfile_page : "page_${k}" => lines })
   # One cookie in the alternation: a name (a dot only escaped), optionally
   # followed by [^=;]* for a prefix.
@@ -1258,11 +1456,15 @@ locals {
             ports             = [5432]
           }
         },
-        # Every App's oauth2-proxy redeems codes and reads keys at the
-        # in-cluster Authentik server. *.viktorbarzin.me resolves inside the
-        # cluster to Traefik's LoadBalancer address, which stays denied:
-        # Traefik would see a 10.10.0.0/16 pod address, which the local-only
-        # and home-lans-only middlewares admit.
+        # Every App's oauth2-proxy on the shared cloud-apps client redeems
+        # codes and reads keys at the in-cluster Authentik server.
+        # *.viktorbarzin.me resolves inside the cluster to Traefik's
+        # LoadBalancer address, which stays denied: Traefik would see a
+        # 10.10.0.0/16 pod address, which the local-only and home-lans-only
+        # middlewares admit. The cloud repo's spec 002-app-sign-in moves
+        # every App to its own client on Authentik's own address (the Pass
+        # after the toolbox Deny below); this rule stays until its contract
+        # step, while oauth2-proxy pods of the old shape may still run.
         {
           action   = "Allow"
           protocol = "TCP"
@@ -1287,6 +1489,25 @@ locals {
           # A psql toolbox (B22) reaches DNS and the CNPG primary above and
           # nothing else: no internet, no other pod, even its own namespace's.
           { action = "Deny", source = { selector = "${local.cloud_component_label} == '${local.cloud_toolbox.component}'" } },
+          # Authentik's own in-cluster address (the cloud repo's spec
+          # 002-app-sign-in, BD2): the terminator's pods on their port,
+          # passed to the default tier for App, oauth2-proxy, migrate and
+          # one-off job pods only, where Cloud's Project policy allows them
+          # for the same four. They reach it as authentik.viktorbarzin.me
+          # through their one hostAliases entry (cloud_pod_rules); Calico
+          # sees the pod address and the target port after kube-proxy. The
+          # terminator serves that one host, so no other Authentik or
+          # homelab route opens, and Traefik's address stays denied.
+          {
+            action   = "Pass"
+            protocol = "TCP"
+            source   = { selector = "${local.cloud_component_label} in {${join(", ", [for c in local.cloud_authentik_sign_in.components : "'${c}'"])}}" }
+            destination = {
+              namespaceSelector = "projectcalico.org/name == '${local.cloud_authentik_sign_in.namespace}'"
+              selector          = local.cloud_authentik_sign_in.pod_selector
+              ports             = [local.cloud_authentik_sign_in.port]
+            }
+          },
           # Buckets (the cloud repo's B26): Garage's S3 port, passed to the
           # default tier, where Cloud's Project policy allows it only for a
           # Project with a Bucket Service. Garage's own NetworkPolicy
@@ -1607,8 +1828,11 @@ locals {
       message    = "in a Cloud namespace, an oauth2-proxy pod has one container, ${local.cloud_oauth2_proxy.container}, running ${local.cloud_oauth2_proxy.image}"
     },
     {
-      expression = "@AUTH @S.containers.all(c, !has(c.command) && has(c.args) && size(c.args) <= ${length(local.cloud_oauth2_proxy_fixed) + 2 + local.cloud_oauth2_proxy_max_hosts} && ${jsonencode(local.cloud_oauth2_proxy_fixed)}.all(f, c.args.exists_one(a, a == f.replace('@APP@', variables.service))) && c.args.exists_one(a, a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])}) && c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_redirect_flag}')) && c.args.exists(a, a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}')) && c.args.all(a, a in ${jsonencode(local.cloud_oauth2_proxy_fixed)}.map(f, f.replace('@APP@', variables.service)) || a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])} || a in ${jsonencode(local.cloud_oauth2_proxy_redirects)}.map(f, f.replace('@APP@', variables.service)) || (a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}') && (a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)}) == variables.service + '.viktorbarzin.me' || ${replace(local.cloud_zone_host_ok, "@H", "a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)})")}))) && !has(c.env) && has(c.envFrom) && size(c.envFrom) == 1 && c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service && !has(e.configMapRef) && (!has(e.prefix) || e.prefix == '')) && !has(c.lifecycle) && ${join(" && ", [for pr in ["livenessProbe", "readinessProbe", "startupProbe"] : "(!has(c.${pr}) || !has(c.${pr}.exec))"])})"
-      message    = "in a Cloud namespace, the oauth2-proxy runs as Cloud renders it: the fixed args with its own App's host, each once, and either its emails file or ${local.cloud_oauth2_proxy_any_email}; one --redirect-url, on its App's host or /oauth2/callback; --whitelist-domain only for its App's host or custom zone hosts; Secret ${local.cloud_oauth2_proxy.prefix}<its App> as its only env; and no command, lifecycle hook or exec probe"
+      # Either shape (today's on cloud-apps, or the App's own client), then
+      # what both share: Secret auth-<its App> as the only env, no command,
+      # no lifecycle hook and no exec probe.
+      expression = "@AUTH @S.containers.all(c, !has(c.command) && has(c.args) && ((${local.cloud_oauth2_proxy_shared_args}) || (${local.cloud_oauth2_proxy_app_client_args})) && !has(c.env) && has(c.envFrom) && size(c.envFrom) == 1 && c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service && !has(e.configMapRef) && (!has(e.prefix) || e.prefix == '')) && !has(c.lifecycle) && ${join(" && ", [for pr in ["livenessProbe", "readinessProbe", "startupProbe"] : "(!has(c.${pr}) || !has(c.${pr}.exec))"])})"
+      message    = "in a Cloud namespace, the oauth2-proxy runs as Cloud renders it, on the shared client (the fixed args with its own App's host, each once, and either its emails file or ${local.cloud_oauth2_proxy_any_email}) or on its App's own client (${local.cloud_oauth2_proxy_app_client.client_flag}${local.cloud_app_client_prefix}<its App>-<6 hex> with that client's issuer and JWKS URLs on ${local.cloud_sign_in_url}, the fixed args each once, ${local.cloud_oauth2_proxy_any_email}, and at most ${local.cloud_oauth2_proxy_app_client.max_groups} ${local.cloud_oauth2_proxy_app_client.group_flag} of at most ${local.cloud_oauth2_proxy_app_client.max_group_name} characters); one --redirect-url, on its App's host or /oauth2/callback; --whitelist-domain only for its App's host or custom zone hosts; Secret ${local.cloud_oauth2_proxy.prefix}<its App> as its only env; and no command, lifecycle hook or exec probe"
     },
     {
       expression = "@AUTH @S.containers.all(c, has(c.ports) && size(c.ports) == 1 && c.ports.all(p, has(p.name) && p.name == '${local.cloud_oauth2_proxy.port_name}' && p.containerPort == ${local.cloud_oauth2_proxy.port} && !has(p.hostPort) && !has(p.hostIP)))"
@@ -1616,7 +1840,9 @@ locals {
     },
     {
       # A public App's oauth2-proxy (--email-domain=*) has no emails file:
-      # no mount and no volume. Any other mounts only the allowlist.
+      # no mount and no volume. Any other mounts only the allowlist. The
+      # shape on the App's own client always has --email-domain=*, so it
+      # mounts nothing.
       expression = "@AUTH @S.containers.all(c, has(c.args) && c.args.exists(a, a == '${local.cloud_oauth2_proxy_any_email}') ? ((!has(c.volumeMounts) || size(c.volumeMounts) == 0) && (!has(@S.volumes) || size(@S.volumes) == 0)) : (has(c.volumeMounts) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m, m.mountPath == '${local.cloud_oauth2_proxy.emails_dir}' && has(m.readOnly) && m.readOnly && (!has(m.subPath) || m.subPath == '') && (!has(m.subPathExpr) || m.subPathExpr == '') && has(@S.volumes) && @S.volumes.exists(v, v.name == m.name && has(v.configMap) && has(v.configMap.name) && v.configMap.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service))))"
       message    = "in a Cloud namespace, the oauth2-proxy mounts only ConfigMap ${local.cloud_oauth2_proxy.prefix}<its App>, read-only, at ${local.cloud_oauth2_proxy.emails_dir}, and with ${local.cloud_oauth2_proxy_any_email} nothing at all"
     },
@@ -1645,6 +1871,40 @@ locals {
       # capability, on an App or worker pod.
       each_container = "c.name != '${local.cloud_tailnet.container}' || (c.image == '${local.cloud_tailnet.image}' && size(@CAPS) == 0 && variables.component in ['app', 'worker'])"
       message        = "in a Cloud namespace, a container named ${local.cloud_tailnet.container} runs ${local.cloud_tailnet.image}, adds no capability, and only on an App or worker pod"
+    },
+    {
+      # The cloud repo's spec 002-app-sign-in: a pod that signs people in
+      # maps Authentik's public host to Authentik's own address
+      # (local.cloud_authentik_sign_in) with exactly one entry, so the
+      # issuer and its certificate are the public ones while the connection
+      # goes to the terminator the Project policy admits. No other entry: a
+      # name pointed at another address would carry a homelab host's name
+      # to a socket of the reconciler's choosing. Last, so a pod another
+      # rule refuses names that rule first.
+      expression = "!has(@S.hostAliases) || size(@S.hostAliases) == 0 || (variables.component in ${jsonencode(local.cloud_authentik_sign_in.components)} && size(@S.hostAliases) == 1 && @S.hostAliases.all(h, has(h.ip) && h.ip == '${local.cloud_authentik_sign_in.address}' && has(h.hostnames) && h.hostnames == ['${local.cloud_authentik_sign_in.host}']))"
+      message    = "in a Cloud namespace, a pod carries no hostAliases, or an ${join(", ", local.cloud_authentik_sign_in.components)} pod exactly one: ${local.cloud_authentik_sign_in.host} at ${local.cloud_authentik_sign_in.address}"
+    },
+    {
+      # The App's sign-in mode (local.cloud_sign_in_mode): one of the three,
+      # and never app or oidc on an oauth2-proxy, which gates an App on the
+      # edge's sign-in only.
+      expression = "!('${local.cloud_sign_in_mode.label}' in variables.podLabels) || (variables.podLabels['${local.cloud_sign_in_mode.label}'] in ${jsonencode(local.cloud_sign_in_mode.modes)} && (variables.component != '${local.cloud_oauth2_proxy.component}' || variables.podLabels['${local.cloud_sign_in_mode.label}'] == 'edge'))"
+      message    = "in a Cloud namespace, a pod's ${local.cloud_sign_in_mode.label} is ${join(", ", local.cloud_sign_in_mode.modes)}, and an oauth2-proxy pod's only edge"
+    },
+    {
+      # An App pod labelled app is wired to its own client: Secret
+      # sign-in-<its App> (OIDC_CLIENT_ID, BETTER_AUTH_SECRET), not
+      # optional, and its client's discovery URL.
+      expression = "variables.component != 'app' || !('${local.cloud_sign_in_mode.label}' in variables.podLabels) || variables.podLabels['${local.cloud_sign_in_mode.label}'] != 'app' || @S.containers.exists(c, c.name == 'app' && has(c.envFrom) && c.envFrom.exists(e, has(e.secretRef) && e.secretRef.name == '${local.cloud_sign_in_mode.secret_prefix}' + variables.service && (!has(e.secretRef.optional) || !e.secretRef.optional) && (!has(e.prefix) || e.prefix == '')) && has(c.env) && c.env.exists(e, e.name == '${local.cloud_sign_in_mode.discovery_env}' && has(e.value) && e.value.matches(${local.cloud_sign_in_issuer_re} + '${replace(local.cloud_sign_in_mode.discovery_path, ".", "[.]")}$')))"
+      message    = "in a Cloud namespace, an App pod labelled ${local.cloud_sign_in_mode.label} app reads Secret ${local.cloud_sign_in_mode.secret_prefix}<its App> (not optional) and ${local.cloud_sign_in_mode.discovery_env} of its own client (${local.cloud_oauth2_proxy_app_client.issuer_base}${local.cloud_app_client_prefix}<its App>-<6 hex>/) in its container app"
+    },
+    {
+      # An App pod labelled oidc gets its own client's issuer and the public
+      # client's placeholder secret, under the names its Project File gives
+      # (never CLOUD_*, which are Cloud's own: CLOUD_ACCESS=public is a
+      # public App's access).
+      expression = "variables.component != 'app' || !('${local.cloud_sign_in_mode.label}' in variables.podLabels) || variables.podLabels['${local.cloud_sign_in_mode.label}'] != 'oidc' || @S.containers.exists(c, c.name == 'app' && has(c.env) && c.env.exists(e, has(e.value) && e.value.matches(${local.cloud_sign_in_issuer_re} + '$')) && c.env.exists(e, has(e.value) && e.value == '${local.cloud_sign_in_mode.public_secret}' && !e.name.startsWith('CLOUD_')))"
+      message    = "in a Cloud namespace, an App pod labelled ${local.cloud_sign_in_mode.label} oidc gets its own client's issuer (${local.cloud_oauth2_proxy_app_client.issuer_base}${local.cloud_app_client_prefix}<its App>-<6 hex>/) and the secret ${local.cloud_sign_in_mode.public_secret} in its container app"
     },
     ] : {
     expression = replace(replace(replace(replace(replace(replace(replace(replace(replace(
@@ -2085,6 +2345,11 @@ locals {
           # A suspended App's or a maintenance page: it reaches no App, so
           # it has no cookie line to check.
           { name = "isPage", expression = "size(variables.caddyfile) <= 8192 && (${join(" || ", [for k in sort(keys(local.cloud_caddyfile_page)) : "variables.caddyfile.matches(r'${local.cloud_caddyfile_res["page_${k}"]}')"])})" },
+          # The pass-through Caddyfile of an App that signs people in itself,
+          # and the App's sign-in mode the ConfigMap is labelled with ('' for
+          # none, as before Cloud's release).
+          { name = "passthrough", expression = "size(variables.caddyfile) <= 8192 && variables.caddyfile.matches(r'${local.cloud_caddyfile_res["passthrough"]}'.replace('@APP@', variables.app).replace('@NS@', request.namespace))" },
+          { name = "signIn", expression = "has(object.metadata.labels) && '${local.cloud_sign_in_mode.label}' in object.metadata.labels ? object.metadata.labels['${local.cloud_sign_in_mode.label}'] : ''" },
         ]
         validations = [
           {
@@ -2094,12 +2359,26 @@ locals {
           },
           {
             expression = "size(variables.caddyfile) <= 8192 && (${join(" || ", [for k in sort(keys(local.cloud_caddyfile_res)) : "variables.caddyfile.matches(r'${local.cloud_caddyfile_res[k]}'.replace('@APP@', variables.app).replace('@NS@', request.namespace))"])})"
-            message    = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> Caddyfile is one Cloud renders (modules/app/Caddyfile.tftpl): with only the strip list filled in and app-<app> and auth-<app> in this namespace as its upstreams, or the fixed suspended or maintenance page"
+            message    = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> Caddyfile is one Cloud renders (modules/app/Caddyfile.tftpl): with only the strip list filled in and app-<app> and auth-<app> in this namespace as its upstreams (app-<app> alone for an App that signs people in itself), or the fixed suspended or maintenance page"
             reason     = "Forbidden"
           },
           {
             expression = "variables.isPage || (${join(" && ", [for c in local.cloud_strip_cookies_required_re : "variables.cookieLine.matches(r'[:|]${c}[|)]')"])})"
             message    = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> Caddyfile strips at least ${join(", ", local.cloud_strip_cookies_required)}"
+            reason     = "Forbidden"
+          },
+          {
+            expression = "variables.signIn == '' || variables.signIn in ${jsonencode(local.cloud_sign_in_mode.modes)}"
+            message    = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> ConfigMap is labelled ${local.cloud_sign_in_mode.label} ${join(", ", local.cloud_sign_in_mode.modes)} or not at all"
+            reason     = "Forbidden"
+          },
+          {
+            # The pass-through Caddyfile asks nobody who is signed in, so it
+            # is admitted only where the render says the App signs people in
+            # itself; cloud-edge-sign-in (Kyverno) then holds the App's pods
+            # to the same mode.
+            expression = "variables.isPage || variables.passthrough == (variables.signIn in ${jsonencode(local.cloud_sign_in_mode.self)})"
+            message    = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> Caddyfile passes every request to the App (no oauth2-proxy) only on a ConfigMap labelled ${local.cloud_sign_in_mode.label} ${join(" or ", local.cloud_sign_in_mode.self)}, and a ConfigMap so labelled holds that Caddyfile or a page"
             reason     = "Forbidden"
           },
         ]
@@ -3122,6 +3401,81 @@ locals {
         expression        = "size(variables.taken) == 0"
         message           = "in a Cloud namespace, an Ingress may not use a host the homelab routes"
         messageExpression = "'in a Cloud namespace, an Ingress may not use a host the homelab routes now: ' + variables.taken.join(', ')"
+      }]
+    }
+  }
+
+  # cloud-edge-sign-in: the pass-through edge (the cloud repo's spec
+  # 002-app-sign-in, local.cloud_sign_in_mode) only for an App whose pods
+  # sign people in themselves. cloud-managed-edge-config admits the
+  # pass-through Caddyfile only on an edge-<app> ConfigMap labelled app or
+  # oidc; this looks up Deployment app-<app> in the same namespace and
+  # admits the ConfigMap only when its pod template carries the same label,
+  # which cloud_pod_rules hold to the wiring of that mode. So a render that
+  # gives an App on the edge's sign-in a pass-through edge (a wrong signIn
+  # default, a stale entry) is refused, not served to anonymous visitors.
+  # Cloud's modules/app writes the gated edge ConfigMap (labelled edge)
+  # and the edge Service first, before Deployment app-<app>, and renders
+  # a pass-through ConfigMap only once Deployment app-<app> and all its
+  # pods already carry the App's own mode (edge.flip-after-rollout), in a
+  # follow-up apply. So a new App, a switch from edge to app or oidc and a
+  # switch back all pass this lookup; the gated Caddyfile needs none. No
+  # policy change was needed for that order.
+  #
+  # A server-side dry run persists nothing, so it is not checked: the
+  # Kubernetes provider's plan of a kubernetes_manifest, and
+  # tests/cloud-access.test.sh's dry-run cases, run before the App's
+  # Deployment exists. The ConfigMap is a kubernetes_config_map_v1, which
+  # the provider writes for real only. Kyverno's admission controller lists
+  # Deployments through the `view` ClusterRole its chart binds. Like the
+  # live host guard, it fails open while the chart forces every policy to
+  # Ignore (stacks/kyverno); cloud-managed-edge-config holds the label and
+  # the Caddyfile together either way.
+  cloud_edge_sign_in_guard_name = "cloud-edge-sign-in"
+  cloud_edge_sign_in_guard = {
+    apiVersion = "policies.kyverno.io/v1"
+    kind       = "ValidatingPolicy"
+    metadata = {
+      name = local.cloud_edge_sign_in_guard_name
+      annotations = {
+        "policies.kyverno.io/title"       = "Cloud: a pass-through edge only for an App that signs people in itself"
+        "policies.kyverno.io/category"    = "Cloud"
+        "policies.kyverno.io/severity"    = "high"
+        "policies.kyverno.io/description" = "In namespaces labelled ${local.cloud_managed_label}=true, refuse an ${local.cloud_edge.prefix}<app> ConfigMap labelled ${local.cloud_sign_in_mode.label} ${join(" or ", local.cloud_sign_in_mode.self)} unless Deployment app-<app> in the same namespace carries the same label on its pod template, looked up at admission time (stacks/cloud access_rules.tf)."
+      }
+    }
+    spec = {
+      validationActions = ["Deny"]
+      failurePolicy     = "Fail"
+      evaluation        = { background = { enabled = false } }
+      matchConstraints = {
+        resourceRules = [{
+          apiGroups   = [""]
+          apiVersions = ["v1"]
+          operations  = ["CREATE", "UPDATE"]
+          resources   = ["configmaps"]
+        }]
+        namespaceSelector = { matchLabels = { (local.cloud_managed_label) = "true" } }
+      }
+      matchConditions = [
+        { name = "is-edge-config", expression = "object.metadata.name.startsWith('${local.cloud_edge.prefix}')" },
+        { name = "signs-in-itself", expression = "'${local.cloud_sign_in_mode.label}' in object.metadata.?labels.orValue({}) && object.metadata.labels['${local.cloud_sign_in_mode.label}'] in ${jsonencode(local.cloud_sign_in_mode.self)}" },
+        { name = "not-dry-run", expression = "!(has(request.dryRun) && request.dryRun)" },
+      ]
+      variables = [
+        { name = "app", expression = "object.metadata.name.substring(${length(local.cloud_edge.prefix)})" },
+        { name = "signIn", expression = "object.metadata.labels['${local.cloud_sign_in_mode.label}']" },
+        {
+          # The sign-in label of each Deployment app-<app> in the namespace
+          # (one at most), '' for none.
+          name       = "appModes"
+          expression = "dyn(resource.List('apps/v1', 'deployments', object.metadata.namespace).items).filter(d, d.metadata.name == 'app-' + variables.app).map(d, d.spec.?template.?metadata.?labels.orValue({})).map(l, '${local.cloud_sign_in_mode.label}' in l ? l['${local.cloud_sign_in_mode.label}'] : '')"
+        },
+      ]
+      validations = [{
+        expression        = "size(variables.appModes) == 1 && variables.appModes[0] == variables.signIn"
+        message           = "in a Cloud namespace, an ${local.cloud_edge.prefix}<app> ConfigMap labelled ${local.cloud_sign_in_mode.label} ${join(" or ", local.cloud_sign_in_mode.self)} (a pass-through edge) needs Deployment app-<app> here with the same label on its pod template"
+        messageExpression = "'in a Cloud namespace, an ${local.cloud_edge.prefix}<app> ConfigMap labelled ${local.cloud_sign_in_mode.label} ${join(" or ", local.cloud_sign_in_mode.self)} (a pass-through edge) needs Deployment app-<app> here with the same label on its pod template: ' + object.metadata.name + ' is labelled ' + variables.signIn + ', app-' + variables.app + (size(variables.appModes) == 0 ? ' does not exist' : (variables.appModes[0] == '' ? ' has no such label' : ' is labelled ' + variables.appModes[0]))"
       }]
     }
   }

@@ -11,7 +11,10 @@
  *   contract.json          the names infra matches: the edge and
  *                          oauth2-proxy images, the egress exclusions, the
  *                          strip list, the Authentik slug, the namespace and
- *                          the ServersTransport the edge Service names
+ *                          the ServersTransport the edge Service names, and
+ *                          App sign-in's (spec 002-app-sign-in): the client
+ *                          slug prefix, the group limits, Authentik's
+ *                          sign-in address and its pods and port
  *
  *   migrate-job.json       the migrate Job Cloud starts for a Deploy of the
  *                          public App (src/reconciler/migrate-job.ts, B16)
@@ -28,7 +31,9 @@
  *                          (src/reconciler/bucket-task-jobs.ts, B26c), and
  *                          the image it pins
  *   fixtures/<n>/          the same two files for each of Cloud's snapshot
- *                          fixtures (render.fixtures.ts FIXTURES), and
+ *                          fixtures (render.fixtures.ts FIXTURES), with
+ *                          first-run.txt, the run block of its first apply,
+ *                          when that renders other variables (firstRun), and
  *   fixtures.json          [{dir, name, namespace}] listing them in order
  *
  * The combined Project holds a private App, a public App connected to a
@@ -57,6 +62,12 @@ const out = resolve(outArg);
 const renderer = await import(join(repo, "src/reconciler/render.ts"));
 const fixtures = await import(join(repo, "src/reconciler/render.fixtures.ts"));
 const appConfig = await import(join(repo, "src/app.config.ts"));
+// App sign-in (spec 002-app-sign-in): absent in a cloud checkout from
+// before it.
+const signInFile = join(repo, "src/lib/sign-in.ts");
+const signInLib = (await Bun.file(signInFile).exists())
+	? await import(signInFile)
+	: null;
 
 const spec = {
 	project: fixtures.CTX.project,
@@ -87,19 +98,15 @@ const spec = {
 const MENU_IMAGE =
 	"ghcr.io/viktorbarzin/cloud-recipe-box_menu@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-async function writeRoot(dir: string, projectFile: unknown, images = {}) {
-	const r = renderer.render(projectFile, {
-		...fixtures.CTX,
-		images: { ...fixtures.CTX.images, ...images },
-	});
+/** The root module and the variables the worker would pass for one render. */
+function rootOf(projectFile: unknown, ctx: Record<string, unknown>) {
+	const r = renderer.render(projectFile, { ...fixtures.CTX, ...ctx });
 	const main = structuredClone(r.mainTfJson);
 	delete main.terraform.backend;
-	await mkdir(dir, { recursive: true });
-	await writeFile(join(dir, "main.tf.json"), JSON.stringify(main, null, 2));
 	// Each Bucket's Garage key, which the reconciler's worker passes as
 	// TF_VAR_bucket_keys (B26) and never writes to a file; a stand-in here.
 	const buckets = (r.tfvarsJson as { buckets?: Record<string, unknown> }).buckets;
-	const tfvars =
+	const withKeys =
 		main.variable?.bucket_keys && buckets && Object.keys(buckets).length > 0
 			? {
 					...r.tfvarsJson,
@@ -111,14 +118,74 @@ async function writeRoot(dir: string, projectFile: unknown, images = {}) {
 					),
 				}
 			: r.tfvarsJson;
+	// Each App's Authentik client, which the reconciler makes before tofu and
+	// passes as TF_VAR_sign_in (spec 002-app-sign-in); Cloud's own stand-in.
+	const tfvars =
+		main.variable?.sign_in && fixtures.signInTfVars
+			? { ...withKeys, sign_in: fixtures.signInTfVars(r.tfvarsJson) }
+			: withKeys;
+	return { r, main, tfvars: tfvars as Record<string, unknown> };
+}
+
+async function writeRoot(dir: string, projectFile: unknown, images = {}) {
+	const { r, main, tfvars } = rootOf(projectFile, {
+		images: { ...fixtures.CTX.images, ...images },
+	});
+	await mkdir(dir, { recursive: true });
+	await writeFile(join(dir, "main.tf.json"), JSON.stringify(main, null, 2));
 	await writeFile(
 		join(dir, "terraform.tfvars.json"),
 		JSON.stringify(tfvars, null, 2),
 	);
-	return r;
+	return { r, tfvars };
 }
 
-const rendered = await writeRoot(out, spec, { menu: MENU_IMAGE });
+/**
+ * The run block of a fixture's first apply, when it differs from the one
+ * its tfvars describe, else null. The fixture context says some Apps' pods
+ * already run on signIn app or oidc (render.fixtures.ts CTX podSignIns),
+ * so their edges pass requests through. The reconciler reaches that only
+ * in a follow-up apply: a new App starts behind the gated edge, since
+ * Cloud's modules write the edge ConfigMap before Deployment app-<name>
+ * and Kyverno's cloud-edge-sign-in admits a pass-through one only while
+ * that Deployment carries the same label (edge.flip-after-rollout). So
+ * the test applies what the first apply renders (no Deployment yet), then
+ * the fixture. Values are JSON, which HCL reads as an expression once `${`
+ * and `%{` are escaped.
+ */
+function firstRun(projectFile: unknown, tfvars: Record<string, unknown>) {
+	const first = rootOf(projectFile, { podSignIns: {} }).tfvars;
+	const changed = Object.keys(first).filter(
+		(k) => JSON.stringify(first[k]) !== JSON.stringify(tfvars[k]),
+	);
+	if (changed.length === 0) return null;
+	const hcl = (v: unknown) =>
+		JSON.stringify(v, null, 2).replaceAll("${", "$${").replaceAll("%{", "%%{");
+	return [
+		'run "first" {',
+		"  command = apply",
+		"  variables {",
+		...changed.map((k) => `    ${k} = ${hcl(first[k])}`),
+		"  }",
+		"}",
+		"",
+	].join("\n");
+}
+
+const rendered = (await writeRoot(out, spec, { menu: MENU_IMAGE })).r;
+
+// A Job's sign-in as the reconciler passes it (migrate-job.ts JobSignIn):
+// Authentik's public URL and sign-in address, and menu's client. Undefined
+// before spec 002-app-sign-in, so the Job has no hostAliases entry.
+const menuSignIn = fixtures.signInTfVars
+	? {
+			authentik: {
+				url: fixtures.INSTANCE.authentik.url,
+				address: fixtures.INSTANCE.authentik.address,
+			},
+			entry: fixtures.signInTfVars(rendered.tfvarsJson).menu ?? null,
+		}
+	: undefined;
 
 // The migrate Job Cloud starts for a Deploy of menu (B16), built by Cloud's
 // own code from menu's rendered variables. A cloud checkout from before B16
@@ -137,6 +204,7 @@ if (await Bun.file(migrateJobFile).exists()) {
 		appPort: fixtures.INSTANCE.appPort,
 		ephemeral: APP_EPHEMERAL,
 		activeDeadlineSeconds: 900,
+		signIn: menuSignIn,
 	});
 	await writeFile(join(out, "migrate-job.json"), JSON.stringify(job, null, 2));
 }
@@ -172,6 +240,7 @@ if (await Bun.file(jobRunsFile).exists()) {
 		ephemeral: APP_EPHEMERAL,
 		activeDeadlineSeconds: runs.JOB_ACTIVE_DEADLINE_SECONDS,
 		ttlSecondsAfterFinished: runs.JOB_RUN_TTL_SECONDS,
+		signIn: menuSignIn,
 	});
 	await writeFile(join(out, "one-off-job.json"), JSON.stringify(job, null, 2));
 }
@@ -278,7 +347,9 @@ for (const [i, [name, projectFile]] of Object.entries(
 	fixtures.FIXTURES as Record<string, unknown>,
 ).entries()) {
 	const dir = join("fixtures", String(i));
-	const r = await writeRoot(join(out, dir), projectFile);
+	const { r, tfvars } = await writeRoot(join(out, dir), projectFile);
+	const first = firstRun(projectFile, tfvars);
+	if (first) await writeFile(join(out, dir, "first-run.txt"), first);
 	list.push({ dir, name, namespace: r.namespace });
 }
 await writeFile(join(out, "fixtures.json"), JSON.stringify(list, null, 2));
@@ -300,6 +371,14 @@ await writeFile(
 			edgeServersTransport:
 				appConfig.app.reconciler.edgeServersTransport ?? null,
 			apps: Object.keys(rendered.tfvarsJson.apps),
+			// App sign-in (spec 002-app-sign-in); null before it.
+			signIn: signInLib
+				? {
+						slugPrefix: signInLib.SIGN_IN_SLUG_PREFIX,
+						maxGroups: signInLib.MAX_GROUPS,
+						maxGroupName: signInLib.MAX_GROUP_NAME,
+					}
+				: null,
 			postgres: Object.keys(rendered.tfvarsJson.postgres),
 		},
 		null,

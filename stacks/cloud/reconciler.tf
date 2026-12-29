@@ -121,7 +121,9 @@ resource "kubernetes_manifest" "reconciler_registry" {
 
 # M5: GITHUB_DISPATCH_TOKEN, GITHUB_OWNER_READ_TOKEN, FORGEJO_READ_TOKEN,
 # FORGEJO_ADMIN_TOKEN and SECRETS_PRIVATE_KEY from secret/cloud/system
-# (local.cloud_reconciler_system_keys in deploy_rules.tf). The tokens do not
+# (local.cloud_reconciler_system_keys in deploy_rules.tf), and the keys added
+# since. AUTHENTIK_TOKEN is not among them: it has its own path
+# (reconciler_authentik below). The tokens do not
 # exist until Viktor makes them (docs/runbooks/cloud.md, "Turn on builds"):
 # dataFrom extract reads whatever the secret holds, and the template renders
 # a missing key as an empty file, which the reconciler treats as unset. A
@@ -237,6 +239,51 @@ resource "kubernetes_manifest" "reconciler_cloudflare_dns" {
       }
       data = [
         { secretKey = "token", remoteRef = { key = "cloud/cloudflare-dns", property = "token" } },
+      ]
+    }
+  }
+  depends_on = [module.console]
+}
+
+# App sign-in (cloud spec 002-app-sign-in, D33): AUTHENTIK_TOKEN, the key of
+# Authentik service account cloud-reconciler, which only the reconciler
+# holds. Its own Vault path, secret/cloud/reconciler-authentik (field
+# token), written by stacks/authentik (cloud-reconciler.tf,
+# module.cloud_reconciler_token), never secret/cloud/system: the reconciler
+# image before spec 002 reads all of cloud/system as a data source into
+# every Project's OpenTofu state, so a rollback must not find the key
+# there. Until that path exists this ExternalSecret does not sync, the
+# Secret is missing and the reconciler starts without the file
+# (local.cloud_reconciler_volumes).
+resource "kubernetes_manifest" "reconciler_authentik" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "${local.cloud_reconciler}-authentik"
+      namespace = module.console.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "${local.cloud_reconciler}-authentik"
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        { secretKey = "token", remoteRef = { key = "cloud/reconciler-authentik", property = "token" } },
       ]
     }
   }
@@ -419,6 +466,7 @@ resource "kubernetes_deployment" "reconciler" {
     kubernetes_manifest.reconciler_system,
     kubernetes_manifest.reconciler_garage,
     kubernetes_manifest.reconciler_cloudflare_dns,
+    kubernetes_manifest.reconciler_authentik,
     kubernetes_cluster_role_binding.cloud_reconciler,
   ]
 }

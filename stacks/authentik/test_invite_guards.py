@@ -88,14 +88,43 @@ class Invitation:
             return QuerySet(i for i in Invitation.store if (i.fixed_data or {}).get("code") == fixed_data__code)
 
 
+class Related(list):
+    """A related manager: roles or parents of a group."""
+
+    def exists(self):
+        return len(self) > 0
+
+
 class Group:
-    def __init__(self, name):
+    """authentik's Group as the policies read it. Group.store holds the groups
+    that exist; a name not in it is looked up as a plain group, so the older
+    tests need not list every group they name."""
+
+    store = {}
+
+    def __init__(self, name, attributes=None, is_superuser=False, roles=(), parents=()):
         self.name = name
+        self.attributes = attributes or {}
+        self.is_superuser = is_superuser
+        self.roles = Related(roles)
+        self.parents = Related(parents)
 
     class objects:  # noqa: N801 - Django's manager name
         @staticmethod
         def filter(name):
+            if Group.store:
+                return QuerySet([g for g in Group.store.values() if g.name == name])
             return QuerySet([Group(name)])
+
+
+def groups(*items):
+    Group.store = {g.name: g for g in items}
+
+
+def app_users(name="notes.viktorbarzin.me Users (a1b2c3)", **overrides):
+    fields = {"attributes": {"managed_by": "cloud", "cloud": {"project_id": "p1", "app": "notes"}}}
+    fields.update(overrides)
+    return Group(name, **fields)
 
 
 class User:
@@ -178,6 +207,7 @@ def validate(typed="r7k-m4q"):
 class ValidateInviteCode(unittest.TestCase):
     def setUp(self):
         Invitation.store = []
+        Group.store = {}
 
     def test_an_admin_code_keeps_working_in_any_shape(self):
         Invitation.store = [Invitation({"code": "R7KM4Q", "target_group": "Proxy Users", "note": "x"},
@@ -228,6 +258,73 @@ class ValidateInviteCode(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(pd["attributes.invite_group"], "Proxy Users")
 
+    def test_a_cloud_code_for_an_app_users_group_is_accepted(self):
+        # Cloud spec 002-app-sign-in, infra item 4: a code joins the App's own
+        # Users group, which the reconciler marks managed_by cloud.
+        users = app_users()
+        groups(users, Group(GUESTS))
+        Invitation.store = [cloud(fixed_data={"code": "R7KM4Q", "target_group": users.name})]
+        ok, pd = validate()
+        self.assertTrue(ok)
+        self.assertEqual(pd["attributes.invite_group"], users.name)
+
+    def test_a_cloud_code_never_makes_an_app_admin_or_agent(self):
+        """signup.open-joins: a cloud-inviter code joins the App's Users group only"""
+        users = app_users()
+        admins = app_users(name="notes.viktorbarzin.me Admins (a1b2c3)")
+        agents = app_users(name="notes.viktorbarzin.me Agents (a1b2c3)")
+        groups(users, admins, agents, Group(GUESTS))
+        for group, accepted in ((users, True), (admins, False), (agents, False)):
+            with self.subTest(group.name):
+                Invitation.store = [cloud(fixed_data={"code": "R7KM4Q", "target_group": group.name})]
+                ok, pd = validate()
+                self.assertEqual(ok, accepted)
+                self.assertEqual(pd.get("attributes.invite_group"), group.name if accepted else None)
+
+    def test_cloud_app_guests_still_works_beside_app_groups(self):
+        groups(app_users(), Group(GUESTS, attributes={"managed_by": "infra/stacks/authentik/cloud-inviter.tf"}))
+        Invitation.store = [cloud()]
+        ok, pd = validate()
+        self.assertTrue(ok)
+        self.assertEqual(pd["attributes.invite_group"], GUESTS)
+
+    def test_refused_cloud_target_groups_create_no_account(self):
+        cases = {
+            "a group infra manages": Group("Home Server Admins", attributes={"managed_by": "infra"}),
+            "a group with no attributes": Group("Proxy Users"),
+            "managed_by spelled another way": app_users(attributes={"managed_by": "Cloud"}),
+            "a cloud group with a role": app_users(roles=["approver role"]),
+            "a cloud group with a parent": app_users(parents=["Home Server Admins"]),
+            "a cloud superuser group": app_users(is_superuser=True),
+            # Review round 5: only an App's Users group, never its Admins or
+            # Agents group, whatever else holds.
+            "the App's Admins group": app_users(name="notes.viktorbarzin.me Admins (a1b2c3)"),
+            "the App's Agents group": app_users(name="notes.viktorbarzin.me Agents (a1b2c3)"),
+            "a Users name for another App": app_users(name="other.viktorbarzin.me Users (a1b2c3)"),
+            "a Users name with no cloud.app": app_users(attributes={"managed_by": "cloud"}),
+            "a Users name with uppercase hex": app_users(name="notes.viktorbarzin.me Users (A1B2C3)"),
+            "a Users name with a short suffix": app_users(name="notes.viktorbarzin.me Users (a1b2c)"),
+            "a Users name with trailing text": app_users(name="notes.viktorbarzin.me Users (a1b2c3) x"),
+            "an Admins name hiding a Users word": app_users(name="notes.viktorbarzin.me Admins Users (a1b2c3)"),
+        }
+        for name, group in cases.items():
+            with self.subTest(name):
+                groups(group)
+                Invitation.store = [cloud(fixed_data={"code": "R7KM4Q", "target_group": group.name})]
+                ok, pd = validate()
+                self.assertFalse(ok)
+                self.assertNotIn("attributes.invite_group", pd)
+
+    def test_a_cloud_code_for_a_group_that_does_not_exist_is_refused(self):
+        groups(app_users())
+        Invitation.store = [cloud(fixed_data={"code": "R7KM4Q", "target_group": "gone.viktorbarzin.me Users (ffffff)"})]
+        self.assertFalse(validate()[0])
+
+    def test_a_cloud_code_whose_target_group_is_not_a_name_is_refused(self):
+        groups(app_users())
+        Invitation.store = [cloud(fixed_data={"code": "R7KM4Q", "target_group": ["Cloud App Guests"]})]
+        self.assertFalse(validate()[0])
+
     def test_no_code_or_an_unknown_code_is_refused(self):
         Invitation.store = [cloud()]
         self.assertFalse(validate("")[0])
@@ -243,6 +340,7 @@ def assign(attributes):
 class AssignInviteGroup(unittest.TestCase):
     def setUp(self):
         Invitation.store = []
+        Group.store = {}
 
     def test_consumes_exactly_the_invitation_validate_accepted(self):
         # A malformed cloud-inviter invitation shares the code and comes first.

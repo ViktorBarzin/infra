@@ -447,6 +447,47 @@ tests:
         alertname: CloudReconcilerLoopStalled
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: cloud, loop: postgres_size}
+  # sign_in_sweep (cloud spec 002-app-sign-in) ticks every 10 minutes and
+  # counts a pass only when it left no work: quiet at 30 minutes, fires
+  # after four ticks (40 minutes) and 5 more.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_reconciler_loop_last_success_timestamp_seconds{namespace="cloud", service="cloud-reconciler", loop="sign_in_sweep"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: CloudReconcilerLoopStalled
+        exp_alerts: []
+      - eval_time: 44m
+        alertname: CloudReconcilerLoopStalled
+        exp_alerts: []
+      - eval_time: 47m
+        alertname: CloudReconcilerLoopStalled
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, loop: sign_in_sweep}
+
+  # A sign-in problem an Operator must fix (cloud spec 002-app-sign-in):
+  # fires once a Project's series has held 1 for an hour, one alert per
+  # Project and problem; a problem the next job found gone within the hour
+  # does not fire.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_sign_in_problem{namespace="cloud", service="cloud-reconciler", project="p", problem="owner_not_found"}'
+        values: '1x45'
+      - series: 'cloud_sign_in_problem{namespace="cloud", service="cloud-reconciler", project="q", problem="owner_not_found"}'
+        values: '1x20 0x25'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: CloudSignInProblem
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: CloudSignInProblem
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, project: p, problem: owner_not_found}
+      - eval_time: 80m
+        alertname: CloudSignInProblem
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, project: p, problem: owner_not_found}
 
   # A Grant's source the reconciler cannot read: fires after two hourly
   # passes, one alert per Grant; a source that reads again at the next pass
@@ -611,3 +652,101 @@ tests:
       - eval_time: 40m
         alertname: CloudAppsFailingAcrossProjects
         exp_alerts: []
+
+  # cloud spec 002-app-sign-in: the reconciler's Authentik key is revoked.
+  # The first refused call after a restart starts its series at 1, which
+  # increase() cannot see: the new-series clause fires on it. Once the
+  # series is older than the window and nothing new is refused, quiet.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.create", result="refused"}'
+        values: '_x10 1x30'
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.create", result="ok"}'
+        values: '1+1x40'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, result: refused}
+      - eval_time: 50m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts: []
+  # A revoked key refuses every later call too, so the counter climbs:
+  # fires while the climb is in the 15-minute window, then goes quiet.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="applications.create", result="refused"}'
+        values: '_x5 1 2 3 3x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, result: refused}
+      - eval_time: 32m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts: []
+  # Another 4xx to a write (a taken name) fails the job the same way.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="providers.create", result="rejected"}'
+        values: '1x10 2x20'
+    alert_rule_test:
+      - eval_time: 26m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, result: rejected}
+      - eval_time: 50m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts: []
+  # Only ok, not_found and the odd unavailable call next to ok ones: quiet.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.get", result="ok"}'
+        values: '1+1x60'
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.get", result="not_found"}'
+        values: '1+1x60'
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.get", result="unavailable"}'
+        values: '1+1x60'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: CloudAuthentikCallsRefused
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts: []
+  # Authentik stops answering at 40 minutes: the last ok call leaves the
+  # 30-minute window at 70 minutes, and 15 minutes later it fires.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.get", result="ok"}'
+        values: '1+1x20 21x40'
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.get", result="unavailable"}'
+        values: '_x20 1+1x40'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud}
+  # A reconciler with no key from its start: every call is unavailable and
+  # none was ever ok, so it fires 15 minutes after the first call.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_authentik_calls_total{namespace="cloud", service="cloud-reconciler", op="groups.create", result="unavailable"}'
+        values: '1+1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CloudAuthentikUnavailable
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud}

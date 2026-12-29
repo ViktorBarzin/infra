@@ -831,6 +831,13 @@ resource "vault_policy" "ci" {
     path "secret/data/cloud/inviter" {
       capabilities = ["create", "read", "update"]
     }
+    # stacks/authentik writes the reconciler's Authentik key here
+    # (cloud-reconciler.tf, module.cloud_reconciler_token); of the
+    # workloads, only the reconciler's own ExternalSecret reads it. Exact
+    # paths only: no glob on secret/data/cloud/*.
+    path "secret/data/cloud/reconciler-authentik" {
+      capabilities = ["create", "read", "update"]
+    }
     # modules/kubernetes/tanstack_app (errors.tf) writes an app's GlitchTip
     # DSNs here, dsn_<app> and dsn_<app>_server, with `vault kv patch`, once
     # per app.
@@ -845,6 +852,9 @@ resource "vault_policy" "ci" {
       capabilities = ["create", "read", "update", "list"]
     }
     path "secret/metadata/cloud/inviter" {
+      capabilities = ["create", "read", "update", "list"]
+    }
+    path "secret/metadata/cloud/reconciler-authentik" {
       capabilities = ["create", "read", "update", "list"]
     }
     path "secret/metadata/glitchtip" {

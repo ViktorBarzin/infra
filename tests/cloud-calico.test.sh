@@ -28,7 +28,11 @@
 #      public App's pods on 3000 (it passes only access=internal pods); App pods reach the CNPG primary and DNS, and
 #      not the Authentik server, a replica, Vault, other namespaces, the API
 #      server ClusterIP, the node or the home WAN IP; oauth2-proxy reaches the
-#      Authentik server; the kubelet's readiness probes pass the floors; TCP
+#      Authentik server; App, oauth2-proxy, migrate and one-off job pods reach
+#      Authentik's sign-in terminator on 8443 (and through its Service on
+#      443), and a worker, an edge and a psql toolbox do not, nor does an App
+#      pod reach Traefik (the cloud repo's spec 002-app-sign-in, BD2); the
+#      kubelet's readiness probes pass the floors; TCP
 #      25, 465, 587 and 2525 are denied even to a pod the sender may reach on
 #      8080 (and to smtp.gmail.com with CLOUD_CALICO_INTERNET=1, where
 #      1.1.1.1:443 connects).
@@ -36,7 +40,9 @@
 #      alone still denies Traefik to oauth2-proxy pods, oauth2-proxy pods to
 #      edge pods (the private App's path before app-kit K1), Traefik to
 #      App pods (the internal App too), App pods to App pods off the App
-#      port, a homelab namespace to the internal App, and the mail ports;
+#      port, a homelab namespace to the internal App, the mail ports, App
+#      pods to Traefik, and a worker, an edge and a toolbox to the sign-in
+#      terminator, while App pods still reach it;
 #      the floor's mail Pass (a mail entry in a copy of the lists) lets an
 #      App pod reach the mail stand-in on 587, and not a psql toolbox, an
 #      edge or an oauth2-proxy (creds.own-path-only).
@@ -177,6 +183,13 @@ EOF
 standin traefik client '{"app.kubernetes.io/name": "traefik"}' 8080
 standin homelab-app client '{"app": "client"}' 8080
 standin authentik server '{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/component": "server"}' 9000
+# Authentik's sign-in terminator (stacks/authentik sign-in-address.tf, the
+# cloud repo's spec 002-app-sign-in): its pods' labels and port, and its
+# Service on 443 (cluster IP auto here: kind's service range does not hold
+# the real pinned address).
+standin authentik sign-in '{"app.kubernetes.io/name": "authentik-sign-in", "app.kubernetes.io/component": "sign-in-address"}' 8443
+kubectl create service clusterip authentik-sign-in -n authentik --tcp=443:8443 >/dev/null
+kubectl set selector service authentik-sign-in -n authentik 'app.kubernetes.io/name=authentik-sign-in,app.kubernetes.io/component=sign-in-address' >/dev/null
 standin dbaas primary '{"cnpg.io/cluster": "pg", "cnpg.io/instanceRole": "primary"}' 5432
 standin dbaas replica '{"cnpg.io/cluster": "pg", "cnpg.io/instanceRole": "replica"}' 5432
 standin vault vault '{"app.kubernetes.io/name": "vault"}' 8200

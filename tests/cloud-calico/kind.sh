@@ -42,8 +42,12 @@ EOF
     --namespace tigera-operator --create-namespace --kubeconfig "$KUBECONFIG" \
     --set installation.enabled=false --set apiServer.enabled=false --set goldmane.enabled=false --set whisker.enabled=false >"$dir/helm-calico.log" 2>&1 \
     || { echo "FAIL: helm install tigera-operator $version"; tail -20 "$dir/helm-calico.log"; return 1; }
+  # Wait until both CRDs carry status conditions: kubectl wait fails at once
+  # (".status.conditions accessor error") on a CRD the API server has not
+  # given a status yet, which a loaded host shows.
   for _ in $(seq 1 100); do
-    kubectl get crd installations.operator.tigera.io apiservers.operator.tigera.io >/dev/null 2>&1 && break
+    [ "$(kubectl get crd installations.operator.tigera.io apiservers.operator.tigera.io \
+      -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Established")].status}{" "}{end}' 2>/dev/null)" = "True True " ] && break
     sleep 3
   done
   kubectl wait --for=condition=Established crd/installations.operator.tigera.io crd/apiservers.operator.tigera.io --timeout=60s >/dev/null \

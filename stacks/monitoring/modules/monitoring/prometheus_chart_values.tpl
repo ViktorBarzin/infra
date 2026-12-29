@@ -172,10 +172,11 @@ alertmanager:
       # Authentik down: every protected ingress behaves oddly (fallback proxies
       # engage). The walling-off probe failing then is a symptom, not a regressed
       # carve-out — suppress it so the root-cause AuthentikDown alert stands alone.
+      # The Cloud reconciler not reaching Authentik is the same symptom.
       - source_matchers:
           - alertname = AuthentikDown
         target_matchers:
-          - alertname = AuthentikWallingOffPublicPath
+          - alertname =~ "AuthentikWallingOffPublicPath|CloudAuthentikUnavailable"
       # A stale Traefik replica returns 404 for a fraction of requests; the same
       # bug surfaces as TTFB / 4xx / 5xx / external-divergence symptoms downstream.
       # When TraefikReplicaConfigStale fires, the root cause is identified —
@@ -5929,6 +5930,18 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Authentik auth server has no available replicas"
+          - alert: AuthentikSignInAddressDown
+            expr: (kube_deployment_status_replicas_available{namespace="authentik", deployment="authentik-sign-in"} or on() vector(0)) < 1
+            # Authentik's own in-cluster address for Cloud Apps' sign-in (cloud
+            # spec 002-app-sign-in, stacks/authentik sign-in-address.tf). Every
+            # App that signs people in reaches Authentik only here, and
+            # AuthentikDown stays green while this Deployment is down.
+            for: 5m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Authentik's sign-in address for Cloud Apps has no available pod: Apps cannot sign anyone in"
+              description: "Deployment authentik-sign-in (Service authentik-sign-in at 10.101.169.237 in namespace authentik) has no available pod, so no Cloud App, oauth2-proxy or job can reach authentik.viktorbarzin.me. Usual causes: Secret tls-secret is missing in namespace authentik (Kyverno copies it; the pods cannot mount it), or the Caddy config fails after an image bump (kubectl -n authentik logs deploy/authentik-sign-in). Runbook: docs/runbooks/cloud.md, \"An App's sign-in\"."
           - alert: PoisonFountainDown
             expr: |
               kube_deployment_spec_replicas{namespace="poison-fountain", deployment="poison-fountain"} > 0
@@ -10091,24 +10104,28 @@ serverFiles:
             # reconciler loop's last pass succeeded, or when it started (cloud
             # src/reconciler/metrics.ts). The threshold is many of each loop's
             # ticks: health_watch (5 s, a full pass 10 s), cron_watch (15 s),
-            # job_runs (2 s), toolbox (1 s) and postgres_tasks (2 s) at 5
-            # minutes; builds (BUILD_TICK_SECONDS 5 s, but a pass polls every
+            # job_runs (2 s), toolbox (1 s), postgres_tasks (2 s) and
+            # app_agents (2 s, cloud spec 002-app-sign-in) at 5 minutes; builds (BUILD_TICK_SECONDS 5 s, but a pass polls every
             # due App and follows every build) at 15 minutes; and the size
             # pass (600 s; its own cloud_postgres_size_pass_last_success_timestamp_seconds,
             # at most 649 s old over the 7 days to 2026-11-20) at three passes,
             # 30 minutes; grant_credentials (the hourly Grant credential
-            # refresh, cloud spec 001-grants) at three passes, 3 hours.
+            # refresh, cloud spec 001-grants) at three passes, 3 hours;
+            # sign_in_sweep (the allow drain and the purged Projects'
+            # Authentik objects, every SIGN_IN_PRUNE_RETRY_MS 10 minutes,
+            # cloud spec 002-app-sign-in; its onPass runs only after a pass
+            # that left no work) at four ticks, 40 minutes.
             # max() takes the newest pod's series, so the old
             # pod's series after a restart does not fire. A reconciler that is
             # down has no series: CloudReconcilerDown covers it.
-            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
+            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks|app_agents"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="sign_in_sweep"})) > 2400 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
             for: 5m
             labels:
               severity: warning
               subsystem: cloud
             annotations:
               summary: "Cloud reconciler loop {{ $labels.loop }} has not finished a pass for {{ $value | humanizeDuration }}"
-              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
+              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. app_agents: cloud agents create and remove wait, so an App's agent gets no key and a removed agent keeps its account. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. sign_in_sweep: allow emails that wait for a sign-up do not become Members, and a purged Project's App names stay held because its Authentik objects are not deleted; the reconciler log says why (sign-in: the sweep left work / could not delete). postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
           - alert: CloudGrantSourceUnreadable
             # cloud_grant_source_errors{project,service,kind,name}: 1 for each
             # approved vault or homelab Grant whose source the reconciler's
@@ -10155,6 +10172,65 @@ serverFiles:
             annotations:
               summary: "Many Cloud Apps fail across Projects ({{ $labels.signal }}: {{ $value | humanize }})"
               description: "apps_unavailable: {{ $value | humanize }} Projects (5 or more, and at least half of the Projects with an App) have had an App, edge or oauth2-proxy pod unavailable for 15 minutes. That points at the platform (nodes, Calico, the ghcr cache, Traefik, Authentik), not at each User's code. List them: homelab metrics query 'min_over_time(kube_deployment_status_replicas_unavailable{namespace=~\"p-.+\"}[15m]) > 0', then kubectl -n <namespace> get pods,events (read only). applies_failing: {{ $value | humanize }} reconcile jobs failed in an hour: SELECT project_id, kind, last_error FROM reconcile_jobs WHERE state = 'failed' ORDER BY updated_at DESC LIMIT 20; in the cloud database. Runbook: docs/runbooks/cloud.md, \"Many Apps fail across Projects\"."
+          - alert: CloudAuthentikCallsRefused
+            # cloud_authentik_calls_total{op,result}: every Authentik API call
+            # the reconciler makes as service account cloud-reconciler (cloud
+            # spec 002-app-sign-in; cloud src/reconciler/authentik.ts and
+            # metrics.ts). result is ok, not_found, unavailable, rejected or
+            # refused. refused is a 401 or 403: the key at Vault
+            # secret/cloud/reconciler-authentik (field token) is revoked,
+            # rotated wrongly or its role lost a right. The client then refuses every later
+            # call with that key without asking Authentik, so each one counts
+            # again. rejected is any other 4xx, such as a 400 for a name
+            # Authentik already holds. Both fail the job at once as the
+            # permanent sign_in_refused, so the Project reads failed, not
+            # converging, and CloudProjectStuckConverging stays quiet; Apps
+            # whose objects exist keep rendering from app_sign_ins, so nothing
+            # looks down. One call must fire, as for CloudReconcileFailing: no
+            # `for`. The `last_over_time` clause catches the first such call
+            # after a restart, whose series starts at 1 where increase() sees
+            # nothing.
+            expr: sum by (result) (increase(cloud_authentik_calls_total{result=~"refused|rejected"}[15m])) > 0 or sum by (result) (cloud_authentik_calls_total{result=~"refused|rejected"} unless last_over_time(cloud_authentik_calls_total{result=~"refused|rejected"}[1h] offset 15m)) > 0
+            labels:
+              severity: warning
+              subsystem: cloud
+            annotations:
+              summary: "Authentik {{ $labels.result }} the Cloud reconciler's calls: new Apps get no sign-in"
+              description: "In the last 15 minutes Authentik answered {{ $labels.result }} to the reconciler's calls as cloud-reconciler. Every apply that must make or change an App's sign-in objects (a new App, an internal App given an address, a restore copy, each Project's first apply on the release) fails at once as sign_in_refused, while Apps whose objects exist keep running. refused (401 or 403): the key at Vault secret/cloud/reconciler-authentik (field token) is revoked or rotated wrongly, or cloud-reconciler's role in stacks/authentik/cloud-reconciler.tf lost a right; the reconciler asks again only with a new key, so rotate it as the runbook says. rejected (another 4xx): Authentik refused what Cloud sent, often a name an object already holds; the failed job's error names the call. Which calls: homelab metrics query 'sum by (op, result) (increase(cloud_authentik_calls_total{result=~\"refused|rejected\"}[1h]))'. Failed jobs: SELECT project_id, last_error FROM reconcile_jobs WHERE last_error LIKE 'sign_in_refused%' ORDER BY updated_at DESC LIMIT 20; in the cloud database; apply those Projects again once fixed. Runbook: docs/runbooks/cloud.md, \"An App's sign-in\"."
+          - alert: CloudAuthentikUnavailable
+            # The sustained variant: in the last 30 minutes some of the
+            # reconciler's calls ended unavailable (a timeout, a network
+            # error, a 5xx, a 429, or no key at Vault
+            # secret/cloud/reconciler-authentik) and none ended ok, for 15 minutes: 45 minutes
+            # after the last ok call, or 15 after the first call of a
+            # reconciler that never had one. Such a job is
+            # retried (sign_in_unavailable), so the Project stays converging
+            # and CloudProjectStuckConverging may fire too; this one names the
+            # cause. The ok side has the same new-series clause, so a first ok
+            # after a restart counts. AuthentikDown inhibits it.
+            expr: (sum(increase(cloud_authentik_calls_total{result="unavailable"}[30m])) > 0 or sum(cloud_authentik_calls_total{result="unavailable"} unless last_over_time(cloud_authentik_calls_total{result="unavailable"}[1h] offset 30m)) > 0) unless on() (sum(increase(cloud_authentik_calls_total{result="ok"}[30m])) > 0 or sum(cloud_authentik_calls_total{result="ok"} unless last_over_time(cloud_authentik_calls_total{result="ok"}[1h] offset 30m)) > 0)
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: cloud
+            annotations:
+              summary: "The Cloud reconciler's Authentik calls all end unavailable: new Apps get no sign-in"
+              description: "For at least 15 minutes, the Authentik calls the reconciler made as cloud-reconciler in the 30 minutes before ended unavailable ({{ $value | humanize }} of them) and none ended ok. Jobs that must make or change an App's sign-in objects retry as sign_in_unavailable and those Projects stay converging. Causes: no key, so check Vault secret/cloud/reconciler-authentik (field token) and the reconciler's ExternalSecret (kubectl -n cloud get externalsecret cloud-reconciler-authentik); the Authentik server down or slow (AuthentikDown, kubectl -n authentik get pods); or a 429 from Authentik. The reconciler's log lines say which (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"Authentik\"'). Runbook: docs/runbooks/cloud.md, \"An App's sign-in\"."
+          - alert: CloudSignInProblem
+            # cloud_sign_in_problem{project,problem}: 1 while a Project's last
+            # reconcile job found a sign-in problem an Operator must fix, 0
+            # once a job checked it and found it gone (cloud spec
+            # 002-app-sign-in; cloud src/reconciler/metrics.ts). problem is
+            # authentik_refused or owner_not_found. A job that could not check
+            # keeps the value, and a destroy drops the Project's series.
+            expr: max by (project, problem) (cloud_sign_in_problem) == 1
+            for: 1h
+            labels:
+              severity: warning
+              subsystem: cloud
+            annotations:
+              summary: "Cloud Project {{ $labels.project }} has a sign-in problem: {{ $labels.problem }}"
+              description: "authentik_refused: fix the reconciler's token in Vault secret/cloud/reconciler-authentik (field token); owner_not_found: Cloud cannot find the owner's Authentik account by sub through their email or name, so the App keeps its admitted groups and Admins as they are; make the account's email match users.email in the cloud database. Runbook: docs/runbooks/cloud.md, \"An App's sign-in has a problem\"."
       - name: Garage
         rules:
           # Garage, the S3 store behind Cloud Buckets (stacks/garage,

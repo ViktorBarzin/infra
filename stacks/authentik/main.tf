@@ -21,3 +21,9 @@ module "authentik" {
   tls_secret_name   = var.tls_secret_name
   postgres_password = sensitive(module.authentik_postgres_password.value)
 }
+
+# Authentik's own in-cluster address for Cloud's App pods (Cloud spec
+# 002-app-sign-in, infra item 6; modules/authentik/sign-in-address.tf).
+output "sign_in" {
+  value = module.authentik.sign_in
+}
