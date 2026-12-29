@@ -345,7 +345,7 @@ resource "kubernetes_cron_job_v1" "plotting_book_backup" {
             }
             container {
               name  = "plotting-book-backup"
-              image = "docker.io/library/alpine"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache sqlite

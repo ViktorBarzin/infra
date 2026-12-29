@@ -1,6 +1,6 @@
 # Infrastructure Documentation
 
-This repository contains the configuration and documentation for a homelab Kubernetes cluster running on Proxmox. The infrastructure hosts 70+ services managed declaratively with Terraform and Terragrunt.
+This repository contains the configuration and documentation for a homelab Kubernetes cluster running on Proxmox. The infrastructure hosts 100+ services managed declaratively with OpenTofu and Terragrunt.
 
 ## Quick Reference
 

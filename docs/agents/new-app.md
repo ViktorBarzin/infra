@@ -86,7 +86,7 @@ same name with underscores.
 6. CI: from a clean clone of the app repo, run
 
    ```sh
-   scripts/offinfra-onboard <slug> --clone <path-to-clone> --visibility public \
+   scripts/offinfra-onboard <slug> --clone <path-to-clone> \
      --namespace <slug> --deploy "<slug>=migrate,<slug>" --keep-workflows
    ```
 
@@ -127,8 +127,8 @@ same name with underscores.
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in
 `stacks/kyverno/modules/kyverno/ghcr-credentials.tf`, pass
-`image_pull_secrets = ["ghcr-credentials"]` to the module and
-`--visibility private` to the script.
+`image_pull_secrets = ["ghcr-credentials"]` to the module. The script makes
+the GitHub mirror private because the Forgejo repo is.
 
 ## Restart group
 

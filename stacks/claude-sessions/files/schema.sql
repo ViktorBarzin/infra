@@ -890,7 +890,14 @@ CREATE TABLE IF NOT EXISTS netsec.eve
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
 ORDER BY (event_type, toStartOfHour(ts), src_ip, ts)
-TTL toDateTime(ts) + INTERVAL 365 DAY DELETE;
+TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
+-- A Wide part keeps every JSON path of payload in files of its own: about
+-- 2,000 files for EVE's ~120 paths, against 6-9 in a Compact part. With the
+-- default 10 MiB, each merge of the day's newest parts wrote a new Wide part,
+-- most of the files ClickHouse created (2026-12-29). Below 128 MiB
+-- uncompressed (about 3 hours of EVE) parts stay Compact; the day's large
+-- parts are still Wide. Set live with ALTER TABLE ... MODIFY SETTING.
+SETTINGS min_bytes_for_wide_part = 134217728;
 
 -- Pod DNS lookups logged by node-local-dns, sent by Alloy over OTLP (phase 4). 365 days.
 CREATE TABLE IF NOT EXISTS netsec.dns_queries

@@ -72,6 +72,13 @@ Confirm the image is tagged with the original repository name
 (`registry.viktorbarzin.me:5050/infra-ci:<sha>` — the tarball was
 saved with that tag, NOT the Forgejo name).
 
+The `.woodpecker/*.yml` steps name infra-ci by digest
+(`ghcr.io/viktorbarzin/infra-ci:latest@sha256:...`, since 2026-12-29), and an
+imported tarball does not carry that digest. A CI node that ran an infra
+pipeline before the outage already holds the pinned image (pull policy
+`IfNotPresent`), so prefer it. Otherwise set the step's `image:` to the tag the
+import printed for the break-glass run.
+
 ### Step 3 — pin pods to this node
 
 Add a node selector or taint-toleration to whatever pipeline you

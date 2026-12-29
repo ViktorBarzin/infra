@@ -108,7 +108,7 @@ resource "kubernetes_deployment_v1" "send_later" {
         }
         container {
           name    = "send-later"
-          image   = "ghcr.io/viktorbarzin/job-runtime:latest"
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
           command = ["python3", "/app/send_later.py"]
           env {
             # The certificate's name; host_aliases above maps it to the Service.

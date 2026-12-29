@@ -265,7 +265,7 @@ resource "kubernetes_cron_job_v1" "poison_fetcher" {
             }
             container {
               name    = "fetcher"
-              image   = "curlimages/curl:latest"
+              image   = "curlimages/curl:8.24.0"
               command = ["sh", "/scripts/fetch-poison.sh"]
 
               env {

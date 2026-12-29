@@ -72,8 +72,7 @@ resource "kubernetes_cron_job_v1" "technitium_blocking_sync" {
             container {
               name = "blocking-sync"
               # job-runtime has curl and jq baked in.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               dynamic "env" {
                 for_each = toset(["TECH_USER", "TECH_PASS"])
                 content {

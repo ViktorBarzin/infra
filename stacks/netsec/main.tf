@@ -642,7 +642,7 @@ resource "kubernetes_deployment" "agh_pull" {
       spec {
         container {
           name    = "pull"
-          image   = "ghcr.io/viktorbarzin/job-runtime:latest"
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
           command = ["python3", "-u", "/app/agh_pull.py"]
           env {
             name  = "CH_URL"
@@ -694,10 +694,11 @@ resource "kubernetes_deployment" "agh_pull" {
           }
         }
         # netsec-alerts (see the ConfigMap above), every 15 minutes start to
-        # start. alerts.sql looks back 20 minutes, so a run that spends its
-        # 230 s of ClickHouse retries still loses no hit. A failed run is
-        # logged and the loop goes on; NetsecAlertsStale fires when no run has
-        # succeeded for 45 minutes.
+        # start. alerts.sql looks back 25 minutes, so a run that spends its
+        # 230 s of ClickHouse retries still loses no hit, though rows reach
+        # ClickHouse up to 5 minutes after the event (Vector batches). A
+        # failed run is logged and the loop goes on; NetsecAlertsStale fires
+        # when no run has succeeded for 45 minutes.
         container {
           name  = "alerts"
           image = "curlimages/curl:8.24.0"

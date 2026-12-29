@@ -38,6 +38,7 @@ case "$*" in
   *forge_remote_id=*) echo '{"id":77}' ;;
   *"repos?perPage=100"*) echo '[]' ;;
   *push_mirrors*) echo '[]' ;;
+  */api/v1/repos/viktor/demo) echo "{\"private\":${DEMO_PRIVATE:-false}}" ;;
   *) echo '{}' ;;
 esac
 exit 0
@@ -68,7 +69,7 @@ run_onboard() { # <clone> <args...> -> sets OUT, RC
   local clone=$1; shift
   : >"$CALLS"
   OUT=$(cd "$WORK" && HOME="$WORK/home" PATH="$WORK/bin:$PATH" \
-    bash "$SCRIPT" demo --clone "$clone" --visibility public --namespace demo "$@" 2>&1)
+    bash "$SCRIPT" demo --clone "$clone" --namespace demo "$@" 2>&1)
   RC=$?
 }
 
@@ -202,6 +203,16 @@ PY
   [ "$got" = "$code" ] && pass "a background build that exits $code fails the wait step with $code" \
     || fail "a background build that exits $code made the wait step exit $got"
 done
+
+# The mirror takes the Forgejo repo's visibility; there is no flag for it.
+clone=$(new_clone public)
+run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+grep -qx "gh repo create ViktorBarzin/demo --public" "$CALLS" \
+  && pass "a public Forgejo repo gets a public mirror" || { fail "public Forgejo repo: no public mirror"; grep "repo create" "$CALLS"; }
+clone=$(new_clone private)
+DEMO_PRIVATE=true run_onboard "$clone" --deploy "demo=demo" --keep-workflows
+grep -qx "gh repo create ViktorBarzin/demo --private" "$CALLS" \
+  && pass "a private Forgejo repo gets a private mirror" || { fail "private Forgejo repo: no private mirror"; grep "repo create" "$CALLS"; }
 
 run_onboard "$clone" --deploy "demo=demo" --no-such-flag
 [ "$RC" != 0 ] && grep -q "unknown flag: --no-such-flag" <<<"$OUT" \
