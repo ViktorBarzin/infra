@@ -339,7 +339,7 @@ flowchart TD
   `crowdsecurity/sshd` and `crowdsecurity/linux` parsers apply unchanged.
   Bans are enforced since 2026-11-11 (`simulation: false` in `journals.tf`). Sources: `{job="sshd-pve"}`, `{job="sshd-devvm"}`,
   `{job="systemd-journal", host="rpi-sofia", unit="ssh.service"}`,
-  `{job="node-journal", unit="ssh.service"}`. Windows VM 300 ships no logs and
+  `{job="node-journal", unit="ssh.service"}`. The Windows machine (VM 301) ships no logs and
   is not covered. Scraped by the `crowdsec-agent` job (`type=agent-journals`).
 - **Pod DNS**: pods resolve through NodeLocal DNSCache (`stacks/nodelocal-dns`),
   which answers from its own cache and reaches CoreDNS with the node's address,

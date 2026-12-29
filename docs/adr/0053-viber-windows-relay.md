@@ -29,3 +29,7 @@ Claude sessions read and send Viber as the account owner. Viber has no free pers
 - No cluster footprint for Viber: the Linux stack (`stacks/viber`), image (`images/viber-session`), its build workflow and ghcr package are removed; `homelab message --via viber` is now an HTTP client.
 - The relay depends on one shared Windows VM and its Defender/console state; sends need an active session.
 - A second account (emo) is a second relay with its own token, once Viber lifts the new-device block on his number.
+
+## Amendment, 2026-12-29: the relays run on VM 301
+
+Both relays and their linked Viber Desktop moved with the shared Windows machine to VM 301 (Windows Server 2025, same address and ports). Each account's store moved with it; Viber keeps using VM 300's platform ID (`docs/runbooks/vm300-restore.md`, "Move Viber to a new Windows").

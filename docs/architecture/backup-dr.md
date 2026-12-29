@@ -545,7 +545,7 @@ graph LR
 | VM Image Backup (vzdump) | **Retired 2026-09-15** (timer disabled) | PVE host: `vzdump-vms` | Was a weekly live `vzdump` of devvm → `/mnt/backup/vzdump/`. Its last three images were deleted on 2026-11-22; the devvm is rebuilt from code (`docs/plans/2026-11-11-disposable-devvm.md`) |
 | devvm /home (incremental) | **Retired 2026-11-12** (removed from the nightly chain; last generations deleted 2026-11-22) | PVE host: `devvm-home-backup` | `rsync --link-dest` hardlink generations of devvm `/home` → `/mnt/backup/devvm-home/` |
 | T3 snapshots | Nightly chain, after daily-backup, keep 3 per user | PVE host: `t3-state-pull` | devvm `/var/backups/t3-state/<user>/` daily snapshots → `/mnt/backup/t3-state/<user>/`, gzipped; restored by `t3-restore-state` on the devvm |
-| VM 300 app data (restic) | Nightly 04:30 Sofia on VM 300; prune daily 10:00 UTC on the host; 7d/4w/12m | VM 300 task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
+| Windows machine app data (restic) | Nightly 04:30 Sofia on the shared Windows machine (VM 301 since 2026-12-29); prune daily 10:00 UTC on the host; 7d/4w/12m | Windows task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
 | PostgreSQL Backup (per-db) | Nightly chain, Sunday run only (weekly since 2026-12-28), 28d retention | CronJob in `dbaas` namespace | pg_dump -Fc (zstd:1) per database → `/backup/per-db/<db>/`; Cloud `p_*` databases → `/backup/cloud-per-db/<db>/` |
 | PostgreSQL WAL archive | Continuous WAL, base Wednesday 13:00 UTC, 14d | Barman Cloud plugin (`cnpg-system`), ObjectStore and ScheduledBackup in `dbaas` | WAL and base backups of `pg-cluster-v18` → Garage bucket `pg-cluster-v18-wal`; weekly restore test `dbaas/pg-restore-test` |
 | Garage buckets (Cloud Buckets) | Nightly chain dumps, current plus 7 dated directories | CronJob `garage-backup` in `garage` namespace | `rclone sync --backup-dir` of every bucket → `/srv/nfs/cloud-buckets/current/<bucket>/`, overwritten or deleted objects → `/srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/`; `docs/architecture/garage.md` |
@@ -730,15 +730,15 @@ been tested. If she is added back, restore her with `sudo t3-restore-state ancam
 check her threads; if T3 refuses the file, put it back as `~/.t3/userdata/state.sqlite`
 instead so T3 runs its own import.
 
-### VM 300 app data
+### Windows machine app data
 
-Added 2026-12-23 (ADR-0056). VM 300, the shared Windows machine, holds app data that exists nowhere else: iVMS-4200, BabyWare, the SQL Server databases, both users' files and app profiles. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
+Added 2026-12-23 (ADR-0056). The shared Windows machine at 192.168.1.230 holds app data that exists nowhere else: iVMS-4200, BabyWare, the users' files and app profiles. It is VM 301 (`WINSRV-EVAL`) since 2026-12-29; VM 300's snapshots (host `WIN10Pro-DS32`, with the SQL Server databases, last one `1921c1bd` of 2026-12-29) stay in the same repository as their own group, which the prune's keep rules never empty. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
 
 | Piece | Where | What it does |
 |---|---|---|
-| `\vm300\backup` | VM 300, scheduled task as SYSTEM, daily 04:30 Sofia time | `scripts/vm300/backup.ps1`: `restic backup --use-fs-snapshot` (VSS, so SQL Server's writer makes its files consistent) of the paths in `backup-include.txt`. Writes `vm300_backup_*` to windows_exporter's textfile folder |
-| `vm300-rest-server` | PVE host, `192.168.1.127:8443`, user `vm300-rest` | restic rest-server with `--append-only --private-repos`, TLS (self-signed, pinned on VM 300) and a bcrypt htpasswd. VM 300 can add snapshots and cannot delete them (a forget gets HTTP 403) |
-| `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `restic unlock` (removes only stale locks, which a restic killed on VM 300 leaves behind and which block prune's exclusive lock), then `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite-sync Step 1, also when prune failed. Pushes `vm300_restic_prune_*` to the Pushgateway |
+| `\vm300\backup` | the Windows machine, scheduled task as SYSTEM, daily 04:30 Sofia time | `scripts/vm300/backup.ps1`: `restic backup --use-fs-snapshot` (VSS) of the paths in `backup-include.txt`. Writes `vm300_backup_*` to windows_exporter's textfile folder |
+| `vm300-rest-server` | PVE host, `192.168.1.127:8443`, user `vm300-rest` | restic rest-server with `--append-only --private-repos`, TLS (self-signed, pinned on the machine) and a bcrypt htpasswd. The machine can add snapshots and cannot delete them (a forget gets HTTP 403) |
+| `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `restic unlock` (removes only stale locks, which a restic killed on the machine leaves behind and which block prune's exclusive lock), then `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite-sync Step 1, also when prune failed. Pushes `vm300_restic_prune_*` to the Pushgateway |
 
 All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in `playbooks/pve-host.yml` (tag `vm300-backup`). `nfs-mirror` excludes `/vm300-restic/` and `/vm300-installers/`. Secrets: Vault `secret/vm300-backup`. The first run read 3.6 GiB and stored 1.27 GiB in 16 minutes.
 
@@ -1179,8 +1179,8 @@ Nothing in this set is deployed by hand any more.
 | `/var/lib/nfs-mirror/claimed-trees` | trees nfs-mirror took for its current or last failed run; removed after a successful run |
 | `/var/lib/nfs-mirror/last-success` | start time (epoch) of nfs-mirror's last successful run; missing or unreadable forces a full walk |
 | `/mnt/backup/.changed-files` | sync manifest: files written to sda since the last successful offsite-sync run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
-| `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
-| `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
+| `/mnt/backup/vm300-restic/` | PVE host: the Windows machine's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
+| `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to the Windows machine when an app is missing (root, 0700); written once, listed in the sync manifest |
 | `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its sync manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml` and, since 2026-12-27, also by `.woodpecker/pve-scripts-sync.yml` when an infra apply run sees them change) |
 | `/usr/local/bin/immich-synology-pull` | PVE host: first Friday of a month, 12:00 UTC, pulls the Synology's copy of `immich/postgresql-{wal,base}` over SSH into `/srv/nfs/immich-synology-copy/` for the Immich restore test (source `infra/scripts/immich-synology-pull.{sh,service,timer}`; nfs-mirror excludes that folder) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (manifest over 500k lines), nfs-mirror (interrupted run), a mirror batch (expired link donor) or offsite-sync (new week it could not link): the next offsite-sync Step 1 walks everything |

@@ -1216,6 +1216,19 @@
       when: vm300_relays_on | default(true)
       tags: [relays, secrets]
 
+    # The config folder sits in the user's profile, so it takes the profile's
+    # permissions. A profile copied to a new machine leaves it out with the
+    # rest of Viber (docs/runbooks/vm300-restore.md), so it is made here.
+    - name: Relays | config folder
+      ansible.windows.win_file:
+        path: "C:\\Users\\{{ item.winuser }}\\AppData\\Local\\viber-relay"
+        state: directory
+      loop: "{{ vm300_relays }}"
+      loop_control:
+        label: "{{ item.task }}"
+      when: vm300_relays_on | default(true)
+      tags: relays
+
     # Only the token's sha256 reaches the VM. screen_lock: a send takes the
     # screen lock (console.ps1), which gives the relay a desktop to type into.
     - name: Relays | config
