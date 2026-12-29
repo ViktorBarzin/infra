@@ -277,7 +277,7 @@ func capabilities() []capability {
 				"Skips what is already live or already on ghcr; refuses a TV versionCode",
 				"        not above the one televisions are offered. --check builds nothing.",
 				"Credentials: Vault secret/ci/tv-release (wizard, emo) and",
-				"        secret/ci-route api_token (admins), for ci-route's POST /route.",
+				"        secret/ci-route/api api_token (wizard, emo), for ci-route's POST /route.",
 				"Server: waits for the tv-server image of master's server files, lands",
 				"        the ts_image_tag move in infra stacks/tv/typescript.tf, starts an infra",
 				"        Run now, and waits until all five Deployments are ready on it.",

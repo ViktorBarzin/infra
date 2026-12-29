@@ -2515,6 +2515,14 @@ resource "vault_policy" "projects_emo" {
     path "secret/data/ci/tv-release" {
       capabilities = ["read"]
     }
+    # Read ci-route's API token (2026-12-29, Viktor), the bearer `homelab
+    # deploy tv` sends to POST /route to start tv's server-image.yml and
+    # android.yml. It lives alone at secret/ci-route/api so this grant reaches
+    # none of ci-route's GitHub, Forgejo or Woodpecker tokens. It can start a
+    # listed repo's GitHub workflow at a branch tip, nothing more.
+    path "secret/data/ci-route/api" {
+      capabilities = ["read"]
+    }
     # Read the app onboarding credential for scripts/offinfra-onboard
     # (2026-11-11): copies of Viktor's GitHub PAT, the Woodpecker API token
     # and the CI Slack webhook, so emo's agent can create the GitHub mirror

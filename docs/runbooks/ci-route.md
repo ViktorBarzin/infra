@@ -14,7 +14,8 @@ Forgejo push ──system webhook──> ci-route ──workflow_dispatch──>
 | Setting | Where | Now |
 |---|---|---|
 | Dry run (decide and log, dispatch nothing) | `stacks/ci-route/main.tf` `local.dry_run` | off since 2026-12-28: the service starts every build |
-| Repos that build | `stacks/ci-route/repos.txt` | 53 Forgejo repos |
+| Repos that build | `stacks/ci-route/repos.txt` | 50 Forgejo repos |
+| API token for `POST /route` | Vault `secret/ci-route/api` `api_token` | set; admins and emo (`projects-emo`) read it, for `homelab deploy tv` |
 | GitHub tokens | Vault `secret/ci-route` `github_token_<owner>` | `github_token_viktorbarzin` set (fine-grained, no expiry); every listed repo mirrors to ViktorBarzin, so `github_token_immovika` stays empty |
 | Woodpecker token for gha-runner | Vault `secret/ci-route` `woodpecker_token` (user `ci-route-bot`), repo id in `local.runner_woodpecker_repo` (621, `viktor/gha-runner`) | set; starts repo 621 and gets 404 on repos 1 and 82 |
 
@@ -32,7 +33,7 @@ Logs: `homelab logs query '{namespace="ci-route"}' --since 1h`. Each push is one
 
 ```sh
 curl -s -X POST https://ci-route.viktorbarzin.me/route \
-  -H "Authorization: Bearer $(vault kv get -field=api_token secret/ci-route)" \
+  -H "Authorization: Bearer $(vault kv get -field=api_token secret/ci-route/api)" \
   -d '{"repo":"ViktorBarzin/<repo>","workflow":"build.yml","ref":"master","force":""}'
 ```
 
@@ -45,6 +46,10 @@ curl -s -X POST https://ci-route.viktorbarzin.me/route \
 3. If the repo builds anything other than `build.yml` on its default branch, commit `.ci-route.yml` to its root (format in `ci/route/rules.py`). A bad file builds nothing and posts to Slack.
 
 `scripts/offinfra-onboard` does steps 1 and 3 for a new app and prints step 2: its `ci/route/migrate.py` turns each workflow's `on.push` into `workflow_dispatch` with the `runner` input and writes the push filters to `.ci-route.yml`, or writes no file when `build.yml` on `master` is the only build. A repo needs no Woodpecker token to build.
+
+## Remove a repo
+
+When an app retires, delete its line from `repos.txt` in the same change. A listed repo keeps building on every push, and its Woodpecker deploy fails on the missing namespace.
 
 ## Alerts
 

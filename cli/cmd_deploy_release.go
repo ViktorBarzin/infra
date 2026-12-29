@@ -107,7 +107,7 @@ versionCode that is not above the one televisions are offered is refused. One re
 time on the devvm (` + defaultReleaseLock + `).
 
 Credentials come from Vault secret/ci/tv-release, and ci-route's API token
-from secret/ci-route api_token; tokens go to docker, Woodpecker and ci-route
+from secret/ci-route/api api_token; tokens go to docker, Woodpecker and ci-route
 on stdin or in headers, never on a command line. secret/ci/tv-release's
 android_sentry_dsn (GlitchTip project tv-android) and
 android_telemetry_write_key go to a TV build made here by environment; the

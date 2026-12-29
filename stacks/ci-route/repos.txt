@@ -9,7 +9,6 @@
 # (docs/runbooks/ci-route.md, "Add a repo").
 viktor/Website
 viktor/agentmd
-viktor/alexa-assistant
 viktor/app-stack
 viktor/app-template
 viktor/basket
@@ -34,11 +33,9 @@ viktor/immich-rate
 viktor/infra-map
 viktor/insta2spotify
 viktor/instagram-poster
-viktor/interview-prep-app
 viktor/job-hunter
 viktor/jobs
 viktor/kms-website
-viktor/learning
 viktor/nextcloud-todos
 viktor/offline-reader
 viktor/payslip-ingest
@@ -56,7 +53,6 @@ viktor/tripit
 viktor/tuya_bridge
 viktor/tv
 viktor/vpn-portal
-viktor/wa-bot
 viktor/wealth
 viktor/webhook-handler
 viktor/wifi

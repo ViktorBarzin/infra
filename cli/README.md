@@ -175,7 +175,7 @@ conclusion. A push whose rules start nothing, or a `[skip ci]` commit, ends at
 once with a note; a route that failed, a `hosted-only` workflow that was not
 routed, or a red GitHub run fails it. `HOMELAB_CI_ROUTE_URL` overrides
 `https://ci-route.viktorbarzin.me`, and `HOMELAB_CI_ROUTE_TOKEN` the API
-token `deploy tv` reads from Vault `secret/ci-route` `api_token`.
+token `deploy tv` reads from Vault `secret/ci-route/api` `api_token`.
 
 In infra, `ci watch` polls that marker until the commit is applied (default
 bound 150m, two Scheduled runs; `--timeout` changes it) and fails when one of
@@ -703,7 +703,8 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 - Credentials: Vault `secret/ci/tv-release` (`ghcr_username`,
   `ghcr_token`, `woodpecker_token`), readable by admins and by emo through
   `projects-emo` (`stacks/vault/main.tf`), and ci-route's API token,
-  `secret/ci-route` `api_token`, readable by admins only. The docker login
+  `secret/ci-route/api` `api_token`, readable by admins and by emo through
+  `projects-emo`. The docker login
   goes into a throwaway config with the token on stdin.
 
 ### v0.34 verbs — claude-sessions (every Claude session, queryable)

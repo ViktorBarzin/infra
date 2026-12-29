@@ -26,9 +26,8 @@ module.exports = {
   // Renovate works through them in this order, and prCommitsPerRunLimit is
   // shared, so the repos at the top land first. Each needs renovate-bot as a
   // write collaborator and pull requests enabled (see the header).
-  // baseBranchPatterns: the branch the GitHub build follows. Forgejo's
-  // default branch is the stale `main` for viktor/tasks; viktor/priority-pass
-  // builds from `main`.
+  // baseBranchPatterns: the branch the GitHub build follows.
+  // viktor/priority-pass builds from `main`.
   repositories: [
     // First: the images that carried the Brotli KEV CVE-2026-111497 when
     // Dockerfile FROM lines were added (2026-12-08).

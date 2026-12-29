@@ -909,7 +909,7 @@ runbook `docs/runbooks/ci-route.md`.
   to Slack. Pending
   routes live in memory; this pass is what makes a restart lose nothing. Tag
   builds are not covered.
-- **Callers.** `POST /route` (bearer `secret/ci-route` `api_token`) routes
+- **Callers.** `POST /route` (bearer `secret/ci-route/api` `api_token`) routes
   synchronously; `GET /routes?repo=&sha=` returns what happened to a commit
   and its GitHub run. Both are on `https://ci-route.viktorbarzin.me` (LAN
   only) and the Service. `homelab ci watch`, and so `homelab work land`,
@@ -1014,12 +1014,12 @@ homelab's at run time:
   on every pipeline, not only the workflows whose `when` matches, so a repo
   with a privileged step in any file needs `trusted.security=true` for all
   of its pipelines (network and volumes stay untrusted). `viktor/gha-runner`
-  (621) carries it. Infra's repos 1 and 82 carry it too, from when infra held
-  the gha-runner pipeline; no infra pipeline is privileged now. Woodpecker
-  repo settings are not in Terraform; set them with `PATCH /api/repos/<id>
-  {"trusted": {"security": true}}` (`woodpecker_api_token`). While repo 82
-  lacked it, every pipeline there ended `error` with `Insufficient trust
-  level to use privileged mode` and no stack applied (infra#226).
+  (621) carries it. Infra's repos 1 and 82 do not: no infra pipeline is
+  privileged, so a privileged step added to infra ends every infra pipeline
+  in `error` with `Insufficient trust level to use privileged mode`, and no
+  stack applies (infra#226, from when infra held the gha-runner pipeline).
+  Woodpecker repo settings are not in Terraform; set them with `PATCH
+  /api/repos/<id> {"trusted": {"security": true}}` (`woodpecker_api_token`).
 
 infra and cloud-builder keep their GitHub push triggers: infra builds the
 images that repair the cluster, and Cloud dispatches cloud-builder itself.

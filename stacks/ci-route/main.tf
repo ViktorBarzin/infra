@@ -44,7 +44,9 @@ resource "kubernetes_namespace" "ci_route" {
   }
 }
 
-# secret/ci-route: webhook_secret and api_token (random), forgejo_token (a
+# secret/ci-route/api: api_token (random), the bearer of POST /route, on its
+# own path so a non-admin who releases tv can read it (projects-emo in
+# stacks/vault). secret/ci-route: webhook_secret (random), forgejo_token (a
 # read:repository token of viktor, minted with the Forgejo CLI, for push
 # mirrors, compare and the rules file), woodpecker_token (the gha-runner
 # repo's bot) and github_token_<owner> (fine-grained, one per GitHub owner).
@@ -65,7 +67,7 @@ resource "kubernetes_manifest" "external_secret" {
       target          = { name = "ci-route" }
       data = [
         { secretKey = "WEBHOOK_SECRET", remoteRef = { key = "ci-route", property = "webhook_secret" } },
-        { secretKey = "API_TOKEN", remoteRef = { key = "ci-route", property = "api_token" } },
+        { secretKey = "API_TOKEN", remoteRef = { key = "ci-route/api", property = "api_token" } },
         { secretKey = "FORGEJO_TOKEN", remoteRef = { key = "ci-route", property = "forgejo_token" } },
         { secretKey = "WOODPECKER_TOKEN", remoteRef = { key = "ci-route", property = "woodpecker_token" } },
         { secretKey = "GITHUB_TOKEN_VIKTORBARZIN", remoteRef = { key = "ci-route", property = "github_token_viktorbarzin" } },

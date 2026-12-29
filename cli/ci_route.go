@@ -96,13 +96,13 @@ type ciRouteAsk struct {
 const ciRouteWait = 16 * time.Minute
 
 // ciRouteToken is the bearer POST /route needs: HOMELAB_CI_ROUTE_TOKEN, else
-// Vault secret/ci-route api_token.
+// Vault secret/ci-route/api api_token.
 func ciRouteToken() (string, error) {
 	if t := firstEnv("HOMELAB_CI_ROUTE_TOKEN"); t != "" {
 		return t, nil
 	}
 	ensureVaultAddr()
-	cmd := exec.Command("vault", "kv", "get", "-field=api_token", "secret/ci-route")
+	cmd := exec.Command("vault", "kv", "get", "-field=api_token", "secret/ci-route/api")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -110,7 +110,7 @@ func ciRouteToken() (string, error) {
 		return t, nil
 	}
 	msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
-	return "", fmt.Errorf("cannot read Vault secret/ci-route api_token (%s); run `vault login -method=oidc`, or ask an admin for read on it", msg)
+	return "", fmt.Errorf("cannot read Vault secret/ci-route/api api_token (%s); run `vault login -method=oidc`, or ask an admin for read on it", msg)
 }
 
 // ciRouteRequest asks ci-route to start a workflow at the ref's tip and
