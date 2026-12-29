@@ -1,4 +1,4 @@
-# Resets the Remote Desktop licensing grace period on WINSRV-EVAL (VM 301).
+# Resets the Remote Desktop licensing grace period on WINSRV (VM 301).
 # The scheduled task "Reset RDS grace period" runs it as SYSTEM on the 1st of
 # each month; rds-grace-reset.tf installs both. Windows writes the deleted
 # L$RTMTIMEBOMB value again at boot, with a new 120-day count.

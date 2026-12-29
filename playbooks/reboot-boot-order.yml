@@ -67,7 +67,7 @@
       - { vmid: 103,  name: home-assistant,  state: active,   order: 30, up: 0,  down: 60 }
       # VM 301 (Windows Server) replaced VM 300 (Windows 10) on 2026-12-29 and took
       # its slot; VM 300 is kept stopped as the fallback.
-      - { vmid: 301,  name: windows-server-eval, state: active, order: 30, up: 0,  down: 120 }
+      - { vmid: 301,  name: winsrv,          state: active,   order: 30, up: 0,  down: 120 }
       - { vmid: 300,  name: Windows10,       state: disabled }
       - { vmid: 105,  name: pbs,             state: disabled }
       - { vmid: 9000, name: truenas,         state: disabled }

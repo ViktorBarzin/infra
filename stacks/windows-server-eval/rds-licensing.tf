@@ -44,7 +44,7 @@ resource "terraform_data" "rds_licensing" {
       set -e
       result=$(qm guest exec ${proxmox_virtual_environment_vm.eval.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
         $ErrorActionPreference = "Stop"
-        if ($env:COMPUTERNAME -ne "WINSRV-EVAL") { throw "Unexpected guest $env:COMPUTERNAME" }
+        if ($env:COMPUTERNAME -ne "WINSRV") { throw "Unexpected guest $env:COMPUTERNAME" }
 
         # 1. Activate the license server (once) under a placeholder identity.
         $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
@@ -58,7 +58,7 @@ resource "terraform_data" "rds_licensing" {
 
         # 2. Point the Session Host at the local license server.
         $set = Get-CimInstance -Namespace "root\cimv2\TerminalServices" -ClassName Win32_TerminalServiceSetting
-        Invoke-CimMethod -InputObject $set -MethodName SetSpecifiedLicenseServerList -Arguments @{ SpecifiedLSList = @("WINSRV-EVAL") } | Out-Null
+        Invoke-CimMethod -InputObject $set -MethodName SetSpecifiedLicenseServerList -Arguments @{ SpecifiedLSList = @("WINSRV") } | Out-Null
 
         # 3. Set Per-User licensing mode (4).
         Invoke-CimMethod -InputObject $set -MethodName ChangeMode -Arguments @{ LicensingType = [uint32]4 } | Out-Null
@@ -67,7 +67,7 @@ resource "terraform_data" "rds_licensing" {
         $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
         $actStatus = (Invoke-CimMethod -InputObject $ls -MethodName GetActivationStatus).ActivationStatus
         $set = Get-CimInstance -Namespace "root\cimv2\TerminalServices" -ClassName Win32_TerminalServiceSetting
-        $access = (Invoke-CimMethod -InputObject $set -MethodName CanAccessLicenseServer -Arguments @{ ServerName = "WINSRV-EVAL" }).AccessAllowed
+        $access = (Invoke-CimMethod -InputObject $set -MethodName CanAccessLicenseServer -Arguments @{ ServerName = "WINSRV" }).AccessAllowed
         if ($actStatus -ne 0) { throw "License server not activated (status $actStatus)" }
         if ($set.LicensingType -ne 4) { throw "Licensing mode is $($set.LicensingType), expected 4 (Per User)" }
         if (-not $access) { throw "Session Host cannot access the license server" }

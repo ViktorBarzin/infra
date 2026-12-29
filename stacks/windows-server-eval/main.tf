@@ -128,11 +128,11 @@ resource "terraform_data" "unattend_usb" {
 resource "proxmox_virtual_environment_vm" "eval" {
   provider    = proxmoxbpg
   depends_on  = [terraform_data.unattend_usb]
-  name        = "windows-server-eval"
+  name        = "winsrv"
   node_name   = "pve"
   vm_id       = local.vm_id
   description = "Windows Server 2025 with RD Session Host, the shared Windows machine that replaced VM 300 on 2026-12-29 (192.168.1.230). stacks/windows-server-eval."
-  tags        = ["windows", "evaluation", "terraform"]
+  tags        = ["windows", "terraform"]
 
   # The shared Windows machine since the switch from VM 300 (2026-12-29,
   # docs/plans/2026-12-26-vm300-to-server-2025.md), so it starts with the host.

@@ -1,6 +1,6 @@
 groups:
   # The shared Windows machine (ADR-0056, playbooks/vm300.yml): VM 301,
-  # Windows Server 2025 (WINSRV-EVAL), since it took over VM 300's name in
+  # Windows Server 2025 (WINSRV), since it took over VM 300's name in
   # these rules, its address and its jobs on 2026-12-29.
   # Emo uses it for his cameras (iVMS-4200), Viber and Windows T3, so the
   # rules watch the apps of each signed-in user, not only the machine.
@@ -15,7 +15,7 @@ groups:
           or probe_success{job="vm300-endpoints", service!~".*-emo"} == 0
           or (
             probe_success{job="vm300-endpoints", service=~".*-emo"} == 0
-            unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV-EVAL\\Emo", state=~"active|disconnected"} == 1))
+            unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV\\Emo", state=~"active|disconnected"} == 1))
           )
         for: 25m
         labels:
@@ -26,16 +26,16 @@ groups:
       - alert: VM300SessionAppDown
         expr: |
           (
-            absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\Emo", process="iVMS-4200.Framework.S"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\Emo", process="viber-relay"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\Emo", process="t3"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\wizard", process="viber-relay"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\wizard", process="t3"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\wizard", process="windows-mcp"})
-            or absent(windows_process_info{job="vm300", owner="WINSRV-EVAL\\Emo", process="windows-mcp"})
+            absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="iVMS-4200.Framework.S"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="viber-relay"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="t3"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="viber-relay"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="t3"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\wizard", process="windows-mcp"})
+            or absent(windows_process_info{job="vm300", owner="WINSRV\\Emo", process="windows-mcp"})
           )
           and on() up{job="vm300"} == 1
-          unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV-EVAL\\Emo", state=~"active|disconnected"} == 1))
+          unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WINSRV\\Emo", state=~"active|disconnected"} == 1))
         for: 25m
         labels:
           severity: warning

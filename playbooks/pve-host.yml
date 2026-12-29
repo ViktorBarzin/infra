@@ -2018,6 +2018,28 @@
       loop: [vm300-rest-server.service, vm300-restic-prune.timer]
       tags: vm300-backup
 
+    # --- Emo's guests -----------------------------------------------------------
+    # Emo administers his own guests in the Proxmox UI (console, power, guest
+    # agent): Home Assistant Sofia (103), the shared Windows machine (301) and
+    # its stopped fallback (300). A VM destroy deletes the ACLs on its
+    # /vms/<id>, so rerun this after a rebuild.
+    - name: Read the ACLs for Emo's guests
+      ansible.builtin.command: pvesh get /access/acl --output-format json
+      register: pve_acl_emo
+      changed_when: false
+      check_mode: false
+      tags: emo-vms
+
+    - name: Emo is Administrator on his guests
+      ansible.builtin.command: "pveum acl modify /vms/{{ item }} --roles Administrator --users emo@pam"
+      loop: [103, 300, 301]
+      when: >-
+        (pve_acl_emo.stdout | from_json
+         | selectattr('path', 'equalto', '/vms/' ~ item)
+         | selectattr('ugid', 'equalto', 'emo@pam')
+         | selectattr('roleid', 'equalto', 'Administrator') | list | length) == 0
+      tags: emo-vms
+
   handlers:
     - name: postmap sasl_passwd
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd

@@ -71,7 +71,7 @@ resource "terraform_data" "kms_activation" {
       }
 
       # Full /dlv licence block as plain text; the checks below grep it.
-      DLV_PS='if ($env:COMPUTERNAME -ne "WINSRV-EVAL") { exit 2 }; cscript //nologo C:\Windows\System32\slmgr.vbs /dlv'
+      DLV_PS='if ($env:COMPUTERNAME -ne "WINSRV") { exit 2 }; cscript //nologo C:\Windows\System32\slmgr.vbs /dlv'
 
       # Activated on a non-eval volume edition: Datacenter name (no "Eval"),
       # VOLUME_KMSCLIENT channel, and License Status: Licensed.
@@ -92,7 +92,7 @@ resource "terraform_data" "kms_activation" {
       # Convert the edition if the box is still an evaluation SKU.
       if printf '%s' "$dlv" | grep -qi 'Eval'; then
         echo "Converting ServerStandardEval -> ServerDatacenter (one-way)..."
-        CONVERT_PS="\$ErrorActionPreference='Stop'; if (\$env:COMPUTERNAME -ne 'WINSRV-EVAL') { throw 'guest' }; \$r = Start-Process -FilePath DISM.exe -ArgumentList '/online','/Set-Edition:ServerDatacenter','/ProductKey:$GVLK_DATACENTER','/AcceptEula','/NoRestart' -Wait -PassThru -NoNewWindow; \"DISMEXIT=\$(\$r.ExitCode)\""
+        CONVERT_PS="\$ErrorActionPreference='Stop'; if (\$env:COMPUTERNAME -ne 'WINSRV') { throw 'guest' }; \$r = Start-Process -FilePath DISM.exe -ArgumentList '/online','/Set-Edition:ServerDatacenter','/ProductKey:$GVLK_DATACENTER','/AcceptEula','/NoRestart' -Wait -PassThru -NoNewWindow; \"DISMEXIT=\$(\$r.ExitCode)\""
         dism=$(guest_ps 1800 "$CONVERT_PS")
         echo "DISM result: $dism"
         # 0 = done, 3010 = done, reboot required. Anything else is a failure.
@@ -131,7 +131,7 @@ resource "terraform_data" "kms_activation" {
       fi
 
       echo "Pointing at the KMS host and activating..."
-      ACTIVATE_PS="\$ErrorActionPreference='Stop'; if (\$env:COMPUTERNAME -ne 'WINSRV-EVAL') { throw 'guest' }; \$s='C:\\Windows\\System32\\slmgr.vbs'; cscript //nologo \$s /ipk $GVLK | Out-Null; cscript //nologo \$s /skms $KMS_HOST | Out-Null; cscript //nologo \$s /ato | Out-Null; cscript //nologo \$s /dlv"
+      ACTIVATE_PS="\$ErrorActionPreference='Stop'; if (\$env:COMPUTERNAME -ne 'WINSRV') { throw 'guest' }; \$s='C:\\Windows\\System32\\slmgr.vbs'; cscript //nologo \$s /ipk $GVLK | Out-Null; cscript //nologo \$s /skms $KMS_HOST | Out-Null; cscript //nologo \$s /ato | Out-Null; cscript //nologo \$s /dlv"
       final=$(guest_ps 300 "$ACTIVATE_PS")
       echo "Final OS licence state:"; printf '%s\n' "$final" | grep -E 'Name:|Description:|License Status:' || true
 

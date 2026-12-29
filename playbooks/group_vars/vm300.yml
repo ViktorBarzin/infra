@@ -2,9 +2,10 @@
 # VM 301, Windows Server 2025 with RD Session Host, since the switch from
 # VM 300 on 2026-12-29 (docs/plans/2026-12-26-vm300-to-server-2025.md).
 
-# Its RD Licensing setup (stacks/windows-server-eval) is bound to this name,
-# and the alerts match process owners by it.
-vm300_hostname: WINSRV-EVAL
+# stacks/windows-server-eval points its RD Licensing server list at this name
+# (rds-licensing.tf), and the alerts match process owners by it: change them
+# together. Renamed from WINSRV-EVAL on 2026-12-29.
+vm300_hostname: WINSRV
 
 # Its KMS activation is stacks/windows-server-eval/kms-activation.tf's.
 vm300_kms_on: false

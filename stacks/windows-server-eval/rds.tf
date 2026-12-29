@@ -19,7 +19,7 @@ resource "terraform_data" "rds" {
       set -e
       result=$(qm guest exec ${proxmox_virtual_environment_vm.eval.vm_id} --timeout 1200 -- powershell.exe -NoProfile -NonInteractive -Command '
         $ErrorActionPreference = "Stop"
-        if ($env:COMPUTERNAME -ne "WINSRV-EVAL") { throw "Unexpected guest" }
+        if ($env:COMPUTERNAME -ne "WINSRV") { throw "Unexpected guest" }
         $install = Install-WindowsFeature -Name RDS-RD-Server,RDS-Licensing -IncludeManagementTools
         if (!$install.Success) { throw $install.ExitCode }
         if ($install.RestartNeeded -eq "Yes") {

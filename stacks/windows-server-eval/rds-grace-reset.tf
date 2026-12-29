@@ -8,7 +8,7 @@
 locals {
   rds_grace_installer = <<-PS
     $ErrorActionPreference = "Stop"
-    if ($env:COMPUTERNAME -ne "WINSRV-EVAL") { throw "Unexpected guest" }
+    if ($env:COMPUTERNAME -ne "WINSRV") { throw "Unexpected guest" }
     $dir = "C:\ProgramData\rds-grace"
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllBytes("$dir\reset.ps1", [Convert]::FromBase64String("${filebase64("${path.module}/rds-grace-reset.ps1")}"))

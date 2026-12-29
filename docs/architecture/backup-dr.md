@@ -734,7 +734,7 @@ instead so T3 runs its own import.
 
 ### Windows machine app data
 
-Added 2026-12-23 (ADR-0056). The shared Windows machine at 192.168.1.230 holds app data that exists nowhere else: iVMS-4200, BabyWare, the users' files and app profiles. It is VM 301 (`WINSRV-EVAL`) since 2026-12-29; VM 300's snapshots (host `WIN10Pro-DS32`, with the SQL Server databases, last one `1921c1bd` of 2026-12-29) stay in the same repository as their own group, which the prune's keep rules never empty. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
+Added 2026-12-23 (ADR-0056). The shared Windows machine at 192.168.1.230 holds app data that exists nowhere else: iVMS-4200, BabyWare, the users' files and app profiles. It is VM 301 (`WINSRV`) since 2026-12-29; VM 300's snapshots (host `WIN10Pro-DS32`, with the SQL Server databases, last one `1921c1bd` of 2026-12-29) stay in the same repository as their own group, which the prune's keep rules never empty. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
 
 | Piece | Where | What it does |
 |---|---|---|

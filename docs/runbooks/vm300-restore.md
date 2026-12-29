@@ -1,6 +1,6 @@
 # Restore the shared Windows machine's app data from restic
 
-The shared Windows machine at 192.168.1.230 backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). The machine is VM 301 (Windows Server 2025, `WINSRV-EVAL`) since 2026-12-29; before that it was VM 300 (Windows 10, `WIN10Pro-DS32`), whose snapshots stay in the same repository under that host name. This runbook restores files from that backup, onto the machine or onto a rebuilt Windows. Its last sections copy the user profiles and Viber to a new Windows machine, as done at the switch from VM 300 to VM 301.
+The shared Windows machine at 192.168.1.230 backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). The machine is VM 301 (Windows Server 2025, `WINSRV`, called `WINSRV-EVAL` until the evening of 2026-12-29) since 2026-12-29; before that it was VM 300 (Windows 10, `WIN10Pro-DS32`), whose snapshots stay in the same repository under that host name. This runbook restores files from that backup, onto the machine or onto a rebuilt Windows. Its last sections copy the user profiles and Viber to a new Windows machine, as done at the switch from VM 300 to VM 301.
 
 ## What is in the backup
 
@@ -147,7 +147,7 @@ The first backup, on 2026-12-23, read 13,063 files (3.6 GiB) and stored 1.27 GiB
 
 ## Copy the user profiles to a new Windows
 
-This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from an old Windows machine to a new one, with each user's own registry settings, so apps open with the same files and settings. It moved them from VM 300 to VM 301 (`WINSRV-EVAL`, then at `10.0.10.100` on VLAN 10): rehearsed on 2026-12-26, run again at the switch on 2026-12-29 (plan `docs/plans/2026-12-26-vm300-to-server-2025.md`, step 9). The accounts must already exist on the new machine and each must have signed in once, so it has its own profile folder and `NTUSER.DAT`. A second run copies only what changed and deletes what the old machine deleted. Below, VM 300 is the old machine and VM 301 the new one.
+This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from an old Windows machine to a new one, with each user's own registry settings, so apps open with the same files and settings. It moved them from VM 300 to VM 301 (then `WINSRV-EVAL` at `10.0.10.100` on VLAN 10): rehearsed on 2026-12-26, run again at the switch on 2026-12-29 (plan `docs/plans/2026-12-26-vm300-to-server-2025.md`, step 9). The accounts must already exist on the new machine and each must have signed in once, so it has its own profile folder and `NTUSER.DAT`. A second run copies only what changed and deletes what the old machine deleted. Below, VM 300 is the old machine and VM 301 the new one.
 
 ### What moves
 
@@ -233,7 +233,7 @@ $ErrorActionPreference = 'Stop'
 if ($Dst -like '\\*') {
   $share = ($Dst -split '\\')[0..3] -join '\'
   $pw = [Console]::In.ReadLine()
-  try { New-SmbMapping -RemotePath $share -UserName 'WINSRV-EVAL\Administrator' -Password $pw -Persistent $false -ea Stop | Out-Null } catch { "smb mapping: $_" }
+  try { New-SmbMapping -RemotePath $share -UserName 'WINSRV\Administrator' -Password $pw -Persistent $false -ea Stop | Out-Null } catch { "smb mapping: $_" }
   Remove-Variable pw
 }
 $xd = @('OneDrive', 'AppData\Local\Temp',
