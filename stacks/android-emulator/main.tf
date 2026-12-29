@@ -59,6 +59,9 @@ resource "kubernetes_persistent_volume_claim" "sdk" {
 }
 
 resource "kubernetes_deployment" "android-emulator" {
+  # Don't wait for pods (infra#357): a nice-to-have-gpu pod can stay Pending on
+  # k8s-node1 until the descheduler frees memory, which would fail the apply.
+  wait_for_rollout = false
   metadata {
     name      = "android-emulator"
     namespace = kubernetes_namespace.android-emulator.metadata[0].name
