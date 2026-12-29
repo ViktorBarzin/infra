@@ -101,6 +101,7 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - Files in the title folder that belong to another qBittorrent category (such as Viktor's own AlaBala torrents): shown and played, never stopped or deleted.
 - An AlaBala or Internet Archive copy can play only about a minute after its first and last pieces arrive, until our share has the bytes; a tap in that minute plays the "Saving" clip.
 - A server copy's torrent has no seeders: after 6 hours without a byte it is dropped and the save picks another release (found 2026-12-29: three saves sat at 0% for up to 23 days).
+- qBittorrent keeps a server copy queued or stopped and never starts it: the 6 hours do not run while it waits, but only for 14 days from the copy's creation; after that they run, so the copy is dropped at most 14 days and 6 hours after the newest of our copies in that torrent was made. The same holds for a stop caused by a local fault (a full disk or a file error), which is not a dead torrent. qBittorrent dropping the torrent it was given counts as no bytes too. A copy with every byte in is never dropped.
 - Two accounts want different releases of one title (a Bulgarian dub and the original): each has its own copy.
 
 ## Requirements *(mandatory)*
@@ -120,7 +121,7 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - **tap.clip-after-20s**: When no copy can start within 20 s of a tap, the tap MUST play the "Saving" clip instead, and the save MUST carry on.
 - **follow.airs**: A Follow MUST save each episode of the season when it airs, look for the next episode number after the last one found, and end after 14 days without it.
 - **save.partial-answers**: When a source fails to answer, a tapped save MUST pick from the sources that answered (a viewer is waiting), and a background save MUST search again later instead of keeping a pick from a partial answer.
-- **save.retry**: A save with no copy MUST be tried again every 6 hours for 14 days, then show "No copy found" and "Try again".
+- **save.retry**: A save with no copy MUST be tried again every 6 hours for 14 days, then show "No copy found" and "Try again". The 14 days count from the save, or from the last time a copy of it was dropped (copy.server-stall-repick), whichever is later.
 - **sources.all**: A save MUST consider releases from every source together: AIOStreams' torrent sites and Zamunda, AlaBala and Internet Archive.
 - **sources.alabala-never-in-players**: No AlaBala release may reach a player or service that does not seed; AlaBala MUST NOT be added to AIOStreams.
 - **pick.order**: The pick MUST prefer 1080p, then 2160p, 720p and 480p, the largest file up to 6 GB, and for emo a release with Bulgarian audio first.
@@ -128,7 +129,7 @@ A viewer opens a saved film or episode and its "Our server" row says, as of that
 - **pick.alabala-no-packs**: An AlaBala episode MUST come from a single-episode release, never a season pack.
 - **copy.rd-ready-first**: A release ready on Real-Debrid MUST play from Real-Debrid at once.
 - **copy.both-at-once**: When no ready Real-Debrid release exists, the picked torrent MUST go to Real-Debrid and to our server at the same time.
-- **copy.server-stall-repick**: A server copy that gains no bytes for 6 hours MUST be dropped and its release never picked again for that video; when no other copy of the save is on its way, the save MUST pick again at once. An AlaBala copy that has downloaded anything is excepted (dropping it would miss its seeding).
+- **copy.server-stall-repick**: A server copy that gains no bytes for 6 hours MUST be dropped and its release never picked again for that video. Bytes gained by any of our copies in the same torrent count, and the 6 hours do not run while qBittorrent is queued, stopped or checking the torrent, for at most 14 days from the copy's creation; when no other copy of the save is on its way, the save MUST pick again at once. An AlaBala copy that has downloaded anything is excepted (dropping it would miss its seeding).
 - **copy.prowlarr-server-only**: A release from AlaBala or Internet Archive MUST go to our server only (AlaBala must seed; Internet Archive torrents rely on archive.org's own seeding, and Real-Debrid adds little for them).
 - **watch.while-saving**: A copy on our server MUST be playable while it downloads, including seeks past the downloaded part, which fetch that part first.
 - **watch.prowlarr-in-order**: A copy from AlaBala or Internet Archive that is downloading MUST play in download order, and a seek past the downloaded part waits for it.
