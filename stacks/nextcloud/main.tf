@@ -236,12 +236,17 @@ resource "kubernetes_config_map" "apache_tuning" {
   }
   data = {
     "mpm_prefork.conf" = <<-EOF
-      # Tuned for Nextcloud
-      # Capped MaxRequestWorkers to prevent runaway Apache consuming all node CPU
+      # Tuned for Nextcloud.
+      # MaxRequestWorkers is capped so Apache cannot take all of the node's
+      # CPU, and it must stay under the Postgres role's connection_limit (32,
+      # stacks/dbaas) because each worker keeps one connection (dbpersistent).
+      # All 30 workers stay started: one page load asks for about 70 files at
+      # once, and prefork forks missing workers at 1, 2, 4, 8 per second. With
+      # 10 spare workers that burst took 5.0 s; with 30 started, 0.38 s.
       <IfModule mpm_prefork_module>
-        StartServers            5
-        MinSpareServers         3
-        MaxSpareServers         10
+        StartServers            30
+        MinSpareServers         30
+        MaxSpareServers         31
         MaxRequestWorkers       30
         MaxConnectionsPerChild  500
       </IfModule>
