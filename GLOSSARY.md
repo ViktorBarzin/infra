@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, router configuration, office documents and repositories; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, router configuration, office documents, repositories, and people and their access; add other areas as their terms settle.
 
 ## Language
 
@@ -632,3 +632,17 @@ _Avoid_: GitHub repo (it may also mean the **Profile repo**), fork
 **Profile repo**:
 The public GitHub repo named after the account, ViktorBarzin/ViktorBarzin, whose README GitHub shows on the profile page. It lives only on GitHub and has no **Canonical repo**.
 _Avoid_: profile README repo, about repo
+
+### People and access
+
+**Person**:
+One human who uses the homelab, known by one Authentik account that holds their other identities: OS user, Forgejo login, GitHub login, emails.
+_Avoid_: user (it means an Authentik user, an OS user, a k8s_user or a Cloud User), member, account
+
+**Property**:
+Something a **Person** can be given use of, such as the T3 workstation, Cloud, a namespace or a group-gated app.
+_Avoid_: service (a Property may span several services), resource, app
+
+**Grant**:
+One **Person**'s use of one **Property**, with that Property's settings for them.
+_Avoid_: access, permission, membership
