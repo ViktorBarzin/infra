@@ -4,9 +4,10 @@
 # names, with patches/*.patch applied, and replaces the one in the official
 # image. Everything else is the official image.
 #
-# Remove a patch once upstream ships it; when patches/ is empty, switch
-# stacks/pvc-autoresizer back to the official image and delete this directory
-# and .github/workflows/build-pvc-autoresizer.yml.
+# Approved workaround (Viktor, 2026-12-29) for upstream
+# topolvm/pvc-autoresizer#418. Removal: switch stacks/pvc-autoresizer back to
+# the official image once a release includes the leader-election flags, then
+# delete this directory and .github/workflows/build-pvc-autoresizer.yml.
 #   0001: topolvm/pvc-autoresizer#418, flags for leader election
 #         (--leader-election=false and the lease timings). The release
 #         hardcodes leader election, so the leader renews its Lease every

@@ -14,12 +14,15 @@ resource "kubernetes_namespace" "pvc_autoresizer" {
   }
 }
 
-# Our build of the release with the leader-election flags of
-# topolvm/pvc-autoresizer#418 (images/pvc-autoresizer). The release hardcodes
-# leader election, so its leader renewed the Lease 49e22f61.topolvm.io every
-# 2 s: about 0.49 etcd writes/s, and a restart whenever etcd was slow enough
-# to cost the lease. Go back to ghcr.io/topolvm/pvc-autoresizer once a release
-# carries the flags.
+# Approved workaround (Viktor, 2026-12-29) for upstream
+# topolvm/pvc-autoresizer#418: our build of the release with that pull
+# request's leader-election flags (images/pvc-autoresizer). The release
+# hardcodes leader election, so its leader renewed the Lease
+# 49e22f61.topolvm.io every 2 s: about 0.49 etcd writes/s, and a restart
+# whenever etcd was slow enough to cost the lease.
+# Removal: switch back to the official image (ghcr.io/topolvm/pvc-autoresizer)
+# once a release includes the leader-election flags, keeping
+# --leader-election=false and one replica.
 locals {
   image      = "ghcr.io/viktorbarzin/pvc-autoresizer:0.23.0@sha256:b0f25efaf4e439f6cac18a2256b84fb73006efc06347af45d2350c367128d0c4"
   image_repo = split(":", local.image)[0]
