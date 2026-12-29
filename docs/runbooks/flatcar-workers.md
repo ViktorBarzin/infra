@@ -83,6 +83,8 @@ For a row above that says rebuild.
 3. `kubectl delete node <node>`. kubeadm refuses to join a name whose Node is still Ready.
 4. Bump the worker's `generation`, commit, and `homelab tf apply k8s-flatcar-workers`. Terraform destroys the VM and its two disks (the PVC disks belong to VMID 9999 and PVE frees only the VM's own volumes), mints a new bootstrap token and builds the VM again, at the cluster's current Kubernetes version (read from `kubeadm-config`). About 2.5 min from apply to Ready. Bump the generation in its own apply: a targeted apply that moves it first leaves the VM to be updated in place instead of replaced.
 5. `presence release node:<node>`, and `ssh-keygen -R <ip>`: the new VM has a new host key.
+6. `ansible-playbook -i playbooks/inventory.ini playbooks/reboot-boot-order.yml`: the new VM has no `startup` order (PVE needs `Sys.Modify` on `/` to set it, which the stack's token lacks). `--check` does not show this: the step that sets it is a command, which check mode skips.
+7. After 10 min, `boot-images-sync` has copied the boot-critical layers (`journalctl -u boot-images-sync`); the next boot starts them from the SSD.
 
 The kubelet registers the Node with Proxmox CSI's topology labels and `max-volume-attachments` (`local.node_labels`), so the rebuilt node takes PVC pods at once.
 
@@ -145,6 +147,16 @@ The same test with the boot-critical layers on the SSD (a hand-built prototype o
 | Cluster down to 1 Pending pod, a slow app start | 131 s |
 
 In the first 85 s the SSD served 1.24 GB at 0.7 ms per read and the HDD data disk 0.68 GB at 24 ms.
+
+After the rebuild that installed the two units (generation 2), back-to-back power-cycles of k8s-node4 with about 20 pods on it, once as built and once with `boot-images-bind` disabled, the host HDD 22-50% busy in both:
+
+| From `qm start` | SSD copies | HDD only |
+|---|---|---|
+| Node Ready | 63 s | 52 s |
+| calico-node init (`ebpf-bootstrap`, `cni-plugins`, `install-cni`) | 1 s, under 1 s, 5 s | 10 s, under 1 s, 8 s |
+| `network-unavailable` taint gone | about 80 s | about 90 s |
+
+On a lightly loaded HDD the copies save about 10 s; the 2 min 54 s gap of the first test came from reading the same layers, and `/opt/cni/bin`, from an HDD 72-79% busy. A host restart boots every VM from that HDD at once, which is the case the copies are for; it has not been measured.
 
 ## Measured on the pilot k8s-node6 (2026-12-28)
 
