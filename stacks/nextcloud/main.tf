@@ -416,9 +416,9 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
 
 # Office hosts (specs/012-office-hosts): docs.viktorbarzin.me and
 # sheets.viktorbarzin.me are two more names for this same Nextcloud. The bare
-# name creates a blank file and opens it in Euro-Office, /home opens the
-# Nextcloud Office list of that kind, and every other path is plain Nextcloud
-# on that host. nextcloud.viktorbarzin.me keeps module.ingress unchanged, since
+# name and /home open the Nextcloud Office list of that kind, as
+# docs.google.com does; /new opens a blank file in Euro-Office, as docs.new
+# does; every other path is plain Nextcloud on that host. nextcloud.viktorbarzin.me keeps module.ingress unchanged, since
 # sync apps, calendars and contacts use it.
 locals {
   office_hosts = {
@@ -460,13 +460,13 @@ module "office_ingress" {
   tls_secret_name = var.tls_secret_name
   port            = 8080
   service_name    = "nextcloud"
-  # The two middlewares of module.ingress, then the /home redirect of
-  # kubernetes_manifest.office_home below. The bare host's redirect is its own
-  # route, kubernetes_manifest.office_new_route.
+  # The two middlewares of module.ingress, then the list and new-file
+  # redirects of kubernetes_manifest.office_home and office_new below.
   extra_middlewares = [
     "nextcloud-wellknown-dav@kubernetescrd",
     "traefik-nextcloud-rate-limit@kubernetescrd",
     "nextcloud-office-home-${each.key}@kubernetescrd",
+    "nextcloud-office-new-${each.key}@kubernetescrd",
   ]
   skip_default_rate_limit = true
   # module.ingress has the one Nextcloud tile.
@@ -495,12 +495,12 @@ module "office_ingress_shares" {
   external_monitor        = false
 }
 
-# The bare office host opens a blank file: the office_hosts app
-# (office_hosts_app/, kubernetes_config_map.office_hosts_app) reopens the
-# newest untouched blank of that kind in /Documents, or has Euro-Office create
-# one, and opens it in the editor. Signed out, Nextcloud sends the visitor to
-# its login page first. 302, not 301, so
-# a browser never caches a target that may change.
+# /new opens a blank file: the office_hosts app (office_hosts_app/,
+# kubernetes_config_map.office_hosts_app) reopens the newest untouched blank
+# of that kind in /Documents, or has Euro-Office create one, and opens it in
+# the editor. Signed out, Nextcloud sends the visitor to its login page first.
+# No Nextcloud page links to /new, so clicks inside Nextcloud never create a
+# file. 302, not 301, so a browser never caches a target that may change.
 resource "kubernetes_manifest" "office_new" {
   for_each = local.office_hosts
   manifest = {
@@ -512,7 +512,7 @@ resource "kubernetes_manifest" "office_new" {
     }
     spec = {
       redirectRegex = {
-        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/$"
+        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/new/?$"
         replacement = "https://${each.key}.viktorbarzin.me/apps/office_hosts/new?kind=${each.value.kind}"
         permanent   = false
       }
@@ -520,46 +520,9 @@ resource "kubernetes_manifest" "office_new" {
   }
 }
 
-# Only a navigation from outside Nextcloud (typed, bookmarked, or a link on
-# another site) takes the new-file redirect. Nextcloud's own header logo and
-# the "Back to Nextcloud" button on its error pages link to "/", and a click on
-# them sends `Sec-Fetch-Site: same-origin`; those requests miss this route and
-# reach module.office_ingress, where Nextcloud sends "/" to its start page.
-# A browser that sends no Sec-Fetch-Site still gets the redirect. Traefik
-# ranks routers by rule length, so this rule outranks the ingress's
-# Host && PathPrefix(`/`).
-resource "kubernetes_manifest" "office_new_route" {
-  for_each = local.office_hosts
-  manifest = {
-    apiVersion = "traefik.io/v1alpha1"
-    kind       = "IngressRoute"
-    metadata = {
-      name      = "nextcloud-${each.key}-new"
-      namespace = kubernetes_namespace.nextcloud.metadata[0].name
-    }
-    spec = {
-      entryPoints = ["websecure"]
-      routes = [{
-        match = "Host(`${each.key}.viktorbarzin.me`) && Path(`/`) && !Header(`Sec-Fetch-Site`, `same-origin`)"
-        kind  = "Rule"
-        middlewares = [{
-          name      = "office-new-${each.key}"
-          namespace = kubernetes_namespace.nextcloud.metadata[0].name
-        }]
-        services = [{
-          kind = "TraefikService"
-          name = "noop@internal"
-        }]
-      }]
-      tls = {
-        secretName = var.tls_secret_name
-      }
-    }
-  }
-  depends_on = [kubernetes_manifest.office_new]
-}
-
-# /home opens the Nextcloud Office list of that kind of file.
+# The bare host and /home open the Nextcloud Office list of that kind of file.
+# Nextcloud's own logo links to "/", so on an office host it leads back to
+# the list.
 resource "kubernetes_manifest" "office_home" {
   for_each = local.office_hosts
   manifest = {
@@ -571,7 +534,7 @@ resource "kubernetes_manifest" "office_home" {
     }
     spec = {
       redirectRegex = {
-        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/home/?$"
+        regex       = "^https?://${each.key}\\.viktorbarzin\\.me/(home/?)?$"
         replacement = "https://${each.key}.viktorbarzin.me/apps/office/${each.value.list}"
         permanent   = false
       }
@@ -579,8 +542,8 @@ resource "kubernetes_manifest" "office_home" {
   }
 }
 
-# The office_hosts Nextcloud app (office_hosts_app/), the bare office hosts'
-# new-file entry point. Mounted read-only at custom_apps/office_hosts
+# The office_hosts Nextcloud app (office_hosts_app/), the office hosts'
+# /new entry point. Mounted read-only at custom_apps/office_hosts
 # (chart_values.yaml); office-hooks.sh enables it. Reloader restarts the pod
 # when the code changes, so PHP never runs a half-updated copy.
 resource "kubernetes_config_map" "office_hosts_app" {
