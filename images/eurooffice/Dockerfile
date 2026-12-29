@@ -13,9 +13,9 @@
 # the sdkjs and sdkjs-forms commits that release pins from its tag in
 # Euro-Office/DocumentServer. If a patch no longer applies, the build fails
 # and the running image stays; check whether upstream merged it.
-ARG BASE_IMAGE=ghcr.io/euro-office/documentserver:v9.3.9
+ARG BASE_IMAGE=ghcr.io/euro-office/documentserver:v9.3.9@sha256:3ec9b42a7cae7eddea198a458a0ad1bb3aaf660a878b00ebe610030a580ae152
 
-FROM node:20-bookworm AS sdkjs
+FROM node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5 AS sdkjs
 ARG BASE_IMAGE
 WORKDIR /src
 RUN set -e; tag=${BASE_IMAGE##*:}; \

@@ -215,11 +215,12 @@ users:
   #  place, and docker was his by hand, which a rebuild dropped. Viktor decided
   #  he keeps docker. Replaced 2026-11-15 by rootless Docker (enforced-identity
   #  plan): the docker group is root on the box, his own dockerd is not.
-  ancamilea: {authentik_user: ancaelena98, k8s_user: anca, full_name: Anca Milea, tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [app-stack, anca/agents], agents_repo: anca/agents, t3_port: 3775, t3_host: t3-ancamilea, t3_guests: [wizard], agent_pool: true, claude_auth: false}
+  ancamilea: {authentik_user: ancaelena98, k8s_user: anca, full_name: Anca Milea, tier: namespace-owner, namespaces: [plotting-book], code_layout: workspace, repos: [app-stack, anca/agents], agents_repo: anca/agents, t3_port: 3775, t3_host: t3-anca, t3_guests: [wizard], agent_pool: true, claude_auth: false}
   #  BACK 2026-12-29 (Viktor: "add her again to t3 code so she can start
   #  developing her book app and others"). Removed 2026-08-17 after she never
   #  used the account; the account, home and clones had stayed. She is back in
-  #  Authentik "T3 Users" and has her own T3 host, set up as for Ivan, with T3
+  #  Authentik "T3 Users" and has her own T3 host, t3-anca (Viktor picked the
+  #  short name), set up as for Ivan, with T3
   #  her lobby default (terminal-lobby TL_T3_DEFAULT_USERS).
   #  Her book app, Plotting-Your-Dream-Book, stays on GitHub
   #  (PassionProjectsAnca org, her own GHA builds the ghcr image), so it is not
