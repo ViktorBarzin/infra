@@ -131,7 +131,7 @@ resource "kubernetes_persistent_volume_claim" "data_encrypted" {
 - Same rules as `proxmox-lvm` (wait_until_bound, Recreate strategy, autoresizer, backup CronJob only for a database server, `lifecycle.ignore_changes`)
 - Uses LUKS2 encryption with Argon2id key derivation via Proxmox CSI plugin
 - Encryption passphrase stored in Vault KV (`secret/viktor/proxmox_csi_encryption_passphrase`), synced to K8s Secret `proxmox-csi-encryption` in `kube-system` via ExternalSecret
-- Backup key at `/root/.luks-backup-key` on PVE host (chmod 600)
+- Backup key at `/root/.luks-backup-key` on PVE host (chmod 600). Its keyslot costs 2.5 s of Argon2id per open, so `daily-backup` caches each volume's key in `/root/.luks-volume-keys/<LUKS UUID>` (directory 700, files 600) after the first open and opens snapshots with it; a key that no longer matches falls back to the backup key and is replaced, and a key unused for 35 days is deleted. Rotating the backup key does not revoke these: delete the directory too.
 - CSI node plugin needs 1280Mi memory limit for LUKS operations (`node.plugin.resources` in Helm values)
 - Convention: PVC names end in `-encrypted` (not `-proxmox`)
 

@@ -220,7 +220,7 @@ readinessProbe:
 podAnnotations:
   dependency.kyverno.io/wait-for: "pg-cluster-rw.dbaas:5432,redis-master.redis:6379"
   secret.reloader.stakater.com/reload: "nextcloud-db-creds,nextcloud-redis,nextcloud-oidc"
-  configmap.reloader.stakater.com/reload: "nextcloud-office-hosts-app"
+  configmap.reloader.stakater.com/reload: "nextcloud-office-hosts-app,nextcloud-apache-tuning"
 
 # OnRootMismatch: kubelet only recursively chowns the volume to fsGroup if the
 # root dir's GID doesn't already match. Without this, every pod restart triggers

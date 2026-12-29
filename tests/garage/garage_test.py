@@ -341,8 +341,21 @@ class Garage(unittest.TestCase):
         os.unlink(os.path.join(self.tmp, "backup", "current", bucket, bkey))
         third = self.night("2026-02-03")
         self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertIn("image delta: copy=1 move=0 reuse=1", third.stdout)
         self.assertEqual(self.read("current", bucket, bkey), "kept")
         self.assertEqual(self.read("2026-02-03", bucket, a), "same")
+        # The receipt after a copy holds the copied files' own stamps (the
+        # share is not listed again), so an unchanged night reuses them all.
+        fourth = self.night("2026-02-04")
+        self.assertEqual(fourth.returncode, 0, fourth.stderr)
+        self.assertIn("image delta: copy=0 move=0 reuse=2", fourth.stdout)
+        # A stamp from the receipt must still match the share: a file
+        # touched on the share since is copied again.
+        os.utime(os.path.join(self.tmp, "backup", "current", bucket, a), (1, 1))
+        fifth = self.night("2026-02-05")
+        self.assertEqual(fifth.returncode, 0, fifth.stderr)
+        self.assertIn("image delta: copy=1 move=0 reuse=1", fifth.stdout)
+        self.assertEqual(self.read("current", bucket, a), "edit")
 
     def test_5_deleted_bucket_ages_out(self):
         b = self.api("POST", "/v2/CreateBucket", {"globalAlias": "p-gone-files"})

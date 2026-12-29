@@ -20,6 +20,10 @@ SNAP_INVENTORY="${PVC_SNAP_INVENTORY:-/var/lib/lvm-pvc-snapshot/inventory}"
 # 20 h: a daytime rerun still copies last night's snapshots, but the next
 # night never copies the night before's when its own snapshot run failed.
 SNAP_MAX_AGE="${DAILY_BACKUP_SNAP_MAX_AGE:-72000}"
+# LUKS: the backup key opens every encrypted volume through its own keyslot.
+# Each volume's key, cached after its first open (see luks_open).
+LUKS_KEY="${DAILY_BACKUP_LUKS_KEY:-/root/.luks-backup-key}"
+LUKS_VOLUME_KEYS="${DAILY_BACKUP_VOLUME_KEYS:-/root/.luks-volume-keys}"
 RUN_START=$(date +%s)
 
 # --- Logging ---
@@ -171,6 +175,42 @@ sqlite_signature() {
         sig+="$(stat -c '%s %y' -- "${f}" 2>/dev/null || echo -);"
     done
     printf '%s\n' "${sig}"
+}
+
+# luks_open <device> <name>: open the LUKS snapshot <device> as <name>,
+# read-write (see the caller). The backup key's keyslot costs 2.5 s of
+# argon2id per open, about 80 s a night over 33 volumes (2026-12-29), so the
+# first open of a volume caches its volume key in ${LUKS_VOLUME_KEYS}/<LUKS
+# UUID> and later opens use that (0.2 s). A snapshot has its origin's UUID
+# and volume key. The cache gives no access the host lacks: the backup key
+# beside it opens the same volumes, and their copies on sda are plain files.
+# cryptsetup checks a volume key against the header, so a key that no longer
+# matches (a re-encrypted volume) fails, and the backup key opens the volume
+# and replaces it.
+luks_open() {
+    local dev=$1 name=$2 uuid vk
+    uuid=$(cryptsetup luksUUID "${dev}" 2>/dev/null) || uuid=""
+    [[ "${uuid}" =~ ^[0-9a-f-]{36}$ ]] || uuid=""
+    vk="${LUKS_VOLUME_KEYS}/${uuid}"
+    if [ -n "${uuid}" ] && [ -f "${vk}" ]; then
+        if cryptsetup open --type luks --volume-key-file "${vk}" "${dev}" "${name}" 2>/dev/null; then
+            touch "${vk}"
+            return 0
+        fi
+        log "  LUKS: the cached volume key of ${uuid} does not open ${dev}; using the backup key"
+    fi
+    [ -f "${LUKS_KEY}" ] || return 1
+    cryptsetup open --type luks --key-file "${LUKS_KEY}" "${dev}" "${name}" || return 1
+    [ -n "${uuid}" ] || return 0
+    # Written to .new and renamed, so a killed run never leaves half a key.
+    if ! ( umask 077 && mkdir -p "${LUKS_VOLUME_KEYS}" && rm -f "${vk}.new" \
+            && cryptsetup luksDump --dump-volume-key --volume-key-file "${vk}.new" \
+                --batch-mode --key-file "${LUKS_KEY}" "${dev}" >/dev/null \
+            && mv "${vk}.new" "${vk}" ); then
+        rm -f "${vk}.new"
+        warn "could not cache the volume key of ${dev}; the next run uses the backup key again"
+    fi
+    return 0
 }
 
 # rsync_literal_bytes <rsync output>: the bytes rsync wrote, from --stats.
@@ -586,7 +626,6 @@ else
                 umount "/dev/mapper/${STALE_LUKS}" 2>/dev/null || true
                 cryptsetup close "${STALE_LUKS}" 2>/dev/null || true
             fi
-            LUKS_KEY="${DAILY_BACKUP_LUKS_KEY:-/root/.luks-backup-key}"
             LUKS_NAME="pvc-snap-$(echo "${snap}" | md5sum | cut -c1-12)"
             # Read-write, so that the read-only mount below replays the ext4
             # journal into the snapshot, as it does for the unencrypted
@@ -596,7 +635,7 @@ else
             # be read ("Structure needs cleaning", Redis's acl/users.acl
             # partial on 12-13, 12-16, 12-18, 12-24 and 12-28). The replay
             # writes the state a restore of this snapshot would mount anyway.
-            if [ -f "${LUKS_KEY}" ] && cryptsetup open --type luks --key-file "${LUKS_KEY}" "/dev/${vg}/${snap}" "${LUKS_NAME}" 2>&1; then
+            if luks_open "/dev/${vg}/${snap}" "${LUKS_NAME}" 2>&1; then
                 MOUNT_DEV="/dev/mapper/${LUKS_NAME}"
                 log "  LUKS: decrypted ${snap} → ${LUKS_NAME}"
             else
@@ -773,6 +812,9 @@ else
         pvc_done "${pvc_result}"
     done
 
+    # A volume's cached key is touched at each open; a key unused for 35
+    # days belongs to a deleted volume, whose copies have aged out of sda.
+    find "${LUKS_VOLUME_KEYS}" -maxdepth 1 -type f -mtime +35 -delete 2>/dev/null || true
     log "  PVC copy: ${PVC_COUNT} OK, ${PVC_PARTIAL} partial, ${PVC_FAIL} failed, ${PVC_MISSING} missing; rsync wrote ${RSYNC_BYTES} bytes${RSYNC_NO_STATS:+ (+ ${RSYNC_NO_STATS} volume(s) without stats)}; SQLite: ${SQLITE_OK} copied (${SQLITE_RAW} raw+wal), ${SQLITE_UNCHANGED} unchanged since this week's export, ${SQLITE_FAIL} failed, ${SQLITE_BYTES} bytes; $(( $(date +%s) - RUN_START )) s"
     if [ $((PVC_FAIL + PVC_PARTIAL + PVC_MISSING + SQLITE_FAIL)) -gt 0 ]; then
         STATUS=1

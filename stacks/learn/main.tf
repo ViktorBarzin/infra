@@ -245,10 +245,25 @@ resource "kubernetes_config_map" "caddyfile" {
       			respond "Not Found" 404
       		}
       	}
-      	# host/auth-agnostic health endpoint so the caddy readiness probe
-      	# stays green now that the learn.* handler was removed (repointed).
+      	# host/auth-agnostic health endpoint for the caddy readiness probe.
+      	# It answers 200 only once git-sync has checked out the tree
+      	# (/repo/src/current/assets/page.css exists). The repo volume is an
+      	# emptyDir, so a new pod starts empty and the first checkout of the
+      	# ~195 MB tree took ~4 min on 2026-12-29; before this check the pod
+      	# went Ready in 5 s and served 404 for every page until then
+      	# (PagesPublicPathDown), and a rollout swapped the old pod out for
+      	# the empty one.
       	handle /healthz {
-      		respond "ok" 200
+      		@pages_synced file {
+      			root /repo/src/current
+      			try_files /assets/page.css
+      		}
+      		handle @pages_synced {
+      			respond "ok" 200
+      		}
+      		handle {
+      			respond "waiting for git-sync" 503
+      		}
       	}
       	# pages.viktorbarzin.me/prep/ — PUBLIC, no login (2026-09-03). Viktor asked
       	# for a link anyone can open and edit, for Anca's interview prep, so this
@@ -690,8 +705,9 @@ resource "kubernetes_deployment" "learn" {
               path = "/healthz"
               port = 8080
             }
-            # /healthz is host/auth-agnostic (Caddyfile handler), so readiness
-            # stays green after the learn.* handler was removed (2026-07-27)
+            # /healthz is host/auth-agnostic (Caddyfile handler) and fails
+            # until git-sync's first checkout lands, so an empty pod never
+            # takes traffic.
             initial_delay_seconds = 5
             period_seconds        = 10
             failure_threshold     = 6

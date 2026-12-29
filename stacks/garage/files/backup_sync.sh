@@ -88,7 +88,9 @@ photo_delta() {
   fi
   : >"$tmp/copy"
   : >"$tmp/move"
+  delta=0
   if [ -f "$receipt" ]; then
+    delta=1
     awk -v old="$receipt" -v disk="$tmp/disk" -v copy="$tmp/copy" -v move="$tmp/move" '
       FILENAME==old { if (NF==5) saved[$4]=$0; next }
       FILENAME==disk { stamp[$3]=$2; bytes[$3]=$1; next }
@@ -120,7 +122,25 @@ photo_delta() {
   fi
   photo_list "$tmp/after" || return 1
   cmp -s "$tmp/list" "$tmp/after" || return 2
-  photo_disk || return 1
+  if [ "$delta" = 1 ]; then
+    # Only this run writes under images/, and only the keys it copied or
+    # moved. The rest is as the first share listing saw it, so stat just the
+    # copied files instead of listing all of them again (52-65 s a night
+    # over NFS for 173k images on 2026-12-29).
+    : >"$tmp/fresh"
+    if [ -s "$tmp/copy" ]; then
+      rclone lsf "$current" --files-from-raw "$tmp/copy" --no-traverse --files-only \
+        --format stp --time-format unixnano --separator ' ' --csv >"$tmp/fresh" || return 1
+    fi
+    awk -v copy="$tmp/copy" -v move="$tmp/move" -v fresh="$tmp/fresh" '
+      FILENAME==copy || FILENAME==move {gone[$0]=1; next}
+      FILENAME==fresh {print; next}
+      !($3 in gone)
+    ' "$tmp/copy" "$tmp/move" "$tmp/fresh" "$tmp/disk" >"$tmp/disk.new" || return 1
+    mv "$tmp/disk.new" "$tmp/disk" || return 1
+  else
+    photo_disk || return 1
+  fi
   awk -v disk="$tmp/disk" '
     FILENAME==disk {stamp[$3]=$2; bytes[$3]=$1; next}
     {if (!($4 in stamp) || bytes[$4]!=$2) exit 1; print $0,stamp[$4]; delete stamp[$4]}

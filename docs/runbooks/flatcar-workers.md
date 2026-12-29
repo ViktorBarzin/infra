@@ -1,6 +1,6 @@
 # Flatcar workers
 
-A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in about 30 s.
+A Kubernetes worker's boot time is set by reads from the HDD mirror that every guest shares. A Flatcar worker boots a read-only OS from the `ssd` VG and keeps image layers and pod data on a second disk on the HDD mirror, so a cold power-on reaches Ready in 30 to 50 s. Ready does not yet mean it takes pods: the node keeps the `node.kubernetes.io/network-unavailable` taint until calico-node is up, and Calico's init containers read their image from the HDD data disk. On a loaded worker with the HDD busy that took 3 min 44 s (k8s-node4, below).
 
 Stack: `stacks/k8s-flatcar-workers`, one entry per worker in `local.workers`. It builds the general workers `k8s-node2` to `k8s-node5`; each kept the VMID, addresses and MAC of the Ubuntu VM it replaced, so every list keyed on them still holds. The 16 GB pilot `k8s-node6` (VMID 206) was removed once they had moved. The GPU node `k8s-node1` and `k8s-master` stay Ubuntu (`docs/agents/nodes.md`).
 
@@ -24,7 +24,7 @@ The SSD holds every Flatcar worker's OS, so a worker writes there only what a bo
 - **containerd's database is on the HDD.** It took about 38 KB of writes per transaction (bbolt rewrites each changed page's path to the root), most of what reached the SSD. containerd reads it at start, so `containerd-prefetch` (an `ExecStartPre`) reads it and the snapshotter's database whole first: a few large HDD reads instead of thousands of 4 KiB ones, which is what slowed the Ubuntu nodes' containerd to minutes at a host restart.
 - **The content store is on the HDD too.** Pulled layers land there before unpack. Its ~100 small manifests and configs cost containerd a few hundred small HDD reads at start; reading them first saves nothing. To trade those reads for SSD writes again, drop `containerd-content` from `data_binds`.
 
-- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would.
+- **A new writer**: a DaemonSet with a writable host path, or a pod writing under `/var`, lands on the SSD unless its path is in `data_binds`. `FlatcarWorkerSSDWrites` fires above 64 KiB/s for 3 h: above what container churn writes, below what pulls or containerd's database back on the SSD would. `FlatcarWorkerSSDWritesBlind` fires when that rule watches fewer workers than there are Flatcar nodes, for example after a label change in its joins.
 - **Find it**: cgroup v2 counts writes per device. On the node, `lsblk -dno MAJ:MIN /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0` gives the SSD's device number; compare the `wbytes=` for it in `/sys/fs/cgroup/**/io.stat` twice, a few minutes apart. `/proc/<pid>/io` misleads here: PID 1 and the containerd shims inherit the I/O of every child they reap.
 - **Fix it**: add the path to `data_binds` and rebuild the worker. Its target may hold only `[a-z0-9./-]`; `bind_unit` escapes `-` as systemd does.
 - **Not a candidate**: containerd's `tmpmounts`. containerd unmounts everything under it at start, the bind included, and systemd then removes the mount point, so every layer unpack fails.
@@ -101,6 +101,23 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 - **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
 - **A container needs a memory limit of at least about 8 MiB.** runc's init process runs in the container's cgroup before it execs the container's program, and on Flatcar it takes about 6 MB. `sysctl-inotify`'s 4Mi pause container could not start until its limit went to 16Mi.
 - **GPU nodes stay Ubuntu.** The Flatcar NVIDIA sysext ships the 570 open driver; k8s-node1 runs 595.
+
+## Measured on k8s-node4, a loaded worker (2026-12-29)
+
+A clean `qm shutdown` and `qm start` with its 83 running pods left on it, as a host restart does.
+
+| Event | Time from `qm start` |
+|---|---|
+| `qm shutdown` (the kubelet stops every pod first; their controllers start replacements elsewhere) | 106 s before |
+| PVE writes the cloud-init ISO, VM starts | 8 s |
+| OS booted (kernel 5.3 s, initrd 6.3 s, userspace 15.6 s) | 36 s |
+| Node Ready | 50 s |
+| calico-node `ebpf-bootstrap` runs (65 s from container start to its first log line) | 2 min 11 s |
+| `install-cni` done (18 to 43 s per CNI binary: it checksums each one from the image) | 3 min 29 s |
+| `network-unavailable` taint gone, node takes pods | 3 min 44 s |
+| Cluster down to 3 Pending pods, all slow app starts | 5 min 33 s |
+
+The data disk read 4 to 7 MB/s at 29 to 63 ms per read, far under its 60 MB/s cap: seeks on the shared HDD were the limit, with the host's HDD 72 to 79% busy while the cluster restarted the displaced pods. The pods that moved stay where they went (k8s-node2 reached its 110-pod limit, node4 came back with 28); the hourly descheduler spreads them again. The test fires `KubeletRunningContainersDrop` (critical) and `RecentNodeReboot` (info).
 
 ## Measured on the pilot k8s-node6 (2026-12-28)
 
