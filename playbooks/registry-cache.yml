@@ -59,16 +59,25 @@
 # inode, so the host file can show five listeners while the container still
 # serves two. `docker restart registry-nginx` after any nginx.conf change.
 #
-# KEEP THE NGINX TIER
-# -------------------
-# Its value is request collapsing, not hit ratio. `proxy_cache_lock on` with a 5m
-# lock timeout folds concurrent requests for the same blob into a single upstream
-# fetch, which is exactly what a six-node cluster scheduling the same image does.
-# The low hit ratio is `proxy_cache_min_uses 2` behaving as configured — a blob
-# pulled once is deliberately not cached — and it has been misread as evidence
-# the tier is idle at least once already. Removing it would turn one upstream
-# fetch per image into one per node.
+# REQUEST COLLAPSING LIVES IN THE REGISTRY
+# ----------------------------------------
+# Concurrent requests for the same blob must become one upstream fetch, which is
+# what a six-node cluster scheduling the same image produces. Until 2026-12-29
+# nginx did it with `proxy_cache_lock`, which only works with `proxy_cache`, so
+# nginx kept a second copy of every blob beside the registry's (up to 50 GB).
+# registry:3.1.5 collapses concurrent misses itself and verifies each blob
+# before serving it (see docker-compose.yml), so nginx caches nothing now. It
+# still routes the five ports, guards the Cloud App paths and serves /healthz.
 #
+# HOW FILES REACH THE BOX
+# -----------------------
+# Two paths copy from files/registry-cache/, so they cannot disagree: this
+# playbook (everything, including the two configs rendered from Vault), and
+# the registry-config-sync CI job (scripts/ci/registry-config-sync.sh), which
+# ships the files without secrets on every change and restarts what reads
+# them. modules/docker-registry/ only seeds a rebuilt VM through cloud-init;
+# run this playbook after a rebuild.
+
 # SECRETS
 # -------
 # Three secrets live at Vault path `secret/registry-cache`, KV v2. The path does

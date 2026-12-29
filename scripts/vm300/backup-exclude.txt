@@ -10,3 +10,6 @@
 *\iVMS-4200 Site\UserData\Log
 *\iVMS-4200 Site\UserData\Dump
 *\iVMS-4200 Site\UserData\Temp
+# Viber's run locks: a running Viber holds a byte-range lock on them, which
+# restic cannot read even from the shadow copy, and they hold no data.
+*\ViberPC\*.lock

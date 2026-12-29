@@ -33,4 +33,6 @@ health:
     threshold: 3
 proxy:
   remoteurl: https://quay.io
-  ttl: 0
+  # 2.8.3 ignored this key and expired everything after a hardcoded 168h. 3.x
+  # reads it, and 0 there means never expire, so it must say what 2.8.3 did.
+  ttl: 168h
