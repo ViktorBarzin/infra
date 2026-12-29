@@ -17,11 +17,11 @@ Until 2026-10 two other systems handled app images: Keel rolled live Deployments
 
 Design: `docs/plans/2026-10-09-software-currency-design.md` ("Ownership of versions", "Phase 3"). Decision: ADR-0030. Operations: `docs/runbooks/renovate.md`.
 
-Renovate runs as a CronJob in `stacks/renovate` every 3 hours (`47 */3 * * *`, since 2026-12-29, to cut cold-cache reads on the SAS mirror; hourly from 2026-11-05) and skips a run while the rails have not handled its last bump (ConfigMap `woodpecker/renovate-rails`), so it lands at most one bump a run. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The next infra Scheduled run (`:00`, ADR-0064) applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the apply run starts after its state push, so the 10-minute watch does not hold up the next apply (ADR-0030, amendment 2026-12-26).
+Renovate runs in one long-lived pod in `stacks/renovate` (Deployment `renovate`, since 2026-12-29; a CronJob before), whose loop starts a run every 3 hours at :47 UTC (since 2026-12-29; hourly from 2026-11-05). The pod keeps its cache volume mounted, so runs read it from the page cache instead of the SAS mirror. It skips a run while the rails have not handled its last bump (ConfigMap `woodpecker/renovate-rails`), so it lands at most one bump a run. It reads `renovate.json5` at the repo root, picks the highest-priority pending update, and pushes it straight to master as the `renovate-bot` Forgejo account: one commit per run, no pull request. The next infra Scheduled run (`:00`, ADR-0064) applies the commit, and for Renovate commits `scripts/renovate-rails` wraps that apply with a gate and a snapshot. Since 2026-12-26 the verify and the revert run in a separate manual-event pipeline (`.woodpecker/renovate-verify.yml`) that the apply run starts after its state push, so the 10-minute watch does not hold up the next apply (ADR-0030, amendment 2026-12-26).
 
 ```mermaid
 flowchart TD
-  R[Renovate CronJob<br/>every 3 hours] -->|one bump per run| M[master]
+  R[Renovate pod<br/>every 3 hours] -->|one bump per run| M[master]
   M --> P[Woodpecker infra pipeline]
   P --> G{upgrade gate:<br/>blocking alerts clear?}
   G -->|no, after 10 min| H[revert, no ignore entry<br/>Slack: held]
@@ -37,7 +37,7 @@ flowchart TD
 
 App repos have their own Renovate job: the `renovate-apps` CronJob in the same stack, with its own config (`stacks/renovate/files/config-apps.js`), repo list and run limit. It updates `bun.lock` dependencies after a 3-day npm wait and lands them on the app's master without review (minor and patch updates once a week, on Monday, in one commit per repo plus one per monorepo group, since 2026-12-27), TanStack Start and Router and the Bun runtime pin included (since 2026-10-18), on the five app-stack repos (`viktor/tasks` since 2026-10-16, then datenight, trip-reel, cloud and wealth). Since 2026-12-08 it also moves the Dockerfile FROM lines of all 40 Forgejo repos whose image runs in the cluster ("First-party Dockerfiles" below). The rails do not cover it: the app's own build and deploy run after each landed commit. See `docs/runbooks/renovate.md` "App repos".
 
-Status on 2026-12-29: the CronJob runs every 3 hours (every hour from 2026-11-05 to 2026-12-29; every 30 minutes until 2026-10-11, every 10 minutes until the upgrade backlog cleared on 2026-10-15, every 6 hours until 2026-10-21, every 2 hours until 2026-11-05, when 29 updates were queued while it landed its ceiling of about 12 a day) (`variable "suspended"` in `stacks/renovate/main.tf`, default `false` since wave 6 of the build plan). The rails were exercised end to end on one passing and one failing bump in wave 4.
+Status on 2026-12-29: the pod runs Renovate every 3 hours (every hour from 2026-11-05 to 2026-12-29; every 30 minutes until 2026-10-11, every 10 minutes until the upgrade backlog cleared on 2026-10-15, every 6 hours until 2026-10-21, every 2 hours until 2026-11-05, when 29 updates were queued while it landed its ceiling of about 12 a day) (`variable "suspended"` in `stacks/renovate/main.tf`, default `false` since wave 6 of the build plan). The rails were exercised end to end on one passing and one failing bump in wave 4.
 
 ### Who updates which version
 

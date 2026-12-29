@@ -24,8 +24,8 @@ use OCP\Share\IShare;
 use Psr\Log\LoggerInterface;
 
 /**
- * GET /apps/office_hosts/new?kind=docx|xlsx, where the bare office hosts
- * redirect (specs/012-office-hosts). It reopens the newest blank file of that
+ * GET /apps/office_hosts/new?kind=docx|xlsx, where the office hosts' /new
+ * redirects (specs/012-office-hosts). It reopens the newest blank file of that
  * kind in the user's Documents folder and moves the older blanks to the trash
  * bin, so repeat visits do not pile up empty files. With no blank file it
  * asks Euro-Office to create one, which picks a free name and opens it.

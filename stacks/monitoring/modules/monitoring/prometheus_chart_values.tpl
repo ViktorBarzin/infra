@@ -1144,8 +1144,10 @@ serverFiles:
           # Coach alert group.
           # NB the realtime_* and tasks_ops_total names are the tasks app's (TypeScript
           # build); listed by full name because realtime_ is a generic prefix.
-          # NB kube_cronjob_spec_suspend is required by RenovateNotSucceeding (quiet
-          # while the renovate CronJob is suspended).
+          # NB kube_cronjob_spec_suspend is required by RenovateCloudAppsNotSucceeding
+          # (quiet while the renovate-cloud-apps CronJob is suspended).
+          # NB kube_deployment_spec_replicas is required by RenovateNotSucceeding
+          # (quiet while the renovate Deployment is at 0 replicas, its kill switch).
           # NB kube_cronjob_status_last_schedule_time is required by
           # PhpipamImportStale (time since the CronJob last scheduled a run).
           # NB kube_job_status_active is required by the K8sUpgradeStalled live-job

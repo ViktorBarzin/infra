@@ -63,6 +63,9 @@ while a Compact part has 6-9. With ClickHouse's default
 wrote a new Wide part, and `eve` made most of the files this ClickHouse
 created. `eve` has `min_bytes_for_wide_part = 134217728` (128 MiB
 uncompressed, about 3 hours of EVE), so only the day's large parts are Wide.
+A merge that takes in a Wide part writes a Wide part whatever its size
+(26.11, tested), so a day that already holds Wide parts keeps writing them;
+a new day's partition starts Compact.
 Reading one path from a Compact part takes more small reads, which matters
 only for scans over many days; the `*_hourly` rollups answer those.
 
@@ -184,8 +187,8 @@ the ClickHouse pod 295 MiB.
 `flows` for 30 minutes), `NetsecEveStale` (the same for `eve`),
 `NetsecHaproxyStale` (no mail connection row for an hour),
 `NetsecTechnitiumStale` (no new Technitium row copied for 30 minutes),
-`NetsecAghStale` (no new AdGuard Home row for 15 minutes while AGH is on, or
-no finished `netsec-agh` run), `NetsecAghEntriesLost` (AGH's ring dropped
+`NetsecAghStale` (no new AdGuard Home row for 20 minutes while AGH is on, or
+no finished `netsec-agh` run for 15), `NetsecAghEntriesLost` (AGH's ring dropped
 lookups before they were read; info).
 
 ## Phase 2: Suricata metadata
@@ -496,7 +499,9 @@ flowchart TD
   query log in memory only (`querylog` `file_enabled: false`, a ring of
   `size_memory` entries, emptied when AGH restarts). Deployment `netsec-agh`
   (`stacks/netsec/files/agh_pull.py`, tests `agh_pull_test.py`) opens one SSH
-  session to `root@192.168.1.1` a minute with the key in Vault
+  session to `root@192.168.1.1` every 5 minutes (every minute until
+  2026-12-29: each run is one insert, so one part in `technitium` and one in
+  `technitium_hourly`, about 120 parts an hour) with the key in Vault
   `secret/netsec#agh_flint_ssh_key`; the router's `authorized_keys` pins that
   key (comment `netsec-agh@k8s`) to `files/sofia_agh_querylog.sh`. That script
   prints whether AGH is on, then answers each request line on stdin (AGH
@@ -506,7 +511,8 @@ flowchart TD
   the GL session token AGH's `--glinet` mode wants). The collector asks for the entries newer than its newest
   stored row less 60 s, pads each page boundary by 30 s (AGH stamps an entry
   with its start time but cuts pages in the order lookups ended), and inserts
-  the rows not already stored into `netsec.technitium` as `instance = 'agh'`,
+  the rows not already stored into `netsec.technitium` as `instance = 'agh'`
+  (so they land up to 5 minutes late, like the Vector rows),
   `server = 'flint'`, `dlid = 0`, in Technitium's column vocabulary
   (`response` blocked, cached, recursive or rewritten; `rcode` and `qtype` as
   text). Every query on `technitium` and the `technitium_hourly` rollup covers

@@ -120,6 +120,7 @@ Host numbers are 12-29 00:00-09:00 UTC means. Mechanism numbers are guest reques
 - #3: `scannerReportTTL` 168h.
 - #4: `--logtostderr=true` through the post-renderer, now `stacks/openebs-hostpath/files/postrender.sh`.
 - #5: `--backend-batch-interval=5s`, in the etcd manifest and in kubeadm-config.
+- #7 (approved later the same day): CronJob, Job and CI images pinned by version tag or `:latest@sha256` digest so Kyverno gives them IfNotPresent, Renovate moves the pins (infra 8620e49bf, 8f94eb321, aa44f7abe); chrome-service `/profile` and mailserver `/tmp` on Memory emptyDirs. Pulls of these images fell from 33 an hour to about 2. App CronJobs whose own CI sets the tag still float.
 
 Host ops/s saved are estimates. Each needs a before/after over at least 24 h against the 7-day distribution (memory #13161).
 

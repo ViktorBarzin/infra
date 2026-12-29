@@ -73,7 +73,7 @@ These steps moved both apps to VM 301 on 2026-12-26 with their data. Copy data i
 
 **iVMS-4200**
 
-1. In Emo's session, run `C:\ProgramData\vm300-installers\iVMS-4200V3.14.1.4_E.exe` and keep the default features. Clear "Launch Client" on the last page. The installer also installs Web Components 3.0.8.34 and starts the iVMS server. It does not install LocalServiceComponents: on 2026-12-29 it unpacked `WebComponents.exe` and no LocalServiceComponents setup. VM 300 has LocalServiceComponents 1.0.0.82 from a separate install of 2026-10-19, and no installer for it is cached.
+1. In Emo's session, run `C:\ProgramData\vm300-installers\iVMS-4200V3.14.1.4_E.exe` and keep the default features. Clear "Launch Client" on the last page. The installer also installs Web Components 3.0.8.34 and starts the iVMS server. It does not install LocalServiceComponents, Hikvision's browser plugin. VM 300 has 1.0.0.82 from a separate install of 2026-10-19 whose installer was not kept; the playbook unpacks VM 300's installed folder from `LocalServiceComponents-1.0.0.82.zip` in the installer cache.
 2. Stop iVMS before you copy data: `WatchDog.exe` first, then the `iVMS-4200.*` processes and `nginx.exe`.
 3. Copy `C:\Users\Public\iVMS-4200 Site\UserData` from the backup, or from the old machine, to the same path. The backup has it since 2026-12-26, without `Log` (1.4 GB on VM 300), `Dump` and `Temp`, which can stay behind. The program files from the backup are not needed.
 4. Start iVMS as `scripts/vm300/ivms-start.ps1` does: the server first, then the client. The client shows its login page once, because Auto-Login does not carry over to another machine. Sign in as `admin` with Vault `secret/emo/ivms-vm300-admin` (not `secret/emo/ivms-admin`, which was the cluster copy) and tick Auto-Login. Later starts log in by themselves. On 2026-12-29, with the data from the backup, the server refused this password at once with `Login error!` (code `1-3`), although the database files matched VM 300's byte for byte; the cause is not found yet.
@@ -153,7 +153,7 @@ This copies `C:\Users\wizard`, `C:\Users\Emo` and `C:\Users\Valia` from VM 300 t
 
 | Part | How | Left out, and why |
 |---|---|---|
-| Files | robocopy on VM 300 reads a VSS shadow copy and writes to `\\10.0.10.102\C$\Users\<user>` with `/MIR /COPY:DAT /DCOPY:DAT /XJ /B`. Files get the new account's inherited permissions, not VM 300's | registry hive files; `AppData\Local\Temp`; Viber (`ViberPC`, `AppData\Local\Viber*`, `viber-relay`); `OneDrive` (Emo's holds cloud placeholders, which OneDrive downloads again after sign-in); `AppData\Local\Packages` and `Comms` (Store app state, bound to the OS's own app packages); Windows caches bound to the machine (`WebCache`, `INetCache`, `Explorer`, `Notifications`, `Caches`, `Shell`, `WinX`, `WindowsApps` and the rest of the script's list); DPAPI key material (`Protect`, `Credentials`, `Vault`, `Crypto`, `TokenBroker`), which cannot work under a new account SID and would overwrite the new account's own keys; six Windows default shortcuts such as `File Explorer.lnk`, so each OS keeps its own set |
+| Files | robocopy on VM 300 reads a VSS shadow copy and writes to `\\10.0.10.102\C$\Users\<user>` with `/MIR /COPY:DAT /DCOPY:DAT /XJ /B`. Files get the new account's inherited permissions, not VM 300's | registry hive files; `AppData\Local\Temp`; Viber (`ViberPC`, `AppData\Local\Viber*`, `viber-relay`); `OneDrive` (Emo's holds cloud placeholders, which OneDrive downloads again after sign-in); `AppData\Local\Packages` and `Comms` (Store app state, bound to the OS's own app packages); Windows caches bound to the machine (`WebCache`, `INetCache`, `Explorer`, `Notifications`, `Caches`, `Shell`, `WinX`, `WindowsApps` and the rest of the script's list); DPAPI key material (`Protect`, `Credentials`, `Vault`, `Crypto`, `TokenBroker`), which cannot work under a new account SID and would overwrite the new account's own keys; six Windows default shortcuts such as `File Explorer.lnk`, so each OS keeps its own set; caches that apps rebuild (`Cache`, `Code Cache`, `GPUCache`, `Service Worker` and the other names in the script, wherever they are) and `AppData\Local\uv`; the Android SDK and emulator (`AppData\Local\Android`, `.android`, `AndroidStudio*`, unused since January 2024); uv's tools and Python and the Claude Code binary (`AppData\Roaming\uv`, `.local\bin`, `.local\share\claude`), which `scripts/windows-t3-deploy.py setup` installs fresh; and each user's own leftovers given with `-Skip` (wizard's old installers on the Desktop and in Downloads, Viktor 2026-12-29) |
 | Registry | `reg export` of the user's `Software`, `Environment`, `Control Panel`, `Keyboard Layout`, `Console`, `Network`, `AppEvents` and `EUDC`, filtered, then `reg import` into the new user's hive | `Software\Classes` (a separate hive); policies; Active Setup and Windows Installer state; sign-in token stores (`IdentityCRL`, `AuthCookies`, `NGC`); certificate stores; OneDrive; Start and taskbar layout (`CloudStore`, `Taskband`, `StuckRects3`, `StartPage*`); file and browser defaults (`UserChoice`: the hash includes the SID, so Windows would reset them); printers; `Winlogon` (it records the OS build); mounted volume GUIDs; every key or value that mentions Viber. `Printers`, `System` and `Volatile Environment` are not exported |
 
 ### Sign-ins after the copy
@@ -170,7 +170,7 @@ DPAPI binds a Windows secret to the account SID and its password-derived master 
 | Git (`credential.helper store`) | wizard, Emo | yes | plain `.git-credentials` |
 | Windows T3 (`.t3`) | wizard, Emo | yes | plain files, no DPAPI header. The new machine's T3 then has VM 300's identity; that is harmless while the `t3-windows` routes point at 192.168.1.230 |
 | immich-go | wizard | yes | plain `immich-go.json` with the API key |
-| adb and the Android emulator | wizard | yes | plain `.android\adbkey` and `.emulator_console_auth_token` |
+| adb and the Android emulator | wizard | left out | not used since January 2024; Viktor chose not to move them (2026-12-29) |
 | Bambu Studio | wizard | unknown | `BambuNetworkEngine.conf` is encrypted by Bambu's network plugin, not by DPAPI; test it once Bambu Studio is installed |
 | Claude Code | wizard, Emo | nothing to carry | neither profile has a credentials file |
 | iVMS-4200, BabyWare, Microinvest TRZ | Emo, Valia | not in the profile | their logins and settings are in their install folders, `C:\Users\Public`, `C:\ProgramData` and SQL Server |
@@ -190,7 +190,7 @@ Run from the devvm. A pull from VM 301 cannot read other users' files: over the 
    $s.ID
    ```
 
-3. Save the copy script below as `C:\Windows\Temp\profile-copy.ps1` on VM 300 and run it per user. The password goes in on stdin, so it is in no command line. On a second run, run `-Mode List` first: its `*EXTRA` lines are what `/MIR` will delete on VM 301.
+3. Save the copy script below as `C:\Windows\Temp\profile-copy.ps1` on VM 300 and run it per user. For wizard add `-Skip` with his leftovers, separated by `;`: `Desktop\android-studio-2023.1.1.27-windows.exe;Desktop\telstory-converter.exe;Desktop\USBip-0.9.7.4-x64-release.exe;Desktop\storytel-audiobooks-and-ebooks.apk;Desktop\meshagent64-sofia.exe;Desktop\immich-go_Windows_x86_64.zip;Downloads\virtio-win-0.1.285.iso;Downloads\ffmpeg-6.1.1-essentials_build;Downloads\ffmpeg-6.1.1-essentials_build.zip;Downloads\node-v21.2.0-x64.msi`. With these exclusions his copy is 11,800 files and 3.2 GB, down from 69,000 files and 15.8 GB. The password goes in on stdin, so it is in no command line. On a second run, run `-Mode List` first: its `*EXTRA` lines are what `/MIR` will delete on VM 301.
 
    ```sh
    vault kv get -field=administrator_password secret/windows-server-eval | ssh wizard@192.168.1.230 \
@@ -228,7 +228,7 @@ The copy ran at 11 to 20 MB/s, limited by the disks: both VMs' disks are on the 
 The copy script, `profile-copy.ps1`. `-Mode Measure` counts the files and bytes the copy covers, on either machine:
 
 ```powershell
-param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List', [int]$Threads = 16, [int]$Ipg = 0)
+param([Parameter(Mandatory)][string]$Src, [string]$Dst = 'C:\Windows\Temp\p300-nonexistent', [ValidateSet('List','Copy','Measure')][string]$Mode = 'List', [int]$Threads = 16, [int]$Ipg = 0, [string[]]$Skip = @())
 $ErrorActionPreference = 'Stop'
 if ($Dst -like '\\*') {
   $share = ($Dst -split '\\')[0..3] -join '\'
@@ -248,10 +248,15 @@ $xd = @('OneDrive', 'AppData\Local\Temp',
   'AppData\Local\Microsoft\Windows\WinX', 'AppData\Local\Microsoft\Windows\Application Shortcuts', 'AppData\Local\Microsoft\Windows\CloudStore',
   'AppData\Local\Microsoft\Windows\IECompatCache', 'AppData\Local\Microsoft\Windows\IECompatUaCache', 'AppData\Local\Microsoft\Windows\AppCache',
   'AppData\Local\Microsoft\Windows\Burn', 'AppData\Local\Microsoft\Windows\SettingSync', 'AppData\Local\Microsoft\Windows\CloudAPCache',
-  'AppData\Roaming\Microsoft\Protect', 'AppData\Roaming\Microsoft\Credentials', 'AppData\Roaming\Microsoft\Vault', 'AppData\Roaming\Microsoft\Crypto'
+  'AppData\Roaming\Microsoft\Protect', 'AppData\Roaming\Microsoft\Credentials', 'AppData\Roaming\Microsoft\Vault', 'AppData\Roaming\Microsoft\Crypto',
+  'AppData\Local\Android', '.android', 'AppData\Local\uv', 'AppData\Roaming\uv', '.local\bin', '.local\share\claude'
 ) | % { "$Src\$_" }
+# Rebuilt caches, by folder name wherever they are (Chrome, Edge, WebView2 and Electron apps).
+$xd += @('Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Service Worker', 'AndroidStudio*')
 $xf = @('NTUSER.DAT*', 'ntuser.ini', 'ntuser.pol', 'UsrClass.dat*', "$Src\AppData\Local\IconCache.db",
   'File Explorer.lnk', 'Administrative Tools.lnk', 'Control Panel.lnk', 'Server Manager.lnk', 'LiveCaptions.lnk', 'VoiceAccess.lnk')
+# -Skip: one user's own leftovers, relative to the user's root; a folder goes to /XD, a file to /XF.
+foreach ($p in ($Skip -split ';' | ? { $_ })) { if (Test-Path -LiteralPath "$Src\$p" -PathType Container) { $xd += "$Src\$p" } else { $xf += "$Src\$p" } }
 $log = "C:\Windows\Temp\p300-$Mode-$(Split-Path $Src -Leaf).log"
 $common = @('/COPY:DAT', '/DCOPY:DAT', '/XJ', '/B', '/R:1', '/W:1', '/NP', "/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
 $extra = @{ List = @('/MIR', '/L', '/X', '/NDL'); Copy = @('/MIR', $(if ($Ipg -gt 0) { "/IPG:$Ipg" } else { "/MT:$Threads" }), '/NFL', '/NDL'); Measure = @('/E', '/L', '/NFL', '/NDL', '/BYTES') }[$Mode]

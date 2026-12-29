@@ -17,7 +17,9 @@ $relay = 'C:\ProgramData\viktor-viber\relay\viber-relay.exe'
 function Log($m) { "$(Get-Date -Format s) $m" | Add-Content "$dir\signin.log" }
 
 function Sessions {
-    (& query.exe user 2>$null) | Select-Object -Skip 1 | ForEach-Object {
+    # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
+    # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
+    (& cmd.exe /c 'query user 2>nul') | Select-Object -Skip 1 | ForEach-Object {
         $t = $_.Substring(1).Trim() -split '\s+'
         [pscustomobject]@{ User = $t[0].ToLower(); Id = [int]$(if ($t[1] -match '^\d+$') { $t[1] } else { $t[2] }) }
     }

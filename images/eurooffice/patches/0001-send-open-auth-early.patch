@@ -1,0 +1,167 @@
+From d2b8920392210f84a847cfd53a8cb5d28c22b6ec Mon Sep 17 00:00:00 2001
+From: Viktor Barzin <vbarzin@gmail.com>
+Date: Tue, 29 Dec 2026 11:08:02 +0000
+Subject: [PATCH] perf(common): send the open auth while the editor builds its
+ interface
+
+The auth message with the open command is what makes the server open, and if needed convert, the
+document. asc_LoadDocument sent it only after web-apps had built the toolbar and panels for the
+permissions, 0.4-0.7 s after the license arrived. When the server has to convert, for a new upload,
+a large file or the first open after a save, that conversion then starts late and lands on the
+critical path. Warm opens of files the server already converted do not change.
+
+Send the auth right when the license arrives, before the permissions event, with the same open
+command. Hold the server's answers until asc_LoadDocument (or until the connection closes), so the
+editor sees them in the same order and state as before. Expired, not yet valid and error licenses,
+reopens and version history keep the old path.
+
+No-test: needs a live server; checked in a browser with all three editors, mobile and view mode
+Assisted-by: ClaudeCode:claude-opus-5-5
+---
+ common/apiBase.js   | 22 +++++++++++++++++++---
+ common/docscoapi.js | 41 ++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/common/apiBase.js b/common/apiBase.js
+index 3bd28db334..23e4e127ef 100644
+--- a/common/apiBase.js
++++ b/common/apiBase.js
+@@ -1389,13 +1389,14 @@
+ 		// Меняем тип состояния (на открытие)
+ 		this.advancedOptionsAction = AscCommon.c_oAscAdvancedOptionsAction.Open;
+ 
+-		//todo auth on connection
+-		this.CoAuthoringApi.auth(this.getViewMode(), this._getOpenCmd());
+-
+ 		if (!isRepeat) {
+ 			this.sync_StartAction(c_oAscAsyncActionType.BlockInteraction, c_oAscAsyncAction.Open);
+ 		}
+ 
++		// After the open action has started: if _authEarly sent the auth,
++		// this hands over the server's answers now
++		this.CoAuthoringApi.auth(this.getViewMode(), this._getOpenCmd());
++
+         if (this.DocInfo.get_Encrypted() && window["AscDesktopEditor"] && !window["AscDesktopEditor"]["IsLocalFile"](true))
+         {
+         	var t = this;
+@@ -1891,6 +1892,20 @@
+ 	baseEditorsApi.prototype._goToBookmark                       = function(data)
+ 	{
+ 	};
++	// The editor calls asc_LoadDocument, which sends the auth that makes the server open the document, only after it
++	// has built its interface for the permissions (0.4-0.7 s). Send the auth now; asc_LoadDocument hands over the answers.
++	baseEditorsApi.prototype._authEarly                          = function(license)
++	{
++		if (!license || this.isDocumentLoadComplete || this.VersionHistory)
++			return;
++		var type = license['type'];
++		// The editors do not open the document with these licenses
++		var result = Asc.c_oLicenseResult;
++		if (result.Expired === type || result.Error === type || result.ExpiredTrial === type ||
++			result.NotBefore === type || result.ExpiredLimited === type)
++			return;
++		this.CoAuthoringApi.authEarly(this._getOpenCmd());
++	};
+ 	// CoAuthoring
+ 	baseEditorsApi.prototype._coAuthoringInit                    = function()
+ 	{
+@@ -1959,6 +1974,7 @@
+ 		{
+ 			t.licenseResult   = res;
+ 			t.isOnLoadLicense = true;
++			t._authEarly(res);
+ 			t._onEndPermissions();
+ 		};
+ 		this.CoAuthoringApi.onLicenseChanged          = function(res)
+diff --git a/common/docscoapi.js b/common/docscoapi.js
+index 7d92368c71..6ebad93c6b 100644
+--- a/common/docscoapi.js
++++ b/common/docscoapi.js
+@@ -167,6 +167,12 @@
+     }
+   };
+ 
++  CDocsCoApi.prototype.authEarly = function(openCmd) {
++    if (this._CoAuthoringApi && this._onlineWork) {
++      this._CoAuthoringApi.authEarly(openCmd);
++    }
++  };
++
+   CDocsCoApi.prototype.auth = function(isViewer, opt_openCmd, opt_isIdle) {
+     if (this._CoAuthoringApi && this._onlineWork) {
+       this._CoAuthoringApi.auth(isViewer, opt_openCmd, opt_isIdle);
+@@ -569,6 +575,8 @@
+     this._waitingForResponse = {};
+ 
+     this.isLicenseInit = false;
++    // Server messages received after authEarly, held until auth or until the connection closes
++    this._earlyAuthMessages = null;
+     this._locks = {};
+     this._msgBuffer = [];
+     this._msgInputBuffer = [];
+@@ -1714,8 +1722,30 @@
+   };
+   // Авторизация (ее нужно делать после выставления состояния редактора view-mode)
+   DocsCoApi.prototype.auth = function(isViewer, opt_openCmd, opt_isIdle) {
++    if (this._earlyAuthMessages) {
++      // authEarly already sent the auth on this connection: hand over the answers that arrived since
++      this._releaseEarlyAuthMessages();
++      return;
++    }
+     this._send(this.getAuthCommand(opt_openCmd, opt_isIdle));
+   };
++  // Sends the auth with the open command before the editor asks for it, so that the server opens or converts the
++  // document while the editor builds its interface. The server's answers are held until auth is called, so the editor
++  // receives them in the same order and state as if the auth had been sent then.
++  DocsCoApi.prototype.authEarly = function(openCmd) {
++    if (this._isAuth || this._earlyAuthMessages) {
++      return;
++    }
++    this._send(this.getAuthCommand(openCmd));
++    this._earlyAuthMessages = [];
++  };
++  DocsCoApi.prototype._releaseEarlyAuthMessages = function() {
++    var messages = this._earlyAuthMessages;
++    this._earlyAuthMessages = null;
++    for (var i = 0; messages && i < messages.length; ++i) {
++      this._onServerMessage(messages[i]);
++    }
++  };
+   function CNativeSocket(settings)
+   {
+     this.engine = window['SockJS'];
+@@ -1829,7 +1859,7 @@
+         t.onDisconnect("reconnect_failed", c_oCloseCode.reconnectFailed);
+       });
+       socket.on("message", function (data) {
+-        t._onServerMessage(data);
++        t._onSocketMessage(data);
+       });
+       this.socketio = socket;
+       return socket;
+@@ -1839,6 +1869,13 @@
+ 		this._state = ConnectionState.WaitAuth;
+ 		this.onFirstConnect();
+ 	};
++	DocsCoApi.prototype._onSocketMessage = function (data) {
++		if (this._earlyAuthMessages) {
++			this._earlyAuthMessages.push(data);
++		} else {
++			this._onServerMessage(data);
++		}
++	};
+ 	DocsCoApi.prototype._onServerMessage = function (data) {
+ 		//TODO: add checks and error handling
+ 		//Get data type
+@@ -1924,6 +1961,8 @@
+ 		}
+ 	};
+ 	DocsCoApi.prototype._onServerClose = function (explicit) {
++		// Messages that came before the close, such as the reason for it, are not lost
++		this._releaseEarlyAuthMessages();
+ 		if (ConnectionState.SaveChanges === this._state) {
+ 			// Мы сохраняли изменения и разорвалось соединение
+ 			this._isReSaveAfterAuth = true;
+-- 
+2.43.0
+

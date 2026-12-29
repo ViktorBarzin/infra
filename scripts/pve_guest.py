@@ -23,6 +23,7 @@ class Guest:
         tid = vault("secret/viktor", "proxmox_pm_api_token_id")
         sec = vault("secret/viktor", "proxmox_pm_api_token_secret")
         self.h = {"Authorization": f"PVEAPIToken={tid}={sec}"}
+        self.node, self.vmid = node, vmid
         self.base = f"{PVE_API}/nodes/{node}/qemu/{vmid}/agent"
 
     def _req(self, method, path, data=None):
