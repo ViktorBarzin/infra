@@ -481,8 +481,8 @@ from it. The devvm playbook stops unless the checkout contains
 
 ## Open questions
 
-- ancamilea is not in `roster.yaml` (commented out 2026-08-17), so the
-  provisioner restores nothing for her and installs no `vault-token-renew`
+- ancamilea is back in `roster.yaml` since 2026-12-29 (out from 2026-08-17),
+  but `vtr_resolve_config` has no case for her, so she gets no `vault-token-renew`
   (that covers roster users that `vtr_resolve_config` has a case for, today
   wizard and emo). Her files are stored and `workstation-creds restore
   ancamilea` puts them back by hand. The plan puts all three users in scope;

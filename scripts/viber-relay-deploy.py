@@ -28,7 +28,7 @@ from pve_guest import CTX, PVE_API, Guest, vault
 
 ACCOUNTS = {
     "wizard": {
-        "node": "pve", "vmid": 300, "winuser": "wizard",
+        "node": "pve", "vmid": 301, "winuser": "wizard",
         "relaydir": r"C:\ProgramData\viktor-viber\relay",
         "cfgdir":   r"C:\Users\wizard\AppData\Local\viber-relay",
         "host": "192.168.1.230", "port": 8765,
@@ -36,7 +36,7 @@ ACCOUNTS = {
         "task": "viber-relay", "console": True,
     },
     "emo": {
-        "node": "pve", "vmid": 300, "winuser": "emo",
+        "node": "pve", "vmid": 301, "winuser": "emo",
         "relaydir": r"C:\ProgramData\emo-viber\relay",
         "cfgdir":   r"C:\Users\emo\AppData\Local\viber-relay",
         "host": "192.168.1.230", "port": 8766,

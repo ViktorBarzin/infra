@@ -15,7 +15,7 @@ groups:
           severity: warning
         annotations:
           summary: "The monthly RDS grace period reset on VM 301 failed"
-          description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV-EVAL (10.0.10.102): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
+          description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV-EVAL (192.168.1.230): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
       - alert: RDSGraceResetStale
         expr: |
           (

@@ -115,6 +115,7 @@ locals {
     anubis         = [".within.website/*"]
     t3             = ["api/*", ".well-known/*", "ws*", "assets/*"]
     t3-ivanpetrov  = ["api/*", ".well-known/*", "ws*", "assets/*"]
+    t3-ancamilea   = ["api/*", ".well-known/*", "ws*", "assets/*"]
     proxmox        = ["api2/*"]
     pages          = ["assets/*", "c/*"]
     tasks          = ["api/*"]

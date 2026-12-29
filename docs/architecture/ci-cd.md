@@ -984,7 +984,11 @@ homelab's at run time:
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
   two slots since 2026-12-26, label `builder=true`) and registers one-shot
   self-hosted runners (image `ghcr.io/viktorbarzin/gha-runner`, source
-  `images/gha-runner/`) next to a Docker-in-Docker service until no `homelab`
+  `images/gha-runner/`, pinned as `:latest@sha256:<digest>` so Kyverno gives
+  the step `IfNotPresent` and a node pulls each build once; the renovate-apps
+  job moves the digest, limited by `renovate.json` in `viktor/gha-runner` to
+  that one pin, and renovate-bot is a Write collaborator there through
+  `stacks/forgejo-acl`) next to a Docker-in-Docker service until no `homelab`
   job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
   job after 25 minutes: Woodpecker kills the pipeline at repo 621's 60-minute
   timeout, and a build job may take 30. A job still waiting then goes to the

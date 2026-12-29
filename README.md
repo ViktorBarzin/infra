@@ -9,6 +9,15 @@ My homelab, as code. It runs 100+ self-hosted services on a 6-node Kubernetes cl
 - **GitHub Actions** builds and tests every image; **Woodpecker** applies this repo and deploys apps.
 - **Agents** operate it: an alert fixer that works firing alerts, an issue responder that works Forgejo issues, and the `homelab` CLI they and I use.
 
+[![My mini datacenter, drawn steampunk. Click to explore it.](docs/images/datacenter.gif)](https://pages.viktorbarzin.me/p/3f4e609ab0717276889b3786589037f6/)
+
+Click the picture to walk through it: the room, inside the rack, and the cluster town, with live numbers on every part. The real thing:
+
+| | | | |
+|---|---|---|---|
+| ![The wall cabinet](docs/images/cabinet.jpg) | ![Server and UPS units in the rack](docs/images/rack-ups.jpg) | ![The Dell R730 with its lid off](docs/images/r730-open.jpg) | ![The Tesla T4 GPU](docs/images/tesla-t4.jpg) |
+| The wall cabinet | Server and UPS | Dell R730, lid off | Tesla T4 |
+
 This repo is built for this homelab, not as a turnkey product. Read it for the patterns and copy what fits. The canonical repo is on my Forgejo; GitHub has a mirror.
 
 ## How it works

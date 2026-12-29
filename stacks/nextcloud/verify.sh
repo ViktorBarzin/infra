@@ -31,17 +31,17 @@ verify_component() {
   check "status.php: installed, not in maintenance, no pending DB upgrade" retry 300 20 _status
   check "login page renders" expect_ingress nextcloud.viktorbarzin.me /login '200'
   check "WebDAV asks for credentials (not 5xx)" expect_ingress nextcloud.viktorbarzin.me /remote.php/dav/ '401' -X PROPFIND
-  check "docs. bare host opens the documents list" _office_redirect docs.viktorbarzin.me / \
-    'https://docs.viktorbarzin.me/apps/office/documents'
-  check "sheets. bare host opens the spreadsheets list" _office_redirect sheets.viktorbarzin.me / \
-    'https://sheets.viktorbarzin.me/apps/office/spreadsheets'
+  check "docs. opens the Documents folder" _office_redirect docs.viktorbarzin.me / \
+    'https://docs.viktorbarzin.me/apps/files/files?dir=/Documents'
+  check "sheets. opens the Documents folder" _office_redirect sheets.viktorbarzin.me / \
+    'https://sheets.viktorbarzin.me/apps/files/files?dir=/Documents'
   check "docs./new opens a new document" _office_redirect docs.viktorbarzin.me /new \
     'https://docs.viktorbarzin.me/apps/office_hosts/new?kind=docx'
   check "sheets./new opens a new spreadsheet" _office_redirect sheets.viktorbarzin.me /new \
     'https://sheets.viktorbarzin.me/apps/office_hosts/new?kind=xlsx'
-  check "docs./home opens the documents list" _office_redirect docs.viktorbarzin.me /home \
-    'https://docs.viktorbarzin.me/apps/office/documents'
-  check "sheets./home opens the spreadsheets list" _office_redirect sheets.viktorbarzin.me /home \
-    'https://sheets.viktorbarzin.me/apps/office/spreadsheets'
+  check "docs./home opens the Documents folder" _office_redirect docs.viktorbarzin.me /home \
+    'https://docs.viktorbarzin.me/apps/files/files?dir=/Documents'
+  check "sheets./home opens the Documents folder" _office_redirect sheets.viktorbarzin.me /home \
+    'https://sheets.viktorbarzin.me/apps/files/files?dir=/Documents'
   check "no startup exceptions in the last 15m" expect_no_log_errors nextcloud app.kubernetes.io/name=nextcloud "Can't start|Fatal error|Uncaught"
 }

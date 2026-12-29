@@ -4,11 +4,11 @@
 
 ## Summary
 
-docs.viktorbarzin.me and sheets.viktorbarzin.me become two more names for the household Nextcloud. The bare name and `/home` open the Office list, `/new` creates or reopens a blank file, and Authentik sign-in reaches three linked accounts. Everything lands in `stacks/nextcloud`: ingress, Traefik redirects, Helm config and a start hook, plus an Authentik application.
+docs.viktorbarzin.me and sheets.viktorbarzin.me become two more names for the household Nextcloud. The bare name and `/home` open the Documents folder in Files, `/new` creates or reopens a blank file, and Authentik sign-in reaches three linked accounts. Everything lands in `stacks/nextcloud`: ingress, Traefik redirects, Helm config and a start hook, plus an Authentik application.
 
 ```text
 browser ──► docs.  / sheets.  (Traefik, office_ingress[host])
-              │  "/", "/home"  302 ► /apps/office/{documents|spreadsheets}
+              │  "/", "/home"  302 ► /apps/files/files?dir=/Documents
               │  "/new"  302 ► /apps/office_hosts/new?kind=… ► newest blank, or eurooffice/new ──► editor
               │  "/s/…"  office_ingress_shares[host]: Turnstile ► Nextcloud
               └  other   ► Nextcloud (same pod as nextcloud.viktorbarzin.me)
