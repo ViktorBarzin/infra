@@ -9,7 +9,9 @@
 #
 # files/library.py: the HTTP routes, file rows and byte ranges.
 # files/saves.py: Save, Follow, the copies (Real-Debrid first, qBittorrent when
-# it refuses or makes no progress for 2 hours), Watched and the cleanup.
+# it refuses or makes no progress for 2 hours; AlaBala, a private tracker,
+# through Prowlarr when AIOStreams has nothing fitting: qBittorrent only, seeded
+# 72 hours or to ratio 1), Watched and the cleanup.
 #
 # Files: qBittorrent category "stremio" saves to /downloads/stremio/<imdb id>/
 # (NFS /srv/nfs/servarr/downloads/stremio, never backed up); this pod mounts
@@ -51,7 +53,8 @@ removed {
 }
 
 # RD_API_KEY (Vault secret/stremio rd_api_key) for adding magnets and playing
-# Real-Debrid copies; Viktor's AIOStreams login for the release search.
+# Real-Debrid copies; Viktor's AIOStreams login for the release search;
+# Prowlarr's API key (Vault secret/servarr prowlarr_api_key) for AlaBala.
 resource "kubernetes_manifest" "library_keys" {
   field_manager { force_conflicts = true }
   manifest = {
@@ -69,6 +72,7 @@ resource "kubernetes_manifest" "library_keys" {
         { secretKey = "RD_API_KEY", remoteRef = { key = "stremio", property = "rd_api_key" } },
         { secretKey = "AIOSTREAMS_UUID", remoteRef = { key = "viktor", property = "aiostreams_uuid" } },
         { secretKey = "AIOSTREAMS_PASSWORD", remoteRef = { key = "viktor", property = "aiostreams_password" } },
+        { secretKey = "PROWLARR_API_KEY", remoteRef = { key = "servarr", property = "prowlarr_api_key" } },
       ]
     }
   }
@@ -225,6 +229,18 @@ resource "kubernetes_deployment" "library" {
             value = "https://tmdb.elfhosted.com/%7B%22language%22%3A%22en-US%22%2C%22provideImdbId%22%3A%22true%22%2C%22returnImdbId%22%3A%22true%22%2C%22catalogs%22%3A%5B%5D%2C%22searchEnabled%22%3A%22false%22%7D"
           }
           env {
+            # AlaBala, a private tracker, through Prowlarr: asked when AIOStreams
+            # has no copy, or none in Bulgarian for emo. Its torrents go to
+            # qBittorrent only and seed 72 hours or to ratio 1 (its rule 4.2).
+            name  = "PROWLARR_URL"
+            value = "http://prowlarr.servarr.svc.cluster.local"
+          }
+          env {
+            # The TMDB addon above in Bulgarian: AlaBala names Bulgarian titles in Cyrillic.
+            name  = "BG_META_BASE"
+            value = "https://tmdb.elfhosted.com/%7B%22language%22%3A%22bg-BG%22%2C%22provideImdbId%22%3A%22true%22%2C%22returnImdbId%22%3A%22true%22%2C%22catalogs%22%3A%5B%5D%2C%22searchEnabled%22%3A%22false%22%7D"
+          }
+          env {
             # One-time follows, each applied once (table seeds): Viktor follows
             # Undercover season 6 from episode 1, so E1-E7, already on the
             # share, become his saves and E8-E12 are fetched as they air.
@@ -248,7 +264,7 @@ resource "kubernetes_deployment" "library" {
             }
           }
           env_from {
-            # RD_API_KEY, AIOSTREAMS_UUID, AIOSTREAMS_PASSWORD
+            # RD_API_KEY, AIOSTREAMS_UUID, AIOSTREAMS_PASSWORD, PROWLARR_API_KEY
             secret_ref { name = "library-keys" }
           }
           port {
