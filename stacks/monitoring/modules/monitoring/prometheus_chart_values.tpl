@@ -175,10 +175,18 @@ alertmanager:
       # ends before they recover, so RecentNodeReboot (the 1 h after a
       # kubelet start) carries the mute past it. Delays only: an outage
       # still firing an hour after the node came back notifies then.
+      # The reels worker (3-nice-to-have, 1 CPU / 1Gi request) is the same
+      # case: on the k8s-node3 rebuild 2026-12-29 its pod sat Pending from
+      # ~12:31 on "4 Insufficient memory" and fired ReelsWorkerDown on all
+      # three lanes; over the 14 days before, its heartbeat passed 300 s
+      # only during node rebuilds. A Flatcar rebuild deletes the Node, so
+      # between the drain and the rejoin neither the cordon nor the kubelet
+      # start exists; NodeRebuildInProgress (a node gone from the API that
+      # kube-state-metrics reported within the hour) covers that gap.
       - source_matchers:
-          - alertname =~ "NodeMaintenanceInProgress|RecentNodeReboot"
+          - alertname =~ "NodeMaintenanceInProgress|NodeRebuildInProgress|RecentNodeReboot"
         target_matchers:
-          - alertname =~ "ClickHouseDown|EventPipelineDown|ClaudeSessionsDBDown|LangfuseDown|NetsecVectorDown|NetsecSinkErrors|Netsec[A-Za-z]+Stale"
+          - alertname =~ "ClickHouseDown|EventPipelineDown|ClaudeSessionsDBDown|LangfuseDown|NetsecVectorDown|NetsecSinkErrors|Netsec[A-Za-z]+Stale|ReelsWorkerDown"
       # NFS down causes mass pod failures and NFS-dependent service outages
       - source_matchers:
           - alertname = NFSServerUnresponsive

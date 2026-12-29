@@ -82,6 +82,21 @@ groups:
           severity: info
         annotations:
           summary: "Node {{ $labels.node }} cordoned — maintenance window; reboot-blast alerts are inhibited until uncordon"
+      # NodeRebuildInProgress — a Node that kube-state-metrics reported in
+      # the last hour is gone from the API. A Flatcar rebuild
+      # (stacks/k8s-flatcar-workers) drains, then deletes the Node until the
+      # new VM registers (~15-30 min), so NodeMaintenanceInProgress ends
+      # with the deletion and RecentNodeReboot starts only at the rejoin.
+      # Inhibition source only (the low-priority single-replica rule in
+      # alertmanager inhibit_rules); a crashed node keeps its Node object,
+      # so this does not fire for it. Not in kured's alertFilterRegexp.
+      - alert: NodeRebuildInProgress
+        expr: max by (node) (max_over_time(kube_node_info[1h])) unless on(node) kube_node_info
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "Node {{ $labels.node }} left the API within the last hour (rebuild or removal); low-priority single-replica alerts are inhibited"
       # Guard for the inhibition above: a FORGOTTEN cordon would otherwise
       # keep muting notifications indefinitely. Deliberately absent from
       # the inhibited target list.

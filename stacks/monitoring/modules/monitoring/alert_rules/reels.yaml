@@ -3,7 +3,11 @@ groups:
     rules:
       - alert: ReelsWorkerDown
         # Each worker lane writes worker_beat every 15 s, idle or busy; the
-        # web app exports the age at scrape time.
+        # web app exports the age at scrape time. The worker is a
+        # 3-nice-to-have single replica that cannot fit elsewhere while a
+        # worker node is drained or rebuilt, so Alertmanager inhibits this
+        # alert during NodeMaintenanceInProgress, NodeRebuildInProgress and
+        # RecentNodeReboot (prometheus_chart_values.tpl inhibit_rules).
         expr: max by (lane) (reels_worker_beat_age_seconds) > 300
         for: 10m
         labels:
