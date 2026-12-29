@@ -1,0 +1,87 @@
+# promtool unit tests for CsiLeftoverVolume and CsiGhostReconcileStale
+# (stacks/monitoring alert_rules/storage-drivers.yaml).
+# tests/csi-leftover-volume-alerts.test.sh copies the rule file to
+# storage-drivers.rules.yml and runs these. The series are what
+# stacks/proxmox-csi/files/ghost_reconcile.py pushes to Pushgateway (job
+# csi-leftover-volumes); the volume is one of the four found by hand on
+# 2026-12-29. promtool starts time() at 0. Samples are 5 minutes apart, the
+# lookback window.
+rule_files:
+  - storage-drivers.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # A volume no PV names, reported on every run: fires after 7 days.
+  - interval: 5m
+    input_series:
+      - series: 'csi_leftover_volume{job="csi-leftover-volumes", storage="sas-lvm", volume="vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa"}'
+        values: '1x2100'
+      - series: 'csi_leftover_volumes{job="csi-leftover-volumes"}'
+        values: '1x2100'
+    alert_rule_test:
+      - eval_time: 6d23h
+        alertname: CsiLeftoverVolume
+        exp_alerts: []
+      - eval_time: 7d1h
+        alertname: CsiLeftoverVolume
+        exp_alerts:
+          - exp_labels: {job: csi-leftover-volumes, storage: sas-lvm, volume: vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa, severity: info}
+            exp_annotations:
+              summary: "Proxmox volume sas-lvm:vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa has had no PersistentVolume for 7 days"
+              description: "Check that nothing uses it: kubectl get pv -o custom-columns=PV:.metadata.name,HANDLE:.spec.csi.volumeHandle | grep vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa prints nothing, and on the Proxmox host grep -l vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa /etc/pve/qemu-server/*.conf finds no VM, or only a parked unusedN entry (remove it with qm set <vmid> --delete unusedN). Then on the host, with VG pve for local-lvm, sas for sas-lvm and ssd for ssd: lvs -o lv_name,lv_device_open <vg> | grep vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa lists it and its _snap_ and _pre- snapshots; lvremove <vg>/<snapshot> for each snapshot, then lvremove <vg>/vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa when it is not open. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md, Leftover volumes."
+
+  # Gone after 3 days (its PV came back, or someone removed it): quiet.
+  - interval: 5m
+    input_series:
+      - series: 'csi_leftover_volume{job="csi-leftover-volumes", storage="sas-lvm", volume="vm-9999-pvc-15737aa8-ea2a-464f-ae65-9588a1c1ecfa"}'
+        values: '1x864'
+      - series: 'csi_leftover_volumes{job="csi-leftover-volumes"}'
+        values: '1x864 0x1300'
+    alert_rule_test:
+      - eval_time: 8d
+        alertname: CsiLeftoverVolume
+        exp_alerts: []
+
+  # No leftovers: only the count, 0. Quiet.
+  - interval: 5m
+    input_series:
+      - series: 'csi_leftover_volumes{job="csi-leftover-volumes"}'
+        values: '0x2100'
+    alert_rule_test:
+      - eval_time: 7d1h
+        alertname: CsiLeftoverVolume
+        exp_alerts: []
+
+  # Both passes report every 6 hours: the staleness alert stays quiet.
+  - interval: 5m
+    input_series:
+      - series: 'csi_ghost_reconcile_last_run{job="csi-ghost-reconcile"}'
+        values: '0x71 21600x72 43200x72'
+      - series: 'csi_leftover_volumes_last_check{job="csi-leftover-volumes"}'
+        values: '0x71 21600x72 43200x72'
+    alert_rule_test:
+      - eval_time: 17h
+        alertname: CsiGhostReconcileStale
+        exp_alerts: []
+
+  # The leftover pass stops reporting while the ghost pass goes on: fires
+  # for job csi-leftover-volumes 13 hours (plus for: 30m) after its last
+  # report.
+  - interval: 5m
+    input_series:
+      - series: 'csi_ghost_reconcile_last_run{job="csi-ghost-reconcile"}'
+        values: '0x71 21600x72 43200x72'
+      - series: 'csi_leftover_volumes_last_check{job="csi-leftover-volumes"}'
+        values: '0x216'
+    alert_rule_test:
+      - eval_time: 13h
+        alertname: CsiGhostReconcileStale
+        exp_alerts: []
+      - eval_time: 14h
+        alertname: CsiGhostReconcileStale
+        exp_alerts:
+          - exp_labels: {job: csi-leftover-volumes, severity: warning}
+            exp_annotations:
+              summary: "The Proxmox CSI reconcile has not reported for 13 h, so a ghost disk or a leftover volume can pile up unseen"
+              description: "job=csi-ghost-reconcile is the ghost pass, job=csi-leftover-volumes the leftover-volume pass. kubectl -n proxmox-csi get jobs | grep ghost; kubectl -n proxmox-csi logs job/<latest>. It needs the PVE API token from the ExternalSecret in proxmox-csi (Datastore.Audit for the leftover pass), PV list rights and the Pushgateway. Start one now: kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md"
