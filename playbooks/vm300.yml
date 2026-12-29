@@ -119,6 +119,15 @@
       # 3.0.8.34, one of the Hikvision browser plugins. It does not carry the
       # other, LocalServiceComponents: VM 300's 1.0.0.82 came from a separate
       # install, and no installer for it is cached.
+      # The 32-bit Visual C++ 2010 runtime that iVMS-4200's Web Components need:
+      # without msvcr100.dll the Web Components setup stops with "RegSvr32
+      # failed with exit code 0x3" on WebVideoActiveX.ocx. The iVMS installer
+      # meant to add it and on the rebuilt VM 301 (2026-12-29) did not.
+      # Microsoft's VC++ 2010 SP1 x86 redistributable.
+      - name: Visual C++ 2010 x86 runtime
+        check: C:\Windows\SysWOW64\msvcr100.dll
+        files: {vcredist_2010_sp1_x86.exe: 99dce3c841cc6028560830f7866c9ce2928c98cf3256892ef8e6cf755147b0d8}
+        run: vcredist_2010_sp1_x86.exe /q /norestart
       - name: iVMS-4200
         check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
         files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
