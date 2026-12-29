@@ -8,42 +8,45 @@
 
 **Amended**: 2026-12-28, a repeat visit reopens an untouched blank file instead of making another (Viktor: "if a document is not saved, next opens point to the same document so that we don't create empty documents over and over"), and older untouched blanks go to the trash bin.
 
+**Amended**: 2026-12-29, the bare address opens the list of files, as docs.google.com does, and the new-file address moves to /new, as Google's docs.new (Viktor: "let's make it follow google's behavior - docs opens the list of documents, not a new doc"). /home stays a second name for the list.
+
 **Input**: User description: "docs.viktorbarzin.me and sheets.viktorbarzin.me that work like the Google versions, on the household Nextcloud and its office editor."
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Start a new document or spreadsheet from one address (Priority: P1)
 
-A household member types docs.viktorbarzin.me (or sheets.viktorbarzin.me) and lands in a new blank document (or spreadsheet), ready to type, as with Google's docs.new.
+A household member types docs.viktorbarzin.me/new (or sheets.viktorbarzin.me/new) and lands in a new blank document (or spreadsheet), ready to type, as with Google's docs.new.
 
-**Why this priority**: It is the reason the two addresses exist.
+**Why this priority**: Starting a file in one step is half of what the two addresses are for.
 
-**Independent Test**: Open each bare address while signed in; a blank file opens in the editor and appears in the person's Documents folder. Open it again without typing: the same file opens.
+**Independent Test**: Open each /new address while signed in; a blank file opens in the editor and appears in the person's Documents folder. Open it again without typing: the same file opens.
 
 **Acceptance Scenarios**:
 
-1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me, **Then** a new blank file "Untitled document.docx" is created in their Documents folder and opens in the editor, and the address bar stays on docs.viktorbarzin.me.
-2. **Given** a signed-in household member, **When** they open sheets.viktorbarzin.me, **Then** a new blank "Untitled spreadsheet.xlsx" is created in their Documents folder and opens in the editor.
-3. **Given** "Untitled document.docx" exists and holds text, **When** they open docs.viktorbarzin.me again, **Then** the new file is "Untitled document (2).docx" and the existing file is unchanged.
-6. **Given** "Untitled document.docx" is still blank and no editor has it open, **When** they open docs.viktorbarzin.me again, **Then** that same file opens and no new file is made.
-7. **Given** two or more blank "Untitled document" files, **When** they open docs.viktorbarzin.me, **Then** the newest opens and the older blank ones move to the trash bin.
-4. **Given** a signed-out visitor, **When** they open docs.viktorbarzin.me, **Then** they see the sign-in page, and after signing in the new document opens.
+1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me/new, **Then** a new blank file "Untitled document.docx" is created in their Documents folder and opens in the editor, and the address bar stays on docs.viktorbarzin.me.
+2. **Given** a signed-in household member, **When** they open sheets.viktorbarzin.me/new, **Then** a new blank "Untitled spreadsheet.xlsx" is created in their Documents folder and opens in the editor.
+3. **Given** "Untitled document.docx" exists and holds text, **When** they open docs.viktorbarzin.me/new again, **Then** the new file is "Untitled document (2).docx" and the existing file is unchanged.
+6. **Given** "Untitled document.docx" is still blank and no editor has it open, **When** they open docs.viktorbarzin.me/new again, **Then** that same file opens and no new file is made.
+7. **Given** two or more blank "Untitled document" files, **When** they open docs.viktorbarzin.me/new, **Then** the newest opens and the older blank ones move to the trash bin.
+4. **Given** a signed-out visitor, **When** they open docs.viktorbarzin.me/new, **Then** they see the sign-in page, and after signing in the new document opens.
 5. **Given** a person types text into the new document, **When** they close the tab and reopen the file, **Then** the text is there.
 
 ---
 
 ### User Story 2 - Find existing documents and spreadsheets (Priority: P1)
 
-A household member opens docs.viktorbarzin.me/home (or sheets.viktorbarzin.me/home) and sees their recent documents (or spreadsheets), with filters for their own files and files shared with them, and opens one to edit.
+A household member opens docs.viktorbarzin.me (or sheets.viktorbarzin.me) and sees their recent documents (or spreadsheets), with filters for their own files and files shared with them, and opens one to edit.
 
-**Why this priority**: Without a way back to old files, the new-file address alone is not usable.
+**Why this priority**: It is what the bare address shows, as on docs.google.com; without a way back to old files the new-file address alone is not usable.
 
-**Independent Test**: Open each /home address signed in; the list shows files of that kind only, and a click opens one in the editor.
+**Independent Test**: Open each bare address signed in; the list shows files of that kind only, and a click opens one in the editor.
 
 **Acceptance Scenarios**:
 
-1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me/home, **Then** they see the list of their documents with "Create new", "Mine" and "Shared with me".
-2. **Given** a signed-in household member, **When** they open sheets.viktorbarzin.me/home, **Then** they see the list of their spreadsheets.
+1. **Given** a signed-in household member, **When** they open docs.viktorbarzin.me, **Then** they see the list of their documents with "Create new", "Mine" and "Shared with me".
+2. **Given** a signed-in household member, **When** they open sheets.viktorbarzin.me, **Then** they see the list of their spreadsheets.
+5. **Given** an old bookmark, **When** they open docs.viktorbarzin.me/home, **Then** they see the same list.
 3. **Given** the list, **When** they click a file, **Then** it opens in the editor and the address bar stays on the same office host.
 4. **Given** any page of the household Nextcloud on an office host, **When** they click its logo or menu entries, **Then** no new file is created.
 
@@ -90,7 +93,7 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 - A blank file is open in another tab, typed in but not yet saved (the editor writes back when it closes): the editor's lock marks it in use, so it is neither reopened nor deleted.
 - A blank file has a share: it counts as in use and is left alone.
 - A person has no Documents folder: it exists before they first use an office host.
-- A link preview bot or a signed-out prefetch hits a bare office host: it gets the sign-in page and no file is created.
+- A link preview bot or a signed-out prefetch hits /new on an office host: it gets the sign-in page and no file is created.
 - Authentik is down: the password form still signs people in.
 - A person's Authentik email changes: the link is by an explicit mapping, so it is updated by hand; a mismatch refuses sign-in and never creates a second account.
 
@@ -100,14 +103,15 @@ On the sign-in page, a household member chooses "Log in with Authentik" and arri
 
 - **host.serves-nextcloud**: docs.viktorbarzin.me and sheets.viktorbarzin.me MUST serve the whole household Nextcloud; every page reached from one MUST stay on that address.
 - **host.main-unchanged**: nextcloud.viktorbarzin.me MUST stay the address for sync apps, calendars and contacts, and its behaviour MUST NOT change.
-- **new.docs-creates-document**: Opening the bare docs.viktorbarzin.me MUST open a blank "Untitled document.docx" from the person's Documents folder in the editor, creating it when no blank one exists.
-- **new.sheets-creates-spreadsheet**: Opening the bare sheets.viktorbarzin.me MUST open a blank "Untitled spreadsheet.xlsx" from the person's Documents folder in the editor, creating it when no blank one exists.
+- **new.docs-creates-document**: Opening docs.viktorbarzin.me/new MUST open a blank "Untitled document.docx" from the person's Documents folder in the editor, creating it when no blank one exists.
+- **new.sheets-creates-spreadsheet**: Opening sheets.viktorbarzin.me/new MUST open a blank "Untitled spreadsheet.xlsx" from the person's Documents folder in the editor, creating it when no blank one exists.
 - **new.unique-name**: A new file MUST NOT replace an existing one; a taken name MUST get " (2)", " (3)" and so on.
-- **new.reuse-blank**: When the Documents folder holds blank files of that kind, the bare host MUST open the newest one instead of creating a file. A blank file has the "Untitled" name with or without " (n)", contents identical to the editor's empty template, no editor lock and no share.
+- **new.reuse-blank**: When the Documents folder holds blank files of that kind, /new MUST open the newest one instead of creating a file. A blank file has the "Untitled" name with or without " (n)", contents identical to the editor's empty template, no editor lock and no share.
 - **new.trash-older-blanks**: On the same visit, the older blank files of that kind MUST move to the trash bin. A file with text, a lock or a share MUST NOT be touched.
-- **new.signin-first**: A signed-out visitor to a bare office host MUST be asked to sign in, and the new file MUST be created only after sign-in.
+- **new.signin-first**: A signed-out visitor to /new on an office host MUST be asked to sign in, and the new file MUST be created only after sign-in.
 - **new.documents-folder**: Each linked account MUST have a Documents folder.
 - **new.no-stray-links**: Following a link inside Nextcloud on an office host, such as the logo or a menu entry, MUST NOT create a file.
+- **list.bare-host**: The bare docs.viktorbarzin.me MUST open the list of documents and the bare sheets.viktorbarzin.me the list of spreadsheets, and MUST NOT create a file.
 - **list.home**: docs.viktorbarzin.me/home MUST open the list of documents and sheets.viktorbarzin.me/home the list of spreadsheets.
 - **share.link-carries-host**: A share link made on an office host MUST use that host.
 - **share.edit-without-account**: An edit link MUST let a person without an account open and edit the file on a computer and a phone.

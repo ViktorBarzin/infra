@@ -17,7 +17,11 @@
 # =============================================================================
 
 locals {
-  name  = "chesscom-streak"
+  name = "chesscom-streak"
+  # Terraform creates the CronJob with :latest. After that each build's
+  # deploy (chesscom-streak .woodpecker/deploy.yml) sets its 8-char commit
+  # tag (CI_SETS_IMAGE below), so a run starts from a pinned image that each
+  # node pulls once.
   image = "ghcr.io/viktorbarzin/chesscom-streak:latest"
 
   labels = {
@@ -90,9 +94,8 @@ resource "kubernetes_cron_job_v1" "solve" {
             }
 
             container {
-              name              = "solve"
-              image             = local.image
-              image_pull_policy = "Always"
+              name  = "solve"
+              image = local.image
 
               env {
                 name  = "CDP_URL"
@@ -143,7 +146,9 @@ resource "kubernetes_cron_job_v1" "solve" {
   }
 
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno injects dns_config on pod CREATE
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno injects dns_config on pod CREATE
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: chesscom-streak .woodpecker/deploy.yml
+    ]
   }
 }

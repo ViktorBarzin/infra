@@ -560,8 +560,11 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
   depends_on = [kubernetes_manifest.technitium_pg]
 }
 
-# netsec-agh: once a minute, copies new entries of the Sofia Flint's AdGuard
-# Home query log into netsec.technitium (instance 'agh'). Since 2026-12-26 AGH
+# netsec-agh: every 5 minutes (every minute until 2026-12-29; Viktor, R730
+# disk cuts: one insert makes a part in technitium and in technitium_hourly),
+# copies new entries of the Sofia Flint's AdGuard Home query log into
+# netsec.technitium (instance 'agh'), so its rows land up to 5 minutes late.
+# Since 2026-12-26 AGH
 # on the Flint answers the household, and Technitium sees only the names AGH
 # forwards to it (.lan, .me, reverse). AGH keeps its log in memory only, so
 # this reads it over SSH with a key the router pins to one command,

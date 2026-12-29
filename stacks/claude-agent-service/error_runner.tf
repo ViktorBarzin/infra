@@ -484,5 +484,11 @@ resource "kubernetes_cron_job_v1" "error_bridge" {
     }
   }
 
+  lifecycle {
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: claude-agent-service/.woodpecker/deploy.yml
+    ]
+  }
+
   depends_on = [kubernetes_manifest.error_bridge_external_secret]
 }

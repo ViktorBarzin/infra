@@ -24,6 +24,7 @@
 # Usage:
 #   offinfra-onboard <name> --clone <path> \
 #     --namespace <ns> --deploy "<deployment>=<container>[,<container>...]" \
+#     [--cronjob "<cronjob>=<container>[,<container>...]"] \
 #     [--image <ghcr-image-name>] [--context <docker-context>] [--dockerfile <path>] \
 #     [--test-steps <yaml-file>] [--keep-workflows] [--no-deploy] [--dry-run]
 #
@@ -31,7 +32,10 @@
 #   (an app made from viktor/app-template ships tested ones) instead of
 #   rendering the generic templates over them.
 #
-#   --deploy is repeatable. --test-steps points at a YAML fragment of test
+#   --deploy and --cronjob are repeatable. A --cronjob gets the new tag after
+#   the Deployments roll out, so it runs a pinned image that its nodes pull
+#   once; its infra stack keeps that image under CI_SETS_IMAGE. A repo whose
+#   image runs only in CronJobs takes --cronjob alone. --test-steps points at a YAML fragment of test
 #   steps (indented for a `steps:` list) that run in the build job while the
 #   image builds, and gate its push; omitted = no test steps.
 set -euo pipefail
@@ -46,6 +50,7 @@ WP_API="https://ci.viktorbarzin.me/api"
 NAME=${1:?usage: offinfra-onboard <name> [flags]}; shift
 CLONE="" NAMESPACE="" IMAGE="" CONTEXT="." DOCKERFILE="Dockerfile" TEST_STEPS_FILE="" DRY_RUN=0 NO_DEPLOY=0 KEEP_WORKFLOWS=0
 DEPLOYS=()
+CRONJOBS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --clone) CLONE=$2; shift 2;;
@@ -54,6 +59,7 @@ while [ $# -gt 0 ]; do
     --context) CONTEXT=$2; shift 2;;
     --dockerfile) DOCKERFILE=$2; shift 2;;
     --deploy) DEPLOYS+=("$2"); shift 2;;
+    --cronjob) CRONJOBS+=("$2"); shift 2;;
     --test-steps) TEST_STEPS_FILE=$2; shift 2;;
     --no-deploy) NO_DEPLOY=1; shift;;
     --keep-workflows) KEEP_WORKFLOWS=1; shift;;
@@ -64,7 +70,7 @@ done
 IMAGE=${IMAGE:-$NAME}
 [ -n "$CLONE" ] && [ -d "$CLONE/.git" ] || { echo "--clone must point at a git clone" >&2; exit 1; }
 [ -n "$NAMESPACE" ] || { echo "--namespace required" >&2; exit 1; }
-[ ${#DEPLOYS[@]} -gt 0 ] || [ "$NO_DEPLOY" = 1 ] || { echo "at least one --deploy required (or --no-deploy for CronJob-only repos)" >&2; exit 1; }
+[ $((${#DEPLOYS[@]} + ${#CRONJOBS[@]})) -gt 0 ] || [ "$NO_DEPLOY" = 1 ] || { echo "at least one --deploy or --cronjob required (or --no-deploy for a repo nothing deploys)" >&2; exit 1; }
 
 log() { printf '\033[1m[%s]\033[0m %s\n' "$NAME" "$*"; }
 run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY: $*"; else "$@"; fi; }
@@ -155,7 +161,7 @@ fi
 
 # --- 4) Woodpecker registration (github forge) ---
 if [ "$NO_DEPLOY" = 1 ]; then
-  log "--no-deploy: skipping Woodpecker registration (CronJob-only; :latest+Always picks up builds)"
+  log "--no-deploy: skipping Woodpecker registration (nothing to deploy)"
   WP_REPO_ID="0"
 else
 WP_ROW=$(WP "$WP_API/repos?perPage=100" | jq -c --arg n "$GH_OWNER/$NAME" '[.[] | select(.full_name == $n)] | first // empty')
@@ -201,13 +207,20 @@ run gh variable set FORGEJO_REPO -R "$GH_OWNER/$NAME" --body "$FORGEJO_REPO"
 
 # --- 5) Render workflow + deploy files into the clone ---
 DEPLOY_CMDS=""
-for d in "${DEPLOYS[@]}"; do
+for d in ${DEPLOYS[@]+"${DEPLOYS[@]}"}; do
   dep=${d%%=*}; containers=${d#*=}
   setargs=""
   IFS=',' read -ra cs <<<"$containers"
   for c in "${cs[@]}"; do setargs="$setargs $c=\${IMAGE_NAME}:\${IMAGE_TAG}"; done
   DEPLOY_CMDS="$DEPLOY_CMDS      - \"kubectl -n $NAMESPACE set image deployment/$dep$setargs\"\n"
   DEPLOY_CMDS="$DEPLOY_CMDS      - \"kubectl -n $NAMESPACE rollout status deployment/$dep --timeout=300s\"\n"
+done
+for d in ${CRONJOBS[@]+"${CRONJOBS[@]}"}; do
+  cj=${d%%=*}; containers=${d#*=}
+  setargs=""
+  IFS=',' read -ra cs <<<"$containers"
+  for c in "${cs[@]}"; do setargs="$setargs $c=\${IMAGE_NAME}:\${IMAGE_TAG}"; done
+  DEPLOY_CMDS="$DEPLOY_CMDS      - \"kubectl -n $NAMESPACE set image cronjob/$cj$setargs\"\n"
 done
 if [ -n "$TEST_STEPS_FILE" ]; then
   TEST_STEPS=$(cat "$TEST_STEPS_FILE")
@@ -240,9 +253,8 @@ fi
 if [ "$DRY_RUN" = 0 ] && [ "$KEEP_WORKFLOWS" = 0 ]; then
   render "$TEMPLATES/build.yml.tmpl"  "$CLONE/.github/workflows/build.yml"
   # The deploy trigger is the last step of the build job, fenced by marker
-  # comments. CronJob-only (--no-deploy) drops the fenced block, since
-  # :latest+Always CronJobs pick up new builds on their next run; otherwise
-  # only the two marker lines go.
+  # comments. --no-deploy drops the fenced block; otherwise only the two
+  # marker lines go.
   python3 - "$CLONE/.github/workflows/build.yml" "$([ "$NO_DEPLOY" = 1 ] && echo drop || echo keep)" <<'PYDEL'
 import sys
 p, mode = sys.argv[1], sys.argv[2]
