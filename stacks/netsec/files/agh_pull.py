@@ -3,13 +3,13 @@
 
 AdGuard Home (AGH) answers the Sofia household's DNS on the Flint and keeps its
 query log in memory only: a ring of querylog size_memory entries, lost when
-AGH restarts. Once a minute this process opens one SSH session to the Flint.
+AGH restarts. Every 5 minutes this process opens one SSH session to the Flint.
 The router key runs only files/sofia_agh_querylog.sh, which reads request
 lines on stdin and answers each with one /control/querylog page through the
 router's own reader, /usr/bin/sofia-agh-querylog. This side decides which
 pages to ask for.
 
-Each minute it asks for the entries since the newest row it already stored,
+Each run asks for the entries since the newest row it already stored,
 less OVERLAP, and inserts the ones not yet stored into netsec.technitium with
 instance 'agh', in the same columns as the Technitium rows, so every query on
 that table and its technitium_hourly rollup covers the household too. AGH
@@ -17,7 +17,7 @@ records a lookup when it ends but stamps it with its start time, and pages
 are cut in the order lookups ended, so BLOCK_WINDOW pads every page boundary.
 
 When the ring holds nothing as old as the threshold, entries were lost:
-the ring was too small for a minute's traffic, or this process was down.
+the ring was too small for one interval's traffic, or this process was down.
 Gaps after this process started are counted in netsec_agh_gaps_total
 (alert NetsecAghEntriesLost); gaps while the cluster was down are accepted.
 
@@ -36,7 +36,10 @@ import time
 import urllib.parse
 import urllib.request
 
-INTERVAL = 60
+# One insert, so one new part in technitium and one in technitium_hourly, per
+# run: every minute made about 120 parts an hour on the R730's SAS disks
+# (2026-12-29, Viktor approved rows up to 5 minutes late).
+INTERVAL = 300
 OVERLAP = dt.timedelta(seconds=60)
 # Longest lookup AGH can be busy with: its upstream timeout is 10 s.
 BLOCK_WINDOW = dt.timedelta(seconds=30)
@@ -166,7 +169,7 @@ def rows_to_insert(rows, seen, threshold):
 
 
 def next_limit(inserted):
-    """Page size for the next minute: about three minutes of the last minute's traffic."""
+    """Page size for the next run: about three runs of the last run's traffic."""
     return max(MIN_LIMIT, min(MAX_LIMIT, 3 * inserted + MIN_LIMIT))
 
 
@@ -289,7 +292,7 @@ def main():
                 "netsec_agh_rows_inserted": len(new),
                 "netsec_agh_gaps_total": gaps,
             })
-        except Exception as e:  # noqa: BLE001 - one bad minute must not stop the loop
+        except Exception as e:  # noqa: BLE001 - one bad run must not stop the loop
             sys.stderr.write("cycle failed: %s: %s\n" % (type(e).__name__, e))
         time.sleep(max(1, INTERVAL - (time.monotonic() - started)))
 

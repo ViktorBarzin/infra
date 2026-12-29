@@ -19,7 +19,7 @@ locals {
   # Forgejo viktor/tripit push-mirrors -> private ViktorBarzin/tripit GitHub repo ->
   # GHA builds + pushes ghcr.io/viktorbarzin/tripit. Removes both the build IO and the
   # Forgejo/sdc registry push from the homelab. Running tag is set via `kubectl set
-  # image` (image is CI_SETS_IMAGE below); CronJobs track :latest.
+  # image` (image is CI_SETS_IMAGE below), on the worker CronJobs too.
   image = "ghcr.io/viktorbarzin/tripit:${var.image_tag}"
   labels = {
     app = "tripit"
@@ -1013,8 +1013,10 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
   }
 
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: tripit .woodpecker/deploy.yml moves it with the app image
+    ]
   }
 
   depends_on = [

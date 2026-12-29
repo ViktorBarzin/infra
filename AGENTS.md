@@ -42,9 +42,10 @@ Cloud (`viktor/cloud`, ADR-0003 there) owns, in its own database and reconciler:
 - every `p-*` namespace and everything in it;
 - Postgres `p_*` Project roles and their databases;
 - Vault `secret/cloud/<namespace>/*`;
+- each App's Authentik sign-in objects, made by the reconciler as the service account `cloud-reconciler` (cloud spec 002-app-sign-in, decision D33): the application and public OAuth2 client `cloud-app-<app>-<6 hex>`, the groups `<app>.<base domain> Users (<6 hex>)`, `Admins (<6 hex>)` and `Agents (<6 hex>)` and their members, the policy bindings on each such application, the agent service accounts `svc-cloud-app-<app>-<6 hex>-<agent>` with their tokens, and the object rights on those groups given to `cloud-inviter`'s role. Cloud's `app_sign_ins` table records them, the groups and agent accounts carry `attributes.managed_by = "cloud"`, and the application's description reads `Cloud App <app> of Project <project>`;
 - Authentik guest Invitations minted by `cloud-inviter`.
 
-No stack imports, recreates or "fixes" these, and no new homelab namespace is named `p-*`. What this repo owns for Cloud: `docs/agents/terraform.md` and the `cloud` row of `.claude/reference/service-catalog.md`.
+No stack imports, recreates or "fixes" these, an Authentik drift or cleanup pass skips them (deleting one breaks that App's sign-in), and no new homelab namespace is named `p-*`. This repo owns the accounts Cloud acts as, `cloud-reconciler` (`stacks/authentik/cloud-reconciler.tf`, its role and key) and `cloud-inviter`, the shared policies `cloud-app-vouched`, `cloud-app-member` and `cloud-app-any-active` and the flow `cloud-app-authorization` (`stacks/authentik/app-signup.tf`), the scope mapping `cloud-app-profile` (`stacks/authentik/cloud-app-profile.tf`) and the shared OAuth2 application `cloud-apps` (`stacks/authentik/cloud-apps.tf`), on which Apps made before spec 002 sign in until it is retired. The rest it owns for Cloud: `docs/agents/terraform.md` and the `cloud` row of `.claude/reference/service-catalog.md`.
 
 ## Secrets
 - Vault is the only source of truth. `secret/viktor` holds the personal secrets (API keys, tokens, passwords, SSH keys); look there first: `vault kv get -field=KEY secret/viktor`.

@@ -75,10 +75,11 @@ resource "kubernetes_cron_job_v1" "saksii_poller" {
               name = "ghcr-credentials"
             }
             container {
-              name              = "saksii-poller"
-              image             = "ghcr.io/viktorbarzin/tuya_bridge:latest"
-              image_pull_policy = "Always"
-              command           = ["python3", "/scripts/poll.py"]
+              name = "saksii-poller"
+              # Terraform creates it with :latest; each tuya_bridge deploy
+              # sets the build's tag (CI_SETS_IMAGE below).
+              image   = "ghcr.io/viktorbarzin/tuya_bridge:latest"
+              command = ["python3", "/scripts/poll.py"]
               env {
                 name = "TUYA_API_KEY"
                 value_from {
@@ -147,7 +148,9 @@ resource "kubernetes_cron_job_v1" "saksii_poller" {
     }
   }
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: tuya_bridge .woodpecker/deploy.yml
+    ]
   }
 }

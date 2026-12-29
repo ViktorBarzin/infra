@@ -29,13 +29,23 @@ resource "authentik_stage_prompt_field" "invite_code" {
 #
 # Cloud's guest codes (cloud-inviter.tf): an invitation that cloud-inviter
 # created counts only in the one shape Cloud makes. Its fixed_data keys are
-# exactly code and target_group, target_group is Cloud App Guests, it is single
-# use, and it expires (expiring set, expires set) at most 7 days from now. An
-# Invitation records no creation time, so "7 days after it was made" is checked
-# as "at most 7 days left when it is used", plus 10 minutes for clock skew. Any
-# other cloud-inviter invitation is skipped as if it did not exist, so a stolen
-# inviter token cannot mint a code for another group, stamp attributes on the
-# new account, or make a code that lasts.
+# exactly code and target_group, it is single use, and it expires (expiring
+# set, expires set) at most 7 days from now. target_group is Cloud App Guests,
+# or (Cloud spec 002-app-sign-in, infra item 4) a Cloud App's Users group: the
+# one group of that name, whose attributes.managed_by is exactly "cloud", with
+# no roles, no parent and no superuser flag (the rule the shared sign-up
+# lookup in app-signup.tf applies to a sign-up group), and whose name is
+# "<app>.<base domain> Users (<6 hex>)" for the App its attributes.cloud.app
+# names (Cloud's groupNamesFor). Cloud's reconciler marks every App group it
+# makes that way, and the console names the App's Users group. An App's
+# Admins and Agents groups are never a target.
+# An Invitation records no creation time, so "7 days after it was made" is
+# checked as "at most 7 days left when it is used", plus 10 minutes for clock
+# skew. Any other cloud-inviter invitation is skipped as if it did not exist,
+# so a stolen inviter token cannot mint a code for a group outside Cloud's
+# Apps' Users groups, stamp attributes on the new account, or make a code
+# that lasts. A code it mints makes a new account a Member of some App, never
+# an Admin or Agent.
 #
 # Before any edit to this policy or assign-invite-group, run the guard tests
 # (test_invite_guards.py; no pipeline runs them):
@@ -44,11 +54,37 @@ resource "authentik_policy_expression" "validate_invite_code" {
   name = "validate-invite-code"
   expression = trimspace(<<-EOT
 from datetime import timedelta
+from authentik.core.models import Group
 from authentik.stages.invitation.models import Invitation
 from django.utils import timezone
 CLOUD_INVITER_PK = int("${authentik_user.cloud_inviter.id}")
 CLOUD_GUEST_GROUP = "${local.cloud_guest_group_name}"
 CLOUD_INVITE_MAX = timedelta(days=${local.cloud_invite_max_days}, minutes=10)
+def cloud_users_group_name(name, app):
+    # "<app>.<base domain> Users (<6 hex>)", Cloud's groupNamesFor, for the
+    # App the group's attributes.cloud.app names. Admins and Agents fail here.
+    if not isinstance(app, str) or not app:
+        return False
+    host, sep, suffix = name.partition(" Users (")
+    if not sep or " " in host or not host.startswith(app + "."):
+        return False
+    if len(suffix) != 7 or not suffix.endswith(")"):
+        return False
+    return all(c in "0123456789abcdef" for c in suffix[:6])
+def cloud_target_group_ok(name):
+    if not isinstance(name, str) or not name:
+        return False
+    if name == CLOUD_GUEST_GROUP:
+        return True
+    found = list(Group.objects.filter(name=name)[:2])
+    if len(found) != 1:
+        return False
+    group = found[0]
+    if (group.attributes or {}).get("managed_by") != "cloud":
+        return False
+    if group.is_superuser or group.roles.exists() or group.parents.exists():
+        return False
+    return cloud_users_group_name(name, ((group.attributes or {}).get("cloud") or {}).get("app"))
 # setdefault so our writes to prompt_data persist to the write stage.
 pd = request.context.setdefault("prompt_data", {})
 # Normalize the typed code so matching is forgiving: upper-case, no dashes/spaces.
@@ -65,7 +101,7 @@ for cand in Invitation.objects.filter(fixed_data__code=code):
         fd = cand.fixed_data if isinstance(cand.fixed_data, dict) else {}
         if sorted(fd.keys()) != ["code", "target_group"]:
             continue
-        if fd.get("target_group") != CLOUD_GUEST_GROUP:
+        if not cloud_target_group_ok(fd.get("target_group")):
             continue
         if cand.single_use is not True or not cand.expiring or cand.expires is None:
             continue

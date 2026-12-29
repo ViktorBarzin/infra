@@ -469,6 +469,24 @@ resource "kubernetes_deployment" "dawarich" {
             name  = "MALLOC_ARENA_MAX"
             value = "2"
           }
+          # The nightly `cache_preheating_job` (schedule.yml, "0 0 * * *") is
+          # DISABLED in Sidekiq-Cron since 2026-12-29 (Viktor, R730 disk
+          # cuts). It read about 220k blocks from the shared Postgres every
+          # night, and its caches rarely lived to be read: each hourly stats
+          # recalculation for a month with new points deletes them, and only
+          # the iOS app reads them (/api/v1/stats; no web stats page visit in
+          # 60 days). They are read-through, so a cold read recomputes the
+          # same data (about 23 s for /api/v1/stats, as 69 of its 115 calls
+          # in 30 days already were). Dawarich has no setting for this job;
+          # the switch is Sidekiq-Cron's per-job status, which the admin-only
+          # /sidekiq/cron page sets and which survives restarts and schedule
+          # reloads (status_from_redis, kept in Redis db 1, which has AOF on).
+          # Check or undo:
+          #   kubectl -n dawarich exec deploy/dawarich -c dawarich-sidekiq -- bin/rails runner \
+          #     'j = Sidekiq::Cron::Job.find("cache_preheating_job"); p j.status'   # .enable! undoes it
+          # The web container still enqueues one preheat when it boots
+          # (config/initializers/cache_jobs.rb), so once per deploy.
+          #
           # The hourly `bulk_stats_calculating_job` (schedule.yml, "0 */1 * * *")
           # enqueues Stats::CalculatingJob(user, year, month), which holds the
           # CURRENT month's points in memory. Its peak therefore scales with
