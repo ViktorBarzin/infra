@@ -60,13 +60,17 @@ t3u_cli() {
   t3u_staged "$1" ""
 }
 # t3u_staged <user> <version|"">: a staged release's executable; "" = newest.
+# Prints nothing when none is staged, and succeeds either way: callers assign
+# it under `set -euo pipefail` and test the output, so a new user with no
+# ~/.t3/runtime/versions yet must not end the caller.
 t3u_staged() {
-  local h v; h="$(t3u_home "$1")"; v="$2"
+  local h v d; h="$(t3u_home "$1")"; v="$2"; d="$h/.t3/runtime/versions"
   if [ -n "$v" ]; then
-    [ -x "$h/.t3/runtime/versions/$v/t3" ] && printf '%s\n' "$h/.t3/runtime/versions/$v/t3"
-    return
+    if [ -x "$d/$v/t3" ]; then printf '%s\n' "$d/$v/t3"; fi
+    return 0
   fi
-  find "$h/.t3/runtime/versions" -mindepth 2 -maxdepth 2 -name t3 -type f 2>/dev/null | sort -V | tail -n 1
+  [ -d "$d" ] || return 0
+  find "$d" -mindepth 2 -maxdepth 2 -name t3 -type f | sort -V | tail -n 1
 }
 
 # T3_PORT from the user's /etc/t3-serve/<user>.env (the roster's sticky port).
