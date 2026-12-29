@@ -33,7 +33,7 @@ Per-LV means come from Prometheus, joined to LV names at every 10-minute step (`
 | 2 | pve/data_tmeta (thin-pool metadata, sdc) | 4.4 | 21.9 | 19.4 (13.2) | 3.3% | dm-thin metadata commits, which scale with block allocation and CoW across all pve thin volumes, plus snapshot create and prune. 12-28 had 4 snapshot passes, 3 lvremoves of openclaw PVCs and node rebuilds | Trace: 10.9 w/s, all kworker, 4 KB bios. 12-21 to 12-25 daily means 9-18 w/s, 12-26 to 12-28 19-25 |
 | 3 | VM 220 docker-registry (sdc) | 17.4 | 8.5 | 8.1 (1.3) | 3.3% | Pull-through cache serving image pulls. On 12-28, VM 206 builds (10:40-15:50) and node2 pulls (21:00-22:40) drove it. Nightly `registry-maintenance.sh` at 02:00 adds 3-75 k ops | 10-min series of vm-220-disk-0 against vm-206 and vm-202 writes; `playbooks/files/registry-cache/cron-registry-cache` |
 | 4 | pve/nfs-data, /srv/nfs (sdc) | 11.4 | 8.2 | 31.5 (4.3) | 2.5% | Chain (12-29: 157 k dump writes, 137 k mirror reads, 60 k snapshot and daily steps). Immich integrity at 03:00 (187 k reads). An unattributed write burst at 02:50-03:40 (27-30 k). Otherwise 1-3 ops/s | 2-min split of 12-29 00-09 (`nfs-*.tsv`). Trace: daytime 0.02 r/s, 3.6 w/s, writes by jbd2 and kworker |
-| 5 | monitoring/storage-loki-0 PVC (sdc) | 14.4 | 4.6 | 8.9 (3.6) | 2.4% | About 4 w/s of ingest. Reads arrive in bursts that match query load, for example 73-186 ops/s on 12-28 12-14. `chunksCache` and `resultsCache` are disabled (`loki.yaml` lines 239-242). There are 216 k query API calls a day. A daily read burst at 06:00-07:00 costs 50-117 k reads; I did not find its source | `loki_request_duration_seconds_count`; hourly grid |
+| 5 | monitoring/storage-loki-0 PVC (sdc) | 14.4 | 4.6 | 8.9 (3.6) | 2.4% | About 4 w/s of ingest. Reads arrive in bursts that match query load, for example 73-186 ops/s on 12-28 12-14. `chunksCache` and `resultsCache` are disabled (`loki.yaml` lines 239-242). There are 216 k query API calls a day. A daily read burst at 06:00-07:00 costs 50-117 k reads; I did not find its source. Found later the same day: the share-link-geo CronJob (06:45) re-read 30 days of Traefik logs each morning. **Applied 2026-12-29**, cut 9 | `loki_request_duration_seconds_count`; hourly grid |
 | 6 | PVC snapshots on pve (reads) | 8.2 | 0.1 | 3.8 | 1.0% | daily-backup reads the newest snapshots (56 k on 12-29). On 12-28: test runs at 13:16 and 14:33-16:44 EET, and the openclaw tar | Per-LV series |
 | 7 | pve/root, host root (sdc) | 0.2 | 7.3 | 6.2 (4.2) | 0.9% | Trace: jbd2 commits 3.2/s, kworker writeback 3.1/s (journald files, metadata), journal-offline 0.3/s, promtail 0.1/s. The fixes in host-root.md are not applied: `/etc/promtail/config.yml` has no `sync_period`, and `/` is still `rw,relatime` without `commit=` | `/proc/fs/jbd2/dm-5-8/info`: 68,940 transactions since boot, 83% requested |
 | 8 | VM 300 Windows10 (sdc) | 2.4 | 5.2 | 28.5 (10.5) | 1.0% | Steady 3-5 ops/s since 12-28 03:00, down from 12-30, after 602db5a9f turned off Windows indexing. A 02:00 bump comes from its restic backup | Hourly grid |
@@ -90,7 +90,7 @@ On 12-25 the Postgres dump cost 1.6 M on the Postgres PVCs. It now runs on Sunda
 | 02:00 | VM 220 registry-maintenance.sh (cleanup-tags, GC, fix-broken-blobs) | 3-75 k | 0.0-0.9/s |
 | 03:00 | Immich IntegrityService (missing + untracked files) | 130-300 k on sdc, up to 210 k on sdb | 1.5-3.5/s |
 | 02:50-03:40 | nfs-data write burst: no NFS client WRITE (`node_nfsd_requests_total`), no host exec in snoopy | 27-30 k | 0.3/s |
-| 06:00-07:00 | Loki read burst, source not found (no CronJob at that hour queries Loki) | 50-117 k | 0.6-1.4/s |
+| 06:00-07:00 | Loki read burst. Found later: the share-link-geo CronJob at 06:45 re-read 30 days of Traefik logs. **Applied 2026-12-29**, cut 9 | 50-117 k | 0.6-1.4/s |
 | Sunday 05:30 | fstrim (host) | not measured in a normal week | |
 
 ## What happened to the landed changes
@@ -115,6 +115,7 @@ Ranked by ops saved on sdc+sdd.
 | 6 | Give agents per-tree sizes so they need not walk /mnt/backup. nfs-mirror and daily-backup already count them; publish the counts to a file or Pushgateway, and add a memory note | 0 on sdc+sdd. About 2.5 M sda reads on 12-28 and 12-29 | Small | None | Matters only if guest disks move to sda (memory #23384) |
 | 7 | Turn off thin-pool zeroing (`lvchange --zero n`) | Part of the 1-7 w/s of 64 KiB writes per pool | Trivial | New volumes could read stale blocks of deleted volumes, including other users' Cloud projects | Not recommended |
 | 8 | Stop the daily snapshot of the volumes daily-backup already skips, because another backup covers them (follow-up measurement below) | About 3 ops/s (2-5), most of it on sas; frees roughly 25-30 GB of the sas pool held by 3 days of snapshots | Small: one shared list for `lvm-pvc-snapshot` and `daily-backup` | Those volumes lose the instant 3-day rollback and are restored from their own backups | **Applied 2026-12-29** for 13 volumes; Viktor kept Garage's two (`scripts/pvc-backup-policy.sh`) |
+| 9 | share-link-geo CronJob (monitoring, 06:45): read only the day that just ended from Loki, keep 30 days of per-day counts in ConfigMap `share-link-geo-days`, and sum them. A Loki results cache would not help, because its queries end at "now" | The old run on 12-29 fetched 10,408 chunks (6.8 GB) and did 28,396 reads on Loki's volume in 2 minutes; a median of 52 k reads a day over 12 days. The one-day run fetched about 300 chunks (143 MB), 2% of that. Its cold disk reads are not measured yet: the test run read a day the backfill had just cached (4 reads). The one-time 30-day backfill did 23 k reads | Small (`share_link_geo.py`, `share_link_analytics.tf`) | None: the pushed gauges are unchanged; the window is now the 30 whole UTC days before the run | Viktor: "Sweep only the last day". **Applied 2026-12-29** |
 
 Not worth cutting:
 - The steady tmeta writes. They follow block allocation by guests, so the node and devvm cuts lower them.
@@ -141,7 +142,7 @@ Together about 4-7 ops/s on the two pools, about 1% of HDD operations. A 10-minu
 
 - **The 02:50-03:40 nfs-data write burst (27-30 k writes a day).** Neither NFS clients nor any host command wrote at that time. To settle it, run a `block:block_bio_queue` trace on 252:39 from 02:45 to 03:45, and map sectors to inodes with `debugfs`.
 - **The Postgres-primary read burst at 00:03-00:09 on 12-29 (220 k reads).** This belongs to the Postgres investigation and pg_stat_statements.
-- **Which clients send Loki its 216 k queries a day, and what causes the 06:00 read burst.**
+- **Which clients send Loki its 216 k queries a day.** The 06:00 read burst was the share-link-geo CronJob (cut 9).
 - **The thin-pool CoW and zeroing split.** It is inferred from tdata-minus-LV differences. The follow-up above traced the copy-on-write side per volume for one 10-minute window.
 - **A normal week's fstrim cost.**
 - **The Sunday chain on the new schedule.**
