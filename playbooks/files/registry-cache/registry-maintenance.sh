@@ -90,7 +90,7 @@ step "cleanup-tags (keep $KEEP_TAGS per repo)" \
 
 for c in "${GC_CONTAINERS[@]}"; do
     step "garbage-collect $c" \
-        /usr/bin/docker exec "$c" registry garbage-collect -m /etc/docker/registry/config.yml
+        /usr/bin/docker exec "$c" registry garbage-collect -m /etc/distribution/config.yml
 done
 
 step "fix-broken-blobs" \
