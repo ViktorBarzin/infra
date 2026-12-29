@@ -637,11 +637,12 @@ resource "kubernetes_deployment" "mysqld_exporter" {
 }
 
 module "nfs_mysql_backup_host" {
-  source     = "../../../../modules/kubernetes/nfs_volume"
-  name       = "dbaas-mysql-backup-host"
-  namespace  = kubernetes_namespace.dbaas.metadata[0].name
-  nfs_server = "192.168.1.127"
-  nfs_path   = "/srv/nfs/mysql-backup"
+  source             = "../../../../modules/kubernetes/nfs_volume"
+  name               = "dbaas-mysql-backup-host"
+  namespace          = kubernetes_namespace.dbaas.metadata[0].name
+  nfs_server         = "192.168.1.127"
+  nfs_path           = "/srv/nfs/mysql-backup"
+  storage_class_name = "nfs-pve"
 }
 
 resource "kubernetes_persistent_volume_claim" "pgadmin_encrypted" {
@@ -674,11 +675,12 @@ resource "kubernetes_persistent_volume_claim" "pgadmin_encrypted" {
 }
 
 module "nfs_postgresql_backup_host" {
-  source     = "../../../../modules/kubernetes/nfs_volume"
-  name       = "dbaas-postgresql-backup-host"
-  namespace  = kubernetes_namespace.dbaas.metadata[0].name
-  nfs_server = "192.168.1.127"
-  nfs_path   = "/srv/nfs/postgresql-backup"
+  source             = "../../../../modules/kubernetes/nfs_volume"
+  name               = "dbaas-postgresql-backup-host"
+  namespace          = kubernetes_namespace.dbaas.metadata[0].name
+  nfs_server         = "192.168.1.127"
+  nfs_path           = "/srv/nfs/postgresql-backup"
+  storage_class_name = "nfs-pve"
 }
 
 resource "kubernetes_cron_job_v1" "mysql-backup" {
