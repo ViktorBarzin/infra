@@ -27,6 +27,12 @@ that the rules say should have built and did not. Pending routes live in
 memory; a restart drops them, and the start-up pass finds them again from
 Forgejo's tips and GitHub's runs.
 
+A homelab sweep, every HOMELAB_SWEEP_SECONDS, looks at each repo that a
+route sent to the homelab runner, or whose unfinished run the backstop saw,
+and starts the gha-runner pipeline again for a queued homelab job when no
+pipeline of that repo is waiting or running. GitHub can create a job after
+the pipeline started at dispatch has gone idle and exited.
+
 DRY_RUN=1 does everything up to the dispatch and logs what it would do.
 
 Endpoints: POST /hooks/forgejo (HMAC-signed webhook), POST /route (bearer
@@ -60,6 +66,21 @@ RULES_FILE = ".ci-route.yml"
 OVERLAP_SECONDS = 300
 RECORDS_KEPT = 3000
 MINUTES_CACHE_SECONDS = 120
+# The gha-runner pipeline started at dispatch exits once no homelab job of the
+# repo has waited for 15 s, and GitHub can create a job later than that: on
+# 2026-12-29 cloud build.yml's only job came 31 minutes after its run, and
+# nothing started a runner for it. So every HOMELAB_SWEEP_SECONDS the service
+# looks at each repo with unfinished homelab work and starts the pipeline for
+# a queued homelab job when no pipeline of that repo is waiting or running.
+HOMELAB_SWEEP_SECONDS = 60
+# A repo stays watched this long after a homelab route even with no
+# unfinished run, since GitHub lists a dispatched run up to a minute late.
+HOMELAB_LIST_GRACE = 600
+# Pipelines the sweep starts for one job before it gives up and posts to
+# Slack: a node move can kill one pipeline, three in a row is not transient.
+RUNNER_STARTS_PER_JOB = 3
+# Woodpecker pipeline states that will still take a job.
+RUNNER_ACTIVE = {"created", "pending", "running"}
 
 
 def log(what, /, **fields):
@@ -233,7 +254,10 @@ class Service:
         self.sleep, self.clock = sleep, clock
         self.slack = slack or self._slack
         self.start_runner = start_runner or self._start_runner
+        self.runner_active = self._runner_active
         self.watch = watch
+        self.homelab = {}  # GitHub repo, lower case -> (name, watched at least until this clock time)
+        self.runner_starts = collections.Counter()  # GitHub job id -> pipelines the sweep started for it
         self.metrics = Metrics()
         self.lock = threading.RLock()
         self.active = {}  # key -> Route still pending or running
@@ -491,6 +515,8 @@ class Service:
         )
         if result in ("hosted", "homelab"):
             self.last_dispatch[route.key] = self.clock()
+        if result == "homelab":
+            self.watch_homelab(route.github, HOMELAB_LIST_GRACE)
         return result
 
     def _dry_run(self, gh, route, force, overlapped):
@@ -506,11 +532,21 @@ class Service:
         route.detail = f"target {target}" + (f"; run {run['id']} already builds the tip" if run else "")
         return "would-already-building" if run else f"would-{target}"
 
-    def _start_runner(self, repo):
-        """Start the gha-runner pipeline (its own Woodpecker repo) for this GitHub repo."""
+    def _woodpecker(self):
         if not (self.cfg.woodpecker_token and self.cfg.runner_repo_id):
             raise RuntimeError("no Woodpecker token or gha-runner repo id; cannot start the homelab runner")
-        wp = HTTPClient(self.cfg.woodpecker_url + "/api", {"Authorization": f"Bearer {self.cfg.woodpecker_token}"})
+        return HTTPClient(self.cfg.woodpecker_url + "/api", {"Authorization": f"Bearer {self.cfg.woodpecker_token}"})
+
+    def _runner_active(self, repo):
+        """True when a gha-runner pipeline for this GitHub repo has not finished."""
+        pipelines = self._woodpecker().call("GET", f"/repos/{self.cfg.runner_repo_id}/pipelines?perPage=50") or []
+        return any(p.get("status") in RUNNER_ACTIVE
+                   and ci_route.full_name((p.get("variables") or {}).get("RUNNER_REPO") or "-").lower() == repo.lower()
+                   for p in pipelines)
+
+    def _start_runner(self, repo):
+        """Start the gha-runner pipeline (its own Woodpecker repo) for this GitHub repo."""
+        wp = self._woodpecker()
         body = {"branch": "master", "variables": {"PIPELINE": "gha-runner", "RUNNER_REPO": repo}}
         for attempt in range(3):
             try:
@@ -521,6 +557,71 @@ class Service:
                 log("runner-start-failed", repo=repo, attempt=attempt + 1, error=str(e))
                 self.sleep(15)
         raise RuntimeError("could not start the gha-runner pipeline")
+
+    # ---- homelab sweep ----------------------------------------------------
+
+    def watch_homelab(self, github, keep=0):
+        """Look at this repo's homelab jobs on each sweep: while it has an
+        unfinished run, and for at least `keep` seconds."""
+        if self.cfg.dry_run:
+            return
+        with self.lock:
+            until = max(self.homelab.get(github.lower(), (github, 0))[1], self.clock() + keep)
+            self.homelab[github.lower()] = (github, until)
+
+    def sweep_homelab(self):
+        """Start the gha-runner pipeline for each watched repo whose queued
+        homelab job no pipeline will take."""
+        with self.lock:
+            watched = list(self.homelab.items())
+        for key, (github, until) in watched:
+            try:
+                self._sweep_repo(key, github, until)
+            except Exception as e:  # noqa: BLE001 - one repo must not stop the sweep
+                log("homelab-sweep-error", github=github, error=f"{type(e).__name__}: {e}")
+
+    def _sweep_repo(self, key, github, until):
+        gh = self.github_for(github)
+        runs = [r for r in (gh.get(f"/repos/{github}/actions/runs?per_page=20") or {}).get("workflow_runs") or []
+                if r.get("status") in ci_route.ACTIVE]
+        if not runs:
+            if self.clock() >= until:
+                with self.lock:
+                    if self.homelab.get(key) == (github, until):
+                        del self.homelab[key]
+            return
+        waiting = [(run, job) for run in runs
+                   for job in (gh.get(f"/repos/{github}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
+                   if job.get("status") == "queued" and "homelab" in (job.get("labels") or [])]
+        if not waiting or self.runner_active(github):
+            return
+        fresh = []
+        for run, job in waiting:
+            starts = self.runner_starts[job["id"]]
+            if starts < RUNNER_STARTS_PER_JOB:
+                fresh.append(job)
+            elif starts == RUNNER_STARTS_PER_JOB:
+                self.runner_starts[job["id"]] += 1  # post once
+                log("homelab-job-stuck", github=github, run=run["id"], job=job["id"])
+                self.slack(f"ci-route: homelab job {job.get('name')} of {github} run {run['id']} still waits for a "
+                           f"runner after ci-route started the gha-runner pipeline {RUNNER_STARTS_PER_JOB} times; "
+                           f"look at the pipelines of Woodpecker repo {self.cfg.runner_repo_id}: "
+                           f"https://github.com/{github}/actions/runs/{run['id']}")
+        if not fresh:
+            return
+        for job in fresh:
+            self.runner_starts[job["id"]] += 1
+        log("homelab-job-waiting", github=github, jobs=[j["id"] for j in fresh])
+        self.metrics.inc("ci_route_homelab_runner_starts_total")
+        self.start_runner(github)
+
+    def homelab_loop(self):
+        while True:
+            self.sleep(HOMELAB_SWEEP_SECONDS)
+            try:
+                self.sweep_homelab()
+            except Exception as e:  # noqa: BLE001
+                log("homelab-sweep-crashed", error=f"{type(e).__name__}: {e}")
 
     def _slack(self, text):
         log("slack", text=text)
@@ -691,6 +792,9 @@ class Service:
         if runs is None:
             log("backstop-no-workflow", repo=repo, github=github, workflow=rule.workflow)
             return False
+        if any(r.get("status") in ci_route.ACTIVE for r in runs):
+            # After a restart this is how an unfinished homelab run is found.
+            self.watch_homelab(github)
         if any(r.get("head_sha") == tip["sha"] for r in runs):
             return False
         last = max(runs, key=lambda r: r.get("created_at", ""))["head_sha"] if runs else None
@@ -828,7 +932,8 @@ def main():
     svc.listed()
     log("start", dry_run=cfg.dry_run, owners=sorted(cfg.github_tokens), fallback=bool(cfg.github_fallback))
     threading.Thread(target=svc.backstop_loop, daemon=True).start()
-    server = http.server.ThreadingHTTPServer(("", cfg.port), make_handler(svc))
+    threading.Thread(target=svc.homelab_loop, daemon=True).start()
+    server =http.server.ThreadingHTTPServer(("", cfg.port), make_handler(svc))
     server.daemon_threads = True
     server.serve_forever()
 

@@ -6,6 +6,8 @@ ci-route starts each listed repo's GitHub workflows when Forgejo reports a push.
 Forgejo push ──system webhook──> ci-route ──workflow_dispatch──> GitHub Actions (runner=ubuntu-latest)
                                     │                         └─> GitHub Actions (runner=homelab)
                                     │                               + Woodpecker gha-runner pipeline
+                                    ├── homelab sweep every 60 s: a queued homelab job with no
+                                    │   gha-runner pipeline of its repo gets one
                                     └── backstop every 20 min: Forgejo tips vs GitHub runs
 ```
 
@@ -28,6 +30,10 @@ curl -s "https://ci-route.viktorbarzin.me/routes?repo=viktor/<repo>&sha=<sha>" |
 `pushes[].decisions` says which workflows the push starts and why (`match`, `unknown-files`, or the reason it skips: `branch`, `tag`, `paths`). `pushes[].ignored` is set for a push that builds nothing (`not-listed`, `skip-ci`, `deleted`, `no-github-mirror`, `rules-error`). `routes[]` holds each route's `result` (`hosted`, `homelab`, `already-building`, `not-routed`, `mirror-timeout`, `failed`; `would-*` in a dry run) and, once asked, the GitHub `run`.
 
 Logs: `homelab logs query '{namespace="ci-route"}' --since 1h`. Each push is one `"event": "push"` line, each route one `"event": "route"` line.
+
+## A homelab job waits with no runner
+
+The gha-runner pipeline started at dispatch exits once no homelab job of the repo has waited for 15 s, and GitHub sometimes creates a job later than that. The homelab sweep covers it: every 60 s it lists the unfinished runs of each repo the service sent to the homelab runner and, for a queued job labelled `homelab`, starts the pipeline when Woodpecker repo 621 has none created, pending or running for that repo. Logs: `|= "homelab-job-waiting"` (started one), `|= "homelab-job-stuck"` (3 pipelines did not take the job; Slack has the run link). For a stuck job, read the last repo 621 pipelines' logs before starting another by hand.
 
 ## Start a build by hand
 
@@ -74,7 +80,7 @@ Put a new value with `vault kv patch secret/ci-route github_token_<owner>=<token
 
 ## Restart
 
-`kubectl -n ci-route rollout restart deploy/ci-route` is safe. Routes waiting for a mirror are dropped; the backstop pass one minute after start builds every listed tip GitHub has no run for.
+`kubectl -n ci-route rollout restart deploy/ci-route` is safe. Routes waiting for a mirror are dropped; the backstop pass one minute after start builds every listed tip GitHub has no run for, and gives the homelab sweep each repo with an unfinished run.
 
 ## Woodpecker token
 

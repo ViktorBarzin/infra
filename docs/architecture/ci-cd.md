@@ -925,6 +925,21 @@ runbook `docs/runbooks/ci-route.md`.
   the narrowest grant. Repo 621 holds `github_ci_token` and `slack_webhook`
   (`stacks/woodpecker` `ci_repo_secrets`), and the memory-scratch policy
   matches its pods. Infra has no gha-runner pipeline.
+- **Homelab sweep.** The pipeline started at dispatch exits once no homelab
+  job has waited for 15 seconds, and GitHub can create a job later: on
+  2026-12-29 cloud's `build.yml` job came 31 minutes after its run and waited
+  with no runner. So every 60 seconds the service lists the unfinished runs
+  of each repo it sent to the homelab runner, and starts the gha-runner
+  pipeline for a queued `homelab` job when Woodpecker repo 621 has no
+  created, pending or running pipeline whose `RUNNER_REPO` is that repo.
+  One pipeline at a time per repo serves every waiting job of it, so the
+  builder agent's two slots are not filled by one repo. After 3 pipelines
+  for one job it stops and posts to Slack. A repo stays watched while it has
+  an unfinished run, and for 10 minutes after a homelab route because GitHub
+  lists a dispatched run late. The watch list is in memory; after a restart
+  the backstop pass adds each repo whose run list holds an unfinished run.
+  Log lines `homelab-job-waiting` and `homelab-job-stuck`; counter
+  `ci_route_homelab_runner_starts_total`.
 - **Dry run.** While `local.dry_run` is on, the service decides and logs every
   route (`would-hosted`, `would-homelab`, `would-already-building`) and
   dispatches nothing. It is off since 2026-12-28.
@@ -949,8 +964,9 @@ homelab's at run time:
   job of the repo has waited for 15 seconds (90 until 2026-12-26). It starts no
   job after 25 minutes: Woodpecker kills the pipeline at repo 621's 60-minute
   timeout, and a build job may take 30. A job still waiting then goes to the
-  gha-runner pipeline that ci-route queued for it. Two pipelines of one repo
-  can register a runner for the same job; a runner that gets no job in 60
+  next pipeline: the one ci-route started for its own route, or the one the
+  homelab sweep starts (ci-route, above). Two pipelines of one repo can
+  register a runner for the same job; a runner that gets no job in 60
   seconds is stopped and deregistered.
 - the step log holds the runner's console lines and its WARN and ERR trace
   lines. The base image prints the runner's whole trace to stdout, and its INFO

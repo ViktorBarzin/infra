@@ -210,8 +210,9 @@ def main():
         print(f"gha-runner: {e.code} from {e.url}: {e.read()[:300]!r}", file=sys.stderr)
         return 1
     # ci-route starts one gha-runner pipeline for each workflow it sends
-    # here, and the builder agent runs two at a time, so the pipeline started
-    # for a waiting job is running or queued and takes it next.
+    # here, and its homelab sweep starts another for a job still queued once
+    # no pipeline of the repo is waiting or running, so a waiting job is
+    # taken by the next pipeline.
     print(f"gha-runner: {repo}: ran {ran} job(s); no new job starts after {LAST_START_SECONDS // 60} minutes")
     return 0
 

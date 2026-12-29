@@ -72,6 +72,7 @@ class FakeGitHub:
         self.mirror_sha = {}  # sha -> [compare status | 404 | "oserror", ...], before the per-ref answers
         self.tip = {}  # ref -> sha GitHub's ref points at
         self.runs = []  # dicts: head_sha, head_branch, status, created_at, workflow
+        self.jobs = {}  # run id -> [job dicts: id, name, status, labels]
         self.dispatched = []
         self.expires_at = None
         self.missing_workflows = set()
@@ -105,6 +106,10 @@ class FakeGitHub:
             return {"sha": self.tip[ref]}
         if parts[4] == "actions" and parts[5] == "runs" and "head_sha" in q:
             return {"workflow_runs": [r for r in self.runs if r["head_sha"] == q["head_sha"][0]]}
+        if parts[4] == "actions" and parts[5] == "runs" and len(parts) == 6:
+            return {"workflow_runs": list(self.runs)}
+        if parts[4] == "actions" and parts[5] == "runs" and parts[7] == "jobs":
+            return {"jobs": self.jobs.get(int(parts[6]), [])}
         if parts[4] == "actions" and parts[7] == "runs":
             wf = parts[6]
             if wf in self.missing_workflows:
@@ -401,6 +406,77 @@ class Routing(Harness):
         self.assertEqual(list(svc.routes.values())[0].result, "failed")
         self.assertIn("FAILED", self.slacked[0])
         self.assertIn('ci_route_routes_total{result="failed"} 1', svc.metrics.render())
+
+
+class LateHomelabJob(Harness):
+    """GitHub can create a run's homelab job after the gha-runner pipeline
+    started for it has found nothing and exited: cloud build.yml's job came
+    31 minutes after its run on 2026-12-29 and waited with no runner."""
+
+    def setUp(self):
+        super().setUp()
+        with open(self.tmp.name, "w") as f:
+            f.write("viktor/jobs\n")
+        self.gh.private, self.gh.minutes = {"ViktorBarzin/jobs"}, 1960
+        self.running = set()  # GitHub repos with a gha-runner pipeline that has not finished
+
+    def make(self, **kw):
+        svc = super().make(**kw)
+
+        def start(repo):
+            self.runners.append(repo)
+            self.running.add(repo)
+
+        svc.start_runner = start
+        svc.runner_active = lambda repo: repo in self.running
+        return svc
+
+    def queued_run(self, jobs=()):
+        self.gh.runs = [{"id": 7, "head_sha": B, "head_branch": "master", "status": "queued",
+                         "created_at": "2026-12-29T07:39:44Z"}]
+        self.gh.jobs[7] = [{"id": 70 + i, "name": name, "status": "queued", "labels": ["homelab"]}
+                           for i, name in enumerate(jobs)]
+
+    def test_a_homelab_job_that_appears_after_the_runner_left_gets_a_runner(self):
+        svc = self.make()
+        svc.handle_push(push())
+        self.assertEqual(self.runners, ["ViktorBarzin/jobs"])
+        self.queued_run()  # GitHub lists the run, with no job yet
+        self.running.clear()  # the pipeline found no job and exited
+        svc.sweep_homelab()
+        self.assertEqual(len(self.runners), 1)
+        self.queued_run(["build"])  # the job appears
+        svc.sweep_homelab()
+        self.assertEqual(self.runners, ["ViktorBarzin/jobs"] * 2)
+        svc.sweep_homelab()  # that pipeline is pending: no second one
+        self.assertEqual(len(self.runners), 2)
+
+    def test_after_a_restart_the_backstop_pass_finds_the_waiting_job(self):
+        self.fj.tips[("viktor/jobs", "master")] = (B, "Change")
+        self.queued_run(["build"])
+        svc = self.make()  # a new process: no route in memory
+        self.assertEqual(svc.backstop_once(), 0)  # the tip has a run
+        svc.sweep_homelab()
+        self.assertEqual(self.runners, ["ViktorBarzin/jobs"])
+
+    def test_a_job_no_runner_takes_gets_three_pipelines_then_one_slack_message(self):
+        svc = self.make()
+        svc.handle_push(push())
+        self.queued_run(["build"])
+        for _ in range(5):
+            self.running.clear()
+            svc.sweep_homelab()
+        self.assertEqual(len(self.runners), 1 + service.RUNNER_STARTS_PER_JOB)
+        self.assertEqual(len(self.slacked), 1)
+        self.assertIn("still waits", self.slacked[0])
+
+    def test_a_repo_with_no_unfinished_run_stops_being_watched(self):
+        svc = self.make()
+        svc.handle_push(push())
+        self.gh.runs = [{"id": 7, "head_sha": B, "head_branch": "master", "status": "completed"}]
+        self.now[0] += service.HOMELAB_LIST_GRACE + 1
+        svc.sweep_homelab()
+        self.assertEqual(svc.homelab, {})
 
 
 class Backstop(Harness):
