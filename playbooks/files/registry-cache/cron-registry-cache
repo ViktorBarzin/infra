@@ -1,7 +1,7 @@
 # /etc/cron.d/registry-cache
 # Managed by playbooks/registry-cache.yml -- edit there, not here.
 #
-# ONE entry, on purpose. Every step (cleanup-tags -> garbage-collect ->
+# ONE entry, on purpose. Every step (expire-unscheduled -> garbage-collect ->
 # fix-broken-blobs -> container restart) runs inside
 # /opt/registry/registry-maintenance.sh, so the ordering is a property of the
 # script rather than of how long each step happens to take.

@@ -392,20 +392,29 @@ caches, which deletes the blobs that no remaining manifest references.
   removes the revision link of each manifest older than `proxy.ttl` that has
   no entry. That is the registry's own expiry action. A manifest fetched
   within the TTL has a newer link, so the script never touches it.
-- **Tags.** `cleanup-tags.sh` keeps the newest 10 tags per repository. A
-  `garbage-collect` without `-m` keeps nothing because of a tag, so this step
-  frees no space by itself.
 - **No `-m`.** `--delete-untagged` deletes every manifest that pods pull by
   digest only, while they still pull it. The TTL removes those after 168h.
 - **Docker Hub's sweep fails until the next registry release.** `garbage-collect`
   in 3.1.5 stops with `Path not found: .../library/hello-world/_layers` on a
   repository that has a manifest but never had a layer (an image index
   fetched alone). Upstream fixed it in distribution PR #5184 (merged
-  2026-12-27). Bump the pin to the first release that has it. Until then only
-  Docker Hub's manifest bodies stay behind (about 10 MB); the TTL still
-  deletes its layers.
+  2026-12-27). Until then only Docker Hub's manifest bodies stay behind
+  (about 10 MB); the TTL still deletes its layers. Remove this note once the
+  registry runs a release containing distribution#5184, together with the
+  alert's exclusion of `garbage-collect-dockerhub` and the note at the image
+  pin in `docker-compose.yml`.
 
-Check a night's run with `grep -E 'OK|FAIL' /var/log/registry-maintenance.log | tail -20`.
+**A failed run alerts.** The script ends by writing each step's result and
+its finish time to `/var/lib/prometheus/node-exporter/registry_maintenance.prom`,
+which node_exporter exports under `job="registry-cache-host"`.
+`RegistryMaintenanceStepFailed` fires for a step that failed in the last run
+and stays until a run where it succeeds. `RegistryMaintenanceNotRunning` fires
+when no run has finished in 26h, and `RegistryMaintenanceMetricMissing` when
+the file has been missing for 26h (rules in
+`stacks/monitoring/modules/monitoring/alert_rules/registry-cache.yaml`, tests
+in `tests/registry-maintenance-alerts.test.sh`). Read the run with
+`grep -E 'START|OK|FAIL' /var/log/registry-maintenance.log | tail -20` and
+`cat /var/lib/prometheus/node-exporter/registry_maintenance.prom`.
 
 ### Freeing disk with the cache's own expiry
 
