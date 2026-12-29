@@ -22,6 +22,12 @@ CACHE=vm-9999-pvc-cache
 WS=vm-9999-pvc-ws
 RENO=vm-9999-pvc-reno
 MEM=vm-9999-pvc-mem
+# With POLICY_FIXTURE=1, three more volumes for scripts/pvc-backup-policy.sh:
+# claude-sessions (listed, snapshot "no"), garage-data (listed, snapshot
+# "keep") and a PVC LV with no PV at all.
+CLAUDE=vm-9999-pvc-claude
+GARAGE=vm-9999-pvc-garage
+ORPHAN=vm-9999-pvc-orphan
 
 # One VG (pve) with one PVC LV, one snapshot of it and the two woodpecker
 # LVs. sas does not exist.
@@ -36,7 +42,9 @@ case "\$*" in
   *"-o data_percent pve/data")
     if [ "\${PRUNE_FREES:-0}" = 1 ] && grep -q '^lvremove' "\$CALLS"; then echo "  50.00"
     else echo "  \${DATA_PCT:-50.00}"; fi ;;
-  *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" "$CACHE" "$WS" "$RENO" "$MEM" ;;
+  *"-o lv_name,pool_lv pve") printf '  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  %s data\n  data\n' "$PVC" "$SNAP" "$CACHE" "$WS" "$RENO" "$MEM"
+    [ "\${POLICY_FIXTURE:-0}" = 1 ] && printf '  %s data\n  %s data\n  %s data\n' "$CLAUDE" "$GARAGE" "$ORPHAN"
+    exit 0 ;;
   *"-o lv_active pve/$PVC") echo "  \${LV_ACTIVE:-}" ;;
   # The node's VM holds the LV open for the first OPEN_POLLS polls, as it did
   # for 12 s after the pod went in the 2026-12-26 drill.
@@ -65,8 +73,18 @@ case "\$*" in
           "claimRef":{"namespace":"renovate","name":"renovate-apps-cache"}}},
  {"metadata":{"name":"pvc-mem"},
   "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/sas-lvm/$MEM"},
-          "claimRef":{"namespace":"immich-memories","name":"immich-memories-cache-encrypted"}}}]}
+          "claimRef":{"namespace":"immich-memories","name":"immich-memories-cache-encrypted"}}}
 JSON
+  if [ "\${POLICY_FIXTURE:-0}" = 1 ]; then cat <<JSON
+ ,{"metadata":{"name":"pvc-claude"},
+  "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/local-lvm/$CLAUDE"},
+          "claimRef":{"namespace":"claude-sessions","name":"claude-sessions-data-encrypted"}}},
+ {"metadata":{"name":"pvc-garage"},
+  "spec":{"csi":{"driver":"csi.proxmox.sinextra.dev","volumeHandle":"pve/pve/local-lvm/$GARAGE"},
+          "claimRef":{"namespace":"garage","name":"garage-data-encrypted"}}}
+JSON
+  fi
+  echo ']}'
   ;;
   "get statefulset -n demo -o json") echo '{"items":[]}' ;;
   "get deployment -n demo -o json") cat <<JSON
@@ -104,6 +122,7 @@ run() { # <subcommand> [args...] < stdin -> prints the log; leaves $CALLS
   : >"$CALLS"
   rm -f "$CALLS.open"
   PATH="$WORK:$PATH" CALLS=$CALLS LVM_SNAP_LOCKFILE=$WORK/lock LVM_SNAP_INVENTORY=$WORK/inv/inventory \
+    PVC_BACKUP_POLICY=${PVC_BACKUP_POLICY:-$HERE/pvc-backup-policy.sh} \
     bash "$HERE/lvm-pvc-snapshot.sh" "$@" 2>&1
   echo "rc=$?"
 }
@@ -161,6 +180,37 @@ made=$(line "^lvcreate -s ")
 [ -n "$gone" ] && [ -n "$made" ] && [ "$gone" -lt "$made" ] \
   && ok "expired snapshots are pruned before new ones are made" || bad "prune order: $(grep -E 'lvremove|lvcreate' "$CALLS")"
 [ "$(tail -1 <<<"$out")" = "rc=0" ] && ok "a pool the prune freed is a clean run" || bad "prune-freed rc: $out"
+
+# The shared list (scripts/pvc-backup-policy.sh): daily-backup has never
+# copied the volumes it lists, but until 2026-12-29 they were snapshotted
+# every night, most of the thin pools' copy-on-write work. A listed volume
+# with snapshot "no" gets none; one with "keep" (Garage) still does.
+out=$(POLICY_FIXTURE=1 run snapshot </dev/null)
+grep -q -E "^lvcreate .*$CLAUDE" "$CALLS" \
+  && bad "policy: a volume listed with snapshot \"no\" was snapshotted: $(grep lvcreate "$CALLS")" \
+  || ok "policy: a volume listed with snapshot \"no\" is not snapshotted"
+grep -q -E "^lvcreate -s -kn -n ${GARAGE}_snap_[0-9_]* pve/$GARAGE$" "$CALLS" \
+  && ok "policy: a volume listed with snapshot \"keep\" is still snapshotted" || bad "policy: garage: $(grep lvcreate "$CALLS") $out"
+# Fail safe: the list names PVCs, so an LV without a PV cannot match it.
+grep -q -E "^lvcreate -s -kn -n ${ORPHAN}_snap_[0-9_]* pve/$ORPHAN$" "$CALLS" \
+  && ok "policy: a volume with no PV is snapshotted" || bad "policy: orphan: $(grep lvcreate "$CALLS") $out"
+grep -q -E "$CLAUDE" "$INV" && bad "policy: inventory lists the left-out volume: $(cat "$INV")" || ok "policy: the left-out volume is not in the inventory"
+
+# Without the list file every volume is snapshotted, and the run says so.
+out=$(POLICY_FIXTURE=1 PVC_BACKUP_POLICY=$WORK/no-such-file run snapshot </dev/null)
+grep -q -E "^lvcreate .*$CLAUDE" "$CALLS" && grep -q -i "pvc-backup-policy\|no-such-file" <<<"$out" \
+  && ok "policy: with no list file every volume is snapshotted, with a warning" || bad "policy: missing list: $(grep lvcreate "$CALLS") $out"
+
+# selection: what a run would snapshot and why, changing nothing.
+out=$(POLICY_FIXTURE=1 run selection </dev/null)
+grep -q -E "^pve/$CLAUDE +claude-sessions/claude-sessions-data-encrypted +skip: covered by claude-sessions/clickhouse-backup" <<<"$out" \
+  && ok "selection: a left-out volume shows its reason" || bad "selection: claude: $out"
+grep -q -E "^pve/$GARAGE +garage/garage-data-encrypted +snapshot" <<<"$out" && grep -q -E "^pve/$ORPHAN +- +snapshot" <<<"$out" \
+  && grep -q -E "^pve/$PVC +demo/data +snapshot" <<<"$out" \
+  && ok "selection: kept, unmapped and ordinary volumes show snapshot" || bad "selection: kept: $out"
+grep -q -E "^pve/$CACHE +woodpecker/buildkitd-cache +skip" <<<"$out" && ok "selection: an excluded cache shows skip" || bad "selection: cache: $out"
+grep -q -E "_snap_" <<<"$(grep -E '^pve/' <<<"$out")" && bad "selection: lists a snapshot: $out" || ok "selection: lists origins only"
+grep -q -E '^(lvcreate|lvremove|lvchange|lvrename)' "$CALLS" && bad "selection changed an LV: $(cat "$CALLS")" || ok "selection changes no LV"
 
 # A run that dies before it finishes leaves no inventory, so daily-backup
 # cannot mistake the previous run's for this one's.

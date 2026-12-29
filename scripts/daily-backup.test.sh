@@ -12,6 +12,8 @@ fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 
+# The volume list shared with lvm-pvc-snapshot.
+export PVC_BACKUP_POLICY="$HERE/pvc-backup-policy.sh"
 # shellcheck source=daily-backup.sh
 DAILY_BACKUP_SOURCE_ONLY=1 . "$HERE/daily-backup.sh"
 set +e   # daily-backup.sh turns on errexit; these checks read return codes
@@ -152,6 +154,9 @@ set --
 # 2026-12-27 when daily-backup read two Dec 26 Renovate snapshots.
 E=$WORK/e2e; mkdir -p "$E/bin" "$E/root" "$E/mnt" "$E/fix"
 A=vm-9999-pvc-aaa; B=vm-9999-pvc-bbb; C=vm-9999-pvc-ccc
+# G: garage-data, listed in scripts/pvc-backup-policy.sh with its snapshot
+# kept, so it is in the inventory but never copied.
+G=vm-9999-pvc-ggg
 TS=$(date +%Y%m%d_%H%M); OLD=20261101_0100
 mkdir -p "$E/fix/${A}_snap_$TS/data" "$E/fix/${C}_snap_$OLD"
 head -c 10000 /dev/zero >"$E/fix/${A}_snap_$TS/data/blob"
@@ -175,7 +180,7 @@ cat >"$E/bin/kubectl" <<STUB
 #!/bin/bash
 echo "kubectl \$*" >>"$E/calls"
 pv() { printf '{"spec":{"csi":{"volumeHandle":"pve/pve/local-lvm/%s"},"claimRef":{"namespace":"%s","name":"%s"}}}' "\$1" "\$2" "\$3"; }
-echo "{\"items\":[\$(pv $A demo a),\$(pv $B demo b),\$(pv $C renovate renovate-apps-cache)]}"
+echo "{\"items\":[\$(pv $A demo a),\$(pv $B demo b),\$(pv $C renovate renovate-apps-cache),\$(pv $G garage garage-data-encrypted)]}"
 STUB
 cat >"$E/bin/mount" <<STUB
 #!/bin/bash
@@ -341,6 +346,23 @@ echo stale >"$VK"
 LUKS=1 backup
 grep -q -- '^cryptsetup open .*--key-file' "$E/calls" && [ "$(cat "$VK")" = VK ] && grep -q -E "pvc demo/a: result=ok " "$E/log" \
   && ok "e2e: a stale volume key falls back to the backup key and is replaced" || bad "e2e: stale key: $(cat "$VK") $(grep -E 'cryptsetup|demo/a' "$E/calls" "$E/log")"
+
+# A volume in scripts/pvc-backup-policy.sh is snapshotted (Garage keeps its
+# snapshots) but not copied; the run says why and is not failed by it.
+mkdir -p "$E/fix/${G}_snap_$TS"; echo obj >"$E/fix/${G}_snap_$TS/block"
+printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\nsnap\tpve\t%s\t%s_snap_%s\nsnap\tpve\t%s\t%s_snap_%s\nend\t2\n' \
+  "$TS" "$(date +%s)" "$A" "$A" "$TS" "$G" "$G" "$TS" >"$E/inventory"
+backup; rc=$?
+grep -q "mount .*${G}_snap_" "$E/calls" && bad "policy: a listed volume was mounted: $(grep "^mount " "$E/calls")" || ok "policy: a listed volume is not copied"
+grep -q "skip garage/garage-data-encrypted (covered by garage/garage-backup)" "$E/log" \
+  && ok "policy: the log names the volume and its covering job" || bad "policy: no skip line: $(grep -i garage "$E/log")"
+grep -q -E "pvc demo/a: result=ok " "$E/log" && [ "$rc" = 0 ] && ok "policy: the other volume is copied and the run passes" || bad "policy: rc=$rc $(grep 'demo/a' "$E/log")"
+
+# Without the list file the run copies nothing and fails, rather than copy
+# the volumes it lists (raw Garage blocks hit the rsync timeout in 12-03..05).
+PVC_BACKUP_POLICY=$E/no-such-file backup; rc=$?
+grep -q '^mount ' "$E/calls" && bad "policy: copied without the list file: $(grep '^mount ' "$E/calls")" || ok "policy: no list file copies nothing"
+[ "$rc" = 1 ] && grep -q 'pvc-backup-policy' "$E/log" && ok "policy: no list file fails the run and says why" || bad "policy: missing list rc=$rc $(tail -3 "$E/log")"
 
 # No inventory at all (the snapshot run died before finishing).
 rm -f "$E/inventory"
