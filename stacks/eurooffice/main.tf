@@ -1,7 +1,9 @@
 locals {
-  # One place for the image, so its tag also names the editor's cache tag
-  # (env HASH below). Named `image` so Renovate's image-string manager bumps it.
-  image = "ghcr.io/euro-office/documentserver:v9.3.9"
+  # One place for the image, so its digest also names the editor's cache tag
+  # (env HASH below). Our build of the official release with sdkjs patches
+  # upstream has not merged yet (images/eurooffice). Renovate moves the digest
+  # after each build; a new release arrives as a BASE_IMAGE bump there.
+  image = "ghcr.io/viktorbarzin/eurooffice:latest@sha256:8d8d0ba5649a275fcc0c93b096f325decc164d71501c02fee017db9315534603"
 }
 
 variable "tls_secret_name" {
@@ -146,7 +148,7 @@ resource "kubernetes_deployment" "eurooffice" {
             name  = "ALLOW_PRIVATE_IP_ADDRESS"
             value = "true"
           }
-          # A cache tag fixed per image version. On every start the entrypoint
+          # A cache tag fixed per image build. On every start the entrypoint
           # regenerates AllFonts.js (the image does not ship one) and then
           # documentserver-flush-cache.sh, which takes its tag from $HASH and
           # otherwise from the clock. A clock tag changed every versioned
@@ -155,7 +157,7 @@ resource "kubernetes_deployment" "eurooffice" {
           # allows letters, digits and '_' only.
           env {
             name  = "HASH"
-            value = replace(split(":", local.image)[1], ".", "_")
+            value = substr(split("@sha256:", local.image)[1], 0, 16)
           }
           # First boot initialises the bundled Postgres and RabbitMQ, which
           # takes a minute or two.

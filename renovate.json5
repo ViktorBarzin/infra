@@ -220,13 +220,13 @@
       enabled: false,
     },
     {
-      description: "Except the two images this repo builds for its own Jobs and CI: job-runtime (images/job-runtime, the CronJob toolbox) and infra-ci (ci/Dockerfile, the Woodpecker step image). Each is pinned as :latest@sha256:<digest>, so its pods pull once per node (Kyverno set-image-pull-policy gives a pinned ref IfNotPresent), and the digest moves when a GitHub build pushes a new :latest (2026-12-29, the R730 node IO cuts)",
+      description: "Except the images this repo builds for its own Jobs and CI, and its patched Euro-Office: job-runtime (images/job-runtime, the CronJob toolbox), infra-ci (ci/Dockerfile, the Woodpecker step image) and eurooffice (images/eurooffice, the official release plus sdkjs patches upstream has not merged). Each is pinned as :latest@sha256:<digest>, so its pods pull once per node (Kyverno set-image-pull-policy gives a pinned ref IfNotPresent), and the digest moves when a GitHub build pushes a new :latest (2026-12-29, the R730 node IO cuts)",
       // Only the managers that own these pins: the terraform manager's own
       // kubernetes_* extraction stays off (rule above), or each .tf pin
       // would be extracted twice.
       matchManagers: ["custom.regex", "woodpecker"],
       matchDatasources: ["docker"],
-      matchPackageNames: ["ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci"],
+      matchPackageNames: ["ghcr.io/viktorbarzin/job-runtime", "ghcr.io/viktorbarzin/infra-ci", "ghcr.io/viktorbarzin/eurooffice"],
       enabled: true,
     },
     {
