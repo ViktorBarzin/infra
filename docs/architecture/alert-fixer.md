@@ -34,9 +34,11 @@ The devvm's disk and etcd share one spindle on the Proxmox host, `sdc`. On 2026-
 | Shows | `GET /health` of each pod, field `breaker` (empty when closed); `disk breaker: open (...)` in the pod log |
 | Settings | `AGENT_BREAKER_ENABLED=0` turns it off; `AGENT_BREAKER_ALERTS` (comma list) replaces the alert list. Code: claude-agent-service `app/disk_breaker.py` |
 
-Held work waits. Nothing is dropped: the fixer keeps its queue and pending escalations, and the issue fixer's tick dispatches the issue again later.
+Held work waits: the fixer keeps its queue and pending escalations, and the issue fixer's tick dispatches the issue again later.
 
-Escalations also have a budget: at most 3 in 24 hours. The rest wait in `pending_escalations` (metric `alert_fixer_pending_escalations`) and go out when the window allows.
+Escalations also have a budget: at most 20 in 24 hours. The rest wait in `pending_escalations` (metric `alert_fixer_pending_escalations`) and go out when the window allows. A waiting escalation whose alertnames have all stopped firing for 6 hours is dropped unsent and counted as `alert_fixer_escalations_total{result="expired"}`.
+
+A failed send ends that tick's sends and holds every send for 4 minutes, doubling up to 1 hour, until one works. `result="failed"` counts send attempts, so a devvm or t3 outage adds about one an hour, not one per waiting escalation per tick.
 
 ## Parts
 
@@ -55,7 +57,7 @@ The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://n
 ## Where state lives and how to read it
 
 - **The fixer's record**: one JSON file on the pod's `/persistent` volume (default `/persistent/alert-fixer/state.json`, env `ALERT_FIXER_STATE`). It holds each alertname's state (queued, running, watching, escalated), its history of verdicts, and the last copy of the notify off list. Read it in the pod with `python -m app.alert_fixer show [run_id]`, or with the admin bearer token at `GET /v1/alert-fixer/state`.
-- **Metrics**: `alert_fixer_last_poll_success_timestamp_seconds`, `alert_fixer_alerts{state}`, `alert_fixer_runs_total{result}`, `alert_fixer_escalations_total{result}`, `alert_fixer_last_run_start_timestamp_seconds`. Prometheus scrapes them through the Service annotations (job `kubernetes-service-endpoints`; `alert_fixer_.+` is on its keep allowlist). Query with `homelab metrics query 'alert_fixer_alerts'`.
+- **Metrics**: `alert_fixer_last_poll_success_timestamp_seconds`, `alert_fixer_alerts{state}`, `alert_fixer_runs_total{result}`, `alert_fixer_escalations_total{result}` (`ok`, `failed`, `expired`), `alert_fixer_pending_escalations`, `alert_fixer_last_run_start_timestamp_seconds`. Prometheus scrapes them through the Service annotations (job `kubernetes-service-endpoints`; `alert_fixer_.+` is on its keep allowlist). Query with `homelab metrics query 'alert_fixer_alerts'`.
 - **The off list**: `/state/agent-off.json` in the notify-adapter pod, served at `GET /agent-off` (`docs/runbooks/notify-pipe.md`, "The Agent switch").
 - **Escalations**: on the devvm, `~wizard/.local/state/t3-escalate/<run_id>.md` (the evidence) and `<run_id>.json` (thread id and link).
 - **What a run did**: its commits on master (author `infra-agent`) and the claude-agent-service job log.

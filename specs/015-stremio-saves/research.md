@@ -11,6 +11,7 @@
 - **Decision**: Releases from Prowlarr sources go to qBittorrent only, with in-order download and first/last pieces first, and play from qBittorrent's file. A Range request past the downloaded part waits for it, checked with `torrents/pieceStates`. While downloading, the file is named `<name>.!qB` (qBittorrent's `incomplete_files_ext`).
 - **Rationale**: AlaBala must never reach a non-seeding client (`sources.alabala-never-in-players`); the streaming server does not seed. Internet Archive torrents are web-seeded by archive.org and need the tracker list inside the .torrent, which the streaming server's `create` does not take; Real-Debrid adds little for public-domain films. The tv app (`packages/domain/src/replays/cache-reader.ts`) is the proven model for in-order reading.
 - **Alternatives**: Real-Debrid `addTorrent` with the .torrent bytes for Internet Archive (more code for rare titles).
+- **Found live (2026-12-29)**: qBittorrent 5.3 drops the first/last-piece boost when file priorities change, while `f_l_piece_prio` still reads true. An Internet Archive torrent carries extra files that we switch off, so the film's last piece came only at the end and every tap played the clip. The fix switches the setting off and on after each file priority change; the last piece then arrived in 15 s. qBittorrent 5.2+ also answers `torrents/add` with 202 while it fetches a .torrent URL; that counts as added.
 
 ## R3. Seeders for the pick
 

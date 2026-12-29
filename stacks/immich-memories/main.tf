@@ -280,8 +280,11 @@ resource "kubernetes_deployment" "immich_memories" {
     }
   }
   spec {
-    # Single replica: workflow state lives in the process.
-    replicas = 1
+    # Parked at 0 by Viktor's choice on 2026-12-29 (infra#363, #357): unused
+    # since 2026-11-15, and a running pod holds 2 GiB, 1 core and a T4 slice on
+    # k8s-node1. The stack, cache and films stay. To bring it back, set this to
+    # 1 (one replica: workflow state lives in the process) and apply.
+    replicas = 0
     strategy {
       type = "Recreate" # RWO cache volume
     }
