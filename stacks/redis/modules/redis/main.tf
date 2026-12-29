@@ -91,8 +91,9 @@ resource "kubernetes_config_map" "redis_v2_conf" {
       #   2. Redis performs a final blocking SAVE on clean SIGTERM only when
       #      at least one save point is configured, so every pod roll leaves
       #      a fresh dump.rdb rather than a stale one.
-      # Durability is unchanged-or-better either way: appendfsync everysec
-      # caps loss at ~1s versus the ~4min the old RDB cadence delivered.
+      # Durability is unchanged-or-better either way: the AOF caps loss at
+      # ~30s (appendfsync below) versus the ~4min the old RDB cadence
+      # delivered.
       # Explicit BGSAVE is unaffected by save points, so the weekly
       # redis-backup CronJob below still works. DO NOT restore the old
       # three save points while appendonly is yes.
@@ -102,7 +103,18 @@ resource "kubernetes_config_map" "redis_v2_conf" {
       stop-writes-on-bgsave-error no
 
       appendonly yes
-      appendfsync everysec
+      # no (was everysec), 2026-12-29 (Viktor: "we can rely more on daily
+      # backups. I am not worried about power loss losing some chunks of
+      # data"). everysec fsynced the AOF once a second, about 5 physical
+      # writes/s on the SAS mirror with the AOF data and journal writes
+      # (docs/research/2026-12-29-r730-host-io/sas.md). With no, Redis writes
+      # the AOF and the kernel writes it back, about every 30 s. Cost: a node
+      # crash or power loss loses up to ~30 s of writes instead of ~1 s. A
+      # Redis crash alone loses nothing (the data is in the page cache), and
+      # a clean shutdown still fsyncs. A crash leaves a truncated AOF, which
+      # aof-load-truncated below loads. Dynamic: CONFIG SET applies it, but
+      # checksum/conf rolls the pod on any change here.
+      appendfsync no
       no-appendfsync-on-rewrite no
       auto-aof-rewrite-percentage 200
       # 1gb (was 128mb), 2026-12-10. A rewrite writes the whole dataset again

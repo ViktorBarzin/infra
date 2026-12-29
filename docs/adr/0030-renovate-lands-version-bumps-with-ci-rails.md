@@ -77,3 +77,7 @@ An infra push starts no pipeline since ADR-0064. The rails' prepare, apply, stat
 - Point 9: the Renovate wrapper no longer reads pipelines. It waits until the rails marker (`woodpecker/renovate-rails`, `last_handled`) covers its last commit, and runs at :47, so one bump lands per hour.
 - Point 10: InfraCIRed reads the Scheduled runs (cron `ci-scheduled` on repo 1) and the age of the oldest pending stack, not push pipelines.
 - The lock rule: an apply run takes the lock before it checks out master, so it no longer rebases onto the newest master; `scripts/ci-run newer` skips a stack master changed after the checkout, and the next run applies it.
+
+## Amendment 2026-12-29: Renovate runs every 3 hours
+
+Viktor chose to cut the R730's SAS disk reads. Each Renovate run starts a new pod, which reads about 62k blocks of the `renovate-cache` volume with a cold page cache: 12.5 reads/s at hourly (`docs/research/2026-12-29-r730-host-io/sas.md`). The CronJob now runs at `47 */3 * * *`. Point 9 of the 2026-12-27 amendment still holds per run: a run waits for the rails marker and lands at most one bump. The ceiling falls from 24 to 8 bumps a day; 1 to 9 landed a day from 2026-12-22 to 2026-12-29.

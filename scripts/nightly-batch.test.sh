@@ -10,6 +10,7 @@ export NIGHTLY_CHAIN_ROOT=$tmp NIGHTLY_CHAIN_IO=$tmp/io NIGHTLY_CHAIN_DOW=3
 export NIGHTLY_CHAIN_DAY=15 NIGHTLY_CHAIN_SYNC=$tmp/send
 . "$HERE/nightly-chain.sh"
 mkdir -p "$tmp/pvc-data/$(date +%Y-%W)"
+week_dir_at_start
 mkfifo "$tmp/join"
 exec 7<>"$tmp/join"
 cat >"$tmp/send" <<'STUB'
@@ -60,6 +61,11 @@ DUMP_RESULT[db/pg]=complete
 touch "$tmp/.force-full-sync"
 check serial 0
 rm "$tmp/.force-full-sync"
+# The week's dir made tonight by daily-backup, which now runs alongside the
+# dumps, is still a first night of the week: no batch.
+WEEK_DIR_AT_START=0
+check serial 0
+WEEK_DIR_AT_START=1
 echo 'full avg10=75.13 avg60=50.10' >"$tmp/io"
 check serial 0
 echo 'PASS: mirror overlap, join, failure and serial guards'
