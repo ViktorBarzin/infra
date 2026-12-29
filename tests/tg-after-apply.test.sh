@@ -90,6 +90,8 @@ check "the run waits out the debounce before it reads anything" \
   'jq -e ".spec.template.spec.initContainers[0].command == [\"sleep\", \"120\"]" "$T/created.json" >/dev/null'
 check "the wait uses the job's own image" \
   'jq -e ".spec.template.spec.initContainers[0].image == .spec.template.spec.containers[0].image" "$T/created.json" >/dev/null'
+check "the wait never pulls: a :latest@sha256 image would default an init container to Always" \
+  'jq -e ".spec.template.spec.initContainers[0].imagePullPolicy == \"IfNotPresent\"" "$T/created.json" >/dev/null'
 check "the run is labelled for the next apply to find" \
   'jq -e ".metadata.labels[\"tg.viktorbarzin.me/after-apply\"] == \"internal-view-sync\"" "$T/created.json" >/dev/null'
 check "the run is named after the CronJob" 'grep -q "create job --from=cronjob/internal-view-sync internal-view-sync-apply-" "$T/kube.log"'
