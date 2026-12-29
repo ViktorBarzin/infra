@@ -39,7 +39,7 @@ resource "kubernetes_deployment_v1" "jobs" {
     annotations = {
       # Not chess-coach-db-creds: the password file is read on every new
       # connection, so a Vault rotation needs no restart.
-      "secret.reloader.stakater.com/reload" = join(",", [local.errors_secret, local.push_secret])
+      "secret.reloader.stakater.com/reload" = join(",", [local.errors_secret, local.push_secret, local.lichess_secret])
     }
   }
 
@@ -119,6 +119,23 @@ resource "kubernetes_deployment_v1" "jobs" {
                   key      = env.value
                   optional = false
                 }
+              }
+            }
+          }
+
+          # The lichess opening explorer token (lichess.tf). Optional: the
+          # pod starts without it, and the app reports the explorer
+          # unavailable until Viktor creates the dedicated lichess account
+          # (chess-coach@viktorbarzin.me) and seeds secret/chess-coach
+          # lichess_token. Reloader runs without --reload-on-create, so after
+          # that first seeding the pod needs one restart (lichess.tf).
+          env {
+            name = "LICHESS_TOKEN"
+            value_from {
+              secret_key_ref {
+                name     = local.lichess_secret
+                key      = "LICHESS_TOKEN"
+                optional = true
               }
             }
           }

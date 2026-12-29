@@ -35,7 +35,9 @@ variable "tls_secret_name" {
 #   pg_app_roles, Tuesday 10:11).
 # - Vault KV secret/chess-coach, seeded by hand: better_auth_secret and
 #   oidc_client_id (= chess-coach), and the reminder VAPID keys
-#   vapid_public_key, vapid_private_key and vapid_subject (push.tf). The OIDC
+#   vapid_public_key, vapid_private_key and vapid_subject (push.tf), and
+#   lichess_token (optional, lichess.tf: the lichess explorer token of the
+#   dedicated chess-coach@viktorbarzin.me lichess account). The OIDC
 #   client secret is Authentik's, copied by the module to
 #   secret/generated/chess-coach/oidc.
 # - The chess-coach@viktorbarzin.me alias (stacks/mailserver aliases.txt), the
