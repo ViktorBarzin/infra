@@ -275,7 +275,7 @@ The one file of a release that a save keeps, either on Real-Debrid or on our ser
 _Avoid_: download, file, torrent
 
 **Watched**:
-A copy that a saver played past 90% of. A copy on our server is removed seven days after every one of its savers has watched it; a copy on Real-Debrid stays.
+A copy that a saver played past 90% of. A copy on our server is removed seven days after every one of its savers has watched it, but a copy from AlaBala, a private tracker, not before it has seeded 72 hours or to ratio 1; a copy on Real-Debrid stays.
 _Avoid_: seen, finished, completed
 
 **Download**:

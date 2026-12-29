@@ -26,6 +26,16 @@ progress for 2 hours, the Real-Debrid torrent is deleted and qBittorrent gets
 the magnet (category stremio, ratio limit 1). A save with no copy is tried
 again every 6 hours for 14 days, then shows "No copy found" and "Try again".
 
+AlaBala. When AIOStreams has no copy, or (for emo) none with Bulgarian audio,
+the pick also looks at AlaBala, a private Bulgarian tracker, through Prowlarr,
+by the English and the Bulgarian title (TMDB in bg-BG) plus SxxEyy; season
+packs are not taken. Its rule 4.2: a torrent downloaded past 10% is seeded 72
+hours within a week, or to ratio 1, and three misses take away the account's
+downloads. So an AlaBala copy goes straight to qBittorrent with its .torrent
+(never Real-Debrid, which does not seed), stops at ratio 1 or 72 hours, and is
+not deleted (remove, 7 days after watched, the 300 GB cap) before one of the
+two is reached; a remove that has to wait is done by a later cycle.
+
 Follow. Cinemeta gives a season's episodes and air dates; an episode waits
 until it airs, and its 14 days start on its air date. Cinemeta does not list
 every season (it has no season 6 of Undercover), so a Follow also looks for
@@ -76,6 +86,12 @@ MAX_BYTES = 6_000_000_000
 PREFERENCE = (1080, 2160, 720, 480)
 QB_ROOT = "/downloads/stremio"  # qBittorrent's view of the folder this pod mounts at /media
 QB_CATEGORY = "stremio"
+# AlaBala (alabala.net), a private tracker reached through Prowlarr. Its rule
+# 4.2: every torrent downloaded past 10% is seeded 72 hours within a week, or
+# to ratio 1; three misses take away the account's downloads. So its torrents
+# go to qBittorrent only (Real-Debrid never seeds) and stay until then.
+ALABALA_DEFINITION = "alabala-api"
+PRIVATE_SEED_MINUTES = 72 * 60
 AIO_PUBLIC_HOSTS = ("aiostreams-direct.viktorbarzin.me", "aiostreams.viktorbarzin.me")
 POSTER = "https://images.metahub.space/poster/medium/{}/img"
 
@@ -157,6 +173,7 @@ CREATE TABLE IF NOT EXISTS copies (
   release_key TEXT NOT NULL, -- info hash, or link:<name>:<size> for a cached row
   infohash TEXT,
   magnet TEXT,
+  torrent TEXT,              -- a private tracker's .torrent: Prowlarr's download URL without its API key
   link TEXT,                 -- AIOStreams link of a cached row
   rd_id TEXT,
   path TEXT,                 -- server: path under /media/<imdb>; rd: the torrent's file link
@@ -248,6 +265,11 @@ class Config:
     # The AIOStreams variant that returns torrent rows (Viktor's main config
     # has none since 2026-11-24); asked on top of each account's own variant.
     torrent_variant: str | None = None
+    # Prowlarr, for AlaBala; empty: AlaBala is not asked.
+    prowlarr_base: str = ""
+    prowlarr_key: str = ""
+    # The same metadata addon in Bulgarian: AlaBala names Bulgarian titles in Cyrillic.
+    bg_meta_base: str = ""
 
 
 def http_fetch(method: str, url: str, form: dict[str, str] | None = None,
@@ -369,8 +391,9 @@ def short_detail(copy: dict, how: str) -> str:
 
 
 def words(text: str) -> list[str]:
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
-    return re.findall(r"[a-z0-9]+", text)
+    """Lower-case words with accents dropped, in any script (Cyrillic titles too)."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).lower()
+    return re.findall(r"[^\W_]+", text)
 
 
 def title_matches(title: str, filename: str) -> bool:
@@ -587,11 +610,12 @@ class QBittorrent:
             raise ServiceError(f"qBittorrent {path} answered {status}")
         return status, body
 
-    def add(self, magnet: str, imdb: str) -> None:
+    def add(self, source: str, imdb: str) -> None:
+        """source: a magnet, or a .torrent URL qBittorrent fetches itself."""
         # qBittorrent creates the folder itself; one we created as root would break it.
-        status, body = self._post("torrents/add", {"urls": magnet, "category": QB_CATEGORY, "savepath": f"{QB_ROOT}/{imdb}"})
+        status, body = self._post("torrents/add", {"urls": source, "category": QB_CATEGORY, "savepath": f"{QB_ROOT}/{imdb}"})
         if status == 200 and body.strip() == b"Fails.":
-            raise ServiceError("qBittorrent refused the magnet")
+            raise ServiceError("qBittorrent refused the torrent")
 
     def listing(self) -> list[dict]:
         rows = self._get("torrents/info", {"category": QB_CATEGORY})
@@ -612,11 +636,14 @@ class QBittorrent:
         rows = self._get("torrents/files", {"hash": qid})
         return rows if isinstance(rows, list) else []
 
-    def share_limits(self, qid: str) -> None:
+    def share_limits(self, qid: str, private: bool = False) -> None:
+        """Seed to ratio 1; a private tracker's torrent to ratio 1 or 72 hours,
+        whichever comes first (qBittorrent stops at the first limit reached)."""
         # qBittorrent 5.x (WebAPI 2.16) answers 400 without shareLimitAction and
         # shareLimitsMode (seen 2026-11-24).
         self._post("torrents/setShareLimits", {
-            "hashes": qid, "ratioLimit": "1", "seedingTimeLimit": "-2", "inactiveSeedingTimeLimit": "-2",
+            "hashes": qid, "ratioLimit": "1",
+            "seedingTimeLimit": str(PRIVATE_SEED_MINUTES) if private else "-2", "inactiveSeedingTimeLimit": "-2",
             "shareLimitAction": "Stop", "shareLimitsMode": "Custom",
         })
 
@@ -632,11 +659,70 @@ class QBittorrent:
 # The saves
 
 
+def seeded_enough(torrent: dict) -> bool:
+    """A private tracker's torrent has met its seeding rule: ratio 1 or 72 hours."""
+    return float(torrent.get("ratio") or 0) >= 1 or int(torrent.get("seeding_time") or 0) >= PRIVATE_SEED_MINUTES * 60
+
+
+class Prowlarr:
+    """Prowlarr's API, for the AlaBala indexer. A result's download URL carries
+    Prowlarr's API key: the database keeps it without (bare_url), and qBittorrent
+    gets it back (keyed_url)."""
+
+    def __init__(self, base: str, key: str, fetch: Fetch):
+        self.base, self.key, self.fetch = base.rstrip("/"), key, fetch
+        self._indexer: int | None = None
+
+    def _get(self, path: str, params: dict[str, str]) -> list:
+        url = f"{self.base}/api/v1/{path}" + (f"?{urllib.parse.urlencode(params)}" if params else "")
+        status, body = self.fetch("GET", url, headers={"X-Api-Key": self.key}, timeout=120)
+        if status != 200:
+            raise ServiceError(f"Prowlarr {path} answered {status}")
+        rows = json.loads(body)
+        return rows if isinstance(rows, list) else []
+
+    def alabala(self) -> int | None:
+        if self._indexer is None:
+            self._indexer = next((int(i["id"]) for i in self._get("indexer", {})
+                                  if i.get("definitionName") == ALABALA_DEFINITION and i.get("enable")), None)
+        return self._indexer
+
+    def search(self, query: str) -> list[dict]:
+        """AlaBala's results for a query, as stream rows like AIOStreams' P2P ones."""
+        indexer = self.alabala()
+        if indexer is None:
+            return []
+        rows = []
+        for r in self._get("search", {"query": query, "indexerIds": str(indexer), "type": "search", "limit": "100"}):
+            title, infohash, url = str(r.get("title") or ""), str(r.get("infoHash") or "").lower(), r.get("downloadUrl")
+            if not HASH.match(infohash) or not url or int(r.get("seeders") or 0) < 1:
+                continue
+            bg = title.endswith(" (BG audio)")  # the AlaBala definition's mark for bg_audio
+            name = title[: -len(" (BG audio)")] if bg else title
+            rows.append({
+                "name": "AlaBala", "infoHash": infohash, "torrent": self.bare_url(url),
+                "description": name + ("\n🌎 Bulgarian" if bg else ""),
+                "behaviorHints": {"filename": name, "videoSize": int(r.get("size") or 0)},
+            })
+        return rows
+
+    @staticmethod
+    def bare_url(url: str) -> str:
+        parts = urllib.parse.urlsplit(url)
+        query = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query) if k != "apikey"]
+        return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+    def keyed_url(self, url: str) -> str:
+        parts = urllib.parse.urlsplit(url)
+        query = [("apikey", self.key)] + urllib.parse.parse_qsl(parts.query)
+        return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
 class Saves:
     def __init__(self, cfg: Config, fetch: Fetch = http_fetch, opener: Opener = http_open,
                  clock: Callable[[], float] = time.time, log: Callable[[str], None] | None = None):
         self.cfg = cfg
-        self._metas: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._metas: dict[tuple[str, str, str], tuple[float, dict]] = {}
         self.root = cfg.root
         self.token = cfg.token
         self.accounts = cfg.accounts
@@ -645,11 +731,14 @@ class Saves:
         self.aio = AioStreams(cfg.aio_base, cfg.aio_uuid, cfg.aio_password, fetch)
         self.rd = RealDebrid(cfg.rd_key, fetch)
         self.qb = QBittorrent(cfg.qb_base, fetch)
+        self.prowlarr = Prowlarr(cfg.prowlarr_base, cfg.prowlarr_key, fetch) if cfg.prowlarr_base else None
         self.db = sqlite3.connect(cfg.db_path, check_same_thread=False, isolation_level=None, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         if "audio" not in {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}:
             self.db.execute("ALTER TABLE copies ADD COLUMN audio TEXT NOT NULL DEFAULT ''")  # added 2026-12-10
+        if "torrent" not in {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}:
+            self.db.execute("ALTER TABLE copies ADD COLUMN torrent TEXT")  # added 2026-12-29
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self._links: dict[int, tuple[str, float]] = {}
@@ -695,6 +784,7 @@ class Saves:
 
     def attach(self, copy_id: int, account: str) -> None:
         self.x("INSERT OR IGNORE INTO savers (copy_id, account, at) VALUES (?, ?, ?)", (copy_id, account, self.clock()))
+        self.x("UPDATE copies SET flags=REPLACE(flags, ' delete', '') WHERE id=?", (copy_id,))  # saved again: keep it
 
     def put_save(self, account: str, vid: str, now: float, follow: int = 0, probe: int = 0, air: float | None = None) -> None:
         """Record a save, or bring back a removed one."""
@@ -775,9 +865,13 @@ class Saves:
         if self.savers_of(copy["id"]) or copy["place"] != "server":
             return  # another saver keeps it; a Real-Debrid copy stays
         try:
-            self.delete_server(copy, "its last saver removed it")
+            # False: another app's torrent (kept for good) or one still owing seeding (later).
+            later = not self.delete_server(copy, "its last saver removed it") and "private" in copy["flags"]
         except (OSError, ValueError, ServiceError) as e:
             self.log(f"could not delete {copy['release']} now ({e}); the next cycle tries again")
+            later = True
+        if later:
+            self.x("UPDATE copies SET flags=flags || ' delete' WHERE id=? AND flags NOT LIKE '% delete%'", (copy["id"],))
 
     # -- rows -----------------------------------------------------------------
 
@@ -920,16 +1014,17 @@ class Saves:
         except Stop as e:
             self.log(f"stopped this cycle: {e}")
 
-    def meta(self, kind: str, imdb: str) -> dict:
+    def meta(self, kind: str, imdb: str, base: str | None = None) -> dict:
         """A title's metadata, asked at most every META_EVERY: the source is a
         public addon, and follows look at it on every cycle."""
-        key = (kind, imdb)
+        base = (base or self.cfg.cinemeta_base).rstrip("/")
+        key = (kind, imdb, base)
         now = self.clock()
         cached = self._metas.get(key)
         if cached is not None and now - cached[0] < META_EVERY:
             return cached[1]
         try:
-            status, body = self.fetch("GET", f"{self.cfg.cinemeta_base.rstrip('/')}/meta/{kind}/{imdb}.json", timeout=30)
+            status, body = self.fetch("GET", f"{base}/meta/{kind}/{imdb}.json", timeout=30)
             meta = (json.loads(body).get("meta") or {}) if status == 200 else {}
         except (OSError, ValueError) as e:
             self.log(f"no metadata for {kind} {imdb}: {e!r}")
@@ -1080,7 +1175,13 @@ class Saves:
             except (OSError, ValueError, KeyError, ServiceError) as e:
                 self.log(f"AIOStreams failed for {vid}: {e!r}")
                 continue
-            pick = choose(candidates(streams, title, vid, strict=bool(save["follow"])), acct.prefer)
+            pool = candidates(streams, title, vid, strict=bool(save["follow"]))
+            pick = choose(pool, acct.prefer)
+            if pick is None or (acct.prefer == "Bulgarian" and "Bulgarian" not in audio_languages(pick)):
+                # AlaBala only when AIOStreams has no copy, or none in the audio
+                # the account puts first: each AlaBala torrent owes 72 hours of seeding.
+                pool = pool + self.alabala_rows(save["kind"], vid, title)
+                pick = choose(pool, acct.prefer)
             if pick is None:
                 continue
             key = release_key(pick)
@@ -1092,7 +1193,52 @@ class Saves:
             got = True
         return got
 
+    def alabala_rows(self, kind: str, vid: str, title: str | None) -> list[dict]:
+        """AlaBala's rows for a video, searched by its English and Bulgarian
+        titles (plus SxxEyy for an episode). Episodes must carry SxxEyy: a
+        season pack would owe seeding for the whole pack."""
+        if self.prowlarr is None:
+            return []
+        parsed = parse_video_id(vid)
+        if parsed is None:
+            return []
+        imdb, season, episode = parsed
+        titles = [t for t in (title, self.meta(kind, imdb, self.cfg.bg_meta_base).get("name") if self.cfg.bg_meta_base else None) if t]
+        tag = f" S{season:02d}E{episode:02d}" if season is not None else ""
+        rows: dict[str, dict] = {}
+        for t in dict.fromkeys(titles):
+            try:
+                found = self.prowlarr.search(t + tag)
+            except (OSError, ValueError, KeyError, ServiceError) as e:
+                self.log(f"AlaBala search failed for {vid}: {e!r}")
+                continue
+            for row in candidates(found, t, vid, strict=True):
+                rows.setdefault(row["infoHash"], row)
+        return list(rows.values())
+
+    def qb_source(self, copy: dict) -> str:
+        """What qBittorrent adds for a copy: the .torrent URL of a private tracker's, else the magnet."""
+        if copy["torrent"]:
+            if self.prowlarr is None:
+                raise ServiceError("a private torrent needs Prowlarr, which is not set up")
+            return self.prowlarr.keyed_url(copy["torrent"])
+        return copy["magnet"]
+
     def place(self, account: str, vid: str, pick: dict, acct: Account, now: float) -> None:
+        if pick.get("torrent"):
+            # A private tracker's torrent: qBittorrent only, never Real-Debrid.
+            copy_id = self.x(
+                "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, torrent, size, audio, flags, created_at, progress_at) "
+                "VALUES (?, 'server', 'downloading', ?, ?, ?, ?, ?, ?, ?, 'private', ?, ?)",
+                (vid, acct.prefer, filename_of(pick), release_key(pick), pick["infoHash"], pick["torrent"],
+                 size_of(pick), "|".join(audio_languages(pick)), now, now),
+            )
+            self.attach(copy_id, account)
+            self.log(f"{account} saves {vid}: {filename_of(pick)} (AlaBala, seeds 72 hours or to ratio 1)")
+            copy = self.one("SELECT * FROM copies WHERE id=?", (copy_id,))
+            if copy:
+                self.qb.add(self.qb_source(copy), vid.split(":")[0])
+            return
         infohash = (pick.get("infoHash") or "").lower() or None
         copy_id = self.x(
             "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, link, size, audio, created_at, progress_at, ready_at) "
@@ -1133,12 +1279,12 @@ class Saves:
             "UPDATE copies SET place='server', status='downloading', rd_id=NULL, path=NULL, progress=0, progress_at=?, ready_at=NULL WHERE id=?",
             (now, copy["id"]),
         )
-        self.qb.add(copy["magnet"], copy["video_id"].split(":")[0])
+        self.qb.add(self.qb_source(copy), copy["video_id"].split(":")[0])
 
     def advance_copies(self, now: float) -> None:
         for copy in self.q("SELECT * FROM copies WHERE status IN ('adding', 'downloading') ORDER BY id"):
-            if not self.savers_of(copy["id"]):
-                continue
+            if not self.savers_of(copy["id"]) and "private" not in copy["flags"]:
+                continue  # a private torrent finishes and seeds even when nobody saves it any more
             try:
                 if copy["status"] == "adding":
                     self.advance_rd(copy, now)
@@ -1199,12 +1345,12 @@ class Saves:
         torrent = self.qb.find(copy["infohash"])
         if torrent is None:
             if now - copy["progress_at"] >= 600:
-                self.qb.add(copy["magnet"], imdb)
+                self.qb.add(self.qb_source(copy), imdb)
                 self.x("UPDATE copies SET progress_at=? WHERE id=?", (now, copy["id"]))
             return
         qid = str(torrent["hash"])
         if "share" not in copy["flags"]:
-            self.qb.share_limits(qid)
+            self.qb.share_limits(qid, private="private" in copy["flags"])
             self.x("UPDATE copies SET flags=flags || ' share' WHERE id=?", (copy["id"],))
         files = self.qb.files(qid)
         target = target_file(files, copy["release"], copy["video_id"], "name", "size")
@@ -1251,7 +1397,13 @@ class Saves:
 
     def cleanup(self, now: float) -> None:
         """Server copies only: 7 days after every saver watched one, and the cap."""
-        for copy in self.q("SELECT * FROM copies WHERE place='server' AND status='ready' ORDER BY id"):
+        for copy in self.q("SELECT * FROM copies WHERE place='server' AND status IN ('ready', 'downloading') ORDER BY id"):
+            if " delete" in copy["flags"]:
+                # Its last saver removed it, and the delete then failed or had to wait.
+                self.try_delete(copy, "its last saver removed it")
+                continue
+            if copy["status"] != "ready":
+                continue
             last = self.fully_watched(copy["id"])
             if last is not None and now >= last + KEEP_AFTER_WATCHED:
                 self.try_delete(copy, "every saver watched it 7 days ago")
@@ -1291,6 +1443,9 @@ class Saves:
         elif torrent.get("category") != QB_CATEGORY:
             # Never touch another app's torrent (MAM farming, the arr apps).
             self.log(f"{imdb}/{copy['path']} belongs to qBittorrent category {torrent.get('category')!r}; kept")
+            return False
+        elif "private" in copy["flags"] and not seeded_enough(torrent):
+            self.log(f"{copy['release']} still owes AlaBala its seeding (72 hours or ratio 1); deleted later")
             return False
         elif siblings:
             # Other copies use this torrent (a season pack): only stop fetching this file.
@@ -1333,4 +1488,7 @@ def config_from_env(env: dict[str, str], root: str, token: str) -> Config:
         token=token,
         seed_follows=tuple(s.strip() for s in env.get("SEED_FOLLOWS", "").split(",") if s.strip()),
         torrent_variant=env.get("AIOSTREAMS_VARIANT_TORRENTS") or None,
+        prowlarr_base=env.get("PROWLARR_URL", ""),
+        prowlarr_key=env.get("PROWLARR_API_KEY", ""),
+        bg_meta_base=env.get("BG_META_BASE", ""),
     )
