@@ -105,12 +105,15 @@ resource "helm_release" "openebs_hostpath" {
     }
   })]
 
-  # The chart mounts the node's whole / read-write at /host and has no setting
-  # for it. The pod only touches /host/<base path>, so the post-renderer mounts
-  # just the base path there (files/host-mount-postrender.sh, which fails if
-  # the chart stops rendering that mount; tests/openebs-host-mount-postrender.test.sh).
+  # The chart has no setting for either change the post-renderer makes
+  # (files/postrender.sh; tests/openebs-hostpath-postrender.test.sh):
+  # - it mounts the node's whole / read-write at /host. The pod only touches
+  #   /host/<base path>, so the post-renderer mounts just the base path there.
+  # - klog also logs to a file in the container layer and fsyncs it every 5 s
+  #   on the CI node's HDD. --logtostderr=true keeps the log on stderr only.
+  # It fails if the chart stops rendering the mount or the provisioner's args.
   postrender = {
-    binary_path = "${path.module}/files/host-mount-postrender.sh"
+    binary_path = "${path.module}/files/postrender.sh"
     args        = [local.base_path]
   }
 }
