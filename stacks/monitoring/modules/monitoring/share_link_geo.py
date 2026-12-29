@@ -8,16 +8,20 @@ startup would couple log shipping to a download/NFS mount, which is exactly
 the coupling docs forbid for monitoring-critical components).
 
 Pipeline, once a day:
-  1. Download the DB-IP Country Lite database (CSV edition) - free, no
+  1. The window is the 30 whole UTC days before today. Each day's per-(slug,
+     ip) request/open counts are read from Loki once, with one 24h instant
+     query per kind, and kept in the share-link-geo-days ConfigMap (one key
+     per day). A normal morning reads only the day that just ended; the first
+     run reads all 30 days, a run after missed days reads only those, and
+     days that leave the window are deleted. Until 2026-12-29 every run
+     re-read all 30 days, 2-5.5 GB of Loki chunk reads each morning.
+  2. Download the DB-IP Country Lite database (CSV edition) - free, no
      account/license key. Licensed CC-BY 4.0: this product includes DB-IP
      data from https://db-ip.com (attribution satisfied by this notice).
-  2. Sweep Loki for per-(slug, ip) request/open counts over the trailing
-     window (default 30d; Loki keeps 26w), in 72h instant-query chunks; one
-     unchunked 720h metric query 504s the SingleBinary (learned 2026-07-06).
-  3. Classify IPs: internal/preview-proxy CIDRs are excluded from visitor
-     counts (they are Viktor's own devices, the devvm, or Meta's WhatsApp/
-     Messenger link-preview fetchers - fbsv.net fwdproxy fleet); the rest
-     resolve to a country.
+  3. Sum the stored days. Classify IPs: internal/preview-proxy CIDRs are
+     excluded from visitor counts (they are Viktor's own devices, the devvm,
+     or Meta's WhatsApp/Messenger link-preview fetchers - fbsv.net fwdproxy
+     fleet); the rest resolve to a country.
   4. PUT one metric group to the Pushgateway (replaces the previous run, so
      slugs that age out of the window disappear rather than going stale).
 
@@ -32,20 +36,26 @@ import io
 import ipaddress
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from array import array
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 LOKI_URL = os.environ.get("LOKI_URL", "http://loki.monitoring.svc.cluster.local:3100")
 PUSHGATEWAY_URL = os.environ.get(
     "PUSHGATEWAY_URL", "http://prometheus-prometheus-pushgateway.monitoring:9091"
 )
-WINDOW_HOURS = int(os.environ.get("WINDOW_HOURS", "720"))
-CHUNK_HOURS = int(os.environ.get("CHUNK_HOURS", "72"))
+WINDOW_DAYS = int(os.environ.get("WINDOW_DAYS", "30"))
+STATE_CONFIGMAP = os.environ.get("STATE_CONFIGMAP", "share-link-geo-days")
+SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+# A stored day is never read from Loki again, so a day is read only once its
+# last lines have surely arrived: a run at 00:20 UTC leaves the day that ended
+# 20 minutes ago for the next run.
+SETTLE = timedelta(hours=1)
 DBIP_URL_TEMPLATE = os.environ.get(
     "DBIP_URL_TEMPLATE",
     "https://download.db-ip.com/free/dbip-country-lite-{month}.csv.gz",
@@ -93,7 +103,7 @@ Q_REQUESTS = (
     r' |= "slug="'
     r' | regexp `"RequestPath":"[^"]*(?:[?&]|\\u0026)slug=' + SLUG_RE + r'`'
     r' | regexp `' + IP_RE + r'`'
-    r' | slug != "" | ip != ""' + JSON_STATUS + r' [%dh]))' % CHUNK_HOURS
+    r' | slug != "" | ip != ""' + JSON_STATUS + r' [24h]))'
 )
 Q_OPENS = (
     r'sum by (slug, ip) (count_over_time(' + STREAM + r' |= "immich-immich"'
@@ -101,7 +111,7 @@ Q_OPENS = (
     r' |~ `"RequestPath":"/s/`'
     r' | regexp `"RequestPath":"/s/' + SLUG_RE + r'[?/"]`'
     r' | regexp `' + IP_RE + r'`'
-    r' | slug != "" | ip != ""' + JSON_STATUS + r' [%dh]))' % CHUNK_HOURS
+    r' | slug != "" | ip != ""' + JSON_STATUS + r' [24h]))'
 )
 
 
@@ -184,27 +194,75 @@ def loki_instant(query, at_epoch):
     return body["data"]["result"]
 
 
-def sweep(query_tpl):
-    """Chunked sweep over WINDOW_HOURS. Returns {slug: {ip: count}}."""
-    end = int(time.time())
+def window(now):
+    """The WINDOW_DAYS whole UTC days that ended before now - SETTLE, oldest first."""
+    last = (now - SETTLE).date() - timedelta(days=1)
+    return [last - timedelta(days=k) for k in range(WINDOW_DAYS - 1, -1, -1)]
+
+
+def fetch_day(day):
+    """One UTC day from Loki: {"requests": {slug: {ip: n}}, "opens": {...}}."""
+    end = int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()) + 86400
     out = {}
-    for i in range(0, WINDOW_HOURS, CHUNK_HOURS):
-        at = end - i * 3600
-        for series in loki_instant(query_tpl, at):
+    for kind, query in (("requests", Q_REQUESTS), ("opens", Q_OPENS)):
+        by_slug = out[kind] = {}
+        for series in loki_instant(query, end):  # covers (end - 24h, end]
             slug = series["metric"].get("slug", "")
             ip = series["metric"].get("ip", "")
-            if not slug or not ip:
-                continue
-            out.setdefault(slug, {})[ip] = out.get(slug, {}).get(ip, 0) + int(
-                float(series["value"][1])
-            )
+            if slug and ip:
+                by_ip = by_slug.setdefault(slug, {})
+                by_ip[ip] = by_ip.get(ip, 0) + int(float(series["value"][1]))
     return out
 
 
+def combine(days):
+    """Sum per-day results into ({slug: {ip: n}} requests, same for opens)."""
+    total = {"requests": {}, "opens": {}}
+    for day in days:
+        for kind, by_slug in day.items():
+            for slug, by_ip in by_slug.items():
+                acc = total[kind].setdefault(slug, {})
+                for ip, n in by_ip.items():
+                    acc[ip] = acc.get(ip, 0) + n
+    return total["requests"], total["opens"]
+
+
+def configmap(method, body=None):
+    """GET or merge-PATCH the job's own ConfigMap; returns its data."""
+    def sa(name):
+        with open(f"{SA_DIR}/{name}", encoding="utf-8") as fh:
+            return fh.read().strip()
+
+    host = os.environ["KUBERNETES_SERVICE_HOST"]
+    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    url = f"https://{host}:{port}/api/v1/namespaces/{sa('namespace')}/configmaps/{STATE_CONFIGMAP}"
+    headers = {"Authorization": f"Bearer {sa('token')}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/merge-patch+json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    ctx = ssl.create_default_context(cafile=f"{SA_DIR}/ca.crt")
+    with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+        return json.load(resp).get("data") or {}
+
+
 def main():
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    days = [d.isoformat() for d in window(now)]
+    stored = configmap("GET")
+    gone = [key for key in stored if key not in days]
+    if gone:  # a null in a merge patch deletes the key
+        configmap("PATCH", {"data": {key: None for key in gone}})
+    missing = [key for key in days if key not in stored]
+    for key in missing:  # saved one by one, so a failed run keeps its progress
+        stored[key] = json.dumps(fetch_day(date.fromisoformat(key)), sort_keys=True)
+        configmap("PATCH", {"data": {key: stored[key]}})
+    print(f"window {days[0]}..{days[-1]}: read {len(missing)} day(s) from Loki "
+          f"{missing}, dropped {len(gone)}", flush=True)
+    requests_by, opens_by = combine(json.loads(stored[key]) for key in days)
+
     v4s, v4e, v4c, v6 = load_dbip()
-    requests_by = sweep(Q_REQUESTS)
-    opens_by = sweep(Q_OPENS)
     slugs = sorted(set(requests_by) | set(opens_by))
 
     # Text exposition requires all samples of a metric family to be grouped
@@ -252,7 +310,7 @@ def main():
         lines.append(f"# TYPE {name} gauge")
         lines += samples
     lines.append("# TYPE share_link_geo_window_hours gauge")
-    lines.append(f"share_link_geo_window_hours {WINDOW_HOURS}")
+    lines.append(f"share_link_geo_window_hours {WINDOW_DAYS * 24}")
     lines.append("# TYPE share_link_geo_last_success_timestamp gauge")
     lines.append(f"share_link_geo_last_success_timestamp {int(time.time())}")
     payload = "\n".join(lines) + "\n"

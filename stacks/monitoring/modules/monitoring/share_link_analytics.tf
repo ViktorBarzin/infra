@@ -13,11 +13,17 @@
 # Deliberately DECOUPLED from the Alloy ingest path: enriching log lines with
 # GeoIP at ship time would make every Alloy pod's startup depend on an mmdb
 # file (external download or NFS mount) — the exact coupling the storage docs
-# forbid for monitoring-critical components. A daily stateless job that can
-# fail without breaking anything is the right altitude.
+# forbid for monitoring-critical components. A daily job that can fail without
+# breaking anything is the right altitude.
+#
+# Each UTC day is read from Loki once and kept in the share-link-geo-days
+# ConfigMap; a normal run reads only the day that just ended and sums the 30
+# stored days. Until 2026-12-29 every run re-read all 30 days, 2-5.5 GB of
+# Loki chunk reads each morning.
 #
 # Implementation follows the alert-digest pattern: stock python:3.12-alpine,
 # pure-stdlib script from a ConfigMap, no pip/apk at runtime (memory id=559).
+# Tests: python3 share_link_geo_test.py.
 # Alert: ShareLinkGeoStale (alert_rules/application-health.yaml) fires after two
 # missed dailies.
 # =============================================================================
@@ -29,6 +35,58 @@ resource "kubernetes_config_map" "share_link_geo_script" {
   }
   data = {
     "share_link_geo.py" = file("${path.module}/share_link_geo.py")
+  }
+}
+
+# Per-day (slug, ip) counts, one key per UTC day (YYYY-MM-DD). The CronJob
+# owns the content; Terraform creates it empty and then leaves it alone.
+# Deleting it is safe: the next run reads the 30 days from Loki again.
+resource "kubernetes_config_map_v1" "share_link_geo_days" {
+  metadata {
+    name      = "share-link-geo-days"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+  data = {}
+  lifecycle {
+    ignore_changes = [data]
+  }
+}
+
+resource "kubernetes_service_account_v1" "share_link_geo" {
+  metadata {
+    name      = "share-link-geo"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+}
+
+# The job may read and update only its own ConfigMap.
+resource "kubernetes_role_v1" "share_link_geo_days" {
+  metadata {
+    name      = "share-link-geo-days"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+  rule {
+    api_groups     = [""]
+    resources      = ["configmaps"]
+    resource_names = [kubernetes_config_map_v1.share_link_geo_days.metadata[0].name]
+    verbs          = ["get", "patch"]
+  }
+}
+
+resource "kubernetes_role_binding_v1" "share_link_geo_days" {
+  metadata {
+    name      = "share-link-geo-days"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.share_link_geo_days.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.share_link_geo.metadata[0].name
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
   }
 }
 
@@ -69,7 +127,8 @@ resource "kubernetes_cron_job_v1" "share_link_geo" {
             }
           }
           spec {
-            restart_policy = "OnFailure"
+            restart_policy       = "OnFailure"
+            service_account_name = kubernetes_service_account_v1.share_link_geo.metadata[0].name
             container {
               name              = "share-link-geo"
               image             = "docker.io/library/python:3.15-alpine"
@@ -83,16 +142,16 @@ resource "kubernetes_cron_job_v1" "share_link_geo" {
                 name  = "PUSHGATEWAY_URL"
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
               }
-              # 30d window (Loki itself keeps 26w since 2026-11-09); swept in
-              # 72h instant-query chunks (a
-              # single 720h query 504s the SingleBinary — 2026-07-06).
+              # 30 whole UTC days (Loki itself keeps 26w since 2026-11-09),
+              # each read with one 24h instant query per kind (a single 720h
+              # query 504s the SingleBinary — 2026-07-06).
               env {
-                name  = "WINDOW_HOURS"
-                value = "720"
+                name  = "WINDOW_DAYS"
+                value = "30"
               }
               env {
-                name  = "CHUNK_HOURS"
-                value = "72"
+                name  = "STATE_CONFIGMAP"
+                value = kubernetes_config_map_v1.share_link_geo_days.metadata[0].name
               }
               volume_mount {
                 name       = "script"
