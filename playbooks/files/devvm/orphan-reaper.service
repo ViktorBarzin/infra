@@ -1,0 +1,18 @@
+[Unit]
+Description=Stop dev servers in deleted checkouts and orphaned Terraform providers
+Documentation=file:/usr/local/bin/orphan-reaper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/orphan-reaper
+
+# Root, because it reads every user's /proc entries and signals their
+# processes. It writes nothing; the whole filesystem is read-only to it.
+User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes

@@ -2565,6 +2565,57 @@
       when: not ansible_check_mode
       tags: [devpg]
 
+    # Two hourly backstops for leftovers agents forget, added after the
+    # 2026-12-29 disk incident (docs/architecture/devvm-io-guard.md,
+    # "Leftover reapers"):
+    #   idle-container-reaper stops a container with no TCP connection and
+    #     under 30 s of CPU an hour for 12 hours in a row (label
+    #     devvm.keep=true exempts one);
+    #   orphan-reaper stops a TCP listener whose cwd was a deleted checkout
+    #     under /home/*/code, and a terraform-provider-* whose tofu is gone.
+    # python3 playbooks/files/devvm/idle-container-reaper-test.py
+    # python3 playbooks/files/devvm/orphan-reaper-test.py
+    - name: Install the leftover reapers
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: "0755"
+        owner: root
+        group: root
+      loop:
+        - idle-container-reaper
+        - orphan-reaper
+      tags: [reapers]
+
+    - name: Install the leftover reaper units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - idle-container-reaper.service
+        - idle-container-reaper.timer
+        - orphan-reaper.service
+        - orphan-reaper.timer
+      notify: reload systemd
+      tags: [reapers]
+
+    # Skipped under --check: the units do not exist yet on a box that never
+    # had this applied.
+    - name: Enable the leftover reaper timers
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - idle-container-reaper.timer
+        - orphan-reaper.timer
+      when: not ansible_check_mode
+      tags: [reapers]
+
     # plocate (packages.txt) answers "where is file X" from a nightly index, so
     # agents stop walking / with find, which scan-guard blocks: 265 of its 526
     # blocks in the 30 days to 2026-12-27 were one file hunted by a known name.
@@ -2895,6 +2946,16 @@
             path: /etc/systemd/system/systemd-tmpfiles-clean.timer.d
             state: absent
           notify: reload systemd
+
+        # Writes devvm_tmp_entry_bytes after each sweep (ExecStartPost in
+        # tmpfiles-clean-tmp.service); DevvmTmpEntryLarge reads it.
+        - name: Install the /tmp large-entry metric
+          ansible.builtin.copy:
+            src: files/devvm/devvm-tmp-usage
+            dest: /usr/local/bin/devvm-tmp-usage
+            mode: "0755"
+            owner: root
+            group: root
 
         - name: Install the hourly /tmp sweep units
           ansible.builtin.copy:
@@ -5759,6 +5820,44 @@
         daemon_reload: true
       when: not ansible_check_mode
       tags: [vm300-drift]
+
+    # ---- 8c3) the devvm's own drift check -----------------------------------
+    # Same shape again, for this playbook against this box. Daily, report
+    # only; the DevvmPlaybook* and DevvmDriftCheck* rules in stacks/monitoring
+    # read what it pushes. Added 2026-12-29, after an expired apt key failed
+    # every run of this playbook and 7 landed tasks sat unapplied unnoticed.
+    - name: Install the devvm drift check
+      ansible.builtin.copy:
+        src: ../scripts/devvm-drift-check
+        dest: /usr/local/bin/devvm-drift-check
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [devvm-drift]
+
+    - name: Install the devvm drift check units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - devvm-drift-check.service
+        - devvm-drift-check.timer
+      register: devvm_drift_check_units
+      notify: reload systemd
+      tags: [devvm-drift]
+
+    # A dry run before the first apply has no unit to start.
+    - name: Enable the devvm drift check timer
+      ansible.builtin.systemd_service:
+        name: devvm-drift-check.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not (ansible_check_mode and devvm_drift_check_units.changed)
+      tags: [devvm-drift]
 
     # ---- 8d) Claude session store ingest ------------------------------------
     # Every Claude Code transcript on the box goes to the claude-sessions

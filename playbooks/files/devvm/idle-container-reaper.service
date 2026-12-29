@@ -1,0 +1,22 @@
+[Unit]
+Description=Stop Docker containers that have been idle for 12 hours
+Documentation=file:/usr/local/bin/idle-container-reaper
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/idle-container-reaper
+
+# Root, because it stops other users' containers through the Docker socket and
+# reads their cgroup CPU time and /proc/<pid>/net TCP tables. Its per-container
+# samples live in /run/idle-container-reaper; the rest of the filesystem is
+# read-only to it.
+User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RuntimeDirectory=idle-container-reaper
+RuntimeDirectoryPreserve=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes

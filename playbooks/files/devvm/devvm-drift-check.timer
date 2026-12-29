@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily drift check of the devvm against playbooks/devvm.yml
+
+[Timer]
+# 05:30 UTC: the quiet hours, after t3-provision-users (04:30).
+OnCalendar=*-*-* 05:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

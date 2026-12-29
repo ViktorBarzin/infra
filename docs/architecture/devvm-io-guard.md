@@ -5,6 +5,7 @@ The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, whi
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
 - `scan-guard.py`, a hook that runs before each shell command of Claude Code and Pi and blocks the known whole-disk, whole-transcript and whole-T3-log scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
+- `idle-container-reaper` and `orphan-reaper`, hourly root timers that stop containers idle for 12 hours and leftover dev servers and Terraform providers, so their memory goes back to the page cache: [Leftover reapers](#leftover-reapers).
 - `tests/lib/apiserver.sh` in infra, a bare Kubernetes API server for the tests that used kind clusters.
 - iocost, the kernel's IO cost controller, switched on by `devvm-iocost.service` on 2026-12-27, so cgroup IO weights decide who gets the disk when it is saturated.
 - The build gate, which runs at most 3 heavy builds and tests from agents at once: [devvm-build-gate.md](devvm-build-gate.md).
@@ -93,7 +94,7 @@ Added on 2026-12-28 from `docs/research/2026-12-27-devvm-disk/`. Each line is in
 | zswap on: zstd, zsmalloc, pool up to 20% of RAM (`devvm-zswap.service`) | `zswap` | Swapped pages stay compressed in RAM; the swap file on the HDD gets only what the pool cannot hold. Check: `grep . /sys/module/zswap/parameters/*`, `sudo grep . /sys/kernel/debug/zswap/*` |
 | `MemorySwapMax=0` on `systemd-journald.service` (`journald-noswap.conf`) | `journald-noswap` | The RAM journal's pages are charged to journald's cgroup, so they stay in RAM (at most 512M) instead of going to the HDD swap file |
 | `/tmp` entries age out after 25 hours (`tmpfiles-tmp.conf`) | `tmp-age` | Frees RAM for the page cache. Listening sockets, flock()ed files and the tmux, X11 and PrivateTmp trees are kept |
-| `/tmp` swept hourly by `tmpfiles-clean-tmp.timer`; the stock `systemd-tmpfiles-clean.timer` daily | `tmpfiles-hourly` | The hourly sweep no longer walks `/var/tmp/claude-*` on disk; dead session folders there live 24-48 h |
+| `/tmp` swept hourly by `tmpfiles-clean-tmp.timer`; the stock `systemd-tmpfiles-clean.timer` daily | `tmpfiles-hourly` | The hourly sweep no longer walks `/var/tmp/claude-*` on disk; dead session folders there live 24-48 h. After each sweep `devvm-tmp-usage` records every entry of 100 MB or more, and `DevvmTmpEntryLarge` fires on one over 500 MB for 2h (`docs/architecture/monitoring.md`, devvm) |
 | plocate at 05:00 UTC, skipping `node_modules`, `.cache`, `.npm`, `.bun`, `.venv` and `~/go/pkg/mod` | `plocate` | A shorter nightly walk, in the quietest hour |
 | `IOWeight=10` on `devvm-cleanup` and `t3-provision-users` | `io-weight` | See the iocost table above |
 
@@ -235,6 +236,18 @@ A test Postgres started with a plain `docker run postgres` keeps its data in an 
 The data lives in RAM, so a database nobody uses still holds memory the page cache could use. `devpg start` and `devpg url`, run from an agent conversation's scope (`claude-<id>.scope` or `pi-<id>.scope`, from `agent-scope`), add that scope's cgroup path to `/run/user/<uid>/devpg/<container>.owners`. `devpg-reaper`, a root timer every 5 minutes, removes a container once none of its listed cgroups exists. A conversation's scope ends when the agent and its last command have exited, so a dev server left running in the background keeps its database. A database started from a person's pane has no owners file and stays until `devpg stop`. On 2026-12-28 23 containers held about 3.5 GB, some of them 31 hours after their agent ended. Source: `playbooks/files/devvm/devpg-reaper` with its `.service` and `.timer`. Tests: `python3 playbooks/files/devvm/devpg-reaper-test.py`.
 
 The image must use the official image's entrypoint (`POSTGRES_PASSWORD`, `POSTGRES_DB`). postgis, pgvector and timescaledb do. The cloudnative-pg images do not initialise a data directory by themselves, so a repo that tests against one keeps its own tmpfs `docker run` in a script, as realestate-crawler does.
+
+## Leftover reapers
+
+When the devvm's memory is full, the page cache thrashes and every miss is a read from the shared disk. On 2026-12-29 the devvm sat at 96% IO pressure, and the leftovers found by hand were three idle test Postgres containers (no client for days, 177 disk reads a second between them as they re-read their own binaries), a dev server 4 hours old whose worktree had been removed, and a `terraform-provider-vault` whose tofu had exited. Agents are told to clean up in the wrap-up skill; these are the mechanical backstop.
+
+`idle-container-reaper` (root, hourly) looks at every running container. It skips one with the label `devvm.keep=true` and one started less than 12 hours ago. Any other counts as active for the hour when its network namespace has an established TCP connection (`/proc/<container pid>/net/tcp` and `tcp6`, which see clients on published ports and from other containers) or its cgroup CPU time (`cpu.stat` `usage_usec` under `docker.slice/docker-<id>.scope`) grew by more than 30 s since the last run. After 12 idle hours in a row it runs `docker stop`, not `rm`: a `--rm` container then goes by itself, and any other can be started again. The tv repo's `tv-apk-builder-*` containers are fine to stop: `android/scripts/build-apk.sh` replaces a stopped builder on the next build. State is one JSON file per container id in `/run/idle-container-reaper`. A run under 50 minutes after the last changes nothing, so a manual start does not count an extra hour. To keep a long-lived idle container, start it with `--label devvm.keep=true`.
+
+`orphan-reaper` (root, hourly) stops a process older than an hour that either holds a listening TCP socket while its cwd is a deleted directory below `/home/<user>/code/<something>`, or is a `terraform-provider-*` whose parent is pid 1 or a `systemd --user` manager. It touches nothing else. Each stop is SIGTERM, then SIGKILL after 10 s, logged with user, pid, age, cwd and command. `ORPHAN_REAPER_MIN_AGE` (seconds) overrides the hour for a test run.
+
+`homelab work clean <topic>` stops the caller's processes whose cwd is inside the worktree before it removes it, so the first kind seldom reaches the timer.
+
+Read what they did with `journalctl -u idle-container-reaper -u orphan-reaper`. Source: `playbooks/files/devvm/idle-container-reaper` and `orphan-reaper`, each with a `.service` and `.timer`, installed by `playbooks/devvm.yml`. Tests: `python3 playbooks/files/devvm/idle-container-reaper-test.py` and `python3 playbooks/files/devvm/orphan-reaper-test.py`.
 
 ## A bare API server for infra's tests
 

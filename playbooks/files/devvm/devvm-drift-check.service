@@ -1,0 +1,22 @@
+[Unit]
+Description=Report drift between the devvm and playbooks/devvm.yml
+Documentation=file:///home/wizard/code/infra/scripts/devvm-drift-check
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as wizard: the play logs in to the box with that account's SSH key,
+# becomes root with its sudo, and reads Vault with its token. The run is
+# --check, so it writes nothing on the box.
+User=wizard
+Group=wizard
+ExecStart=/usr/local/bin/devvm-drift-check
+StandardOutput=journal
+StandardError=journal
+# Exit 1 and 2 are verdicts carried by the Prometheus alerts, not unit failures.
+SuccessExitStatus=0 1 2
+Nice=10
+IOSchedulingClass=idle
+# The script's 20 min lock wait plus its 30 min ansible cap, with room to push.
+TimeoutStartSec=55min
