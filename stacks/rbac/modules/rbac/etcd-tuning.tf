@@ -26,6 +26,13 @@
 #    replays the WAL into the backend. Measured before: 2.66 backend commits/s,
 #    6.8 WAL fsyncs/s, 38.8 w/s on vm-200-disk-1 (1h), on the IOPS-bound sdc.
 #    The batch limit (10000 txns) still forces an earlier commit under load.
+#    1s -> 5s (2026-12-29). At 1s each backend commit still cost 7-9 bbolt
+#    page writes plus 2 fdatasyncs at about 1 commit/s: 9-11 of master's
+#    19 writes/s. Page writes per commit grow sub-linearly with the proposals
+#    in it (4 gave 7, 17 gave 10.5), so 0.2 commits/s should cost about 2.5.
+#    The WAL still fsyncs every proposal, so durability is unchanged; after a
+#    crash etcd replays up to 5 s of WAL into the backend.
+#    docs/research/2026-12-29-r730-host-io/nodes.md, "Candidate cuts" item 5.
 
 # This patches the kubeadm-managed static pod manifest AND records the same
 # value in the kubeadm-config ClusterConfiguration, because the manifest alone
@@ -88,7 +95,7 @@ new_args.append('--listen-metrics-urls=' + METRICS_URLS)
 
 # Update or add --backend-batch-interval (see item 3 in the header).
 new_args = [a for a in new_args if not a.startswith('--backend-batch-interval=')]
-new_args.append('--backend-batch-interval=1s')
+new_args.append('--backend-batch-interval=5s')
 
 # Update or add --quota-backend-bytes (256MB, default is 2GB which is fine)
 # Keep default for now
@@ -107,12 +114,13 @@ if before == after:
 else:
     with open(path, 'w') as f:
         f.write(after)
-    print('etcd manifest updated: --snapshot-count=50000, --backend-batch-interval=1s, --listen-metrics-urls=' + METRICS_URLS)
+    print('etcd manifest updated: --snapshot-count=50000, --backend-batch-interval=5s, --listen-metrics-urls=' + METRICS_URLS)
 "
       SCRIPT
       ,
       # Reconcile kubeadm-config so the NEXT `kubeadm upgrade` regenerates
-      # etcd.yaml with the node IP still in --listen-metrics-urls. Writing only
+      # etcd.yaml with the same --listen-metrics-urls (node IP included) and
+      # --backend-batch-interval as the manifest above. Writing only
       # the manifest above is what let the 2026-09-16 upgrade silently take
       # etcd metrics away for three days. Stdlib-only: the master is guaranteed
       # python3 but not pyyaml. Idempotent, and it leaves every other field of
@@ -143,22 +151,40 @@ else:
         # at the NEXT upgrade, months from now.
         echo "WARN: RECONCILE DID NOT RUN. Could not read kubeadm-config after waiting 120s for the apiserver."
         echo "WARN: etcd metrics will NOT survive the next kubeadm upgrade. Re-apply the rbac stack once the control plane is healthy."
-      elif printf '%s' "$CC" | grep -q 'name: listen-metrics-urls' && printf '%s' "$CC" | grep -q 'name: backend-batch-interval'; then
-        echo "kubeadm-config already carries listen-metrics-urls and backend-batch-interval (no drift)"
       else
         printf '%s' "$CC" > /tmp/kubeadm-cc.yaml
-        if sudo python3 -c "
+        # Exit 4: nothing to change. It sets each wanted value, not only the
+        # missing keys: a version that only added keys left
+        # backend-batch-interval at 1s when the manifest moved to 5s, so the
+        # next upgrade would have reverted it.
+        rc=0
+        sudo python3 -c "
 import sys
 
+# Both are etcd-only flags, so their names appear in etcd.local.extraArgs and
+# nowhere else in the ClusterConfiguration.
 WANT = [
     ('listen-metrics-urls', 'http://127.0.0.1:2381,http://${var.k8s_master_host}:2381'),
-    ('backend-batch-interval', '1s'),
+    ('backend-batch-interval', '5s'),
 ]
 
-text = open('/tmp/kubeadm-cc.yaml').read()
-lines = text.split('\n')
-missing = [(k, v) for k, v in WANT if ('- name: ' + k) not in text]
-out, i, n, done = [], 0, len(lines), False
+lines = open('/tmp/kubeadm-cc.yaml').read().split('\n')
+changed, missing = [], []
+for k, v in WANT:
+    at = [i for i, ln in enumerate(lines) if ln.strip() == '- name: ' + k]
+    if not at:
+        missing.append((k, v))
+        continue
+    i = at[0] + 1
+    if i < len(lines) and lines[i].strip().startswith('value:'):
+        if lines[i].strip()[len('value:'):].strip().strip(chr(34)) != v:
+            indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+            lines[i] = indent + 'value: ' + v
+            changed.append(k)
+if not changed and not missing:
+    print('kubeadm-config already carries ' + ', '.join(k + '=' + v for k, v in WANT) + ' (no drift)')
+    sys.exit(4)
+out, i, n, done = [], 0, len(lines), not missing
 while i < n:
     ln = lines[i]
     out.append(ln)
@@ -179,10 +205,11 @@ if not done:
     sys.stderr.write('ANCHOR-NOT-FOUND: no etcd.local.extraArgs snapshot-count entry\n')
     sys.exit(3)
 open('/tmp/kubeadm-cc-new.yaml', 'w').write('\n'.join(out))
-print('kubeadm-config rewritten with ' + ', '.join(k for k, _ in missing))
-" && sudo kubeadm init phase upload-config kubeadm --config /tmp/kubeadm-cc-new.yaml; then
-          echo "kubeadm-config reconciled: etcd metrics survive the next control-plane upgrade"
-        else
+print('kubeadm-config rewritten: ' + ', '.join(changed + [k for k, _ in missing]))
+" || rc=$?
+        if [ "$rc" -eq 0 ] && sudo kubeadm init phase upload-config kubeadm --config /tmp/kubeadm-cc-new.yaml; then
+          echo "kubeadm-config reconciled: the etcd flags survive the next control-plane upgrade"
+        elif [ "$rc" -ne 4 ]; then
           echo "WARN: kubeadm-config reconcile failed; re-apply this stack after the next kubeadm upgrade"
         fi
         # sudo: the reconcile above writes kubeadm-cc-new.yaml as root, and a
@@ -198,7 +225,7 @@ print('kubeadm-config rewritten with ' + ', '.join(k for k, _ in missing))
   # Re-run if the configuration changes
   triggers = {
     snapshot_count         = "50000"
-    backend_batch_interval = "1s"
+    backend_batch_interval = "5s"
     listen_metrics_url     = "http://127.0.0.1:2381,http://${var.k8s_master_host}:2381"
     # Bumped when the kubeadm-config reconcile step was added (2026-09-19) so
     # the new step actually runs against a master that already has the right

@@ -468,8 +468,10 @@ locals {
           },
           {
             # The fleet's values: playbooks/k8s-node-tuning.yml (rmem/wmem for
-            # Traefik's QUIC), playbooks/k8s-node-ipv6.yml, and the kubeadm
-            # prerequisites. max_map_count is Ubuntu 24.04's default.
+            # Traefik's QUIC, writeback every 30 s), playbooks/k8s-node-ipv6.yml,
+            # and the kubeadm prerequisites. max_map_count is Ubuntu 24.04's
+            # default. dirty_writeback_centisecs: why in stacks/monitoring's
+            # sysctl-inotify DaemonSet, which also sets it on running workers.
             path = "/etc/sysctl.d/90-kubernetes.conf"
             mode = 420
             contents = { inline = <<-EOT
@@ -483,6 +485,7 @@ locals {
               net.core.rmem_max = 7500000
               net.core.wmem_max = 7500000
               vm.max_map_count = 1048576
+              vm.dirty_writeback_centisecs = 3000
             EOT
             }
           },
@@ -630,6 +633,11 @@ locals {
           # The data disk. WantedBy, not RequiredBy: a dead HDD leaves the node
           # NotReady (containerd and the kubelet require their mounts) but
           # still reachable over SSH, instead of in emergency mode.
+          # commit=60, as on the SSD root and the Ubuntu nodes: one journal
+          # commit a minute for writes nobody fsyncs, against ext4's default 5 s,
+          # whose commits re-dirtied 40-50 metadata blocks each (2.3-5.3 HDD
+          # writes/s per worker, docs/research/2026-12-29-r730-host-io/nodes.md).
+          # A crash loses up to 60 s of metadata no program asked to keep.
           {
             name    = "var-mnt-data.mount"
             enabled = true
@@ -641,7 +649,7 @@ locals {
               What=/dev/disk/by-label/kube-data
               Where=${local.data_mount}
               Type=ext4
-              Options=noatime
+              Options=noatime,commit=60
 
               [Install]
               WantedBy=local-fs.target

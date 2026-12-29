@@ -15,7 +15,7 @@ The kubelet sizes nodefs from the SSD (24 GB) and imagefs from the HDD (269 GB).
 
 - **Ignition**, rendered from the Butane object in `main.tf` and delivered as a cloud-init snippet (`local:snippets/<node>-ignition.json`). It runs once, at the VM's first boot. It sets the static network, sysctls, logind and journald, the full containerd config and registry mirrors, the data disk and its bind mounts, the kubernetes sysext, and the kubeadm join with a 24 h bootstrap token. A change to it reaches a worker only when the worker is rebuilt.
 - **kubeadm's `kubelet-config` ConfigMap**, which the join downloads (`stacks/rbac`). The kubelet tuning in `docs/agents/nodes.md` applies here too.
-- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes.
+- **Not Ansible.** Flatcar workers are not in the `[k8s_nodes]` inventory, so `playbooks/k8s-node-tuning.yml` and its drift check do not cover them. The Butane config repeats the playbook's sysctl, journald and containerd values; change both when one changes. `vm.dirty_writeback_centisecs` also reaches running workers through the `sysctl-inotify` DaemonSet (`docs/agents/nodes.md`, "Writeback every 30 s"), so it needs no rebuild.
 
 ## SSD writes
 
@@ -113,6 +113,7 @@ No live `systemd-sysext refresh`: run from a shell, it also covered `/opt` with 
 ## Constraints and why
 
 - **The data disk has no discard.** QEMU counts discards against the disk's 60 MB/s write cap: mkfs's default discard pass over 256 GB took over 40 minutes, stalled udev and timed out `/usr` at the first pilot boot. The filesystem is made with `-E nodiscard,assume_storage_prezeroed=1`, the disk has `discard = "ignore"`, and the thin volume keeps its high-water mark (at most 256 GB per worker).
+- **The data disk commits its journal every 60 s** (`var-mnt-data.mount`, `Options=noatime,commit=60`), as the SSD root (`root-remount.service`) and the Ubuntu nodes do. With ext4's default of 5 s, each timer commit re-dirtied 40-50 metadata blocks that writeback then wrote home: 2.3-5.3 HDD writes/s per worker. A crash loses up to 60 s of metadata that no program fsynced. Ignition writes the unit, so a worker built before 2026-12-29 keeps the 5 s commit until its next planned rebuild; `findmnt -no OPTIONS /var/mnt/data` on the node shows `commit=60` once it has it. Do not rebuild for this alone: a rebuild costs about 15 GB of SSD writes and a 30-60 min burst of image pulls on the HDD.
 - **The token's grant is on a pool.** PVE deletes a VM's `/vms/<id>` ACLs when it destroys the VM, so the worker token (`terraform-workers@pve!tf`, `playbooks/pve-host.yml` tag `workers-tf`) has its role on pool `k8s-flatcar-workers`. The VMs carry no tags: `create_vm` checks tag rights on `/vms/<id>` without the pool and returns 403.
 - **The VM ignores disk changes after creation.** Proxmox CSI hotplugs PVC disks as `scsi2`-`scsi30`, and the provider deletes every disk its plan does not name when it changes the disk list.
 - **The stack's SSH key is root on the host.** PVE's upload API does not take snippets, so the provider writes the Ignition snippet over SSH.
