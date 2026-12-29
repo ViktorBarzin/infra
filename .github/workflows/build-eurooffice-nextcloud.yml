@@ -31,12 +31,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Reproducible output (see the Dockerfile): an unchanged app tree must
+      # keep its digest, or Renovate moves stacks/nextcloud's pin and the
+      # apply restarts Nextcloud for nothing.
       - uses: docker/build-push-action@v6
+        env:
+          SOURCE_DATE_EPOCH: 0
         with:
+          outputs: type=image,push=true,rewrite-timestamp=true
           context: images/eurooffice-nextcloud
           platforms: linux/amd64
           provenance: false
-          push: true
           tags: |
             ghcr.io/viktorbarzin/eurooffice-nextcloud:latest
             ghcr.io/viktorbarzin/eurooffice-nextcloud:${{ github.sha }}
