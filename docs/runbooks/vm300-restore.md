@@ -73,16 +73,16 @@ These steps moved both apps to VM 301 on 2026-12-26 with their data. Copy data i
 
 **iVMS-4200**
 
-1. In Emo's session, run `C:\ProgramData\vm300-installers\iVMS-4200V3.14.1.4_E.exe` and keep the default features. The installer also installs LocalServiceComponents 1.0.0.82 and Web Components 3.0.8.34, and starts `LocalServiceControl.exe`.
+1. In Emo's session, run `C:\ProgramData\vm300-installers\iVMS-4200V3.14.1.4_E.exe` and keep the default features. Clear "Launch Client" on the last page. The installer also installs Web Components 3.0.8.34 and starts the iVMS server. It does not install LocalServiceComponents: on 2026-12-29 it unpacked `WebComponents.exe` and no LocalServiceComponents setup. VM 300 has LocalServiceComponents 1.0.0.82 from a separate install of 2026-10-19, and no installer for it is cached.
 2. Stop iVMS before you copy data: `WatchDog.exe` first, then the `iVMS-4200.*` processes and `nginx.exe`.
-3. Copy `C:\Users\Public\iVMS-4200 Site\UserData` from the old machine to the same path. `UserData\Log` (1.4 GB on VM 300) can stay behind. The program files from the backup are not needed.
-4. Start iVMS as `scripts/vm300/ivms-start.ps1` does: the server first, then the client. The client shows its login page once, because Auto-Login does not carry over to another machine. Sign in as `admin` with Vault `secret/emo/ivms-vm300-admin` (not `secret/emo/ivms-admin`, which was the cluster copy) and tick Auto-Login. Later starts log in by themselves.
+3. Copy `C:\Users\Public\iVMS-4200 Site\UserData` from the backup, or from the old machine, to the same path. The backup has it since 2026-12-26, without `Log` (1.4 GB on VM 300), `Dump` and `Temp`, which can stay behind. The program files from the backup are not needed.
+4. Start iVMS as `scripts/vm300/ivms-start.ps1` does: the server first, then the client. The client shows its login page once, because Auto-Login does not carry over to another machine. Sign in as `admin` with Vault `secret/emo/ivms-vm300-admin` (not `secret/emo/ivms-admin`, which was the cluster copy) and tick Auto-Login. Later starts log in by themselves. On 2026-12-29, with the data from the backup, the server refused this password at once with `Login error!` (code `1-3`), although the database files matched VM 300's byte for byte; the cause is not found yet.
 
 **BabyWare**
 
 1. In Emo's session, run `C:\ProgramData\vm300-installers\Babyware_v5.6.68_Setup.exe`. Choose the Standalone database and clear "Run Babyware" on the last page. Do not use `/S`: it skips the uninstall entry, names the Start menu shortcuts wrongly and installs the `NEWare_Database_16001` service, which VM 300 does not have.
 2. Copy `C:\Users\Public\Documents\Paradox Security Systems` from the backup to the same path.
-3. Copy `C:\Program Files (x86)\Paradox Security Systems\BabyWare\Data.cfg` from the old machine. Each install writes a new data folder GUID there, and BabyWare opens the database of the GUID it names; VM 300's is `{BB20520F-D031-466C-8209-8BCA9C0FD136}`. This file is not in the backup. Delete the empty data folder of the new GUID, and point the Start menu shortcut "vBabyWare Data folder" at the restored one.
+3. Copy `C:\Program Files (x86)\Paradox Security Systems\BabyWare\Data.cfg` from the backup (in it since 2026-12-26) or from the old machine. Each install writes a new data folder GUID there, and BabyWare opens the database of the GUID it names; VM 300's is `{BB20520F-D031-466C-8209-8BCA9C0FD136}`. Delete the empty data folder of the new GUID, and point the Start menu shortcut "vBabyWare Data folder" at the restored one.
 4. BabyWare asks for its operator login (user `Admin`) at every start, on VM 300 too.
 
 ## Restore from the Proxmox host

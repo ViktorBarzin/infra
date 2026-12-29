@@ -115,8 +115,10 @@
         check: C:\Program Files (x86)\Microinvest\TRZ Pro\Microinvest TRZ.exe
         files: {Setup_TRZPro_x64.exe: 297aa2476d31173613e5fbdf3d9f8d54fa4b312951e5cd2b52faca96fd34b6d8}
         manual: attach its databases, then run the installer as in docs/runbooks/vm300-restore.md, "SQL Server and TRZ Pro"
-      # Its installer has no silent mode. It also installs LocalServiceComponents
-      # 1.0.0.82 and Web Components 3.0.8.34, the Hikvision browser plugins.
+      # Its installer has no silent mode. It also installs Web Components
+      # 3.0.8.34, one of the Hikvision browser plugins. It does not carry the
+      # other, LocalServiceComponents: VM 300's 1.0.0.82 came from a separate
+      # install, and no installer for it is cached.
       - name: iVMS-4200
         check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
         files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
@@ -124,7 +126,7 @@
       - name: Hikvision LocalServiceComponents
         check: C:\Program Files (x86)\LocalServiceComponents\LocalServiceControl.exe
         files: {}
-        manual: the iVMS-4200 installer installs it
+        manual: not in the iVMS-4200 installer, and no installer for it is cached here
       # paradox.com needs a dealer login. This is the build on VM 300, signed by
       # Paradox Security Systems Ltd. Its /S mode skips the uninstall entry,
       # names the shortcuts wrongly and adds a database service, so install it
