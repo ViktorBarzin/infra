@@ -517,9 +517,11 @@ resource "kubernetes_cron_job_v1" "vault_secret_sync" {
           spec {
             service_account_name = kubernetes_service_account.vault_woodpecker_sync.metadata[0].name
             container {
-              name    = "sync"
-              image   = "alpine"
-              command = ["/bin/sh", "-c", "apk add --no-cache curl jq && /bin/sh /scripts/sync.sh"]
+              name = "sync"
+              # job-runtime (images/job-runtime) has curl and jq baked in, so
+              # the pod does not apk-install them on every run.
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["/bin/sh", "/scripts/sync.sh"]
               volume_mount {
                 name       = "sync-script"
                 mount_path = "/scripts"

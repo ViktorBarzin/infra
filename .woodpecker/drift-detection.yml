@@ -21,7 +21,7 @@ when:
 # default.yml).
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
       depth: 1
@@ -36,8 +36,7 @@ clone:
 
 steps:
   - name: detect-drift
-    image: ghcr.io/viktorbarzin/infra-ci:latest
-    pull: true
+    image: ghcr.io/viktorbarzin/infra-ci:latest@sha256:28ca397daca63fd310770464551a6d10c65ebe0de8e59fca61a5402873a2aa2e
     backend_options:
       kubernetes:
         resources:
@@ -512,7 +511,7 @@ steps:
   # Hard-failure catch: the in-script posts above never run if the step
   # itself crashes early — this step is the only signal for that case.
   - name: notify-failure
-    image: curlimages/curl
+    image: curlimages/curl:8.24.0
     commands:
       - |
         curl -s -X POST -H 'Content-type: application/json' \

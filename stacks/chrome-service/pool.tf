@@ -99,7 +99,18 @@ resource "kubernetes_deployment" "worker_warm" {
         }
         volume {
           name = "profile"
-          empty_dir {}
+          # In memory, not on the node disk: Chrome rewrites its metrics files
+          # (BrowserMetrics-*.pma) and cache here all session long, about 1
+          # write/s on the node's HDD-backed disk (docs/research/2026-12-29-
+          # r730-host-io/nodes.md). A worker profile is about 120 MiB; 1Gi
+          # caps it. The tmpfs counts against the 4Gi limit (the namespace's
+          # LimitRange maximum): the 3-day peak working set was 1.6 GiB, so
+          # 1Gi profile + 512Mi dshm still fit. Keep in sync with
+          # files/broker/worker_pod.json.
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "1Gi"
+          }
         }
         volume {
           name = "dshm"

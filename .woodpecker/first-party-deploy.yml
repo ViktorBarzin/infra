@@ -37,7 +37,7 @@ when:
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       depth: 1
       attempts: 3
@@ -45,8 +45,7 @@ clone:
 steps:
   - name: deploy
     # infra-ci has kubectl, python3, vault, jq and curl (ci/Dockerfile).
-    image: ghcr.io/viktorbarzin/infra-ci:latest
-    pull: true
+    image: ghcr.io/viktorbarzin/infra-ci:latest@sha256:28ca397daca63fd310770464551a6d10c65ebe0de8e59fca61a5402873a2aa2e
     environment:
       VAULT_ADDR: http://vault-active.vault.svc.cluster.local:8200
     commands:

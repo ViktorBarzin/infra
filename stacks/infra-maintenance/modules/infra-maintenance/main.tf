@@ -433,7 +433,7 @@ resource "kubernetes_cron_job_v1" "cleanup-failed-pods" {
             service_account_name = kubernetes_service_account.cleanup_sa.metadata[0].name
             container {
               name  = "cleanup"
-              image = "bitnami/kubectl:latest"
+              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/sh", "-c", <<-EOT
                 set -u
                 kubectl delete pods -A --field-selector=status.phase=Failed --ignore-not-found

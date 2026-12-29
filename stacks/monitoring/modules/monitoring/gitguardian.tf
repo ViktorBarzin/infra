@@ -65,10 +65,9 @@ resource "kubernetes_cron_job_v1" "gitguardian" {
           spec {
             restart_policy = "Never"
             container {
-              name              = "gitguardian"
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
-              command           = ["python3", "/scripts/gitguardian.py"]
+              name    = "gitguardian"
+              image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+              command = ["python3", "/scripts/gitguardian.py"]
               env {
                 name  = "PUSHGATEWAY_URL"
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"

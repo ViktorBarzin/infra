@@ -588,8 +588,9 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
         # block every run after it; PhpipamImportStale fires if that happens.
         #
         # 900, was 240 until 2026-12-10. The deadline counts from Job start,
-        # so it includes the image pull, and job-runtime:latest is pulled
-        # Always on a node whose kubelet serialises pulls behind every other
+        # so it includes the image pull, and job-runtime:latest was pulled
+        # Always (digest-pinned since 2026-12-29) on a node whose kubelet
+        # serialises pulls behind every other
         # CronJob starting at :00/:30. On 2026-12-10 06:30 the script ran 11 s
         # but the pod waited 3m07s for its pull and finished at 233 s; the
         # 01:00 run and two on 2026-12-06 hit the 240 s line the same way and
@@ -609,8 +610,7 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               name = "import"
               # Tools baked into job-runtime (images/job-runtime): an apk add
               # on every run wrote ~60 MB to the node disk, 288 times a day.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 set -eu
                 mkdir -p /root/.ssh

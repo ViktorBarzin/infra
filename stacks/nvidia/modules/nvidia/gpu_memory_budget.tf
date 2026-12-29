@@ -173,7 +173,7 @@ resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
             restart_policy       = "Never"
             container {
               name    = "reconcile"
-              image   = "bitnami/kubectl:latest"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               command = ["/bin/bash", "-c"]
               args = [<<-EOT
                 set -euo pipefail

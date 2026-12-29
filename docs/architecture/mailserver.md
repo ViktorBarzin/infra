@@ -422,6 +422,8 @@ Device mailboxes: `alarm-valchedrym@` is for the Paradox IP150 module at Valched
 | `roundcubemail-enigma-encrypted` | 1Gi | `proxmox-lvm-encrypted` | Roundcube Enigma (PGP) user keys |
 | `mailserver-backup-host` (RWX) | 10Gi | `nfs-truenas` (historical SC name, Proxmox host NFS) — still to move to `nfs-pve`; held back because the share is ~51G | `mailserver-backup` CronJob destination (`/srv/nfs/mailserver-backup/<YYYY-WW>/`) |
 
+**`/tmp` is in memory** (since 2026-12-29): an emptyDir with `medium: Memory` and `sizeLimit: 64Mi` at `/tmp`, with the config files still mounted below it at `/tmp/docker-mailserver/*` and `/tmp/ssl/*`. DMS's `check-for-changes` rewrites `/tmp/docker-mailserver-config-chksum.new` every 2 seconds, which was 0.5 writes/s on the node disk. `/tmp` holds about 60 KB; the container limit went from 1536Mi to 1600Mi to cover the size limit.
+
 **Backup**: the nightly `mailserver-backup` CronJob rsyncs the mail data PVC to NFS. The two Roundcube PVCs have no CronJob of their own since 2026-12-28: the host's `daily-backup` copies them every night from an LVM snapshot (4 weekly versions on sda, then the Synology), which is what the removed `roundcube-backup` job duplicated. NFS directory is picked up by the PVE host's inotify-driven `/usr/local/bin/offsite-sync-backup` (a legacy name for the On-site copy job) which pushes to Synology (weekly). See [Storage & Backup Architecture](storage.md) for the 3-2-1 flow.
 
 ## Decisions & Rationale

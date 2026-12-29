@@ -434,8 +434,7 @@ resource "kubernetes_cron_job_v1" "external_monitor_sync" {
             container {
               name = "sync"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 << 'PYEOF'
 import os, json, ssl, time, urllib.request, urllib.error
@@ -1191,8 +1190,7 @@ resource "kubernetes_cron_job_v1" "internal_monitor_sync" {
             container {
               name = "sync"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-              image_pull_policy = "Always"
+              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
               command = ["/bin/sh", "-c", <<-EOT
                 python3 << 'PYEOF'
 import json, os, ssl, time, urllib.error, urllib.parse, urllib.request

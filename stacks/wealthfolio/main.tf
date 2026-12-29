@@ -277,8 +277,7 @@ resource "kubernetes_deployment" "wealthfolio" {
           name = "pg-sync"
           # job-runtime (images/job-runtime) carries python3, psql, sqlite3,
           # curl and busybox crond, so the container installs nothing on start.
-          image             = "ghcr.io/viktorbarzin/job-runtime:latest"
-          image_pull_policy = "Always"
+          image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
           env_from {
             secret_ref {
               name = "wealthfolio-sync-db-creds"

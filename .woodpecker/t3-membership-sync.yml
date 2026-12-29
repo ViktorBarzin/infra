@@ -39,13 +39,13 @@ when:
 
 clone:
   git:
-    image: woodpeckerci/plugin-git
+    image: woodpeckerci/plugin-git:2.12.1
     settings:
       partial: false
 
 steps:
   - name: sync
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk add --quiet jq curl git git-crypt python3 py3-yaml"
       # git-crypt: the roster itself is plaintext, but the repo has encrypted
@@ -147,7 +147,7 @@ steps:
   # trail is the control). The message names the one manual step a new user's
   # terminal depends on — terminal-lobby's sudo grant stays hand-maintained.
   - name: announce
-    image: alpine
+    image: alpine:3.25
     commands:
       - "apk add --quiet jq curl"
       - |
