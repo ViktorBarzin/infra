@@ -259,7 +259,7 @@ _Avoid_: alert, status notification
 ### Saved films and episodes
 
 **Save**:
-A Stremio viewer's request to keep one film or episode ready to watch later. A save is kept as one copy, on Real-Debrid or on our server.
+A Stremio viewer's request to keep one film or episode ready to watch, now or later. A save has one **Copy** on Real-Debrid, one on our server, or one of each while Real-Debrid catches up.
 _Avoid_: download, request, queue
 
 **Follow**:
@@ -271,12 +271,20 @@ A Stremio account that saved a copy. One copy can have more than one saver.
 _Avoid_: owner, requester, user
 
 **Copy**:
-The one file of a release that a save keeps, either on Real-Debrid or on our server. Savers who want different releases of a title, such as a Bulgarian dub and the original, have different copies.
+The file of a release that a **Save** keeps in one place, Real-Debrid or our server. A copy on our server can be watched while it downloads and goes once the same release is ready on Real-Debrid. Savers who want different releases of a title, such as a Bulgarian dub and the original, have different copies.
 _Avoid_: download, file, torrent
 
 **Watched**:
 A copy that a saver played past 90% of. A copy on our server is removed seven days after every one of its savers has watched it, but a copy from AlaBala, a private tracker, not before it has seeded 72 hours or to ratio 1; a copy on Real-Debrid stays.
 _Avoid_: seen, finished, completed
+
+**Source**:
+A place a **Save** can find a release: the torrent sites behind AIOStreams, Zamunda, AlaBala or Internet Archive. A save ranks every source's releases together.
+_Avoid_: library, indexer, provider
+
+**Watching while saving**:
+Playing a **Copy** on our server before it has finished downloading.
+_Avoid_: early play, streaming, preview
 
 **Download**:
 A film or episode copied onto the London tablet for offline viewing. It is not a save.
