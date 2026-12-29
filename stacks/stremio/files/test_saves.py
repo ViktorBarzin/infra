@@ -816,6 +816,16 @@ class AdoptionTests(Base):
         self.assertEqual(self.saves.count_copies(), 1)  # E1's copy went with its last saver
         self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:1")[0], "Save this episode")
 
+    def test_an_adopted_torrent_from_another_category_keeps_seeding(self):
+        # Private-tracker torrents put in a title's folder under their own
+        # category must seed on; the ratio-1 stop is only for this addon's own.
+        self.put(1)
+        self.web.qb.torrents[f"{1:040x}"]["category"] = "alabala"
+        self.saves.run_cycle()
+        self.assertEqual(self.labels("viktor", "series", f"{UNDERCOVER}:6:1")[0], "Save this episode")
+        self.assertEqual(self.saves.count_copies(), 1)
+        self.assertNotIn("/torrents/setShareLimits", [p for p, _ in self.web.qb.calls])
+
     def test_an_adopted_release_is_shared_with_a_saver_who_picks_it(self):
         self.put(1)
         self.saves.run_cycle()
