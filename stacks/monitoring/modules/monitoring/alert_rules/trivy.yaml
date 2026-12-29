@@ -19,7 +19,7 @@ groups:
         # Findings of the workloads as deployed that are on CISA's
         # known-exploited list. Current ReplicaSets only (2026-11-04): the
         # operator keeps the report of a Deployment's previous ReplicaSets,
-        # scaled to 0 after a rollout, until their 72h TTL, so a bumped app
+        # scaled to 0 after a rollout, until their 168h TTL, so a bumped app
         # went on alerting on the image it no longer runs. A ReplicaSet
         # finding counts only for the Deployment's current ReplicaSet: the
         # one whose deployment.kubernetes.io/revision annotation equals the
@@ -66,7 +66,7 @@ groups:
         # One alert per CVE; the value is the number of internet-reachable
         # namespaces running an image with it.
         #
-        # keep_firing_for bridges the rescan: a report is deleted at its 72h
+        # keep_firing_for bridges the rescan: a report is deleted at its 168h
         # TTL and its series vanish until the new scan lands.
         expr: |
           count by (vuln_id) (
