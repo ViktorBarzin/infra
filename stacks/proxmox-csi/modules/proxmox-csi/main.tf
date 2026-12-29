@@ -29,7 +29,15 @@ locals {
   # fix (sergelogvinov/proxmox-csi-plugin#729, commit fc1cd5b) is merged but
   # not released. Viktor approved on 2026-12-26 running the upstream `edge`
   # build of the NODE plugin only, pinned by digest (main at 2fdba88, built
-  # 2026-12-25). The controller stays on the chart's v0.23.0.
+  # 2026-12-25).
+  #
+  # The CONTROLLER runs the edge build of the same commit too, since
+  # 2026-12-29 (Viktor: freed-space handback for the encrypted SAS volumes).
+  # v0.23.0's ControllerPublishVolume builds the disk only from the PV's
+  # volume attributes, which are immutable, so a VolumeAttributesClass set
+  # later is lost at the next attach. Upstream 8c7bbbb (in main at 2fdba88)
+  # merges the class's parameters on every publish; the `proxmox-discard`
+  # class below depends on it.
   #
   # The override applies only while the chart is one that ships app v0.23.0
   # (0.5.17 to 0.5.19; Renovate already offers 0.5.19). The first chart for
@@ -39,6 +47,9 @@ locals {
   node_edge_chart_versions = ["0.5.17", "0.5.18", "0.5.19"]
   node_plugin_image = contains(local.node_edge_chart_versions, local.chart_version) ? {
     image = { tag = "edge@sha256:60eb0061249463f2b7516a6f685d456450ede3e3ba67903b619e0b42dd06313e" }
+  } : {}
+  controller_plugin_image = contains(local.node_edge_chart_versions, local.chart_version) ? {
+    image = { tag = "edge@sha256:106227b58481068421bf5b538dd1fee12482f5ba66afd8953b69bb91c0a68f96" }
   } : {}
 }
 
@@ -218,6 +229,7 @@ resource "helm_release" "proxmox_csi" {
     # lists, so --default-fstype=ext4 is repeated for the attacher and
     # provisioner.
     controller = {
+      plugin = local.controller_plugin_image
       resources = {
         requests = { cpu = "10m", memory = "32Mi" }
         limits   = { memory = "64Mi" }
@@ -539,5 +551,21 @@ resource "kubernetes_manifest" "external_secret_encryption" {
         }
       }]
     }
+  }
+}
+
+# TRIM pass-through for volumes made before their class had discard: set
+# spec.volumeAttributesClassName = "proxmox-discard" on the PVC. The
+# controller applies it to the attached disk as a Proxmox pending change and,
+# with the edge build above, at every later attach. An encrypted volume also
+# needs the allow-discards flag in its LUKS2 header, because proxmox-csi opens
+# LUKS without --allow-discards: docs/runbooks/proxmox-csi-discard.md.
+resource "kubernetes_manifest" "vac_discard" {
+  manifest = {
+    apiVersion = "storage.k8s.io/v1"
+    kind       = "VolumeAttributesClass"
+    metadata   = { name = "proxmox-discard" }
+    driverName = "csi.proxmox.sinextra.dev"
+    parameters = { discard = "on" }
   }
 }
