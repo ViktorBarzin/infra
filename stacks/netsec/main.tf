@@ -694,10 +694,11 @@ resource "kubernetes_deployment" "agh_pull" {
           }
         }
         # netsec-alerts (see the ConfigMap above), every 15 minutes start to
-        # start. alerts.sql looks back 20 minutes, so a run that spends its
-        # 230 s of ClickHouse retries still loses no hit. A failed run is
-        # logged and the loop goes on; NetsecAlertsStale fires when no run has
-        # succeeded for 45 minutes.
+        # start. alerts.sql looks back 25 minutes, so a run that spends its
+        # 230 s of ClickHouse retries still loses no hit, though rows reach
+        # ClickHouse up to 5 minutes after the event (Vector batches). A
+        # failed run is logged and the loop goes on; NetsecAlertsStale fires
+        # when no run has succeeded for 45 minutes.
         container {
           name  = "alerts"
           image = "curlimages/curl:8.24.0"

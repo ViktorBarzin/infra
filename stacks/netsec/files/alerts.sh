@@ -2,7 +2,8 @@
 # netsec-alerts (stacks/netsec CronJob): every 15 minutes, posts Suricata malware
 # and C2 alerts that involve one of our hosts to Alertmanager (lane=security,
 # so Slack #alerts). The query (alerts.sql) builds the payload; Alertmanager
-# dedupes by labels and resolves each alert 20 minutes after its last hit.
+# dedupes by labels and resolves each alert 20 minutes after the last run that
+# saw a hit.
 set -eu
 # The query is read-only, so it retries: ClickHouse runs as one Recreate
 # replica, and a config change or node drain takes it away for about two
@@ -15,7 +16,7 @@ payload=$(curl -fsS --max-time 30 \
   --data-binary @/etc/netsec-alerts/alerts.sql \
   "http://clickhouse.claude-sessions.svc.cluster.local:8123/?default_format=TSVRaw")
 if [ "$payload" = "[]" ]; then
-  echo "netsec-alerts: no home-host malware alerts in the last 20 min"
+  echo "netsec-alerts: no home-host malware alerts in the last 25 min"
   exit 0
 fi
 curl -fsS --max-time 30 -H 'Content-Type: application/json' --data-binary "$payload" \

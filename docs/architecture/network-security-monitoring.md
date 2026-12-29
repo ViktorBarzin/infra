@@ -56,6 +56,16 @@ the plan's 14 and 30 days. Measured that day from `system.parts`: `eve` about
 had 470 GB free. TTLs were changed live with `ALTER TABLE ... MODIFY TTL`
 and copied into `schema.sql`.
 
+**`eve` parts stay Compact below 128 MiB.** A Wide part stores each JSON path
+of `payload` in files of its own, about 2,000 files for EVE's ~120 paths,
+while a Compact part has 6-9. With ClickHouse's default
+`min_bytes_for_wide_part` of 10 MiB every merge of the day's newest parts
+wrote a new Wide part, and `eve` made most of the files this ClickHouse
+created. `eve` has `min_bytes_for_wide_part = 134217728` (128 MiB
+uncompressed, about 3 hours of EVE), so only the day's large parts are Wide.
+Reading one path from a Compact part takes more small reads, which matters
+only for scans over many days; the `*_hourly` rollups answer those.
+
 **Rollups, kept forever.** Viktor wants traffic patterns available
 indefinitely (2026-11-11). Full rows stay 365 days; ten `*_hourly`
 SummingMergeTree tables with no TTL keep the counts per hour and key (pairs
@@ -121,12 +131,17 @@ and unit tests in `stacks/netsec/files/vector.yaml`. Sources:
   Vectors. Each sets `netsec_kind`; `flow` routes to `netsec.flows`.
 
 Sinks are memory-buffered (a disk buffer stalled on 0.61.0 in rybbit,
-2026-11-09) and flush once a minute (`batch.timeout_secs: 60`). Each flush is
-one part in a raw table and one in its rollup, and ClickHouse merges small
-parts again soon after, so the flush interval sets most of the PVC's writes:
-at 10 s it wrote 75-95 GB a day for under 1 GB inserted. Rows therefore reach
-ClickHouse up to a minute late, and a Vector crash loses up to a minute held
-in memory; a normal shutdown flushes first. Each sink sends at most 2
+2026-11-09) and flush once every 5 minutes (`batch.timeout_secs: 300`; Viktor
+accepted the delay on 2026-12-29). Each flush is one part in a raw table and
+one in each rollup, and ClickHouse merges small parts again soon after, so the
+flush interval sets most of the PVC's writes: at 10 s it wrote 75-95 GB a day
+for under 1 GB inserted, and at 60 s it still created about 15,000 files an
+hour on the R730's SAS disk. `max_events` and `max_bytes` sit above the 99th
+percentile of 5 minutes of each sink, so batches are cut by time and only a
+burst is cut by size. Rows therefore reach ClickHouse up to 5 minutes late,
+and a Vector crash loses up to 5 minutes held in memory; a normal shutdown
+flushes first. `netsec-alerts` looks back 25 minutes to cover the delay, and
+the `Netsec*Stale` alerts look back 30 minutes or more. Each sink sends at most 2
 requests at a time (`request.concurrency: 2`): with adaptive concurrency a
 refused sink kept 6-10 batches in retry, and on 2026-12-16, with the
 `netsec_writer` quota used up by a DNS flood, that took the pod past its
@@ -280,7 +295,7 @@ flowchart TD
   The ban profiles send nothing since 2026-11-11: bans are enforced silently and
   reviewed with `cscli alerts list` and `cscli decisions list` on the LAPI.
 - **`netsec-alerts`** (`stacks/netsec`, `files/alerts.sql`, test
-  `files/alerts_test.sh`): every 15 minutes (a loop in the `alerts` container
+  `files/alerts_test.sh`): every 15 minutes, looking back 25 minutes (a loop in the `alerts` container
   of Deployment `netsec-agh` since 2026-12-27, a CronJob before; heartbeat
   `netsec_alerts_last_success_timestamp`, alert `NetsecAlertsStale` after
   45 minutes without a successful run), malware and C2 alerts that involve one
