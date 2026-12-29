@@ -3,6 +3,7 @@
 Fakes stand in for AIOStreams, Real-Debrid, qBittorrent and Cinemeta, so no
 test touches the network. Run: cd stacks/stremio/files && python3 -m unittest test_saves
 """
+import collections
 import http.client
 import io
 import json
@@ -624,15 +625,43 @@ class PickTests(unittest.TestCase):
         uncached["name"] = "🕵️ [RD⏳] Comet 1080p"
         unknown = p2p("u", "1080p", 0, HASH_B, "Inception.2010.1080p.mkv")
         external = {"name": "x", "externalUrl": "https://x", "behaviorHints": {"videoSize": 5}}
-        self.assertEqual(saves.candidates([uncached, unknown, external], "Inception", INCEPTION), [])
+        self.assertEqual(saves.candidates([uncached, unknown, external], ["Inception"], INCEPTION), [])
 
     def test_files_named_after_another_title_or_episode_are_left_out(self):
         moreau = cached("720p", self.GB, "https://x/m", "The Island of Dr. Moreau (1996) 720p.mkv")
         right = cached("720p", self.GB, "https://x/r", "Inception.2010.720p.mkv")
-        self.assertEqual(saves.candidates([moreau, right], "Inception", INCEPTION), [right])
+        self.assertEqual(saves.candidates([moreau, right], ["Inception"], INCEPTION), [right])
         e2 = p2p("e", "1080p", self.GB, HASH_A, "Undercover 2011 s06e02 1080p.mp4")
         e3 = p2p("e", "1080p", self.GB, HASH_B, "Undercover 2011 s06e03 1080p.mp4")
-        self.assertEqual(saves.candidates([e2, e3], "Undercover", f"{UNDERCOVER}:6:3"), [e3])
+        self.assertEqual(saves.candidates([e2, e3], ["Undercover"], f"{UNDERCOVER}:6:3"), [e3])
+
+    def test_pick_title_names_the_bulgarian_name_in_latin_letters_counts(self):
+        names = saves.title_names("Ivan and Alexandra", "1952: Иван и Александра")
+        latin = p2p("l", "1080p", self.GB, HASH_A, "1952.Ivan.i.Aleksandra.2023.1080p.WEB-DL.mkv")
+        cyrillic = p2p("c", "1080p", self.GB, HASH_B, "1952 Иван и Александра 2023 1080p.mkv")
+        english = cached("1080p", self.GB, "https://x/e", "Ivan.and.Alexandra.2023.1080p.mkv")
+        other = cached("1080p", self.GB, "https://x/o", "The.Island.of.Dr.Moreau.1996.1080p.mkv")
+        self.assertEqual(saves.candidates([latin, cyrillic, english, other], names, "tt0000001"), [latin, cyrillic, english])
+
+    def test_pick_title_names_transliterate_with_the_streamlined_system(self):
+        self.assertEqual(saves.latin("Щастие Юлия Жоро Цеца Чичо Шопи Хъш Йоан Ябълка Синьо"),
+                         "Shtastie Yuliya Zhoro Tsetsa Chicho Shopi Hash Yoan Yabalka Sinyo")
+        self.assertEqual(saves.title_names("Inception", None), ["Inception"])
+        self.assertEqual(saves.title_names("Inception", "Inception"), ["Inception"])
+
+    def test_pick_skip_dead_a_torrent_with_0_seeders_is_left_out_and_an_unknown_count_stays(self):
+        dead = p2p("d", "1080p", 5 * self.GB, HASH_A, "Inception.2010.1080p.d.mkv")
+        dead["description"] = dead["description"].replace("👥 12", "👥 0")
+        unknown = p2p("u", "1080p", self.GB, HASH_B, "Inception.2010.1080p.u.mkv")
+        unknown["description"] = "no count"
+        prowlarr_dead = {"infoHash": "d" * 40, "seeders": 0, "torrent": "http://p/1",
+                         "behaviorHints": {"filename": "Inception.2010.1080p.p.mkv", "videoSize": 3 * self.GB}}
+        self.assertIsNone(saves.seeders_of(unknown))
+        dropped = collections.Counter()
+        pool = saves.candidates([dead, unknown, prowlarr_dead], ["Inception"], INCEPTION, dropped=dropped)
+        self.assertEqual(pool, [unknown])
+        self.assertEqual(dropped["0 seeders"], 2)
+        self.assertIs(saves.choose(pool, "original"), unknown)
 
     def test_emo_gets_bulgarian_audio_first_even_at_a_lower_resolution(self):
         english = cached("1080p", 4 * self.GB, "https://x/en", "Shrek.2.2004.1080p.mkv", audio="English")
@@ -842,6 +871,35 @@ class SaveFlowTests(Base):
         self.assertTrue(remove.endswith(f"/a/viktor/remove/{vid}"))
         self.assertEqual(self.tap("viktor", remove), ("clip", "removed"))
         self.assertEqual(self.labels("viktor", "series", vid), ["Save this episode", "Save the season from here"])
+
+
+class TitleNamesTests(Base):
+    IVAN = "tt0000001"
+
+    def setUp(self):
+        super().setUp()
+        self.web.metas[("movie", self.IVAN)] = {"name": "Ivan and Alexandra", "year": 2023}
+        self.web.bg_metas[("movie", self.IVAN)] = {"name": "1952: Иван и Александра"}
+
+    def test_pick_title_names_a_file_named_in_latin_letters_is_saved(self):
+        name = "1952.Ivan.i.Aleksandra.2023.1080p.WEB-DL.mkv"
+        self.web.aio.streams[(None, self.IVAN)] = [p2p("i", "1080p", 1000, HASH_A, name)]
+        self.web.rd.files[HASH_A] = [(name, 1000)]
+        self.saves.put_save("viktor", self.IVAN, self.now)
+        self.saves.run_cycle()
+        self.assertEqual({c["release"] for c in self.saves.q("SELECT * FROM copies")}, {name})
+
+    def test_why_nothing_a_try_that_places_nothing_says_why_in_one_line(self):
+        other = p2p("o", "1080p", 1000, HASH_A, "The.Island.of.Dr.Moreau.1996.1080p.mkv")
+        empty = p2p("e", "1080p", 0, HASH_B, "1952.Ivan.i.Aleksandra.2023.1080p.mkv")
+        dead = p2p("d", "1080p", 1000, HASH_C, "1952.Ivan.i.Aleksandra.2023.720p.mkv")
+        dead["description"] = dead["description"].replace("👥 12", "👥 0")
+        self.web.aio.streams[(None, self.IVAN)] = [other, empty, dead]
+        self.saves.put_save("viktor", self.IVAN, self.now)
+        self.saves.run_cycle()
+        self.assertEqual([line for line in self.logs if line.startswith("no copy")],
+                         [f"no copy of {self.IVAN} for viktor yet: 3 rows; dropped: title 1, size 1, 0 seeders 1"])
+        self.assertEqual(self.saves.q("SELECT * FROM copies"), [])
 
 
 class FollowTests(Base):
