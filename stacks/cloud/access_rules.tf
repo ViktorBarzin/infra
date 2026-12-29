@@ -342,12 +342,20 @@ locals {
     "resource-governance/custom-limitrange" = ["true"]
   }
 
+  # Labels the reconciler may set, each only to one of these values. A
+  # Project's Cold-start group (ADR-0068, infra#374): Projects are held and
+  # released with the nice-to-have group; their pods' priority class stays
+  # guest, which Kyverno picks by the p-* name.
+  cloud_namespace_pinned_labels = {
+    "restart-group" = ["3-nice-to-have"]
+  }
+
   # The only label keys the reconciler may set on a namespace. A key someone
   # else already set (Kyverno, an admin) may stay as it is. Anything else is
   # refused: labels select NetworkPolicies and Kyverno policies, for example
   # chrome-service.viktorbarzin.me/client=true opens Chrome DevTools (port
   # 9222).
-  cloud_namespace_label_keys = concat(keys(local.cloud_namespace_required_labels), [
+  cloud_namespace_label_keys = concat(keys(local.cloud_namespace_required_labels), keys(local.cloud_namespace_pinned_labels), [
     "kubernetes.io/metadata.name",
     "pod-security.kubernetes.io/warn",
     "pod-security.kubernetes.io/audit",
@@ -1983,6 +1991,11 @@ locals {
           {
             expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_required_labels : "'${k}' in variables.nsLabels && variables.nsLabels['${k}'] in ${jsonencode(v)}"])})"
             message    = "cloud-reconciler namespaces must carry ${join(", ", [for k, v in local.cloud_namespace_required_labels : "${k}=${join(" or ", v)}"])}"
+            reason     = "Forbidden"
+          },
+          {
+            expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_pinned_labels : "(!('${k}' in variables.nsLabels) || variables.nsLabels['${k}'] in ${jsonencode(v)})"])})"
+            message    = "cloud-reconciler namespaces may carry only ${join(", ", [for k, v in local.cloud_namespace_pinned_labels : "${k}=${join(" or ", v)}"])}"
             reason     = "Forbidden"
           },
           {
