@@ -683,16 +683,18 @@ class QBittorrent:
             raise ServiceError(f"qBittorrent {path} answered {status}")
         return json.loads(body)
 
-    def _post(self, path: str, form: dict[str, str]) -> tuple[int, bytes]:
+    def _post(self, path: str, form: dict[str, str], ok: tuple[int, ...] = (200, 409)) -> tuple[int, bytes]:
         status, body = self.fetch("POST", f"{self.base}/{path}", form=form, timeout=30)
-        if status not in (200, 409):
+        if status not in ok:
             raise ServiceError(f"qBittorrent {path} answered {status}")
         return status, body
 
     def add(self, source: str, imdb: str) -> None:
         """source: a magnet, or a .torrent URL qBittorrent fetches itself."""
         # qBittorrent creates the folder itself; one we created as root would break it.
-        status, body = self._post("torrents/add", {"urls": source, "category": QB_CATEGORY, "savepath": f"{QB_ROOT}/{imdb}"})
+        # qBittorrent 5.2+ answers 202 while it still fetches a .torrent URL (a Prowlarr source's).
+        status, body = self._post("torrents/add", {"urls": source, "category": QB_CATEGORY, "savepath": f"{QB_ROOT}/{imdb}"},
+                                  ok=(200, 202, 409))
         if status == 200 and body.strip() == b"Fails.":
             raise ServiceError("qBittorrent refused the torrent")
 
@@ -734,6 +736,13 @@ class QBittorrent:
             self._post("torrents/toggleSequentialDownload", {"hashes": str(torrent["hash"])})
         if not torrent.get("f_l_piece_prio"):
             self._post("torrents/toggleFirstLastPiecePrio", {"hashes": str(torrent["hash"])})
+
+    def ends_first_again(self, qid: str) -> None:
+        """qBittorrent drops the first and last pieces' boost when file priorities
+        change, while f_l_piece_prio still reads true: switch it off and on again.
+        Call it only after in_order, which leaves the setting on."""
+        for _ in range(2):
+            self._post("torrents/toggleFirstLastPiecePrio", {"hashes": qid})
 
     def piece_size(self, qid: str) -> int:
         props = self._get("torrents/properties", {"hash": qid})
@@ -1796,6 +1805,9 @@ class Saves:
                 self.qb.priority(qid, off, 0)
             if on:
                 self.qb.priority(qid, on, 1)
+            if off or on:
+                # Else the file's end, where Matroska keeps its index, comes last.
+                self.qb.ends_first_again(qid)
         if copy["stream_idx"] is None and len(files) == 1:
             # A one-file torrent has no padding files: both file lists agree on index 0.
             self.x("UPDATE copies SET stream_idx=0 WHERE id=?", (copy["id"],))
@@ -1890,6 +1902,8 @@ class Saves:
             ids = [int(f["index"]) for f in files if f["name"] == copy["path"]]
             if ids:
                 self.qb.priority(str(torrent["hash"]), ids, 0)
+                if torrent.get("f_l_piece_prio"):
+                    self.qb.ends_first_again(str(torrent["hash"]))
         else:
             self.qb.delete(str(torrent["hash"]))
         for account in self.savers_of(copy["id"]):
