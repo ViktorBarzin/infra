@@ -1,5 +1,17 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Versions the Woodpecker rails reverted. One packageRule per (package, version); the rails append to packageRules in the revert commit. Remove an entry to let Renovate retry that version.",
-  "packageRules": []
+  "packageRules": [
+    {
+      "description": "rails revert 2026-12-29 pipeline #9202: stack traefik failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: no plugin load or fatal errors in the last 15m) (commit a8494d14)",
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "traefik"
+      ],
+      "matchNewValue": "43.4.0",
+      "enabled": false
+    }
+  ]
 }
