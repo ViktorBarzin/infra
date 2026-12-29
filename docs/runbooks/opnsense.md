@@ -47,7 +47,7 @@ Since 2026-12-16 OPNsense is off the home LAN. Its WAN `vtnet0` holds `172.31.25
 
 Home hosts reach the VLANs with their own address, through the Flint both ways, so the WAN rules filter them by source. tailscaled forwards subnet-route and exit-node traffic in user space, so that traffic leaves from OPNsense's own address and needs no NAT rule.
 
-OPNsense refuses to delete a gateway a static route still uses, so the playbook imports `gateways.yml` twice: before the routes it adds and updates, after them it prunes. `configctl` exits 0 when configd refuses an action ("Action not allowed or missing"); scripts that call it must read the output. `configctl interface reconfigure` with no interface name reconfigures WAN.
+OPNsense refuses to delete an item another item still uses, so the playbook deletes unlisted items only after it has rewritten the items that point at them. It imports `gateways.yml` twice (add and update before the static routes, delete after them), and `aliases.yml` and `vips.yml` twice (add and update before filter and NAT, delete after NAT). Kea deletes unlisted subnets after the reservations, HAProxy deletes its leftovers after the frontends (`docs/runbooks/mailserver-opnsense-haproxy.md`). WireGuard needs no second pass: deleting a peer removes it from its instance. Check mode never deletes, so `--check` cannot show such a refusal. `configctl` exits 0 when configd refuses an action ("Action not allowed or missing"); scripts that call it must read the output. `configctl interface reconfigure` with no interface name reconfigures WAN.
 
 ## Suricata tuning
 

@@ -40,7 +40,6 @@
              'description': 'DHCP on ' ~ i.interface}) -%}
       {%- endfor -%}
       {{ out }}
-    prune: true
   register: opn_kea_subnets
 
 - name: Kea reservations
@@ -65,6 +64,24 @@
     prune: true
   register: opn_kea_reservations
 
+# After the reservations: OPNsense refuses to delete a subnet a reservation
+# still points to, and a new reservation can need a new subnet, so the subnet
+# task above deletes nothing and this pass deletes the unlisted subnets.
+- name: Kea subnets no longer listed
+  opnsense_mvc:
+    controller: kea/dhcpv4
+    item: subnet
+    item_root: subnet4
+    match_key: subnet
+    items: >-
+      {%- set out = [] -%}
+      {%- for k in opn_kea_subnets.uuids -%}
+      {%-   set _ = out.append({'subnet': k}) -%}
+      {%- endfor -%}
+      {{ out }}
+    prune: true
+  register: opn_kea_subnet_leftovers
+
 - name: Reconfigure Kea (production only)
   ansible.builtin.uri:
     url: "{{ opn_api_url }}/kea/service/reconfigure"
@@ -74,7 +91,8 @@
   register: opn_kea_reconfigure
   when: >-
     opn_dhcp_on and not ansible_check_mode and
-    (opn_kea_general is changed or opn_kea_subnets is changed or opn_kea_reservations is changed)
+    (opn_kea_general is changed or opn_kea_subnets is changed or opn_kea_reservations is changed or
+     opn_kea_subnet_leftovers is changed)
 
 # The reconfigure stops Kea and starts it again. On 2026-12-15 (OPNsense
 # 26.7.8, Kea 3.0.4) it stopped Kea and never started it; kea-dhcp4 -t passed

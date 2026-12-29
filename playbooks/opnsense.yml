@@ -139,9 +139,20 @@
     - name: NAT
       ansible.builtin.import_tasks: tasks/opnsense/nat.yml
       tags: [nat]
+    # After filter and NAT, so no rule still uses what these delete.
+    - name: Aliases no longer listed
+      ansible.builtin.import_tasks: tasks/opnsense/aliases.yml
+      vars:
+        opn_alias_prune: true
+      tags: [aliases, filter, nat]
+    - name: Virtual IPs no longer listed
+      ansible.builtin.import_tasks: tasks/opnsense/vips.yml
+      vars:
+        opn_vip_prune: true
+      tags: [vips, nat]
     - name: Safety checks after NAT
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
-      tags: [nat]
+      tags: [nat, aliases, vips]
 
     # After gateways, routes, filter and NAT: the WAN address moves last, so
     # the gateway and rules for the new address are in place when it does.
