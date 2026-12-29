@@ -87,6 +87,7 @@ locals {
     "619" = "basket"                   # ViktorBarzin/basket (lands with stacks/basket: the RoleBinding needs the namespace)
     "620" = "jobs"                     # ViktorBarzin/jobs (lands after stacks/jobs: the RoleBinding needs the namespace)
     "622" = "chess-coach"              # ViktorBarzin/chess-coach (lands with stacks/chess-coach: the RoleBinding needs the namespace)
+    "584" = "chesscom-streak"          # ViktorBarzin/chesscom-streak (a CronJob only; its deploy sets the CronJob image)
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
   # Accounts whose namespace is gone but whose name a binding elsewhere still
@@ -96,6 +97,17 @@ locals {
   # stacks/real-estate-crawler/wrongmove-deploy.tf. These get the account and
   # no woodpecker-ci-deploy RoleBinding.
   ci_deploy_unbound = toset(["realestate-crawler"])
+
+  # CronJobs in another stack's namespace that run an app's image. The app's
+  # deploy sets the new tag on them as on its own CronJobs, so they run a
+  # pinned image (Kyverno gives it IfNotPresent) instead of :latest pulled at
+  # every start. The account may read and patch only these CronJobs there.
+  # Key: "<account namespace>/<namespace>".
+  ci_deploy_foreign_cronjobs = {
+    "claude-agent/ci-pipeline-health" = ["ci-pipeline-health"]
+    "claude-agent/k8s-upgrade"        = ["k8s-version-check", "k8s-upgrade-nightly-report"]
+    "broker-sync/wealthfolio"         = ["wealthfolio-sync"]
+  }
 
   ci_repo_accounts = merge(
     { for id, ns in local.ci_deploy_repos : id => "ci-deploy-${ns}" },
@@ -147,7 +159,9 @@ resource "kubernetes_service_account" "ci_deploy" {
 
 # What the deploy pipelines run, counted on 2026-11-15: `set image` (44),
 # `rollout status` (35), `get deployment`, and broker-sync's smoke Job
-# (create, wait, logs, delete).
+# (create, wait, logs, delete). Since 2026-12-29 a deploy also sets the new
+# tag on the CronJobs that run the app image (`set image cronjob/...`: get,
+# then patch), so they stop pulling :latest at every start.
 resource "kubernetes_cluster_role" "ci_deployer" {
   metadata {
     name = "woodpecker-ci-deployer"
@@ -175,7 +189,7 @@ resource "kubernetes_cluster_role" "ci_deployer" {
   rule {
     api_groups = ["batch"]
     resources  = ["cronjobs"]
-    verbs      = ["get"]
+    verbs      = ["get", "patch"]
   }
 }
 
@@ -193,6 +207,38 @@ resource "kubernetes_role_binding" "ci_deploy" {
   role_ref {
     kind      = "ClusterRole"
     name      = kubernetes_cluster_role.ci_deployer.metadata[0].name
+    api_group = "rbac.authorization.k8s.io"
+  }
+}
+
+resource "kubernetes_role" "ci_deploy_foreign_cronjobs" {
+  for_each = local.ci_deploy_foreign_cronjobs
+  metadata {
+    name      = "woodpecker-ci-deploy-${split("/", each.key)[0]}-cronjobs"
+    namespace = split("/", each.key)[1]
+  }
+  rule {
+    api_groups     = ["batch"]
+    resources      = ["cronjobs"]
+    resource_names = each.value
+    verbs          = ["get", "patch"]
+  }
+}
+
+resource "kubernetes_role_binding" "ci_deploy_foreign_cronjobs" {
+  for_each = local.ci_deploy_foreign_cronjobs
+  metadata {
+    name      = "woodpecker-ci-deploy-${split("/", each.key)[0]}-cronjobs"
+    namespace = split("/", each.key)[1]
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.ci_deploy[split("/", each.key)[0]].metadata[0].name
+    namespace = kubernetes_namespace.woodpecker.metadata[0].name
+  }
+  role_ref {
+    kind      = "Role"
+    name      = kubernetes_role.ci_deploy_foreign_cronjobs[each.key].metadata[0].name
     api_group = "rbac.authorization.k8s.io"
   }
 }

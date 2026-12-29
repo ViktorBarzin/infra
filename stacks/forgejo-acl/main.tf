@@ -216,3 +216,15 @@ resource "forgejo_collaborator" "gha_runner_ci_route_bot" {
   user          = "ci-route-bot"
   permission    = "write"
 }
+
+# renovate-bot moves the digest pin of ghcr.io/viktorbarzin/gha-runner in
+# .woodpecker/gha-runner.yml when infra's build pushes a new :latest (the
+# renovate-apps job, stacks/renovate/files/config-apps.js, and renovate.json
+# in the repo). It lands each bump on master like in every app repo, so it
+# needs Write. A push to master starts no pipeline there (event: manual only),
+# and renovate-bot already has Write on viktor/infra.
+resource "forgejo_collaborator" "gha_runner_renovate_bot" {
+  repository_id = data.forgejo_repository.gha_runner.id
+  user          = "renovate-bot"
+  permission    = "write"
+}

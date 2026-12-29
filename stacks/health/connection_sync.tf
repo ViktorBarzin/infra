@@ -42,10 +42,11 @@ resource "kubernetes_cron_job_v1" "connection_sync" {
               name = "ghcr-credentials"
             }
             container {
-              name              = "connection-sync"
-              image             = "ghcr.io/viktorbarzin/health:latest"
-              image_pull_policy = "Always"
-              command           = ["python", "-m", "app.services.connection_sync_cli"]
+              name = "connection-sync"
+              # Terraform creates it with :latest; each health deploy sets
+              # the build's tag (CI_SETS_IMAGE below).
+              image   = "ghcr.io/viktorbarzin/health:latest"
+              command = ["python", "-m", "app.services.connection_sync_cli"]
               env {
                 name = "DATABASE_URL"
                 value_from {
@@ -81,7 +82,9 @@ resource "kubernetes_cron_job_v1" "connection_sync" {
   }
   depends_on = [kubernetes_manifest.external_secret_kv]
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: health .woodpecker/deploy.yml
+    ]
   }
 }

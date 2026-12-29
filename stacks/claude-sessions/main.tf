@@ -28,6 +28,8 @@
 # Schema: files/schema.sql, run once by the image's initdb on an empty volume.
 # Later schema changes are applied by hand as the default user and copied into
 # schema.sql in the same commit (docs/runbooks/restore-claude-sessions.md).
+# Its ConfigMap, clickhouse-schema, is outside Reloader, so landing such a
+# commit does not restart the server.
 
 variable "tls_secret_name" {
   type      = string
@@ -230,6 +232,24 @@ resource "kubernetes_config_map" "clickhouse" {
   data = {
     "config.xml" = file("${path.module}/files/config.xml")
     "users.xml"  = file("${path.module}/files/users.xml")
+  }
+}
+
+# schema.sql is read only by the image's initdb, on an empty volume, so a
+# change to it must not restart ClickHouse. Until 2026-12-29 it sat in
+# clickhouse-config, and Reloader (auto on the Deployment) restarted the
+# server for every schema edit, about once a day: each restart cut ingest
+# and Langfuse for 2 minutes and read about 100k blocks from the SAS disk
+# while the server loaded its parts (14:35-14:39 UTC on 2026-12-29).
+resource "kubernetes_config_map" "schema" {
+  metadata {
+    name      = "clickhouse-schema"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+    annotations = {
+      "reloader.stakater.com/ignore" = "true"
+    }
+  }
+  data = {
     "schema.sql" = file("${path.module}/files/schema.sql")
   }
 }
@@ -432,7 +452,7 @@ resource "kubernetes_deployment" "clickhouse" {
             sub_path   = "users.xml"
           }
           volume_mount {
-            name       = "config"
+            name       = "schema"
             mount_path = "/docker-entrypoint-initdb.d/schema.sql"
             sub_path   = "schema.sql"
           }
@@ -463,6 +483,12 @@ resource "kubernetes_deployment" "clickhouse" {
           name = "config"
           config_map {
             name = kubernetes_config_map.clickhouse.metadata[0].name
+          }
+        }
+        volume {
+          name = "schema"
+          config_map {
+            name = kubernetes_config_map.schema.metadata[0].name
           }
         }
         volume {

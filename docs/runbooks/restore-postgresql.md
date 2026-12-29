@@ -30,8 +30,9 @@ What exists:
   `pg-cluster-v18`). `base/` holds the base backups, `wals/` every WAL
   segment, zstd-compressed.
 - Base backups: Wednesday 13:00 UTC (ScheduledBackup
-  `pg-cluster-v18-weekly`), plus one after each failover (CronJob
-  `pg-wal-timeline-backup`). List them with `kubectl -n dbaas get backups`.
+  `pg-cluster-v18-weekly`). List them with `kubectl -n dbaas get backups`.
+  Older Backups named `pg-cluster-v18-tl<N>-*` came from the CronJob
+  `pg-wal-timeline-backup`, removed on 2026-12-29 (see below).
 - The primary archives a segment at least every 5 minutes
   (`archive_timeout`), so a restore loses at most the last 5 minutes.
 - Retention 14 days: the plugin deletes a base and its WAL once a newer base
@@ -45,6 +46,28 @@ A recovery never touches the running cluster: it bootstraps a new Cluster from
 a base backup and replays WAL up to the target time. Pick the target in UTC.
 It must be later than the end of some base backup
 (`kubectl -n dbaas get backup <name> -o jsonpath='{.status.stoppedAt}'`).
+
+A restore crosses failovers and switchovers. Each one starts a new timeline,
+and the primary archives the new timeline's `.history` file
+(`wals/000000NN.history.zst`), so a restore from the Wednesday base replays
+the WAL of every timeline up to the target. CNPG picks the newest base that
+ended before the target, and the default target timeline is `latest`. This
+was tested on 2026-12-29 with a scratch cluster on the same operator and
+plugin: from a timeline-1 base it replayed two switchovers and a failover to
+timeline 4 and kept every row. The cost is replay time: a target late in the
+week replays up to 7 days of WAL, 600 to 900 segments a day in late
+December, fetched one at a time.
+
+The crossing needs every segment of the old timeline in the archive. A
+switchover archives them before the old primary stops. After a failover, the
+former primary archives its leftover WAL before it rejoins (its log says
+`Detected ready WAL files in a former primary`, and it waits there while
+archiving fails). Do not delete a former primary's PVC while it waits.
+If a primary is lost with its volume while archiving lagged, its last
+segments never reach the archive. A restore past that point then stops with
+`recovery ended before configured recovery target was reached`. Earlier
+points still restore. Take a base by hand (a `Backup`, below) so that points
+after it restore too.
 
 ### Restore one database, or look at old data
 

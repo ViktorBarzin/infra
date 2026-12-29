@@ -49,8 +49,16 @@ image deployment/<app> …` in-cluster as the repo's own ServiceAccount
 `woodpecker-ci.org/repo-id` label; map in `stacks/woodpecker/repo-accounts.tf`,
 no kubeconfig). **A new deploying repo must be added to `ci_deploy_repos`**, or
 its step runs as `default`, which has no rights. Deployment image is `ignore_changes` (`# CI_SETS_IMAGE`) so the SHA
-sticks vs `terragrunt apply`; CronJobs track `:latest` + `imagePullPolicy:
-Always`. (Keel was a redundant net here until it was retired on
+sticks vs `terragrunt apply`. The same deploy sets the new tag on every CronJob
+that runs the image (`kubectl set image cronjob/<name> ...`, after the
+Deployments roll out), and the CronJob image is `CI_SETS_IMAGE` too, so it
+runs a pinned image that Kyverno gives `IfNotPresent` and each node pulls once.
+Before 2026-12-29 CronJobs tracked `:latest` + `imagePullPolicy: Always` and
+pulled at every start. A CronJob in another stack's namespace that runs an
+app image (`ci-pipeline-health`, `k8s-upgrade`, `wealthfolio`) gets a Role
+for that app's account in `ci_deploy_foreign_cronjobs`
+(`stacks/woodpecker/repo-accounts.tf`). `offinfra-onboard --cronjob
+"<cronjob>=<container>"` renders the CronJob line. (Keel was a redundant net here until it was retired on
 2026-10-11.) Apps without a Woodpecker repo of their own (the infra-built
 k8s-portal, excalidraw and pages-publish, plus trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
 on Woodpecker repo 1 instead, with `PIPELINE=first-party-deploy`, `APP` and

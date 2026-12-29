@@ -416,14 +416,14 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
 
 # Office hosts (specs/012-office-hosts): docs.viktorbarzin.me and
 # sheets.viktorbarzin.me are two more names for this same Nextcloud. The bare
-# name and /home open the Nextcloud Office list of that kind, as
-# docs.google.com does; /new opens a blank file in Euro-Office, as docs.new
+# name and /home open the person's Documents folder in Files, the list
+# docs.google.com shows, with Files' menu per file; /new opens a blank file in Euro-Office, as docs.new
 # does; every other path is plain Nextcloud on that host. nextcloud.viktorbarzin.me keeps module.ingress unchanged, since
 # sync apps, calendars and contacts use it.
 locals {
   office_hosts = {
-    docs   = { kind = "docx", list = "documents" }
-    sheets = { kind = "xlsx", list = "spreadsheets" }
+    docs   = { kind = "docx" }
+    sheets = { kind = "xlsx" }
   }
   # The Authentik application slug and OAuth2 client id, both "nextcloud".
   # authentik.tf and the start hook (through the env) read them from here.
@@ -520,9 +520,10 @@ resource "kubernetes_manifest" "office_new" {
   }
 }
 
-# The bare host and /home open the Nextcloud Office list of that kind of file.
-# Nextcloud's own logo links to "/", so on an office host it leads back to
-# the list.
+# The bare host and /home open the Documents folder in Files, where /new puts
+# files, with Files' per-file menu (rename, move, delete, share). The Office
+# app's list has no such menu. Nextcloud's own logo links to "/", so on an
+# office host it leads back to the folder.
 resource "kubernetes_manifest" "office_home" {
   for_each = local.office_hosts
   manifest = {
@@ -535,7 +536,7 @@ resource "kubernetes_manifest" "office_home" {
     spec = {
       redirectRegex = {
         regex       = "^https?://${each.key}\\.viktorbarzin\\.me/(home/?)?$"
-        replacement = "https://${each.key}.viktorbarzin.me/apps/office/${each.value.list}"
+        replacement = "https://${each.key}.viktorbarzin.me/apps/files/files?dir=/Documents"
         permanent   = false
       }
     }

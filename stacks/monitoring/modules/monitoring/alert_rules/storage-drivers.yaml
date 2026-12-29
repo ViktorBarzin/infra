@@ -38,17 +38,39 @@ groups:
       # CronJob proxmox-csi/csi-ghost-reconcile, 17 */6 * * *) detaches a
       # scsi disk Proxmox kept after a failed detach, which the scheduler
       # cannot see. It pushes csi_ghost_reconcile_last_run at the end of each
-      # run. 13 h is two missed runs plus an hour; absent() covers a
-      # Pushgateway that lost it. Cluster-health check #47 finds a ghost on
-      # demand.
+      # run, and csi_leftover_volumes_last_check after its leftover-volume
+      # pass (since 2026-12-29), which can fail on its own. 13 h is two
+      # missed runs plus an hour; absent() covers a Pushgateway that lost
+      # them. Cluster-health check #47 finds a ghost on demand.
       - alert: CsiGhostReconcileStale
-        expr: (time() - csi_ghost_reconcile_last_run) > 46800 or absent(csi_ghost_reconcile_last_run)
+        expr: |
+          (time() - csi_ghost_reconcile_last_run) > 46800 or absent(csi_ghost_reconcile_last_run)
+          or
+          (time() - csi_leftover_volumes_last_check) > 46800 or absent(csi_leftover_volumes_last_check)
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "The Proxmox CSI ghost-disk reconcile has not reported for 13 h, so a ghost disk can pile up unseen"
-          description: "kubectl -n proxmox-csi get jobs | grep ghost; kubectl -n proxmox-csi logs job/<latest>. It needs the PVE API token from the ExternalSecret in proxmox-csi and the Pushgateway. Start one now: kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md"
+          summary: "The Proxmox CSI reconcile has not reported for 13 h, so a ghost disk or a leftover volume can pile up unseen"
+          description: "job=csi-ghost-reconcile is the ghost pass, job=csi-leftover-volumes the leftover-volume pass. kubectl -n proxmox-csi get jobs | grep ghost; kubectl -n proxmox-csi logs job/<latest>. It needs the PVE API token from the ExternalSecret in proxmox-csi (Datastore.Audit for the leftover pass), PV list rights and the Pushgateway. Start one now: kubectl -n proxmox-csi create job --from=cronjob/csi-ghost-reconcile ghost-now. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md"
+      # Leftover volumes (2026-12-29, Viktor: "Yes, alert on leftovers";
+      # alert only, nothing deletes). The Proxmox CSI StorageClasses keep a
+      # deleted PV's volume (reclaimPolicy Retain, on purpose), and
+      # lvm-pvc-snapshot on the host keeps snapshotting it every day. The
+      # reconcile above pushes csi_leftover_volume{storage, volume} = 1 for
+      # each vm-9999-pvc-* volume (snapshots left out) that no PV names,
+      # and the count csi_leftover_volumes. 7 days, so a PV that is being
+      # recreated or restored does not fire; info, because a leftover costs
+      # disk space and snapshot time, nothing breaks. Four had sat for six
+      # months when they were found by hand on 2026-12-29.
+      - alert: CsiLeftoverVolume
+        expr: csi_leftover_volume == 1
+        for: 7d
+        labels:
+          severity: info
+        annotations:
+          summary: "Proxmox volume {{ $labels.storage }}:{{ $labels.volume }} has had no PersistentVolume for 7 days"
+          description: "Check that nothing uses it: kubectl get pv -o custom-columns=PV:.metadata.name,HANDLE:.spec.csi.volumeHandle | grep {{ $labels.volume }} prints nothing, and on the Proxmox host grep -l {{ $labels.volume }} /etc/pve/qemu-server/*.conf finds no VM, or only a parked unusedN entry (remove it with qm set <vmid> --delete unusedN). Then on the host, with VG pve for local-lvm, sas for sas-lvm and ssd for ssd: lvs -o lv_name,lv_device_open <vg> | grep {{ $labels.volume }} lists it and its _snap_ and _pre- snapshots; lvremove <vg>/<snapshot> for each snapshot, then lvremove <vg>/{{ $labels.volume }} when it is not open. Runbook: docs/runbooks/proxmox-csi-wedged-attach.md, Leftover volumes."
       # Proxmox CSI block-volume capacity (since 2026-11-09). Every worker
       # advertises max-volume-attachments=20 (stacks/proxmox-csi,
       # local.max_volume_attachments) and the scheduler enforces it, so a

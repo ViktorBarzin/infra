@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS claude.lines_in
     cache_read_tokens     UInt64 DEFAULT JSONExtractUInt(raw, 'message', 'usage', 'cache_read_input_tokens'),
     cache_creation_tokens UInt64 DEFAULT JSONExtractUInt(raw, 'message', 'usage', 'cache_creation_input_tokens'),
     duration_ms   UInt64 DEFAULT if(type = 'attachment', JSONExtractUInt(raw, 'attachment', 'durationMs'), JSONExtractUInt(raw, 'durationMs')),
+    -- What the views requests, sessions and model_costs need, so a usage
+    -- question reads these small columns instead of all of raw (22 GiB
+    -- uncompressed, 3.6 GiB on disk on 2026-12-29: about 100k disk reads
+    -- per query on the R730). request_id is an assistant line's requestId;
+    -- cost_state is the whole line of a cost-state record (about 700 bytes,
+    -- a few thousand rows). Both are empty for every other line.
+    request_id    String DEFAULT if(type = 'assistant', JSONExtractString(raw, 'requestId'), ''),
+    cost_state    String DEFAULT if(type = 'cost-state', raw, ''),
 
     -- The image split. cut_found: [key, base64] of each candidate string;
     -- cut_between: the text around them (one more element than cut_found).
@@ -119,7 +127,9 @@ CREATE TABLE IF NOT EXISTS claude.lines_store
     thinking_tokens       UInt64,
     cache_read_tokens     UInt64,
     cache_creation_tokens UInt64,
-    duration_ms   UInt64
+    duration_ms   UInt64,
+    request_id    String,
+    cost_state    String
 )
 ENGINE = MergeTree
 PARTITION BY toMonday(ts)
@@ -162,7 +172,7 @@ SELECT
     ingested_at, ts_hint, type, subtype, ts, has_own_ts, uuid, parent_uuid, cwd,
     git_branch, version, entrypoint, is_sidechain, is_meta, prompt_origin,
     is_tool_result, model, input_tokens, output_tokens, thinking_tokens,
-    cache_read_tokens, cache_creation_tokens, duration_ms
+    cache_read_tokens, cache_creation_tokens, duration_ms, request_id, cost_state
 FROM claude.lines_in;
 
 -- Reads claude.images one image at a time, for the view. The user
@@ -334,7 +344,7 @@ SELECT
     any(project) AS project,
     session_id,
     agent_id,
-    JSONExtractString(raw, 'requestId') AS request_id,
+    request_id,
     min(ts) AS ts,
     any(model) AS model,
     max(input_tokens) AS input_tokens,
@@ -343,7 +353,7 @@ SELECT
     max(cache_read_tokens) AS cache_read_tokens,
     max(cache_creation_tokens) AS cache_creation_tokens
 FROM claude.lines_store
-WHERE type = 'assistant' AND JSONExtractString(raw, 'requestId') != ''
+WHERE type = 'assistant' AND request_id != ''
 GROUP BY os_user, session_id, agent_id, request_id;
 
 -- One row per session; subagent requests are included in the token sums.
@@ -368,7 +378,7 @@ FROM
         countIf(type = 'user' AND agent_id = '' AND prompt_origin = 'human') AS human_prompts,
         uniqExactIf(agent_id, agent_id != '') AS subagents,
         countIf(type = 'system' AND subtype = 'compact_boundary') AS compactions,
-        arraySum(maxMapIf([JSONExtractInt(raw, 'startTime')], [JSONExtractFloat(raw, 'totalCostUSD')], type = 'cost-state' AND agent_id = '').2) AS cost_usd,
+        arraySum(maxMapIf([JSONExtractInt(cost_state, 'startTime')], [JSONExtractFloat(cost_state, 'totalCostUSD')], type = 'cost-state' AND agent_id = '').2) AS cost_usd,
         groupUniqArrayIf(model, model != '' AND model != '<synthetic>') AS models,
         anyIf(version, version != '') AS claude_version
     FROM claude.lines_store
@@ -411,7 +421,7 @@ FROM
         os_user,
         session_id,
         mu.1 AS model,
-        JSONExtractInt(raw, 'startTime') AS process_start,
+        JSONExtractInt(cost_state, 'startTime') AS process_start,
         fromUnixTimestamp64Milli(process_start, 'UTC') AS process_started,
         max(JSONExtractFloat(mu.2, 'costUSD')) AS cost,
         max(JSONExtractUInt(mu.2, 'inputTokens')) AS input,
@@ -419,7 +429,7 @@ FROM
         max(JSONExtractUInt(mu.2, 'cacheReadInputTokens')) AS cache_read,
         max(JSONExtractUInt(mu.2, 'cacheCreationInputTokens')) AS cache_creation
     FROM claude.lines_store
-    ARRAY JOIN JSONExtractKeysAndValuesRaw(raw, 'modelUsage') AS mu
+    ARRAY JOIN JSONExtractKeysAndValuesRaw(cost_state, 'modelUsage') AS mu
     WHERE type = 'cost-state' AND agent_id = ''
     GROUP BY os_user, session_id, model, process_start
 )

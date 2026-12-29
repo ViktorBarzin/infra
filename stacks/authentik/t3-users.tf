@@ -21,15 +21,9 @@ data "authentik_user" "emo" {
   username = "emil.barzin@gmail.com"
 }
 
-// ancamilea (ancaelena98@gmail.com) was removed from this group on 2026-08-17
-// (Viktor). She had an account on the devvm but never used it: parked on
-// 2026-08-16, and T3 Users was her only door to it — she is not in "Home Server
-// Admins", so the web terminal was never reachable for her either. Her roster
-// entry went with this change, so the reconcile has dropped her from
-// /etc/ttyd-user-map and dispatch.json too. Her other app grants (Forgejo,
-// TripIt, Postiz, Wrongmove, Headscale) are untouched. To bring her back:
-// re-add the data lookup and the group member here, and un-comment her line in
-// scripts/workstation/roster.yaml.
+// ancamilea (ancaelena98@gmail.com) left this group on 2026-08-17 and came back
+// on 2026-12-29, both times through the Authentik API, as membership is not
+// asserted here (see `users` below).
 
 resource "authentik_group" "t3_users" {
   name = "T3 Users"

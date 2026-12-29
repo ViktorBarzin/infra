@@ -222,10 +222,11 @@ alertmanager:
       # Authentik down: every protected ingress behaves oddly (fallback proxies
       # engage). The walling-off probe failing then is a symptom, not a regressed
       # carve-out — suppress it so the root-cause AuthentikDown alert stands alone.
+      # The Cloud reconciler not reaching Authentik is the same symptom.
       - source_matchers:
           - alertname = AuthentikDown
         target_matchers:
-          - alertname = AuthentikWallingOffPublicPath
+          - alertname =~ "AuthentikWallingOffPublicPath|CloudAuthentikUnavailable"
       # A stale Traefik replica returns 404 for a fraction of requests; the same
       # bug surfaces as TTFB / 4xx / 5xx / external-divergence symptoms downstream.
       # When TraefikReplicaConfigStale fires, the root cause is identified —

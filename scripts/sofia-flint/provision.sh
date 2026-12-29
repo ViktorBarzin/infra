@@ -100,7 +100,7 @@ inframap_pub=$(vault kv get -field=flint_ssh_key secret/infra-map | ssh-keygen -
 printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s infra-map@k8s\n' "$inframap_cmd" "$inframap_pub" |
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-inframap"
 # netsec's AdGuard Home collector (stacks/netsec, Deployment netsec-agh) logs
-# in every minute with a key that can only run files/sofia_agh_querylog.sh:
+# in every 5 minutes with a key that can only run files/sofia_agh_querylog.sh:
 # it reads AGH's query log a page at a time (docs/runbooks/network-ids.md,
 # "AdGuard Home query log"). Vault holds the public half.
 netsec_cmd=$(tr -d '\n' <"$HERE/../../stacks/netsec/files/sofia_agh_querylog.sh")

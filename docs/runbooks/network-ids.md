@@ -82,7 +82,7 @@ nothing, although the TCP port answers.
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
 | `NetsecTechnitiumStale` | CronJob `netsec-technitium` (every 6 hours) copied no newer Technitium lookup for 13 hours; Postgres keeps one day, so fix it within about 11 hours | "Technitium query log" below |
-| `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 15 minutes while AGH is on, or finished no run | "AdGuard Home query log" below |
+| `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 20 minutes while AGH is on, or finished no run for 15 | "AdGuard Home query log" below |
 | `NetsecAghEntriesLost` | AdGuard Home's in-memory ring had already dropped lookups `netsec-agh` had not read | "AdGuard Home query log" below |
 | `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
 | `SuricataCaptureDrops` | Suricata missed more than 1% of the packets it should inspect over an hour (blind spots, not dropped traffic) | `docs/runbooks/opnsense.md`, "Suricata tuning", capture section |
@@ -99,7 +99,7 @@ nothing, although the TCP port answers.
 
 ## AdGuard Home query log
 
-`netsec-agh` (`stacks/netsec/files/agh_pull.py`) logs one line a minute:
+`netsec-agh` (`stacks/netsec/files/agh_pull.py`) logs one line every 5 minutes:
 `enabled=1 pages=1 fetched=N inserted=M limit=L`.
 
 ```sh
