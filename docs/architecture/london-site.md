@@ -21,7 +21,8 @@ flowchart TD
 
 Since 2026-10-02 the Flint takes the Hyperoptic line directly; the Hyperoptic
 router is gone. The WAN gets 100.67.94.6/18 by DHCP, a carrier-grade NAT range
-(RFC 6598), and leaves the internet as 137.220.71.46 (AS56478). That address is
+(RFC 6598), and leaves the internet from a Hyperoptic address (AS56478) that changes (137.220.71.46 in
+2026-10, 140.228.95.20 on 2026-12-29). That address is
 most likely shared with other Hyperoptic customers, so it is not ours to
 allowlist. IPv6 is native: Hyperoptic delegates 2a01:4b00:ab23:1200::/56 and the
 LAN gets real addresses from it.
@@ -439,7 +440,7 @@ flowchart LR
 ## Egress proxy
 
 tinyproxy on the router, port 8888, lets a cluster workload send a request
-from the flat's address (137.220.71.46, Hyperoptic, a residential network)
+from the flat's address (Hyperoptic, AS56478, a residential network whose address changes)
 instead of Sofia's. Its one user is Basket: the worker and its fetch sidecar
 get `LONDON_PROXY_URL=http://10.3.2.6:8888` (`stacks/basket/worker.tf`) and
 use it only for Sources whose `egress` is `london`, for sites that refuse
