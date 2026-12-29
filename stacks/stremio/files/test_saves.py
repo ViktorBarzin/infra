@@ -188,7 +188,8 @@ class FakeQB:
                 return 409, "Conflict"
             files = self.contents.get(h, [("file.mkv", 100)])
             self.torrents[h] = self.torrent(h, form["category"], form["savepath"], form["savepath"] + "/" + files[0][0], files)
-            return 200, "Ok."
+            # qBittorrent 5.2+: a .torrent URL it still has to fetch is pending, 202.
+            return (202 if form["urls"].startswith("http") else 200), "Ok."
         if path == "/torrents/info":
             rows = list(self.torrents.values())
             if "hashes" in query:
@@ -208,6 +209,8 @@ class FakeQB:
             key = "seq_dl" if "Sequential" in path else "f_l_piece_prio"
             t = self.torrents[form["hashes"]]
             t[key] = not t[key]
+            if key == "f_l_piece_prio":
+                t["ends_first"] = t[key]
             return 200, ""
         if path == "/torrents/setShareLimits":
             if "shareLimitAction" not in form or "shareLimitsMode" not in form:
@@ -219,6 +222,9 @@ class FakeQB:
             t = self.torrents[form["hash"]]
             for i in form["id"].split("|"):
                 t["files"][int(i)]["priority"] = int(form["priority"])
+            # qBittorrent 5.3: a file priority change drops the first and last
+            # pieces' boost while f_l_piece_prio still reads true (memory #15129).
+            t["ends_first"] = False
             return 200, ""
         if path == "/torrents/delete":
             t = self.torrents.pop(form["hashes"])
@@ -1122,9 +1128,24 @@ class WatchWhileSavingTests(Base):
         self.assertEqual((copy["place"], copy["flags"].split()[:1]), ("server", ["inorder"]))
         self.assertNotIn("private", copy["flags"])
         self.assertIn("apikey=pkey", self.web.qb.added_urls[0])
+        self.assertEqual(len(self.web.qb.added_urls), 1, "qBittorrent's 202 (still fetching) is a taken torrent")
+        self.assertFalse([line for line in self.logs if "did not take" in line])
         t = self.web.qb.torrents["e" * 40]
         self.assertEqual((t["seq_dl"], t["f_l_piece_prio"]), (True, True))
         self.assertNotIn("pkey", "\n".join(self.saves.db.iterdump()))
+
+    def test_watch_prowlarr_in_order_a_multi_file_torrent_still_fetches_the_film_end_first(self):
+        # An Internet Archive torrent carries a thumbnail and metadata beside the film.
+        self.web.prowlarr.ia_results["Inception"] = [archive("Inception 2010 1080p.mkv", 3000, "e" * 40)]
+        self.web.qb.url_hashes["Leeeeee"] = "e" * 40
+        self.web.qb.contents["e" * 40] = [("Inception 2010 1080p.mkv", 3000), ("__ia_thumb.jpg", 5)]
+        self.saves.tap("viktor", "v", INCEPTION)
+        self.saves.run_cycle()
+        t = self.web.qb.torrents["e" * 40]
+        self.assertEqual([f["priority"] for f in t["files"]], [1, 0])
+        self.assertEqual((t["seq_dl"], t["f_l_piece_prio"], t.get("ends_first")), (True, True, True))
+        self.saves.run_cycle()  # nothing changes: no more toggles
+        self.assertEqual(t.get("ends_first"), True)
 
     def test_tap_plays_a_public_torrent_from_the_streaming_server_while_it_downloads(self):
         self.film()

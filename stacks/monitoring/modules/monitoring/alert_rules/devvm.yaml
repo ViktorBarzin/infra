@@ -439,7 +439,7 @@ groups:
           severity: warning
         annotations:
           summary: "devvm {{ $labels.path }} holds {{ $value | humanize1024 }}B in /tmp"
-          description: "/tmp on the devvm is RAM (an 8G tmpfs), so {{ $labels.path }} takes memory from the page cache, and the hourly sweep did not age it. Find its owner (ls -la {{ $labels.path }}) and age it: tmp.conf ages /tmp at 25h, so an entry this large is either newer than that or read often; a cache that keeps growing gets its own shorter rule in playbooks/files/devvm/tmpfiles-build-caches.conf, then apply playbooks/devvm.yml."
+          description: "/tmp on the devvm is RAM (an 8G tmpfs), so {{ $labels.path }} takes memory from the page cache, and the hourly sweep did not age it. Find its owner (ls -la {{ $labels.path }}) and age it: tmp.conf ages /tmp at 12h, so an entry this large is either newer than that or read often; a cache that keeps growing gets its own shorter rule in playbooks/files/devvm/tmpfiles-build-caches.conf, then apply playbooks/devvm.yml."
       - alert: DevvmTmpUsageStale
         # The sweep runs hourly; 3h is two missed runs. absent() only while
         # the box is up, so a down devvm stays DevvmDown's alert alone.
@@ -470,7 +470,7 @@ groups:
           severity: warning
         annotations:
           summary: "devvm /tmp has {{ $value | humanizePercentage }} free"
-          description: "/tmp on the devvm is a shared 8G tmpfs. When it fills, every session there fails in ways that do not mention the disk: ENOSPC in ansible, vitest saying 'no tests', the Bash tool losing command output. Census on the devvm (sudo, and never a shell loop over every entry): ls -1U /tmp | wc -l; sudo du -xsh /tmp/* 2>/dev/null | sort -h | tail -20. Remove only your own stale scratch, or ask its owner. Sessions that need more scratch can set TMPDIR to a path under $HOME. Aging rules: playbooks/files/devvm/tmpfiles-tmp.conf (25h) and tmpfiles-build-caches.conf."
+          description: "/tmp on the devvm is a shared 8G tmpfs. When it fills, every session there fails in ways that do not mention the disk: ENOSPC in ansible, vitest saying 'no tests', the Bash tool losing command output. Census on the devvm (sudo, and never a shell loop over every entry): ls -1U /tmp | wc -l; sudo du -xsh /tmp/* 2>/dev/null | sort -h | tail -20. Remove only your own stale scratch, or ask its owner. Sessions that need more scratch can set TMPDIR to a path under $HOME. Aging rules: playbooks/files/devvm/tmpfiles-tmp.conf (12h) and tmpfiles-build-caches.conf."
       # scripts/devvm-drift-check runs devvm.yml --check --diff from
       # origin/master daily at 05:30 UTC (devvm-drift-check.timer) and pushes
       # these gauges. Added 2026-12-29: an expired apt key had failed every

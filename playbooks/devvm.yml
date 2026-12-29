@@ -2911,8 +2911,8 @@
         group: root
 
     # Vite's compile cache grows about 120 MB an hour and its entries are read,
-    # so tmp.conf's 25h rule, which counts reads as use, would keep up to a
-    # day of it. It is the one /tmp path with its own, shorter rule.
+    # so tmp.conf's 12h rule, which counts reads as use, would keep up to
+    # half a day of it. It is the one /tmp path with its own, shorter rule.
     - name: Age build caches under /tmp by modification time
       ansible.builtin.copy:
         src: files/devvm/tmpfiles-build-caches.conf
@@ -2922,7 +2922,7 @@
         group: root
 
     # tmp-scratch-reaper removed 2026-12-29: it aged a hand-kept list of test
-    # scratch prefixes at 6h, and tmp.conf now ages everything in /tmp at 25h,
+    # scratch prefixes at 6h, and tmp.conf now ages everything in /tmp at 12h,
     # so every new test's prefix no longer needs its own entry. Idle scratch
     # younger than that is pushed to zswap (swappiness 100, below). These tasks
     # remove what it installed; drop them once the box has run them.
@@ -2992,7 +2992,7 @@
     # disk and the journal persistent, so a rebuilt box would put both on the
     # throttled disk whose IO budget etcd shares, with no 8G cap. The reasons
     # are in each file. tmp.conf replaces systemd's own /usr/lib/tmpfiles.d
-    # copy (25 hours rather than 30 days, and the tmux sockets kept).
+    # copy (12 hours rather than 30 days, and the tmux sockets kept).
     #
     # Started as well as enabled. On the live box /tmp is already this mount,
     # so that is a no-op; on a new box nothing has used /tmp yet when this
@@ -3016,10 +3016,10 @@
             state: started
             daemon_reload: "{{ devvm_tmp_mount_unit is changed }}"
 
-        # 25h since 2026-12-28 (10 days before): stale agent scratch held
-        # 5.5 of the 8 GB and filled wizard's swap allowance. Why 25h and
-        # what is kept are in the file.
-        - name: Age out /tmp after 25 hours, sparing live sockets
+        # 12h since 2026-12-29 (25h from 2026-12-28, 10 days before): one
+        # day of scratch outgrew the 8 GB. Why 12h, its cost and what is
+        # kept are in the file.
+        - name: Age out /tmp after 12 hours, sparing live sockets
           tags: [tmp-age]
           ansible.builtin.copy:
             src: files/devvm/tmpfiles-tmp.conf
