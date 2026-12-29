@@ -449,7 +449,7 @@ Sofia's address (Sainsbury's).
 |---|---|---|
 | Allow | `10.0.20.0/24` only | Pod traffic reaches the router over the tunnel from its node's address (Calico masquerades it). LAN and Tailscale clients reach the port and get tinyproxy's 403 |
 | ConnectPort | `443` | HTTPS tunnels only |
-| Via header | off (`DisableViaHeader`, `XTinyproxy 0`) | The far side sees an ordinary client |
+| Headers | `XTinyproxy 0` | HTTPS goes through CONNECT, so the site sees the client's own TLS and headers; tinyproxy 1.10 adds `Via` only to plain HTTP requests |
 | Logs | syslog, level `Connect` | One line per connection in `{job="syslog", host="flint-london", app="tinyproxy"}` |
 
 The WAN zone drops 8888. The proxy's own requests leave by the WAN, so it
