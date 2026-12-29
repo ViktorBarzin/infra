@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install the Windows linked environments on VM 300 (ADR-0054).
 
-  windows-t3-deploy.py setup  [--account wizard|emo|all]   # per-user install, start T3
+  windows-t3-deploy.py setup  [--account wizard|emo|all] [--vmid 301]   # per-user install, start T3
   windows-t3-deploy.py link   [--account wizard|emo|all]   # link the devvm user's T3 to its Windows T3
   windows-t3-deploy.py status                              # each Windows T3's descriptor, via its route
   windows-t3-deploy.py before-restart                      # set VM 300's RAM (pending), record each user's apps
@@ -252,7 +252,9 @@ def status():
 
 SESSIONS_PS = r"""
 function Get-Sessions {
-  foreach ($line in ((& query.exe user 2>$null) | Select-Object -Skip 1)) {
+  # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
+  # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
+  foreach ($line in ((& cmd.exe /c 'query user 2>nul') | Select-Object -Skip 1)) {
     $t = $line.Substring(1).Trim() -split '\s+'
     if ($t[1] -match '^\d+$') { $id = $t[1] } else { $id = $t[2] }
     [pscustomobject]@{ User = $t[0].ToLower(); Id = [int]$id; Console = ($line -match '\sconsole\s') }
@@ -263,7 +265,7 @@ function Get-Sessions {
 
 def pve(g, method, path, data=None):
     body = urllib.parse.urlencode(data).encode() if data else None
-    req = urllib.request.Request(f"{PVE_API}/nodes/{NODE}/qemu/{VMID}{path}", data=body, method=method, headers=g.h)
+    req = urllib.request.Request(f"{PVE_API}/nodes/{g.node}/qemu/{g.vmid}{path}", data=body, method=method, headers=g.h)
     return json.load(urllib.request.urlopen(req, context=CTX, timeout=30))["data"]
 
 
@@ -356,11 +358,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["setup", "link", "status", "before-restart", "after-restart"])
     ap.add_argument("--account", default="all", choices=["all", *ACCOUNTS])
+    # VM 301 is built side by side and takes over VM 300's address at the switch
+    # (docs/plans/2026-12-26-vm300-to-server-2025.md); --vmid 301 reaches it before.
+    ap.add_argument("--vmid", type=int, default=VMID)
     args = ap.parse_args()
     names = list(ACCOUNTS) if args.account == "all" else [args.account]
     if args.cmd == "status":
         return status()
-    g = Guest(NODE, VMID)
+    g = Guest(NODE, args.vmid)
     if args.cmd == "before-restart":
         return before_restart(g)
     if args.cmd == "after-restart":

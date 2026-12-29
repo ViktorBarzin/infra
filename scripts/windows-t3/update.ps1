@@ -24,7 +24,9 @@ function Server-Version([int]$port) {
 }
 
 function Start-Servers {
-    $logged = (& query.exe user 2>$null) | Out-String
+    # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
+    # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
+    $logged = (& cmd.exe /c 'query user 2>nul') | Out-String
     foreach ($a in $Accounts) {
         if ($logged -match "(?im)^\W?$([regex]::Escape($a.winuser))\s") { Start-ScheduledTask -TaskPath '\t3-windows\' -TaskName $a.task }
         else { Log "$($a.winuser) is not signed in; its T3 starts at its next sign-in" }
@@ -76,7 +78,7 @@ Start-Servers
 $deadline = (Get-Date).AddSeconds(90)
 do {
     Start-Sleep -Seconds 5
-    $bad = @($Accounts | Where-Object { ((& query.exe user 2>$null) | Out-String) -match "(?im)^\W?$($_.winuser)\s" } |
+    $bad = @($Accounts | Where-Object { ((& cmd.exe /c 'query user 2>nul') | Out-String) -match "(?im)^\W?$($_.winuser)\s" } |
         Where-Object { (Server-Version $_.port) -ne $Version })
 } while ($bad.Count -and (Get-Date) -lt $deadline)
 

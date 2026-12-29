@@ -51,7 +51,9 @@ function Minutes([string]$s) {
 # `query user` columns: USERNAME SESSIONNAME ID STATE IDLE LOGON; SESSIONNAME is
 # empty for a disconnected session.
 function Session {
-    foreach ($line in ((& query.exe user 2>$null) | Select-Object -Skip 1)) {
+    # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
+    # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
+    foreach ($line in ((& cmd.exe /c 'query user 2>nul') | Select-Object -Skip 1)) {
         $t = $line.Substring(1).Trim() -split '\s+'
         if ($t[0].ToLower() -ne $User) { continue }
         $o = if ($t[1] -match '^\d+$') { 0 } else { 1 }

@@ -54,7 +54,9 @@ function ConvertTo-Minutes([string]$s) {
 function Get-Sessions {
     # `query user` columns: USERNAME SESSIONNAME ID STATE IDLE LOGON; SESSIONNAME is
     # empty for a disconnected session.
-    $out = & query.exe user 2>$null
+    # query.exe writes 'No User exists' to stderr when nobody is signed in, and PowerShell 5.1 turns
+    # that into a terminating error under ErrorActionPreference Stop even with 2>$null; cmd drops it.
+    $out = & cmd.exe /c 'query user 2>nul'
     foreach ($line in ($out | Select-Object -Skip 1)) {
         $t = $line.Substring(1).Trim() -split '\s+'
         if ($t[1] -match '^\d+$') { $name = ''; $id = $t[1]; $state = $t[2]; $idle = $t[3] }
