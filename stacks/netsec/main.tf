@@ -642,7 +642,7 @@ resource "kubernetes_deployment" "agh_pull" {
       spec {
         container {
           name    = "pull"
-          image   = "ghcr.io/viktorbarzin/job-runtime:latest"
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
           command = ["python3", "-u", "/app/agh_pull.py"]
           env {
             name  = "CH_URL"
