@@ -148,11 +148,38 @@ groups:
         # routinely drop 10-30 containers and tripped the old `< -10`
         # rule; only a >50% drop that persists 5m+ indicates a real
         # node-level fault (kubelet hang, runtime crash, mass eviction).
+        #
+        # A planned drain (homelab node drain, kured, the k8s-version-upgrade
+        # worker phase, a Flatcar worker rebuild) cordons the node first,
+        # and a full drain is always a >50% drop: on 2026-12-29 the
+        # rebuilds of k8s-node2 (10:49) and k8s-node5 (11:37) each fired this
+        # critical. So the rule fires only while kube-state-metrics reports
+        # the node schedulable NOW, from a sample under 180 s old (KSM is
+        # scraped every 120 s), and not cordoned at any point in the last
+        # 30 min. The freshness gate matters when KSM itself ran on the
+        # drained node: the drain evicts it at the cordon, its last
+        # pre-cordon sample (0) stays visible for 5 min of lookback, and on
+        # k8s-node5 the Node was deleted before KSM came back, so the cordon
+        # was never scraped. With the gate the expression goes empty within
+        # 3 min of KSM's last scrape, well inside `for: 5m`. Backtested over
+        # 2026-12-29 08:15-11:46: the node2 and node5 rebuilds no longer
+        # match; the undrained node4 power cycles (08:22-08:31, 08:57)
+        # still do. Trade-off: no KSM data, no alert; KubeStateMetricsDown
+        # covers that, and NodeCordonedTooLong a forgotten cordon.
         expr: |
           (
-            (kubelet_running_containers{container_state="running"} - kubelet_running_containers{container_state="running"} offset 10m)
-            / kubelet_running_containers{container_state="running"} offset 10m
-          ) < -0.5
+            (
+              (kubelet_running_containers{container_state="running"} - kubelet_running_containers{container_state="running"} offset 10m)
+              / kubelet_running_containers{container_state="running"} offset 10m
+            ) < -0.5
+          )
+          and on(instance) label_replace(
+            (kube_node_spec_unschedulable == 0)
+            and (timestamp(kube_node_spec_unschedulable) > time() - 180),
+            "instance", "$1", "node", "(.+)")
+          unless on(instance) label_replace(
+            max_over_time(kube_node_spec_unschedulable[30m]) == 1,
+            "instance", "$1", "node", "(.+)")
         for: 5m
         labels:
           severity: critical
