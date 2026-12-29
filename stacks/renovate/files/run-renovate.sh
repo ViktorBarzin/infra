@@ -1,12 +1,15 @@
 #!/bin/bash
-# CronJob entrypoint for stacks/renovate (2026-10-10).
-# Runs Renovate once (stopping it after the first automerge, see below), then
-# records the outcome in Pushgateway:
+# Runs Renovate once for stacks/renovate (2026-10-10): the entrypoint of the
+# renovate-apps and renovate-cloud-apps CronJobs, and what the infra pod's
+# renovate-loop.sh starts on every slot. Optionally stops Renovate after the
+# first automerge or at a deadline (see below), then records the outcome in
+# Pushgateway:
 #   renovate_last_run_timestamp_seconds      every run
 #   renovate_last_run_exit_code              every run (0 ok, 1 renovate error or a repository
 #                                            aborted with external-host-error, 75 skipped:
 #                                            the last bump not handled yet, control plane
-#                                            not calm, or rails hold cool-down)
+#                                            not calm, or rails hold cool-down; 143 or 137
+#                                            stopped at RENOVATE_DEADLINE)
 #   renovate_last_run_duration_seconds       every run
 #   renovate_last_success_timestamp_seconds  only when renovate exited 0
 # POST (not PUT) replaces only the metrics named in the body, so a failed run
@@ -61,8 +64,8 @@ renovate_last_success_timestamp_seconds ${now}
 # about one bump an hour, and the cluster has the rest of that hour to settle
 # after each upgrade (Viktor asked for fewer upgrades at a time on
 # 2026-10-11 after outages on the shared host). Fails closed: no answer
-# means no run (RenovateNotSucceeding fires if that lasts 2 hours).
-# Enabled when RAILS_MARKER_CHECK=1 (the infra CronJob, whose service account
+# means no run (RenovateNotSucceeding fires if that lasts 13 hours).
+# Enabled when RAILS_MARKER_CHECK=1 (the infra pod, whose service account
 # may read that one ConfigMap). Forgejo's compare API answers which commits
 # master has past the marker; the repo is public, so it needs no token.
 if [ "${RAILS_MARKER_CHECK:-0}" = 1 ]; then
@@ -95,7 +98,7 @@ fi
 # 0.5), or EtcdWalFsyncSlow / EtcdBackendCommitSlow firing. On 2026-10-11 the
 # p99 reached 7.8 s while other workloads overloaded the Proxmox host. Fails
 # closed: no answer from Prometheus means no run (RenovateNotSucceeding fires
-# if that lasts 2 hours).
+# if that lasts 13 hours).
 calm=$(node -e '
   const [base, maxFsync] = process.argv.slice(1);
   const q = s => fetch(`${base}/api/v1/query?query=${encodeURIComponent(s)}`)
@@ -139,7 +142,7 @@ if [ "$age" != "none" ] && [ "$age" -lt "${RAILS_HOLD_COOLDOWN:-7200}" ] 2>/dev/
   exit 0
 fi
 
-# CVE-first ordering (CVE_PRIORITY=1, set on the infra CronJob only,
+# CVE-first ordering (CVE_PRIORITY=1, set on the infra job only,
 # 2026-11-04). cve-priority.js reads Trivy's fixable Critical/High findings
 # from Prometheus and prints packageRules that give each affected image (and
 # Helm charts in the affected namespaces' stacks) a prPriority equal to its
@@ -179,6 +182,14 @@ fi
 # to stopping if preemptions return. RENOVATE_STOP_GRACE (default 20 s) bounds the wait after
 # SIGTERM before SIGKILL. Output is still passed through line by line.
 #
+# Deadline (RENOVATE_DEADLINE seconds, unset means none; 2026-12-29). The
+# infra job runs in a long-lived pod (renovate-loop.sh), which has no Job
+# activeDeadlineSeconds, so a hung run would block every later slot. At the
+# deadline the timer sends SIGTERM to Renovate's process group and SIGKILL
+# after RENOVATE_STOP_GRACE; Renovate's signal exit status (143 or 137) is
+# recorded, so the run counts as failed. The timer has its own process group
+# and is killed when Renovate ends first, so it never outlives the run.
+#
 # External host errors: when a host Renovate depends on (GitHub, a registry,
 # Forgejo) fails, Renovate aborts that repository, logs "Repository finished"
 # with "result": "external-host-error", and still exits 0. The loop flags that
@@ -191,6 +202,17 @@ mkfifo "$fifo"
 set -m
 renovate "$@" >"$fifo" 2>&1 &
 pid=$!
+timer=
+if [ -n "${RENOVATE_DEADLINE:-}" ]; then
+  (
+    sleep "$RENOVATE_DEADLINE"
+    echo "run-renovate: still running at the ${RENOVATE_DEADLINE}s deadline; stopping Renovate"
+    kill -TERM -- "-$pid" 2>/dev/null
+    sleep "${RENOVATE_STOP_GRACE:-20}"
+    kill -KILL -- "-$pid" 2>/dev/null
+  ) &
+  timer=$!
+fi
 set +m
 stopped=0
 host_error=0
@@ -214,6 +236,7 @@ if [ "$stopped" = 1 ]; then
 fi
 wait "$pid"
 rc=$?
+[ -n "$timer" ] && kill -- "-$timer" 2>/dev/null
 rm -f "$fifo"
 [ "$stopped" = 1 ] && rc=0
 if [ "$host_error" = 1 ] && [ "$rc" = 0 ]; then

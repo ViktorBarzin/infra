@@ -6,7 +6,7 @@
 # Read-only by design — no --fix.
 #
 # The three pipelines:
-#   1. Apps  — Renovate (CronJob hourly) pushes one version bump per
+#   1. Apps  — Renovate (a long-lived pod, every 3 hours) pushes one version bump per
 #              run to master; the Woodpecker rails apply, verify, and revert
 #              on failure. Pushgateway holds renovate_* gauges.
 #   2. OS    — unattended-upgrades patches in-release per node; kured
@@ -136,10 +136,11 @@ except Exception:
 }
 
 collect_apps() {
-    local suspended last_success last_exit last_revert outcome age
+    local replicas last_success last_exit last_revert outcome age
 
-    # Kill switch: variable "suspended" in stacks/renovate/main.tf.
-    suspended=$($KUBECTL -n renovate get cronjob renovate -o jsonpath='{.spec.suspend}' 2>/dev/null || true)
+    # Kill switch: variable "suspended" in stacks/renovate/main.tf scales the
+    # renovate Deployment to 0 replicas.
+    replicas=$($KUBECTL -n renovate get deployment renovate -o jsonpath='{.spec.replicas}' 2>/dev/null || true)
 
     # Pushed by stacks/renovate/files/run-renovate.sh after every run.
     last_success=$(to_epoch_int "$(prom_scalar 'max(renovate_last_success_timestamp_seconds{job="renovate",instance="infra"})')")
@@ -163,20 +164,20 @@ collect_apps() {
     else
         APPS_ERROR_LINE="no revert recorded; last run exit code: ${last_exit:-none}"
     fi
-    APPS_NEXT="hourly at :17, one bump per run"
+    APPS_NEXT="every 3 hours at :47 UTC, one bump per run"
 
-    if [[ "$suspended" == "true" ]]; then
+    if [[ "$replicas" == "0" ]]; then
         APPS_STATUS_ICON="⚠"; APPS_STATUS_TEXT="paused"
-        APPS_NOTES="Renovate CronJob suspended (kill switch in stacks/renovate)"
+        APPS_NOTES="Renovate Deployment at 0 replicas (kill switch in stacks/renovate)"
         APPS_NEXT="none while suspended"
         raise_exit 1
-    elif [[ -z "$suspended" ]]; then
+    elif [[ -z "$replicas" ]]; then
         APPS_STATUS_ICON="✗"; APPS_STATUS_TEXT="down"
-        APPS_NOTES="renovate/renovate CronJob not found"
+        APPS_NOTES="renovate/renovate Deployment not found"
         raise_exit 2
-    elif [[ "$age" -lt 0 || "$age" -gt 7200 ]]; then
+    elif [[ "$age" -lt 0 || "$age" -gt 46800 ]]; then
         APPS_STATUS_ICON="✗"; APPS_STATUS_TEXT="stalled"
-        APPS_NOTES="no successful Renovate run in 2h (RenovateNotSucceeding)"
+        APPS_NOTES="no successful Renovate run in 13h (RenovateNotSucceeding)"
         raise_exit 2
     elif [[ "$last_revert" -gt 0 && $(( NOW_EPOCH - last_revert )) -lt 86400 ]] || [[ -n "$last_exit" && "$last_exit" != "0" && "$last_exit" != "75" ]]; then
         APPS_STATUS_ICON="⚠"; APPS_STATUS_TEXT="attn"
