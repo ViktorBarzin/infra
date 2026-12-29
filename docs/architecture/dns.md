@@ -241,7 +241,7 @@ runs with `homelab router apply sofia`):
 **Who asked what**: Technitium sees the Flint (`192.168.1.1`) for every
 household lookup it gets; AGH does not pass the client on (no ECS). The
 per-device record is AGH's query log, which Deployment `netsec-agh` copies
-into ClickHouse `netsec.technitium` every minute (`instance = 'agh'`, see
+into ClickHouse `netsec.technitium` every 5 minutes (`instance = 'agh'`, see
 "Query Logging"). On the Flint,
 `/usr/bin/sofia-agh-querylog ['limit=N&older_than=<RFC 3339>']` prints it as
 JSON (AGH's `GET /control/querylog`, newest first; each entry has `time`,
