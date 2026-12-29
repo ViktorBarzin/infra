@@ -376,12 +376,15 @@ resource "kubectl_manifest" "installation_dual_stack" {
       # took up to 2m25s, its health probe timed out and calico-node went
       # not Ready (CalicoNodeNotReady). 250m covers its normal use: over 14
       # days the per-pod p99 was 0.10-0.27 cores and the peak 0.37. No limit
-      # (cluster-wide no-CPU-limits rule, docs/agents/resources.md). Changing
-      # this rolls calico-node, one node at a time.
+      # (cluster-wide no-CPU-limits rule, docs/agents/resources.md). The
+      # memory request, 192Mi, is the median per-pod 14-day p95 working set
+      # (171 MiB) rounded up, so the scheduler counts what calico-node uses;
+      # no memory limit, an OOM kill here takes the node's networking down.
+      # Changing this rolls calico-node, one node at a time.
       calicoNodeDaemonSet = {
         spec = { template = { spec = { containers = [{
           name      = "calico-node"
-          resources = { requests = { cpu = "250m" } }
+          resources = { requests = { cpu = "250m", memory = "192Mi" } }
         }] } } }
       }
     }
