@@ -175,7 +175,7 @@ The rule watches writes to the `kube-system/kubeadm-config` ConfigMap. Writes by
 
 Allowed sources: VLANs 20-23 (nodes and pods, over the host's VLAN 20 leg `10.0.20.3`), the home LAN `192.168.1.x` (incl. OPNsense's SNAT address `.2`), Tailscale CGNAT, and the devvm's own `10.0.10.10` (it arrives unNATed when it connects to `10.0.20.3`, and for every login once OPNsense stops source NAT). Any other VLAN 10 address still alerts. The rule's source of truth is `stacks/monitoring/modules/monitoring/loki.tf`.
 
-**Action:** Remove the user's SSH key from `/root/.ssh/authorized_keys` if it's still there. Audit recent sudo/login history (`last`, `sudo -i; journalctl _COMM=sudo`). Consider PVE as compromised — rotate root password, audit `/root/.luks-backup-key`, audit `/usr/local/bin/lvm-pvc-snapshot` and backup scripts for tampering.
+**Action:** Remove the user's SSH key from `/root/.ssh/authorized_keys` if it's still there. Audit recent sudo/login history (`last`, `sudo -i; journalctl _COMM=sudo`). Consider PVE as compromised — rotate root password, audit `/root/.luks-backup-key` and the volume keys cached in `/root/.luks-volume-keys/`, audit `/usr/local/bin/lvm-pvc-snapshot` and backup scripts for tampering.
 
 ---
 

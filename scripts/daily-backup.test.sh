@@ -210,7 +210,21 @@ STUB
 printf '#!/bin/bash\n[ -n "${LUKS:-}" ] && echo crypto_LUKS\n' >"$E/bin/blkid"
 printf '#!/bin/bash\nexit 1\n' >"$E/bin/scp"
 for c in systemctl lvm-pvc-snapshot; do printf '#!/bin/bash\nexit 0\n' >"$E/bin/$c"; done
-printf '#!/bin/bash\necho "cryptsetup $*" >>"%s/calls"\n' "$E" >"$E/bin/cryptsetup"
+# cryptsetup: logs every call. A LUKS header's UUID is fixed; luksDump writes
+# the volume key "VK" to a file that must not exist yet, and an open with a
+# volume key file succeeds only for "VK", as the real one checks the key
+# against the header.
+cat >"$E/bin/cryptsetup" <<STUB
+#!/bin/bash
+echo "cryptsetup \$*" >>"$E/calls"
+vk=\$(sed -n -E 's/.*--volume-key-file ([^ ]+).*/\1/p' <<<"\$*")
+case "\$1" in
+  luksUUID) echo 0e9a8f3c-1111-4222-8333-444455556666 ;;
+  luksDump) [ ! -e "\$vk" ] || exit 1; echo VK >"\$vk" ;;
+  open) [ -z "\$vk" ] || [ "\$(cat "\$vk")" = VK ] || { echo "Volume key does not match the volume." >&2; exit 2; } ;;
+esac
+exit 0
+STUB
 printf '#!/bin/bash\necho /srv/nfs\n' >"$E/bin/exportfs"
 chmod +x "$E/bin"/*
 
@@ -218,7 +232,7 @@ backup() { # runs daily-backup; leaves its log in $E/log
   : >"$E/calls"; rm -f "$E"/metrics.*
   PATH="$E/bin:$PATH" DAILY_BACKUP_ROOT="$E/root" DAILY_BACKUP_PVC_MOUNT="$E/mnt" \
     DAILY_BACKUP_LOCKFILE="$E/lock" PVC_SNAP_INVENTORY="$E/inventory" \
-    LVM_SNAP_BIN="$E/bin/lvm-pvc-snapshot" KUBECONFIG=/dev/null DAILY_BACKUP_LUKS_KEY="$E/key" \
+    LVM_SNAP_BIN="$E/bin/lvm-pvc-snapshot" KUBECONFIG=/dev/null DAILY_BACKUP_LUKS_KEY="$E/key" DAILY_BACKUP_VOLUME_KEYS="$E/vkeys" \
     bash "$HERE/daily-backup.sh" >"$E/log" 2>&1
 }
 metric() { sed -n "s/^$1 //p" "$E/metrics.daily-backup" | tail -1; }
@@ -307,6 +321,26 @@ LUKS=1 backup; rc=$?
   && ok "e2e: a partial LUKS copy counts as partial, not OK" || bad "e2e: partial=$(metric daily_backup_pvc_partial) ok=$(metric daily_backup_pvc_ok) $(grep 'pvc demo/a' "$E/log")"
 grep -q -E "pvc demo/a: result=partial seconds=[0-9]+ rsync_bytes=[0-9]+ " "$E/log" && [ "$rc" = 1 ] \
   && ok "e2e: the partial copy is logged and fails the run" || bad "e2e: partial rc=$rc $(grep 'demo/a' "$E/log")"
+
+# The backup key's keyslot costs 2.5 s of argon2id per open, about 80 s a
+# night over 33 encrypted volumes (2026-12-29). The first open of a volume
+# caches its volume key, readable by root only; later opens use it.
+rm -f "$E/fix/luks/bad"; rm -rf "$E/vkeys"
+VK="$E/vkeys/0e9a8f3c-1111-4222-8333-444455556666"
+LUKS=1 backup
+[ "$(grep -c -- '^cryptsetup open .*--key-file' "$E/calls")" = 1 ] && [ "$(cat "$VK" 2>/dev/null)" = VK ] \
+  && [ "$(stat -c %a "$VK")" = 600 ] && [ "$(stat -c %a "$E/vkeys")" = 700 ] \
+  && ok "e2e: the first open caches the volume key, root only" || bad "e2e: no volume key cached: $(ls -la "$E/vkeys" 2>&1) $(grep cryptsetup "$E/calls")"
+LUKS=1 backup
+! grep -q -- '^cryptsetup open .*--key-file' "$E/calls" && grep -q -- '^cryptsetup open .*--volume-key-file' "$E/calls" \
+  && grep -q -E "pvc demo/a: result=ok " "$E/log" \
+  && ok "e2e: a cached volume key opens the snapshot without the backup key" || bad "e2e: cache unused: $(grep cryptsetup "$E/calls")"
+# A volume key that no longer matches (the volume was re-encrypted): the
+# backup key opens it and the cache is replaced.
+echo stale >"$VK"
+LUKS=1 backup
+grep -q -- '^cryptsetup open .*--key-file' "$E/calls" && [ "$(cat "$VK")" = VK ] && grep -q -E "pvc demo/a: result=ok " "$E/log" \
+  && ok "e2e: a stale volume key falls back to the backup key and is replaced" || bad "e2e: stale key: $(cat "$VK") $(grep -E 'cryptsetup|demo/a' "$E/calls" "$E/log")"
 
 # No inventory at all (the snapshot run died before finishing).
 rm -f "$E/inventory"
