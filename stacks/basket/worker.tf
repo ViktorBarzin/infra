@@ -35,6 +35,10 @@ locals {
   errors_secret = "basket-errors"
 
   fetch_port = 8081
+
+  # tinyproxy on the London Flint over the WireGuard tunnel
+  # (scripts/london-flint/provision.sh), which answers the Kubernetes VLAN only.
+  london_proxy_url = "http://10.3.2.6:8888"
 }
 
 resource "kubernetes_deployment_v1" "worker" {
@@ -99,9 +103,9 @@ resource "kubernetes_deployment_v1" "worker" {
               # Ocado, through the shared Chrome. Its NetworkPolicy admits
               # this pod's label only (stacks/chrome-service main.tf).
               { name = "CHROME_CDP_URL", value = "http://chrome-service.chrome-service.svc.cluster.local:9222" },
-              # No LONDON_PROXY_URL: a Source set to egress london ends
-              # failed with egress_unavailable until that proxy exists
-              # (research R5, a later change that needs Viktor's go).
+              # Sources set to egress london leave from the London flat
+              # (research R5): Bun fetch uses it for direct Sources.
+              { name = "LONDON_PROXY_URL", value = local.london_proxy_url },
             ], local.claude_env)
             content {
               name  = env.value.name
@@ -165,6 +169,13 @@ resource "kubernetes_deployment_v1" "worker" {
         container {
           name  = "fetch"
           image = "ghcr.io/viktorbarzin/basket-fetch:${var.fetch_image_tag}"
+
+          # The sidecar sends impersonated requests of egress london Sources
+          # through it.
+          env {
+            name  = "LONDON_PROXY_URL"
+            value = local.london_proxy_url
+          }
 
           # The sidecar binds 127.0.0.1 only, which the kubelet's httpGet
           # probe (sent to the pod IP) cannot reach, so the probe runs inside

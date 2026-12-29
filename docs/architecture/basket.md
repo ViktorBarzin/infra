@@ -36,7 +36,7 @@ flowchart LR
 | Bucket | Garage `basket`, 20 GiB (`stacks/garage` `app_buckets`): `kzp/` the Bulgarian government's daily ZIPs, `leaflets/` Lidl UK PDFs, `receipts/<sub>/` photo tiles. Both pods read it through the ExternalSecret `basket-bucket` |
 | Claude | claude-agent-service's restricted pod, `http://claude-agent-restricted.claude-agent.svc.cluster.local:8080`, chat completions with `no_tools`. No new spend |
 | Chrome | chrome-service on 9222 for Ocado. Its NetworkPolicy admits namespace `basket` for pods labelled `app=basket-worker` only; the web pod faces the internet and CDP has no password |
-| London egress | None. A Source set to egress `london` ends `failed` with `egress_unavailable`; `LONDON_PROXY_URL` waits on a proxy that needs Viktor's go |
+| London egress | `LONDON_PROXY_URL=http://10.3.2.6:8888`, tinyproxy on the London Flint over the tunnel (`docs/architecture/london-site.md`, "Egress proxy"), in both worker containers. A Source uses it when its `egress` row is `london`, set by hand in the app's database (the seed leaves `egress` alone): `sainsburys-api` uses it |
 
 ## Secrets
 
