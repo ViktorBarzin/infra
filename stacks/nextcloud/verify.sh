@@ -16,7 +16,7 @@ _status() {
 }
 
 # _office_redirect <host> <path> <want Location>: the office host answers 302
-# to the given URL (Traefik redirectRegex, main.tf office_new / office_home).
+# to the given URL (Traefik redirectRegex, main.tf office_home / office_new).
 _office_redirect() {
   local host=$1 path=$2 want=$3 ip got
   ip=$(traefik_ip)
@@ -31,9 +31,13 @@ verify_component() {
   check "status.php: installed, not in maintenance, no pending DB upgrade" retry 300 20 _status
   check "login page renders" expect_ingress nextcloud.viktorbarzin.me /login '200'
   check "WebDAV asks for credentials (not 5xx)" expect_ingress nextcloud.viktorbarzin.me /remote.php/dav/ '401' -X PROPFIND
-  check "docs. bare host opens a new document" _office_redirect docs.viktorbarzin.me / \
+  check "docs. bare host opens the documents list" _office_redirect docs.viktorbarzin.me / \
+    'https://docs.viktorbarzin.me/apps/office/documents'
+  check "sheets. bare host opens the spreadsheets list" _office_redirect sheets.viktorbarzin.me / \
+    'https://sheets.viktorbarzin.me/apps/office/spreadsheets'
+  check "docs./new opens a new document" _office_redirect docs.viktorbarzin.me /new \
     'https://docs.viktorbarzin.me/apps/office_hosts/new?kind=docx'
-  check "sheets. bare host opens a new spreadsheet" _office_redirect sheets.viktorbarzin.me / \
+  check "sheets./new opens a new spreadsheet" _office_redirect sheets.viktorbarzin.me /new \
     'https://sheets.viktorbarzin.me/apps/office_hosts/new?kind=xlsx'
   check "docs./home opens the documents list" _office_redirect docs.viktorbarzin.me /home \
     'https://docs.viktorbarzin.me/apps/office/documents'
