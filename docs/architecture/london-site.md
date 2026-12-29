@@ -439,7 +439,7 @@ flowchart LR
 ## Egress proxy
 
 tinyproxy on the router, port 8888, lets a cluster workload send a request
-from the flat's address (137.220.71.46, Hyperoptic, a residential network)
+from the flat's address (Hyperoptic, AS56478, a residential network whose address changes)
 instead of Sofia's. Its one user is Basket: the worker and its fetch sidecar
 get `LONDON_PROXY_URL=http://10.3.2.6:8888` (`stacks/basket/worker.tf`) and
 use it only for Sources whose `egress` is `london`, for sites that refuse
