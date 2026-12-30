@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -48,12 +49,49 @@ func dispatch(reg []Command, args []string) error {
 		}
 	}
 	if best < 0 {
+		if out, ok := groupHelp(reg, args); ok {
+			fmt.Print(out)
+			return nil
+		}
 		return fmt.Errorf("unknown command: %q", strings.Join(args, " "))
 	}
 	matched := reg[best]
 	runErr := matched.Run(args[bestLen:])
 	emitUsage(matched.name(), runErr) // best-effort usage telemetry; never affects the command
 	return runErr
+}
+
+// groupHelp lists a verb group's verbs for `homelab <group>`, `homelab
+// <group> --help` and `homelab <group> help`, the same lines as the manifest.
+// ok=false when args, less one trailing help token, are not a strict prefix of
+// some verb's path. Without it those forms failed with `unknown command`,
+// which reads as the verb not existing (about 1,500 failures in 90 days).
+func groupHelp(reg []Command, args []string) (string, bool) {
+	group := args
+	if n := len(group); n > 0 {
+		switch group[n-1] {
+		case "-h", "--help", "help":
+			group = group[:n-1]
+		}
+	}
+	if len(group) == 0 {
+		return "", false
+	}
+	var verbs []Command
+	for _, c := range reg {
+		if len(c.Path) > len(group) && slices.Equal(c.Path[:len(group)], group) {
+			verbs = append(verbs, c)
+		}
+	}
+	if len(verbs) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "homelab %s verbs:\n", strings.Join(group, " "))
+	for _, line := range strings.Split(strings.TrimRight(manifestText(verbs), "\n"), "\n") {
+		b.WriteString("  homelab " + line + "\n")
+	}
+	return b.String(), true
 }
 
 // name is the space-joined verb path, e.g. "tf plan".
