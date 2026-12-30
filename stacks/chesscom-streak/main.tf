@@ -52,14 +52,18 @@ resource "kubernetes_namespace_v1" "chesscom_streak" {
 # -----------------------------------------------------------------------------
 # Daily run
 # -----------------------------------------------------------------------------
-# Hourly across a midday window rather than a single shot. The streak's
-# day-boundary timezone is undocumented, and 12:00–16:00 Europe/Sofia sits
-# comfortably mid-day whether that boundary is Pacific, UTC, or account-local —
-# at least ~10h of margin under every hypothesis.
+# One run a day at 12:00 Europe/Sofia that retries inside a 4h window. The
+# streak's day boundary is midnight account-local (Europe/Sofia, see the
+# repo README), so 12:00-16:00 leaves the rest of the day as recovery room.
 #
-# The first run of the window solves the puzzle; every later run finds it
-# already solved and exits without acting, which is exactly the retry safety net
-# Viktor asked for. JITTER_SECONDS spreads the actual start off the exact hour.
+# After up to JITTER_SECONDS of random delay the run attempts the puzzle; a
+# failed attempt (dead session, unproven solve, crash) is retried every
+# RETRY_EVERY_SECONDS until one succeeds or the next would start more than
+# RETRY_FOR_SECONDS after the first: attempts at about 12, 13, 14, 15 and 16
+# o'clock, as the five hourly runs did until 2026-12-30. A success or a day
+# already counted ends the run; when every attempt failed the run exits 1 and
+# the Job fails. backoff_limit 0: the run owns its retries, and a pod retry
+# after a final failure would only add attempts past the window.
 resource "kubernetes_cron_job_v1" "solve" {
   metadata {
     name      = local.name
@@ -67,7 +71,7 @@ resource "kubernetes_cron_job_v1" "solve" {
     labels    = local.labels
   }
   spec {
-    schedule                      = "0 12-16 * * *"
+    schedule                      = "0 12 * * *"
     timezone                      = "Europe/Sofia"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 3
@@ -79,8 +83,9 @@ resource "kubernetes_cron_job_v1" "solve" {
         labels = local.labels
       }
       spec {
-        backoff_limit              = 2
-        active_deadline_seconds    = 2700
+        backoff_limit = 0
+        # Jitter (25 min) + 4h of retries + the last attempt: 5h bounds a hang.
+        active_deadline_seconds    = 18000
         ttl_seconds_after_finished = 86400
 
         template {
@@ -113,12 +118,21 @@ resource "kubernetes_cron_job_v1" "solve" {
                 name  = "ENABLED"
                 value = "true"
               }
-              # Up to 25 minutes of spread so the hit is not on the exact hour.
+              # Up to 25 minutes of spread before the first attempt, so the hit
+              # is not on the exact hour.
               env {
                 name  = "JITTER_SECONDS"
                 value = "1500"
               }
 
+              env {
+                name  = "RETRY_FOR_SECONDS"
+                value = "14400"
+              }
+              env {
+                name  = "RETRY_EVERY_SECONDS"
+                value = "3600"
+              }
               resources {
                 requests = {
                   cpu    = "25m"

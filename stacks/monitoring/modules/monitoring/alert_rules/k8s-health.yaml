@@ -340,10 +340,11 @@ groups:
       # has its own activeDeadlineSeconds, so a wedge still ends and fails the
       # Job (CronJobFailingRepeatedly). tripit-fill-tour-audio repeats its
       # pass until 06:00 London while the TTS is asleep (up to 3h40m, 4h
-      # deadline).
+      # deadline). chesscom-streak retries hourly from 12:00 to 16:00 Sofia
+      # while its attempts fail (up to ~4h30m, 5h deadline).
       - alert: JobRunningTooLong
         expr: |
-          kube_job_status_active{namespace!~"k8s-upgrade|osm-routing", job_name!~"tripit-fill-tour-audio-[0-9]+"} > 0
+          kube_job_status_active{namespace!~"k8s-upgrade|osm-routing", job_name!~"tripit-fill-tour-audio-[0-9]+|chesscom-streak-[0-9]+"} > 0
           and on(namespace, job_name)
           (time() - kube_job_status_start_time{namespace!~"k8s-upgrade|osm-routing"}) > 10800
         for: 10m
