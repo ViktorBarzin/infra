@@ -151,3 +151,39 @@ def test_a_shared_file_past_the_plugins_30_day_retention_seeds_nothing(tmp_path)
     old = shared.stat().st_mtime - 31 * 86400
     os.utime(shared, (old, old))
     assert hook(tmp_path, "s1", transcript)["state"] == {}
+
+
+# A plugin whose main() takes a while and records when it ran.
+SLOW_PLUGIN = textwrap.dedent('''
+    import os, time
+    def build_session_history(path, task_ids=None):
+        return None
+
+    def emit_turn_observations(langfuse, span, turn, history_prefix=None):
+        pass
+
+    def main():
+        with open(os.environ["RUNS_LOG"], "a") as fh:
+            fh.write("start\\n"); fh.flush()
+            time.sleep(1.0)
+            fh.write("end\\n")
+        return 0
+''')
+
+
+def test_firings_of_one_session_run_one_at_a_time(tmp_path):
+    # The devvm wrapper detaches the plugin, so a Stop and the SessionEnd right
+    # after it overlap. The plugin's own lock skips a firing after 2 s, which
+    # drops the SessionEnd's flush; the runner makes the second firing wait.
+    plugin = tmp_path / "langfuse_hook.py"
+    plugin.write_text(SLOW_PLUGIN)
+    log = tmp_path / "runs.log"
+    payload = json.dumps({"session_id": "s1", "transcript_path": str(tmp_path / "s1.jsonl")})
+    env = {**os.environ, "HOME": str(tmp_path), "RUNS_LOG": str(log)}
+    procs = [subprocess.Popen([sys.executable, "-I", RUNNER, str(plugin)], stdin=subprocess.PIPE,
+                              text=True, env=env) for _ in range(2)]
+    for p in procs:
+        p.stdin.write(payload)
+        p.stdin.close()
+    assert [p.wait(timeout=30) for p in procs] == [0, 0]
+    assert log.read_text().split() == ["start", "end", "start", "end"]
