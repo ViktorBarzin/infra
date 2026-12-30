@@ -86,7 +86,7 @@ blackbox-exporter already runs in `monitoring`.
 ## Other periodic work and disk wear
 
 
-Read-only. Full inventory: `/tmp/cron-audit/other.tsv` (89 rows, some rows group several units).
+Read-only. Full inventory: `other.tsv` (89 rows, some rows group several units).
 
 ## Counts per location
 
