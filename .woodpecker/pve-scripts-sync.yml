@@ -1,17 +1,11 @@
-# Sync infra/scripts/{lvm-pvc-snapshot,daily-backup,offsite-sync-backup,
-# devvm-home-backup,vzdump-vms,nfs-mirror} and their systemd units to the PVE
-# host on change.
+# Sync the PVE host backup scripts in infra/scripts (NAMES and HELPERS in
+# scripts/ci/pve-scripts-sync.sh) and their systemd units to the PVE host on
+# change.
 #
 # Modelled on pve-nfs-exports-sync.yml, which moved the "scp by hand from a
 # runbook" deploy for /etc/exports into CI. These backup scripts had the same
 # shape: docs/architecture/backup-dr.md carried the scp invocation and a person
 # had to remember to run it, so a committed change could sit undeployed.
-#
-# devvm-home-backup and vzdump-vms were added 2026-09-03. devvm-home-backup had
-# no deploy path at all — not CI, not Ansible — so its repo copy was the one
-# thing nothing kept in step with the host. vzdump-vms was byte-identical to the
-# host copy at the time (md5 e1b06d5b3862fa62edf826e274e4b1fc), so adding it
-# closed a drift window rather than changing anything.
 #
 # nfs-mirror was added 2026-09-04, the last of the six still deployed by hand.
 # All three of its files were byte-identical between repo and host when it
@@ -57,12 +51,6 @@ variables:
     - 'scripts/offsite-sync-backup.sh'
     - 'scripts/offsite-sync-backup.service'
     - 'scripts/offsite-sync-backup.timer'
-    - 'scripts/devvm-home-backup.sh'
-    - 'scripts/devvm-home-backup.service'
-    - 'scripts/devvm-home-backup.timer'
-    - 'scripts/vzdump-vms.sh'
-    - 'scripts/vzdump-vms.service'
-    - 'scripts/vzdump-vms.timer'
     - 'scripts/nfs-mirror.sh'
     - 'scripts/nfs-mirror.service'
     - 'scripts/nfs-mirror.timer'

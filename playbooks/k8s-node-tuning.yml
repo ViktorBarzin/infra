@@ -167,7 +167,7 @@
 #     so their drift was real and had simply never been looked at.
 #
 # NOBODY HAS TO REMEMBER TO RUN THIS. `scripts/k8s-node-drift-check` does it
-# hourly from the devvm (`k8s-node-drift-check.timer`, installed by
+# every 6 h from the devvm (`k8s-node-drift-check.timer`, installed by
 # playbooks/devvm.yml), pushes gauges to the Prometheus pushgateway, and five
 # rules in stacks/monitoring put a warning in Slack #alerts through Alertmanager.
 # It REPORTS and does not re-apply: re-applying writes kubelet config to six
@@ -1469,7 +1469,7 @@
 #
 # Two things now hold the state:
 #   * unattended-upgrades, its two apt.conf.d files and the package holds are
-#     declared here, so the hourly drift check (scripts/k8s-node-drift-check)
+#     declared here, so the six-hourly drift check (scripts/k8s-node-drift-check)
 #     reports a node that loses them. The two files are byte-identical to what
 #     master and node1-4 have run since 2026-05-10: security, -updates and ESM
 #     origins, a blacklist for the container runtime and CNI packages, and no
@@ -1776,7 +1776,7 @@
 # Until this play, that drop-in was set only by the template's cloud-init
 # (modules/create-template-vm/cloud_init.yaml) and by a one-off `qm guest exec`
 # on 2026-06-30. node4 and node5 were not built from the template, so a rebuild
-# would put their journal back on disk, and the hourly drift check could not
+# would put their journal back on disk, and the six-hourly drift check could not
 # see it. The content is byte for byte what all six nodes and
 # playbooks/physical-node.yml carry. The journal still ships to Loki through
 # Alloy; a hard crash loses only what Alloy had not yet sent.

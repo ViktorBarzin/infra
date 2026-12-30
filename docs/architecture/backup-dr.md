@@ -193,11 +193,11 @@ Last updated: 2026-12-28
 >
 > | Unit | Requires | Why |
 > |---|---|---|
-> | `nightly-chain`, `daily-backup`, `t3-state-pull`, `router-config-backup`, `devvm-home-backup` | `/mnt/backup` | they write there; an empty mount point is a directory on the root filesystem |
+> | `nightly-chain`, `daily-backup`, `t3-state-pull`, `router-config-backup` | `/mnt/backup` | they write there; an empty mount point is a directory on the root filesystem |
 > | `nfs-mirror` | `/mnt/backup`, `/srv/nfs` | it mirrors `/srv/nfs` with `--delete`, so an empty source would empty the mirror |
 > | `offsite-sync-backup` | `/mnt/backup`, `/srv/nfs`, `/srv/nfs-ssd` | its monthly `--delete` pass over an empty source would empty the Synology copy |
 > | `nfs-change-tracker` | all three | started first, it would watch the empty mount points and miss every change |
-> | `vzdump-vms`, `vm300-rest-server`, `vm300-restic-prune` | `/mnt/backup` | had it already |
+> | `vm300-rest-server`, `vm300-restic-prune` | `/mnt/backup` | had it already |
 >
 > nfs-server keeps its requirement on `/srv/nfs` and `/srv/nfs-ssd` through
 > the unit `nfs-server-generator` writes from `/etc/exports`. The chain's
@@ -292,7 +292,7 @@ The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 
   - `Synology/Backup/Viki/nfs/` — immich only (post-2026-05-26)
   - `Synology/Backup/Viki/nfs-ssd/` — **immich-ML only (2026-06-01)**; ollama/llamacpp dropped (re-pullable models, live-only on the SSD)
 
-**VM image backups (added 2026-06-09, RETIRED 2026-09-15)**: no VM is imaged any more. The timer is disabled on purpose and `scripts/ci/pve-scripts-sync.sh` keeps it disabled (`DISABLED_TIMERS`), because each weekly run read all 228 GiB of devvm's disk and took sdc read latency from 0.23 ms to 107.26 ms. The devvm restore path is now the devvm playbook plus `devvm-home-backup`. The three images it left on `/mnt/backup/vzdump/` (2026-08-30 to 2026-09-13, 258 GB) were deleted on 2026-11-22 under the rule at the top. The rest of this paragraph describes it as it ran. The hand-managed Linux VMs (those NOT in Terraform — see `compute.md`) were historically **not imaged at all** — only their *contents* reached backup if they happened to host a PVC/NFS path. `vzdump-vms` takes a weekly (Sunday 01:00) live `vzdump --mode snapshot` of each configured VMID → `/mnt/backup/vzdump/` (Copy 2), carried to the Synology by the monthly offsite-sync full pass (Copy 3). It was nightly until 2026-08-16; day-to-day cover for devvm is now `devvm-home-backup` (daily 03:30), and the image is the bare-metal restore floor. **Currently enabled for VMID 102 (devvm)** — the shared workstation, whose per-user home dirs + local-only git repos are otherwise irreplaceable. Extend via `VZDUMP_VMIDS` in the unit. See "VM Image Backups (vzdump)" under How It Works.
+**VM image backups (added 2026-06-09, RETIRED 2026-09-15, removed from the host and the repo 2026-12-30)**: no VM is imaged any more, because each weekly run read all 228 GiB of devvm's disk and took sdc read latency from 0.23 ms to 107.26 ms. The devvm is rebuilt from `playbooks/devvm.yml`. The three images it left on `/mnt/backup/vzdump/` (2026-08-30 to 2026-09-13, 258 GB) were deleted on 2026-11-22 under the rule at the top. The rest of this paragraph describes it as it ran. The hand-managed Linux VMs (those NOT in Terraform — see `compute.md`) were historically **not imaged at all** — only their *contents* reached backup if they happened to host a PVC/NFS path. `vzdump-vms` takes a weekly (Sunday 01:00) live `vzdump --mode snapshot` of each configured VMID → `/mnt/backup/vzdump/` (Copy 2), carried to the Synology by the monthly offsite-sync full pass (Copy 3). It was nightly until 2026-08-16; day-to-day cover for devvm is now `devvm-home-backup` (daily 03:30), and the image is the bare-metal restore floor. **Currently enabled for VMID 102 (devvm)** — the shared workstation, whose per-user home dirs + local-only git repos are otherwise irreplaceable. Extend via `VZDUMP_VMIDS` in the unit. See "VM Image Backups (vzdump)" under How It Works.
 
 ## Architecture Diagram
 
@@ -542,8 +542,8 @@ graph LR
 | OPNsense Backup | Nightly chain (daily-backup) | PVE host: `scp` over SSH | `/conf/config.xml`, newest 14 copies kept |
 | Site-router config | Weekly, Sunday 04:30 | PVE host: `router-config-backup` | `sysupgrade -k -b` archive (settings plus installed-package list) per OpenWrt router (mladost3-openwrt, flint-sofia), 8 kept |
 | Sync to Synology (On-site copy) | Nightly chain, last | PVE host: `offsite-sync-backup` | Two-step: sda→pve-backup + NFS→nfs/nfs-ssd via inotify |
-| VM Image Backup (vzdump) | **Retired 2026-09-15** (timer disabled) | PVE host: `vzdump-vms` | Was a weekly live `vzdump` of devvm → `/mnt/backup/vzdump/`. Its last three images were deleted on 2026-11-22; the devvm is rebuilt from code (`docs/plans/2026-11-11-disposable-devvm.md`) |
-| devvm /home (incremental) | **Retired 2026-11-12** (removed from the nightly chain; last generations deleted 2026-11-22) | PVE host: `devvm-home-backup` | `rsync --link-dest` hardlink generations of devvm `/home` → `/mnt/backup/devvm-home/` |
+| VM Image Backup (vzdump) | **Retired 2026-09-15**, units removed 2026-12-30 | PVE host: `vzdump-vms` (gone) | Was a weekly live `vzdump` of devvm → `/mnt/backup/vzdump/`. Its last three images were deleted on 2026-11-22; the devvm is rebuilt from code (`docs/plans/2026-11-11-disposable-devvm.md`) |
+| devvm /home (incremental) | **Retired 2026-11-12** (removed from the nightly chain; last generations deleted 2026-11-22; units removed 2026-12-30) | PVE host: `devvm-home-backup` (gone) | `rsync --link-dest` hardlink generations of devvm `/home` → `/mnt/backup/devvm-home/` |
 | T3 snapshots | Nightly chain, after daily-backup, keep 3 per user | PVE host: `t3-state-pull` | devvm `/var/backups/t3-state/<user>/` daily snapshots → `/mnt/backup/t3-state/<user>/`, gzipped; restored by `t3-restore-state` on the devvm |
 | Windows machine app data (restic) | Nightly 04:30 Sofia on the shared Windows machine (VM 301 since 2026-12-29); prune daily 10:00 UTC on the host; 7d/4w/12m | Windows task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
 | PostgreSQL Backup (per-db) | Nightly chain, Sunday run only (weekly since 2026-12-28), 28d retention | CronJob in `dbaas` namespace | pg_dump -Fc (zstd:1) per database → `/backup/per-db/<db>/`; Cloud `p_*` databases → `/backup/cloud-per-db/<db>/` |
@@ -585,7 +585,7 @@ Since 2026-12-29 the volumes another backup covers get no snapshot either: the 1
 
 ### VM Image Backups (vzdump)
 
-> **Retired 2026-09-15 (`d05be720`), alerts removed 2026-09-23.** The timer is disabled and `scripts/ci/pve-scripts-sync.sh` keeps it that way. Each run read all 228 GiB of devvm's disk; measured during the 2026-09-13 run, sdc read latency went from 0.23 ms to 107.26 ms and etcd write latency from 1.36 ms to 22.07 ms, and `--ionice 7` did nothing because sdc runs mq-deadline, which ignores ionice classes. Recovering a devvm now means the devvm playbook plus `devvm-home-backup`. The three images on `/mnt/backup/vzdump/` (newest 2026-09-13) are a frozen floor. Reviving it: enable the timer, drop it from `DISABLED_TIMERS`, and restore the three `Vzdump*` rules from git history. The rest of this section describes the job as it ran.
+> **Retired 2026-09-15 (`d05be720`), alerts removed 2026-09-23, script and units removed from the host and the repo 2026-12-30 (`pve-host.yml --tags retired-units`).** What follows is how it ran. Each run read all 228 GiB of devvm's disk; measured during the 2026-09-13 run, sdc read latency went from 0.23 ms to 107.26 ms and etcd write latency from 1.36 ms to 22.07 ms, and `--ionice 7` did nothing because sdc runs mq-deadline, which ignores ionice classes. Recovering a devvm now means the devvm playbook plus `devvm-home-backup`. The three images on `/mnt/backup/vzdump/` (newest 2026-09-13) are a frozen floor. Reviving it: enable the timer, drop it from `DISABLED_TIMERS`, and restore the three `Vzdump*` rules from git history. The rest of this section describes the job as it ran.
 
 The hand-managed Linux VMs are **intentionally not in Terraform** (telmate/bpg provider bugs — see `compute.md`) and were historically **not imaged at all**: nothing took a whole-disk backup of the VM itself. For most that is acceptable — k8s nodes are reprovisioned from cloud-init and their data lives in PVCs covered above. But **devvm** (the shared multi-user Claude Code workstation, VMID 102) holds irreplaceable state that lives nowhere else: per-user home dirs (`~/.claude`, `~/.t3`, shell history), manually-installed tooling, and **local-only git repos** — the monorepo root at `/home/wizard/code` has no git remote. A lost devvm disk = unrecoverable.
 
@@ -655,7 +655,6 @@ Pushgateway job `t3-state-pull`.
 **Not covered.** Only the database. `~/.t3/userdata/secrets/` (T3 cloud link keys and the
 asset-signing key), `attachments/`, `settings.json` and `keybindings.json` are not in the
 snapshot. On a rebuild T3 generates new keys and the user re-links T3 Cloud if they used it.
-`devvm-home-backup` still copies all of `~/.t3` while it runs.
 
 **Restore on a rebuilt devvm.** Automatic for a devvm built from `stacks/devvm`:
 
@@ -1125,8 +1124,8 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 
 ### Deploying the PVE host scripts
 
-`lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`, `devvm-home-backup`,
-`vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull`,
+`lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`,
+`nfs-mirror`, `router-config-backup`, `nightly-chain`, `t3-state-pull`,
 `immich-synology-pull` and `vm300-restic-prune` (also installed by `playbooks/pve-host.yml`) deploy from git through Woodpecker, not by hand. Land a change to any of their files under
 `infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) on master, and the next
 infra apply run (the hourly Scheduled run or a Run now, ADR-0064) starts
@@ -1173,8 +1172,6 @@ Nothing in this set is deployed by hand any more.
 | `/usr/local/bin/lvm-pvc-snapshot` | PVE host: LVM snapshot creation + restore |
 | `/usr/local/bin/daily-backup` | PVE host: PVC file copy + auto SQLite backup + OPNsense config |
 | `/usr/local/bin/offsite-sync-backup` | PVE host: two-step rsync to Synology (sda + NFS via inotify) |
-| `/usr/local/bin/vzdump-vms` | PVE host: live `vzdump` image of devvm → `/mnt/backup/vzdump/`. **Retired 2026-09-15**, still deployed so reviving it is one `systemctl enable` |
-| `/usr/local/bin/devvm-home-backup` | PVE host: daily incremental `rsync --link-dest` of devvm `/home` → `/mnt/backup/devvm-home/`. ~29 GB per generation after the 2026-09-03 exclude fix (was 37 GB — virtualenvs and four SDK caches were slipping through) |
 | `/mnt/backup/` | PVE host: sda mount point (1.1TB backup disk) |
 | `/mnt/backup/vzdump/` | PVE host: vzdump VM images (keep 3 per VMID). Empty since 2026-11-22: the job is retired and its images were deleted |
 | `/mnt/backup/devvm-home/` | PVE host: devvm `/home` hardlink generations (keep 14). Deleted 2026-11-22: the job is retired |
@@ -1198,12 +1195,9 @@ Nothing in this set is deployed by hand any more.
 | `/etc/systemd/system/lvm-pvc-snapshot.timer` | **Disabled since 2026-11-10**: nightly-chain, alongside the dumps |
 | `/etc/systemd/system/daily-backup.timer` | **Disabled since 2026-11-10**: nightly-chain, after lvm-pvc-snapshot |
 | `/etc/systemd/system/offsite-sync-backup.timer` | **Disabled since 2026-11-10**: nightly-chain, last |
-| `/etc/systemd/system/devvm-home-backup.timer` | **Disabled since 2026-11-10**; the step itself retired from the nightly chain 2026-11-12 |
 | `/usr/local/bin/t3-state-pull` | PVE host: nightly-chain, after daily-backup, the devvm's daily T3 snapshots → `/mnt/backup/t3-state/<user>/` (source `infra/scripts/t3-state-pull.{sh,service,timer}`; timer disabled, the chain starts it) |
 | `/mnt/backup/t3-state/` | PVE host: newest 3 T3 snapshots per user as `state-<ts>.sqlite.gz`, mode 0700/0600, carried to the Synology nightly through the manifest |
 | `/usr/local/bin/t3-restore-state` | devvm: puts a user's newest snapshot back as `~/.t3/userdata/statev2.sqlite` (source `infra/scripts/t3-restore-state.sh`, installed by `playbooks/devvm.yml`) |
-| `/etc/systemd/system/vzdump-vms.timer` | **Disabled since 2026-09-15** on purpose (`DISABLED_TIMERS` in `scripts/ci/pve-scripts-sync.sh`) |
-| `/etc/systemd/system/vzdump-vms.service` | oneshot: `vzdump-vms` (source `infra/scripts/vzdump-vms.{sh,service,timer}`) |
 | `/usr/local/bin/nfs-mirror` | PVE host: nightly-chain, after the dumps, mirror of /srv/nfs/* → sda /mnt/backup/<svc>/ (Layer 3a) |
 | `/etc/systemd/system/nfs-mirror.timer` | **Disabled since 2026-11-10**: nightly-chain, after the dumps |
 | `stacks/dbaas/` | Terraform: PostgreSQL/MySQL backup CronJobs |
@@ -1616,7 +1610,7 @@ pushes of the last 5 minutes.
 
 **Note**: All proxmox-lvm and proxmox-lvm-encrypted PVCs get LVM snapshots (except `dbaas` and `monitoring` namespaces, excluded for write-amplification reasons) + file-level backup, except the volumes in `scripts/pvc-backup-policy.sh` (Layer 2, "Skipped"): Immich Postgres, the rybbit and claude-sessions ClickHouse data, Garage, mailserver-data and the others listed there rely on their own app backup, and all but Garage's two volumes have no LVM snapshot since 2026-12-29. NFS-backed media syncs directly to Synology `nfs/` and `nfs-ssd/` via inotify change tracking.
 
-² **Hand-managed VMs** — **no VM is imaged since 2026-09-15**, when `vzdump-vms` was retired; devvm (102) was the only one, and its protection is now the devvm playbook plus `devvm-home-backup`. The k8s nodes are deliberately uncovered (reprovisioned from cloud-init; their data lives in the PVCs already backed up above). **home-assistant (103) and docker-registry (220) are a documented gap** — add their VMIDs to `VZDUMP_VMIDS` to image them (registry content is also re-pullable from upstreams; HA has its own add-on backups). OPNsense (100) is covered separately by `daily-backup` (config.xml), and its configuration source is in git; pfSense (101) is stopped and kept as the rollback.
+² **Hand-managed VMs** — **no VM is imaged since 2026-09-15**, when `vzdump-vms` was retired; devvm (102) was the only one, and it is rebuilt from `playbooks/devvm.yml`. The k8s nodes are deliberately uncovered (reprovisioned from cloud-init; their data lives in the PVCs already backed up above). **home-assistant (103) and docker-registry (220) are a documented gap**: nothing images them (vzdump-vms, which could, was removed 2026-12-30; registry content is also re-pullable from upstreams; HA has its own add-on backups). OPNsense (100) is covered separately by `daily-backup` (config.xml), and its configuration source is in git; pfSense (101) is stopped and kept as the rollback.
 
 ¹ **"Other apps not enumerated above"** — the table only enumerates services worth calling out. The default backup posture for any service using `proxmox-lvm` or `proxmox-lvm-encrypted` (outside `dbaas`/`monitoring`) is **automatic** Layer 1 (LVM thin snapshots, 7d retention) + Layer 2 (file backup, 4 weekly versions on sda) + Layer 3 (On-site copy on the Synology). Auto-discovery is by LV name pattern (`vm-*-pvc-*`), so adding a new service to the cluster gets it covered without any explicit registration. Layer 2 also exports every SQLite file it finds with a safe copy, so an app whose volume holds only files or SQLite needs no backup CronJob of its own. broker-sync, drone-logbook, the stremio library and Roundcube dropped theirs on 2026-12-28 for that reason (they wrote a second copy of what daily-backup already copies, at a cost of up to 300 s a night in the dump step). Run `ssh root@192.168.1.127 lvs --noheadings -o lv_name pve | grep '^vm-.*-pvc-' | grep -v _snap_ | wc -l` to see the live count.
 
