@@ -478,20 +478,21 @@
       shutdownGracePeriodCriticalPods: "0s"
       shutdownGracePeriodByPodPriority: "{{ kubelet_shutdown_ladder }}"
 
-      # Image garbage collection thresholds, and the hard eviction set, pinned at
-      # exactly what the six nodes run today. Added 2026-09-05 for bead code-yypr,
-      # which asked for the values that are live rather than the values someone
-      # wishes were live.
+      # Image garbage collection thresholds, and the hard eviction set. Added
+      # 2026-09-05 for bead code-yypr, which asked for the values that were live
+      # rather than the values someone wished were live. The GC pair has been
+      # 80/75 since 2026-12-30 (see the end of this comment); evictionHard is
+      # still the kubelet's default set.
       #
-      # THIS CHANGES NO BEHAVIOUR. Both blocks are the kubelet's own defaults,
-      # read from live /configz on all six nodes on 2026-09-05:
+      # When added, both blocks were the kubelet's own defaults, read from live
+      # /configz on all six nodes on 2026-09-05:
       #   imageGCHighThresholdPercent 85, imageGCLowThresholdPercent 80
       #   evictionHard  memory.available 100Mi · nodefs.available 10%
       #                 nodefs.inodesFree 5% · imagefs.available 15%
       #                 imagefs.inodesFree 5%
-      # None of them appears in /var/lib/kubelet/config.yaml on any node — the
-      # kubelet fills them in at startup — so declaring them writes five new lines
-      # to the file and leaves the running behaviour identical.
+      # None of them appeared in /var/lib/kubelet/config.yaml on any node (the
+      # kubelet filled them in at startup), so declaring them then wrote five
+      # new lines to the file and left the running behaviour identical.
       #
       # WHY DECLARE A DEFAULT AT ALL. Because `.claude/CLAUDE.md` claimed for
       # months that imageGC ran at 70/60 sourced from stacks/infra/main.tf, and a
@@ -518,11 +519,23 @@
       # tested for a truthy memory.available. Adopting 500Mi/15%/20% would be a
       # new behaviour change and needs its own decision.
       #
-      # Kubelet 1.35 validation: high must exceed low (85 > 80), each percentage
+      # Kubelet 1.35 validation: high must exceed low (80 > 75), each percentage
       # in [0,100], and every evictionHard signal must be a known one. No feature
       # gate is involved, unlike the three keys above.
-      imageGCHighThresholdPercent: 85
-      imageGCLowThresholdPercent: 80
+      #
+      # IMAGE GC STARTS AT 80, BELOW EVICTION (Viktor, 2026-12-30). At the
+      # kubelet's default 85 the image-GC trigger and evictionHard
+      # imagefs.available 15% are the same point, because imagefs shares the
+      # disk the percentage is taken of. Crossing it starts eviction's own
+      # reclaim, which deletes EVERY unused image, not down to the low mark, and
+      # then evicts pods. On 2026-12-30 07:44 UTC k8s-node1's root went 85% ->
+      # 27% that way, pods were evicted and every later start was a cold pull.
+      # At 80/75 routine GC trims the least recently used images 5 points before
+      # eviction can fire. Same values in the kubelet-config ConfigMap
+      # (stacks/rbac/modules/rbac/kubelet-config-tuning.tf) and in
+      # scripts/check-node-kubelet-tune.
+      imageGCHighThresholdPercent: 80
+      imageGCLowThresholdPercent: 75
 
       evictionHard:
         memory.available: 100Mi

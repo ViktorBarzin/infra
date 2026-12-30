@@ -327,9 +327,10 @@ func ndRecreatedPriority(in ndInput, p corev1.Pod) (int32, bool) {
 	return c.Value, !c.Never
 }
 
-// ndParseTemplates indexes `kubectl get rs,sts,job -A -o json` by
-// "<Kind>/<ns>/<name>" to the class each pod template names.
-func ndParseTemplates(raw []byte) (map[string]string, error) {
+// ndParseTemplates adds to out each pod template of a List, keyed
+// "<Kind>/<ns>/<name>", to the class it names. An item's own kind wins,
+// as in `kubectl -o json`; a raw API list leaves it out, so kind names it.
+func ndParseTemplates(kind string, raw []byte, out map[string]string) error {
 	var l struct {
 		Items []struct {
 			Kind     string `json:"kind"`
@@ -347,13 +348,16 @@ func ndParseTemplates(raw []byte) (map[string]string, error) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(raw, &l); err != nil {
-		return nil, fmt.Errorf("parsing pod templates: %w", err)
+		return fmt.Errorf("parsing pod templates: %w", err)
 	}
-	out := map[string]string{}
 	for _, it := range l.Items {
-		out[it.Kind+"/"+it.Metadata.Namespace+"/"+it.Metadata.Name] = it.Spec.Template.Spec.PriorityClassName
+		k := it.Kind
+		if k == "" {
+			k = kind
+		}
+		out[k+"/"+it.Metadata.Namespace+"/"+it.Metadata.Name] = it.Spec.Template.Spec.PriorityClassName
 	}
-	return out, nil
+	return nil
 }
 
 // ndClasses indexes the PriorityClasses by name.

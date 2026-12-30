@@ -1,13 +1,14 @@
 ---
-# The NAS boot watchdog's way onto this host (specs/008-host-boot,
+# The boot watchdog's way onto this host (specs/008-host-boot,
 # access.key, access.wrapper, access.declared). The watchdog is a mode of the
-# NAS power watchdog, scripts/server_safe_poweroff, which runs every 5 min on
-# the Synology NAS (192.168.1.13). It reaches the host as root with a key of
-# its own, which sshd accepts only from the NAS, with `restrict` (no pty, no
+# power watchdog, scripts/server_safe_poweroff, which runs every 5 min on
+# rpi-sofia (192.168.1.10 wired, 192.168.1.16 on Wi-Fi). It reaches the host as root with a key of
+# its own, which sshd accepts only from the Pi's two addresses, with `restrict` (no pty, no
 # forwarding) and only to run /usr/local/bin/boot-watchdog-pve. The wrapper
 # allows the verbs its header lists and refuses and logs the rest. The key
-# pair lives in Vault secret/boot-watchdog; the private half reaches the NAS
-# through scripts/server_safe_poweroff/deploy_to_nas.sh. Imported from
+# pair lives in Vault secret/boot-watchdog; the private half reaches the Pi
+# through playbooks/rpi-sofia-watchdog.yml. The key's comment still reads
+# boot-watchdog@nas, from where it was made; the regexp below finds it by it. Imported from
 # playbooks/pve-host.yml with tag boot-watchdog. docs/architecture/security.md,
 # "Two privileged footholds", lists the key beside breakglass-pve.
 
@@ -48,10 +49,10 @@
 # collapses lines that repeat a key, and this task must leave every other
 # line as it is. The regexp finds the line by the key's comment, so a new key
 # in Vault replaces the old line.
-- name: Let the NAS boot watchdog in, only to run its wrapper
+- name: Let the boot watchdog in from rpi-sofia, only to run its wrapper
   ansible.builtin.lineinfile:
     path: /root/.ssh/authorized_keys
     regexp: '\sboot-watchdog@nas$'
-    line: 'command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.13" {{ pve_boot_watchdog_key.stdout }}'
+    line: 'command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.10,192.168.1.16" {{ pve_boot_watchdog_key.stdout }}'
     create: false
     state: present

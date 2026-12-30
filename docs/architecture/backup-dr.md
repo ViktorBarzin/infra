@@ -1011,19 +1011,23 @@ PVE side instead (`du -sh` vs `du -slh` on `/mnt/backup/pvc-data`).
 
 ### Power watchdog
 
-The NAS keeps the R730 safe through power cuts and checks each of its
+rpi-sofia keeps the R730 safe through power cuts and checks each of its
 boots. It is one Go program, `scripts/server_safe_poweroff`
-(`powercheck-armv8`), run by a DSM task on the Synology every 5 min. The
-NAS is on the UPS and outside every VM, so it sees the whole outage and
-the whole boot. Each run reads its state file, checks, takes at most one
-action, saves its state and exits; a run that finds another still going
-exits at once. The power logic goes first. A routine run writes nothing to
-the NAS disks, so they can hibernate: state, issue queue and logs live in
-RAM and reach disk only on a change (`quiet_store.go`).
+(`powercheck-armv7`), run by `powercheck.timer` on the Pi every 5 min
+(`playbooks/rpi-sofia-watchdog.yml`). The Pi is on the UPS and outside
+every VM, so it sees the whole outage and the whole boot. Each run reads
+its state file, checks, takes at most one action, saves its state and
+exits; a run that finds another still going exits at once. The power logic
+goes first. A routine run writes nothing to the Pi's SD card: state and
+issue queue live in RAM and reach disk only on a change
+(`quiet_store.go`), and the logs go to the journal, which is in RAM there.
+Until 2026-12-30 it ran as a DSM task on the Synology, whose Task
+Scheduler wrote to the NAS disks on every run and kept them from
+hibernating.
 
 ```
 UPS (SNMP 192.168.1.5) ──┐
-iDRAC (Redfish .1.4) ────┼──> NAS power watchdog, every 5 min
+iDRAC (Redfish .1.4) ────┼──> power watchdog on rpi-sofia, every 5 min
 :8006, DNS, HA :8123 ────┤      1. power logic: GracefulShutdown on battery,
 host wrapper (ssh) ──────┘         power On when the UPS gate passes
                                 2. boot watchdog: boot window, one heal
@@ -1100,10 +1104,11 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   Forgejo, which runs in the cluster, answers. A repeat of the same
   failure comments on the open issue.
 - **Access**: the host wrapper and its key, `docs/architecture/security.md`
-  ("The NAS boot watchdog's root key"). Credentials: Vault
-  `secret/boot-watchdog`, and `secret/viktor` `slack_bot_token`.
+  ("The boot watchdog's root key"). Credentials: Vault
+  `secret/boot-watchdog`, and `secret/viktor` `slack_bot_token` and
+  `monitoring_idrac_password`.
 - **Operate**: deploy, schedule, pauses and drills are in
-  `docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog". The
+  `docs/runbooks/proxmox-host-restart.md`, "The power watchdog". The
   watchdog replaced the restart watcher, `restart_watch.sh`, that the
   restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
   run has pushed metrics for 30 min, `PowercheckBootWatchdogBlind` when
@@ -1207,7 +1212,7 @@ Nothing in this set is deployed by hand any more.
 | Path | Contents |
 |------|----------|
 | `secret/viktor/synology_ssh_key` | SSH key for Synology NAS SFTP access |
-| `secret/boot-watchdog` | NAS boot watchdog: `ssh_private_key` and `ssh_public_key` (its forced-command root key on PVE), `forgejo_token` (`write:issue`) |
+| `secret/boot-watchdog` | Boot watchdog on rpi-sofia: `ssh_private_key` and `ssh_public_key` (its forced-command root key on PVE), `forgejo_token` (`write:issue`) |
 | `secret/vm300-backup` | VM 300 restic: `repo_password`, `rest_user`, `rest_password` |
 | `secret/viktor/pfsense_api_key` | pfSense API key + secret, used by the pfSense backup step until the 2026-11-10 cutover; the OPNsense step uses SSH |
 

@@ -1,9 +1,9 @@
 #!/bin/bash
-# boot-watchdog-pve: the forced command of the NAS boot watchdog's root key
+# boot-watchdog-pve: the forced command of the boot watchdog's root key
 # (specs/008-host-boot, access.key and access.wrapper). root's
 # authorized_keys runs it for that key, which the host accepts only from the
-# NAS (192.168.1.13) and only with `restrict`:
-#   command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.13"
+# rpi-sofia's two addresses and only with `restrict`:
+#   command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.10,192.168.1.16"
 # The watchdog (scripts/server_safe_poweroff) asks for one verb a call; it
 # arrives in SSH_ORIGINAL_COMMAND. Anything not in the list below is refused
 # with exit 2 and logged. Every call is logged to /var/log/boot-watchdog-pve.log.
