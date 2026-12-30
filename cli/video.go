@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -329,11 +328,11 @@ func hasAudioStream(ffprobeOut string) bool {
 	return strings.Contains(ffprobeOut, "audio")
 }
 
-var propfindLengthRe = regexp.MustCompile(`(?i)<(?:[a-z0-9]+:)?getcontentlength>\s*(\d+)\s*<`)
+var propfindLengthRe = lazyRegexp(`(?i)<(?:[a-z0-9]+:)?getcontentlength>\s*(\d+)\s*<`)
 
 // parsePropfindSize reads getcontentlength out of a Depth: 0 PROPFIND answer.
 func parsePropfindSize(body string) (int64, bool) {
-	m := propfindLengthRe.FindStringSubmatch(body)
+	m := propfindLengthRe().FindStringSubmatch(body)
 	if m == nil {
 		return 0, false
 	}

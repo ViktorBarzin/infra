@@ -161,20 +161,21 @@ module "nfs_synology_immich_copy" {
 }
 
 # Scripts of the base backup and restore test CronJobs and of the Postgres
-# pod's Loop (archive and search probes). A ConfigMap apart from
-# immich-postgresql-archive: the Loop mounts it without subPath and reads each
-# script again at every run, and it carries no Reloader match annotation, so
-# changing a script never restarts Postgres.
+# pod's Loop (archive and search probes, thumbnail freshness). A ConfigMap
+# apart from immich-postgresql-archive: the Loop mounts it without subPath and
+# reads each script again at every run, and it carries no Reloader match
+# annotation, so changing a script never restarts Postgres.
 resource "kubernetes_config_map" "immich_postgresql_backup_scripts" {
   metadata {
     name      = "immich-postgresql-backup-scripts"
     namespace = kubernetes_namespace.immich.metadata[0].name
   }
   data = {
-    "base-backup.sh"   = file("${path.module}/files/base-backup.sh")
-    "archive-probe.sh" = file("${path.module}/files/archive-probe.sh")
-    "search-probe.sh"  = file("${path.module}/files/search-probe.sh")
-    "restore-test.sh"  = file("${path.module}/files/restore-test.sh")
+    "base-backup.sh"         = file("${path.module}/files/base-backup.sh")
+    "archive-probe.sh"       = file("${path.module}/files/archive-probe.sh")
+    "search-probe.sh"        = file("${path.module}/files/search-probe.sh")
+    "thumbnail-freshness.sh" = file("${path.module}/files/thumbnail-freshness.sh")
+    "restore-test.sh"        = file("${path.module}/files/restore-test.sh")
   }
 }
 
@@ -380,7 +381,8 @@ resource "kubernetes_manifest" "frame_key_external_secret" {
 # The shared Redis ACL user immich: only this namespace's own key of Vault
 # secret/redis/users (docs/runbooks/redis-acl.md). Read by immich-worker and
 # immich-api as REDIS_PASSWORD (BullMQ queues in db 0, unchanged) and by the
-# thumbnail-reconcile queue step as REDISCLI_AUTH. The match annotation lets
+# thumbnail-freshness task of the immich-postgresql pod's Loop as
+# REDIS_PASSWORD. The match annotation lets
 # Reloader, in search mode on both Deployments, restart them when the password
 # changes.
 resource "kubernetes_manifest" "redis_external_secret" {
@@ -1104,6 +1106,13 @@ resource "kubernetes_service" "immich-server" {
 #                  three */5 CronJobs (clip-index-prewarm, clip-keepalive,
 #                  immich-search-probe) until 2026-08-16. Post-mortem on what
 #                  it measures: docs/post-mortems/2026-09-03-immich-smart-search-probe-measures-wall-clock.md
+#   thumbnail-freshness  hourly (files/thumbnail-freshness.sh): uploads still
+#                  without a thumbnail and the upload queue depths in Redis,
+#                  for ImmichThumbnailsLagging and ImmichThumbnailFreshnessStale
+#                  (why: thumbnail_reconcile.tf). It was CronJob
+#                  immich-thumbnail-freshness. It reads Redis as the ACL user
+#                  immich, so a rotation of that password restarts this pod
+#                  through Reloader (immich-redis carries the match annotation).
 module "postgres_loop" {
   source = "../../modules/kubernetes/loop"
   tasks = {
@@ -1115,10 +1124,15 @@ module "postgres_loop" {
       schedule = "23 */4 * * *"
       command  = "bash /backup-scripts/search-probe.sh"
     }
+    thumbnail-freshness = {
+      schedule = "37 * * * *"
+      command  = "bash /backup-scripts/thumbnail-freshness.sh"
+    }
   }
 }
 
 resource "kubernetes_deployment" "immich-postgres" {
+  depends_on = [kubernetes_manifest.redis_external_secret]
   metadata {
     name      = "immich-postgresql"
     namespace = kubernetes_namespace.immich.metadata[0].name
@@ -1296,12 +1310,25 @@ resource "kubernetes_deployment" "immich-postgres" {
             mount_path = module.postgres_loop.mount_path
             read_only  = true
           }
+          env {
+            name  = "REDIS_HOST"
+            value = var.redis_host
+          }
+          env {
+            name = "REDIS_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "immich-redis"
+                key  = "password"
+              }
+            }
+          }
           volume_mount {
             name       = "backup-scripts"
             mount_path = "/backup-scripts"
             read_only  = true
           }
-          # The two CronJobs' largest (archive probe: 32Mi/128Mi) plus 16Mi
+          # The three CronJobs' largest (archive probe: 32Mi/128Mi) plus 16Mi
           # for supercronic.
           resources {
             requests = { cpu = "10m", memory = "48Mi" }

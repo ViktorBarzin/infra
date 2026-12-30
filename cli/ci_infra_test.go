@@ -220,3 +220,41 @@ func TestCIRunStartsNothingOnHelpOrUnknownArgs(t *testing.T) {
 		}
 	}
 }
+
+// A commit the clone has answers without a fetch; a commit it lacks, or a
+// name a fetch can move, fetches master first. A watch whose marker moves
+// past the clone finds the new marker by the same path.
+func TestInfraGitNeedFetchesOnlyWhenTheAnswerCanChange(t *testing.T) {
+	remote, rrun := scratchRepo(t)
+	first := commitFile(t, remote, rrun, "stacks/a/main.tf", "first")
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "clone", "-q", remote, dir).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	newer := commitFile(t, remote, rrun, "stacks/b/main.tf", "pushed after the clone")
+	g := &infraGit{dir: dir, remote: "origin", lazy: true}
+
+	// Remote unreachable: a fetch now fails, so a success proves no fetch ran.
+	if out, err := exec.Command("git", "-C", dir, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone")).CombinedOutput(); err != nil {
+		t.Fatalf("set-url: %v %s", err, out)
+	}
+	for _, rev := range []string{"HEAD", first, first[:12]} {
+		if got, err := g.need(rev); err != nil || got != first {
+			t.Errorf("need(%s) = %s %v, want %s without a fetch", rev, got, err, short(first))
+		}
+	}
+	for _, rev := range []string{newer, "origin/master", "master"} {
+		if _, err := g.need(rev); err == nil || !strings.Contains(err.Error(), "git fetch") {
+			t.Errorf("need(%s) = %v, want a fetch attempt", rev, err)
+		}
+	}
+
+	// Remote back: the missing commit and the moving name come from the fetch.
+	exec.Command("git", "-C", dir, "remote", "set-url", "origin", remote).Run()
+	if got, err := g.need(newer); err != nil || got != newer {
+		t.Errorf("need(newer) = %s %v, want %s", got, err, short(newer))
+	}
+	if got, err := g.need("origin/master"); err != nil || got != newer {
+		t.Errorf("need(origin/master) = %s %v, want the fetched tip %s", got, err, short(newer))
+	}
+}

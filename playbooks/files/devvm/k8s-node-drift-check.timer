@@ -1,10 +1,13 @@
 [Unit]
-Description=Hourly drift check of the Kubernetes node configuration
+Description=Six-hourly drift check of the Kubernetes node configuration
 
 [Timer]
-OnCalendar=hourly
-# The run SSHes to six nodes and takes 3-4 minutes. Spread it off the top of the
-# hour, which is already busy with t3-provision-users and wizard's repo pull.
+# Every 6 h since 2026-12-30, hourly before. A run takes about 7 minutes, and
+# node tuning drifts only when someone runs kubeadm or a package upgrade, so
+# hourly spent 3 h a day to learn about drift at most 5 h sooner.
+OnCalendar=00/6:00
+# The run SSHes to six nodes. Spread it off the top of the hour, which is
+# already busy with t3-provision-users and wizard's repo pull.
 RandomizedDelaySec=15min
 # Catch up after the box has been off, so a reboot does not silently skip the
 # window in which a kubeadm upgrade erased the tune.

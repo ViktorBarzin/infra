@@ -1,10 +1,15 @@
 package main
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLooksLikeSessionID(t *testing.T) {
@@ -188,5 +193,64 @@ func TestResolveNameDistinguishesUnreadableFromAbsent(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "sudo") {
 		t.Errorf("the error should say the manifests were unreadable and suggest sudo, got: %v", err)
+	}
+}
+
+// The proxy in front of the store answers 504 after 30 s and leaves the query
+// running; a reader query must be stopped by the server first, and the agent
+// must learn how to narrow it.
+func TestReaderQueriesStopBeforeTheProxyCutsThem(t *testing.T) {
+	var limit string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit = r.URL.Query().Get("max_execution_time")
+		w.Header().Set("X-ClickHouse-Exception-Code", "159")
+		w.WriteHeader(http.StatusRequestTimeout)
+		io.WriteString(w, "Code: 159. DB::Exception: Timeout exceeded: elapsed 27001 ms, maximum: 27000 ms. (TIMEOUT_EXCEEDED)")
+	}))
+	defer srv.Close()
+	t.Setenv("CLAUDE_SESSIONS_URL", srv.URL)
+	t.Setenv("CLAUDE_SESSIONS_USER", "reader")
+	t.Setenv("CLAUDE_SESSIONS_PASSWORD", "pw")
+	t.Setenv("NETSEC_URL", srv.URL)
+	t.Setenv("NETSEC_USER", "netsec_reader")
+	t.Setenv("NETSEC_PASSWORD", "pw")
+	sessions, err := sessionsConn("reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	netsec, err := netsecConnFrom(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]dbConn{"claude-sessions": sessions, "netsec": netsec} {
+		limit = ""
+		_, err := c.do("SELECT 1", nil, nil, false)
+		if s, perr := strconv.ParseFloat(limit, 64); perr != nil || s <= 0 || s >= 30 {
+			t.Errorf("%s: max_execution_time = %q, want a limit under the proxy's 30 s", name, limit)
+		}
+		if err == nil || !strings.Contains(err.Error(), "narrow") || strings.Contains(err.Error(), "DB::Exception") {
+			t.Errorf("%s: a timed-out query should say to narrow it, got %v", name, err)
+		}
+	}
+
+	ingest, err := sessionsConn("ingest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit = ""
+	ingest.do("SELECT 1", nil, nil, false)
+	if limit != "" {
+		t.Errorf("ingest inserts must not get the reader's limit, got %q", limit)
+	}
+}
+
+func TestProxyTimeoutSaysWhatHappened(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Gateway Timeout", http.StatusGatewayTimeout)
+	}))
+	defer srv.Close()
+	_, err := dbConn{URL: srv.URL, User: "reader", Password: "pw", QueryLimit: 27 * time.Second, Narrow: "filter by os_user"}.do("SELECT 1", nil, nil, false)
+	if err == nil || !strings.Contains(err.Error(), "30 s") || !strings.Contains(err.Error(), "filter by os_user") {
+		t.Fatalf("a 504 from the proxy should explain the 30 s cut and how to narrow, got %v", err)
 	}
 }

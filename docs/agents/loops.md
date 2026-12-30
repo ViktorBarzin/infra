@@ -26,6 +26,8 @@ running:    container "loop" (the job's own image)
 4. Delete the CronJob resource. Move any alert or doc that names the CronJob, its Jobs or `job/<name>` logs to the Loop.
 5. Plan, land, apply. Check: the pod is Running with the `loop` container, `kubectl -n <ns> logs <pod> -c loop` shows `job succeeded` after the first scheduled run, and `homelab metrics query 'supercronic_executions{namespace="<ns>"}'` shows the task.
 
+A Loop does not move in a Maintenance window: the Twin leaves out the `loop` and `loop-install` containers and the volumes only they mount, and the move rules ignore them, so a backup Loop with an NFS volume keeps its app movable (spec 005 **twin.no-loop**). The Loop stops with the Sofia pod at window start.
+
 A sidecar change restarts the app's pod. Where that is not acceptable, put the Loop in one small Deployment for the app instead (same module, same blocks).
 
 ## Alerts

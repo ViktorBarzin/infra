@@ -252,7 +252,7 @@ func (c idracClient) resetsAfter(mark int64) (int64, string, error) {
 }
 
 // lifecycleSince returns the lifecycle log entries created at or after since,
-// oldest first, without the login and logout entries that the NAS and Home
+// oldest first, without the login and logout entries that the watchdog and Home
 // Assistant add every few minutes. It reads at most 8 pages of 50, newest
 // first.
 func (c idracClient) lifecycleSince(since time.Time) (string, error) {

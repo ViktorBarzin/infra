@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -38,21 +38,27 @@ func howTo(args []string) error {
 //
 // --json prints the inventory alone, as a JSON array, for a script to consume.
 func servicesList(args []string) error {
-	out, err := exec.Command("kubectl", "get", "ingress", "-A", "-o", "json").Output()
-	if err != nil {
-		return fmt.Errorf("cannot list ingresses (need cluster read access): %w", err)
-	}
-	svcs, err := parseServices(string(out))
-	if err != nil {
-		return err
-	}
 	// Also catalogue cluster-internal Services carrying the same annotations.
 	// Some capabilities deliberately have no ingress — the VPN egress proxy is
 	// a ClusterIP so an open proxy is never published through Traefik — and
-	// ingress-only discovery left those invisible. A failure here is not fatal:
-	// the web-facing inventory is still worth printing.
-	if sout, serr := exec.Command("kubectl", "get", "svc", "-A", "-o", "json").Output(); serr == nil {
-		if internal, ierr := parseInternalServices(string(sout)); ierr == nil {
+	// ingress-only discovery left those invisible. A failure there is not
+	// fatal: the web-facing inventory is still worth printing.
+	ctx := context.Background()
+	var ings, svcList []byte
+	var ierr, serr error
+	_ = kubeParallel(ctx,
+		func(ctx context.Context) error { ings, ierr = kubeList(ctx, "", "ingresses", "", ""); return ierr },
+		func(ctx context.Context) error { svcList, serr = kubeList(ctx, "", "services", "", ""); return nil },
+	)
+	if ierr != nil {
+		return fmt.Errorf("cannot list ingresses (need cluster read access): %w", ierr)
+	}
+	svcs, err := parseServices(string(ings))
+	if err != nil {
+		return err
+	}
+	if serr == nil {
+		if internal, perr := parseInternalServices(string(svcList)); perr == nil {
 			svcs = append(svcs, internal...)
 		}
 	}

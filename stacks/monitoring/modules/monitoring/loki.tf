@@ -687,7 +687,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
               annotations = {
                 summary     = "kubelet crossed the image-GC disk threshold on {{ $labels.node }} — warm image cache is being discarded"
-                description = "Live imageGCHighThresholdPercent is 85 on all six nodes and imagefs shares the root filesystem, so this fires at the same instant as evictionHard imagefs.available 15%. The line itself carries the observed usage and the amount kubelet intends to free: homelab logs query '{job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"high threshold\"' --since 1h. Headroom per node: kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary | jq '.node.fs.availableBytes - .node.fs.capacityBytes*0.15'. As of 2026-09-02 k8s-node5 had 4.07 GB of headroom and k8s-node2 12.53 GB, against 9.2-12.3 GB written by a single cold pull of a 3 GB image."
+                description = "imageGCHighThresholdPercent is 80 on all six nodes (low 75) since 2026-12-30, 5 points below evictionHard imagefs.available 15%, so this marks routine GC trimming the least recently used images to 75%. Until then both sat at 85 and fired together, and eviction's reclaim deleted every unused image at once (k8s-node1, 2026-12-30). If NodeEvictionManagerReclaiming fires for imagefs as well, GC did not keep up. The line itself carries the observed usage and the amount kubelet intends to free: homelab logs query '{job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"high threshold\"' --since 1h. Headroom to the GC threshold per node: kubectl get --raw /api/v1/nodes/<node>/proxy/stats/summary | jq '.node.runtime.imageFs.availableBytes - .node.runtime.imageFs.capacityBytes*0.20'."
               }
             },
             {
@@ -2680,6 +2680,33 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # ?slug=<slug> in the request path (thumbnails, originals, video).
               record = "immich:share_link_requests:count1m"
               expr   = "sum by (slug) (count_over_time({namespace=\"traefik\", container=\"traefik\"} |= \"immich-immich\" |= \"slug=\" | regexp `\"RequestPath\":\"[^\"]*(?:[?&]|\\\\u0026)slug=(?P<slug>[A-Za-z0-9][A-Za-z0-9_-]{0,63})` | slug != \"\" | json status=\"DownstreamStatus\" | status =~ \"2..|304\" [1m]))"
+              labels = { source = "loki-ruler" }
+            },
+          ]
+        },
+        {
+          # `homelab usage top` (cli/cmd_usage.go) reads these from Prometheus.
+          # Read from Loki, a 30-day count took 14-16 s cold (2026-12-30): each
+          # user and verb pair is its own stream, so 30 days is ~15,000 small
+          # chunks, and the CLI gave up at 20 s. Prometheus answers in ~30 ms.
+          # The ruler evaluates at aligned timestamps and each run counts the
+          # 5 minutes before it, so the windows tile and sum_over_time over
+          # count5m gives the same total as count_over_time in Loki.
+          # covered_seconds is the 5m window each run covered, so
+          # sum_over_time of it says how much of a window has counts: the CLI
+          # uses it to say when the window starts before the rule did, or a
+          # ruler outage left a gap. Keep vector(300) equal to the interval.
+          name     = "homelab CLI usage"
+          interval = "5m"
+          rules = [
+            {
+              record = "homelab:usage_invocations:count5m"
+              expr   = "sum by (user, verb) (count_over_time({job=\"homelab-usage\"}[5m]))"
+              labels = { source = "loki-ruler" }
+            },
+            {
+              record = "homelab:usage_rule:covered_seconds"
+              expr   = "vector(300)"
               labels = { source = "loki-ruler" }
             },
           ]

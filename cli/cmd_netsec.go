@@ -57,6 +57,8 @@ func netsecConnFrom(dir string) (dbConn, error) {
 	if c.URL == "" {
 		c.URL = claudeSessionsURL
 	}
+	c.QueryLimit = readerQueryLimit
+	c.Narrow = "narrow it: put a time range on ts first (hour in the *_hourly rollups), then filter on the columns you need"
 	if c.User == "" || c.Password == "" {
 		return c, fmt.Errorf("netsec store credentials are incomplete (need NETSEC_USER and NETSEC_PASSWORD)")
 	}

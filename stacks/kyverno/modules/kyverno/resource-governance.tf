@@ -18,7 +18,7 @@ locals {
   governance_tiers    = ["0-core", "1-cluster", "2-gpu", "3-edge", "4-aux"]
   excluded_namespaces = ["kube-system", "metallb-system", "kyverno", "calico-system", "calico-apiserver"]
 
-  # gpumem-declaration exclude list (Layer 6, below). Four namespaces on top of
+  # gpumem-declaration exclude list (Layer 5, below). Four namespaces on top of
   # the base set, each holding a GPU tenant that is seatless ON PURPOSE, so
   # Enforce must not reject its pods:
   #
@@ -258,59 +258,7 @@ resource "kubectl_manifest" "mutate_ndots" {
 }
 
 # -----------------------------------------------------------------------------
-# Layer 5: Automatic Cleanup of Failed/Evicted Pods
-# -----------------------------------------------------------------------------
-# Deletes pods in Failed phase every hour, cluster-wide.
-# Prevents stale evicted pods and failed CronJob pods from accumulating.
-
-# Grant Kyverno cleanup controller permission to delete Pods
-resource "kubernetes_cluster_role_v1" "kyverno_cleanup_pods" {
-  metadata {
-    name = "kyverno:cleanup-controller:pods"
-    labels = {
-      "app.kubernetes.io/part-of"  = "kyverno"
-      "app.kubernetes.io/instance" = "kyverno"
-    }
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list", "watch", "delete"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding_v1" "kyverno_cleanup_pods" {
-  metadata {
-    name = "kyverno:cleanup-controller:pods"
-    labels = {
-      "app.kubernetes.io/part-of"  = "kyverno"
-      "app.kubernetes.io/instance" = "kyverno"
-    }
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = kubernetes_cluster_role_v1.kyverno_cleanup_pods.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = "kyverno-cleanup-controller"
-    namespace = "kyverno"
-  }
-}
-
-resource "kubectl_manifest" "cleanup_failed_pods" {
-  yaml_body = file("${path.module}/policies/cleanup-failed-pods.yaml")
-
-  # Kind changed from the kyverno.io ClusterPolicy types: create the CEL
-  # policy before deleting the old one, so admission is never uncovered.
-  lifecycle {
-    create_before_destroy = true
-  }
-}
-
-# -----------------------------------------------------------------------------
-# Layer 5b: Trivy reports of old ReplicaSets
+# Layer 5: Trivy reports of old ReplicaSets
 # -----------------------------------------------------------------------------
 # Deletes the Trivy Operator reports of a Deployment's non-current
 # ReplicaSets every 4 hours (stacks/trivy-operator, docs/architecture/trivy.md).
@@ -400,7 +348,7 @@ resource "kubectl_manifest" "mutate_strip_cpu_limits" {
 # (See stacks/tts/main.tf — same apply-trigger note, tripit#26.)
 
 # -----------------------------------------------------------------------------
-# Layer 6: GPU VRAM budget declaration (Kyverno Validate, ENFORCE)
+# Layer 5: GPU VRAM budget declaration (Kyverno Validate, ENFORCE)
 # -----------------------------------------------------------------------------
 # Closes ADR-0016's deferred gap. The gpumem extended resource makes the
 # scheduler VRAM-aware, but only for pods that DECLARE a budget — a pod that
