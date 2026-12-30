@@ -4,8 +4,10 @@
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
 
-# CronJob or Deployment
-kind: CronJob
+# CronJob or Deployment. A Deployment since 2026-12-30: one long-running pod
+# that runs a pass every deschedulingInterval, instead of a CronJob pod every
+# hour (docs/plans/2026-12-30-periodic-work-consolidation.md).
+kind: Deployment
 
 image:
   repository: registry.k8s.io/descheduler/descheduler
@@ -51,25 +53,17 @@ namespaceOverride: ""
 # labels that'll be applied to all resources
 commonLabels: {}
 
-cronJobApiVersion: "batch/v1"
-# Hourly at :55, not :00 (moved 2026-09-23). 38 hourly CronJobs start at :00
-# and request 3,664 MiB between them, the busiest minute of the hour, and a
-# run at :00 counted all of their short-lived pods. That pushed k8s-node2 from
-# 64% of memory requests (measured off-peak) to 72%, over the 70% line that
-# makes a node a LowNodeUtilization destination, so every run from 17:00 to
-# 21:00 that day found node4 at 94-97% and moved nothing. The five minutes
-# before :55 hold 160 MiB of CronJob starts, 24 times less.
-# (Was */5 until 2026-06-12, when etcd-load-reduction made it hourly.)
-schedule: "55 * * * *"
-suspend: false
-# startingDeadlineSeconds: 200
-successfulJobsHistoryLimit: 10
-# failedJobsHistoryLimit: 1
-# ttlSecondsAfterFinished 600
-# timeZone: Etc/UTC
-
-# Required when running as a Deployment
-deschedulingInterval: 5m
+# One pass at pod start, then one an hour (was */5 until 2026-06-12, when
+# etcd-load-reduction made it hourly). As a CronJob it ran at :55, not :00
+# (moved 2026-09-23): 38 hourly CronJobs then started at :00 and requested
+# 3,664 MiB between them, and a run at :00 counted their short-lived pods,
+# pushed k8s-node2 over the destination line and moved nothing. A Deployment
+# cannot pin the minute; its passes fall at the pod's start time plus whole
+# hours. Most of those :00 CronJobs are being folded into Loops in their app
+# pods (same plan), which removes the burst. A pass that lands on a burst
+# under-acts for that hour; it does not evict wrongly, since nodeFit and the
+# 85/90 lines still apply.
+deschedulingInterval: 1h
 
 # Specifies the replica count for Deployment
 # Set leaderElection if you want to use more than 1 replica
@@ -141,17 +135,9 @@ deschedulerPolicy:
         - name: RemovePodsViolatingNodeTaints
         - name: RemovePodsViolatingInterPodAntiAffinity
         - name: RemovePodsViolatingTopologySpreadConstraint
-        - name: "RemoveFailedPods"
-          args:
-            reasons:
-              - "CrashLoopBackOff"
-              - "Error"
-              - "ContainerStatusUnknown"
-              - "ImagePullBackOff"
-            # exitCodes:
-            #   - 1
-            includingInitContainers: true
-            # minPodLifetimeSeconds: 0
+        # No RemoveFailedPods: kube-controller-manager's pod GC deletes
+        # terminated pods past --terminated-pod-gc-threshold
+        # (stacks/rbac/modules/rbac/leader-election-tuning.tf).
       plugins:
         balance:
           enabled:
@@ -159,19 +145,18 @@ deschedulerPolicy:
             - RemovePodsViolatingTopologySpreadConstraint
             # LowNodeUtilization lives in its own profile below, so that
             # its nodeFit evictor does not change how this profile's
-            # crash-loop and failed-pod cleanups treat node-pinned pods.
+            # crash-loop cleanup treats node-pinned pods.
         deschedule:
           enabled:
             - RemovePodsHavingTooManyRestarts
             - RemovePodsViolatingNodeTaints
             - RemovePodsViolatingNodeAffinity
             - RemovePodsViolatingInterPodAntiAffinity
-            - RemoveFailedPods
     # Weekly recycle of pods older than 7 days, in its own profile since
     # 2026-11-10 so that minReplicas: 2 gates only this plugin. A single-replica pod evicted here is an outage of that app for
     # its whole restart (1.5 to 6.5 min measured on the 2026-11-10 node3
     # drain), so only workloads with a second pod are recycled. The
-    # crash-loop, failed-pod, taint and affinity cleanups in the default
+    # crash-loop, taint and affinity cleanups in the default
     # profile still act on single replicas. minReplicas counts the pods of the
     # pod's owner (the ReplicaSet for a Deployment), descheduler v0.37.0
     # pkg/framework/plugins/defaultevictor/constraints.go.
@@ -240,7 +225,7 @@ deschedulerPolicy:
     #
     # A profile of its own because nodeFit is a DefaultEvictor setting and
     # applies to every plugin in a profile. In the default profile it would
-    # also stop RemoveFailedPods and RemovePodsHavingTooManyRestarts from
+    # also stop RemovePodsHavingTooManyRestarts from
     # recycling a pod pinned to one node, and in immich-ml-restart it would
     # block the restart outright, since immich-ml has no other node to go
     # to. Here it only gates the balancing evictions, which is where a pod

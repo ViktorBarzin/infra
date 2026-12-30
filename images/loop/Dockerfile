@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # loop: supercronic for Loops (ADR-0069, modules/kubernetes/loop). A Loop's
 # init container runs this image once per pod start: loop-install copies the
 # static supercronic binary and the Loop's crontab into an emptyDir at /loop,

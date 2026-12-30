@@ -11,10 +11,10 @@ locals {
   }
   # Pin to the same Playwright minor that the Python client requires.
   # If you bump this image, also bump `playwright==X.Y.Z` in callers'
-  # requirements (currently f1-stream, snapshot-harvester) and re-run the
+  # requirements (currently f1-stream) and re-run the
   # connect smoke test. Image ships chromium under /ms-playwright/.
   image = "mcr.microsoft.com/playwright:v1.65.2-noble"
-  # Python image for the snapshot-harvester CronJob and the snapshot-server
+  # Python image for the snapshot-harvester Loop and the snapshot-server
   # sidecar (the latter just runs a 60-line stdlib HTTP server). Also carries
   # the cdp-bridge sidecar + turn-cred initContainer — reusing it there costs no
   # extra pull, since it is already resident for snapshot-server in this pod.
@@ -227,6 +227,9 @@ resource "kubernetes_deployment" "chrome_service" {
         # because the pool workers in the same namespace pull a private image.
         image_pull_secrets {
           name = "registry-credentials"
+        }
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
         }
         security_context {
           run_as_user  = 1000
@@ -671,8 +674,61 @@ resource "kubernetes_deployment" "chrome_service" {
           }
         }
 
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
+
+        # The Loop (module "loop" below): the snapshot harvester, hourly. It
+        # reads the master's cookies over CDP on localhost and writes
+        # storage-state.json to the same snapshots/ directory as the
+        # snapshot-server. local.python_image is already on the node for the
+        # other sidecars, so it costs no pull.
+        container {
+          name              = module.loop.container_name
+          image             = local.python_image
+          image_pull_policy = "IfNotPresent"
+          command           = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name  = "CDP_URL"
+            value = "http://127.0.0.1:9222"
+          }
+          env {
+            name  = "SNAPSHOT_DIR"
+            value = local.snapshot_dir
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "profile"
+            mount_path = local.snapshot_dir
+            sub_path   = "snapshots"
+          }
+          volume_mount {
+            name       = "scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          resources {
+            requests = { cpu = "20m", memory = "144Mi" }
+            limits   = { memory = "528Mi" }
+          }
+        }
+
         # snapshot-server sidecar — serves the hourly storage-state.json
-        # snapshot (written by the snapshot-harvester CronJob to the same
+        # snapshot (written by the Loop container above to the same
         # PVC) over an HTTP endpoint, bearer-gated by PW_TOKEN. Mounted
         # behind Traefik at chrome.viktorbarzin.me/api/snapshot with
         # auth=none; the bearer check inside this server is the gate.
@@ -763,6 +819,10 @@ resource "kubernetes_deployment" "chrome_service" {
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim.profile_encrypted.metadata[0].name
           }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
         }
         volume {
           name = "dshm"
@@ -1176,8 +1236,8 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
           }
         }
       }
-      # Also admit chrome-service's own namespace (the snapshot-harvester
-      # CronJob runs here and needs to reach the CDP endpoint).
+      # Also admit chrome-service's own namespace: chrome-broker reads the
+      # master's cookies over CDP (MASTER_CDP_URL in files/broker/broker.py).
       from {
         namespace_selector {
           match_labels = {
@@ -1217,6 +1277,20 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
     # actually route to that IP: the homelab LANs, the remote-site tunnels
     # (London arrives as 192.168.8.x) and the Headscale tailnet. Deliberately not
     # 0.0.0.0/0 — an off-LAN viewer cannot reach this IP anyway.
+    # Prometheus scrapes the Loop's supercronic metrics (job "loops").
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "monitoring"
+          }
+        }
+      }
+      ports {
+        port     = tostring(module.loop.port.number)
+        protocol = "TCP"
+      }
+    }
     ingress {
       from {
         ip_block { cidr = "10.0.0.0/8" }
@@ -1376,97 +1450,22 @@ resource "kubernetes_cron_job_v1" "chrome_service_backup" {
   }
 }
 
-# --- Snapshot harvester CronJob: hourly cookie dump via CDP ---
-# Asks the live chrome-service CDP endpoint for the persistent default
-# context's cookies (where Viktor's noVNC logins live) and writes them to
-# /profile/snapshots/storage-state.json (atomic rename). The snapshot-server
-# sidecar reads from the same file. localStorage is not in the snapshot:
-# playwright's storage_state() returned an empty origins list here anyway,
-# because a freshly connected CDP client only knows the origins of pages open
-# at that moment (measured 2026-09-19).
-resource "kubernetes_cron_job_v1" "chrome_service_snapshot_harvester" {
-  metadata {
-    name      = "chrome-service-snapshot-harvester"
-    namespace = kubernetes_namespace.chrome_service.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Replace"
-    failed_jobs_history_limit     = 3
-    successful_jobs_history_limit = 1
-    # Hourly, offset from the backup CronJob (which runs daily at 12:47)
-    # so they don't fight for the encrypted PVC at the same minute.
-    schedule                  = "23 * * * *"
-    starting_deadline_seconds = 60
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 2
-        ttl_seconds_after_finished = 300
-        template {
-          metadata {}
-          spec {
-            priority_class_name = local.rg.class
-            # PVC is RWO — colocate with the chrome-service pod.
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = local.labels
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name              = "harvester"
-              image             = local.python_image
-              image_pull_policy = "IfNotPresent"
-              # Stdlib only since the harvester moved to raw CDP, so there is
-              # nothing to pip-install at startup any more.
-              command = ["python3", "/scripts/snapshot_harvester.py"]
-              env {
-                name  = "CDP_URL"
-                value = "http://chrome-service.chrome-service.svc.cluster.local:9222"
-              }
-              env {
-                name  = "SNAPSHOT_DIR"
-                value = local.snapshot_dir
-              }
-              volume_mount {
-                name       = "profile"
-                mount_path = "/profile"
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              resources {
-                requests = { cpu = "20m", memory = "128Mi" }
-                limits   = { memory = "512Mi" }
-              }
-            }
-            volume {
-              name = "profile"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.profile_encrypted.metadata[0].name
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name         = kubernetes_config_map_v1.snapshot_scripts.metadata[0].name
-                default_mode = "0555"
-              }
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
+# --- Snapshot harvester Loop: hourly cookie dump via CDP ---
+# A Loop task (ADR-0069, docs/agents/loops.md) in the chrome-service pod's
+# `loop` container; a CronJob until 2026-12-30. Asks Chrome's CDP endpoint for
+# the persistent default context's cookies (where Viktor's noVNC logins live)
+# and writes them to /profile/snapshots/storage-state.json (atomic rename).
+# The snapshot-server sidecar reads from the same file. localStorage is not in
+# the snapshot: playwright's storage_state() returned an empty origins list
+# here anyway, because a freshly connected CDP client only knows the origins
+# of pages open at that moment (measured 2026-09-19). Minute 23, offset from
+# the daily backup CronJob at 12:47 so they don't use the PVC at once.
+module "loop" {
+  source = "../../modules/kubernetes/loop"
+  tasks = {
+    chrome-service-snapshot-harvester = {
+      schedule = "23 * * * *"
+      command  = "python3 /scripts/snapshot_harvester.py"
     }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }

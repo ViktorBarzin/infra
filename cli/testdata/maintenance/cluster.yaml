@@ -1218,6 +1218,66 @@ items:
           ports:
           - containerPort: 8080
             name: http
+          volumeMounts:
+          - name: data
+            mountPath: /data
+        volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: plotting-book-data
+# A CronJob that mounts a moved PVC: the window suspends it (twin.cronjobs).
+# It also mounts an NFS PVC, which keeps nothing in Sofia: only the
+# Deployment's own volumes count.
+- apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: plotting-book-data
+    namespace: plotting-book
+  spec:
+    accessModes: [ReadWriteOnce]
+    storageClassName: proxmox-lvm
+    resources:
+      requests:
+        storage: 1Gi
+- apiVersion: v1
+  kind: PersistentVolumeClaim
+  metadata:
+    name: plotting-book-backup-host
+    namespace: plotting-book
+  spec:
+    accessModes: [ReadWriteMany]
+    storageClassName: nfs-pve
+    resources:
+      requests:
+        storage: 10Gi
+- apiVersion: batch/v1
+  kind: CronJob
+  metadata:
+    name: plotting-book-backup
+    namespace: plotting-book
+  spec:
+    schedule: "0 3 * * 0"
+    suspend: false
+    jobTemplate:
+      spec:
+        template:
+          spec:
+            restartPolicy: OnFailure
+            containers:
+            - name: backup
+              image: docker.io/library/alpine:3.25
+              volumeMounts:
+              - name: data
+                mountPath: /data
+              - name: backup
+                mountPath: /backup
+            volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: plotting-book-data
+            - name: backup
+              persistentVolumeClaim:
+                claimName: plotting-book-backup-host
 - apiVersion: v1
   kind: Service
   metadata:

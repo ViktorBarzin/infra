@@ -732,7 +732,7 @@ func (f *fakeSSH) run(ctx context.Context, host, verb, stdin string) (string, er
 		if err := json.Unmarshal([]byte(stdin), &in); err != nil {
 			return "", fmt.Errorf("fleet-ops rename: stdin is not one JSON object")
 		}
-		if !fleetSlugRe.MatchString(in.Slug) {
+		if !fleetSlugRe().MatchString(in.Slug) {
 			return "", fmt.Errorf("fleet-ops rename on %s: exit status 1: fleet-ops: rename: slug must be 2 to 31 of a-z, 0-9 and -, starting with a letter or digit; nothing changed", host)
 		}
 		b.renames = append(b.renames, in)

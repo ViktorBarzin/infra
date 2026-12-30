@@ -54,6 +54,19 @@ resource "kubernetes_config_map" "poison_fountain_fetcher" {
   }
 }
 
+# Fetches and caches Poison Fountain content every 6h: a Loop (ADR-0069,
+# docs/agents/loops.md) beside the server, so it runs only while the trap is
+# up. The cache on NFS keeps the last documents while it is scaled to 0.
+module "loop" {
+  source = "../../modules/kubernetes/loop"
+  tasks = {
+    fetcher = {
+      schedule = "0 */6 * * *"
+      command  = "sh /scripts/fetch-poison.sh"
+    }
+  }
+}
+
 # Main service deployment
 resource "kubernetes_deployment" "poison_fountain" {
   metadata {
@@ -87,6 +100,18 @@ resource "kubernetes_deployment" "poison_fountain" {
       }
       spec {
         priority_class_name = local.rg.class
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -161,6 +186,68 @@ resource "kubernetes_deployment" "poison_fountain" {
           }
         }
 
+        container {
+          name    = module.loop.container_name
+          image   = "curlimages/curl:8.24.0"
+          command = module.loop.command
+          security_context {
+            # curlimages/curl defaults to uid 100, but the NFS mount at /data is
+            # owned root:root 755 (the server container runs as root).
+            # no_root_squash is set on the /srv/nfs export.
+            run_as_user = 0
+          }
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name  = "CACHE_DIR"
+            value = "/data/cache"
+          }
+          env {
+            name  = "POISON_URL"
+            value = "https://rnsaffn.com/poison2/"
+          }
+          env {
+            name  = "FETCH_COUNT"
+            value = "50"
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "data"
+            mount_path = "/data"
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+        }
+
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "scripts"
+          config_map {
+            name         = kubernetes_config_map.poison_fountain_fetcher.metadata[0].name
+            default_mode = "0755"
+          }
+        }
         volume {
           name = "code"
           config_map {
@@ -232,92 +319,6 @@ module "ingress" {
     "gethomepage.dev/icon"         = "mdi-shield-alert"
     "gethomepage.dev/group"        = "Identity & Security"
     "gethomepage.dev/pod-selector" = ""
-  }
-}
-
-# CronJob to fetch and cache poisoned content from Poison Fountain
-resource "kubernetes_cron_job_v1" "poison_fetcher" {
-  metadata {
-    name      = "poison-fountain-fetcher"
-    namespace = kubernetes_namespace.poison_fountain.metadata[0].name
-  }
-
-  spec {
-    schedule                      = "0 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-    concurrency_policy            = "Forbid"
-
-    job_template {
-      metadata {
-        name = "poison-fountain-fetcher"
-      }
-      spec {
-        template {
-          metadata {
-            name = "poison-fountain-fetcher"
-          }
-          spec {
-            priority_class_name = local.rg.class
-            security_context {
-              # curlimages/curl defaults to uid 100, but the NFS mount at /data is
-              # owned root:root 755 (writes from the main Deployment which runs as
-              # root). Align the CronJob with the Deployment so mkdir /data/cache
-              # succeeds. no_root_squash is set on the /srv/nfs export.
-              run_as_user = 0
-            }
-            container {
-              name    = "fetcher"
-              image   = "curlimages/curl:8.24.0"
-              command = ["sh", "/scripts/fetch-poison.sh"]
-
-              env {
-                name  = "CACHE_DIR"
-                value = "/data/cache"
-              }
-              env {
-                name  = "POISON_URL"
-                value = "https://rnsaffn.com/poison2/"
-              }
-              env {
-                name  = "FETCH_COUNT"
-                value = "50"
-              }
-
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "data"
-                mount_path = "/data"
-              }
-            }
-
-            volume {
-              name = "scripts"
-              config_map {
-                name         = kubernetes_config_map.poison_fountain_fetcher.metadata[0].name
-                default_mode = "0755"
-              }
-            }
-            volume {
-              name = "data"
-              persistent_volume_claim {
-                claim_name = module.nfs_data_host.claim_name
-              }
-            }
-
-            restart_policy = "Never"
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 

@@ -348,7 +348,7 @@ func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, m
 				w.ForceRestartAt = 0
 			}
 			glog.Errorf("boot: heal %s not sent: the state file could not be saved: %v", h.key(), err)
-			st.note(now, fmt.Sprintf("heal skipped: %s; the NAS could not save its state file (%v)", h.describe(), err))
+			st.note(now, fmt.Sprintf("heal skipped: %s; the watchdog could not save its state file (%v)", h.describe(), err))
 			return
 		}
 	}

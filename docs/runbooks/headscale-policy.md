@@ -168,7 +168,8 @@ LIVE=$(kubectl -n headscale exec deploy/headscale -c headscale -- headscale poli
   ```
 
 - **Negative probe**: the ephemeral `tag:probe` node `tailnet-probe` of the
-  CronJob `tailscale-subnet-router-probe` (`stacks/headscale/subnet-router-probe.tf`)
+  Deployment `tailscale-subnet-router-probe`, Loop task `probe`
+  (`stacks/headscale/subnet-router-probe.tf`)
   requests `http://10.0.20.100:6443/` through tailscaled's userspace proxy.
   The proxy uses the tunnel only for an address that a peer's route covers,
   and dials any other address from the pod, where cluster routing reaches the
@@ -178,10 +179,7 @@ LIVE=$(kubectl -n headscale exec deploy/headscale -c headscale -- headscale poli
   tunnel the request must not get an answer.
 
   ```sh
-  J=probe-manual-$(date +%s)
-  kubectl -n headscale create job $J --from=cronjob/tailscale-subnet-router-probe
-  kubectl -n headscale wait --for=condition=complete job/$J --timeout=420s
-  kubectl -n headscale logs job/$J -c probe | tail -1
+  kubectl -n headscale exec deploy/tailscale-subnet-router-probe -c loop -- sh /scripts/probe.sh
   ```
 
   Expect `enrolled=1 ... k8s=1 ... apiserver=0`; `apiserver=unknown` proves
@@ -255,7 +253,7 @@ first 22 characters.
 
 ## Restored or new database
 
-- **Restore from backup** (`headscale-backup` CronJob): the restored database
+- **Restore from backup** (the headscale-backup task of the pod's Loop, `db.sqlite.bak` on NFS `/srv/nfs/headscale`): the restored database
   holds a policy, so the seed does nothing. Within a minute the registry
   replaces it with base plus roles. If roles or links changed after the
   backup, the restored policy matches neither what the registry wants nor

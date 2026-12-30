@@ -1,10 +1,3 @@
-# The server image tag follows the chart version (values.yaml sets no image),
-# so anything else that runs `ak` (signup-passkey-sweep.tf) uses this to stay
-# on the same release as the server and its database schema.
-output "version" {
-  value = helm_release.authentik.version
-}
-
 # Authentik's own in-cluster address (sign-in-address.tf), for Cloud
 # (stacks/cloud: AUTHENTIK_ADDRESS, AUTHENTIK_SIGN_IN_NAMESPACE,
 # AUTHENTIK_SIGN_IN_POD_SELECTOR, AUTHENTIK_SIGN_IN_PORT, and the floors'

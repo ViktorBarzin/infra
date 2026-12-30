@@ -87,11 +87,14 @@ mounted file on each new connection (tv, ADR-0001 apps) skip the restart.
 2. Point the app's ExternalSecret at `static-creds/<role>` on the
    `vault-database` store. Nothing else is needed for the watcher to find it.
 3. If something has to run after the Secret changes (technitium pushes the
-   password into its app config), add the annotation
-   `rotation.viktorbarzin.me/after-sync-cronjobs: <cronjob>[,<cronjob>]` to the
-   ExternalSecret, and in the app's stack a Role in that namespace granting the
+   password into its app config), prefer a Loop task that watches the mounted
+   Secret file and runs when its hash changes: task `password-sync-on-rotation`
+   in `stacks/technitium/modules/technitium/loop.tf` is the example, and it
+   needs no RBAC. The alternative is the annotation
+   `rotation.viktorbarzin.me/after-sync-cronjobs: <cronjob>[,<cronjob>]` on the
+   ExternalSecret, with a Role in that namespace granting the
    `vault/db-rotation-watcher` ServiceAccount `get` on that CronJob and `create`
-   on jobs. `stacks/technitium/modules/technitium/main.tf` is the example.
+   on jobs.
 4. Make sure the workload restarts on the Secret change (Reloader opt-in on the
    pod template), or reads the password from a mounted file per connection.
 

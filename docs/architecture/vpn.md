@@ -49,7 +49,7 @@ Last updated: 2026-12-16
 > Design + verification evidence + honest limitations:
 > [`docs/plans/2026-08-03-pfsense-tailscale-subnet-router-design.md`](../plans/2026-08-03-pfsense-tailscale-subnet-router-design.md).
 > Operations: [`docs/runbooks/opnsense-tailscale-subnet-router.md`](../runbooks/opnsense-tailscale-subnet-router.md).
-> Reproducer: `playbooks/pfsense-tailscale.yml`. Watchdog: CronJob
+> Reproducer: `playbooks/pfsense-tailscale.yml`. Watchdog: Loop task `probe` in the Deployment
 > `tailscale-subnet-router-probe` (every 6 h) → `TailscaleSubnetRouterDown` /
 > `TailscaleLanUnreachableViaTailnet` / `TailscaleSubnetRouterProbeStale`.
 

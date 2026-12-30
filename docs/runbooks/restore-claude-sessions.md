@@ -407,14 +407,13 @@ To put back one partition of a live table, such as a day of `netsec.flows` delet
 To replace a whole database, stop its writers first, or what they write during the swap is lost:
 
 1. netsec: `kubectl -n netsec scale deploy/netsec-vector deploy/netsec-agh --replicas=0`
-   and `kubectl -n netsec patch cronjob netsec-technitium -p '{"spec":{"suspend":true}}'`.
+   (netsec-agh also runs the `netsec-technitium` pull in its `loop` container).
    langfuse: `kubectl -n langfuse scale deploy/langfuse-web deploy/langfuse-worker --replicas=0`.
    These are transient steps; step 3 puts back the values Terraform holds.
 2. In the shell pod: `unpack 'netsec/*/*/*.tar'`, then
    `clickhouse-backup restore --rm --tables 'netsec.*' "$N"`; the same for
    `langfuse`. Then `clickhouse-backup delete local "$N"`.
 3. Start them again: `kubectl -n netsec scale deploy/netsec-vector deploy/netsec-agh --replicas=1`,
-   `kubectl -n netsec patch cronjob netsec-technitium -p '{"spec":{"suspend":false}}'`,
    `kubectl -n langfuse scale deploy/langfuse-web deploy/langfuse-worker --replicas=1`.
    `homelab tf plan netsec` and `homelab tf plan langfuse` must then show no
    change.

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -39,18 +38,18 @@ type smsMessage struct {
 }
 
 var (
-	smsCodeSplit = regexp.MustCompile(`\b(\d{3})[- ](\d{3})\b`)
-	smsCodeWhole = regexp.MustCompile(`\b\d{4,8}\b`)
+	smsCodeSplit = lazyRegexp(`\b(\d{3})[- ](\d{3})\b`)
+	smsCodeWhole = lazyRegexp(`\b\d{4,8}\b`)
 )
 
 // extractSMSCode returns the one-time code in a text, or "" when it has none.
 // A split code ("123-456") wins over a plain digit run so that the halves are
 // not read as two short numbers.
 func extractSMSCode(body string) string {
-	if m := smsCodeSplit.FindStringSubmatch(body); m != nil {
+	if m := smsCodeSplit().FindStringSubmatch(body); m != nil {
 		return m[1] + m[2]
 	}
-	return smsCodeWhole.FindString(body)
+	return smsCodeWhole().FindString(body)
 }
 
 func parseSMSStream(r io.Reader) ([]smsMessage, error) {

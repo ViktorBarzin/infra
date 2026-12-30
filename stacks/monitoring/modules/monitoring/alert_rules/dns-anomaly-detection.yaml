@@ -1,8 +1,8 @@
 groups:
   - name: "DNS Anomaly Detection"
     rules:
-      # dns_anomaly_* come from the dns-anomaly-monitor CronJob (technitium
-      # stack, every 30 min): Technitium's last-hour dashboard stats summed
+      # dns_anomaly_* come from the dns-anomaly-monitor task of the technitium
+      # Loop (technitium stack, hourly): Technitium's last-hour dashboard stats summed
       # over primary, secondary and tertiary. Until 2026-11-04 it called a
       # removed API path with no token and pushed 0 for at least 180 days.
       # Outages and failures only (Viktor, 2026-11-04): replayed over 7 days,
@@ -55,7 +55,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "dns-anomaly-monitor could not read the stats of every Technitium instance (see dns_anomaly_instances_up and the CronJob log in the technitium namespace). The DNS volume alerts are blind"
+          summary: "dns-anomaly-monitor could not read the stats of every Technitium instance (see dns_anomaly_instances_up and kubectl -n technitium logs deploy/technitium -c loop | grep 'LOOP_TASK=dns-anomaly-monitor '). The DNS volume alerts are blind"
       - alert: DNSAnomalyMonitorStale
         # Hourly since 2026-12-27; 3 h is two missed runs plus slack.
         expr: (time() - dns_anomaly_check_timestamp) > 10800 or absent(dns_anomaly_check_timestamp)
@@ -89,9 +89,9 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "technitium-blocking-sync could not copy the primary's blocking to every replica. Lookups that reach a replica may go unblocked or unlogged"
+          summary: "blocking-sync (technitium Loop task) could not copy the primary's blocking to every replica. Lookups that reach a replica may go unblocked or unlogged"
       - alert: TechnitiumBlockingSyncStale
-        # The CronJob runs every 6h (:20) and pushes last_run once, at the
+        # The Loop task runs every 6h (:20) and pushes last_run once, at the
         # end, with no retry. 46800s (13h) fires on the second missed run,
         # not the first. Until 2026-12-27 it was 25200s (7h), and both
         # episodes in the 14 days before were one lost push from a cluster
@@ -106,7 +106,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "technitium-blocking-sync has not run in over 13h (two missed 6-hourly runs)"
+          summary: "blocking-sync (technitium Loop task) has not run in over 13h (two missed 6-hourly runs)"
       # TechnitiumDynamicUpdatesFailed/Stale left with the hourly
       # technitium-dynamic-updates CronJob on 2026-12-28. The
       # technitium-config Job sets the keys and policies during a technitium

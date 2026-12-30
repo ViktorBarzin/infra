@@ -242,8 +242,16 @@ so adding the *next* verb is evidence-driven, not shaped by one person's habits.
 
 Every dispatched verb emits one fire-and-forget Loki line: `{job, user, verb}`
 labels + `exit=N ver=X` — **only the verb path and exit code, never args, paths,
-flags, or secrets.** It's best-effort (tight timeout, errors swallowed, never
-affects the command) and opt-out via `HOMELAB_TELEMETRY=0`. Because the sink is
+flags, or secrets.** It's best-effort (800 ms timeout, errors swallowed, never
+affects the command) and opt-out via `HOMELAB_TELEMETRY=0`. The command does
+not wait for the push: it starts a detached copy of itself (`homelab
+__usage-push`, a hidden internal form that is not a verb, not in the manifest
+and not recorded) in its own session with stdio on `/dev/null`, and exits. The
+pusher ignores SIGTERM, SIGINT and SIGHUP, so a systemd oneshot unit or a
+closed terminal still gets the record, and lives at most 800 ms. In a
+Kubernetes pod (`KUBERNETES_SERVICE_HOST` set), and whenever the copy cannot
+start, the push runs inline as before, because a pod's PID 1 may not reap the
+orphan and the container may exit first. Because the sink is
 the shared Loki, aggregate usage is queryable **without reading anyone's home** —
 the privacy-preserving answer to "what does the team use."
 
@@ -770,7 +778,20 @@ when the real file is there). As root into another user's home, pipe `--tar -` i
 `sql`. `restore --user <name> --rebuild` is the root form t3-provision-users
 runs for every user on a rebuilt box: once per box it restores the user, records
 the restored files in the ingest state as already sent, and writes the marker
-the ingest waits for. `homelab claude-sessions mcp-secrets (capture | fill |
+the ingest waits for. `homelab claude-sessions refill [--user <name>]
+[--session <id>] [--dry-run]` (root, v0.96, infra#394) sends again the
+transcript lines the store is missing. It lists each transcript's holes as
+`reader`: places where the stored lines leave a gap, counting a line's length as
+its raw plus the base64 of its cut-out images. It reads exactly those bytes from
+the one live file of that name under any project directory. It checks that the
+stored lines on both sides of the hole are the file's lines there (SHA-256 when
+the line has no image, length otherwise), then inserts the lines in between into
+`claude.lines_in` as `ingest`, token `<path>@<inode>:refill:<offset>`. It
+leaves alone a transcript whose stored lines overlap (two different files with
+one session id) and a name found in two project directories. It prints one line
+per hole with `status=filled|skipped|would-fill` and the reason.
+t3-provision-users runs it once per box where the ingest runs (step 4a1, marker
+`/var/lib/claude-sessions-ingest/refilled`). `homelab claude-sessions mcp-secrets (capture | fill |
 list) --user <name> [--home <dir>]` keeps the MCP server secrets the store
 redacts out of `~/.claude.json` and `~/.codex/config.toml` in Vault
 `secret/workstation/<user>/mcp` and puts them back into a restored copy,
@@ -887,7 +908,7 @@ claim `infra:maintenance-window` for its run. No verb takes a flag other than
 
 | Command | Tier | What it does |
 |---|---|---|
-| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. Prints each Moved app with its restart group, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the `island` namespace, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
+| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. A Deployment's **Loop** (the `loop` and `loop-install` containers and the volumes only they mount, ADR-0069) is left out of the move rules, the memory and the Twin (v0.96). Prints each Moved app with its restart group, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the `island` namespace, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
 | `maintenance start` | write | on a new window, runs `check` and a database round-trip check first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, starts `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. Then, per app with Authentik first, then by restart group, copies Secrets, suspends CronJobs, turns Sablier off, scales Sofia to 0 (for Authentik the worker too), copies the database, PVCs and buckets and creates the Twin. Then waits up to 5 minutes for placement and prints the Twins left Pending, starts the island connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the moved set and list saved at its start and skips steps already done. |
 | `maintenance end` | write | closes a window: Sofia connectors back, then per app in reverse start order the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>t<HHMMSS>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted, Sofia scaled back, the Authentik worker included. Then deletes the Island pods, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
 | `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse start order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |

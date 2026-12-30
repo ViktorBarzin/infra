@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -473,20 +472,20 @@ func mtIngressMWKeys(ing networkingv1.Ingress, classes map[string]mtMWClass) []s
 }
 
 var (
-	mtHostMatcher = regexp.MustCompile("Host\\(([^)]*)\\)")
-	mtBacktick    = regexp.MustCompile("`([^`]+)`")
-	mtPathMatcher = regexp.MustCompile("Path(?:Prefix)?\\(\\s*`([^`]+)`")
+	mtHostMatcher = lazyRegexp("Host\\(([^)]*)\\)")
+	mtBacktick    = lazyRegexp("`([^`]+)`")
+	mtPathMatcher = lazyRegexp("Path(?:Prefix)?\\(\\s*`([^`]+)`")
 )
 
 // mtMatchHosts reads every Host(`x`, ...) of a Traefik rule. HostRegexp
 // and HostSNI are skipped.
 func mtMatchHosts(match string) []string {
 	var out []string
-	for _, m := range mtHostMatcher.FindAllStringSubmatchIndex(match, -1) {
+	for _, m := range mtHostMatcher().FindAllStringSubmatchIndex(match, -1) {
 		if m[0] > 0 && isIdentByte(match[m[0]-1]) {
 			continue
 		}
-		for _, h := range mtBacktick.FindAllStringSubmatch(match[m[2]:m[3]], -1) {
+		for _, h := range mtBacktick().FindAllStringSubmatch(match[m[2]:m[3]], -1) {
 			out = append(out, strings.ToLower(h[1]))
 		}
 	}
@@ -566,7 +565,7 @@ func mtServiceRoutes(snap mtSnapshot, tunnels map[string]mtTunnel) []mtSvcRoute 
 			}
 			c := mtStrongest(classes, keys)
 			path := ""
-			if m := mtPathMatcher.FindStringSubmatch(r.Match); m != nil {
+			if m := mtPathMatcher().FindStringSubmatch(r.Match); m != nil {
 				path = m[1]
 			}
 			for _, svc := range r.Services {
@@ -688,6 +687,7 @@ func mtSourceFor(snap mtSnapshot, list mtList, set mtMovedSet, app mtApp) mtSour
 		NodeTaints: snap.nodeTaints(),
 	}
 	dep, _ := snap.deployment(ns, app.Deployment)
+	dep = mtWithoutLoop(dep)
 	src.Deployment = dep
 	src.Services = snap.mtDeploymentServices(dep)
 

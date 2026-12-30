@@ -97,10 +97,10 @@ func newestWithImage(commits []string, tags map[string]bool) string {
 }
 
 // tsImageTag matches the default of variable "ts_image_tag" in typescript.tf.
-var tsImageTag = regexp.MustCompile(`(variable "ts_image_tag" \{\s*\n\s*type\s*=\s*string\s*\n\s*default\s*=\s*")([0-9a-f]{8,40})(")`)
+var tsImageTag = lazyRegexp(`(variable "ts_image_tag" \{\s*\n\s*type\s*=\s*string\s*\n\s*default\s*=\s*")([0-9a-f]{8,40})(")`)
 
 func parseTSImageTag(tf string) (string, error) {
-	m := tsImageTag.FindStringSubmatch(tf)
+	m := tsImageTag().FindStringSubmatch(tf)
 	if m == nil {
 		return "", fmt.Errorf(`no variable "ts_image_tag" with a type and a hex default`)
 	}
@@ -114,7 +114,7 @@ func setTSImageTag(tf, tag string) (string, error) {
 	if _, err := parseTSImageTag(tf); err != nil {
 		return "", err
 	}
-	return tsImageTag.ReplaceAllString(tf, "${1}"+tag+"${3}"), nil
+	return tsImageTag().ReplaceAllString(tf, "${1}"+tag+"${3}"), nil
 }
 
 // serverCommitMessage is the infra commit that moves ts_image_tag. The body

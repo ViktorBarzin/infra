@@ -167,7 +167,8 @@ groups:
         annotations:
           summary: "No HAProxy mail connections written to netsec.haproxy for 1h"
       - alert: NetsecTechnitiumStale
-        # netsec-technitium (stacks/netsec) copies Technitium's Postgres query
+        # netsec-technitium (stacks/netsec, a Loop task in the netsec-agh pod;
+        # a failed run also raises LoopTaskFailing) copies Technitium's Postgres query
         # log every 6 hours (every 15 minutes until 2026-12-27) and pushes the
         # newest copied row's time. Technitium logs thousands of lookups an
         # hour, so 13 hours without a newer row (two missed runs) means the
@@ -587,7 +588,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Email round-trip probe failing. Check MX DNS, Postfix, Mailgun API, and IMAP."
+          summary: "Email round-trip probe failing. Check MX DNS, Postfix, the Brevo API and IMAP: kubectl -n mailserver logs deploy/mailserver -c loop"
       - alert: EmailRoundtripStale
         expr: (time() - email_roundtrip_last_success_timestamp{job="email-roundtrip-monitor"}) > 7200
         for: 20m
@@ -601,7 +602,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Email round-trip monitor never reported - check CronJob in mailserver namespace"
+          summary: "Email round-trip probe never reported - check the email-roundtrip task of the mailserver Loop (kubectl -n mailserver logs deploy/mailserver -c loop)"
       - alert: ShareLinkGeoStale
         # Daily job; >49h without success = two missed runs. Counters
         # (Loki recording rules) are unaffected — only the geo/unique-IP
@@ -650,38 +651,6 @@ groups:
         annotations:
           summary: "apex DNS canary is not being scraped"
           description: "blackbox-exporter is not answering the apex-dns probe, so apex drift would now go undetected. Check the blackbox-exporter deployment in the monitoring namespace."
-      - alert: ClaudeOAuthTokenExpiringSoon
-        expr: (claude_oauth_token_expiry_timestamp{job="claude-oauth-expiry-monitor"} - time()) < (30 * 86400)
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "Claude OAuth token {{ $labels.path }} expires in <30 days"
-          description: "Run `claude setup-token` to mint a new 1-year token and update the corresponding Vault path + mint_epoch in stacks/claude-agent-service/main.tf."
-      - alert: ClaudeOAuthTokenCritical
-        expr: (claude_oauth_token_expiry_timestamp{job="claude-oauth-expiry-monitor"} - time()) < (7 * 86400)
-        for: 10m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Claude OAuth token {{ $labels.path }} expires in <7 days — rotate NOW"
-          description: "The long-lived CLAUDE_CODE_OAUTH_TOKEN is within 1 week of expiry. Automated upgrades will break when it expires. Harvest via `claude setup-token` and update Vault + TF."
-      - alert: ClaudeOAuthTokenMonitorStale
-        expr: (time() - claude_oauth_expiry_monitor_last_push_timestamp) > (48 * 3600)
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Claude OAuth expiry monitor hasn't pushed in >48h"
-          description: "CronJob claude-oauth-expiry-monitor in claude-agent ns isn't running. Check `kubectl -n claude-agent get cronjob claude-oauth-expiry-monitor`."
-      - alert: ClaudeOAuthTokenMonitorNeverRun
-        expr: absent(claude_oauth_expiry_monitor_last_push_timestamp)
-        for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: "Claude OAuth expiry monitor has never pushed — CronJob not running"
-          description: "Expected `claude_oauth_expiry_monitor_last_push_timestamp` to appear once the CronJob runs. Check the CronJob in claude-agent namespace."
       # Down = unavailable while the deployment WANTS replicas (spec > 0).
       # spec=0 is deliberate parking (hackmd is hand-parked 2026-07-12;
       # privatebin is sablier-enrolled and parks by design, ADR-0022) —
@@ -707,34 +676,30 @@ groups:
           severity: warning
         annotations:
           summary: "Privatebin has no available replicas (and is not parked/enrolled)"
-      # The gauges below are pushed by the hourly CronJob
-      # ingestion-freshness-monitor (stacks/dawarich/main.tf), so they lag
-      # the database by up to 1 h. It ran daily until 2026-12-17, which let
-      # a 24 h stale snapshot fire this alert after uploads had resumed.
+      # Viktor's newest point comes from the CNPG custom query
+      # dawarich_points (pg-custom-queries, stacks/dbaas), read at each
+      # scrape. Until 2026-12-30 an hourly CronJob pushed it, and when that
+      # ran daily (until 2026-12-17) a 24 h stale snapshot fired this alert
+      # after uploads had resumed; a scrape cannot lag like that.
       - alert: DawarichIngestionStale
-        expr: (time() - dawarich_last_point_ingested_timestamp{user="viktor"}) > 172800
+        expr: (time() - cnpg_dawarich_points_last_created_timestamp_seconds) > 172800
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Dawarich: no points from viktor in >2 days"
           description: "Viktor's phone (Overland, tracker iphone-15pro) likely stopped sending location points. Open the app, verify it's running, and check Location Services is Always and Background App Refresh is on. Server-side is usually healthy when this alert fires; the issue is client-side."
+      # The query failed, returned NULL, or the CNPG primary's exporter is
+      # not scraped, so DawarichIngestionStale has nothing to read. Same
+      # 36 h window as the old push-based check.
       - alert: DawarichIngestionMonitorStale
-        expr: (time() - dawarich_ingestion_monitor_last_push_timestamp{user="viktor"}) > 129600
+        expr: absent_over_time(cnpg_dawarich_points_last_created_timestamp_seconds[36h])
         for: 15m
         labels:
           severity: warning
         annotations:
-          summary: "Dawarich ingestion freshness monitor (hourly) hasn't pushed in >36h"
-          description: "CronJob ingestion-freshness-monitor in dawarich ns isn't running or failing. Check `kubectl -n dawarich get cronjob ingestion-freshness-monitor` and recent Job logs."
-      - alert: DawarichIngestionMonitorNeverRun
-        expr: absent(dawarich_ingestion_monitor_last_push_timestamp{user="viktor"})
-        for: 2h
-        labels:
-          severity: warning
-        annotations:
-          summary: "Dawarich ingestion freshness monitor has never pushed"
-          description: "Expected `dawarich_ingestion_monitor_last_push_timestamp` to appear once the hourly CronJob runs. Check the CronJob in dawarich namespace."
+          summary: "Dawarich point freshness has not been read for >36h"
+          description: "The CNPG custom query dawarich_points (pg-custom-queries in stacks/dbaas) exports no cnpg_dawarich_points_last_created_timestamp_seconds, so DawarichIngestionStale is blind. Check the CNPG exporter log on the primary (`kubectl -n dbaas logs <primary> -c postgres | grep dawarich_points`): a permission error means cnpg_metrics_exporter lost its column grant on dawarich.public.points (null_resource.pg_metrics_exporter_app_grants, re-apply dbaas); no points at all for user 1 also leaves the series out."
       # Camera import (stacks/camera-import): the uploader container pushes
       # these gauges every 30 s round. A photo the camera has sent sits in
       # the inbox until Immich takes it, and the camera already shows it as

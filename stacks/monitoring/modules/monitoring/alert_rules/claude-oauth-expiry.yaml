@@ -1,0 +1,44 @@
+groups:
+  - name: Claude OAuth Expiry
+    # The long-lived CLAUDE_CODE_OAUTH_TOKEN values (`claude setup-token`)
+    # expire 365 days after mint. The mint times are constants here: nothing
+    # else reads them, so a rule is all the monitor needs. Until 2026-12-30
+    # they lived in stacks/claude-agent-service and a CronJob pushed them to
+    # Pushgateway every 6 hours (plan
+    # docs/plans/2026-12-30-periodic-work-consolidation.md).
+    #
+    # On rotation: write the new token to its Vault path
+    # (docs/architecture/incident-response.md, "Claude OAuth"), then set that
+    # path's mint time below to the Unix second `claude setup-token` finished.
+    rules:
+      - record: claude_oauth_token_expiry_timestamp
+        # secret/claude-agent-service claude_oauth_token, minted 2026-04-18T16:07:09Z (TOKEN2)
+        expr: vector(1776528429 + 365 * 86400)
+        labels:
+          path: primary
+      - record: claude_oauth_token_expiry_timestamp
+        # secret/claude-agent-service-spare-1, minted 2026-04-18T16:04:40Z (TOKEN1)
+        expr: vector(1776528280 + 365 * 86400)
+        labels:
+          path: spare-1
+      - record: claude_oauth_token_expiry_timestamp
+        # secret/claude-agent-service-spare-2, the same token as primary (TOKEN2)
+        expr: vector(1776528429 + 365 * 86400)
+        labels:
+          path: spare-2
+      - alert: ClaudeOAuthTokenExpiringSoon
+        expr: (claude_oauth_token_expiry_timestamp - time()) < (30 * 86400)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Claude OAuth token {{ $labels.path }} expires in <30 days"
+          description: "Run `claude setup-token` to mint a new 1-year token, update the corresponding Vault path, and set its mint time in stacks/monitoring/modules/monitoring/alert_rules/claude-oauth-expiry.yaml."
+      - alert: ClaudeOAuthTokenCritical
+        expr: (claude_oauth_token_expiry_timestamp - time()) < (7 * 86400)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Claude OAuth token {{ $labels.path }} expires in <7 days — rotate NOW"
+          description: "The long-lived CLAUDE_CODE_OAUTH_TOKEN is within 1 week of expiry. Automated upgrades will break when it expires. Harvest via `claude setup-token`, update Vault and the mint time in stacks/monitoring/modules/monitoring/alert_rules/claude-oauth-expiry.yaml."
