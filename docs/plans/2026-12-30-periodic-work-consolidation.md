@@ -10,7 +10,7 @@ Expected result: about 35 Job pods a day instead of 583. Disk wear falls by a fe
 
 ```
 before: CronJob --schedule--> new pod --run--> exit      (x577 a day)
-after:  app pod [app | loop: supercronic -> task -> heartbeat]   (0 new pods)
+after:  app pod [app | loop: supercronic -> task]  -scrape-> Prometheus   (0 new pods)
         Prometheus <-scrape- sql_exporter                          (probes)
 ```
 
@@ -37,10 +37,10 @@ after:  app pod [app | loop: supercronic -> task -> heartbeat]   (0 new pods)
 
 - A sidecar in the app's pod where one exists; otherwise one small Deployment for the app.
 - supercronic runs the job's existing schedule and script.
-- A shared wrapper pushes a last-success timestamp for each task. A stale alert per task replaces CronJobFailingRepeatedly for it.
+- Prometheus scrapes supercronic's own counters (no pushed heartbeat). The generic `LoopTaskFailing` and `LoopDown` alerts replace CronJobFailingRepeatedly for each task. Module, image and steps: `docs/agents/loops.md`.
 
 ## Order and check
 
-1. Land one app at a time. For each: the Loop ran, its stale alert is quiet, the CronJob is gone.
+1. Land one app at a time. For each: the Loop ran, its Loop alerts are quiet, the CronJob is gone. The pilot, stremio-torrent-guard in the aiostreams pod, landed first with the module and alerts.
 2. Then each **Symptom guard**: find the root cause, fix it, delete the guard.
 3. Last: Job pods a day and host disk bytes a day, against 583 pods and 882 GB/day on sdc.

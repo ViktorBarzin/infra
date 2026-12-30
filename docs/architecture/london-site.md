@@ -340,7 +340,8 @@ they play from the Sofia streaming server: the "P2P via Sofia" addon
 `aiostreams-p2p.viktorbarzin.me`) turns each torrent row into an HTTPS row
 whose video it relays from the `stremio` server in the cluster, which
 torrents on the Sofia line. Viktor's main AIOStreams config returns no torrent
-rows, and the hourly `stremio-torrent-guard` CronJob alerts
+rows, and the hourly `stremio-torrent-guard` task (a Loop in the aiostreams
+pod) alerts
 `StremioTorrentRowsOnAccount` if any addon on the account returns one again.
 
 As a net under that, GL's DPI agent netifyd has a flow action of ours,

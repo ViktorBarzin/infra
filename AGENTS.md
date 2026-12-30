@@ -103,5 +103,6 @@ Viktor (OS user `wizard`) owns this infrastructure and may act as any user (`sud
 - `known-issues.md`: known issues
 - `homelab-cli.md`: the `homelab` verb catalogue
 - `new-app.md`: a new first-party app on `tanstack_app`
+- `loops.md`: periodic work as a Loop (`modules/kubernetes/loop`), its alerts and runbook
 
 Also `docs/architecture/automated-upgrades.md` (automated service upgrades) and `docs/architecture/repowise.md` (sunset 2026-11-10).

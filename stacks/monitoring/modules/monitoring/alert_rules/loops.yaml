@@ -1,0 +1,75 @@
+groups:
+  # Loops (ADR-0069, modules/kubernetes/loop, docs/agents/loops.md): periodic
+  # tasks run by supercronic in a pod's "loop" container. The `loops` scrape
+  # job reads supercronic's own counters and adds the `task` label. These two
+  # alerts replace CronJobFailingRepeatedly and JobFailed for work that moved
+  # from a CronJob into a Loop.
+  - name: Loops
+    # The subqueries below walk a day at the 2m scrape interval; evaluating
+    # more often than the scrape adds cost and no new data.
+    interval: 2m
+    rules:
+      # The time of each task's newest failed and newest successful run, over
+      # every pod of the namespace for the last day. supercronic creates a
+      # counter series at its first increment and loses it when the container
+      # restarts, so a run counts when its counter rose since the previous
+      # 2m step or when the series appeared (the `unless ... offset` arm).
+      # Taking the max over pods keeps a new pod's success from being hidden
+      # by an old pod's failure, and the reverse. A Loop runs every 6h or more
+      # often, so a day always holds its last run.
+      - record: loop_task:last_failure_timestamp_seconds
+        expr: |
+          max by (namespace, task) (
+            max_over_time((
+              timestamp(supercronic_failed_executions{job="loops"})
+              and (
+                supercronic_failed_executions{job="loops"} > supercronic_failed_executions{job="loops"} offset 2m
+                or
+                (supercronic_failed_executions{job="loops"} unless supercronic_failed_executions{job="loops"} offset 2m)
+              )
+            )[1d:2m])
+          )
+      - record: loop_task:last_success_timestamp_seconds
+        expr: |
+          max by (namespace, task) (
+            max_over_time((
+              timestamp(supercronic_successful_executions{job="loops"})
+              and (
+                supercronic_successful_executions{job="loops"} > supercronic_successful_executions{job="loops"} offset 2m
+                or
+                (supercronic_successful_executions{job="loops"} unless supercronic_successful_executions{job="loops"} offset 2m)
+              )
+            )[1d:2m])
+          )
+      # The task's newest run failed: its last failure is newer than its last
+      # success, or it has not succeeded in the last day. One later success
+      # clears it. `for: 2h` matches CronJobFailingRepeatedly: a 5m task has
+      # failed for 2h straight, an hourly one 2-3 runs in a row, a 6h one once.
+      - alert: LoopTaskFailing
+        expr: |
+          loop_task:last_failure_timestamp_seconds
+            > on (namespace, task)
+          (loop_task:last_success_timestamp_seconds or 0 * loop_task:last_failure_timestamp_seconds)
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loop task {{ $labels.namespace }}/{{ $labels.task }} has failed for over 2h: its newest run failed"
+          description: "Its output is in the Loop container's log: `homelab logs query '{namespace=\"{{ $labels.namespace }}\", container=\"loop\"} |= \"LOOP_TASK={{ $labels.task }} \"' --since 6h`, or `kubectl -n {{ $labels.namespace }} logs <pod> -c loop`. Runbook: docs/agents/loops.md, \"When a Loop alert fires\"."
+      # A pod has a Loop container (kube-state-metrics) that Prometheus has
+      # not scraped for 15m: the container is not running (crash loop, pod
+      # Pending, loop-install failed on a bad crontab or an image pull) or its
+      # metrics port is not reachable. While it lasts, none of its tasks run
+      # and LoopTaskFailing cannot see them. A Loop removed from its pod
+      # takes its kube-state series with it, so removal does not fire this.
+      - alert: LoopDown
+        expr: |
+          max by (namespace, pod) (kube_pod_container_status_running{container="loop"})
+          unless on (namespace, pod)
+          (up{job="loops"} == 1)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Loop in {{ $labels.namespace }}/{{ $labels.pod }} has not been scraped for 15m, so its tasks are not running or not watched"
+          description: "`kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}` (look at the loop-install init container and the loop container), then `kubectl -n {{ $labels.namespace }} logs {{ $labels.pod }} -c loop-install` and `-c loop`. Runbook: docs/agents/loops.md, \"When a Loop alert fires\"."

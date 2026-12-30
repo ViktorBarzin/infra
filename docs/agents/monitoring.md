@@ -11,6 +11,7 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 - **Validate before landing**: `docker run --rm --entrypoint promtool -v $PWD/stacks/monitoring/modules/monitoring/alert_rules:/w:ro -w /w quay.io/prometheus/prometheus:v3.17.0 check rules <file>.yaml` (v3.17.0 is the live Prometheus). Unit tests in `tests/*.test.sh` find a group's file with `alert_rules_file "<group name>"` from `tests/lib/alert-rules.sh`.
 - **Check it loaded**: `kubectl -n monitoring port-forward svc/prometheus-server 9090:80`, then `curl -s localhost:9090/api/v1/rules`; each group's `file` is `/etc/alert-rules/<slug>.yaml`. The live copy of one file is `kubectl get cm -n monitoring prometheus-alert-rules -o jsonpath='{.data.<slug>\.yaml}'`.
 - **Size cap**: a ConfigMap holds at most 1 MiB. The rules were 395 KB when they moved here.
+- **Loops** (`docs/agents/loops.md`): the `loops` scrape job finds pods by the container port name `loop-metrics` and adds a `task` label; `alert_rules/loops.yaml` holds `LoopTaskFailing` and `LoopDown`, which replace `CronJobFailingRepeatedly` for work moved out of CronJobs.
 - **Still in `prometheus_chart_values.tpl`**: scrape jobs (`serverFiles.prometheus.yml.scrape_configs`, `extraScrapeConfigs`), metric keep and drop allowlists and relabels, the Alertmanager config (receivers, routes, inhibit rules, templates) and the server's flags, resources and volumes. Loki ruler alerts live in `loki.tf`.
 
 ## Monitoring & Alerting

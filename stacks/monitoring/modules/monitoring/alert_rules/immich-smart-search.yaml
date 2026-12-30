@@ -82,8 +82,9 @@ groups:
       # The shared Stremio account must carry no raw torrent rows: a London
       # device would torrent from the flat's line, which the ISP objects to.
       # Torrent rows play only through "P2P via Sofia" (stacks/servarr/aiostreams,
-      # files/p2p_row.py). The stremio-torrent-guard CronJob (aiostreams ns,
-      # hourly, files/torrent_row_guard.py) counts infoHash rows per addon.
+      # files/p2p_row.py). The stremio-torrent-guard task (hourly, in the Loop
+      # of the aiostreams pod, files/torrent_row_guard.py) counts infoHash rows
+      # per addon and pushes them under job="stremio-torrent-guard".
       - alert: StremioTorrentRowsOnAccount
         expr: max by (addon) (stremio_torrent_rows{job="stremio-torrent-guard"}) > 0
         for: 0m
@@ -97,7 +98,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "stremio-torrent-guard has not checked the shared Stremio account for torrent rows in 3 hours, or its session key stopped working (Vault secret/viktor stremio_guard_authkey). kubectl logs -n aiostreams job/<latest stremio-torrent-guard job>"
+          summary: "stremio-torrent-guard has not checked the shared Stremio account for torrent rows in 3 hours, or its session key stopped working (Vault secret/viktor stremio_guard_authkey). kubectl -n aiostreams logs deploy/aiostreams -c loop"
       # Photos the job pipeline dropped. Immich chains metadataExtraction ->
       # thumbnailGeneration through BullMQ; a job that exhausts its retries or
       # was never enqueued (server died between saving the asset and queueing)

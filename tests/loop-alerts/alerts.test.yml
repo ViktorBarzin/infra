@@ -1,0 +1,46 @@
+# promtool unit tests for the Loops group (alert_rules/loops.yaml), run by
+# tests/loop-alerts.test.sh. Task a succeeds in pod p1, then fails from 60m in
+# a new pod p2: LoopTaskFailing fires 2h after that failure, not before, so a
+# counter reset across pods does not hide it. Task b fails once, then
+# succeeds: it never fires. p2 stops answering scrapes at 40m: LoopDown fires
+# 15m later.
+rule_files: [loops.rules.yml]
+evaluation_interval: 2m
+tests:
+  # a: succeeds twice, then fails from 60m on (pod restart at 40m: new pod name)
+  # b: fails at 10m, succeeds at 30m -> never alerts
+  - interval: 2m
+    input_series:
+      - series: 'supercronic_successful_executions{job="loops",namespace="n",pod="p1",task="a"}'
+        values: '1x9 2x9 _x150'
+      - series: 'supercronic_failed_executions{job="loops",namespace="n",pod="p2",task="a"}'
+        values: '_x30 1x150'
+      - series: 'supercronic_failed_executions{job="loops",namespace="n",pod="p1",task="b"}'
+        values: '_x5 1x150'
+      - series: 'supercronic_successful_executions{job="loops",namespace="n",pod="p1",task="b"}'
+        values: '_x15 1x150'
+      - series: 'kube_pod_container_status_running{container="loop",namespace="n",pod="p2"}'
+        values: '1x150'
+      - series: 'up{job="loops",namespace="n",pod="p2"}'
+        values: '1x20 0x130'
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: LoopTaskFailing
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoopTaskFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: n, task: a}
+            exp_annotations:
+              summary: "Loop task n/a has failed for over 2h: its newest run failed"
+              description: "Its output is in the Loop container's log: `homelab logs query '{namespace=\"n\", container=\"loop\"} |= \"LOOP_TASK=a \"' --since 6h`, or `kubectl -n n logs <pod> -c loop`. Runbook: docs/agents/loops.md, \"When a Loop alert fires\"."
+      - eval_time: 30m
+        alertname: LoopDown
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: LoopDown
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: n, pod: p2}
+            exp_annotations:
+              summary: "The Loop in n/p2 has not been scraped for 15m, so its tasks are not running or not watched"
+              description: "`kubectl -n n describe pod p2` (look at the loop-install init container and the loop container), then `kubectl -n n logs p2 -c loop-install` and `-c loop`. Runbook: docs/agents/loops.md, \"When a Loop alert fires\"."

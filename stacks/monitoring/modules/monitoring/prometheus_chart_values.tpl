@@ -1487,6 +1487,45 @@ serverFiles:
             source_labels:
               - __meta_kubernetes_pod_node_name
             target_label: node
+      # Loops (ADR-0069, modules/kubernetes/loop): supercronic in a pod's
+      # "loop" container serves supercronic_* on the port named loop-metrics.
+      # Found by that port name, not by prometheus.io annotations, so a pod
+      # that already annotates another port for kubernetes-pods keeps it.
+      # LoopTaskFailing and LoopDown (alert_rules/loops.yaml) read this job.
+      - job_name: loops
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - action: keep
+            regex: loop-metrics
+            source_labels:
+              - __meta_kubernetes_pod_container_port_name
+          - action: drop
+            regex: Pending|Succeeded|Failed|Completed
+            source_labels:
+              - __meta_kubernetes_pod_phase
+          - action: replace
+            source_labels:
+              - __meta_kubernetes_namespace
+            target_label: namespace
+          - action: replace
+            source_labels:
+              - __meta_kubernetes_pod_name
+            target_label: pod
+          - action: replace
+            source_labels:
+              - __meta_kubernetes_pod_node_name
+            target_label: node
+        # The module starts every crontab command with LOOP_TASK=<name>;
+        # supercronic labels each series with the whole command, and this
+        # copies <name> into a short `task` label for alerts and dashboards.
+        metric_relabel_configs:
+          - action: replace
+            regex: 'LOOP_TASK=([a-z0-9-]+) .*'
+            replacement: $1
+            source_labels:
+              - command
+            target_label: task
   # prometheus.yml:
   # storage:
   # tsdb:

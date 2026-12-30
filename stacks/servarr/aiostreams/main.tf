@@ -238,6 +238,22 @@ resource "kubernetes_deployment" "aiostreams" {
             }
           }
         }
+        # The Loop (modules/kubernetes/loop, ADR-0069): the stremio-torrent-guard
+        # task, which was an hourly CronJob until 2026-12-30. loop-install puts
+        # supercronic and the crontab into the shared /loop folder; the "loop"
+        # container below runs them.
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         container {
           # RENOVATE (ADR-0030): stay on vX.Y.Z tags. Keel and Renovate cannot order
           # dated nightly tags, which is why this sat on May's build for five months.
@@ -606,6 +622,55 @@ resource "kubernetes_deployment" "aiostreams" {
             }
           }
         }
+        container {
+          # Alerts StremioTorrentRowsOnAccount when any addon on the shared
+          # Stremio account returns a raw torrent row: London devices would then
+          # torrent on the flat's line. Torrent rows reach the account only
+          # through "P2P via Sofia" (container p2p-row). Reads the addon list
+          # with a saved session key, so it never signs in. The script is read
+          # from the ConfigMap at each run, so a script change needs no restart.
+          # Tests: cd files && python3 -m unittest test_torrent_row_guard
+          name    = module.loop.container_name
+          image   = "docker.io/library/python:3.15.3-alpine"
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name = "STREMIO_AUTH_KEY"
+            value_from {
+              secret_key_ref {
+                name = "aiostreams-probe-secrets"
+                key  = "STREMIO_AUTH_KEY"
+              }
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "torrent-row-guard-script"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          resources {
+            requests = { memory = "48Mi", cpu = "10m" }
+            limits   = { memory = "96Mi" }
+          }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "torrent-row-guard-script"
+          config_map {
+            name = kubernetes_config_map.torrent_row_guard.metadata[0].name
+          }
+        }
         volume {
           name = "download-row-script"
           config_map {
@@ -911,69 +976,16 @@ resource "kubernetes_config_map" "torrent_row_guard" {
   }
 }
 
-# Alerts StremioTorrentRowsOnAccount when any addon on the shared Stremio
-# account returns a raw torrent row: London devices would then torrent on the
-# flat's line. Torrent rows reach the account only through "P2P via Sofia"
-# (container p2p-row). Reads the addon list with a saved session key, so it
-# never signs in. Tests: cd files && python3 -m unittest test_torrent_row_guard
-resource "kubernetes_cron_job_v1" "torrent_row_guard" {
-  metadata {
-    name      = "stremio-torrent-guard"
-    namespace = kubernetes_namespace.aiostreams.metadata[0].name
-  }
-  spec {
-    schedule                      = "17 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 0 # one attempt per run
-        ttl_seconds_after_finished = 3600
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            restart_policy      = "Never"
-            container {
-              name    = "guard"
-              image   = "docker.io/library/python:3.15.3-alpine"
-              command = ["python3", "-u", "/scripts/torrent_row_guard.py"]
-              env {
-                name = "STREMIO_AUTH_KEY"
-                value_from {
-                  secret_key_ref {
-                    name = "aiostreams-probe-secrets"
-                    key  = "STREMIO_AUTH_KEY"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "script"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              resources {
-                requests = { memory = "32Mi", cpu = "10m" }
-                limits   = { memory = "64Mi" }
-              }
-            }
-            volume {
-              name = "script"
-              config_map {
-                name = kubernetes_config_map.torrent_row_guard.metadata[0].name
-              }
-            }
-          }
-        }
-      }
+# The pod's Loop: periodic tasks run by supercronic in the "loop" container
+# instead of a CronJob pod per run (ADR-0069). LoopTaskFailing and LoopDown
+# watch it; StremioTorrentRowsOnAccount reads what the task pushes.
+module "loop" {
+  source = "../../../modules/kubernetes/loop"
+  tasks = {
+    stremio-torrent-guard = {
+      schedule = "17 * * * *"
+      command  = "python3 -u /scripts/torrent_row_guard.py"
     }
-  }
-  depends_on = [kubernetes_manifest.probe_secrets]
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 
