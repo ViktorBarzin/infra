@@ -52,8 +52,9 @@ scratch test below ran, pointed at `immich-postgresql`.
    kubectl -n immich scale deployment immich-api immich-worker --replicas=0
    ```
    Do not run the restore across 00:00 UTC (the backup CronJob). The
-   `immich-search-probe` CronJob (every 4 hours) fails if it runs while the
-   database is gone, so `ImmichSmartSearch*` alerts can fire after the window.
+   `search-probe` and `archive-probe` tasks of the Loop in the Postgres pod
+   fail if they run while the database is gone, so `ImmichSmartSearch*` and
+   `LoopTaskFailing` can fire after the window.
 4. Drop the old database. This is the destructive step; it needs step 2 or a
    known-good dump.
    ```bash
@@ -169,15 +170,23 @@ reference.
 CronJob `immich/postgresql-restore-test`, Friday 13:00 UTC, the day after the
 base. The `restore` init container mounts every copy read-only and:
 
-- takes the newest complete base from the host copy, or on the first Friday
-  of a month from the Synology's copy, which host timer `immich-synology-pull`
+- writes its own marker on the live server: a row in
+  `verify_probe.wal_restore_marker` with its xid and the asset count, read
+  before and after the insert (an exact marker; a new one when an upload
+  fell between the counts, at most five), then runs `pg_switch_wal()` and
+  waits up to 10 min (`ARCHIVE_WAIT`) until `pg_stat_archiver` shows the
+  marker's segment archived, failing otherwise;
+- restores from the host copy, or on the first Friday of a month from the
+  Synology's copy, which host timer `immich-synology-pull`
   (`scripts/immich-synology-pull.sh`, 12:00 UTC that day) pulls back over
   SSH into `/srv/nfs/immich-synology-copy/` (the cluster cannot mount the
   Synology's Backup share: its NFS export squashes every uid);
-- picks the newest marker of CronJob `postgresql-archive-probe` (hourly,
-  database `verify_probe`) that was written after the base and whose
-  WAL segment is in that copy, and replays to its xid with
-  `archive_mode=off` and `recovery_target_timeline=current`;
+- targets the new marker on the host copy. The Synology copy is last
+  night's, so there it targets the newest exact marker whose WAL segment is
+  in it, an earlier run's;
+- takes the newest complete base that finished before the target marker and
+  replays to the marker's xid with `archive_mode=off` and
+  `recovery_target_timeline=current`;
 - checks that the marker is there and no later one is, that `count(*)` of
   `asset` equals the marker's, that a nearest-neighbour query on
   `smart_search` uses `clip_index`, and that `pg_amcheck` passes;
