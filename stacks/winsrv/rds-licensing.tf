@@ -23,14 +23,16 @@
 resource "terraform_data" "rds_licensing" {
   triggers_replace = filesha256("${path.module}/rds-licensing.tf")
 
+  # After kms_activation, whose edition change undoes an earlier activation.
   lifecycle {
     replace_triggered_by = [
       proxmox_virtual_environment_vm.winsrv.id,
       terraform_data.rds.id,
+      terraform_data.kms_activation.id,
     ]
   }
 
-  depends_on = [terraform_data.rds]
+  depends_on = [terraform_data.rds, terraform_data.kms_activation]
 
   connection {
     type        = "ssh"
@@ -49,11 +51,12 @@ resource "terraform_data" "rds_licensing" {
         # 1. Activate the license server (once) under a placeholder identity.
         $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
         $status = (Invoke-CimMethod -InputObject $ls -MethodName GetActivationStatus).ActivationStatus
-        # After a computer rename the server reports status 3, which the docs
-        # do not list (0 activated, 1 not, 2 unknown), and ActivateServerAutomatic
+        # After a computer rename (WINSRV-EVAL to WINSRV) or an edition change
+        # (the DISM conversion in kms-activation.tf, seen on the rebuild), both
+        # on 2026-12-29, the server reports status 3, which the docs do not
+        # list (0 activated, 1 not, 2 unknown), and ActivateServerAutomatic
         # refuses with 0x80006025. ReactivateServerAutomatic with reason 0
-        # ("redeployed") activates it again (WINSRV-EVAL to WINSRV, 2026-12-29).
-        # Step 4 checks the result.
+        # ("redeployed") activates it again. Step 4 checks the result.
         if ($status -ne 0) {
           Set-CimInstance -InputObject $ls -Property @{ FirstName = "Homelab"; LastName = "Admin"; Company = "Homelab"; CountryRegion = "Bulgaria" }
           $ls = Get-CimInstance -Namespace "root\cimv2" -ClassName Win32_TSLicenseServer
