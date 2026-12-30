@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -139,17 +140,32 @@ func targetsInfra(repoFlag string) bool {
 
 // infraGit answers the git questions in a local infra clone: the cwd one when
 // it is infra, else a blob-less clone fetched for the purpose.
-type infraGit struct{ dir string }
+//
+// A lazy infraGit (`ci status`, `ci watch`) fetches infra master from the
+// remote only when an answer needs a commit the clone does not have, or a ref
+// the fetch could move: a commit's ancestry and files never change, so a
+// commit already in the clone answers the same with or without the fetch,
+// which was 50-60% of a `ci status`. Every other caller (a Run now, the tf
+// apply race check) opens it eagerly: fetched once, as before.
+type infraGit struct {
+	dir, remote string
+	lazy        bool
+}
 
-func openInfraGit() (*infraGit, func(), error) {
+// openInfraGit opens infra's history fetched up to date.
+func openInfraGit() (*infraGit, func(), error) { return openInfraGitMode(false) }
+
+func openInfraGitMode(lazy bool) (*infraGit, func(), error) {
 	cwd, _ := os.Getwd()
 	if root, err := gitRepoRoot(cwd); err == nil {
 		if o, n, err := repoOwnerName(); err == nil && isInfraRepo(o, n) {
-			remote := preferRemote(remotesOrEmpty(root))
-			if err := exec.Command("git", "-C", root, "fetch", "-q", remote, "master").Run(); err != nil {
-				return nil, nil, fmt.Errorf("git fetch %s master in %s: %w", remote, root, err)
+			g := &infraGit{dir: root, remote: preferRemote(remotesOrEmpty(root)), lazy: lazy}
+			if !lazy {
+				if err := g.fetch(); err != nil {
+					return nil, nil, err
+				}
 			}
-			return &infraGit{dir: root}, func() {}, nil
+			return g, func() {}, nil
 		}
 	}
 	dir, err := os.MkdirTemp("", "homelab-infra-")
@@ -162,11 +178,43 @@ func openInfraGit() (*infraGit, func(), error) {
 		cleanup()
 		return nil, nil, fmt.Errorf("cloning infra to read its history: %w", err)
 	}
-	return &infraGit{dir: dir}, cleanup, nil
+	return &infraGit{dir: dir, remote: "origin", lazy: lazy}, cleanup, nil
+}
+
+// fetch brings infra master from the remote; FETCH_HEAD is its tip.
+func (g *infraGit) fetch() error {
+	if err := exec.Command("git", "-C", g.dir, "fetch", "-q", g.remote, "master").Run(); err != nil {
+		return fmt.Errorf("git fetch %s master in %s: %w", g.remote, g.dir, err)
+	}
+	return nil
 }
 
 func (g *infraGit) resolve(rev string) (string, error) {
 	return gitOutput(g.dir, "rev-parse", "--verify", rev+"^{commit}")
+}
+
+// fixedRev is a rev no fetch can move: HEAD, or a commit id. Any other name
+// (master, forgejo/master, a tag, HEAD~1 of a moving ref) may mean another
+// commit after a fetch.
+var fixedRev = regexp.MustCompile(`^(HEAD|[0-9a-fA-F]{4,64})$`)
+
+// need resolves rev to a commit. An eager infraGit was fetched on open and
+// only resolves. A lazy one fetches master first when rev is a name a fetch
+// could move, or when the clone lacks the commit; a watch calls it on each
+// poll, so a marker that moved past the clone is fetched then.
+func (g *infraGit) need(rev string) (string, error) {
+	if !g.lazy {
+		return g.resolve(rev)
+	}
+	if fixedRev.MatchString(rev) {
+		if full, err := g.resolve(rev); err == nil {
+			return full, nil
+		}
+	}
+	if err := g.fetch(); err != nil {
+		return "", err
+	}
+	return g.resolve(rev)
 }
 
 func (g *infraGit) contains(marker, commit string) (bool, error) {
@@ -213,7 +261,7 @@ func infraCommitStatus(g *infraGit, base, commit string) (infraVerdict, string, 
 	if err != nil {
 		return 0, "", err
 	}
-	if _, err := g.resolve(m.SHA); err != nil {
+	if _, err := g.need(m.SHA); err != nil {
 		return 0, "", fmt.Errorf("the last good apply %s is not in infra master's history: %w", short(m.SHA), err)
 	}
 	contained, err := g.contains(m.SHA, commit)
@@ -237,10 +285,11 @@ func infraCommitStatus(g *infraGit, base, commit string) (infraVerdict, string, 
 		short(commit), nextScheduledRun(time.Now()).Format("15:04"), last), nil
 }
 
-// infraTarget opens infra's history and resolves the commit to judge and its
-// base. An empty base means the commit's own (commitBase).
-func infraTarget(commit, base string) (*infraGit, func(), string, string, error) {
-	g, cleanup, err := openInfraGit()
+// infraTarget opens infra's history, lazily or fetched (see infraGit), and
+// resolves the commit to judge and its base. An empty base means the commit's
+// own (commitBase).
+func infraTarget(commit, base string, lazy bool) (*infraGit, func(), string, string, error) {
+	g, cleanup, err := openInfraGitMode(lazy)
 	if err != nil {
 		return nil, nil, "", "", err
 	}
@@ -251,14 +300,14 @@ func infraTarget(commit, base string) (*infraGit, func(), string, string, error)
 	if commit == "" {
 		commit = "HEAD"
 	}
-	full, err := g.resolve(commit)
+	full, err := g.need(commit)
 	if err != nil {
 		return fail(fmt.Errorf("commit %s is not in infra master's history: %w", commit, err))
 	}
 	if base == "" {
 		base, err = g.commitBase(full)
 	} else {
-		base, err = g.resolve(base)
+		base, err = g.need(base)
 	}
 	if err != nil {
 		return fail(err)
@@ -267,7 +316,7 @@ func infraTarget(commit, base string) (*infraGit, func(), string, string, error)
 }
 
 func infraCIStatus(commit string) error {
-	g, cleanup, full, base, err := infraTarget(commit, "")
+	g, cleanup, full, base, err := infraTarget(commit, "", true)
 	if err != nil {
 		return err
 	}
@@ -283,7 +332,7 @@ func infraCIStatus(commit string) error {
 // infraCIWatch polls the marker until the commit is applied (nil) or one of
 // its stacks failed (an error), or the timeout passes.
 func infraCIWatch(commit, base string, timeout time.Duration) error {
-	g, cleanup, full, base, err := infraTarget(commit, base)
+	g, cleanup, full, base, err := infraTarget(commit, base, true)
 	if err != nil {
 		return err
 	}
@@ -332,7 +381,7 @@ func infraRunNowAndJudge(c *wpClient, commit, base string, out io.Writer) error 
 		return err
 	}
 	fmt.Fprintf(out, "homelab: Run now started: infra pipeline #%d %s\n", n, infraRunURL(n))
-	g, cleanup, full, base, err := infraTarget(commit, base)
+	g, cleanup, full, base, err := infraTarget(commit, base, false)
 	if err != nil {
 		return err
 	}
