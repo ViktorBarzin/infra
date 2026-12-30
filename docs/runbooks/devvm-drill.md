@@ -9,7 +9,7 @@ back, delete it. This runbook is how.
 
 | Piece | Where | What it does |
 |---|---|---|
-| VM definition | `modules/proxmox-devvm` | One VM with the live devvm's shape (32 cores, 32 GiB, 328 GiB scsi0 capped 60/60 MB/s, vmbr1 VLAN 10, guest agent), a static address and the admin's keys on the cloud-init drive. Refuses the live name, VMID 102, 10.0.10.10 and its MAC unless `allow_live_identity = true`. |
+| VM definition | `modules/proxmox-devvm` | One VM with the live devvm's shape (32 cores, 40 GiB, 328 GiB scsi0 capped 60/60 MB/s, vmbr1 VLAN 10, guest agent), a static address and the admin's keys on the cloud-init drive. Refuses the live name, VMID 102, 10.0.10.10 and its MAC unless `allow_live_identity = true`. |
 | Stack | `stacks/devvm` | `local.drills` lists the drill VMs. Empty means the stack holds only the pinned Ubuntu image (~600 MB in `local`), kept because deleting it would need a wider grant. Standalone terragrunt (bpg/proxmox as `proxmoxbpg`, like `stacks/opnsense`). |
 | Token | Vault `secret/devvm` `pve_api_token` | `terraform-devvm@pve!tf`, role `TFDevvm` on `/pool/devvm`, the VMID slots `/vms/9100`-`/vms/9109`, and storage, network and node paths. PVE checks `/vms/<id>` during create, before the VM joins the pool, so a drill needs a slot. VM 102 is neither, so the token gets 403 on it. Declared by `playbooks/pve-host.yml --tags devvm-tf`. |
 | Slot grants | `pve-devvm-tf-acl.timer` on the host | Every VM destroy deletes the ACLs on its `/vms/<id>`, purge or not, so each teardown takes its slot grant with it. `scripts/pve-devvm-tf-acl` puts the grants back every minute, for the VMIDs in `pve_devvm_tf_vmids` (`pve-host.yml`), and never for a VMID that holds a guest outside pool `devvm`. |
