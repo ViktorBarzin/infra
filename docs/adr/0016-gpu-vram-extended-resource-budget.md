@@ -196,3 +196,29 @@ emulator sleeps: 13,100 of 15,000 declared with the emulator awake.
   runs at `tier-1-cluster` (800,000). It is the first GPU pod evicted on a
   short budget, ahead of frigate, immich and claude-memory.
 
+
+## Amendment (2026-12-30): NFD advertises the budget
+
+The reconcile Job and the hourly `gpumem-reconcile` CronJob are gone. A
+NodeFeatureRule, `gpumem-budget` in `stacks/nvidia`, now advertises
+`viktorbarzin.me/gpumem` on any node with a Tesla T4 (PCI 10de:1eb8), and the
+Node Feature Discovery master that the GPU operator runs writes it to node
+status.
+
+- **Why the CronJob went.** In 180 days of 1-minute samples the capacity was
+  never missing or 0, across 6 NotReady periods of k8s-node1, so the hourly
+  patch never had work to do. The kubelet keeps a foreign extended resource
+  across restarts. It loses it in two cases only: a deleted and re-registered
+  Node object, and a kubelet whose device-manager checkpoint is gone (it then
+  zeroes every extended resource). Both happen on a node rebuild.
+- **Why NFD.** It already runs on every node and owns node labels, taints and
+  extended resources from declared rules. It re-applies the rule when the
+  node's NodeFeature object changes, which a new nfd-worker pod on a rebuilt
+  node does within a minute, when the rule changes, and on its 1-hour resync.
+  It also records the resource in `nfd.node.kubernetes.io/extended-resources`
+  and removes it when no node matches the rule any more.
+- **Scope.** The rule matches the T4 by PCI ID, because 15,000 MiB is sized
+  for that card. A different card advertises no seats until it is budgeted,
+  and its gpumem tenants stay Pending.
+- `stacks/nvidia/verify.sh` checks that the node advertises 15k and that NFD
+  owns it.

@@ -13,7 +13,7 @@ func recoveryKeyOf(t *testing.T, w *fleetWorld, n int) string {
 	t.Helper()
 	put := w.apis.puts[n]
 	key, _ := put["recovery_key"].(string)
-	if !fleetRecoveryKeyRe.MatchString(key) {
+	if !fleetRecoveryKeyRe().MatchString(key) {
 		t.Fatalf("boot PUT %d carries no recovery key in the systemd format (%d characters)", n, len(key))
 	}
 	if _, inBundle := put["bundle"].(map[string]any)["recovery_key"]; inBundle {
@@ -39,7 +39,7 @@ func TestNewFleetRecoveryKeyFormat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(k) != 71 || !fleetRecoveryKeyRe.MatchString(k) {
+		if len(k) != 71 || !fleetRecoveryKeyRe().MatchString(k) {
 			t.Fatalf("key of %d characters is not 8 dash-joined groups of 8 modhex letters", len(k))
 		}
 		if seen[k] {
@@ -48,7 +48,7 @@ func TestNewFleetRecoveryKeyFormat(t *testing.T) {
 		seen[k] = true
 	}
 	for _, bad := range []string{"", "cbdefghi", strings.Repeat("cbdefghi-", 7) + "cbdefgha", strings.Repeat("cbdefghi-", 8) + "cbdefghi"} {
-		if fleetRecoveryKeyRe.MatchString(bad) {
+		if fleetRecoveryKeyRe().MatchString(bad) {
 			t.Errorf("accepted %q", bad)
 		}
 	}

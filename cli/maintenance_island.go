@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -428,12 +427,12 @@ var mtReservedPorts = []struct{ from, to int32 }{
 }
 
 var (
-	mtiHostRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
-	mtiPathRe = regexp.MustCompile(`^/[A-Za-z0-9._~/-]*$`)
+	mtiHostRe = lazyRegexp(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	mtiPathRe = lazyRegexp(`^/[A-Za-z0-9._~/-]*$`)
 	// mtiSecretRe is a Secret reference "<ns>/<name>"; its key in Secret
 	// island-proxy-auth is "<ns>.<name>", which a namespace cannot make
 	// ambiguous because it holds no dot.
-	mtiSecretRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?/[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	mtiSecretRe = lazyRegexp(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?/[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
 )
 
 // mtiPathRoute is one path of a moved host: a prefix, or an exact path
@@ -569,10 +568,10 @@ func mtIslandPlan(nodeIP string, apps []mtApp) (mtiPlan, []mtBlocker) {
 			}
 			path := mtRoutePath(r)
 			switch {
-			case !mtiHostRe.MatchString(r.Host):
+			case !mtiHostRe().MatchString(r.Host):
 				bad(a, "host %q is not a plain DNS name", r.Host)
 				continue
-			case !mtiPathRe.MatchString(path):
+			case !mtiPathRe().MatchString(path):
 				bad(a, "host %s: path %q has characters island-proxy does not route", r.Host, path)
 				continue
 			}
@@ -591,7 +590,7 @@ func mtIslandPlan(nodeIP string, apps []mtApp) (mtiPlan, []mtBlocker) {
 				}
 				fwd = true
 			case mtAuthBasic:
-				if !mtiSecretRe.MatchString(r.BasicAuthSecret) {
+				if !mtiSecretRe().MatchString(r.BasicAuthSecret) {
 					bad(a, "host %s path %s uses basic auth, and its Secret %q is not a plain <namespace>/<name>", r.Host, path, r.BasicAuthSecret)
 					continue
 				}
@@ -629,7 +628,7 @@ func mtIslandPlan(nodeIP string, apps []mtApp) (mtiPlan, []mtBlocker) {
 				continue
 			}
 			path := mtRoutePath(r)
-			if !mtiPathRe.MatchString(path) {
+			if !mtiPathRe().MatchString(path) {
 				bad(a, "host %s: staying path %q has characters island-proxy does not route", r.Host, path)
 				continue
 			}

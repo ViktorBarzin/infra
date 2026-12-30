@@ -33,6 +33,24 @@
 # up to 100 s instead of 50 s. Pods are evicted 1800 s after that either way
 # (apiserver-eviction-tuning.tf), and a planned reboot drains first.
 #
+# TERMINATED POD GC AT 50 (2026-12-30, Viktor's periodic-work consolidation).
+# A pod that ends Succeeded or Failed stays in the API until something deletes
+# it. A Job or CronJob deletes its own pods with the Job (history limits, TTL),
+# but a Failed pod of a ReplicaSet, such as one the kubelet failed or rejected
+# around an undrained node restart, has no owner that removes it. The
+# controller-manager's pod garbage collector deletes terminated pods once there
+# are more than --terminated-pod-gc-threshold, Evicted ones first, then oldest
+# first. The default, 12500, is sized for large clusters: here it let 4,996
+# Evicted pods pile up on 2026-06-24 and OOM two controllers that list every
+# pod. Until 2026-12-30 two hourly Symptom guards did the GC's job instead
+# (CronJob default/cleanup-failed-pods and Kyverno DeletingPolicy
+# cleanup-failed-pods). With them, the cluster held a median of 50 and a
+# maximum of 131 terminated pods over 7 days; 50 keeps that median as a hard
+# ceiling. Without a ceiling the natural count is about 143 Job pods (the
+# history the CronJobs keep) plus every orphaned Failed pod. Deleting a
+# finished Job pod does not change the Job's status, so the Job alerts in
+# k8s-health.yaml still see every run; the pod's logs are in Loki.
+#
 # This file patches the manifests AND writes the same flags into the
 # kubeadm-config ClusterConfiguration (controllerManager.extraArgs and
 # scheduler.extraArgs), because `kubeadm upgrade` regenerates both manifests from
@@ -64,8 +82,9 @@ locals {
       manifest = "kube-controller-manager"
       port     = 10257
       set = {
-        "leader-elect"              = "false"
-        "node-monitor-grace-period" = "100s"
+        "leader-elect"                = "false"
+        "node-monitor-grace-period"   = "100s"
+        "terminated-pod-gc-threshold" = "50"
       }
     }
     scheduler = {

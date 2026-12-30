@@ -37,6 +37,9 @@ covered a single user's ~51k commands, so the surface is shaped to that user).
 - **Best-effort, never affects the command.** All errors swallowed; an 800ms
   client timeout bounds the cost; opt-out via `HOMELAB_TELEMETRY=0`. Telemetry
   must never slow or break the tool it measures.
+  Since 2026-12-30 the push runs in a detached `homelab __usage-push` child, so
+  the command no longer waits for it (it cost 21-26 ms median per run and up to
+  800 ms when Loki was slow); in a Kubernetes pod it stays inline.
 - **Loki, not a new datastore.** Zero new infra, and it dogfoods the v0.5 `logs`
   path (same host, same LB dial). Presence MySQL was the alternative (queryable
   SQL) but would add a write dependency and creds; Loki needs neither.

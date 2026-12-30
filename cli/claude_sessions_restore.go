@@ -35,7 +35,6 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -715,8 +714,8 @@ func (s sqlSource) agentLines(t agentLinesTable, user string, ref storedRef, fro
 
 // A Linux user name (emo is three letters) and a session id.
 var (
-	restoreUserRe    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	restoreSessionRe = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}$`)
+	restoreUserRe    = lazyRegexp(`^[a-z_][a-z0-9_-]{0,31}$`)
+	restoreSessionRe = lazyRegexp(`^[A-Za-z0-9_-]{4,80}$`)
 )
 
 const restoreUsage = `usage: homelab claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]
@@ -786,7 +785,7 @@ func claudeSessionsRestore(args []string) error {
 			who = u.Username
 		}
 	}
-	if !restoreUserRe.MatchString(who) || (session != "" && !restoreSessionRe.MatchString(session)) {
+	if !restoreUserRe().MatchString(who) || (session != "" && !restoreSessionRe().MatchString(session)) {
 		return fmt.Errorf("--user and --session take a plain name or id\n%s", restoreUsage)
 	}
 	if rebuild {
