@@ -311,7 +311,7 @@ VMs tag traffic on vmbr1 to isolate workloads. OPNsense bridges VLAN 20 to the u
 - DNS Rebinding Protection has `viktorbarzin.me` in `privateDomains` to allow the translated private IP
 - Only translates non-proxied domains (ha-sofia, immich, headscale, etc.). Cloudflare-proxied domains need no translation: Technitium's internal zone CNAMEs every ingress host, proxied ones included, to the apex, so LAN clients get `10.0.20.203` and skip Cloudflare
 - Other clients (10.0.x.x, K8s pods) need no translation either: since 2026-06-10 their resolvers forward `viktorbarzin.me` to Technitium, which answers with the internal address (see `dns.md`, Split Horizon)
-- Config synced to all 3 Technitium instances by CronJob `technitium-split-horizon-sync` (every 6h)
+- Config synced to all 3 Technitium instances by the technitium Loop task `split-horizon-sync` (every 6h)
 - **Known mail-name collision**: the translation also sends `mail.viktorbarzin.me` (and `imap.`/`smtp.`) to `.203`, but Traefik does not listen on mail ports there. iOS Mail on Barzini WiFi silently hangs. Fix in flight: dedicated OPNsense Virtual IP for the mail listener so DNS can point at a stable mail-only IP instead of relying on Traefik's LB IP.
 
 **K8s cluster DNS path**:
@@ -906,7 +906,7 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 - Cache: 100K max entries, min TTL 60s, max TTL 7 days, serve stale enabled (3 days)
 - Query logging: PostgreSQL (`technitium` database on `pg-cluster-rw.dbaas.svc.cluster.local`)
 - Blocking: OISD Big List + StevenBlack hosts (~486K domains)
-- CronJobs: `technitium-password-sync` (6h, Vault password rotation), `technitium-split-horizon-sync` (6h, hairpin NAT fix), `technitium-dns-optimization` (6h, cache TTL + stub zones)
+- Periodic tasks: one Loop in the primary's pod (`loop.tf`): `password-sync` (6h and on Vault password rotation), `split-horizon-sync` (6h, hairpin NAT fix), `dns-optimization` (6h, cache TTL + stub zones), `blocking-sync`, `internal-view-sync`, `dns-anomaly-monitor` (`dns.md`, "Automation")
 
 **phpIPAM (IP Address Management)**:
 - Stack: `stacks/phpipam/`

@@ -1,6 +1,8 @@
 # internal-view-sync
 
-`internal-view-sync` is a CronJob in the `technitium` namespace. It writes the
+`internal-view-sync` is a task of the technitium **Loop** (ADR-0069): it runs
+hourly at :20 in the `loop` container of the Technitium primary's pod
+(`stacks/technitium/modules/technitium/loop.tf`). It writes the
 **Internal view** of `viktorbarzin.me` (the Technitium zone that the LAN, the
 VLANs, pods, the devvm and the tailnet use) from the **Public view** (the
 Cloudflare zone). Design: [ADR-0047](../adr/0047-internal-view-is-derived-from-public-view.md),
@@ -12,7 +14,7 @@ Cloudflare zone). Design: [ADR-0047](../adr/0047-internal-view-is-derived-from-p
 
 | You want | Do this |
 |---|---|
-| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` starts a run when the apply created, changed or removed a record (`scripts/tg-after-apply`), and the run reads 120 s later. A proxied app needs no record on either side. |
+| A new public name on the LAN | Nothing. Apply the stack that adds the Cloudflare record; `scripts/tg` asks the Loop for a run when the apply created, changed or removed a record (`scripts/tg-after-apply`), and task `internal-view-sync-requested` starts it 120 s after the last such apply. A proxied app needs no record on either side. |
 | A different LAN address for a name | Add an Override to `local.internal_view_overrides` and apply `technitium`. |
 | A name only the LAN can resolve | Use `viktorbarzin.lan`, not `viktorbarzin.me`. |
 
@@ -22,11 +24,12 @@ reverts it.
 ## Run it now
 
 ```sh
-kubectl -n technitium create job --from=cronjob/internal-view-sync ivs-now-$(date +%s)
-kubectl -n technitium logs -f job/<that job>
+kubectl -n technitium exec deploy/technitium -c loop -- sh -c 'LOOP_TASK=internal-view-sync sh /scripts/run.sh'
 ```
 
-The log prints the plan, then `run done: N changes`.
+It prints the plan, then `run done: N changes`. It waits while a scheduled run
+holds the job's lock. The output of the scheduled runs:
+`kubectl -n technitium logs deploy/technitium -c loop | grep 'LOOP_TASK=internal-view-sync'`.
 
 ## InternalViewSyncRefused: review and force a large plan
 
@@ -37,10 +40,7 @@ Public view, causes it.
 1. Print the plan without applying it (`DOIT=0`):
 
    ```sh
-   kubectl -n technitium create job --from=cronjob/internal-view-sync ivs-plan --dry-run=client -o json \
-     | jq '.spec.template.spec.containers[0].env |= map(if .name == "DOIT" then .value = "0" else . end)' \
-     | kubectl create -f -
-   kubectl -n technitium logs -f job/ivs-plan
+   kubectl -n technitium exec deploy/technitium -c loop -- sh -c 'DOIT=0 LOOP_TASK=internal-view-sync sh /scripts/run.sh'
    ```
 
 2. Read every Delete. Each must be a name that the Public view no longer has.
@@ -49,23 +49,21 @@ Public view, causes it.
 3. Apply it once with `FORCE=1`:
 
    ```sh
-   kubectl -n technitium create job --from=cronjob/internal-view-sync ivs-force --dry-run=client -o json \
-     | jq '.spec.template.spec.containers[0].env += [{"name": "FORCE", "value": "1"}]' \
-     | kubectl create -f -
+   kubectl -n technitium exec deploy/technitium -c loop -- sh -c 'FORCE=1 LOOP_TASK=internal-view-sync sh /scripts/run.sh'
    ```
 
 4. Check a few names from a LAN client:
    `dig +short @10.0.20.201 immich.viktorbarzin.me` gives `10.0.20.203`.
 
-These Jobs are one-off runs of the declared CronJob; they leave no state
-outside Terraform. They are deleted a day after they finish.
+These are one-off runs of the declared task with one variable changed; they
+leave no state outside Terraform.
 
 ## InternalViewSyncStale
 
-No successful run in 2h15m. Read the last Job's log. A run retries any
-failure except an unsafe plan every 30s for 15 min (`RETRY_SECONDS`,
-`RETRY_DELAY` in `run.py`), so a Job that failed met the same error for 15
-minutes: `attempt N failed` lines before it are the retries. Causes:
+No successful run in 2h15m. Read the last run's output (the `grep` under
+"Run it now"). A run retries any failure except an unsafe plan every 30s for
+15 min (`RETRY_SECONDS`, `RETRY_DELAY` in `run.py`), so a run that failed met
+the same error for 15 minutes: `attempt N failed` lines before it are the retries. Causes:
 
 | Log says | Cause | Fix |
 |---|---|---|
