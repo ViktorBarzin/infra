@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,15 +12,6 @@ import (
 
 // TestMain lets the test binary stand in for homelab as the detached usage
 // pusher, and keeps every other test from sending records to the real Loki.
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == usagePushVerb {
-		usagePushMain(os.Args[2:])
-		os.Exit(0)
-	}
-	os.Setenv("HOMELAB_TELEMETRY", "0")
-	os.Exit(m.Run())
-}
-
 // A Loki that takes the push but answers late must not hold the command, and
 // the record must still arrive with labels job/user/verb and no args.
 func TestEmitUsageDoesNotWaitForLoki(t *testing.T) {

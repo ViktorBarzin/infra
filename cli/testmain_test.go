@@ -20,6 +20,12 @@ import (
 // tests therefore run with a scratch HOME, none of the agent keys, telemetry
 // off, and an HTTP client that refuses any address but loopback.
 func TestMain(m *testing.M) {
+	// A test that runs emitUsage starts this binary as the detached usage
+	// pusher (usagePushVerb); act as that child, not as the test runner.
+	if len(os.Args) > 1 && os.Args[1] == usagePushVerb {
+		usagePushMain(os.Args[2:])
+		os.Exit(0)
+	}
 	home, err := os.MkdirTemp("", "homelab-test-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
