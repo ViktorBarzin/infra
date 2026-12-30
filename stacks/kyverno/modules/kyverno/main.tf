@@ -1,11 +1,22 @@
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 resource "kubernetes_namespace" "kyverno" {
   metadata {
     name = "kyverno"
-    labels = {
-      "istio-injection" : "disabled"
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      "istio-injection" = "disabled"
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -176,7 +187,7 @@ resource "helm_release" "kyverno" {
     # and the scheduler preempted kyverno-admission-controller on k8s-node4 on
     # 2026-10-20.
     backgroundController = {
-      priorityClassName = "critical"
+      priorityClassName = var.restart_group.class
       extraArgs         = { leaderElectionRetryPeriod = "30s" }
       resources = {
         # Bumped 2026-05-16 from 384Mi → 2Gi because the controller OOMKilled
@@ -195,7 +206,7 @@ resource "helm_release" "kyverno" {
     }
 
     cleanupController = {
-      priorityClassName = "critical"
+      priorityClassName = var.restart_group.class
       extraArgs         = { leaderElectionRetryPeriod = "30s" }
       resources = {
         limits = {
@@ -210,7 +221,7 @@ resource "helm_release" "kyverno" {
 
     admissionController = {
       replicas          = 2
-      priorityClassName = "critical"
+      priorityClassName = var.restart_group.class
 
       updateStrategy = {
         type = "RollingUpdate"
@@ -235,6 +246,19 @@ resource "helm_release" "kyverno" {
             memory = "512Mi"
           }
         }
+      }
+
+      # Up to 10 min to start (chart default 20 x 6 s, about 2 min). That
+      # budget killed it at 123 s while the disks were slow after a Cold start
+      # (2026-12-26). Liveness starts once this passes.
+      startupProbe = {
+        httpGet = {
+          path   = "/health/liveness"
+          port   = 9443
+          scheme = "HTTPS"
+        }
+        periodSeconds    = 10
+        failureThreshold = 60
       }
 
       # More tolerant liveness probe — API server slowness shouldn't kill the pod

@@ -3,7 +3,8 @@
 # =============================================================================
 
 module "kyverno" {
-  source = "./modules/kyverno"
+  source        = "./modules/kyverno"
+  restart_group = local.restart_groups.critical
 }
 
 # ESO adopted the two clone-source Secrets that the module used to write
