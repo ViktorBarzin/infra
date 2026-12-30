@@ -51,7 +51,7 @@ after:  app pod [app | loop: supercronic -> task]  -scrape-> Prometheus   (0 new
 | | Before | After |
 |---|---|---|
 | CronJobs outside Cloud | 128 | 89 |
-| Scheduled Job runs a day | 631 (583 measured) | about 93, plus about 20 Loop-free runs left only by redis-r3-counter until R4 |
+| Scheduled Job runs a day | 631 (583 measured) | about 93, 24 of them redis-r3-counter until R4 |
 | Frequent CronJobs (every 6 h or more often) | 41 | 5: redis-r3-counter, renovate-cloud-apps, renovate-apps, vault-woodpecker-sync, csi-ghost-reconcile |
 | Loops | 0 | 15 pods, 30 tasks |
 
