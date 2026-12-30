@@ -191,7 +191,7 @@ Independent of the Renovate path above. Drives apt package updates + reboots on 
 | Upgrade Gates alerts | `stacks/monitoring/modules/monitoring/alert_rules/upgrade-gates.yaml` |
 
 ### Day-2 changes
-Cloud-init runs once, at first boot; the playbook then disables it on the node. Running nodes get the config from `playbooks/k8s-node-tuning.yml`, and the hourly `k8s-node-drift-check` reports a node that has lost it. Since 2026-10-18, after k8s-node5 went without patches from 2026-07-28 because a hand-made bootstrap snippet re-ran and uninstalled the package. Details in the runbook section "Restore / re-apply unattended-upgrades config to existing nodes" in `docs/runbooks/k8s-node-auto-upgrades.md`.
+Cloud-init runs once, at first boot; the playbook then disables it on the node. Running nodes get the config from `playbooks/k8s-node-tuning.yml`, and the six-hourly `k8s-node-drift-check` reports a node that has lost it. Since 2026-10-18, after k8s-node5 went without patches from 2026-07-28 because a hand-made bootstrap snippet re-ran and uninstalled the package. Details in the runbook section "Restore / re-apply unattended-upgrades config to existing nodes" in `docs/runbooks/k8s-node-auto-upgrades.md`.
 
 ### Why this design
 The 26h cluster outage on 2026-03-16 was triggered by an unattended-upgrades kernel push that corrupted containerd's overlayfs snapshotter cluster-wide. The remediations:

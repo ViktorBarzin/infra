@@ -23,6 +23,15 @@ var errNoCIPipeline = errors.New("no Woodpecker pipeline was created for this co
 // no verdict yet, which `work land` reports apart from a red build.
 var errCIStillRunning = errors.New("CI still running")
 
+// errCIUnreachable means Woodpecker stopped answering during the watch: the
+// pipeline's state is unknown, which `work land` reports like a build still
+// running, not as a red build.
+var errCIUnreachable = errors.New("Woodpecker unreachable")
+
+// errNoPipelineYet is Woodpecker answering that it has no pipeline for the
+// commit (yet), as opposed to not answering at all.
+var errNoPipelineYet = errors.New("Woodpecker has no pipeline")
+
 type ciWaitDecision int
 
 const (
