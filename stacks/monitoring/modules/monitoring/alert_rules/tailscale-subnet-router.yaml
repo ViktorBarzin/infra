@@ -4,9 +4,10 @@ groups:
       # The OPNsense subnet router (tailnet 100.64.0.17, tag:infra; pfSense's 100.64.0.9 before the cutover) is what
       # lets Tailscale clients reach the Sofia LAN. It sat `Logged out` from
       # ~2026-07-18 to 2026-08-03 with nobody noticing, which is why these
-      # exist. Gauges come from the tailscale-subnet-router-probe CronJob
-      # (headscale ns, every 6h), which joins the tailnet as an ephemeral
-      # tag:probe node and pulls HTTP through the subnet routes.
+      # exist. Gauges come from the Loop task `probe` of the
+      # tailscale-subnet-router-probe Deployment (headscale ns, every 6h),
+      # which stays joined to the tailnet as an ephemeral tag:probe node and
+      # pulls HTTP through the subnet routes.
       # Runbook: docs/runbooks/opnsense-tailscale-subnet-router.md
       - alert: TailscaleSubnetRouterDown
         expr: tailscale_subnet_router_up{job="tailscale-subnet-router-probe"} == 0
@@ -29,15 +30,16 @@ groups:
         annotations:
           summary: "Tailscale clients cannot reach {{ $labels.route }} (probe target {{ $labels.target }}) through the subnet router — route may be unapproved in Headscale, or pfSense NAT/pf rules drifted"
       - alert: TailscaleSubnetRouterProbeStale
-        # Backstop for the probe itself: covers a broken CronJob AND the
-        # tag:probe pre-auth key expiring. 13h ~= two missed 6h runs.
+        # Backstop for the probe itself: covers a broken probe Loop (a run
+        # that hangs, which LoopTaskFailing does not see) AND the tag:probe
+        # pre-auth key expiring. 13h ~= two missed 6h runs.
         expr: time() - tailscale_subnet_router_probe_last_run_timestamp{job="tailscale-subnet-router-probe"} > 46800
         for: 10m
         labels:
           severity: warning
           subsystem: vpn
         annotations:
-          summary: "Tailscale subnet-router probe has not reported in {{ $value | printf \"%.0f\" }}s (>2 missed runs) — the probe CronJob or its tag:probe pre-auth key may be broken; LAN reachability is UNVERIFIED, not necessarily broken"
+          summary: "Tailscale subnet-router probe has not reported in {{ $value | printf \"%.0f\" }}s (>2 missed runs) — the probe (Deployment tailscale-subnet-router-probe, container loop) or its tag:probe pre-auth key may be broken; LAN reachability is UNVERIFIED, not necessarily broken"
       - alert: TailscaleProbeReachesApiServer
         # The negative check (stacks/headscale/subnet-router-probe.tf):
         # the role-less tag:probe node must not reach the k8s API server.

@@ -520,7 +520,7 @@ Stopping and starting every VM on the R730 in boot order while the host itself s
 _Avoid_: VM reboot, soft reboot
 
 **Power watchdog**:
-The NAS job that powers the R730 off when the UPS runs low and back on when mains and charge are safe.
+The job on rpi-sofia that powers the R730 off when the UPS runs low and back on when mains and charge are safe.
 _Avoid_: powercheck, UPS script, shutdown watchdog
 
 **Boot watchdog**:

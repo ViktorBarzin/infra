@@ -54,7 +54,8 @@ resource "kubernetes_service_account" "db_rotation_watcher" {
 
 # Cluster-wide, because the consumers live in ~30 namespaces. Running a
 # follow-up CronJob needs a Role in that app's namespace, granted by the app's
-# own stack (stacks/technitium is the first).
+# own stack. No stack uses it today: technitium, the only one so far, now
+# watches its mounted Secret from a Loop task instead (loop.tf there).
 resource "kubernetes_cluster_role" "db_rotation_watcher" {
   metadata { name = "db-rotation-watcher" }
   rule {

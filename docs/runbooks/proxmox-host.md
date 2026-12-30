@@ -390,9 +390,9 @@ everything was off.
    probes and the router before touching the host.
 2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
    pre-flight, the iDRAC shutdown and power-on, and the done checks. The
-   NAS boot watchdog watches every boot, planned or not, with nothing to
+   boot watchdog on rpi-sofia watches every boot, planned or not, with nothing to
    arm: one #alerts thread per boot, and one heal per problem while the
-   boot window is open (spec 008; that runbook's "The NAS watchdog").
+   boot window is open (spec 008; that runbook's "The power watchdog").
    Pods stay on their
    nodes because the NotReady toleration is 1800 s (commit 863d23065), so
    they find their images and volumes where they left them; recovery that
@@ -402,7 +402,7 @@ everything was off.
 ## Related docs
 
 - `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
-  and the NAS boot watchdog that watches every boot.
+  and the boot watchdog that watches every boot.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this

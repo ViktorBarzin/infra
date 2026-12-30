@@ -97,10 +97,10 @@ func newestWithImage(commits []string, tags map[string]bool) string {
 }
 
 // tsImageTag matches the default of variable "ts_image_tag" in typescript.tf.
-var tsImageTag = regexp.MustCompile(`(variable "ts_image_tag" \{\s*\n\s*type\s*=\s*string\s*\n\s*default\s*=\s*")([0-9a-f]{8,40})(")`)
+var tsImageTag = lazyRegexp(`(variable "ts_image_tag" \{\s*\n\s*type\s*=\s*string\s*\n\s*default\s*=\s*")([0-9a-f]{8,40})(")`)
 
 func parseTSImageTag(tf string) (string, error) {
-	m := tsImageTag.FindStringSubmatch(tf)
+	m := tsImageTag().FindStringSubmatch(tf)
 	if m == nil {
 		return "", fmt.Errorf(`no variable "ts_image_tag" with a type and a hex default`)
 	}
@@ -114,7 +114,7 @@ func setTSImageTag(tf, tag string) (string, error) {
 	if _, err := parseTSImageTag(tf); err != nil {
 		return "", err
 	}
-	return tsImageTag.ReplaceAllString(tf, "${1}"+tag+"${3}"), nil
+	return tsImageTag().ReplaceAllString(tf, "${1}"+tag+"${3}"), nil
 }
 
 // serverCommitMessage is the infra commit that moves ts_image_tag. The body
@@ -160,7 +160,7 @@ func (i *infraRepo) run(env []string, args ...string) (string, string, error) {
 
 func cloneInfra(url, dir string) (*infraRepo, error) {
 	cmd := exec.Command("git", "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", url, dir)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(gitRemoteEnv(""), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git clone %s: %v %s", url, err, strings.TrimSpace(string(out)))
 	}
@@ -168,7 +168,7 @@ func cloneInfra(url, dir string) (*infraRepo, error) {
 }
 
 func (i *infraRepo) fetch() error {
-	_, _, err := i.run(nil, "fetch", "--quiet", "--depth", "1", "origin", "+refs/heads/master:refs/remotes/origin/master")
+	_, _, err := i.run(gitDeadlineVars(i.dir), "fetch", "--quiet", "--depth", "1", "origin", "+refs/heads/master:refs/remotes/origin/master")
 	return err
 }
 
@@ -213,7 +213,7 @@ func (i *infraRepo) commitFile(path, content, message string) (string, error) {
 var errInfraMoved = errors.New("infra master moved")
 
 func (i *infraRepo) push(commit string) error {
-	_, stderr, err := i.run(nil, "push", "--quiet", "origin", commit+":refs/heads/master")
+	_, stderr, err := i.run(gitDeadlineVars(i.dir), "push", "--quiet", "origin", commit+":refs/heads/master")
 	if err != nil && isNonFastForward(stderr) {
 		return errInfraMoved
 	}

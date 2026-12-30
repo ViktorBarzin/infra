@@ -4,6 +4,7 @@ package main
 // Codex session on the devvm (stacks/claude-sessions, ADR-0039, ADR-0051).
 //
 //	ingest   root, from claude-sessions-ingest.timer: ship new session bytes
+//	refill   root: send again the transcript lines the store is missing, from disk
 //	sql      admins: run a read-only query
 //	schema   admins: tables, columns and example queries
 //	restore  admins: write a user's ~/.claude, ~/.codex and ~/.pi/agent back from the store
@@ -40,6 +41,9 @@ func claudeSessionsCommands() []Command {
 		{Path: []string{"claude-sessions", "ingest"}, Tier: TierWrite,
 			Summary: "ship new session bytes and the rest of ~/.claude, ~/.codex and ~/.pi/agent into the session store (root; run by claude-sessions-ingest.timer): claude-sessions ingest [--user <name>] [--homes /home]",
 			Run:     claudeSessionsIngest},
+		{Path: []string{"claude-sessions", "refill"}, Tier: TierWrite,
+			Summary: "send again the transcript lines the store is missing (holes the ingest left before 2026-12-27), read from the live files (root; t3-provision-users runs it once per box): claude-sessions refill [--user <name>] [--session <id>] [--homes /home] [--dry-run]",
+			Run:     claudeSessionsRefill},
 		{Path: []string{"claude-sessions", "restore"}, Tier: TierWrite,
 			Summary: "write a user's ~/.claude, ~/.codex and ~/.pi/agent back from the store so claude --resume works after a rebuild (admins): claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]",
 			Run:     claudeSessionsRestore},
@@ -327,6 +331,63 @@ func claudeSessionsIngest(args []string) error {
 		writeIngestMetrics(metrics, st, runErr == nil, dur)
 	}
 	return runErr
+}
+
+func claudeSessionsRefill(args []string) error {
+	cfg := refillConfig{HomesRoot: "/home", Budget: 8 << 20, Out: os.Stdout}
+	for i := 0; i < len(args); i++ {
+		need := func() (string, error) {
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s needs a value", args[i])
+			}
+			i++
+			return args[i], nil
+		}
+		var err error
+		switch args[i] {
+		case "--user":
+			cfg.OnlyUser, err = need()
+		case "--session":
+			cfg.Session, err = need()
+		case "--homes":
+			cfg.HomesRoot, err = need()
+		case "--dry-run":
+			cfg.DryRun = true
+		default:
+			return fmt.Errorf("unknown argument %q", args[i])
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("claude-sessions refill reads every user's transcripts, so it runs as root")
+	}
+	var err error
+	// Both roles from their files: the ingest unit's CLAUDE_SESSIONS_*
+	// environment names one role only.
+	if cfg.Reader, err = sessionsConnFile("reader"); err != nil {
+		return err
+	}
+	if !cfg.DryRun {
+		if cfg.Ingest, err = sessionsConnFile("ingest"); err != nil {
+			return err
+		}
+	}
+	st, err := runRefill(cfg)
+	fmt.Printf("claude-sessions-refill holes=%d filled=%d skipped=%d lines=%d bytes=%d dry_run=%t\n", st.Gaps, st.Filled, st.Skipped, st.Lines, st.Bytes, cfg.DryRun)
+	return err
+}
+
+// sessionsConnFile is sessionsConn that ignores the environment.
+func sessionsConnFile(role string) (dbConn, error) {
+	for _, k := range []string{"CLAUDE_SESSIONS_USER", "CLAUDE_SESSIONS_PASSWORD"} {
+		if v, ok := os.LookupEnv(k); ok {
+			os.Unsetenv(k)
+			defer os.Setenv(k, v)
+		}
+	}
+	return sessionsConn(role)
 }
 
 // writeIngestMetrics updates the node_exporter textfile. The last-success

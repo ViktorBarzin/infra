@@ -31,7 +31,7 @@ func TestMaintenanceEnd_EndOrder(t *testing.T) {
 		"delete deployments vaultwarden/vaultwarden-twin",
 		"delete persistentvolumeclaims vaultwarden/vaultwarden-data-encrypted-twin",
 		"scale vaultwarden/vaultwarden 1",
-		`patch cronjobs vaultwarden/vaultwarden-backup {"spec":{"suspend":false}}`,
+		`patch cronjobs vaultwarden/vaultwarden-export {"spec":{"suspend":false}}`,
 		// the shop
 		"scale tatkovagradina/tatkovagradina-twin 0",
 		`CREATE DATABASE "tatkovagradina_restore" OWNER "tatkovagradina"`,

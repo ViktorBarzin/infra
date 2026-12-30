@@ -183,3 +183,73 @@ func TestCIWaitArgsForwardsOnlyWaitFlags(t *testing.T) {
 		}
 	}
 }
+
+// A watch that has seen its pipeline and then loses Woodpecker must end,
+// with no --timeout too: before, it polled an unreachable Woodpecker forever.
+// Woodpecker answering "no pipeline yet" is not a failed poll.
+func TestWatchPipelineGivesUpOnAnUnreachableWoodpecker(t *testing.T) {
+	down := errors.New("dial tcp 10.0.20.203:443: connect: no route to host")
+	polls := 0
+	find := func() (wpPipeline, error) {
+		polls++
+		switch {
+		case polls == 1:
+			return wpPipeline{}, fmt.Errorf("%w for commit abc in the last 25", errNoPipelineYet)
+		case polls == 2:
+			return wpPipeline{Number: 42, Status: "running"}, nil
+		case polls < 100:
+			return wpPipeline{}, down
+		}
+		t.Fatal("still polling after 100 polls")
+		return wpPipeline{}, nil
+	}
+	err := watchPipeline(find, "abc", ciWaitPolicy{appearGrace: time.Hour}, 0)
+	if !errors.Is(err, errCIUnreachable) {
+		t.Fatalf("err = %v, want errCIUnreachable", err)
+	}
+	if want := 2 + ciMaxFailedPolls; polls != want {
+		t.Errorf("polled %d times, want %d (one miss, one sighting, %d failures)", polls, want, ciMaxFailedPolls)
+	}
+	if !strings.Contains(err.Error(), "no route to host") || !strings.Contains(err.Error(), "may still be running") {
+		t.Errorf("message must name the cause and not claim a red build: %v", err)
+	}
+
+	// A failure streak broken by an answer starts again from zero.
+	polls = 0
+	flaky := func() (wpPipeline, error) {
+		polls++
+		if polls%ciMaxFailedPolls == 0 {
+			if polls >= 3*ciMaxFailedPolls {
+				return wpPipeline{Number: 42, Status: "success"}, nil
+			}
+			return wpPipeline{Number: 42, Status: "running"}, nil
+		}
+		return wpPipeline{}, down
+	}
+	if err := watchPipeline(flaky, "abc", ciWaitPolicy{appearGrace: time.Hour}, 0); err != nil {
+		t.Fatalf("a watch whose failures never reach the bound in a row must follow the build to the end: %v", err)
+	}
+}
+
+func TestGitDeadlineEnvKeepsTheUsersOwnChoice(t *testing.T) {
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	all := gitDeadlineEnv(env(nil), nil)
+	if all["GIT_SSH_COMMAND"] != sshDeadlines || all["GIT_HTTP_LOW_SPEED_TIME"] != httpLowSpeedTime {
+		t.Fatalf("no user choice: want both deadlines, got %v", all)
+	}
+	for name, c := range map[string]struct {
+		env  map[string]string
+		conf map[string]bool
+		keep string
+	}{
+		"GIT_SSH_COMMAND":          {map[string]string{"GIT_SSH_COMMAND": "ssh -i k"}, nil, "GIT_SSH_COMMAND"},
+		"GIT_SSH":                  {map[string]string{"GIT_SSH": "/usr/bin/plink"}, nil, "GIT_SSH_COMMAND"},
+		"core.sshCommand":          {nil, map[string]bool{"core.sshcommand": true}, "GIT_SSH_COMMAND"},
+		"http.lowSpeedTime":        {nil, map[string]bool{"http.lowspeedtime": true}, "GIT_HTTP_LOW_SPEED_TIME"},
+		"GIT_HTTP_LOW_SPEED_LIMIT": {map[string]string{"GIT_HTTP_LOW_SPEED_LIMIT": "1"}, nil, "GIT_HTTP_LOW_SPEED_TIME"},
+	} {
+		if v, ok := gitDeadlineEnv(env(c.env), c.conf)[c.keep]; ok {
+			t.Errorf("%s set by the user, yet homelab sets %s=%q", name, c.keep, v)
+		}
+	}
+}

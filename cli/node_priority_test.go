@@ -144,8 +144,8 @@ func recordedInput(t *testing.T) ndInput {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tc, err := ndParseTemplates(raw)
-	if err != nil {
+	tc := map[string]string{}
+	if err := ndParseTemplates("", raw, tc); err != nil {
 		t.Fatal(err)
 	}
 	return ndInput{Nodes: nodes.Items, Pods: pods.Items, PDBs: pdbs.Items,

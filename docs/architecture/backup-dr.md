@@ -278,7 +278,7 @@ sdc /srv/nfs/immich/postgresql-{wal,base}/  ──whole folders, nightly──�
 sdc PVCs (LVM thin)   ──daily-backup~snapshot~rsync──→  sda /mnt/backup/{pvc-data,opnsense,pve-config}/  ──Step 1──→  Synology /Backup/Viki/pve-backup/
 ```
 
-The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13), `/srv/nfs/poison-fountain/cache/` (filler the poison-fountain CronJob refills; since 2026-12-26), `/srv/nfs/servarr/lidarr/music/` and `/srv/nfs/servarr/lidarr/soulseek/` (Lidarr's re-downloadable library and downloads; since 2026-12-28), `/srv/nfs/speedtest/log/` (the speedtest app's own log; since 2026-12-30). Everything else rides leg 1 via `nfs-mirror`.
+The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13), `/srv/nfs/poison-fountain/cache/` (filler the poison-fountain fetcher refills; since 2026-12-26), `/srv/nfs/servarr/lidarr/music/` and `/srv/nfs/servarr/lidarr/soulseek/` (Lidarr's re-downloadable library and downloads; since 2026-12-28), `/srv/nfs/speedtest/log/` (the speedtest app's own log; since 2026-12-30). Everything else rides leg 1 via `nfs-mirror`.
 
 `/srv/nfs/ha-london-backup/` (since 2026-11-11) holds ha-london's own encrypted Home Assistant backups (since 2026-11-28 without history: ha-london's recorder is the `ha_london` database on the shared CNPG cluster, in the nightly `postgresql-backup` dumps; the SQLite file of the cutover is kept there as `pre-postgres-2026-11-28.db.gz`), which the Pi in London writes through Supervisor network storage over the WireGuard tunnel (`docs/architecture/london-site.md`, "Backups"). It has no exclude in `scripts/nfs-mirror.sh`, so it rides leg 1 like any service directory; `HomeAssistantLondonBackupStale` pages when its newest archive is over 8 days old.
 
@@ -396,7 +396,7 @@ graph TB
     NFSOffsite --> Synology
 
     subgraph Monitoring["Monitoring & Alerting"]
-        Prometheus["Prometheus Alerts<br/>PostgreSQLBackupStale, MySQLBackupStale<br/>NfsMirrorStale, OffsiteBackupSyncStale<br/>LVMSnapshotStale, BackupDiskFull<br/>VaultwardenIntegrityFail"]
+        Prometheus["Prometheus Alerts<br/>PostgreSQLBackupStale, MySQLBackupStale<br/>NfsMirrorStale, OffsiteBackupSyncStale<br/>LVMSnapshotStale, BackupDiskFull<br/>VaultwardenSQLiteCorrupt"]
         Pushgateway["Pushgateway<br/>backup script metrics<br/>vaultwarden integrity"]
     end
 
@@ -507,22 +507,15 @@ graph TB
 ```mermaid
 graph LR
     subgraph Every6h["Every 6 hours"]
-        VWBackup["vaultwarden-backup CronJob"]
-        Step1["1. PRAGMA integrity_check<br/>(fail → abort)"]
-        Step2["2. sqlite3 .backup<br/>/mnt/main/vaultwarden-backup/"]
-        Step3["3. PRAGMA integrity_check<br/>on backup copy"]
-        Step4["4. Copy RSA keys, attachments,<br/>sends, config.json"]
-        Step5["5. Rotate backups (30d)"]
-
-        VWBackup --> Step1 --> Step2 --> Step3 --> Step4 --> Step5
-    end
-
-    subgraph Hourly["Every hour"]
-        VWCheck["vaultwarden-integrity-check"]
-        Check1["PRAGMA integrity_check"]
+        VWBackup["backup task of the Loop<br/>in the vaultwarden pod"]
+        Step2["1. sqlite3 .backup<br/>/srv/nfs/vaultwarden-backup/"]
+        Step3["2. PRAGMA integrity_check<br/>on the fresh copy (fail → remove copy)"]
         Metric["Push metric to Pushgateway:<br/>vaultwarden_sqlite_integrity_ok"]
+        Step4["3. Copy RSA keys, attachments,<br/>sends, config.json"]
+        Step5["4. Rotate backups (30d)"]
 
-        VWCheck --> Check1 --> Metric
+        VWBackup --> Step2 --> Step3 --> Step4 --> Step5
+        Step3 --> Metric
     end
 
     Metric -.->|Prometheus scrape| Alert["Alert if integrity_ok == 0"]
@@ -552,10 +545,9 @@ graph LR
 | MySQL Backup (full) | Daily 00:30, 14d retention | CronJob in `dbaas` namespace | mysqldump --all-databases |
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
 | etcd Backup | Nightly chain dumps, 7d | CronJob `backup-etcd` in `default` (`stacks/infra-maintenance`) | etcdctl snapshot, gzip then age → `/srv/nfs/etcd-backup/etcd-snapshot-<ts>.db.gz.age` |
-| Vaultwarden Backup | Every 6h, 30d retention | CronJob in `vaultwarden` | sqlite3 .backup + integrity |
+| Vaultwarden Backup | Every 6h, 30d retention | task `backup` of the Loop in the `vaultwarden` pod (ADR-0069) | sqlite3 .backup, then PRAGMA integrity_check on the copy → metric |
 | Vault Backup | Sundays in the nightly chain (about 00:40 UTC), 30d | CronJob in `vault` | raft snapshot |
 | Redis Backup | Weekly Sunday 03:00, 30d | CronJob in `redis` | BGSAVE + copy |
-| Vaultwarden Integrity Check | Hourly | CronJob in `vaultwarden` | PRAGMA integrity_check → metric |
 | ~~TrueNAS Cloud Sync~~ | **DECOMMISSIONED 2026-04-13** | Was TrueNAS Cloud Sync Task 1 | Replaced by offsite-sync-backup + inotify change tracking on Proxmox host NFS |
 
 ## How It Works
@@ -836,20 +828,17 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 
 Vaultwarden stores sensitive password vault data in SQLite on a proxmox-lvm volume. Extra safeguards prevent corruption:
 
-**Every 6 hours** (vaultwarden-backup CronJob):
-1. Run `PRAGMA integrity_check` on live database
-2. If check fails → abort (alert fires)
-3. If check passes → `sqlite3 .backup /mnt/main/vaultwarden-backup/db-$(date +%Y%m%d%H%M).sqlite`
-4. Run `PRAGMA integrity_check` on backup copy
-5. Copy RSA keys, attachments, sends folder, config.json
-6. Rotate backups older than 30 days
+**Every 6 hours** (task `backup` of the Loop in the vaultwarden pod, script in ConfigMap `vaultwarden-backup-script`; ADR-0069, `docs/agents/loops.md`):
+1. `sqlite3 .backup` of the live database into `/backup/YYYY_MM_DD_HH_MM/db.sqlite3` (NFS `/srv/nfs/vaultwarden-backup`)
+2. Run `PRAGMA integrity_check` on that fresh copy, not on the live database, and push `vaultwarden_sqlite_integrity_ok` (1 or 0) and `vaultwarden_sqlite_integrity_check_timestamp` to Pushgateway job `vaultwarden-integrity`
+3. If the check fails → remove the copy and fail the run (VaultwardenSQLiteCorrupt, LoopTaskFailing)
+4. Copy RSA keys, attachments, sends folder, config.json
+5. Rotate backups older than 30 days
+6. Push `backup_last_success_timestamp` and the IO stats to Pushgateway job `vaultwarden-backup` (VaultwardenBackupStale, VaultwardenBackupNeverSucceeded)
 
-**Every hour** (vaultwarden-integrity-check CronJob):
-1. Run `PRAGMA integrity_check` on live database
-2. Push metric to Pushgateway: `vaultwarden_sqlite_integrity_ok{status="ok"}=1` or `=0`
-3. Prometheus scrapes Pushgateway and alerts on `integrity_ok == 0`
+A database corrupted since the last run shows up in the next copy, so corruption is found within 6 hours, and no copy that fails the check is kept. Run it now: `kubectl -n vaultwarden exec deploy/vaultwarden -c loop -- sh /scripts/backup.sh`.
 
-This provides both frequent backups (every 6h) AND continuous integrity monitoring (hourly).
+The maintenance window's Twin leaves the Loop out (spec 005 **twin.no-loop**), so the NFS backup volume does not keep Vaultwarden in Sofia; no backup runs while a window is open.
 
 ### Layer 3: On-site copy on the Synology NAS
 
@@ -1022,19 +1011,23 @@ PVE side instead (`du -sh` vs `du -slh` on `/mnt/backup/pvc-data`).
 
 ### Power watchdog
 
-The NAS keeps the R730 safe through power cuts and checks each of its
+rpi-sofia keeps the R730 safe through power cuts and checks each of its
 boots. It is one Go program, `scripts/server_safe_poweroff`
-(`powercheck-armv8`), run by a DSM task on the Synology every 5 min. The
-NAS is on the UPS and outside every VM, so it sees the whole outage and
-the whole boot. Each run reads its state file, checks, takes at most one
-action, saves its state and exits; a run that finds another still going
-exits at once. The power logic goes first. A routine run writes nothing to
-the NAS disks, so they can hibernate: state, issue queue and logs live in
-RAM and reach disk only on a change (`quiet_store.go`).
+(`powercheck-armv7`), run by `powercheck.timer` on the Pi every 5 min
+(`playbooks/rpi-sofia-watchdog.yml`). The Pi is on the UPS and outside
+every VM, so it sees the whole outage and the whole boot. Each run reads
+its state file, checks, takes at most one action, saves its state and
+exits; a run that finds another still going exits at once. The power logic
+goes first. A routine run writes nothing to the Pi's SD card: state and
+issue queue live in RAM and reach disk only on a change
+(`quiet_store.go`), and the logs go to the journal, which is in RAM there.
+Until 2026-12-30 it ran as a DSM task on the Synology, whose Task
+Scheduler wrote to the NAS disks on every run and kept them from
+hibernating.
 
 ```
 UPS (SNMP 192.168.1.5) ──┐
-iDRAC (Redfish .1.4) ────┼──> NAS power watchdog, every 5 min
+iDRAC (Redfish .1.4) ────┼──> power watchdog on rpi-sofia, every 5 min
 :8006, DNS, HA :8123 ────┤      1. power logic: GracefulShutdown on battery,
 host wrapper (ssh) ──────┘         power On when the UPS gate passes
                                 2. boot watchdog: boot window, one heal
@@ -1111,10 +1104,11 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   Forgejo, which runs in the cluster, answers. A repeat of the same
   failure comments on the open issue.
 - **Access**: the host wrapper and its key, `docs/architecture/security.md`
-  ("The NAS boot watchdog's root key"). Credentials: Vault
-  `secret/boot-watchdog`, and `secret/viktor` `slack_bot_token`.
+  ("The boot watchdog's root key"). Credentials: Vault
+  `secret/boot-watchdog`, and `secret/viktor` `slack_bot_token` and
+  `monitoring_idrac_password`.
 - **Operate**: deploy, schedule, pauses and drills are in
-  `docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog". The
+  `docs/runbooks/proxmox-host-restart.md`, "The power watchdog". The
   watchdog replaced the restart watcher, `restart_watch.sh`, that the
   restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
   run has pushed metrics for 30 min, `PowercheckBootWatchdogBlind` when
@@ -1218,7 +1212,7 @@ Nothing in this set is deployed by hand any more.
 | Path | Contents |
 |------|----------|
 | `secret/viktor/synology_ssh_key` | SSH key for Synology NAS SFTP access |
-| `secret/boot-watchdog` | NAS boot watchdog: `ssh_private_key` and `ssh_public_key` (its forced-command root key on PVE), `forgejo_token` (`write:issue`) |
+| `secret/boot-watchdog` | Boot watchdog on rpi-sofia: `ssh_private_key` and `ssh_public_key` (its forced-command root key on PVE), `forgejo_token` (`write:issue`) |
 | `secret/vm300-backup` | VM 300 restic: `repo_password`, `rest_user`, `rest_password` |
 | `secret/viktor/pfsense_api_key` | pfSense API key + secret, used by the pfSense backup step until the 2026-11-10 cutover; the OPNsense step uses SSH |
 
@@ -1301,7 +1295,7 @@ Evaluated K8s-native backup solutions (Velero, Longhorn):
 Vaultwarden stores **password vault data** — highest-value target:
 - User creates 10 new passwords → disaster 5h later → daily backup loses all 10
 - 6h RPO acceptable for password vaults (industry standard is 1-24h)
-- Hourly integrity checks detect corruption before it spreads to backups
+- Each backup copy is integrity-checked, and a copy that fails is removed, so a corrupt database is found within 6h and never replaces a good backup
 
 Other services (MySQL, PostgreSQL):
 - Mostly application data (not authentication secrets)
@@ -1392,11 +1386,12 @@ kubectl logs -n dbaas job/postgresql-backup-<timestamp>
 
 ### Vaultwarden Integrity Check Failing
 
-**Symptom**: `VaultwardenIntegrityFail` alert, `vaultwarden_sqlite_integrity_ok=0`
+**Symptom**: `VaultwardenSQLiteCorrupt` alert, `vaultwarden_sqlite_integrity_ok=0`: the newest backup copy failed `PRAGMA integrity_check` and was removed.
 
-**Diagnosis**:
+**Diagnosis**: read the run, then check the live database from the Loop container, which has sqlite3:
 ```bash
-kubectl exec -n vaultwarden deployment/vaultwarden -- sqlite3 /data/db.sqlite3 "PRAGMA integrity_check;"
+kubectl -n vaultwarden logs deploy/vaultwarden -c loop | grep 'LOOP_TASK=backup'
+kubectl -n vaultwarden exec deploy/vaultwarden -c loop -- sqlite3 /data/db.sqlite3 "PRAGMA integrity_check;"
 ```
 
 **Critical**: If integrity check fails, database is corrupt.
@@ -1530,12 +1525,12 @@ module "nfs_backup" {
 │  PGRestoreTestFailed/Stale  failed, or > 8d since last pass     │
 │  EtcdBackupStale            > 8d  since last success            │
 │  VaultBackupStale           > 8d  since last success            │
-│  VaultwardenBackupStale     > 8d  since last success            │
+│  VaultwardenBackupStale     > 24h since last success            │
 │  RedisBackupStale           > 8d  since last success            │
 │  ~~CloudSyncStale~~         REMOVED (TrueNAS decommissioned)    │
 │  ~~CloudSyncNeverRun~~      REMOVED (TrueNAS decommissioned)    │
 │  ~~CloudSyncFailing~~       REMOVED (TrueNAS decommissioned)    │
-│  VaultwardenIntegrityFail   integrity_ok == 0                   │
+│  VaultwardenSQLiteCorrupt   integrity_ok == 0 (backup copy)     │
 │  LVMSnapshotStale           > 30h since last snapshot           │
 │  LVMSnapshotFailing         snapshot creation failed            │
 │  LVMThinPoolLow             < 15% free space in thin pool       │

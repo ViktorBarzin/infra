@@ -45,8 +45,8 @@ Corresponding k8s-side setup (`stacks/mailserver/modules/mailserver/`):
     - `port 4650 → targetPort 465 → nodePort 30146` (smtps-check)
     - `port 5870 → targetPort 587 → nodePort 30147` (sub-check)
 - Service `mailserver` (ClusterIP): unchanged stock ports 25/465/587/993
-  for intra-cluster clients (Roundcube pod, `email-roundtrip-monitor`
-  CronJob, book-search). These listeners are PROXY-free.
+  for intra-cluster clients (Roundcube pod, the mailserver Loop's
+  `email-roundtrip` task, book-search). These listeners are PROXY-free.
 
 bd: `code-yiu`.
 
@@ -78,7 +78,7 @@ External mail (WAN) path: PROXY v2
 
 Intra-cluster path: no PROXY
 ┌─────────────────────────────────────────────────────────────────────┐
-│  Roundcube pod / email-roundtrip-monitor CronJob                    │
+│  Roundcube pod / mailserver Loop email-roundtrip task               │
 │      │  SMTP/IMAP                                                   │
 │      ▼                                                              │
 │  mailserver.mailserver.svc.cluster.local:{25,465,587,993}           │
@@ -151,7 +151,7 @@ kubectl exec -n mailserver -c docker-mailserver deployment/mailserver -- \
 ssh root@10.0.10.1 'pfctl -sn' | grep -E 'port = (25|smtp|submission|imaps|smtps)'
 
 # E2E probe: Brevo → external MX :25 → IMAP fetch
-kubectl create job --from=cronjob/email-roundtrip-monitor probe-test -n mailserver
+kubectl -n mailserver exec deploy/mailserver -c loop -- python3 -u /scripts/email_roundtrip.py
 kubectl wait --for=condition=complete --timeout=90s job/probe-test -n mailserver
 kubectl logs job/probe-test -n mailserver | grep SUCCESS
 kubectl delete job probe-test -n mailserver

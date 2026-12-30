@@ -1461,6 +1461,24 @@ variable "pg_cluster_v18_instances" {
 # newest state row, read in database ha_london (ha_london_db.tf). Alert
 # HomeAssistantLondonHistoryStale (stacks/monitoring) fires above 1 h.
 #
+# dawarich_points, payslip_freshness and uk_price_index (2026-12-30, periodic-work
+# plan docs/plans/2026-12-30-periodic-work-consolidation.md): app data freshness
+# that hourly and 6-hourly CronJobs used to read with psql and push to
+# Pushgateway. A scrape reads it instead, so no pod starts.
+#   dawarich_points    newest point of Viktor (user 1) in dawarich.points.
+#                      DawarichIngestionStale fires above 48 h.
+#   payslip_freshness  newest pay_date of Viktor's payslips (Paperless owner 3;
+#                      the table also holds Anca's, owner 4) and newest Meta
+#                      deposit. PayslipStale fires above 40 days (code-oqyb:
+#                      a missed payslip went unseen for 98 days because every
+#                      job kept succeeding; only the data shows it).
+#   uk_price_index     newest month of each ONS series (CPI, CPIH, RPI).
+#                      UkInflationStale fires above 100 days.
+# A NULL (empty table) or a failed query leaves the series out rather than
+# exporting a 1970 date, and the *Stale alerts in stacks/monitoring fire on the
+# missing series. cnpg_metrics_exporter reads only the columns these queries
+# use (null_resource.pg_metrics_exporter_app_grants below).
+#
 # The cnpg.io/reload label makes the instances reload a changed ConfigMap without a
 # restart or a re-apply of the Cluster.
 resource "kubernetes_config_map" "pg_custom_queries" {
@@ -1505,6 +1523,74 @@ resource "kubernetes_config_map" "pg_custom_queries" {
           - age_seconds:
               usage: "GAUGE"
               description: "Seconds since ha-london's recorder wrote its newest state row (ha_london_db.tf). Under 300 in normal running."
+      dawarich_points:
+        query: "SELECT EXTRACT(EPOCH FROM MAX(created_at)) AS last_created_timestamp_seconds FROM public.points WHERE user_id = 1"
+        primary: true
+        target_databases: ["dawarich"]
+        metrics:
+          - last_created_timestamp_seconds:
+              usage: "GAUGE"
+              description: "created_at of Viktor's (user 1) newest point in dawarich.points, Unix seconds."
+      payslip_freshness:
+        query: "SELECT EXTRACT(EPOCH FROM (SELECT MAX(pay_date) FROM payslip_ingest.payslip WHERE paperless_owner_id = 3)::timestamptz) AS latest_pay_date_timestamp_seconds, EXTRACT(EPOCH FROM (SELECT MAX(deposit_date) FROM payslip_ingest.external_meta_deposits)::timestamptz) AS latest_deposit_date_timestamp_seconds"
+        primary: true
+        target_databases: ["payslip_ingest"]
+        metrics:
+          - latest_pay_date_timestamp_seconds:
+              usage: "GAUGE"
+              description: "pay_date of the newest of Viktor's rows (Paperless owner 3) in payslip_ingest.payslip, Unix seconds."
+          - latest_deposit_date_timestamp_seconds:
+              usage: "GAUGE"
+              description: "deposit_date of the newest Meta payroll deposit in payslip_ingest.external_meta_deposits, Unix seconds."
+      uk_price_index:
+        query: "SELECT series, EXTRACT(EPOCH FROM MAX(month)::timestamptz) AS latest_month_timestamp_seconds FROM payslip_ingest.uk_price_index GROUP BY series"
+        primary: true
+        target_databases: ["payslip_ingest"]
+        metrics:
+          - series:
+              usage: "LABEL"
+              description: "ONS series: CPI, CPIH or RPI."
+          - latest_month_timestamp_seconds:
+              usage: "GAUGE"
+              description: "First day of the newest month of the series in payslip_ingest.uk_price_index, Unix seconds."
+    EOT
+  }
+}
+
+# cnpg_metrics_exporter, the role the CNPG exporter runs custom queries as,
+# reads the columns the dawarich_points, payslip_freshness and uk_price_index
+# queries use, and nothing else in those databases. Column grants, not table
+# grants: the payslip rows hold salaries. A migration that drops and recreates
+# one of these tables drops its grant; the query then fails, its series goes
+# missing and the matching *Stale alert fires, so re-apply dbaas (bump script).
+locals {
+  pg_metrics_exporter_app_grants_sql = <<-SQL
+    GRANT CONNECT ON DATABASE dawarich, payslip_ingest TO cnpg_metrics_exporter;
+    \c dawarich
+    GRANT SELECT (user_id, created_at) ON public.points TO cnpg_metrics_exporter;
+    \c payslip_ingest
+    GRANT USAGE ON SCHEMA payslip_ingest TO cnpg_metrics_exporter;
+    GRANT SELECT (paperless_owner_id, pay_date) ON payslip_ingest.payslip TO cnpg_metrics_exporter;
+    GRANT SELECT (deposit_date) ON payslip_ingest.external_meta_deposits TO cnpg_metrics_exporter;
+    GRANT SELECT (series, month) ON payslip_ingest.uk_price_index TO cnpg_metrics_exporter;
+  SQL
+}
+
+resource "null_resource" "pg_metrics_exporter_app_grants" {
+  depends_on = [null_resource.pg_cluster_v18]
+
+  triggers = {
+    sql    = sha1(local.pg_metrics_exporter_app_grants_sql)
+    script = "1"
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
+      kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas $PRIMARY -c postgres -- \
+        psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+      ${local.pg_metrics_exporter_app_grants_sql}
+      SQL
     EOT
   }
 }

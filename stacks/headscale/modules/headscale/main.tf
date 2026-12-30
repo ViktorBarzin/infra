@@ -138,6 +138,21 @@ resource "kubernetes_deployment" "headscale" {
       }
       spec {
         priority_class_name = var.restart_group.class
+        # The Loop's loop-install init container image is private.
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        # loop-install puts supercronic and the crontab into the shared /loop
+        # folder; the "loop" container below runs them.
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         # Loads the base policy into an empty database before the server
         # starts (local.policy_seed_script). The -debug image is the same
         # build with a shell; the main image is distroless.
@@ -236,6 +251,50 @@ resource "kubernetes_deployment" "headscale" {
           volume_mount {
             mount_path = "/mnt"
             name       = "nfs-config"
+          }
+        }
+        # The Loop: module.loop's tasks on supercronic. job-runtime has sqlite3
+        # baked in, so no run installs it.
+        container {
+          name    = module.loop.container_name
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "64Mi"
+            }
+            limits = {
+              memory = "272Mi"
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "nfs-config"
+            mount_path = "/data"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "backup"
+            mount_path = "/backup"
+          }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "backup"
+          persistent_volume_claim {
+            claim_name = module.nfs_data_host.claim_name
           }
         }
         # config.yaml and derp.yaml from the Secret, acl.yaml from the ConfigMap.
@@ -624,82 +683,17 @@ resource "kubernetes_manifest" "headscale_ui_secrets" {
   }
 }
 
-# Backup CronJob — sqlite3 .backup from proxmox-lvm to NFS for cloud sync pickup
-# Uses pod_affinity to co-locate with headscale pod (required for RWO PVC access)
-resource "kubernetes_cron_job_v1" "headscale_backup" {
-  metadata {
-    name      = "headscale-backup"
-    namespace = kubernetes_namespace.headscale.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Replace"
-    schedule                      = "0 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 3
-        ttl_seconds_after_finished = 10
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            affinity {
-              pod_affinity {
-                required_during_scheduling_ignored_during_execution {
-                  label_selector {
-                    match_labels = {
-                      app = "headscale"
-                    }
-                  }
-                  topology_key = "kubernetes.io/hostname"
-                }
-              }
-            }
-            container {
-              name  = "backup"
-              image = "docker.io/library/alpine:3.25"
-              command = ["/bin/sh", "-c", <<-EOT
-                set -euxo pipefail
-                apk add --no-cache sqlite
-                now=$(date +"%Y_%m_%d_%H_%M")
-                mkdir -p /backup
-                sqlite3 /data/db.sqlite ".backup /backup/db.sqlite.bak"
-                echo "Backup completed at $(date)"
-              EOT
-              ]
-              volume_mount {
-                name       = "data"
-                mount_path = "/data"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "backup"
-                mount_path = "/backup"
-              }
-            }
-            volume {
-              name = "data"
-              persistent_volume_claim {
-                claim_name = kubernetes_persistent_volume_claim.data_encrypted.metadata[0].name
-              }
-            }
-            volume {
-              name = "backup"
-              persistent_volume_claim {
-                claim_name = module.nfs_data_host.claim_name
-              }
-            }
-            restart_policy = "OnFailure"
-          }
-        }
-      }
+# The pod's Loop (modules/kubernetes/loop, ADR-0069): the 6-hourly SQLite
+# backup, a CronJob until 2026-12-30. sqlite3 .backup copies the live database
+# (WAL-safe) from the encrypted PVC to NFS for the offsite sync to pick up.
+# LoopTaskFailing and LoopDown watch it.
+module "loop" {
+  source = "../../../../modules/kubernetes/loop"
+  tasks = {
+    headscale-backup = {
+      schedule = "0 */6 * * *"
+      command  = "sqlite3 /data/db.sqlite '.backup /backup/db.sqlite.bak'"
     }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 

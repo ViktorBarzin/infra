@@ -222,7 +222,7 @@ func landBranch(args []string) (landResult, error) {
 	}
 	switch {
 	case fatal == nil:
-	case errors.Is(ciErr, errCIStillRunning):
+	case errors.Is(ciErr, errCIStillRunning), errors.Is(ciErr, errCIUnreachable):
 		res.Outcome = landOutcomeCIPending
 	default:
 		res.Outcome = landOutcomeCIFailed
@@ -412,6 +412,7 @@ func isNonFastForward(stderr string) bool {
 func gitPushCapture(repoRoot string, flags []string, args ...string) (string, error) {
 	full := append(append([]string{}, flags...), append([]string{"-C", repoRoot, "push"}, args...)...)
 	cmd := exec.Command("git", full...)
+	cmd.Env = gitRemoteEnv(repoRoot)
 	var buf bytes.Buffer
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = io.MultiWriter(os.Stderr, &buf)
@@ -426,7 +427,7 @@ func gitPushCapture(repoRoot string, flags []string, args ...string) (string, er
 func gitFetchRetry(repoRoot string, flags []string, remote string, attempts int, pause time.Duration) error {
 	var err error
 	for i := 0; i < attempts; i++ {
-		if err = gitStream(repoRoot, flags, "fetch", remote); err == nil {
+		if err = gitRemoteStream(repoRoot, flags, "fetch", remote); err == nil {
 			return nil
 		}
 		if i < attempts-1 {
@@ -488,7 +489,7 @@ func landFallback(repoRoot string, flags []string, remote, branch string, pushEr
 		remote = pd
 	}
 	fmt.Fprintf(os.Stderr, "homelab: falling back to pushing the feature branch %q to %s for a PR\n", branch, remote)
-	if err := gitStream(repoRoot, flags, "push", "-u", remote, branch); err != nil {
+	if err := gitRemoteStream(repoRoot, flags, "push", "-u", remote, branch); err != nil {
 		return fmt.Errorf("not landed: the server refused the master push and the fallback branch push also failed: %w", err)
 	}
 	return fmt.Errorf("not landed: the server refused the push to master (%v); pushed %s to %s instead — open a PR to land it", pushErr, branch, remote)

@@ -236,7 +236,8 @@ kubectl create job --from=cronjob/backup-etcd manual-etcd-backup -n default
 kubectl create job --from=cronjob/postgresql-backup manual-pg-backup -n dbaas
 kubectl create job --from=cronjob/mysql-backup manual-mysql-backup -n dbaas
 kubectl create job --from=cronjob/vault-raft-backup manual-vault-backup -n vault
-kubectl create job --from=cronjob/vaultwarden-backup manual-vw-backup -n vaultwarden
+# Vaultwarden's backup is a Loop task in its pod, not a CronJob:
+kubectl -n vaultwarden exec deploy/vaultwarden -c loop -- sh /scripts/backup.sh
 ```
 
 ## Dependency Graph

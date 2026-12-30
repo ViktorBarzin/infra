@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -22,7 +21,7 @@ const (
 	fleetModhex = "cbdefghijklnrtuv"
 )
 
-var fleetRecoveryKeyRe = regexp.MustCompile(`^[cbdefghijklnrtuv]{8}(-[cbdefghijklnrtuv]{8}){7}$`)
+var fleetRecoveryKeyRe = lazyRegexp(`^[cbdefghijklnrtuv]{8}(-[cbdefghijklnrtuv]{8}){7}$`)
 
 // newFleetRecoveryKey makes a key in systemd-cryptenroll's recovery key
 // format: 32 random bytes as 64 modhex letters, in 8 groups of 8 joined by
@@ -57,7 +56,7 @@ func (e fleetEnv) fleetRecoveryKey(slug, serial string) (string, error) {
 		return "", fmt.Errorf("reading %s: %w", path, err)
 	}
 	if key, ok := keys[serial]; ok {
-		if !fleetRecoveryKeyRe.MatchString(key) {
+		if !fleetRecoveryKeyRe().MatchString(key) {
 			return "", fmt.Errorf("%s holds a recovery key for %s that is not 8 dash-joined groups of 8 modhex letters; a box may already use it, so fix it in Vault by hand", path, serial)
 		}
 		return key, nil

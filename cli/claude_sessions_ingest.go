@@ -460,7 +460,7 @@ func sessionsHTTPClient(host string) *http.Client {
 		return c
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := defaultTransport().Clone()
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if i := strings.LastIndex(addr, ":"); i >= 0 {
 			addr = internalLBIP + addr[i:]

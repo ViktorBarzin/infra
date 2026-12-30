@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,7 @@ type fakeRsCluster struct {
 	namespaces map[string]*corev1.Namespace
 	workloads  map[string]*fakeRsWorkload // "kind/ns/name"
 	objects    map[string][]byte          // Get answers for other kinds, "ns/resource/name"
+	callsMu    sync.Mutex                 // rsRead lists in parallel
 	calls      []string
 	writes     []string
 	claims     []string
@@ -238,8 +240,14 @@ func (f *fakeRsCluster) settle() {
 
 // ---- rsKube -----------------------------------------------------------------
 
+func (f *fakeRsCluster) record(call string) {
+	f.callsMu.Lock()
+	defer f.callsMu.Unlock()
+	f.calls = append(f.calls, call)
+}
+
 func (f *fakeRsCluster) Get(_ context.Context, ns, resource, name string) ([]byte, error) {
-	f.calls = append(f.calls, "get "+ns+"/"+resource+"/"+name)
+	f.record("get " + ns + "/" + resource + "/" + name)
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
@@ -265,7 +273,7 @@ func (f *fakeRsCluster) List(_ context.Context, ns, resource, selector string) (
 	if selector != "" {
 		key += "?" + selector
 	}
-	f.calls = append(f.calls, "list "+key)
+	f.record("list " + key)
 	if f.readErr != nil {
 		return nil, f.readErr
 	}

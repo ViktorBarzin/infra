@@ -34,7 +34,6 @@ type config struct {
 	snmpCommunity        string
 	pushgatewayURL       string
 	stateFile            string
-	sysBlock             string // sysfs block devices, for the NAS disks' spin state
 	cacheDir             string // RAM copies of the state and issue files (quiet_store.go)
 	disableFile          string
 	shutdownMinMinutes   int   // shut down when UPS minutes-remaining < this while on battery
@@ -43,7 +42,7 @@ type config struct {
 	dryRun               bool  // -dryRun: act on nothing, as with the disable file
 
 	// The boot watchdog (specs/008-host-boot, boot_*.go). It runs only when
-	// its ssh key exists, so a NAS without the key keeps the power logic alone.
+	// its ssh key exists, so a host without the key keeps the power logic alone.
 	boot         bootConfig
 	pveHost      string
 	sshKey       string
@@ -101,8 +100,8 @@ func main() {
 	cfg := loadConfig()
 
 	// watchdog.one-action: a run that finds another still going exits
-	// without acting (a hand-started drill and the DSM task can overlap).
-	lock, err := tryGetLock()
+	// without acting (a hand-started drill and the timer's run can overlap).
+	lock, err := tryGetLock(cfg.cacheDir)
 	if err != nil {
 		glog.Warningf("another watchdog run holds the lock (%v); exiting without acting", err)
 		glog.Flush()
@@ -124,7 +123,7 @@ func main() {
 
 func loadConfig() config {
 	idracUsername := flag.String("idracUsername", "root", "iDRAC username (env IDRAC_USERNAME)")
-	idracPassword := flag.String("idracPassword", "", "iDRAC password (env IDRAC_PASSWORD; set in powercheck.env on the NAS)")
+	idracPassword := flag.String("idracPassword", "", "iDRAC password (env IDRAC_PASSWORD; set in /etc/powercheck/powercheck.env)")
 	idracHost := flag.String("idracHost", "192.168.1.4", "iDRAC host (env IDRAC_HOST)")
 	snmpTarget := flag.String("snmpTarget", "192.168.1.5", "UPS SNMP target (env SNMP_TARGET)")
 	snmpCommunity := flag.String("snmpCommunity", "Public0", "UPS SNMP community (env SNMP_COMMUNITY)")
@@ -153,7 +152,6 @@ func loadConfig() config {
 		pushgatewayURL:       envStr("PUSHGATEWAY_URL", *pushgateway),
 		stateFile:            envStr("STATE_FILE", *stateFile),
 		cacheDir:             envStr("CACHE_DIR", *cacheDir),
-		sysBlock:             envStr("SYS_BLOCK", "/sys/block"),
 		disableFile:          envStr("DISABLE_FILE", *disableFile),
 		shutdownMinMinutes:   int(envInt("SHUTDOWN_MIN_MINUTES", int64(*shutdownMinMinutes))),
 		powerOnMinChargePct:  int(envInt("POWERON_MIN_CHARGE_PCT", int64(*powerOnMinChargePct))),
@@ -454,10 +452,10 @@ func loadState(store quietStore) watchdogState {
 	return s
 }
 
-// saveState writes the state to RAM every run, and to the NAS disk only when
-// it changed beyond the lifecycle log mark's refresh. A healthy run moves the
-// mark every 30 min (lcMarkEvery), which would keep the disks awake. After a
-// NAS reboot the disk copy holds the mark from this host boot or an older one;
+// saveState writes the state to RAM every run, and to disk only when it
+// changed beyond the lifecycle log mark's refresh. A healthy run moves the
+// mark every 30 min (lcMarkEvery), which would write the disk 48 times a day.
+// After a reboot the disk copy holds the mark from this host boot or an older one;
 // the boot ID in it (LCMarkBootID) is durable, so a new boot always reaches
 // disk, and an older mark within the same boot reads no reset that is not there.
 func saveState(store quietStore, s watchdogState) error {
@@ -489,25 +487,6 @@ func syncMetricsFromState(m *metrics, st watchdogState) {
 
 // ---- metrics push (best-effort) ----
 
-// writeDiskSpinDown samples whether each NAS disk is spun down, from DSM's
-// sysfs flag, which reads no disk. One sample per run gives the hours a day
-// the disks spin (NASDisksRarelySleep in alert_rules/nas-disks.yaml).
-func writeDiskSpinDown(b *strings.Builder, sysBlock string) {
-	paths, _ := filepath.Glob(filepath.Join(sysBlock, "sd*", "device", "syno_spindown"))
-	if len(paths) == 0 {
-		return
-	}
-	fmt.Fprintf(b, "# HELP nas_disk_spun_down 1 while DSM has the disk spun down (hibernation), 0 while it spins.\n# TYPE nas_disk_spun_down gauge\n")
-	for _, p := range paths {
-		v, err := os.ReadFile(p)
-		if err != nil || !(strings.TrimSpace(string(v)) == "0" || strings.TrimSpace(string(v)) == "1") {
-			continue
-		}
-		disk := filepath.Base(filepath.Dir(filepath.Dir(p)))
-		fmt.Fprintf(b, "nas_disk_spun_down{disk=%q} %s\n", disk, strings.TrimSpace(string(v)))
-	}
-}
-
 func pushMetrics(cfg config, m *metrics) {
 	if cfg.pushgatewayURL == "" {
 		return
@@ -534,7 +513,6 @@ func pushMetrics(cfg config, m *metrics) {
 		writeGauge(&b, "powercheck_boot_pending_posts", "Boot report milestones waiting for Slack.", m.bootPendingPosts)
 		writeGauge(&b, "powercheck_boot_pending_issues", "Boot watchdog issues waiting for Forgejo.", m.bootPendingIssues)
 	}
-	writeDiskSpinDown(&b, cfg.sysBlock)
 	writeGauge(&b, "powercheck_last_shutdown_attempt_timestamp_seconds", "Unix time of the last GracefulShutdown POST attempt (0=never).", m.lastShutdownAttempt)
 	writeGauge(&b, "powercheck_last_shutdown_error", "1 if the last shutdown POST failed, 0 if it succeeded.", int64(m.lastShutdownError))
 	writeGauge(&b, "powercheck_last_poweron_attempt_timestamp_seconds", "Unix time of the last power-On POST attempt (0=never).", m.lastPowerOnAttempt)
@@ -597,9 +575,18 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// tryGetLock is the single-flight guard main takes before a run.
-func tryGetLock() (*lockfile.Lockfile, error) {
-	lock, err := lockfile.New("/tmp/server_safe_poweroff.pid")
+// tryGetLock is the single-flight guard main takes before a run. The lock
+// lives in the RAM directory, which every run of the watchdog shares, so a
+// hand-started drill and the timer's run see the same lock.
+func tryGetLock(dir string) (*lockfile.Lockfile, error) {
+	dir, err := filepath.Abs(dir)
+	if err == nil {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		log.Fatalf("Failed to create the lock directory %s: %v", dir, err)
+	}
+	lock, err := lockfile.New(filepath.Join(dir, "powercheck.pid"))
 	if err != nil {
 		log.Fatalf("Failed to create lock file: %v", err)
 	}
