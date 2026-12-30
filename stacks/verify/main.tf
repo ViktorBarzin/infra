@@ -28,7 +28,7 @@ locals {
   # counts as landed.
   cronjob_run_namespaces = [
     "dbaas", "immich", "redis", "rybbit", "beads-server",
-    "headscale", "myprotein-watch",
+    "myprotein-watch",
   ]
 }
 

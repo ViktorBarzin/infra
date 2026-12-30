@@ -67,7 +67,7 @@ Helm release status is not read (Helm keeps it in Secrets, which the verify iden
 |---|---|
 | ClusterRole `verify-read`: get/list/watch on core resources except Secrets, and on every API group the checks read | rollout, CRD status, node allocatable, logs |
 | Role in `verify`: create/delete pods and PVCs; create `ExternalSecret` and CNPG `Cluster` | probe pods (database clients, `nvidia-smi`, CUDA vectorAdd), CSI smoke tests, server-side dry runs that an admission webhook must refuse |
-| Role `verify-backup-run` in `dbaas`, `immich`, `redis`, `rybbit`, `beads-server`, `headscale`, `myprotein-watch` (`local.cronjob_run_namespaces`): create/get/delete Jobs | `run_cronjob`: a one-off Job from a CronJob, for "the backup job runs on the new version" and for CronJob-only images |
+| Role `verify-backup-run` in `dbaas`, `immich`, `redis`, `rybbit`, `beads-server`, `myprotein-watch` (`local.cronjob_run_namespaces`): create/get/delete Jobs | `run_cronjob`: a one-off Job from a CronJob, for "the backup job runs on the new version" and for CronJob-only images |
 
 It has no `pods/exec` anywhere. Database checks log in over the network:
 
@@ -138,7 +138,7 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | dbaas | db | pg-cluster healthy; exporters up; as `verify_probe`: scratch table on the primary, replicas replay its LSN (lag 0), row read back on a replica, PostGIS distance on `dawarich`, pgvector distance on `claude_memory`; MySQL converged, `mysql_up`, scratch table write/read/drop; apps on pg-cluster and on MySQL healthy; full only: `postgresql-backup` and `mysql-backup` Jobs |
 | descheduler | chart | the Deployment's pod logged a pass's eviction summary (it runs one pass at start, then hourly) and no policy or RBAC errors |
 | external-secrets | chart | controller, webhook, cert-controller converged; both ClusterSecretStores Ready; every ExternalSecret Ready; a 2-minute ExternalSecret refreshed from Vault within 5 min; webhook admits a valid ExternalSecret (dry run); no provider errors |
-| headscale | app | full only: `tailscale-subnet-router-probe` Job completes (its tailscale and curl images run nowhere else), its push reaches Prometheus, the subnet router reads up |
+| headscale | app | the `tailscale-subnet-router-probe` Loop pushed within 7 h, the subnet router reads up, the probe node cannot reach the API server |
 | homepage | chart | healthcheck `up`; service list renders (5+ groups, 50+ services); Kubernetes widget reads the cluster |
 | immich | db | Postgres has `vchord` and `vector`, `vchord` preloaded, `clip_index` is a vchordrq index, an ANN query over `smart_search` returns rows, scratch schema write/read/drop; server and ML ping; one CLIP textual inference; full only: `postgresql-backup` Job |
 | k8s-dashboard | chart | all seven deployments converged; web serves the UI; API issues a CSRF token; kong to auth to API lists namespaces with a bearer token |
