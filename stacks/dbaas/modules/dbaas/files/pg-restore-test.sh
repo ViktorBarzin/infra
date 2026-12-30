@@ -3,22 +3,34 @@
 # Proves that pg-cluster-v18 restores from the OFF-HOST copy of its WAL
 # archive, the one garage-backup writes to /srv/nfs/cloud-buckets each night:
 #
-#   1. Serve /srv/nfs/cloud-buckets/current/pg-cluster-v18-wal read-only as
-#      S3 (rclone serve s3, Deployment rclone-s3 in namespace pg-restore-test).
+# pg-restore-test.sh marker   (init container, the cluster's image, psql)
+#   0. Insert a row in verify_probe.wal_restore_marker on the live primary,
+#      close its WAL segment with pg_switch_wal() and wait until
+#      pg_stat_archiver shows that segment archived to the live bucket
+#      (ARCHIVE_WAIT seconds, then fail). The off-host copy gets the row the
+#      next night, so next week's run checks it.
+# pg-restore-test.sh          (main container, kubectl)
+#   1. Fail if the marker step failed ($MARKER_DIR/rc). Serve
+#      /srv/nfs/cloud-buckets/current/pg-cluster-v18-wal read-only as S3
+#      (rclone serve s3, Deployment rclone-s3 in namespace pg-restore-test).
 #   2. Bootstrap a one-instance throwaway Cluster there, with the source's
 #      image digest, by bootstrap.recovery to TARGET: 30 min before the last
 #      garage-backup run started, so the copy holds the WAL to reach it. No
-#      WAL archiver on the throwaway Cluster.
-#   3. In the restored verify_probe database, the newest wal_restore_marker
-#      row (CronJob pg-wal-marker writes one an hour) must be at most 65 min
-#      before TARGET, and none may be after it.
+#      WAL archiver on the throwaway Cluster. Postgres refuses to finish a
+#      recovery that runs out of WAL before TARGET ("recovery ended before
+#      configured recovery target was reached"), so the Cluster never gets
+#      healthy and the run fails.
+#   3. In the restored verify_probe database, a wal_restore_marker row at or
+#      before TARGET (last week's run's) must be present, and none after it.
 #   4. pg_dump terraform_state to /dev/null.
 #   5. Push pg_restore_test_* to the Pushgateway (alerts PGRestoreTest*) and
 #      delete everything it made, success or not.
 #
 # Runbook: docs/runbooks/restore-postgresql.md, "Restore test". Pure helpers
-# are tested by tests/pg-restore-test.test.sh.
+# and the marker step are tested by tests/pg-restore-test.test.sh.
 set -euo pipefail
+# A failed command inside $(...) fails the script too (write_marker).
+shopt -s inherit_errexit
 
 SRC_NS="${SRC_NS:-dbaas}"
 SRC="${SRC:-pg-cluster-v18}"
@@ -29,6 +41,8 @@ COPY_PVC="${COPY_PVC:-pg-restore-test-copy}"
 STORAGE_CLASS="${STORAGE_CLASS:-proxmox-lvm-encrypted-sas-scratch}"
 STORAGE_SIZE="${STORAGE_SIZE:-80Gi}"
 READY_TIMEOUT="${READY_TIMEOUT:-10800}"
+ARCHIVE_WAIT="${ARCHIVE_WAIT:-600}"
+MARKER_DIR="${MARKER_DIR:-/work}"
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 
@@ -47,7 +61,9 @@ target_from_pushgateway() {
 
 # check_markers <target epoch> <newest marker at or before target, epoch or
 # empty> <markers after target>: prints the verdict, returns non-zero on a
-# failed check.
+# failed check. Markers are weekly (each run writes one), so the newest
+# before the target is usually last week's; how close recovery got to the
+# target is Postgres's own check (step 2).
 check_markers() {
   local target=$1 newest=$2 after=$3
   if [ -z "$newest" ]; then
@@ -56,10 +72,50 @@ check_markers() {
   if [ "$after" != 0 ]; then
     echo "$after marker(s) after the target: recovery overshot"; return 1
   fi
-  if [ $((target - newest)) -gt 3900 ]; then
-    echo "newest marker is $(((target - newest) / 60)) min before the target (want at most 65): recovery stopped early"; return 1
-  fi
-  echo "newest marker $(((target - newest) / 60)) min before the target, none after"
+  echo "newest marker $(((target - newest) / 3600)) h before the target, none after"
+}
+
+live() { psql -X -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; }
+
+# write_marker: inserts a marker on the live primary (PGHOST, as
+# verify_probe), closes its WAL segment and waits until the archiver has
+# archived it. Prints "epoch|walfile".
+write_marker() {
+  local ts walfile i archived=""
+  live verify_probe "CREATE TABLE IF NOT EXISTS wal_restore_marker (ts timestamptz PRIMARY KEY DEFAULT now())" >/dev/null
+  ts=$(live verify_probe "INSERT INTO wal_restore_marker DEFAULT VALUES RETURNING floor(extract(epoch FROM ts))::bigint" | head -1)
+  live verify_probe "DELETE FROM wal_restore_marker WHERE ts < now() - interval '35 days'" >/dev/null
+  # The segment pg_switch_wal() closes holds the insert's commit (or a later
+  # switch closed it already, and that segment is newer).
+  walfile=$(live verify_probe "SELECT pg_walfile_name(pg_switch_wal())")
+  log "marker $(date -u -d "@$ts" +%FT%TZ), segment $walfile; waiting for the archiver" >&2
+  # The archiver archives segments in order. last_archived_wal can also be a
+  # .backup or .history name; its first 24 characters are a segment name.
+  for ((i = 0; i < ARCHIVE_WAIT / 5; i++)); do
+    archived=$(live verify_probe "SELECT last_archived_wal = '$walfile' OR left(last_archived_wal, 24) > '$walfile' FROM pg_stat_archiver")
+    [ "$archived" = t ] && break
+    sleep 5
+  done
+  [ "$archived" = t ] || {
+    echo "segment $walfile not archived after ${ARCHIVE_WAIT}s: $(live verify_probe "SELECT * FROM pg_stat_archiver")" >&2
+    return 1
+  }
+  echo "$ts|$walfile"
+}
+
+# marker_step: the init container's command. Records the result in
+# $MARKER_DIR for the main container, which fails the run (and pushes
+# pg_restore_test_success 0) when it is not 0.
+marker_step() {
+  local rc
+  # Not "write_marker || rc=$?": bash ignores errexit inside a function
+  # called as the left side of ||, and a failed insert would go unnoticed.
+  set +e
+  (set -e; write_marker) >"$MARKER_DIR/marker" 2>"$MARKER_DIR/log"
+  rc=$?
+  set -e
+  cat "$MARKER_DIR/log" >&2
+  echo "$rc" >"$MARKER_DIR/rc"
 }
 
 push() { # success duration target
@@ -110,6 +166,12 @@ main() {
   target_iso=$(date -u -d "@$target" +%Y-%m-%dT%H:%M:%SZ)
   image=$(kubectl -n "$SRC_NS" get cluster "$SRC" -o jsonpath='{.spec.imageName}')
   log "target $target_iso, image $image"
+
+  [ "$(cat "$MARKER_DIR/rc" 2>/dev/null)" = 0 ] || {
+    echo "marker step failed: $(cat "$MARKER_DIR/log" 2>/dev/null || echo 'no result')" >&2
+    exit 1
+  }
+  log "marker written and archived: $(cat "$MARKER_DIR/marker")"
 
   key="restore$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
   secret=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
@@ -235,7 +297,7 @@ YAML
   q() { kubectl -n "$NS" exec "$pod" -c postgres -- psql -U postgres -d "$1" -Atc "$2"; }
   newest=$(q verify_probe "SELECT floor(extract(epoch FROM max(ts)))::bigint FROM wal_restore_marker WHERE ts <= to_timestamp($target)")
   after=$(q verify_probe "SELECT count(*) FROM wal_restore_marker WHERE ts > to_timestamp($target)")
-  log "markers: newest at or before target $(date -u -d "@${newest:-0}" +%H:%M:%S), after target $after"
+  log "markers: newest at or before target $(date -u -d "@${newest:-0}" +%FT%TZ), after target $after"
   check_markers "$target" "$newest" "$after"
 
   log "pg_dump terraform_state"
@@ -247,5 +309,8 @@ YAML
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
+  case "${1:-}" in
+    marker) marker_step ;;
+    *) main "$@" ;;
+  esac
 fi

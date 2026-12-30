@@ -208,11 +208,11 @@ class TestDeclared(unittest.TestCase):
         self.assertEqual(doc["stack_namespaces"], {"cloud": []})
 
     def test_self_edges_are_dropped(self):
-        """Contract rule: dbaas's pg-wal-marker-creds reads vault-database, a
+        """Contract rule: dbaas's pg-restore-test-creds reads vault-database, a
         dbaas -> dbaas edge, which is dropped."""
         doc = _declared_doc(("dbaas",))
         self.assertFalse([e for e in doc["declared"] if e["src"] == e["dst"]])
-        self.assertNotIn("pg_wal_marker_creds", json.dumps(doc["declared"]))
+        self.assertNotIn("pg_restore_test_creds", json.dumps(doc["declared"]))
 
     def test_namespace_v1_counts_and_a_stack_without_namespaces_gets_empty_list(self):
         """Contract rule: every stack in scope is a stack_namespaces key, with []

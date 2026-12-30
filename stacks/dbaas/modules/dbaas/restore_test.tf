@@ -3,8 +3,9 @@
 # archive (plan docs/plans/2026-12-26-postgres-wal-archive.md, step 7; runbook
 # docs/runbooks/restore-postgresql.md, "Restore test").
 #
-#   pg-wal-marker (hourly)   one row with the time into verify_probe.wal_restore_marker
 #   pg-restore-test (Thu)    files/pg-restore-test.sh:
+#     init "marker": one row into verify_probe.wal_restore_marker on the live
+#       primary, pg_switch_wal(), wait until that segment is archived
 #     /srv/nfs/cloud-buckets/current/pg-cluster-v18-wal  (garage-backup's copy)
 #       └─ rclone serve s3, read-only ──> throwaway Cluster "restore" in
 #          namespace pg-restore-test, bootstrap.recovery to a target time
@@ -43,11 +44,12 @@ module "nfs_pg_restore_copy" {
   storage_class_name = "nfs-pve"
 }
 
-# ── Hourly marker ──
+# ── Weekly restore test ──
 
 # verify_probe's password (Vault static role pg-verify-probe, rotated on
-# Tuesdays); the role owns the verify_probe database.
-resource "kubernetes_manifest" "pg_wal_marker_creds" {
+# Tuesdays) for the marker step; the role owns the verify_probe database and
+# may run pg_switch_wal() there (null_resource.pg_verify_probe, main.tf).
+resource "kubernetes_manifest" "pg_restore_test_creds" {
   field_manager {
     force_conflicts = true
   }
@@ -55,13 +57,13 @@ resource "kubernetes_manifest" "pg_wal_marker_creds" {
     apiVersion = "external-secrets.io/v1"
     kind       = "ExternalSecret"
     metadata = {
-      name      = "pg-wal-marker-creds"
+      name      = "pg-restore-test-creds"
       namespace = kubernetes_namespace.dbaas.metadata[0].name
     }
     spec = {
       refreshInterval = "15m"
       secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
-      target          = { name = "pg-wal-marker-creds" }
+      target          = { name = "pg-restore-test-creds" }
       data = [{
         secretKey = "PGPASSWORD"
         remoteRef = { key = "static-creds/pg-verify-probe", property = "password" }
@@ -69,77 +71,6 @@ resource "kubernetes_manifest" "pg_wal_marker_creds" {
     }
   }
 }
-
-resource "kubernetes_cron_job_v1" "pg_wal_marker" {
-  metadata {
-    name      = "pg-wal-marker"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  spec {
-    schedule                      = "17 * * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 2
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = { app = "pg-wal-marker" }
-          }
-          spec {
-            priority_class_name = var.restart_group.class
-            restart_policy      = "Never"
-            container {
-              name = "marker"
-              # The cluster's own image: psql of the same major, already on the nodes.
-              image   = var.pg_cluster_v18_image
-              command = ["psql", "-v", "ON_ERROR_STOP=1", "-c", "CREATE TABLE IF NOT EXISTS wal_restore_marker (ts timestamptz PRIMARY KEY DEFAULT now())", "-c", "INSERT INTO wal_restore_marker DEFAULT VALUES", "-c", "DELETE FROM wal_restore_marker WHERE ts < now() - interval '35 days'"]
-              env {
-                name  = "PGHOST"
-                value = "pg-cluster-v18-rw.dbaas.svc.cluster.local"
-              }
-              env {
-                name  = "PGUSER"
-                value = "verify_probe"
-              }
-              env {
-                name  = "PGDATABASE"
-                value = "verify_probe"
-              }
-              env {
-                name  = "PGCONNECT_TIMEOUT"
-                value = "10"
-              }
-              env {
-                name = "PGPASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "pg-wal-marker-creds"
-                    key  = "PGPASSWORD"
-                  }
-                }
-              }
-              resources {
-                requests = { cpu = "10m", memory = "32Mi" }
-                limits   = { memory = "64Mi" }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-  depends_on = [kubernetes_manifest.pg_wal_marker_creds]
-}
-
-# ── Weekly restore test ──
 
 resource "kubernetes_service_account_v1" "pg_restore_test" {
   metadata {
@@ -269,6 +200,49 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
             priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account_v1.pg_restore_test.metadata[0].name
             restart_policy       = "Never"
+            # Writes this run's marker on the live primary and waits for its
+            # segment in the archive. It always exits 0 and leaves its result
+            # in /work; the main container fails the run on a failed step, so
+            # one path pushes pg_restore_test_success 0.
+            init_container {
+              name = "marker"
+              # The cluster's own image: psql of the same major, already on the nodes.
+              image   = var.pg_cluster_v18_image
+              command = ["bash", "/scripts/pg-restore-test.sh", "marker"]
+              env {
+                name  = "PGHOST"
+                value = "pg-cluster-v18-rw.dbaas.svc.cluster.local"
+              }
+              env {
+                name  = "PGUSER"
+                value = "verify_probe"
+              }
+              env {
+                name  = "PGCONNECT_TIMEOUT"
+                value = "10"
+              }
+              env {
+                name = "PGPASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "pg-restore-test-creds"
+                    key  = "PGPASSWORD"
+                  }
+                }
+              }
+              resources {
+                requests = { cpu = "10m", memory = "32Mi" }
+                limits   = { memory = "64Mi" }
+              }
+              volume_mount {
+                name       = "scripts"
+                mount_path = "/scripts"
+              }
+              volume_mount {
+                name       = "work"
+                mount_path = "/work"
+              }
+            }
             container {
               name    = "test"
               image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
@@ -294,6 +268,14 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
                 name       = "scripts"
                 mount_path = "/scripts"
               }
+              volume_mount {
+                name       = "work"
+                mount_path = "/work"
+              }
+            }
+            volume {
+              name = "work"
+              empty_dir {}
             }
             volume {
               name = "scripts"
@@ -310,4 +292,5 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
+  depends_on = [kubernetes_manifest.pg_restore_test_creds]
 }
