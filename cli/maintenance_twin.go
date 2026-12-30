@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -211,6 +212,40 @@ func mtHostPortsOf(spec corev1.PodSpec) []int32 {
 // mtSablierLabel prefixes the labels Sablier reads on a Deployment. A
 // Twin drops them, or Sablier would scale it to 0 while the API is up.
 const mtSablierLabel = "sablier."
+
+// The names modules/kubernetes/loop gives a Loop's containers (ADR-0069).
+const (
+	mtLoopContainer = "loop"
+	mtLoopInit      = "loop-install"
+)
+
+// mtWithoutLoop is the Deployment without its Loop (twin.no-loop): the
+// `loop` container, the `loop-install` init container and every volume
+// only they mount. The Sofia pod stops at window start and its Loop with
+// it, so the Twin runs no periodic tasks, like the CronJobs the window
+// suspends. Every move rule and the Twin read this copy, so a volume only
+// the Loop mounts, such as an NFS backup target, keeps no app in Sofia.
+func mtWithoutLoop(dep appsv1.Deployment) appsv1.Deployment {
+	out := *dep.DeepCopy()
+	s := &out.Spec.Template.Spec
+	isLoop := func(c corev1.Container) bool { return c.Name == mtLoopContainer || c.Name == mtLoopInit }
+	if !slices.ContainsFunc(s.Containers, isLoop) && !slices.ContainsFunc(s.InitContainers, isLoop) {
+		return out
+	}
+	s.Containers = slices.DeleteFunc(s.Containers, isLoop)
+	s.InitContainers = slices.DeleteFunc(s.InitContainers, isLoop)
+	used := map[string]bool{}
+	for _, c := range append(append([]corev1.Container(nil), s.InitContainers...), s.Containers...) {
+		for _, m := range c.VolumeMounts {
+			used[m.Name] = true
+		}
+		for _, d := range c.VolumeDevices {
+			used[d.Name] = true
+		}
+	}
+	s.Volumes = slices.DeleteFunc(s.Volumes, func(v corev1.Volume) bool { return !used[v.Name] })
+	return out
+}
 
 // mtTwinDeployment copies the live Deployment and applies design section 4:
 // placement on the Precision, public resolvers, hostAliases for the Island
