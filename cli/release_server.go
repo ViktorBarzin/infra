@@ -160,7 +160,7 @@ func (i *infraRepo) run(env []string, args ...string) (string, string, error) {
 
 func cloneInfra(url, dir string) (*infraRepo, error) {
 	cmd := exec.Command("git", "clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", url, dir)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(gitRemoteEnv(""), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git clone %s: %v %s", url, err, strings.TrimSpace(string(out)))
 	}
@@ -168,7 +168,7 @@ func cloneInfra(url, dir string) (*infraRepo, error) {
 }
 
 func (i *infraRepo) fetch() error {
-	_, _, err := i.run(nil, "fetch", "--quiet", "--depth", "1", "origin", "+refs/heads/master:refs/remotes/origin/master")
+	_, _, err := i.run(gitDeadlineVars(i.dir), "fetch", "--quiet", "--depth", "1", "origin", "+refs/heads/master:refs/remotes/origin/master")
 	return err
 }
 
@@ -213,7 +213,7 @@ func (i *infraRepo) commitFile(path, content, message string) (string, error) {
 var errInfraMoved = errors.New("infra master moved")
 
 func (i *infraRepo) push(commit string) error {
-	_, stderr, err := i.run(nil, "push", "--quiet", "origin", commit+":refs/heads/master")
+	_, stderr, err := i.run(gitDeadlineVars(i.dir), "push", "--quiet", "origin", commit+":refs/heads/master")
 	if err != nil && isNonFastForward(stderr) {
 		return errInfraMoved
 	}

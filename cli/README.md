@@ -180,7 +180,7 @@ name neither knows fails at once with both names it tried (infra#285).
 | Command | Tier | What it does |
 |---|---|---|
 | `ci status [commit]` | read | pipeline status for HEAD (or a commit). In infra: whether the last good apply (ConfigMap `woodpecker/infra-last-applied`) contains the commit, and whether a stack it changed stays pending |
-| `ci watch [commit] [--timeout D] [--appear-grace D]` | read | poll the pipeline to terminal; exit non-zero on failure. Once a pipeline is found it waits **as long as the build takes** — `--timeout` bounds that if you want it bounded (default unbounded). Waiting for one to first *appear* stays bounded (`--appear-grace`, default 10m) and reports a missing pipeline as its own outcome rather than a red build. |
+| `ci watch [commit] [--timeout D] [--appear-grace D]` | read | poll the pipeline to terminal; exit non-zero on failure. Once a pipeline is found it waits **as long as the build takes** — `--timeout` bounds that if you want it bounded (default unbounded). Waiting for one to first *appear* stays bounded (`--appear-grace`, default 10m) and reports a missing pipeline as its own outcome rather than a red build. Woodpecker or ci-route failing to answer 5 polls in a row ends the watch as unreachable, which `work land` reports like a build still running. |
 | `ci run [infra] [--wait]` | write | start an infra Run now on Woodpecker repo 1 (manual pipeline, `PIPELINE=ci-run`): the same apply as the hourly Scheduled run. It waits up to an hour for the apply lock, and an earlier Run now still waiting for it stops and leaves the apply to the new one, so Run nows started together hold one agent slot (`scripts/ci-run` superseded, infra#368); it lists the earlier Run nows still live. `--wait` follows the run to its end, or the newer Run now it gave way to |
 | `deploy wait <ns>/<deploy> [--sha SHA]` | read | wait for the deployment image to match the sha, *then* rollout status (rollout status alone lies on the old ReplicaSet) |
 
@@ -203,7 +203,15 @@ on either side since the fork point.
 closing the v0.1 "doesn't wait for CI" gap, and forwards
 `--timeout`/`--appear-grace` to it. The fixed 20-minute deadline this replaced
 (v0.22.0, 2026-09-04) reported a still-running build as "CI did not go green",
-which was a claim about the build the CLI had not earned. `ci logs` (failing
+which was a claim about the build the CLI had not earned.
+
+Every git command that talks to a remote runs with deadlines
+(`cli/git_deadlines.go`): over ssh, `ConnectTimeout=15` and keepalives
+15 s apart, 4 unanswered (60 s), and over https a transfer under 1,000
+bytes a second for 60 s ends. A `GIT_SSH_COMMAND`, `GIT_SSH`,
+`core.sshCommand` or low-speed setting of your own wins. git has no https
+connect timeout, so an https remote at a blackholed address still waits for
+the kernel's SYN timeout, about 130 s. `ci logs` (failing
 step) is deferred to v0.4.1 — Woodpecker's per-pipeline detail/log endpoints were
 the least reliable; `status`/`watch` use the list endpoint that works.
 

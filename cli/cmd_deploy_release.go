@@ -333,7 +333,7 @@ func (r *releaseRun) checkout() error {
 	cloneArgs = append(cloneArgs, r.spec.GitURL, r.src)
 	cmd := exec.Command("git", cloneArgs...)
 	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(gitRemoteEnv(""), "GIT_TERMINAL_PROMPT=0")
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("git clone %s: %w", r.spec.GitURL, err)
 	}

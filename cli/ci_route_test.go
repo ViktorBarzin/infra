@@ -155,3 +155,36 @@ func TestCIRouteRequestReportsARefusedToken(t *testing.T) {
 		t.Fatalf("a refused token names the HTTP status and ci-route's answer: %v", err)
 	}
 }
+
+// A build ci-route was following, then ci-route stops answering: the watch
+// ends after ciMaxFailedPolls failed reads instead of polling forever.
+func TestCIRouteWatchGivesUpWhenCIRouteStopsAnswering(t *testing.T) {
+	old := ciRoutePoll
+	ciRoutePoll = 0
+	t.Cleanup(func() { ciRoutePoll = old })
+	var mu sync.Mutex
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads++
+		n := reads
+		mu.Unlock()
+		if n > 1 {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `{"dry_run": false, "listed": true, "pushes": [{"decisions": [{"workflow": "build.yml", "start": true}]}],
+			"routes": [{"workflow": "build.yml", "state": "dispatched", "result": "hosted",
+			            "run": {"id": 9, "url": "u", "status": "in_progress"}}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("HOMELAB_CI_ROUTE_URL", srv.URL)
+
+	handled, err := ciRouteWatch("viktor/jobs", "abcdef1234", defaultCIWaitPolicy())
+	if !handled || !errors.Is(err, errCIUnreachable) {
+		t.Fatalf("handled=%v err=%v, want handled and errCIUnreachable", handled, err)
+	}
+	if reads != 1+ciMaxFailedPolls {
+		t.Errorf("ci-route read %d times, want %d", reads, 1+ciMaxFailedPolls)
+	}
+}
