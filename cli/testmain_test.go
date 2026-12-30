@@ -38,13 +38,13 @@ func TestMain(m *testing.M) {
 	os.Unsetenv("CLAUDE_MEMORY_API_KEY")
 	os.Unsetenv("CLAUDE_MEMORY_API_URL")
 	os.Setenv("HOMELAB_TELEMETRY", "0")
-	http.DefaultTransport.(*http.Transport).DialContext = loopbackOnlyDial
+	defaultTransport().DialContext = loopbackOnlyDial
 	code := m.Run()
 	os.RemoveAll(home)
 	os.Exit(code)
 }
 
-// loopbackOnlyDial is http.DefaultTransport's dialer under test: a test
+// loopbackOnlyDial is the dialer of the default transport and its clones under test: a test
 // talks to its own httptest server, never to a host on the network.
 func loopbackOnlyDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, _, err := net.SplitHostPort(addr)
