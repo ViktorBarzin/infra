@@ -575,6 +575,61 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
   }
 }
 
+# Rewrites the append-only log just before the nightly volume snapshots
+# (compact_aof.sh says why). Suspended: only the Proxmox host's
+# lvm-pvc-snapshot starts it (PRE_SNAPSHOT_JOBS in scripts/lvm-pvc-snapshot.sh)
+# and waits up to 120 s for it. It carries no nightly-chain annotation, since
+# the chain would run it alongside the snapshots instead of before them.
+resource "kubernetes_cron_job_v1" "redis-aof-compact" {
+  metadata {
+    name      = "redis-aof-compact"
+    namespace = kubernetes_namespace.redis.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    failed_jobs_history_limit     = 3
+    schedule                      = "0 0 * * *"
+    suspend                       = true
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit              = 0
+        active_deadline_seconds    = 110
+        ttl_seconds_after_finished = 86400
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            container {
+              name    = "redis-aof-compact"
+              image   = "redis:8-alpine"
+              command = ["/bin/sh", "-c", file("${path.module}/compact_aof.sh")]
+              env {
+                name  = "REDIS_HOST"
+                value = "redis-master.redis"
+              }
+              env {
+                name = "REDISCLI_AUTH"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.redis_infra_users.manifest.spec.target.name
+                    key  = "backup"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
 #### NetworkPolicy — who may reach redis-master
 #
 # This instance runs WITHOUT requirepass. That was risk-accepted in the

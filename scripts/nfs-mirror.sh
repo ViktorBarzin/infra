@@ -216,6 +216,13 @@ EXCLUDES=(
     # were deleted by hand the same day. Covers the Synology leg too.
     --exclude='/poison-fountain/cache/'
 
+    # ---- speedtest-tracker logs: live-only, never backed up (2026-12-30) ----
+    # Laravel's laravel.log grows all day (75 MB on 2026-12-30), so every
+    # night copied the whole file again. Its results are in Postgres. Viktor's
+    # call: drop the log copies. The copy already on sda was deleted by hand
+    # the same day (see the correction above).
+    --exclude='/speedtest/log/'
+
     # ---- f1-stream CONVERTED library: same call, a path the 2026-08-22 exclude
     # above did not cover (added 2026-09-11). That line named the torrent cache
     # (/srv/nfs/servarr/downloads/f1-replays, mounted /replay-cache); the
@@ -451,6 +458,48 @@ if (( FULL_WALK )) || grep -Fxq "$CH" "$CLAIMED"; then
         ((++skipped))
     done
     log "skipped $skipped immutable ClickHouse generations"
+fi
+
+# Home Assistant Sofia's automatic backups: one a week leaves the host
+# (2026-12-30, Viktor). HA writes a full backup of about 1.7 GB to
+# /srv/nfs/ha-sofia-backup every night and keeps 3 there. About 95% of it is
+# the history database; the config is also pushed hourly to GitHub
+# (ViktorBarzin/ha-sofia-config). A nightly copy wrote 1.7 GB to sda and
+# again to the Synology for about 1% of change.
+# When the newest backup on NFS is 6.5 days or more newer than the newest on
+# sda (or sda has none), this run copies that one backup, keeps the previous
+# weekly copy (P protects it from --delete) and deletes the other sda copies:
+# H hides the older NFS backups from rsync's sender only, so --delete removes
+# their sda copies. Any other night excludes them all, which also keeps
+# rsync from deleting the sda copies. Hand-made backups (pre_updates_* and
+# the like) are copied as before.
+HA_TREE=ha-sofia-backup
+HA_EVERY_SECONDS=$((13 * 12 * 3600))
+newest_ha_backup() { # <dir> -> "<mtime> <name>" of its newest automatic backup
+    find "$1" -maxdepth 1 -type f -name 'automatic_backup_*.tar' \
+        -printf '%T@ %f\n' 2>/dev/null | sort -n | tail -n 1
+}
+rsync_literal() { # escape rsync's wildcard characters in a file name
+    sed 's/[][*?\\]/\\&/g' <<<"$1"
+}
+if (( FULL_WALK )) || grep -Fxq "$HA_TREE" "$CLAIMED"; then
+    ha_src_time="" ha_src_name="" ha_dst_time="" ha_dst_name=""
+    # read returns 1 at the end of empty input: a folder with no backups.
+    read -r ha_src_time ha_src_name < <(newest_ha_backup "$SRC$HA_TREE") || true
+    read -r ha_dst_time ha_dst_name < <(newest_ha_backup "$DST$HA_TREE") || true
+    if [ -z "$ha_src_name" ]; then
+        :
+    elif [ -n "$ha_dst_name" ] && (( ${ha_src_time%.*} - ${ha_dst_time%.*} < HA_EVERY_SECONDS )); then
+        EXCLUDES+=("--exclude=/$HA_TREE/automatic_backup_*")
+        log "$HA_TREE: weekly copy not due; sda has $ha_dst_name"
+    else
+        while IFS= read -r name; do
+            [ "$name" = "$ha_src_name" ] && continue
+            EXCLUDES+=("--filter=H /$HA_TREE/$(rsync_literal "$name")")
+        done < <(find "$SRC$HA_TREE" -maxdepth 1 -type f -name 'automatic_backup_*.tar' -printf '%f\n')
+        [ -n "$ha_dst_name" ] && EXCLUDES+=("--filter=P /$HA_TREE/$(rsync_literal "$ha_dst_name")")
+        log "$HA_TREE: weekly copy of $ha_src_name${ha_dst_name:+; keeping $ha_dst_name}"
+    fi
 fi
 
 # A process can die after rsync writes sda but before it publishes the

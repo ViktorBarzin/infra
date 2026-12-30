@@ -86,6 +86,10 @@ JSON
   fi
   echo ']}'
   ;;
+  # A Job made from a CronJob: PRE_JOB_STATE is what its status reads,
+  # "<succeeded>/<failed>"; JOB_CREATE_FAILS=1 refuses the create.
+  *"-n redis create job --from=cronjob/redis-aof-compact "*) [ "\${JOB_CREATE_FAILS:-0}" = 1 ] && exit 1 ;;
+  *"-n redis get job/redis-aof-compact-"*) printf '%s' "\${PRE_JOB_STATE-1/}" ;;
   "get statefulset -n demo -o json") echo '{"items":[]}' ;;
   "get deployment -n demo -o json") cat <<JSON
 {"items":[{"metadata":{"name":"app"},"spec":{"replicas":1,
@@ -147,6 +151,25 @@ grep -q -E "^lvcreate .*($CACHE|$WS)" "$CALLS" \
 grep -q -E "^lvcreate .*($RENO|$MEM)" "$CALLS" \
   && bad "a Renovate or immich-memories cache was snapshotted: $(grep lvcreate "$CALLS")" \
   || ok "the Renovate and immich-memories caches are not snapshotted"
+
+# Redis's append-only log is compacted just before the snapshots: by
+# midnight its log holds a day of writes (466 MB against a 32 MB base on
+# 2026-12-30), and daily-backup copied the whole file every night.
+out=$(run snapshot </dev/null)
+made=$(line "^kubectl .*-n redis create job --from=cronjob/redis-aof-compact redis-aof-compact-[0-9]+$")
+done_at=$(line "^kubectl .*-n redis get job/redis-aof-compact-")
+first=$(line "^lvcreate -s ")
+[ -n "$made" ] && [ -n "$done_at" ] && [ -n "$first" ] && [ "$done_at" -lt "$first" ] \
+  && ok "redis: the log is compacted, and the snapshots wait for it" || bad "redis compaction: $(grep -E 'job|lvcreate' "$CALLS") $out"
+# A compaction that fails, hangs or cannot start costs only a bigger copy:
+# the snapshots are still made, the run still succeeds, and the log says so.
+for state in "/1" "/" "create"; do
+  if [ "$state" = create ]; then out=$(JOB_CREATE_FAILS=1 run snapshot </dev/null)
+  else out=$(PRE_JOB_STATE=$state run snapshot </dev/null); fi
+  grep -q "^lvcreate -s -kn -n ${PVC}_snap_" "$CALLS" && [ "$(tail -1 <<<"$out")" = "rc=0" ] && grep -q "WARN: .*redis-aof-compact" <<<"$out" \
+    && ok "redis: a compaction that ends as '$state' still snapshots, with a warning" || bad "redis '$state': $(grep -E 'job|lvcreate' "$CALLS") $out"
+done
+[ "$(grep -c '^kubectl .*-n redis get job/' "$CALLS")" -le 60 ] && ok "redis: the wait is bounded" || bad "redis: polled $(grep -c '^kubectl .*-n redis get job/' "$CALLS") times"
 
 # The run's inventory: daily-backup copies exactly the snapshots one run
 # made, and learns which expected volumes have none. Since 2026-12-27 it no

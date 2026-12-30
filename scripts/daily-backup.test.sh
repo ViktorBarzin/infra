@@ -126,6 +126,14 @@ rsync -a --delete "${filt[@]}" "$N/src/" "$N/dst/"
 [ -f "$N/dst/data/admin/files/doc.txt" ] && [ -f "$N/dst/config/config.php" ] && ok "nextcloud: files and config copied" || bad "nextcloud: user files missing: $(cd "$N/dst" && find . -type f)"
 [ -f "$N/dst/data/admin/files/custom_apps/notes.txt" ] && ok "nextcloud: a user folder named custom_apps is copied" || bad "nextcloud: user's custom_apps folder left out"
 [ ! -e "$N/dst/html" ] && [ ! -e "$N/dst/custom_apps" ] && [ ! -e "$N/dst/data/appdata_oc1/preview" ] && ok "nextcloud: html, custom_apps and previews left out, old copies removed" || bad "nextcloud: excluded paths copied: $(cd "$N/dst" && find . -type f)"
+# Paperless's copy leaves out its search index, which `document_index
+# reindex` rebuilds; its merges rewrote 0.51 GB on 2026-12-30.
+P=$WORK/pl; mkdir -p "$P/src/index" "$P/src/media/documents/originals" "$P/src/data/index" "$P/dst/index"
+touch "$P/src/index/_MAIN_1.toc" "$P/src/media/documents/originals/0001.pdf" "$P/src/data/index/keep" "$P/dst/index/_MAIN_0.toc"
+mapfile -t filt < <(pvc_rsync_filters paperless-ngx/paperless-ngx-data-encrypted)
+rsync -a --delete "${filt[@]}" "$P/src/" "$P/dst/"
+[ -f "$P/dst/media/documents/originals/0001.pdf" ] && [ -f "$P/dst/data/index/keep" ] && ok "paperless: documents and other index folders copied" || bad "paperless: files missing: $(cd "$P/dst" && find . -type f)"
+[ ! -e "$P/dst/index" ] && ok "paperless: search index left out, old copy removed" || bad "paperless: index copied: $(cd "$P/dst" && find . -type f)"
 [ -z "$(pvc_rsync_filters forgejo/forgejo-data-encrypted)" ] && ok "other volumes: no filters" || bad "forgejo filters: $(pvc_rsync_filters forgejo/forgejo-data-encrypted)"
 
 # The databases of a Chromium profile are not exported: the profile's raw
@@ -162,6 +170,7 @@ mkdir -p "$E/fix/${A}_snap_$TS/data" "$E/fix/${C}_snap_$OLD"
 head -c 10000 /dev/zero >"$E/fix/${A}_snap_$TS/data/blob"
 snapshot_db "$E/fix/${A}_snap_$TS/data/db" 300
 chmod -R u+w "$E/fix"
+chmod 600 "$E/fix/${A}_snap_$TS/data/db/app.db"
 echo stale >"$E/fix/${C}_snap_$OLD/old"
 inventory() { # <epoch>
   printf '# lvm-pvc-snapshot inventory v1\nrun\t%s\t%s\n' "$TS" "$1"
@@ -242,6 +251,8 @@ backup() { # runs daily-backup; leaves its log in $E/log
 }
 metric() { sed -n "s/^$1 //p" "$E/metrics.daily-backup" | tail -1; }
 WEEK=$(date +%Y-%W)
+# The checked export takes the raw database's place in the volume's copy.
+X=$E/root/pvc-data/$WEEK/demo/a/data/db/app.db
 
 inventory "$(date +%s)" >"$E/inventory"
 backup; rc=$?
@@ -251,15 +262,21 @@ grep -q '^lvs ' "$E/calls" && bad "e2e: lvs ran $(grep -c '^lvs ' "$E/calls") ti
 grep -q "missing.*demo/b" "$E/log" && ok "e2e: the volume whose snapshot failed is reported missing" || bad "e2e: B not reported: $(cat "$E/log")"
 [ "$(metric daily_backup_pvc_missing)" = 1 ] && ok "e2e: missing count pushed" || bad "e2e: daily_backup_pvc_missing=$(metric daily_backup_pvc_missing)"
 [ "$(metric daily_backup_last_status)" = 1 ] && [ "$rc" = 1 ] && ok "e2e: a missing volume fails the run" || bad "e2e: status=$(metric daily_backup_last_status) rc=$rc"
-db_rows=$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")
+db_rows=$(rows "$X")
 [ "$db_rows" = 2300 ] && ok "e2e: the SQLite export has the WAL rows" || bad "e2e: sqlite rows=$db_rows"
-want=$(find "$E/fix/${A}_snap_$TS" -type f -printf '%s\n' | awk '{s+=$1} END {print s}')
-sq=$(stat -c %s "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")
+# Until 2026-12-30 rsync copied the raw database too, with its -wal and
+# -shm, and the export went to sqlite-backup/: the database twice a night.
+[ ! -e "$X-wal" ] && [ ! -e "$X-shm" ] && [ ! -e "$E/root/sqlite-backup" ] \
+  && ok "e2e: the export alone is kept, no raw -wal, -shm or sqlite-backup/" || bad "e2e: raw copies: $(cd "$E/root" && find . -name 'app.db*')"
+[ "$(stat -c %u:%g:%a "$X")" = "$(stat -c %u:%g:%a "$E/fix/${A}_snap_$TS/data/db/app.db")" ] \
+  && ok "e2e: the export has the raw file's owner and mode" || bad "e2e: export $(stat -c %u:%g:%a "$X")"
+want=$(find "$E/fix/${A}_snap_$TS" -type f ! -path '*/data/db/app.db*' -printf '%s\n' | awk '{s+=$1} END {print s}')
+sq=$(stat -c %s "$X")
 grep -q -E "pvc demo/a: result=ok seconds=[0-9]+ rsync_bytes=$want sqlite_bytes=$sq" "$E/log" \
   && ok "e2e: per-volume seconds and bytes logged" || bad "e2e: per-volume line: $(grep 'pvc demo/a' "$E/log") want rsync_bytes=$want sqlite_bytes=$sq"
 [ "$(metric daily_backup_bytes_synced)" = $((want + sq)) ] && ok "e2e: run bytes are rsync plus SQLite bytes" || bad "e2e: bytes=$(metric daily_backup_bytes_synced) want $((want + sq))"
 [ -n "$(metric daily_backup_duration_seconds)" ] && ok "e2e: run duration pushed" || bad "e2e: no duration"
-grep -qx "pvc-data/$WEEK/demo/a/data/blob" "$E/root/.changed-files" && grep -qx "sqlite-backup/$WEEK/demo/a/data/db/app.db" "$E/root/.changed-files" \
+grep -qx "pvc-data/$WEEK/demo/a/data/blob" "$E/root/.changed-files" && [ "$(grep -c "demo/a/data/db/app.db" "$E/root/.changed-files")" = 1 ] && grep -qx "pvc-data/$WEEK/demo/a/data/db/app.db" "$E/root/.changed-files" \
   && ok "e2e: manifest lists the copied file and the SQLite export" || bad "e2e: manifest: $(cat "$E/root/.changed-files")"
 
 # The first run of a week no longer asks offsite-sync for a full walk:
@@ -276,20 +293,32 @@ grep -q -E "pvc demo/a: .* sqlite_bytes=0" "$E/log" && ! grep -q "SQLite.*: demo
   && ok "e2e: an unchanged database is not exported again" || bad "e2e: unchanged db exported: $(grep -E 'demo/a' "$E/log")"
 [ "$(metric daily_backup_sqlite_unchanged)" = 1 ] && [ "$(metric daily_backup_sqlite_ok)" = 0 ] \
   && ok "e2e: unchanged database counted" || bad "e2e: unchanged=$(metric daily_backup_sqlite_unchanged) ok=$(metric daily_backup_sqlite_ok)"
-[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2300 ] && ok "e2e: the week's export stays" || bad "e2e: export gone"
+[ "$(rows "$X")" = 2300 ] && ok "e2e: the week's export stays" || bad "e2e: export gone"
 
 # The database changes: it is exported again, with the new row.
 sqlite3 "$E/fix/${A}_snap_$TS/data/db/app.db" "insert into t values ('z')"
 backup
-[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2301 ] && grep -q "SQLite: demo/a/data/db/app.db" "$E/log" \
-  && ok "e2e: a changed database is exported again" || bad "e2e: changed db: rows=$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db") $(grep 'demo/a' "$E/log")"
+[ "$(rows "$X")" = 2301 ] && grep -q "SQLite: demo/a/data/db/app.db" "$E/log" \
+  && ok "e2e: a changed database is exported again" || bad "e2e: changed db: rows=$(rows "$X") $(grep 'demo/a' "$E/log")"
 
-# A new week starts with an empty sqlite-backup/<week>/: every database is
-# exported, changed or not.
-mv "$E/root/sqlite-backup/$WEEK" "$E/root/sqlite-backup/2000-01"
+# A new week starts with an empty pvc-data/<week>/: every database is
+# exported, changed or not. sqlite-backup/, the exports until 2026-12-30,
+# keeps a week while pvc-data keeps it.
+mv "$E/root/pvc-data/$WEEK" "$E/root/pvc-data/2000-01"
+mkdir -p "$E/root/sqlite-backup/1999-52/demo" "$E/root/sqlite-backup/2000-01/demo"
 backup
-[ "$(rows "$E/root/sqlite-backup/$WEEK/demo/a/data/db/app.db")" = 2301 ] && [ "$(metric daily_backup_sqlite_ok)" = 1 ] \
+[ "$(rows "$X")" = 2301 ] && [ "$(metric daily_backup_sqlite_ok)" = 1 ] \
   && ok "e2e: a new week exports every database" || bad "e2e: new week: $(grep 'demo/a' "$E/log")"
+[ ! -e "$E/root/sqlite-backup/1999-52" ] && [ -d "$E/root/sqlite-backup/2000-01" ] \
+  && ok "e2e: sqlite-backup weeks go with their pvc-data week" || bad "e2e: sqlite-backup: $(ls "$E/root/sqlite-backup")"
+
+# A database no export can read: rsync copies its raw file as before, and
+# the run fails.
+{ printf 'SQLite format 3\0'; head -c 8000 /dev/urandom; } >"$E/fix/${A}_snap_$TS/data/bad.db"
+backup
+cmp -s "$E/fix/${A}_snap_$TS/data/bad.db" "$E/root/pvc-data/$WEEK/demo/a/data/bad.db" && [ "$(metric daily_backup_sqlite_failed)" = 1 ] \
+  && ok "e2e: a failed export copies the raw file" || bad "e2e: failed export: failed=$(metric daily_backup_sqlite_failed) $(grep 'bad.db' "$E/log")"
+rm -f "$E/fix/${A}_snap_$TS/data/bad.db"
 
 # An inventory from yesterday's run is refused: nothing is mounted, the
 # earlier copies stay, and the run fails.

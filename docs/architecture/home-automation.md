@@ -80,7 +80,11 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
   manual `pre-updates-*` archives that lived only there were copied to
   `proxmox` first; the Supervisor's retention does not prune manual
   backups, so they stay until someone deletes them. Recovery point is up
-  to 24 h, which Viktor accepted.
+  to 24 h, which Viktor accepted. The host's backup disk and the
+  `pve-backup/` copy on the Synology get one automatic backup a week
+  from `nfs-mirror` (Viktor, 2026-12-30): the configuration is also in
+  the `ViktorBarzin/ha-sofia-config` repo, and most of each archive is
+  the history database.
 - **The backups are encrypted.** The key is in Vault at
   `secret/emo/ha-sofia-backup-key`; before 2026-11-11 it lived only inside
   HA, so a dead disk would have made the Synology copies unreadable.

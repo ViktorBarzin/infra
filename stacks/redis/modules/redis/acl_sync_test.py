@@ -459,6 +459,43 @@ def test_a_refused_login_falls_back_to_default_and_the_backup_check_sees_it(box)
 
 
 @needs_docker
+def test_compact_aof_rewrites_the_log_as_the_backup_user(box):
+    # compact_aof.sh is the redis-aof-compact Job, which lvm-pvc-snapshot
+    # runs just before the nightly snapshots so they hold a fresh base and an
+    # empty incr file instead of a day of writes.
+    pw = fake_passwords()
+    box.init(pw)
+    box.start()
+    assert sync(box, pw).ok
+    c = box.connect()
+    c.call("CONFIG", "SET", "appendonly", "yes")
+    for _ in range(50):
+        if "aof_rewrite_in_progress:0" in str(c.call("INFO", "persistence")):
+            break
+        time.sleep(0.1)
+    for i in range(2000):
+        c.call("SET", "k", "x" * 100 + str(i))
+    grown = str(c.call("INFO", "persistence"))
+    c.close()
+    run = ["run", "--rm", "--network", "host", "-e", "REDIS_HOST=127.0.0.1", "-e", f"REDIS_PORT={box.port}",
+           "-v", f"{HERE / 'compact_aof.sh'}:/compact_aof.sh:ro", "--entrypoint", "sh", IMAGE, "-c", "sh /compact_aof.sh; echo rc=$?"]
+    out = box.docker(*run[:1], "-e", f"REDISCLI_AUTH={pw['backup']}", *run[1:])
+    assert out.stdout.strip().endswith("rc=0"), out.stdout + out.stderr
+    after = str(box.as_user(ADMIN_USER, pw[ADMIN_USER], "ACL", "LOG"))
+    assert after == "[]", after
+
+    def size(info: str, key: str) -> int:
+        return int(info.split(key + ":")[1].split()[0])
+
+    c = box.connect()
+    now = str(c.call("INFO", "persistence"))
+    c.close()
+    assert size(now, "aof_current_size") < size(grown, "aof_current_size") / 10, (grown, now)
+    refused = box.docker(*run[:1], "-e", "REDISCLI_AUTH=wrong", *run[1:])
+    assert "login as backup failed" in refused.stdout and refused.stdout.strip().endswith("rc=1")
+
+
+@needs_docker
 def test_probe_script_pings_as_the_probe_user(box):
     # probe.sh is the liveness command (ready.sh, readiness, wraps the same PING) of the redis container
     # (main.tf). It must answer PONG as `probe`, not as `default`, so the R3

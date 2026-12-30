@@ -55,7 +55,8 @@
 #              GET/LEN, LATENCY LATEST/HISTOGRAM, COMMAND INFO, CLIENT
 #              SETNAME. No key access, no CLIENT KILL.
 #   backup     the redis-backup job: BGSAVE, then `redis-cli --rdb`, which
-#              sends REPLCONF and SYNC.
+#              sends REPLCONF and SYNC; the redis-aof-compact job
+#              (compact_aof.sh): BGREWRITEAOF, and INFO to wait for it.
 #   probe      PING only, for the liveness and readiness probes (probe.sh, ready.sh).
 #   the rest   the same rights as `default` today.
 

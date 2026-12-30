@@ -117,7 +117,7 @@ kubectl scale deployment/<name> -n <ns> --replicas=1
 
 - **MySQL InnoDB**: After restore, InnoDB will replay redo logs automatically on startup. Check `SHOW ENGINE INNODB STATUS` for recovery progress.
 - **PostgreSQL**: WAL replay happens automatically. Check `pg_is_in_recovery()` and PostgreSQL logs.
-- **Redis**: Redis loads the RDB file on startup. Check `INFO persistence` for load status.
+- **Redis**: Redis loads `appendonlydir/` on startup (AOF is on), never `dump.rdb`; with no `appendonlydir/` it starts empty. Check `INFO persistence` for load status.
 
 For databases, prefer the app-level backup restore (see `restore-mysql.md`, `restore-postgresql.md`) unless you need a very recent point-in-time that predates the last dump.
 

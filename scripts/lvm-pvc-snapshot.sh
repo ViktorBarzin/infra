@@ -51,6 +51,17 @@ EXCLUDE_PVC_RE="${LVM_SNAP_EXCLUDE_PVC_RE:-^(woodpecker/(buildkitd-cache|wp-[a-z
 # "no" get no snapshot. Without the file every volume is snapshotted.
 PVC_BACKUP_POLICY="${PVC_BACKUP_POLICY:-/usr/local/bin/pvc-backup-policy}"
 
+# Jobs to run just before the snapshots, each "<namespace>/<cronjob>"; the
+# CronJob is suspended and only this starts it. redis/redis-aof-compact
+# (stacks/redis) rewrites Redis's append-only log: by midnight the log holds
+# a day of writes (466 MB against a 32 MB base on 2026-12-30), and
+# daily-backup copied all of it every night. Redis must keep its log: with
+# appendonly on and no log, it starts empty and ignores dump.rdb.
+# A job that fails or takes longer than PRE_JOB_TIMEOUT seconds costs only a
+# bigger copy, so the snapshots go ahead and the run logs a warning.
+PRE_SNAPSHOT_JOBS="${LVM_SNAP_PRE_JOBS-redis/redis-aof-compact}"
+PRE_JOB_TIMEOUT="${LVM_SNAP_PRE_JOB_TIMEOUT:-120}"
+
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 warn() { log "WARN: $*" >&2; }
@@ -197,6 +208,34 @@ ${free_lines}
 METRICS
 }
 
+# run_pre_snapshot_jobs: start each PRE_SNAPSHOT_JOBS CronJob as a Job and
+# wait until it succeeds, fails or runs out of time.
+run_pre_snapshot_jobs() {
+    local item ns cronjob job state waited
+    for item in ${PRE_SNAPSHOT_JOBS}; do
+        ns=${item%%/*} cronjob=${item#*/}
+        job="${cronjob}-$(date +%s)"
+        if ! kubectl --request-timeout=30s -n "${ns}" create job --from="cronjob/${cronjob}" "${job}" >/dev/null 2>&1; then
+            warn "Could not start ${ns}/${cronjob}; snapshotting without it"
+            continue
+        fi
+        state="" waited=0
+        while (( waited < PRE_JOB_TIMEOUT )); do
+            state=$(kubectl --request-timeout=30s -n "${ns}" get "job/${job}" \
+                -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null) || state=""
+            # Done once either count is set: "1/" succeeded, "/1" failed.
+            case "${state}" in [1-9]*/* | */[1-9]*) break ;; esac
+            sleep 2
+            waited=$((waited + 2))
+        done
+        if [[ "${state}" == [1-9]*/* ]]; then
+            log "Pre-snapshot job ${ns}/${job} succeeded"
+        else
+            warn "Pre-snapshot job ${ns}/${job} did not succeed (succeeded/failed: '${state}', ${waited}s); snapshotting without it"
+        fi
+    done
+}
+
 # --- Subcommands ---
 
 cmd_snapshot() {
@@ -221,6 +260,9 @@ cmd_snapshot() {
     log "Pruning expired snapshots..."
     local pruned
     pruned=$(cmd_prune_count)
+
+    # Last before the snapshots, so they catch what the jobs left.
+    run_pre_snapshot_jobs
 
     for vg in $(active_vgs); do
         VG="${vg}"

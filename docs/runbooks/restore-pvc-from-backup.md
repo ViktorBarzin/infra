@@ -34,7 +34,7 @@ Last updated: 2026-12-28
 | `vault/audit-vault-0`, `-1`, `-2` | The audit log is in Loki, `{job="vault/audit-tail"}` (26 weeks), and in `/srv/nfs/vault-backup/audit/*.log.gz` (30 days). A new empty volume is enough: Vault starts a new log |
 | `technitium/technitium-secondary-config-encrypted`, `technitium-tertiary-config-encrypted` | Replicas: start the replica on an empty volume and apply `stacks/technitium`. The `technitium-config` Job sets the replica up again (its name follows the volume's UID), and the catalog zone transfers every zone from the primary |
 | `chrome-service/chrome-service-profile-encrypted` | `/srv/nfs/chrome-service-backup/<YYYY_MM_DD_HH>/`, 14 daily generations (copy one into the empty volume) |
-| `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`, `log/`). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
+| `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`; `log/` only in folders from before 2026-12-30, the mail logs are in Loki, `{namespace="mailserver"}`, 26 weeks). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
 
 Only Garage's two volumes still have 3-day LVM snapshots (`restore-lvm-snapshot.md`). The others have had none since 2026-12-29; snapshots taken before then age out by 2027-01-02.
 
@@ -132,6 +132,11 @@ rsync -avP /mnt/backup/pvc-data/<YYYY-WW>/<namespace>/<pvc-name>/path/to/file /m
 # Example: Restore only db.sqlite3
 rsync -avP /mnt/backup/pvc-data/2026-14/vaultwarden/vaultwarden-data-proxmox/db.sqlite3 /mnt/restore-temp/
 ```
+
+What the copy holds, and what to do after:
+- **SQLite databases**: since 2026-12-30 each database in `pvc-data` is daily-backup's checked export, with every committed row and no `-wal`, `-shm` or `-journal`. Before you restore one alone, delete its `-wal` and `-shm` in the volume: SQLite would replay the old `-wal` into the restored file. A full restore with `--delete` removes them. For weeks before 2026-12-30, the checked export is in `/mnt/backup/sqlite-backup/<YYYY-WW>/<ns>/<pvc>/`, and `pvc-data` has the raw files.
+- **Paperless** (`paperless-ngx/paperless-ngx-data-encrypted`): the copy has no `index/` since 2026-12-30. After the restore run `document_index reindex` in the Paperless pod, or search finds nothing.
+- **Redis** (`redis/data-redis-v2-0`): restore `appendonlydir/` with the rest. Redis reads only it, never `dump.rdb`, while AOF is on.
 
 ### 7. Unmount and Deactivate LV
 

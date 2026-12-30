@@ -1550,7 +1550,7 @@ sys.exit(0 if (success and not both_pushes_failed) else 1)
 }
 
 # =============================================================================
-# Mailserver Backup — Daily rsync of maildirs, mail-state, and log
+# Mailserver Backup — Daily rsync of maildirs and mail-state
 # Pattern mirrors vaultwarden-backup (pod_affinity for RWO co-location, /backup
 # write to NFS, Pushgateway metrics). Runs at 03:00 to avoid overlap with
 # mysql-backup (00:30), vaultwarden-backup (*/6h), email-roundtrip (hourly at :53).
@@ -1635,12 +1635,14 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
                 # Mailserver data layout (from deployment subPath mounts):
                 #   /var/mail       -> data (maildirs)
                 #   /var/mail-state -> state (postfix, dovecot, rspamd, dkim keys)
-                #   /var/log/mail   -> log  (mail logs)
+                #   /var/log/mail   -> log, not copied since 2026-12-30: the
+                #   mail logs are in Loki ({namespace="mailserver"}, 26 weeks),
+                #   and the growing files were copied whole every night.
                 # Each source gets its own folder, named after its subPath. Until
                 # 2026-12-12 the name was basename "$src", so /var/mail and
                 # /var/log/mail both went to "mail" and the log copy, with
                 # --delete, wiped the maildir copy every night.
-                for pair in data:/var/mail state:/var/mail-state log:/var/log/mail; do
+                for pair in data:/var/mail state:/var/mail-state; do
                   name=$${pair%%:*}
                   src=$${pair#*:}
                   [ -d "$src" ] || { echo "SKIP missing $src"; continue; }
@@ -1678,12 +1680,6 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
                 name       = "data"
                 mount_path = "/var/mail-state"
                 sub_path   = "state"
-                read_only  = true
-              }
-              volume_mount {
-                name       = "data"
-                mount_path = "/var/log/mail"
-                sub_path   = "log"
                 read_only  = true
               }
               volume_mount {

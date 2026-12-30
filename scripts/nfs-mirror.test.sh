@@ -223,5 +223,42 @@ run_mirror
 [ -f "$DST/servarr/lidarr/music/Old/03.flac" ] && ok "a copy of an excluded path already on sda is left alone" \
   || bad "a copy of an excluded path already on sda is left alone"
 
+# --- nights 6+: Home Assistant Sofia backups leave the host once a week ---
+# HA writes a full backup every night and keeps 3 on NFS. Viktor chose one
+# off-host copy a week (2026-12-30): sda keeps this week's and last week's.
+HA=$SRC/ha-sofia-backup
+mkdir -p "$HA"
+ha_night() { # <day>: HA writes that day's backup and keeps the newest 3
+  local f="$HA/automatic_backup_2026_12_3_day-$(printf %02d "$1").tar"
+  echo "backup of day $1" >"$f"
+  touch -d "2027-01-01 05:30 UTC + $1 days" "$f"
+  ls -1t "$HA"/automatic_backup_* | tail -n +4 | xargs -r rm --
+}
+ha_on_sda() { (cd "$DST/ha-sofia-backup" 2>/dev/null && ls -1 automatic_backup_* 2>/dev/null | sed 's/.*day-//; s/\.tar//' | tr '\n' ' '); }
+echo manual >"$HA/pre_updates_2026_12_07.tar"
+for d in 1 2 3; do ha_night "$d"; done
+: >"$MANIFEST"
+run_mirror
+[ "$(ha_on_sda)" = "03 " ] && ok "first HA copy: only the newest backup" || bad "first HA copy: only the newest backup (sda: $(ha_on_sda))"
+grep -qx 'ha-sofia-backup/automatic_backup_2026_12_3_day-03.tar' "$MANIFEST" \
+  && ok "the weekly HA copy is in the Synology manifest" || bad "the weekly HA copy is in the Synology manifest"
+[ -f "$DST/ha-sofia-backup/pre_updates_2026_12_07.tar" ] && ok "a hand-made HA backup is mirrored as before" \
+  || bad "a hand-made HA backup is mirrored as before"
+for d in 4 5 6 7 8 9; do ha_night "$d"; run_mirror; done
+[ "$(ha_on_sda)" = "03 " ] && ok "no HA copy until a week has passed" || bad "no HA copy until a week has passed (sda: $(ha_on_sda))"
+ha_night 10; run_mirror
+[ "$(ha_on_sda)" = "03 10 " ] && ok "a week later: the new HA backup is copied, last week's kept" \
+  || bad "a week later: the new HA backup is copied, last week's kept (sda: $(ha_on_sda))"
+for d in 11 12 13 14 15 16 17; do ha_night "$d"; run_mirror; done
+[ "$(ha_on_sda)" = "10 17 " ] && ok "two weeks later: sda holds the last two weekly HA backups" \
+  || bad "two weeks later: sda holds the last two weekly HA backups (sda: $(ha_on_sda))"
+
+# --- speedtest-tracker's logs are not backed up ---
+mkdir -p "$SRC/speedtest/log" "$SRC/speedtest/.config"
+echo line >"$SRC/speedtest/log/laravel.log"; echo cfg >"$SRC/speedtest/.config/app"
+run_mirror
+[ ! -e "$DST/speedtest/log/laravel.log" ] && [ -f "$DST/speedtest/.config/app" ] \
+  && ok "speedtest's logs are not mirrored, its config is" || bad "speedtest's logs are not mirrored, its config is"
+
 echo
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

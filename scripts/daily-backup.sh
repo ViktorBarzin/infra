@@ -144,12 +144,18 @@ sqlite_copy() {
 #   the thumbnails, which Nextcloud regenerates. They were 11,286 + 136k of
 #   the volume's 155k files: on 2026-12-28 walking html/ and the previews
 #   took 406 s for 0 changed bytes. This copy is Nextcloud's only one since
-#   the nextcloud-backup CronJob was retired on 2026-12-28. --delete-excluded
-#   removes them from this week's copy too; earlier weeks keep theirs.
+#   the nextcloud-backup CronJob was retired on 2026-12-28.
+#   paperless-ngx-data-encrypted: index/ is the Whoosh search index, which
+#   `document_index reindex` rebuilds from the database. Its segment merges
+#   rewrote 0.51 GB on 2026-12-30.
+# --delete-excluded removes them from this week's copy too; earlier weeks
+# keep theirs.
 pvc_rsync_filters() {
     case "$1" in
         nextcloud/nextcloud-data-encrypted)
             printf '%s\n' --exclude=/html/ --exclude=/custom_apps/ '--exclude=/data/appdata_*/preview/' --delete-excluded ;;
+        paperless-ngx/paperless-ngx-data-encrypted)
+            printf '%s\n' --exclude=/index/ --delete-excluded ;;
     esac
 }
 
@@ -441,7 +447,8 @@ RSYNC_OUT=$(mktemp)
 # every night, 436 MB, of which 166-291 MB came from volumes where rsync
 # wrote 0 bytes. The file lives in the week's folder, so a new week starts
 # with none and exports every database once.
-SQLITE_STATE="${BACKUP_ROOT}/sqlite-backup/${WEEK}/.exported"
+SQLITE_STATE="${BACKUP_ROOT}/pvc-data/${WEEK}/.sqlite-exported"
+mkdir -p "${BACKUP_ROOT}/pvc-data/${WEEK}"
 declare -A SQLITE_EXPORTED=()
 if [ -f "${SQLITE_STATE}" ]; then
     while IFS=$'\t' read -r db_key db_sig; do
@@ -492,6 +499,72 @@ else
         SQLITE_BYTES=$((SQLITE_BYTES + pvc_sqlite_bytes))
         TOTAL_BYTES=$((RSYNC_BYTES + SQLITE_BYTES))
         [ -z "${pvc_no_stats}" ] || RSYNC_NO_STATS=$((RSYNC_NO_STATS + 1))
+    }
+    # export_sqlite_databases: export each SQLite database of the mounted
+    # snapshot (${PVC_MOUNT}) into its own place in the volume's copy
+    # (${dst}), and set SQLITE_FILTERS so the rsync after it leaves those
+    # files alone. Since 2026-12-30 the checked export takes the raw file's
+    # place: until then pvc-data held the raw database and sqlite-backup/ the
+    # export, the same database twice (0.24 GB a night). A restore of the
+    # volume's folder now restores a checked database.
+    # For each exported database: H hides the raw file from rsync's sender
+    # and P keeps the export from --delete (and --delete-excluded). Its
+    # -wal, -shm and -journal are only hidden, so a raw one left from an
+    # earlier night is deleted: the export needs none. A database the
+    # export fails for gets no rules, so rsync copies the raw files as
+    # before, and the run fails.
+    SQLITE_FILTERS=()
+    export_sqlite_databases() {
+        local dbfile relpath dest_file db_key db_sig rule sfx
+        SQLITE_FILTERS=()
+        command -v sqlite3 &>/dev/null || return 0
+        # Process substitution, not a pipe: the loop's counters must
+        # outlive it.
+        while read -r dbfile; do
+            relpath="${dbfile#"${PVC_MOUNT}"/}"
+            sqlite_export_wanted "${ns_pvc}" "${relpath}" || continue
+            # Verify it's actually SQLite (magic number check)
+            head -c 15 "$dbfile" 2>/dev/null | grep -q 'SQLite format 3' || continue
+            dest_file="${dst}/${relpath}"
+            db_key="${ns_pvc}/${relpath}"
+            db_sig=$(sqlite_signature "${dbfile}")
+            if [ -f "${dest_file}" ] && [ "${SQLITE_EXPORTED["${db_key}"]:-}" = "${db_sig}" ]; then
+                SQLITE_UNCHANGED=$((SQLITE_UNCHANGED + 1))
+            else
+                mkdir -p "$(dirname "${dest_file}")"
+                # sqlite_copy caps each step at 5 minutes, the same hang
+                # guard as the rsync below, and publishes only a copy that
+                # passed quick_check.
+                if ! sqlite_copy "${dbfile}" "${dest_file}"; then
+                    SQLITE_FAIL=$((SQLITE_FAIL + 1))
+                    warn "SQLite copy failed for ${ns_pvc}/${relpath}: ${SQLITE_ERROR}; the raw files are copied instead"
+                    continue
+                fi
+                # The export is root's and 0644; a restore copies the folder
+                # back, so it takes the raw file's owner and mode.
+                chown --reference="${dbfile}" -- "${dest_file}"
+                chmod --reference="${dbfile}" -- "${dest_file}"
+                pvc_sqlite_bytes=$((pvc_sqlite_bytes + $(stat -c %s "${dest_file}")))
+                SQLITE_OK=$((SQLITE_OK + 1))
+                if [ "${SQLITE_METHOD}" = vacuum ]; then
+                    log "    SQLite: ${ns_pvc}/${relpath}"
+                else
+                    SQLITE_RAW=$((SQLITE_RAW + 1))
+                    log "    SQLite (raw copy with its WAL replayed, checked; ${SQLITE_ERROR}): ${ns_pvc}/${relpath}"
+                fi
+                echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
+                printf '%s\t%s\n' "${db_key}" "${db_sig}" >> "${SQLITE_STATE}"
+                SQLITE_EXPORTED["${db_key}"]=${db_sig}
+            fi
+            # rsync treats * ? [ and \ in a rule as wildcards: escape them.
+            rule="/$(sed 's/[][*?\\]/\\&/g' <<<"${relpath}")"
+            SQLITE_FILTERS+=("--filter=P ${rule}" "--filter=H ${rule}")
+            for sfx in -wal -shm -journal; do
+                SQLITE_FILTERS+=("--filter=H ${rule}${sfx}")
+            done
+        done < <(find "${PVC_MOUNT}" -maxdepth 3 \
+            \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) \
+            -size +0 -type f 2>/dev/null)
     }
     for entry in "${INV_ENTRIES[@]}"; do
         read -r state vg origin_lv snap <<<"${entry}"
@@ -581,6 +654,9 @@ else
         if [ "${mount_ok}" -eq 1 ]; then
             dst="${BACKUP_ROOT}/pvc-data/${WEEK}/${ns_pvc}"
             mkdir -p "${dst}"
+            # The SQLite databases first: each checked export takes the raw
+            # file's place in the copy, and rsync below leaves it alone.
+            export_sqlite_databases
             rsync_rc=0
             # Per-PVC rsync timeout (30 min). Without this, a single hung
             # PVC blocks the entire backup until systemd's TimeoutStartSec
@@ -610,7 +686,7 @@ else
             mapfile -t pvc_filters < <(pvc_rsync_filters "${ns_pvc}")
             for rsync_attempt in 1 2; do
                 rsync_rc=0
-                timeout 1800 rsync -aH --delete --stats "${pvc_filters[@]}" \
+                timeout 1800 rsync -aH --delete --stats "${SQLITE_FILTERS[@]}" "${pvc_filters[@]}" \
                     ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
                     --out-format='%i %n' \
                     "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
@@ -655,55 +731,6 @@ else
                 pvc_result=failed
             fi
 
-            # Auto-detect and safely backup SQLite databases from snapshot
-            if command -v sqlite3 &>/dev/null; then
-                # Process substitution, not a pipe: the loop's counters must
-                # outlive it.
-                while read -r dbfile; do
-                    relpath="${dbfile#${PVC_MOUNT}/}"
-                    sqlite_export_wanted "${ns_pvc}" "${relpath}" || continue
-                    # Verify it's actually SQLite (magic number check)
-                    if head -c 15 "$dbfile" 2>/dev/null | grep -q 'SQLite format 3'; then
-                        dest_file="${BACKUP_ROOT}/sqlite-backup/${WEEK}/${ns_pvc}/${relpath}"
-                        db_key="${ns_pvc}/${relpath}"
-                        db_sig=$(sqlite_signature "${dbfile}")
-                        if [ -f "${dest_file}" ] && [ "${SQLITE_EXPORTED["${db_key}"]:-}" = "${db_sig}" ]; then
-                            SQLITE_UNCHANGED=$((SQLITE_UNCHANGED + 1))
-                            continue
-                        fi
-                        mkdir -p "$(dirname "${dest_file}")"
-                        # sqlite_copy caps each step at 5 minutes, the same
-                        # hang guard as the rsync above, and publishes only a
-                        # copy that passed quick_check. A database it cannot
-                        # copy keeps its last checked copy and fails the run;
-                        # the raw files are in pvc-data either way.
-                        if sqlite_copy "${dbfile}" "${dest_file}"; then
-                            pvc_sqlite_bytes=$((pvc_sqlite_bytes + $(stat -c %s "${dest_file}")))
-                            SQLITE_OK=$((SQLITE_OK + 1))
-                            if [ "${SQLITE_METHOD}" = vacuum ]; then
-                                log "    SQLite: ${ns_pvc}/${relpath}"
-                            else
-                                SQLITE_RAW=$((SQLITE_RAW + 1))
-                                log "    SQLite (raw copy with its WAL replayed, checked; ${SQLITE_ERROR}): ${ns_pvc}/${relpath}"
-                            fi
-                            echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
-                            printf '%s\t%s\n' "${db_key}" "${db_sig}" >> "${SQLITE_STATE}"
-                            SQLITE_EXPORTED["${db_key}"]=${db_sig}
-                        else
-                            SQLITE_FAIL=$((SQLITE_FAIL + 1))
-                            if [ -f "${dest_file}" ]; then
-                                kept="kept the checked copy of $(date -r "${dest_file}" '+%Y-%m-%d %H:%M')"
-                            else
-                                kept="no copy this week; earlier weeks keep theirs"
-                            fi
-                            warn "SQLite copy failed for ${ns_pvc}/${relpath}: ${SQLITE_ERROR}; ${kept}"
-                        fi
-                    fi
-                done < <(find "${PVC_MOUNT}" -maxdepth 3 \
-                    \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) \
-                    -size +0 -type f 2>/dev/null)
-            fi
-
             umount "${PVC_MOUNT}" 2>/dev/null || umount -l "${PVC_MOUNT}" 2>/dev/null || true
         else
             warn "Failed to mount snapshot ${snap}"
@@ -730,8 +757,8 @@ else
     # 2026-12-05 this added EVERY file of the week's folder (570k-870k lines a
     # night), which tripped the 500k cap below every night, so offsite-sync
     # Step 1 never used the list and walked all of /mnt/backup instead.
-    # sqlite-backup/ was in no list at all and reached the Synology only on
-    # those full walks; its fresh copies are listed now too.
+    # The SQLite exports, which rsync does not list, are added by
+    # export_sqlite_databases.
     CHANGED_COUNT=$(wc -l < "${CHANGED_LIST}")
     manifest_append < "${CHANGED_LIST}"
     log "  ${CHANGED_COUNT} written files added to the offsite manifest"
@@ -739,7 +766,17 @@ else
 
     # Prune old weekly versions (keep 4)
     ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
-    ls -1d "${BACKUP_ROOT}/sqlite-backup"/????-?? 2>/dev/null | head -n -4 | xargs rm -rf 2>/dev/null || true
+    # sqlite-backup/<week>/ held the exports until 2026-12-30 and gets no new
+    # weeks. A week of it goes when pvc-data no longer keeps that week.
+    oldest_kept=$(ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | head -n 1 || true)
+    if [ -n "${oldest_kept}" ]; then
+        for old_week in "${BACKUP_ROOT}/sqlite-backup"/????-??; do
+            [ -d "${old_week}" ] || continue
+            if [[ "${old_week##*/}" < "${oldest_kept##*/}" ]]; then
+                rm -rf -- "${old_week:?}"
+            fi
+        done
+    fi
 fi
 
 # ============================================================
