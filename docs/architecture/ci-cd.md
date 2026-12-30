@@ -634,8 +634,11 @@ hour later, or a Run now at once. How a run goes (`scripts/ci-run`):
 3. It checks out Forgejo master, since the GitHub mirror it cloned can lag,
    and diffs from the marker (above).
 4. Before each stack's apply, `ci-run newer <stack>` fetches master and skips
-   the stack when a commit pushed after the checkout changed it; the next run
-   applies it from the newer tree. A push used to cancel the running
+   the stack when its files on master differ from the run's checkout; the next
+   run applies it from the newer tree. It compares the two trees, not the
+   commits between them: the clone is shallow, and a merged branch forked
+   before the shallow boundary made older commits look new, so run #9316 on
+   2026-12-30 skipped 17 stacks it should have applied. A push used to cancel the running
    pipeline; without this a run could apply an older tree over a change
    someone pushed and applied by hand meanwhile. A stack the Renovate rails
    verify in this run is always applied, since its bump's verify needs it.

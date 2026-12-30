@@ -158,6 +158,22 @@ rm -f .rails_mode .rails_stacks
 git remote set-url origin "file://$T/nowhere"
 eq "newer: master unreadable -> applied from this run's tree (1)" "1" "$(stage_newer s1 >/dev/null 2>&1; echo $?)"
 
+# The CI clone is shallow. Master then merges a branch forked before the run's
+# shallow boundary: a commit older than the run, reached through that branch,
+# is already in the run's tree and must not read as newer. Run #9316
+# (2026-12-30) skipped 17 stacks that way and moved the marker past them.
+cd "$T/forgejo" || exit 1
+echo c >stacks/s2/main.tf && git commit -qam "s2: older than the run"
+git branch -q side
+echo x >f && git commit -qam x && echo y >f && git commit -qam y
+git checkout -q side && echo s >side.txt && git add side.txt && git commit -qm "side: unrelated" && git checkout -q master
+cd "$T" && rm -rf "$T/ws" && git clone -q --depth=2 "file://$T/forgejo" "$T/ws" && cd "$T/ws" || exit 1
+git rev-parse HEAD >.run_sha
+cd "$T/forgejo" && git merge -q --no-ff side -m "merge side" && cd "$T/ws" || exit 1
+eq "newer: an old commit reached through a merged branch is not newer (1)" "1" "$(stage_newer s2 >/dev/null 2>&1; echo $?)"
+cd "$T/forgejo" && echo d >stacks/s2/main.tf && git commit -qam "s2: newer" && cd "$T/ws" || exit 1
+eq "newer: a shallow run still sees a real newer change (0)" "0" "$(stage_newer s2 >/dev/null 2>&1; echo $?)"
+
 # --- audit -------------------------------------------------------------------
 reset_ws
 SLACKED=""

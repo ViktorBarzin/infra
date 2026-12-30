@@ -118,14 +118,20 @@ pending_commits() {
   done
 }
 
-# Terragrunt stacks a commit changes. verify.sh is read by the verify runner,
-# not by Terraform, so a commit touching only that file applies nothing.
-# A file under modules/ maps to the stacks whose HCL references that module
-# root, the same fan-out .woodpecker/default.yml applies, so a shared-module
-# bump is verified (and reverted) in every stack it re-applies.
+# Terragrunt stacks a commit changes.
 commit_stacks() {
+  git diff-tree --no-commit-id --name-only -r "$1" | files_stacks
+}
+
+# Terragrunt stacks that the changed files on stdin (repo paths) apply.
+# verify.sh is read by the verify runner, not by Terraform, so a change to
+# only that file applies nothing. A file under modules/ maps to the stacks
+# whose HCL references that module root, the same fan-out
+# .woodpecker/default.yml applies, so a shared-module bump is verified (and
+# reverted) in every stack it re-applies.
+files_stacks() {
   local files mroot
-  files=$(git diff-tree --no-commit-id --name-only -r "$1")
+  files=$(cat)
   {
     grep '^stacks/' <<<"$files" | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2
     for mroot in $(grep '^modules/' <<<"$files" |

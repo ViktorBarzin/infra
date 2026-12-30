@@ -26,8 +26,8 @@
 #                     keeps failing is reported once, not every hour; writes
 #                     .notified, which tells notify-failure not to post again
 #   ci-run metrics    pending stacks to the Pushgateway (job infra-ci-pending)
-#   ci-run newer S    before each apply: exit 0 (skip S) when Forgejo master
-#                     changed S after this run checked out .run_sha. A push
+#   ci-run newer S    before each apply: exit 0 (skip S) when S's files on
+#                     Forgejo master differ from those at .run_sha. A push
 #                     no longer cancels a running pipeline, so without this a
 #                     run could apply an older tree over a newer change that
 #                     someone pushed and applied by hand; the next run applies
@@ -158,7 +158,7 @@ stage_metrics() {
 }
 
 stage_newer() { # stack
-  local stack=${1:?stack} c
+  local stack=${1:?stack} run
   if stage_owned | grep -qx "$stack"; then
     return 1
   fi
@@ -166,12 +166,15 @@ stage_newer() { # stack
     log "WARN: cannot fetch master to look for newer changes to $stack; applying it from this run's tree"
     return 1
   fi
-  for c in $(git rev-list "$(cat .run_sha)..FETCH_HEAD"); do
-    if commit_stacks "$c" | grep -qx "$stack"; then
-      log "$stack: master changed it after this run began ($(git log -1 --format='%h %s' "$c")); the next run applies it from the newer tree"
-      return 0
-    fi
-  done
+  # Compare the two trees, not the history between them: the clone is
+  # shallow, so run..master also lists commits older than the run that a
+  # merged branch reaches past the shallow boundary. Run #9316 (2026-12-30)
+  # skipped 17 stacks over such commits and moved the marker past them.
+  run=$(cat .run_sha)
+  if git diff --name-only "$run" FETCH_HEAD | files_stacks | grep -qx "$stack"; then
+    log "$stack: master changed it after this run began (master $(git log -1 --format='%h %s' FETCH_HEAD) differs from this run's ${run:0:9}); the next run applies it from the newer tree"
+    return 0
+  fi
   return 1
 }
 
