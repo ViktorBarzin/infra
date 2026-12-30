@@ -167,7 +167,8 @@ groups:
         annotations:
           summary: "No HAProxy mail connections written to netsec.haproxy for 1h"
       - alert: NetsecTechnitiumStale
-        # netsec-technitium (stacks/netsec) copies Technitium's Postgres query
+        # netsec-technitium (stacks/netsec, a Loop task in the netsec-agh pod;
+        # a failed run also raises LoopTaskFailing) copies Technitium's Postgres query
         # log every 6 hours (every 15 minutes until 2026-12-27) and pushes the
         # newest copied row's time. Technitium logs thousands of lookups an
         # hour, so 13 hours without a newer row (two missed runs) means the
