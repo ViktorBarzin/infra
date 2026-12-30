@@ -43,8 +43,10 @@ function Start-Servers {
 }
 
 function Stop-Servers {
+    # Stopping a task ends its conhost but leaves t3.exe running. The task starts t3.exe through
+    # the current junction, so its Path is under current\, not versions\.
     foreach ($a in $Accounts) { Stop-ScheduledTask -TaskPath '\t3-windows\' -TaskName $a.task -ErrorAction SilentlyContinue }
-    Get-Process t3 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Versions\*" } | Stop-Process -Force
+    Get-Process t3 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Root\*" } | Stop-Process -Force
     Start-Sleep -Seconds 2
 }
 
