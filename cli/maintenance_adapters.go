@@ -81,11 +81,13 @@ func mtKubectlError(argv []string, err error, stderr string) error {
 }
 
 // mtKubectl is mtKube over the kubectl binary and the ambient kubeconfig.
+// api lists through the same run.
 type mtKubectl struct {
 	run func(ctx context.Context, argv []string, stdin io.Reader, stdout io.Writer) error
+	api *kubeAPI
 }
 
-func newMtKubectl() mtKube { return mtKubectl{run: mtRunKubectl} }
+func newMtKubectl() mtKube { return mtKubectl{run: mtRunKubectl, api: kubeLive} }
 
 func mtRunKubectl(ctx context.Context, argv []string, stdin io.Reader, stdout io.Writer) error {
 	cmd := exec.CommandContext(ctx, "kubectl", argv...)
@@ -112,11 +114,7 @@ func (k mtKubectl) Get(ctx context.Context, ns, resource, name string) ([]byte, 
 // List lists in one namespace, or everywhere when ns is "", through the
 // raw API path (kube_list.go).
 func (k mtKubectl) List(ctx context.Context, ns, resource, selector string) ([]byte, error) {
-	argv, err := kubeListArgv(ns, resource, selector, "")
-	if err != nil {
-		return nil, err
-	}
-	return k.capture(ctx, argv, nil)
+	return k.api.list(ctx, ns, resource, selector, "")
 }
 
 func (k mtKubectl) Exec(ctx context.Context, ns, pod, container string, argv []string, stdin io.Reader, stdout io.Writer) error {

@@ -458,7 +458,7 @@ func rsQuietRealEnv(out io.Writer) (rsQuietEnv, error) {
 		return rsQuietEnv{}, err
 	}
 	return rsQuietEnv{
-		Silence: rsAMSilencer{k: mtKubectl{run: mtRunKubectl}},
+		Silence: rsAMSilencer{k: mtKubectl{run: mtRunKubectl, api: kubeLive}},
 		Hetrix:  newRsHetrixClient(),
 		Uplink:  rsPiUplink{Target: rsPiTarget},
 		Now:     time.Now,

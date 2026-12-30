@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"sync"
@@ -15,43 +18,98 @@ import (
 // which `kubectl -o json` fills in. A parser that needs an item's kind gets
 // it from which resource it listed.
 
-// kubeListPaths maps each resource name the CLI lists to its API group
-// version path. Raw paths skip kubectl's discovery, so the version is
-// fixed here; a CRD that changes its served version needs its row changed.
-var kubeListPaths = map[string]string{
-	"namespaces":                          "/api/v1",
-	"nodes":                               "/api/v1",
-	"pods":                                "/api/v1",
-	"services":                            "/api/v1",
-	"secrets":                             "/api/v1",
-	"configmaps":                          "/api/v1",
-	"persistentvolumes":                   "/api/v1",
-	"persistentvolumeclaims":              "/api/v1",
-	"deployments":                         "/apis/apps/v1",
-	"statefulsets":                        "/apis/apps/v1",
-	"replicasets":                         "/apis/apps/v1",
-	"jobs":                                "/apis/batch/v1",
-	"cronjobs":                            "/apis/batch/v1",
-	"ingresses":                           "/apis/networking.k8s.io/v1",
-	"poddisruptionbudgets":                "/apis/policy/v1",
-	"priorityclasses":                     "/apis/scheduling.k8s.io/v1",
-	"clusters.postgresql.cnpg.io":         "/apis/postgresql.cnpg.io/v1",
-	"ippools.crd.projectcalico.org":       "/apis/crd.projectcalico.org/v1",
-	"ingressroutes.traefik.io":            "/apis/traefik.io/v1alpha1",
-	"middlewares.traefik.io":              "/apis/traefik.io/v1alpha1",
-	"externalsecrets.external-secrets.io": "/apis/external-secrets.io/v1",
+// kubeBuiltinPaths maps each built-in resource the CLI lists to its GA
+// group version. Kubernetes keeps a GA v1 for the life of the major version.
+var kubeBuiltinPaths = map[string]string{
+	"namespaces":             "/api/v1",
+	"nodes":                  "/api/v1",
+	"pods":                   "/api/v1",
+	"services":               "/api/v1",
+	"secrets":                "/api/v1",
+	"configmaps":             "/api/v1",
+	"persistentvolumes":      "/api/v1",
+	"persistentvolumeclaims": "/api/v1",
+	"deployments":            "/apis/apps/v1",
+	"statefulsets":           "/apis/apps/v1",
+	"replicasets":            "/apis/apps/v1",
+	"jobs":                   "/apis/batch/v1",
+	"cronjobs":               "/apis/batch/v1",
+	"ingresses":              "/apis/networking.k8s.io/v1",
+	"poddisruptionbudgets":   "/apis/policy/v1",
+	"priorityclasses":        "/apis/scheduling.k8s.io/v1",
 }
 
-// kubeListPath builds the raw API path that lists resource in ns, or in
-// every namespace when ns is "". resource is the plural name, with its
-// group for a CRD (ippools.crd.projectcalico.org), as kubeListPaths keys it.
-func kubeListPath(ns, resource, labelSelector, fieldSelector string) (string, error) {
-	gv, ok := kubeListPaths[resource]
-	if !ok {
-		return "", fmt.Errorf("kubeListPath: no API path for %q; add it to kubeListPaths", resource)
+// kubeAPI resolves list paths and runs the lists. A CRD resource, named
+// "<plural>.<group>" (middlewares.traefik.io), lists at its group's
+// preferred version, the one `kubectl get` uses. It comes from one `/apis`
+// discovery read per kubeAPI, made the first time a CRD is listed, so an
+// add-on upgrade that moves its served version needs no change here.
+type kubeAPI struct {
+	run func(ctx context.Context, argv []string, stdin io.Reader, stdout io.Writer) error
+
+	mu     sync.Mutex
+	groups map[string]string // group -> preferred group/version
+}
+
+// kubeLive is the kubeAPI over the kubectl binary and the ambient kubeconfig.
+var kubeLive = &kubeAPI{run: mtRunKubectl}
+
+func (a *kubeAPI) get(ctx context.Context, path string) ([]byte, error) {
+	var out bytes.Buffer
+	if err := a.run(ctx, []string{"get", "--raw", path}, nil, &out); err != nil {
+		return nil, err
 	}
-	plural, _, _ := strings.Cut(resource, ".")
-	p := gv
+	return out.Bytes(), nil
+}
+
+// groupVersion is the preferred "<group>/<version>" of an API group.
+func (a *kubeAPI) groupVersion(ctx context.Context, group string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.groups == nil {
+		raw, err := a.get(ctx, "/apis")
+		if err != nil {
+			return "", fmt.Errorf("API discovery: %w", err)
+		}
+		var l struct {
+			Groups []struct {
+				Name             string `json:"name"`
+				PreferredVersion struct {
+					GroupVersion string `json:"groupVersion"`
+				} `json:"preferredVersion"`
+			} `json:"groups"`
+		}
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return "", fmt.Errorf("API discovery: %w", err)
+		}
+		a.groups = map[string]string{}
+		for _, g := range l.Groups {
+			a.groups[g.Name] = g.PreferredVersion.GroupVersion
+		}
+	}
+	gv, ok := a.groups[group]
+	if !ok {
+		return "", fmt.Errorf("API group %s is not served: %w", group, errMtNotFound)
+	}
+	return gv, nil
+}
+
+// listPath builds the raw API path that lists resource in ns, or in every
+// namespace when ns is "".
+func (a *kubeAPI) listPath(ctx context.Context, ns, resource, labelSelector, fieldSelector string) (string, error) {
+	plural, group, isCRD := strings.Cut(resource, ".")
+	p, ok := kubeBuiltinPaths[resource]
+	switch {
+	case ok:
+	case isCRD:
+		gv, err := a.groupVersion(ctx, group)
+		if err != nil {
+			return "", err
+		}
+		p = "/apis/" + gv
+	default:
+		return "", fmt.Errorf("no API path for %q: name a CRD as <plural>.<group>, or add a built-in to kubeBuiltinPaths", resource)
+	}
 	if ns != "" {
 		p += "/namespaces/" + url.PathEscape(ns)
 	}
@@ -69,27 +127,19 @@ func kubeListPath(ns, resource, labelSelector, fieldSelector string) (string, er
 	return p, nil
 }
 
-// kubeListArgv is the kubectl argv for kubeListPath.
-func kubeListArgv(ns, resource, labelSelector, fieldSelector string) ([]string, error) {
-	p, err := kubeListPath(ns, resource, labelSelector, fieldSelector)
+// list lists resource as JSON through the API's raw path. A missing
+// resource type is errMtNotFound, as with mtRunKubectl.
+func (a *kubeAPI) list(ctx context.Context, ns, resource, labelSelector, fieldSelector string) ([]byte, error) {
+	p, err := a.listPath(ctx, ns, resource, labelSelector, fieldSelector)
 	if err != nil {
 		return nil, err
 	}
-	return []string{"get", "--raw", p}, nil
+	return a.get(ctx, p)
 }
 
-// kubeList lists resource as JSON through the API's raw path. A missing
-// resource type is errMtNotFound, as with mtRunKubectl.
+// kubeList lists through kubeLive.
 func kubeList(ctx context.Context, ns, resource, labelSelector, fieldSelector string) ([]byte, error) {
-	argv, err := kubeListArgv(ns, resource, labelSelector, fieldSelector)
-	if err != nil {
-		return nil, err
-	}
-	var out strings.Builder
-	if err := mtRunKubectl(ctx, argv, nil, &out); err != nil {
-		return nil, err
-	}
-	return []byte(out.String()), nil
+	return kubeLive.list(ctx, ns, resource, labelSelector, fieldSelector)
 }
 
 // kubeParallel runs fs at once, each with a context that ends when the
