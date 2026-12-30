@@ -588,7 +588,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Email round-trip probe failing. Check MX DNS, Postfix, Mailgun API, and IMAP."
+          summary: "Email round-trip probe failing. Check MX DNS, Postfix, the Brevo API and IMAP: kubectl -n mailserver logs deploy/mailserver -c loop"
       - alert: EmailRoundtripStale
         expr: (time() - email_roundtrip_last_success_timestamp{job="email-roundtrip-monitor"}) > 7200
         for: 20m
@@ -602,7 +602,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Email round-trip monitor never reported - check CronJob in mailserver namespace"
+          summary: "Email round-trip probe never reported - check the email-roundtrip task of the mailserver Loop (kubectl -n mailserver logs deploy/mailserver -c loop)"
       - alert: ShareLinkGeoStale
         # Daily job; >49h without success = two missed runs. Counters
         # (Loki recording rules) are unaffected — only the geo/unique-IP

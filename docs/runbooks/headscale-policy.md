@@ -255,7 +255,7 @@ first 22 characters.
 
 ## Restored or new database
 
-- **Restore from backup** (`headscale-backup` CronJob): the restored database
+- **Restore from backup** (the headscale-backup task of the pod's Loop, `db.sqlite.bak` on NFS `/srv/nfs/headscale`): the restored database
   holds a policy, so the seed does nothing. Within a minute the registry
   replaces it with base plus roles. If roles or links changed after the
   backup, the restored policy matches neither what the registry wants nor

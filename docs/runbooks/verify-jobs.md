@@ -28,7 +28,7 @@ Any other stack without a `verify.sh` gets the floor alone, on the namespaces `s
 
 The runner needs a kubeconfig that can create ConfigMaps and Jobs in the `verify` namespace: an admin kubeconfig on the devvm, or `KUBECONFIG=$PWD/config` inside the Woodpecker apply step (the `woodpecker/default` ServiceAccount is cluster-admin). It uses the current kubectl context, so check `kubectl config current-context` first on a machine with several.
 
-`--since <epoch>` sets the time from which a firing alert counts as new. The rails pass the time taken before `terragrunt apply`; by hand it defaults to the moment the runner starts. A full run takes the alert window (600 s) plus the checks. Measured on 2026-10-10: about 10 minutes for most stacks, 13 for `immich` (backup), 15 to 19 for `nfs-csi` and `proxmox-csi` (smoke tests), 28 for `dbaas` (PostgreSQL and MySQL backups run together, 16 minutes), and up to an hour for `descheduler` when it has to wait for the next scheduled run.
+`--since <epoch>` sets the time from which a firing alert counts as new. The rails pass the time taken before `terragrunt apply`; by hand it defaults to the moment the runner starts. A full run takes the alert window (600 s) plus the checks. Measured on 2026-10-10: about 10 minutes for most stacks, 13 for `immich` (backup), 15 to 19 for `nfs-csi` and `proxmox-csi` (smoke tests), and 28 for `dbaas` (PostgreSQL and MySQL backups run together, 16 minutes).
 
 ## What a run does
 
@@ -136,7 +136,7 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | crowdsec | chart | LAPI, AppSec, agents, firewall bouncers converged; scrape targets up; CAPI decisions over 10k; Traefik bouncers polling; parsers and AppSec processing; WAF returns 403 to an XSS probe on a CRS host |
 | dawarich | app | full only: `ingestion-freshness-monitor` Job (hourly) completes (its postgres image runs nowhere else) and its push reaches Prometheus |
 | dbaas | db | pg-cluster healthy; exporters up; as `verify_probe`: scratch table on the primary, replicas replay its LSN (lag 0), row read back on a replica, PostGIS distance on `dawarich`, pgvector distance on `claude_memory`; MySQL converged, `mysql_up`, scratch table write/read/drop; apps on pg-cluster and on MySQL healthy; full only: `postgresql-backup` and `mysql-backup` Jobs |
-| descheduler | chart | CronJob succeeded within 90 min; a run completed on the current image (full runs wait for the next :55 run when the newest one predates `--since`); its log has the eviction summary and no policy or RBAC errors |
+| descheduler | chart | the Deployment's pod logged a pass's eviction summary (it runs one pass at start, then hourly) and no policy or RBAC errors |
 | external-secrets | chart | controller, webhook, cert-controller converged; both ClusterSecretStores Ready; every ExternalSecret Ready; a 2-minute ExternalSecret refreshed from Vault within 5 min; webhook admits a valid ExternalSecret (dry run); no provider errors |
 | headscale | app | full only: `tailscale-subnet-router-probe` Job completes (its tailscale and curl images run nowhere else), its push reaches Prometheus, the subnet router reads up |
 | homepage | chart | healthcheck `up`; service list renders (5+ groups, 50+ services); Kubernetes widget reads the cluster |

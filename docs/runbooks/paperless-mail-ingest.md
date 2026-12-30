@@ -200,7 +200,7 @@ The map lives in **two places by design** — keep them in sync:
   actually-observed junk filenames — do NOT flip back to attachments-only.
 - **No dedicated alerting** (deliberate, 2026-07-03): mail-task errors surface
   in paperless logs; the mailserver inbound path is covered by
-  `email-roundtrip-monitor`. Revisit if forwards start silently failing.
+  the mailserver Loop's `email-roundtrip` task. Revisit if forwards start silently failing.
 - **Workflows:** the global `payslip-webhook` + `claude-mcp-readers
   auto-permission` workflows fire for mail-ingested docs like any other
   consumption source (verified pre-build; payslip receiver does its own
