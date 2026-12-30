@@ -79,7 +79,7 @@ Since v0.53 (the fleet manager's verbs, which its worker runs and an admin can r
 
 ## Land checks (2026-12-27)
 
-`homelab work land` runs a repo's `.land-always` checks on every land, before `--verify-cmd` and despite `--no-verify`, one command per line; the first that fails stops the land. A `.land-verify` file instead replaces `--verify-cmd`. infra's `.land-always` runs `scripts/check-state-secrets.py` (ADR-0046). Details: `cli/README.md`.
+`homelab work land --json` prints one result line (`outcome`: landed, conflict, verify-failed, ci-failed, ci-pending, not-landed) and its exit code names the outcome (0, 3, 4, 5, 6, 1), so a Workflow lands through a small agent and spawns a fixer only on a conflict or a failed check (the `land` saved workflow). `homelab work land` runs a repo's `.land-always` checks on every land, before `--verify-cmd` and despite `--no-verify`, one command per line; the first that fails stops the land. A `.land-verify` file instead replaces `--verify-cmd`. infra's `.land-always` runs `scripts/check-state-secrets.py` (ADR-0046). Details: `cli/README.md`.
 
 ## Node drains and hand applies (v0.85, 2026-12-27)
 

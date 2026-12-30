@@ -19,6 +19,10 @@ const defaultCIAppearGrace = 10 * time.Minute
 // master either way and there is no red build to act on.
 var errNoCIPipeline = errors.New("no Woodpecker pipeline was created for this commit")
 
+// errCIStillRunning means the --timeout ran out while the pipeline still ran:
+// no verdict yet, which `work land` reports apart from a red build.
+var errCIStillRunning = errors.New("CI still running")
+
 type ciWaitDecision int
 
 const (

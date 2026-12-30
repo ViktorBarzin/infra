@@ -295,6 +295,7 @@ func capabilities() []capability {
 				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
 				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
 				"        In infra the hourly Scheduled run applies it; `work land --now` starts a Run now and waits for the apply.",
+				"In a Workflow, land with workflow('land', ...): a small agent runs `work land --json`, a fixer only on conflict or a failed check.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",
 				"        pytest, a Makefile test target, a package.json test script); otherwise pass --verify-cmd.",
 			},

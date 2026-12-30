@@ -31,7 +31,7 @@ func main() {
 	if handled, err := dispatchTop(os.Args[1:]); handled {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "homelab: "+err.Error())
-			os.Exit(1)
+			os.Exit(exitCodeOf(err))
 		}
 		return
 	}
