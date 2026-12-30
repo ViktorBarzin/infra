@@ -119,7 +119,7 @@ func landCIOutcome(err error) (note string, fatal error) {
 	if err == nil {
 		return "", nil
 	}
-	if errors.Is(err, errNoCIPipeline) {
+	if errors.Is(err, errNoCIPipeline) || errors.Is(err, errWPNoRepo) {
 		return fmt.Sprintf("homelab: landed. %s — nothing to watch here, check the repo's own build if it has one.", err), nil
 	}
 	return "", fmt.Errorf("landed, but CI did not go green: %w", err)

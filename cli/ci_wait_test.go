@@ -125,6 +125,14 @@ func TestLandCIOutcome(t *testing.T) {
 		t.Errorf("a missing pipeline should be reported as a note, got %q", note)
 	}
 
+	// A repo Woodpecker does not know (one that builds only on GitHub Actions,
+	// or has no CI) has nothing to watch either. Reporting it as a red build sent
+	// a pool's land to a fixer with nothing to fix.
+	unknown := fmt.Errorf("%w: woodpecker has no repo viktor/x (lookup -> 404)", errWPNoRepo)
+	if note, fatal = landCIOutcome(unknown); fatal != nil || !strings.Contains(note, "woodpecker has no repo") {
+		t.Errorf("a repo Woodpecker does not know is a note, not a failed land: note=%q fatal=%v", note, fatal)
+	}
+
 	red := errors.New("pipeline #12 failure (woodpecker repo, see UI/DB for the failing step)")
 	if _, fatal = landCIOutcome(red); fatal == nil {
 		t.Error("a red pipeline must still fail the land")
