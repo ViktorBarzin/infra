@@ -1,4 +1,4 @@
-"""One run of the internal-view-sync CronJob (ADR-0047).
+"""One run of the internal-view-sync Loop task (ADR-0047, stacks/technitium loop.tf).
 
 octoDNS reads the Public view from Cloudflare, the InternalView processor maps
 it, and octoDNS writes the difference to the Technitium primary over RFC 2136.

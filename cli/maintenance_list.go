@@ -8,7 +8,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -36,17 +35,17 @@ func parseMtList(raw []byte) (mtList, error) {
 }
 
 var (
-	mtListHost  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
-	mtListLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
+	mtListHost  = lazyRegexp(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	mtListLabel = lazyRegexp(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 )
 
 // mtValidAbsentName says whether n is a lowercase host, a "<svc>.<ns>"
 // name, "ns:<namespace>" or an IP address.
 func mtValidAbsentName(n string) bool {
 	if ns, ok := strings.CutPrefix(n, "ns:"); ok {
-		return mtListLabel.MatchString(ns)
+		return mtListLabel().MatchString(ns)
 	}
-	return net.ParseIP(n) != nil || mtListHost.MatchString(n)
+	return net.ParseIP(n) != nil || mtListHost().MatchString(n)
 }
 
 func (l mtList) validate() error {
@@ -90,7 +89,7 @@ func (l mtList) validate() error {
 			errs = append(errs, fmt.Errorf("%s: domains is empty; it needs at least one", where))
 		}
 		for _, d := range tn.Domains {
-			if !mtListHost.MatchString(d) {
+			if !mtListHost().MatchString(d) {
 				errs = append(errs, fmt.Errorf("%s: domain %q is not a lowercase host", where, d))
 			}
 		}
@@ -129,7 +128,7 @@ func (l mtList) validate() error {
 	}
 	checkNames("absent.shared", l.Absent.Shared)
 	for _, ns := range sortedKeys(l.Absent.Namespaces) {
-		if !mtListLabel.MatchString(ns) {
+		if !mtListLabel().MatchString(ns) {
 			errs = append(errs, fmt.Errorf("absent.namespaces: %q is not a namespace name", ns))
 		}
 		checkNames("absent.namespaces."+ns, l.Absent.Namespaces[ns])
@@ -181,7 +180,7 @@ func mtInfraRoots(cwd, home string) []string {
 	return roots
 }
 
-var mtTfvarsLine = regexp.MustCompile(`^\s*([A-Za-z0-9_]+)\s*=\s*"([^"]*)"\s*$`)
+var mtTfvarsLine = lazyRegexp(`^\s*([A-Za-z0-9_]+)\s*=\s*"([^"]*)"\s*$`)
 
 // mtTfvarsString reads one quoted string variable from a tfvars file. A
 // missing file, a git-crypt locked file or a missing name gives "".
@@ -192,7 +191,7 @@ func mtTfvarsString(path, name string) string {
 	}
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	for sc.Scan() {
-		if m := mtTfvarsLine.FindStringSubmatch(sc.Text()); m != nil && m[1] == name {
+		if m := mtTfvarsLine().FindStringSubmatch(sc.Text()); m != nil && m[1] == name {
 			return m[2]
 		}
 	}

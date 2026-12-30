@@ -2779,8 +2779,8 @@
     # under infra/scripts/ but installed by no task, and these 6 with no copy
     # in any repository or package at all. That last set is exactly the gap the
     # weekly vzdump image backup was covering, and retiring it is what lets
-    # that backup go: the restore path is this playbook plus devvm-home-backup,
-    # and neither can restore what it does not know about.
+    # that backup go: the restore path is this playbook, which cannot restore
+    # what it does not know about.
     #
     # Measured before retiring. agent-conductor: under 5 MiB resident, 15 MB on
     # disk, binaries dated 2026-07-16 (its source was not in ~/code then).
@@ -2897,6 +2897,26 @@
         name: openipmi.service
         masked: true
         state: stopped
+      tags: vm-hardware
+
+    # Package timers that read hardware a VM does not have, off since
+    # 2026-12-30 (docs/plans/2026-12-30-periodic-work-consolidation.md).
+    # prometheus-node-exporter-collectors ships the smartmon and nvme
+    # collectors on 15-minute timers; on this VM they see only virtual disks,
+    # wrote no smartmon_* or nvme_* series Prometheus kept, and the host's
+    # disk-smart-status (playbooks/pve-host.yml) covers the real drives.
+    # fwupd-refresh fetches firmware metadata hourly for hardware the
+    # hypervisor owns. The units live in /usr/lib/systemd/system, so a mask
+    # in /etc/systemd/system takes precedence and survives package upgrades.
+    - name: No disk SMART or firmware refresh timers on a VM
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        masked: true
+        state: stopped
+      loop:
+        - prometheus-node-exporter-smartmon.timer
+        - prometheus-node-exporter-nvme.timer
+        - fwupd-refresh.timer
       tags: vm-hardware
 
     # Claude Code leaves one scratch directory per session under /var/tmp
@@ -3872,6 +3892,15 @@
         key_options: 'command="/usr/bin/rrsync -ro /var/backups/t3-state",restrict'
         state: present
       tags: [t3-snapshot]
+
+    # devvm-home-backup pulled /home over this key until it was retired on
+    # 2026-11-12; pve-host.yml (tag retired-units) deleted the host's half on
+    # 2026-12-30. A public key, so it is written here and not read from Vault.
+    - name: Drop the retired devvm-home-backup pull key
+      ansible.posix.authorized_key:
+        user: root
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHwjy4baKlde2tL1LORVn03+fwv1NWAXk2BVDlaoNDlu pve-devvm-home-backup"
+        state: absent
 
     # One hub per person (2026-11-08, docs/architecture/chrome-service.md "One hub
     # per person"): each person signs in once and every browser their agents use

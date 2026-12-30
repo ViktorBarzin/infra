@@ -9,7 +9,7 @@
 //   → kube-proxy → mailserver pod alt listeners (2525/4465/5587/10993)
 //   → Postfix/Dovecot parse PROXY v2 → real client IP recovered.
 //
-// Internal clients (Roundcube, email-roundtrip-monitor CronJob) continue
+// Internal clients (Roundcube, mailserver Loop email-roundtrip task) continue
 // using the existing mailserver ClusterIP Service on the stock ports
 // (25/465/587/993) which hit container stock listeners WITHOUT PROXY.
 // No change to internal traffic paths.

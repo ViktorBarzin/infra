@@ -1,7 +1,7 @@
 package main
 
 // The boot report's Forgejo issues (issue.*). Each heal, "needs a human" and
-// app check result waits in boot-issues.json on the NAS until Forgejo, which
+// app check result waits in boot-issues.json on the watchdog host until Forgejo, which
 // runs in the cluster, answers. The same file maps each failure key to its
 // issue, so a repeat comments on the open issue.
 
@@ -73,7 +73,7 @@ func loadIssueQueue(store quietStore) *issueQueue {
 }
 
 // saveIssueQueue writes the queue to disk only when it changed, so the empty
-// queue of a routine run leaves the NAS disks asleep (quiet_store.go).
+// queue of a routine run writes nothing to disk (quiet_store.go).
 func saveIssueQueue(store quietStore, q *issueQueue) {
 	b, err := json.MarshalIndent(q, "", "  ")
 	if err != nil {
@@ -182,7 +182,7 @@ func (b *bootRunner) fileOne(q *issueQueue, it *issueItem) error {
 func renderIssueBody(it issueItem, lifecycle string) string {
 	var s strings.Builder
 	at := func(t int64) string { return time.Unix(t, 0).Local().Format("2006-01-02 15:04 MST") }
-	fmt.Fprintf(&s, "The NAS boot watchdog (`scripts/server_safe_poweroff`, specs/008-host-boot) at %s:\n\n> %s\n\n", at(it.At), it.Text)
+	fmt.Fprintf(&s, "The boot watchdog (`scripts/server_safe_poweroff`, specs/008-host-boot) at %s:\n\n> %s\n\n", at(it.At), it.Text)
 	if it.Drill {
 		s.WriteString("This is a **drill**. The watchdog closes this issue once filed, and it carries no `broken` label, so no fixer runs.\n\n")
 	}

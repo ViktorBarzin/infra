@@ -46,13 +46,16 @@ resource "null_resource" "technitium_readiness_gate" {
   # initial_delay_seconds unset, the provider filled in 0 only during the
   # apply, so the hash differed from the plan and OpenTofu stopped with
   # "Provider produced inconsistent final plan".
+  #
+  # For the primary it is the whole pod spec: the pod also runs the Loop
+  # (loop.tf), and a Loop change rolls the DNS server with it.
   triggers = {
     corefile = sha256(kubernetes_config_map.coredns.data["Corefile"])
   }
 
   lifecycle {
     replace_triggered_by = [
-      kubernetes_deployment.technitium.spec[0].template[0].spec[0].container[0],
+      kubernetes_deployment.technitium.spec[0].template[0].spec[0],
       kubernetes_deployment.technitium_secondary.spec[0].template[0].spec[0].container[0],
       kubernetes_deployment.technitium_tertiary.spec[0].template[0].spec[0].container[0],
     ]
@@ -90,7 +93,7 @@ resource "null_resource" "technitium_readiness_gate" {
         echo "-> dig @127.0.0.1 idrac.viktorbarzin.lan on $POD"
         ANSWER=""
         for TRY in 1 2 3 4 5 6; do
-          ANSWER=$(kubectl -n $NS exec "$POD" -- dig +short +time=5 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan A 2>&1 || true)
+          ANSWER=$(kubectl -n $NS exec "$POD" -c technitium -- dig +short +time=5 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan A 2>&1 || true)
           if echo "$ANSWER" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
             break
           fi

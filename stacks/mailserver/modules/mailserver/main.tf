@@ -678,6 +678,18 @@ resource "kubernetes_deployment" "mailserver" {
       }
       spec {
         priority_class_name = var.restart_group.class
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         container {
           name              = "docker-mailserver"
           image             = "mailserver/docker-mailserver:18.1.2"
@@ -988,6 +1000,54 @@ resource "kubernetes_deployment" "mailserver" {
             period_seconds        = 30
           }
         }
+        # The Loop: email-roundtrip and spam-retention (see module "loop").
+        container {
+          name = module.loop.container_name
+          # job-runtime (images/job-runtime): python3 and requests baked in.
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
+          command = module.loop.command
+          # vmail, the owner of the Maildir files spam-retention deletes.
+          security_context {
+            run_as_user                = 5000
+            run_as_group               = 5000
+            allow_privilege_escalation = false
+          }
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "loop-scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "probe-secrets"
+            mount_path = "/secrets/probe"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "data"
+            mount_path = "/var/mail"
+            sub_path   = "data"
+          }
+          # The two jobs' 64Mi and 32Mi never run at once (:53 and :17;
+          # a round trip takes at most about 6 min), +16Mi for supercronic.
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "80Mi"
+            }
+            limits = {
+              memory = "144Mi"
+            }
+          }
+        }
 
 
         volume {
@@ -1051,6 +1111,22 @@ resource "kubernetes_deployment" "mailserver" {
             size_limit = "64Mi"
           }
         }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "loop-scripts"
+          config_map {
+            name = kubernetes_config_map.loop_scripts.metadata[0].name
+          }
+        }
+        volume {
+          name = "probe-secrets"
+          secret {
+            secret_name = kubernetes_manifest.email_roundtrip_monitor_secrets.manifest.spec.target.name
+          }
+        }
         dns_config {
           option {
             name  = "ndots"
@@ -1076,7 +1152,7 @@ resource "kubernetes_service" "mailserver" {
   # ETP: Local) to ClusterIP on 2026-04-19. External mail now enters via
   # pfSense HAProxy → kubernetes_service.mailserver_proxy NodePort → alt
   # PROXY-speaking listeners. This Service exists only for intra-cluster
-  # clients (Roundcube pod, email-roundtrip-monitor CronJob) that talk to
+  # clients (Roundcube pod, the mailserver Loop's email-roundtrip task) that talk to
   # `mailserver.mailserver.svc.cluster.local:{25,465,587,993}` on the
   # stock (PROXY-free) container listeners.
   metadata {
@@ -1284,20 +1360,70 @@ resource "kubernetes_service" "mailserver_proxy" {
 }
 
 # =============================================================================
-# E2E Email Roundtrip Monitor
-# Sends test email via Brevo API, verifies delivery via IMAP, pushes metrics
+# Mailserver Loop (ADR-0069, docs/agents/loops.md): two periodic tasks run on
+# supercronic in the `loop` container of the mailserver pod, so no pod starts
+# per run. The scripts live in extra/loop/ and are mounted from a ConfigMap
+# without subPath, so a script change needs no pod restart; a schedule change
+# rolls the pod.
+#
+# email-roundtrip (hourly at :53; was */20 before 2026-12-27, Viktor, R730
+# disk-operations plan): sends a probe via Brevo to smoke-test@ (catch-all ->
+# spam@), finds it over IMAP through the mailserver Service, pushes
+# email_roundtrip_* to the Pushgateway under job="email-roundtrip-monitor"
+# (EmailRoundtrip* alerts) and pings Uptime Kuma's push monitor "Email
+# Roundtrip E2E", which expects a push every 2 h (stacks/uptime-kuma).
+#
+# spam-retention (every 4 h at :17, code-oy4): the @viktorbarzin.me catch-all
+# routes to spam@viktorbarzin.me. Unbounded growth (~43 MiB baseline on
+# 2026-04-18, 519 messages, top sender tldrnewsletter.com = 138 msgs /
+# 8.2 MiB) makes it painful to triage. Profile (2026-04-18):
+#   - 502/519 messages older than 14 days (97 %)
+#   - 342/519 carry List-Unsubscribe:     (66 %)
+#   -  21/519 carry Precedence: bulk      ( 4 %)
+#   - 177/519 carry neither marker (= human-ish, 34 %)
+# Strategy (user-signed-off 2026-04-18, do NOT blind-age-expunge):
+#   - Messages older than 14 days carrying List-Unsubscribe OR
+#     Precedence: bulk|list|junk OR Auto-Submitted: auto-* -> DELETE
+#   - Messages older than 90 days with no automated-sender marker
+#     -> DELETE (long-tail human forwards)
+#   - Everything else -> KEEP
+# The Maildir is on the pod's RWO volume, which the Loop container mounts
+# itself, so the task needs no kubectl exec and no RBAC.
 # =============================================================================
-# ExternalSecret syncing the probe's Vault inputs into a K8s Secret, so
-# `kubectl describe cronjob email-roundtrip-monitor` no longer leaks the
-# Brevo API key and IMAP password via `env[].value`. The two upstream Vault
-# entries both wrap the effective secret:
+module "loop" {
+  source = "../../../../modules/kubernetes/loop"
+  tasks = {
+    email-roundtrip = {
+      schedule = "53 * * * *"
+      command  = "python3 -u /scripts/email_roundtrip.py"
+    }
+    spam-retention = {
+      schedule = "17 */4 * * *"
+      command  = "python3 -u /scripts/spam_retention.py"
+    }
+  }
+}
+
+resource "kubernetes_config_map" "loop_scripts" {
+  metadata {
+    name      = "mailserver-loop-scripts"
+    namespace = kubernetes_namespace.mailserver.metadata[0].name
+  }
+  data = {
+    "email_roundtrip.py" = file("${path.module}/extra/loop/email_roundtrip.py")
+    "spam_retention.py"  = file("${path.module}/extra/loop/spam_retention.py")
+  }
+}
+
+# ExternalSecret syncing the probe's Vault inputs into a K8s Secret, so no
+# pod spec carries the Brevo API key or the IMAP password. The two upstream
+# Vault entries both wrap the effective secret:
 #   - secret/viktor  → brevo_api_key     = base64(JSON({"api_key": "..."}))
 #   - secret/platform → mailserver_accounts = JSON({"spam@viktorbarzin.me": "<pw>", ...})
 # ESO's `target.template` (engineVersion v2) runs sprig on the raw remote
-# values so the rendered K8s Secret contains ONLY the two env vars the probe
-# actually needs, under the exact keys `BREVO_API_KEY` and
-# `EMAIL_MONITOR_IMAP_PASSWORD` so the CronJob can consume them via a single
-# `env_from { secret_ref {} }` block.
+# values so the rendered K8s Secret contains ONLY the two values the probe
+# needs, under the keys `BREVO_API_KEY` and `EMAIL_MONITOR_IMAP_PASSWORD`.
+# The Loop container mounts it as files at /secrets/probe.
 resource "kubernetes_manifest" "email_roundtrip_monitor_secrets" {
   field_manager {
     force_conflicts = true
@@ -1342,234 +1468,6 @@ resource "kubernetes_manifest" "email_roundtrip_monitor_secrets" {
         },
       ]
     }
-  }
-}
-
-resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
-  metadata {
-    name      = "email-roundtrip-monitor"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Replace"
-    failed_jobs_history_limit     = 3
-    successful_jobs_history_limit = 3
-    # Hourly since 2026-12-27 (was */20; Viktor, R730 disk-operations plan):
-    # EmailRoundtripFailing already waited an hour. Uptime Kuma's push monitor
-    # "Email Roundtrip E2E" expects a push every 2 h (stacks/uptime-kuma).
-    schedule = "53 * * * *"
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 300
-        template {
-          metadata {}
-          spec {
-            priority_class_name = var.restart_group.class
-            container {
-              name = "email-roundtrip"
-              # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
-              image = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
-              command = ["/bin/sh", "-c", <<-EOT
-                python3 -c '
-import requests, imaplib, email, time, os, uuid, sys, ssl, json
-
-BREVO_API_KEY = os.environ["BREVO_API_KEY"]
-IMAP_USER = "spam@viktorbarzin.me"
-IMAP_PASS = os.environ["EMAIL_MONITOR_IMAP_PASSWORD"]
-IMAP_HOST = "mailserver.mailserver.svc.cluster.local"
-PUSHGATEWAY = "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/email-roundtrip-monitor"
-DOMAIN = "viktorbarzin.me"
-
-marker = f"e2e-probe-{uuid.uuid4().hex[:12]}"
-subject = f"[E2E Monitor] {marker}"
-recipient = f"smoke-test@{DOMAIN}"
-start = time.time()
-success = 0
-duration = 0
-
-try:
-    # Step 0: Defensive unblock. Brevo permanently blocks a recipient after a
-    # single hardBounce — once blocked, every subsequent /smtp/email request
-    # returns 201 but the message is silently dropped (event=blocked).
-    # Single transient pod outage → permanent probe outage. Idempotent: 204 if
-    # the recipient was blocked, 404 if not blocked — both are fine.
-    # NOTE: this script is wrapped in shell single quotes (see the python3 -c
-    # invocation above). Do NOT use apostrophes anywhere here, including in
-    # comments — a stray apostrophe terminates the shell string and Python
-    # only sees the prefix, raising IndentationError on this try block.
-    try:
-        unblock = requests.delete(
-            f"https://api.brevo.com/v3/smtp/blockedContacts/{recipient}",
-            headers={"api-key": BREVO_API_KEY, "Accept": "application/json"},
-            timeout=10,
-        )
-        if unblock.status_code == 204:
-            print(f"WARN: {recipient} was blocked at Brevo, unblocked")
-    except Exception as ue:
-        print(f"Unblock attempt failed (non-critical): {ue}")
-
-    # Step 1: Send via Brevo Transactional Email API to smoke-test@ (hits catch-all -> spam@)
-    resp = requests.post(
-        "https://api.brevo.com/v3/smtp/email",
-        headers={
-            "api-key": BREVO_API_KEY,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        json={
-            "sender": {"name": "Monitoring", "email": f"monitoring@{DOMAIN}"},
-            "to": [{"email": recipient}],
-            "subject": subject,
-            "textContent": f"E2E email monitoring probe {marker}. Auto-generated, will be deleted.",
-        },
-        timeout=30,
-    )
-    resp.raise_for_status()
-    print(f"Sent test email via Brevo: {resp.status_code} marker={marker}")
-
-    # Step 2: Wait for delivery, retry IMAP up to 5 min (15 x 20s)
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    found = False
-    for attempt in range(15):
-        time.sleep(20)
-        try:
-            imap = imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ctx, timeout=10)
-            imap.login(IMAP_USER, IMAP_PASS)
-            # spam@ sieve files probes into E2E, not the INBOX shared with me@.
-            # Before the first probe after the sieve lands the folder does
-            # not exist yet; select then fails and this attempt retries.
-            imap.select("E2E")
-            _, msg_ids = imap.search(None, "SUBJECT", marker)
-            if msg_ids[0]:
-                found = True
-                print(f"Found test email after {attempt+1} attempts")
-            # Delete ALL e2e probe emails (current + any leftovers from previous runs)
-            if found:
-                try:
-                    _, all_e2e = imap.search(None, "SUBJECT", "e2e-probe")
-                    if all_e2e[0]:
-                        e2e_ids = all_e2e[0].split()
-                        for mid in e2e_ids:
-                            imap.store(mid, "+FLAGS", "(\\Deleted)")
-                        imap.expunge()
-                        print(f"Deleted {len(e2e_ids)} e2e probe email(s)")
-                except Exception as de:
-                    print(f"Delete failed (non-critical): {de}")
-            imap.logout()
-            if found:
-                break
-        except Exception as e:
-            print(f"IMAP attempt {attempt+1} failed: {e}")
-
-    duration = time.time() - start
-    if found:
-        success = 1
-        print(f"Round-trip SUCCESS in {duration:.1f}s")
-    else:
-        print(f"Round-trip FAILED - email not found after {duration:.1f}s")
-
-except Exception as e:
-    duration = time.time() - start
-    print(f"ERROR: {e}")
-
-# Push metrics to Pushgateway. On failure we omit email_roundtrip_last_success_timestamp
-# and POST (not PUT) so the prior successful timestamp is preserved — otherwise pushing 0
-# makes EmailRoundtripStale fire immediately alongside EmailRoundtripFailing.
-metric_lines = [
-    "# HELP email_roundtrip_success Whether the last e2e email probe succeeded",
-    "# TYPE email_roundtrip_success gauge",
-    f"email_roundtrip_success {success}",
-    "# HELP email_roundtrip_duration_seconds Duration of the last e2e email probe",
-    "# TYPE email_roundtrip_duration_seconds gauge",
-    f"email_roundtrip_duration_seconds {duration:.2f}",
-]
-if success:
-    metric_lines += [
-        "# HELP email_roundtrip_last_success_timestamp Unix timestamp of last successful probe",
-        "# TYPE email_roundtrip_last_success_timestamp gauge",
-        f"email_roundtrip_last_success_timestamp {int(time.time())}",
-    ]
-metrics = "\n".join(metric_lines) + "\n"
-UPTIME_KUMA_URL = "http://uptime-kuma.uptime-kuma.svc.cluster.local/api/push/hLtyRKgeZO?status=up&msg=OK&ping=" + str(int(duration))
-
-def push_with_retry(label, func, url):
-    # 3 attempts with exponential backoff (1s, 2s, 4s). Returns True on success, False otherwise.
-    # Final failure logs ERROR with URL + status code (or exception) so the pod log surfaces the drop.
-    last_status = None
-    last_exc = None
-    for attempt in range(3):
-        try:
-            resp = func()
-            last_status = resp.status_code
-            if 200 <= resp.status_code < 300:
-                print(f"Pushed to {label} (attempt {attempt+1}, status {resp.status_code})")
-                return True
-            last_exc = None
-        except Exception as e:
-            last_exc = e
-            last_status = None
-        if attempt < 2:
-            time.sleep(2 ** attempt)
-    detail = f"status={last_status}" if last_exc is None else f"exception={last_exc!r}"
-    print(f"ERROR: Failed to push to {label} after 3 attempts: url={url} {detail}", file=sys.stderr)
-    return False
-
-pushgateway_ok = push_with_retry(
-    "Pushgateway",
-    lambda: requests.post(PUSHGATEWAY, data=metrics, timeout=10),
-    PUSHGATEWAY,
-)
-
-# Push to Uptime Kuma on success
-uptime_kuma_ok = True
-if success:
-    uptime_kuma_ok = push_with_retry(
-        "Uptime Kuma",
-        lambda: requests.get(UPTIME_KUMA_URL, timeout=10),
-        UPTIME_KUMA_URL,
-    )
-
-# Exit non-zero when the round-trip itself failed, OR when BOTH push endpoints
-# failed after all retries (only possible on the success path — on failure we
-# only attempt Pushgateway, and the round-trip failure already dominates exit).
-both_pushes_failed = success and (not pushgateway_ok) and (not uptime_kuma_ok)
-sys.exit(0 if (success and not both_pushes_failed) else 1)
-'
-              EOT
-              ]
-              env_from {
-                secret_ref {
-                  name = "mailserver-probe-secrets"
-                }
-              }
-              resources {
-                requests = {
-                  memory = "64Mi"
-                  cpu    = "10m"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 
@@ -1742,222 +1640,3 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
   }
 }
 
-# =============================================================================
-# Spam mailbox targeted retention (code-oy4)
-#
-# The @viktorbarzin.me catch-all routes to spam@viktorbarzin.me. Unbounded
-# growth (~43 MiB baseline on 2026-04-18, 519 messages, top sender
-# tldrnewsletter.com = 138 msgs / 8.2 MiB) makes it painful to triage.
-# Profile (2026-04-18):
-#   - 502/519 messages older than 14 days (97 %)
-#   - 342/519 carry List-Unsubscribe:     (66 %)
-#   -  21/519 carry Precedence: bulk      ( 4 %)
-#   - 177/519 carry neither marker (= human-ish, 34 %)
-#
-# Strategy (user-signed-off 2026-04-18, do NOT blind-age-expunge):
-#   - Messages older than 14 days carrying List-Unsubscribe OR
-#     Precedence: bulk|list|junk OR Auto-Submitted: auto-* -> DELETE
-#   - Messages older than 90 days with no automated-sender marker
-#     -> DELETE (long-tail human forwards)
-#   - Everything else -> KEEP
-#
-# Implementation: kubectl exec into the mailserver pod because the
-# Maildir lives on a RWO encrypted PVC; a sibling CronJob would fail to
-# attach the volume while the mailserver pod holds it. Pattern: a
-# ServiceAccount whose Role allows pods/exec, used by a kubectl CronJob.
-# =============================================================================
-resource "kubernetes_service_account" "spam_retention" {
-  metadata {
-    name      = "spam-retention"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-}
-
-resource "kubernetes_role" "spam_retention" {
-  metadata {
-    name      = "spam-retention"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods"]
-    verbs      = ["list", "get"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["pods/exec"]
-    verbs      = ["create"]
-  }
-}
-
-resource "kubernetes_role_binding" "spam_retention" {
-  metadata {
-    name      = "spam-retention"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "Role"
-    name      = kubernetes_role.spam_retention.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.spam_retention.metadata[0].name
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-}
-
-resource "kubernetes_cron_job_v1" "spam_retention" {
-  metadata {
-    name      = "spam-retention"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-  }
-  spec {
-    schedule                      = "17 */4 * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 2
-    failed_jobs_history_limit     = 3
-    starting_deadline_seconds     = 300
-    job_template {
-      metadata {}
-      spec {
-        active_deadline_seconds    = 600
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 600
-        template {
-          metadata {}
-          spec {
-            priority_class_name  = var.restart_group.class
-            service_account_name = kubernetes_service_account.spam_retention.metadata[0].name
-            restart_policy       = "Never"
-            container {
-              name  = "spam-retention"
-              image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
-              command = ["/bin/bash", "-c", <<-EOF
-                set -euo pipefail
-
-                POD=$(kubectl -n mailserver get pods -l app=mailserver -o jsonpath='{.items[0].metadata.name}')
-                if [ -z "$POD" ]; then
-                  echo "ERROR: no mailserver pod found" >&2
-                  exit 1
-                fi
-                echo "Targeting pod $POD"
-
-                # Stream the retention script to python3 inside the mailserver
-                # container via stdin. Keeping the logic in Python avoids the
-                # POSIX-sh/awk fragility around stat(1) differences and header
-                # matching.
-                kubectl -n mailserver exec -i "$POD" -c docker-mailserver -- python3 - <<'PYEOF'
-                import os
-                import re
-                import sys
-                import time
-
-                SPAM = "/var/mail/viktorbarzin.me/spam/cur"
-                # Retention thresholds, in days, one per rule.
-                AUTOMATED_MAX_AGE_DAYS = 14
-                HUMAN_MAX_AGE_DAYS     = 90
-                HEADER_SCAN_BYTES      = 65536
-
-                AUTO_PATTERNS = (
-                    re.compile(rb"^list-unsubscribe:", re.IGNORECASE),
-                    re.compile(rb"^precedence:\s*(bulk|list|junk)", re.IGNORECASE),
-                    re.compile(rb"^auto-submitted:\s*auto-", re.IGNORECASE),
-                )
-
-                def is_automated(path):
-                    try:
-                        with open(path, "rb") as fh:
-                            head = fh.read(HEADER_SCAN_BYTES)
-                    except OSError:
-                        return False
-                    hdr, _, _ = head.partition(b"\r\n\r\n")
-                    if hdr == head:
-                        hdr, _, _ = head.partition(b"\n\n")
-                    for line in hdr.splitlines():
-                        for pat in AUTO_PATTERNS:
-                            if pat.search(line):
-                                return True
-                    return False
-
-                if not os.path.isdir(SPAM):
-                    print(f"SKIP: {SPAM} does not exist")
-                    sys.exit(0)
-
-                now = time.time()
-                scanned = auto_deleted = human_deleted = kept = errors = 0
-
-                for entry in sorted(os.listdir(SPAM)):
-                    path = os.path.join(SPAM, entry)
-                    try:
-                        st = os.stat(path)
-                    except OSError:
-                        errors += 1
-                        continue
-                    if not os.path.isfile(path):
-                        continue
-                    scanned += 1
-                    age_days = (now - st.st_mtime) / 86400
-                    automated = is_automated(path)
-
-                    if automated and age_days > AUTOMATED_MAX_AGE_DAYS:
-                        try:
-                            os.unlink(path)
-                            auto_deleted += 1
-                        except OSError:
-                            errors += 1
-                        continue
-                    if (not automated) and age_days > HUMAN_MAX_AGE_DAYS:
-                        try:
-                            os.unlink(path)
-                            human_deleted += 1
-                        except OSError:
-                            errors += 1
-                        continue
-                    kept += 1
-
-                # Metric lines (Pushgateway-compatible format). The parent
-                # kubectl wrapper logs them for now; Pushgateway integration
-                # is a follow-up.
-                print(f"spam_retention_scanned_total {scanned}")
-                print(f"spam_retention_auto_deleted_total {auto_deleted}")
-                print(f"spam_retention_human_deleted_total {human_deleted}")
-                print(f"spam_retention_kept_total {kept}")
-                print(f"spam_retention_errors_total {errors}")
-
-                sys.exit(1 if errors else 0)
-                PYEOF
-
-                # Refresh Dovecot index so IMAP sees the deletions immediately.
-                kubectl -n mailserver exec "$POD" -c docker-mailserver -- \
-                  doveadm force-resync -u spam@viktorbarzin.me INBOX/spam || true
-
-                echo "Retention pass complete"
-              EOF
-              ]
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "32Mi"
-                }
-                limits = {
-                  memory = "128Mi"
-                }
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-}

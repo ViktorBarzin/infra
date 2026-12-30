@@ -146,10 +146,8 @@ What still holds what, as of 2026-11-12:
 
 Who can read them. `pve-host.yml --tags backup-perms` keeps
 `/srv/nfs/meshcentral`, `/mnt/backup/meshcentral` and `/mnt/backup/vzdump`
-root-only (700), and `devvm-home-backup` does the same for
-`/mnt/backup/devvm-home`; all four were readable by the host's uid 1000, the
-local account emo, until 2026-11-11/12 (devvm-home's generations keep the
-devvm's numeric uids). That is the whole scope: it keeps out non-root host
+root-only (700); all three were readable by the host's uid 1000, the
+local account emo, until 2026-11-11/12. That is the whole scope: it keeps out non-root host
 logins. It does not keep out root. emo's agent holds a root SSH key to the
 host by design (`emo-pve-agent@devvm`, `docs/architecture/monitoring.md`),
 and the `/srv/nfs` export (`scripts/pve-nfs-exports`) admits any client with

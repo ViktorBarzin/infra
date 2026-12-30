@@ -1,0 +1,69 @@
+# Offline test of the cleanup-trivy-stale-revision-reports DeletingPolicy.
+# pass = the policy deletes the report, fail = it keeps it, skip = the
+# objectSelector never matches it (reports of non-ReplicaSet workloads).
+# Run: kyverno test stacks/kyverno/modules/kyverno/policies/tests (CLI v1.20)
+# cluster-resources.yaml holds the Deployments and ReplicaSets resource.Get reads.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: cleanup-trivy-stale-revision-reports
+policies:
+- ../../cleanup-trivy-stale-revision-reports.yaml
+resources:
+- resources.yaml
+clusterResources:
+- cluster-resources.yaml
+results:
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: VulnerabilityReport
+  resources:
+  - vr-current
+  - vr-old-revision-fresh
+  - vr-parked-current
+  - vr-deployment-missing
+  - vr-replicaset-missing
+  - vr-no-deployment-owner
+  - vr-no-revision
+  result: fail
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: VulnerabilityReport
+  resources:
+  - vr-mid-rollout-previous
+  - vr-old-revision
+  result: pass
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: ExposedSecretReport
+  resources:
+  - esr-old-revision
+  result: pass
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: ConfigAuditReport
+  resources:
+  - car-old-revision
+  result: pass
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: ExposedSecretReport
+  resources:
+  - esr-current
+  result: fail
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: ConfigAuditReport
+  resources:
+  - car-current
+  result: fail
+- isDeletingPolicy: true
+  policy: cleanup-trivy-stale-revision-reports
+  kind: VulnerabilityReport
+  resources:
+  - vr-statefulset
+  - vr-daemonset
+  - vr-job
+  - vr-cronjob
+  - vr-pod
+  result: skip

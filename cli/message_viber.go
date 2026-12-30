@@ -179,7 +179,7 @@ var newViberClient = func() (*viberClient, error) {
 // viberHTTPClient is the default client with the connect step bounded by
 // viberConnectTimeout.
 func viberHTTPClient() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := defaultTransport().Clone()
 	t.DialContext = (&net.Dialer{Timeout: viberConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	return &http.Client{Transport: t}
 }

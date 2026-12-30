@@ -1,14 +1,13 @@
 #!/bin/sh
 # Sync the PVE host backup scripts and their systemd units from this repo.
 #
-# Covers nine: t3-state-pull (since 2026-11-11), nightly-chain (since
-# 2026-11-10, with its helper kured-lock),
-# lvm-pvc-snapshot, daily-backup, offsite-sync-backup,
-# devvm-home-backup, vzdump-vms, nfs-mirror and router-config-backup (joined
-# 2026-10-05, the weekly site-router config backup). The first three were here from
-# the start; devvm-home-backup and vzdump-vms joined on 2026-09-03, the former
-# because nothing deployed it at all and the latter to close a drift window.
-# nfs-mirror joined 2026-09-04, the last one still deployed by hand.
+# Covers t3-state-pull (since 2026-11-11), nightly-chain (since 2026-11-10,
+# with its helper kured-lock), lvm-pvc-snapshot, daily-backup,
+# offsite-sync-backup, nfs-mirror, router-config-backup (joined 2026-10-05,
+# the weekly site-router config backup), vm300-restic-prune and
+# immich-synology-pull. The retired devvm-home-backup and vzdump-vms shipped
+# from here, disabled, until 2026-12-30, when playbooks/pve-host.yml (tag
+# retired-units) removed them from the host and their files left the repo.
 #
 # Run by .woodpecker/pve-scripts-sync.yml. Lives in a file rather than inline in
 # the pipeline because Woodpecker traces each `commands:` entry through
@@ -29,7 +28,7 @@ PVE_HOST="${PVE_HOST:-192.168.1.127}"
 # vm300-backup) installs it with the rest of VM 300's backup, but nothing ran
 # that playbook on a push, so a fix to the script would sit undeployed. Both
 # copy the same repo files.
-NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull vm300-restic-prune immich-synology-pull}"
+NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup nfs-mirror router-config-backup nightly-chain t3-state-pull vm300-restic-prune immich-synology-pull}"
 # Scripts with no units of their own, copied to /usr/local/bin/<name>.
 # kured-lock is sourced by nightly-chain (and by the k8s upgrade chain, which
 # gets it from its ConfigMap instead). nfs-changes-take (2026-12-26) hands
@@ -43,27 +42,17 @@ HELPERS="${HELPERS:-kured-lock nfs-changes-take pvc-backup-policy}"
 # arriving with everyone else's, so re-enabling one is a single systemctl
 # away, but this loop makes sure nothing quietly turns them back on.
 #
-# vzdump-vms, retired 2026-09-15. It read all 228 GiB of devvm's disk every
-# Sunday at 01:00 and was the largest single IO cliff on the host: measured
-# live on 2026-09-13, sdc read latency went from 0.23 ms to 107.26 ms and
-# etcd write latency from 1.36 ms to 22.07 ms for the duration. Its own
-# --ionice 7 does nothing, because sdc runs mq-deadline, which ignores
-# ionice classes. The restore path it covered is now the devvm playbook plus
-# devvm-home-backup, validated end to end on 2026-08-29, and the last three
-# full images stay on /mnt/backup as a floor that no longer advances.
-# Reasoning in docs/plans/2026-09-12-io-bottleneck-ssd-vs-spindles.md.
-#
 # Disabled rather than masked on purpose: these unit files live in
 # /etc/systemd/system, and a mask puts its symlink at that same path, so it
 # never takes and every run reports a change that no apply can settle.
 # The five nightly backup steps, since 2026-11-10: nightly-chain starts them
 # in dependency order (dumps, nfs-mirror, lvm-pvc-snapshot, daily-backup,
-# devvm-home-backup, offsite-sync-backup), so their own timers must stay off
+# offsite-sync-backup), so their own timers must stay off
 # or each would also run at its old time. Their timer files still ship, so
 # running one step on its own schedule again is one systemctl away.
-# t3-state-pull joined them on 2026-11-11, a chain step between
-# devvm-home-backup and offsite-sync-backup.
-DISABLED_TIMERS="${DISABLED_TIMERS:-vzdump-vms nfs-mirror lvm-pvc-snapshot daily-backup devvm-home-backup t3-state-pull offsite-sync-backup}"
+# t3-state-pull joined them on 2026-11-11, a chain step before
+# offsite-sync-backup.
+DISABLED_TIMERS="${DISABLED_TIMERS:-nfs-mirror lvm-pvc-snapshot daily-backup t3-state-pull offsite-sync-backup}"
 # One SSH connection for the whole run. Without it each command was its own
 # root login, about 84 a run and 2,415 on 2026-12-26, and every login writes
 # about ten lines to the host's journal, which is on disk since 2026-12-26
@@ -121,8 +110,7 @@ done
 echo "---reloading---"
 $SSH "systemctl daemon-reload"
 # Enable every timer that is not deliberately disabled, so a newly added unit
-# runs without a hand step. A no-op for the ones already enabled (all six were
-# on 2026-10-05, except vzdump-vms, which DISABLED_TIMERS skips).
+# runs without a hand step. A no-op for the ones already enabled.
 for n in $NAMES; do
     case " $DISABLED_TIMERS " in *" $n "*) continue ;; esac
     $SSH "systemctl enable --now $n.timer" 2>&1 | grep -v '^Created symlink' || true

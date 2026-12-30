@@ -1,0 +1,131 @@
+# The cluster the policy's resource.Get calls read: the Trivy CRDs, and the
+# Deployments and ReplicaSets the reports in resources.yaml point at.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: ClusterResource
+metadata:
+  name: cluster
+spec:
+  crds:
+  - crds/vulnerabilityreports.yaml
+  - crds/exposedsecretreports.yaml
+  - crds/configauditreports.yaml
+  resources:
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: app
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: web
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '5'
+    spec:
+      replicas: 1
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: parked
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '2'
+    spec:
+      replicas: 0
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: web-new
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '5'
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: web
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 2
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: web-old
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '4'
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: web
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 1
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: web-older
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '3'
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: web
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 0
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: parked-cur
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '2'
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: parked
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 0
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: orphan-rs
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '1'
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: gone
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 0
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: bare-rs
+      namespace: app
+      annotations:
+        deployment.kubernetes.io/revision: '1'
+    spec:
+      replicas: 1
+  - apiVersion: apps/v1
+    kind: ReplicaSet
+    metadata:
+      name: norev-rs
+      namespace: app
+      ownerReferences:
+      - apiVersion: apps/v1
+        kind: Deployment
+        name: web
+        uid: 00000000-0000-0000-0000-000000000001
+        controller: true
+    spec:
+      replicas: 0

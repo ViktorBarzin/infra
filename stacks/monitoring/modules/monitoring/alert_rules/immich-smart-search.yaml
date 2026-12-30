@@ -4,8 +4,9 @@ groups:
       # Context (smart) search latency. The vchord clip_index must stay
       # resident in PG shared_buffers; if it decays out of cache an ANN
       # probe pays a ~1.8s cold storage read vs ~4ms warm. Since 2026-08-16
-      # ONE CronJob does both: immich-search-probe (immich ns, every 4 hours
-      # since 2026-12-27) prewarms the index, then measures a representative
+      # one task does both: search-probe, every 4 hours, in the Loop of the
+      # immich-postgresql pod (stacks/immich/files/search-probe.sh; Pushgateway
+      # job immich-search-probe) prewarms the index, then measures a representative
       # ANN query and pushes these gauges to the Pushgateway. A gauge holds its
       # value until the next run, so a slow or cold reading fires 15 minutes
       # after the run and stays until a better one. The CLIP model is kept
@@ -34,7 +35,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Immich context search slow: {{ $value | printf \"%.2f\" }}s (>3s). Check BOTH residency gauges, not just clip_index: immich_clip_index_cached_pct (quantized codes) and immich_smart_search_toast_cached_pct (the full-precision vectors the re-rank reads). A hot clip_index next to a cold TOAST is the known shape. Prewarm runs in the immich-search-probe CronJob."
+          summary: "Immich context search slow: {{ $value | printf \"%.2f\" }}s (>3s). Check BOTH residency gauges, not just clip_index: immich_clip_index_cached_pct (quantized codes) and immich_smart_search_toast_cached_pct (the full-precision vectors the re-rank reads). A hot clip_index next to a cold TOAST is the known shape. Prewarm runs in the search-probe task of the Loop in the immich-postgresql pod."
       - alert: ImmichSmartSearchIndexSlow
         # The old ImmichSmartSearchSlow semantic, now pointed at the series it
         # was always describing: a bare ANN scan that DOES use the vchordrq
@@ -49,8 +50,8 @@ groups:
         annotations:
           summary: "Immich indexed ANN scan slow: {{ $value | printf \"%.2f\" }}s (>1s, normal 0.07-0.095s) — the vchordrq index path itself is degraded, check clip_index and smart_search TOAST residency"
       - alert: ImmichSmartSearchToastColdCache
-        # Gauge is emitted by the immich-search-probe CronJob defined in
-        # stacks/immich/main.tf — the two move together.
+        # Gauge is emitted by stacks/immich/files/search-probe.sh (Loop task
+        # search-probe); the two move together.
         # Backstop for the half of the read path that went unmeasured until
         # 2026-09-06. pg_prewarm does not descend into TOAST, so warming
         # smart_search warmed a 13MB stub and left ~706MB of vectors cold
@@ -70,7 +71,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Immich clip_index only {{ $value | printf \"%.0f\" }}% resident in PG shared_buffers — smart search will be slow (the prewarm step of immich-search-probe may be failing)"
+          summary: "Immich clip_index only {{ $value | printf \"%.0f\" }}% resident in PG shared_buffers — smart search will be slow (the prewarm step of the search-probe Loop task may be failing)"
       - alert: ImmichSearchProbeStale
         # Runs every 4 hours (23 */4); 9 h is two missed runs plus slack.
         expr: time() - immich_smart_search_probe_last_run_timestamp{job="immich-search-probe"} > 32400
@@ -78,7 +79,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Immich search probe has not reported in {{ $value | printf \"%.0f\" }}s (>9h, runs every 4h) — immich-search-probe CronJob may be broken"
+          summary: "Immich search probe has not reported in {{ $value | printf \"%.0f\" }}s (>9h, runs every 4h) — the search-probe task of the Loop in immich-postgresql may be failing (LoopTaskFailing)"
       # The shared Stremio account must carry no raw torrent rows: a London
       # device would torrent from the flat's line, which the ISP objects to.
       # Torrent rows play only through "P2P via Sofia" (stacks/servarr/aiostreams,
@@ -137,7 +138,8 @@ groups:
         annotations:
           summary: "Immich thumbnail reconciler has not reported in {{ $value | printf \"%.0f\" }}s (>48h) — the self-heal for dropped thumbnail jobs is not running"
       # Outcome check for the upload -> thumbnail pipeline (added 2026-11-02),
-      # fed hourly (since 2026-12-27) by the immich-thumbnail-freshness CronJob. From
+      # fed hourly (since 2026-12-27) by the thumbnail-freshness task of the Loop
+      # in the immich-postgresql pod (job label immich-thumbnail-freshness). From
       # 2026-10-23 to 2026-11-02 uploads waited 3-21 hours for a thumbnail
       # (a hung NFS 4.2 copy jammed the storage-template queue, then the
       # worker died) and no existing alert fired. Counts uploads from the
@@ -164,7 +166,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Immich thumbnail freshness check has not reported in {{ $value | printf \"%.0f\" }}s — ImmichThumbnailsLagging is blind until it does"
+          summary: "Immich thumbnail freshness check has not reported in {{ $value | printf \"%.0f\" }}s — ImmichThumbnailsLagging is blind until it does; read the Loop task: kubectl -n immich logs deploy/immich-postgresql -c loop | grep thumbnail-freshness"
       # Immich HTTP error volume — ABSOLUTE RATES, not ratios (added 2026-09-01).
       #
       # Immich is already covered by HighService4xxRate (>30%),

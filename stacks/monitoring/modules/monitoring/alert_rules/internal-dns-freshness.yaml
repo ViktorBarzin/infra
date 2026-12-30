@@ -38,7 +38,7 @@ groups:
           severity: warning
         annotations:
           summary: "internal-view-sync has not succeeded in over 2h15m, so the LAN view of viktorbarzin.me may differ from the public one"
-          description: "Read the last job log: kubectl -n technitium logs job/<latest internal-view-sync job>. docs/runbooks/internal-view-sync.md"
+          description: "Read the last run: kubectl -n technitium logs deploy/technitium -c loop | grep 'LOOP_TASK=internal-view-sync '. docs/runbooks/internal-view-sync.md"
       - alert: InternalViewSyncRefused
         expr: internal_view_sync_status == 2
         for: 1m

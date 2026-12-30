@@ -1,8 +1,9 @@
 # ClickHouse settings Rybbit does not manage itself (ADR-0041):
 #  - replay tables kept 90 days. Rybbit creates them with a 30-day TTL
-#    and `CREATE TABLE IF NOT EXISTS`, so an ALTER survives restarts. An
-#    upgrade that recreates a table would bring 30 days back, which is
-#    why this runs on a schedule and only alters a table that has drifted.
+#    and `CREATE TABLE IF NOT EXISTS`, so an ALTER survives restarts. A
+#    Rybbit upgrade that recreates a table would bring 30 days back, which
+#    is why this runs after every upgrade and only alters a table that has
+#    drifted.
 #  - the Raw events store for the Event pipeline (events_raw.events),
 #    kept forever. The daily clickhouse-backup dumps every database, so it
 #    is backed up and mirrored offsite without further changes.
@@ -74,81 +75,22 @@ locals {
   }
 }
 
-# Runs every 6 hours so an upgrade that resets a TTL is corrected the same day.
-resource "kubernetes_cron_job_v1" "clickhouse_schema" {
-  metadata {
-    name      = "clickhouse-schema"
-    namespace = kubernetes_namespace.rybbit.metadata[0].name
-  }
-  spec {
-    schedule                      = "17 */6 * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit = 2
-        template {
-          metadata {}
-          spec {
-            priority_class_name = local.rg.class
-            restart_policy      = "Never"
-            container {
-              name    = "schema"
-              image   = local.clickhouse_schema_pod.image
-              command = ["/bin/sh", "/scripts/schema.sh"]
-              env {
-                name = "CLICKHOUSE_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "rybbit-secrets"
-                    key  = "clickhouse_password"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-              }
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "128Mi"
-                }
-                limits = {
-                  memory = "256Mi"
-                }
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name = kubernetes_config_map.clickhouse_schema.metadata[0].name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [
-      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-    ]
-  }
-}
-
-# One run at apply time, so a change takes effect without waiting for the
-# schedule. The name hashes the script AND the image: a new script or a
-# ClickHouse bump (or its rollback) means a Job with a new name, never a
-# delete and re-create under the same name.
+# One run per change of what can reset the schema, instead of on a schedule.
+# The name hashes the script, the ClickHouse image and the Rybbit backend
+# image: a new script, a ClickHouse bump or a Rybbit upgrade (or a rollback of
+# any of them) means a Job with a new name, never a delete and re-create under the
+# same name. Rybbit creates and migrates its ClickHouse tables when its backend
+# starts, so the Job is created only after the backend Deployment has rolled
+# out (depends_on): it then sees the tables the new version made. ClickHouse
+# restarting on its own changes nothing: an ALTERed TTL is stored with the
+# table. Until 2026-12-30 a CronJob also re-ran this every 6 hours; every
+# event that can undo it is one of the three inputs above, all pinned here.
 #
 # The apply does not wait for the Job. It waits on ClickHouse restarting
 # (minutes, on a bump), and a Woodpecker pipeline cancelled by the next push
 # during that wait left the Job in the cluster but out of the state, so every
-# later apply failed with "already exists" (infra#269). The CronJob above
-# enforces the schema regardless; a failed run shows up as a failed Job.
+# later apply failed with "already exists" (infra#269). A failed run shows up
+# as a failed Job (JobFailed alert).
 #
 # No ttl_seconds_after_finished: the finished Job stays until the next hash
 # change replaces it. A TTL (it had 86400) makes Kubernetes delete the Job a
@@ -157,8 +99,9 @@ resource "kubernetes_cron_job_v1" "clickhouse_schema" {
 # fires (2026-12-13). The other hashed one-shot Jobs (beads-server,
 # linkwarden) carry no TTL for the same reason.
 resource "kubernetes_job" "clickhouse_schema" {
+  depends_on = [kubernetes_deployment.rybbit]
   metadata {
-    name      = "clickhouse-schema-${substr(sha1("${local.clickhouse_schema_script}\n${local.clickhouse_schema_pod.image}"), 0, 8)}"
+    name      = "clickhouse-schema-${substr(sha1("${local.clickhouse_schema_script}\n${local.clickhouse_schema_pod.image}\n${kubernetes_deployment.rybbit.spec[0].template[0].spec[0].container[0].image}"), 0, 8)}"
     namespace = kubernetes_namespace.rybbit.metadata[0].name
   }
   spec {

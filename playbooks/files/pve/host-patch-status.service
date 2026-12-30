@@ -1,9 +1,20 @@
 [Unit]
 Description=Export the host's pending Proxmox updates and reboot state to node_exporter
-After=apt-daily.service
+# Runs after each job that changes what it reads, not on a timer (hourly until
+# 2026-12-30, 81 s of apt solver each time for a value that changes about once
+# a day). The [Install] section below makes each of those units want this one,
+# and these After= lines hold it until that unit has finished:
+#   apt-daily.service          refreshes the package lists, twice a day
+#   apt-daily-upgrade.service  installs the security updates, once a day
+#   pve-daily-update.service   pveupdate, the Proxmox list refresh, once a day
+# multi-user.target runs it at boot, so a reboot clears the reboot gauge.
+After=apt-daily.service apt-daily-upgrade.service pve-daily-update.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/host-patch-status
 Nice=10
 IOSchedulingClass=idle
+
+[Install]
+WantedBy=apt-daily.service apt-daily-upgrade.service pve-daily-update.service multi-user.target

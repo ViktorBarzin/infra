@@ -1,8 +1,9 @@
 #!/bin/bash
 # Writes the Proxmox host's patch state for node_exporter's textfile collector.
-# Installed by playbooks/pve-host.yml (tag patching); runs hourly from
-# host-patch-status.timer. Reads only: it simulates a full-upgrade against the
-# package lists apt-daily.timer refreshes, and installs nothing.
+# Installed by playbooks/pve-host.yml (tag patching); runs after each apt and
+# pveupdate refresh and at boot (host-patch-status.service says how). Reads
+# only: it simulates a full-upgrade against the package lists those refreshes
+# write, and installs nothing.
 #
 # Debian security updates install themselves (unattended-upgrades). Proxmox
 # packages wait for the monthly supervised upgrade, so the alerts read how long
