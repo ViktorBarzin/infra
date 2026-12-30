@@ -18,16 +18,25 @@
 # no state, and `plan -detailed-exitcode` exits 0 when only refresh drift was
 # found.
 #
-# The apply after a plan with changes is the normal auto-approved apply, not
-# the saved plan: terragrunt adds -var flags to every apply, which a saved
-# plan cannot take. Not gated: interactive applies, -target, -replace,
-# -destroy, -refresh-only, a saved plan file, and TG_PLAN_GATE=0.
+# When the plan has changes, the auto-approved apply applies the saved plan,
+# so OpenTofu refreshes providers and renders Helm charts once instead of
+# twice. The plan holds the variable values; terragrunt drops its -var and
+# -var-file arguments from an apply whose last argument is a plan file, which
+# is why terragrunt.hcl passes each one as a single -var=name=value token
+# (a two-token pair would leave a stray value). The state lock is free
+# between the plan and the apply. If another apply writes the state in that
+# gap, OpenTofu refuses the plan ("Saved plan is stale": it compares the
+# state's lineage and serial), and the gate runs the normal apply instead,
+# which plans again under the lock. The plan file is encrypted like the state (terragrunt.hcl,
+# "encryption", plan block), lives mode 600 in a private temporary directory
+# and is removed when the run ends.
 #
-# Sets TG_APPLIED=true when an apply ran. When TG_APPLY_LOG names a file, a
-# copy of the apply's output goes there too: scripts/tg-after-apply reads from
-# it what the apply changed. The gate's plan output is not copied.
-
-TG_APPLIED=false
+# Not gated: interactive applies, -target, -replace, -destroy, -refresh-only,
+# a saved plan file, and TG_PLAN_GATE=0.
+#
+# When TG_APPLY_LOG names a file, a copy of the apply's output goes there
+# too: scripts/tg-after-apply reads from it what the apply changed. The gate's
+# plan output is not copied.
 
 # tg_apply_run <tg args...>: terragrunt, its output copied to TG_APPLY_LOG.
 tg_apply_run() {
@@ -78,8 +87,7 @@ tg_run() {
     local mutates=false
     for a in "$@"; do
       case "$a" in
-        apply) TG_APPLIED=true; mutates=true ;;
-        destroy) mutates=true ;;
+        apply | destroy) mutates=true ;;
       esac
     done
     if $mutates; then tg_apply_run "${run_args[@]}"; else terragrunt "${run_args[@]}"; fi
@@ -89,19 +97,36 @@ tg_run() {
   for a in "$@"; do
     if [ "$a" = apply ]; then plan_args+=(plan); else plan_args+=("$a"); fi
   done
-  set +e
-  terragrunt "${plan_args[@]}" -detailed-exitcode -input=false "-lock-timeout=$LOCK_TIMEOUT"
-  rc=$?
-  set -e
-  case $rc in
-    0)
-      echo "[tg] plan has no changes: apply skipped, state not rewritten" >&2
-      return 0
-      ;;
-    2)
-      TG_APPLIED=true
+  # A subshell, so the EXIT trap that removes the plan cannot replace the one
+  # scripts/tg sets for the Tier-0 lock.
+  (
+    dir=$(mktemp -d) # mode 700
+    trap 'rm -rf "$dir"' EXIT
+    plan="$dir/plan.tfplan"
+    set +e
+    (umask 077 && terragrunt "${plan_args[@]}" -detailed-exitcode -input=false \
+      "-lock-timeout=$LOCK_TIMEOUT" "-out=$plan")
+    rc=$?
+    set -e
+    case $rc in
+      0)
+        echo "[tg] plan has no changes: apply skipped, state not rewritten" >&2
+        exit 0
+        ;;
+      2) ;;
+      *) exit "$rc" ;;
+    esac
+    # OpenTofu prints its errors on stderr: keep a copy of that to find the
+    # stale-plan error, and pass stdout and stderr through unchanged.
+    set +e
+    { tg_apply_run "${run_args[@]}" "$plan" 2>&1 1>&3 3>&- | tee "$dir/apply.err" >&2; } 3>&1
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [ "$rc" != 0 ] && grep -q "Saved plan is stale" "$dir/apply.err"; then
+      echo "[tg] saved plan is stale: another apply wrote the state since the plan; applying without it" >&2
       tg_apply_run "${run_args[@]}"
-      ;;
-    *) return "$rc" ;;
-  esac
+      exit
+    fi
+    exit "$rc"
+  )
 }

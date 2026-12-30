@@ -31,10 +31,9 @@ variable "tasks" {
 }
 
 locals {
-  # images/loop, built by .github/workflows/build-loop.yml. Private package:
-  # the namespace must be in ghcr_private_namespaces
-  # (stacks/kyverno/modules/kyverno/ghcr-credentials.tf). Renovate moves the
-  # digest when a build pushes a new :latest.
+  # images/loop, built by .github/workflows/build-loop.yml. Public package,
+  # so pods pull it with no pull secret. Renovate moves the digest when a
+  # build pushes a new :latest.
   image = "ghcr.io/viktorbarzin/loop:latest@sha256:cb2134655e2512331c2704658e27c029cd8f9305efb3f2e5e4be252d63276ba7"
 
   # LOOP_TASK=<name> in front of each command: supercronic labels its metrics
@@ -81,11 +80,6 @@ output "volume" {
 output "mount_path" {
   description = "Where the Loop volume is mounted. loop-install writes here."
   value       = "/loop"
-}
-
-output "image_pull_secret" {
-  description = "The pull secret the pod needs for the private loop image."
-  value       = "ghcr-credentials"
 }
 
 output "crontab" {

@@ -5,7 +5,7 @@
       "name": "scan-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/scan-guard.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook scan-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/scan-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/scan-guard.py",
       "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
@@ -14,7 +14,7 @@
       "name": "etcd-exec-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook etcd-exec-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/etcd-exec-guard.py",
       "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
@@ -23,7 +23,7 @@
       "name": "rm-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/rm-guard.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook rm-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/rm-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/rm-guard.py",
       "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
@@ -32,7 +32,7 @@
       "name": "sleep-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/sleep-guard.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook sleep-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/sleep-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/sleep-guard.py",
       "timeout": 5,
       "harnesses": {"claude": "hook"}
@@ -41,7 +41,7 @@
       "name": "build-gate",
       "event": "PreToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook build-gate 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/build-gate-hook.py",
       "requires": "/usr/local/libexec/agent-hooks/build-gate-hook.py",
       "timeout": 5,
       "harnesses": {"claude": "hook"}
@@ -59,7 +59,7 @@
       "name": "fixer-suggest",
       "event": "PostToolUse",
       "matcher": "Bash",
-      "command": "python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
+      "command": "in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook fixer-suggest 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/fixer-suggest.py",
       "requires": "/usr/local/libexec/agent-hooks/fixer-suggest.py",
       "timeout": 5,
       "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}

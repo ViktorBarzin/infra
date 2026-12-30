@@ -295,9 +295,6 @@ resource "kubernetes_deployment" "pool" {
       spec {
         priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.backup.metadata[0].name
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         # ops.drain: 60 s for running requests, then the sidecar.
         termination_grace_period_seconds = 75
         init_container {

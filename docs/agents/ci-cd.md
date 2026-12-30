@@ -80,10 +80,10 @@ apple-health-data, audiblez-web, plotting-book, insta2spotify,
 audiobook-search) now also land on ghcr.
 - **PUBLIC ghcr packages:** beadboard, nextcloud-todos, claude-agent-service,
   claude-memory-mcp, kms-website, freedify, tuya_bridge, x402-gateway,
-  android-emulator, immich-rate, immich-memories (fork, built by hand).
+  android-emulator, immich-rate, immich-memories (fork, built by hand), loop.
 - **PRIVATE ghcr:** tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest,
   wealthfolio-sync, recruiter-responder, tripit, infra-cli,
-  infra-ci, k8s-portal, excalidraw-library, chesscom-streak, cloud, cloud-reconciler, loop. Pulled via the Kyverno-synced `ghcr-credentials` allowlist
+  infra-ci, k8s-portal, excalidraw-library, chesscom-streak, cloud, cloud-reconciler. Pulled via the Kyverno-synced `ghcr-credentials` allowlist
   (`stacks/kyverno/modules/kyverno/ghcr-credentials.tf`; NOT cluster-wide; cred
   = Vault `secret/viktor/ghcr_pull_token`, a dedicated classic PAT scoped to
   `read:packages` (UI-minted 2026-06-15; no longer the admin `github_pat`

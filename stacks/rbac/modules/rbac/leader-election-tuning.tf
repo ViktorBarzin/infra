@@ -50,6 +50,9 @@
 # history the CronJobs keep) plus every orphaned Failed pod. Deleting a
 # finished Job pod does not change the Job's status, so the Job alerts in
 # k8s-health.yaml still see every run; the pod's logs are in Loki.
+# scripts/check-node-kubelet-tune (alert K8sNodeKubeletTuneDrift) reports drift
+# when the live flag is missing or not this value; its KCM_GC_THRESHOLD must
+# match, which scripts/check_node_kubelet_tune_test.py checks.
 #
 # This file patches the manifests AND writes the same flags into the
 # kubeadm-config ClusterConfiguration (controllerManager.extraArgs and

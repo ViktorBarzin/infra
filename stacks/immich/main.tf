@@ -1256,9 +1256,6 @@ resource "kubernetes_deployment" "immich-postgres" {
             }
           }
         }
-        image_pull_secrets {
-          name = module.postgres_loop.image_pull_secret
-        }
         init_container {
           name  = module.postgres_loop.init.name
           image = module.postgres_loop.init.image

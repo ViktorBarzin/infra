@@ -56,10 +56,11 @@ func TestFleetStatusPullsTheHistoryAfterTheCursor(t *testing.T) {
 
 	rows := statusRows(t, w, map[string]string{"a1": cursorOld})
 
-	// status first, then the history after the caller's cursor, which goes
-	// on stdin; with no cursor, an empty line asks for the newest events.
+	// status and the history after the caller's cursor, which goes on
+	// stdin; with no cursor, an empty line asks for the newest events. The
+	// two run at once, so in either order.
 	for _, b := range []*fakeBox{a1, b2} {
-		if !reflect.DeepEqual(b.verbs, []string{"status", "history"}) {
+		if got := slices.Sorted(slices.Values(b.verbs)); !reflect.DeepEqual(got, []string{"history", "status"}) {
 			t.Errorf("verbs = %q", b.verbs)
 		}
 	}

@@ -14,22 +14,6 @@
 
 locals {
   ghcr_private_namespaces = [
-    # Loops (ADR-0069): every namespace with a Loop pulls the PRIVATE
-    # ghcr.io/viktorbarzin/loop init image (modules/kubernetes/loop), so each
-    # one is listed here and its pod spec names the ghcr-credentials secret.
-    "aiostreams",
-    "agent-pool",
-    "android-emulator",
-    "authentik",
-    "chrome-service",
-    "headscale",
-    "immich",
-    "mailserver",
-    "monitoring",
-    "netsec",
-    "poison-fountain",
-    "technitium",
-    "vaultwarden",
     # cold-start-controller: PRIVATE ghcr.io/viktorbarzin/cold-start-controller,
     # built from infra by GHA (spec 014, ADR-0068). The namespace runs only
     # the controller pod.

@@ -76,7 +76,6 @@ locals {
   # runs, and the node pulls nothing extra.
   worker_loop_values = yamlencode({
     worker = {
-      imagePullSecrets = [{ name = module.loop.image_pull_secret }]
       initContainers = [{
         name  = module.loop.init.name
         image = module.loop.init.image

@@ -42,7 +42,6 @@ locals {
   pushgateway_loop_values = {
     "prometheus-pushgateway" = {
       serviceAccount   = { create = true, name = local.pushgateway_service_account }
-      imagePullSecrets = [{ name = module.pushgateway_loop.image_pull_secret }]
       extraInitContainers = [{
         name         = module.pushgateway_loop.init.name
         image        = module.pushgateway_loop.init.image

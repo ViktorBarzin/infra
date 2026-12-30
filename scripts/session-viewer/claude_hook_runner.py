@@ -30,11 +30,22 @@ is new. The plugin forgets a session 30 days after its last update, so a shared
 file older than that seeds nothing and can be deleted; devvm-cleanup removes
 session folders untouched for 30 days.
 
+Firings of one session run one at a time. The devvm wrapper detaches the
+plugin, so a Stop and the SessionEnd right after it now overlap. The plugin's
+own session lock gives up after 2 s and skips the firing, which loses a
+SessionEnd's flush of the session's last turns. The runner holds
+~/.claude/state/langfuse/<session id>/firing.lock from before the plugin's
+main() until it returns, waiting up to LOCK_WAIT_S. Each firing reads the
+transcript from the offset the previous one saved, so the order they run in
+does not matter. The library import happens before the wait.
+
 Run by the devvm hook wrapper (playbooks/files/devvm/langfuse-claude-hook),
 the backfill (backfill.py, through the wrapper's argv) and the in-cluster
 agents' managed hook (stacks/claude-agent-service/langfuse.tf).
 Tests: test_claude_hook_runner.py.
 """
+import contextlib
+import fcntl
 import functools
 import hashlib
 import importlib.util
@@ -54,6 +65,11 @@ STATE_FILE = "langfuse_state.json"
 RETENTION_S = 30 * 86400
 # Claude Code session ids are UUIDs; anything else must not become a path.
 SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,127}")
+# A firing holds the lock for the plugin's run: the transcript read, the emit
+# and the flush the plugin caps at 5 s. Past this wait the firing sends
+# nothing; the session's next firing sends what it would have.
+LOCK_WAIT_S = 60
+LOCK_FILE = "firing.lock"
 
 
 def load(path):
@@ -159,6 +175,24 @@ def session_state_dir(root, session_id, key):
     return state_dir
 
 
+@contextlib.contextmanager
+def one_firing_at_a_time(state_dir, wait_s=LOCK_WAIT_S):
+    """Hold the session's firing lock; yield False if it stayed taken for wait_s."""
+    with open(os.path.join(state_dir, LOCK_FILE), "a") as fh:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                held = False
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.05)
+        yield held
+
+
 def main(argv):
     if len(argv) != 2:
         print("usage: claude_hook_runner.py <langfuse_hook.py>", file=sys.stderr)
@@ -173,7 +207,8 @@ def main(argv):
         # The plugin records nothing without a session id and a transcript.
         return 0
     root = os.path.expanduser(STATE_ROOT)
-    os.environ["CC_LANGFUSE_STATE_DIR"] = session_state_dir(root, *session)
+    state_dir = session_state_dir(root, *session)
+    os.environ["CC_LANGFUSE_STATE_DIR"] = state_dir
     mod = load(argv[1])
     mod.LOG_FILE = pathlib.Path(root, "langfuse_hook.log")
     sys.stdin = io.StringIO(raw)
@@ -181,7 +216,12 @@ def main(argv):
     if missing:
         print(f"claude_hook_runner: the plugin has no {missing}; sent nothing", file=sys.stderr)
         return 3
-    return mod.main()
+    with one_firing_at_a_time(state_dir) as held:
+        if not held:
+            print(f"claude_hook_runner: {LOCK_FILE} stayed taken for {LOCK_WAIT_S} s; sent nothing",
+                  file=sys.stderr)
+            return 0
+        return mod.main()
 
 
 if __name__ == "__main__":

@@ -1,18 +1,28 @@
 # Forgejo crawl
 
-Alerts `ForgejoFilterCrawlReachingBackend` and `ForgejoExternalClientSurge`
-(Loki ruler, group "Forgejo crawl" in
-`stacks/monitoring/modules/monitoring/loki.tf`) fire when outside clients are
-being served by the Forgejo backend itself, after the Turnstile gate and Anubis
-(`stacks/turnstile-gate`) have let them through. Requests refused at the gate or
-by CrowdSec do not count towards either alert.
+Two alerts cover crawls of Forgejo that get past the Turnstile gate and Anubis
+(`stacks/turnstile-gate`):
 
-| Alert | Counts over 6h | Fires above | Quiet baseline (2026-10-15 to 10-31) |
-|---|---|---|---|
-| `ForgejoFilterCrawlReachingBackend` | 200s on `/<owner>/<repo>/(issues\|pulls)?...` | 50 | 0, at most 8 |
-| `ForgejoExternalClientSurge` | distinct outside addresses served a page (static files excluded) | 100 | 7 to 23 |
+| Alert | Source | Measures | Fires above | Normal |
+|---|---|---|---|---|
+| `ForgejoFilterCrawlReachingBackend` | Loki ruler, group "Forgejo crawl" in `stacks/monitoring/modules/monitoring/loki.tf` | 200s on `/<owner>/<repo>/(issues\|pulls)?...` to outside clients over 6h | 50 | 0, at most 8 |
+| `ForgejoCpuHigh` | Prometheus, `alert_rules/scrape-and-traffic-anomalies.yaml` | Forgejo CPU, 1h average, for 15m | 1 core | under 0.3 since 2026-10-16 |
 
-Private, CGNAT (tailnet) and ULA sources are excluded from both.
+Private, CGNAT (tailnet) and ULA sources are excluded from the Loki rule.
+Requests refused at the gate or by CrowdSec do not count towards it.
+
+A crawl that gets past the gate but costs little fires neither alert, by design.
+A JS crawler on a residential proxy pool, one IP per page, passes Turnstile or
+the Anubis fallback, and per-IP bans have nothing to act on (section 4). The
+crawls of 2026-10, 2026-11 and 2026-12 each cost Forgejo under 0.3 cores. An
+alert on the count of outside addresses (`ForgejoExternalClientSurge`, removed
+2026-12-30) fired for days on such crawls with no action to take.
+
+For `ForgejoCpuHigh`, first check whether outside clients cause the load.
+Compare the CPU curve with the outside request rate in section 1. Internal
+load such as CI image pushes and registry pulls comes from private addresses,
+and section 1 excludes it. If section 1 shows no outside surge, the load is
+ours.
 
 ## 1. Who is it?
 
@@ -60,11 +70,13 @@ solved Turnstile 727 times and took the Anubis fallback about 1,690 times.
 ## 3. Is it costing anything?
 
 ```sh
-homelab metrics query 'sum(rate(container_cpu_usage_seconds_total{namespace="forgejo",container!=""}[5m]))' --since 6h --step 15m
+homelab metrics query 'sum(rate(container_cpu_usage_seconds_total{namespace="forgejo",container="forgejo"}[1h]))' --since 6h --step 15m
 ```
 
-For comparison, the 2026-11 filter crawl peaked at 0.24 cores and the 2026-10
-commit crawl at 1.05.
+This is the `ForgejoCpuHigh` expression. Daily maxima of the 1h average: the
+crawl before the gate (2026-09-02 to 09-10) 1.8 to 3.1 cores, the 2026-10
+commit crawl 0.21, the 2026-11 filter crawl 0.10, the 2026-12 commit crawl
+0.29. Short 5m peaks run higher, up to about 0.8, on CI pushes.
 
 ## 4. Options
 
@@ -81,5 +93,6 @@ commit crawl at 1.05.
 - **CrowdSec manual ban** for a crawler that does reuse addresses or prefixes:
   `docs/runbooks/crowdsec-manual-bans.md`.
 
-The alerts resolve about 6h after the crawl stops, because both count over a
-6h window.
+`ForgejoFilterCrawlReachingBackend` resolves about 6h after the crawl stops,
+because it counts over a 6h window. `ForgejoCpuHigh` resolves within about an
+hour.

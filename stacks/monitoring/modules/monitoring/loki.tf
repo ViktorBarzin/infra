@@ -1023,7 +1023,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
         {
           # Crawls that REACH the Forgejo backend (2026-11-09). Forgejo is where
           # crawlers land, and the ones worth knowing about are the ones the
-          # Turnstile gate and Anubis let through. Both rules count only
+          # Turnstile gate and Anubis let through. The rule counts only
           # requests Traefik handed to forgejo-forgejo-80, so traffic already
           # refused at the gate or by CrowdSec never counts.
           #
@@ -1062,31 +1062,11 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 description = "Outside clients are walking Forgejo's issue and PR filter permutations and receiving real pages from the backend. Identify the user agent and the gate route it takes (verify_ok means it solves Turnstile, fallback_set means it waits Turnstile out and solves Anubis). Runbook: docs/runbooks/forgejo-crawl.md."
               }
             },
-            {
-              # Path-agnostic: how many distinct outside addresses were served a
-              # PAGE by the backend. Catches a crawl on commits, trees or any
-              # other route.
-              #
-              # STATIC FILES ARE EXCLUDED (2026-11-09). Once the gate's Forgejo
-              # site rule (ADR-0040) refused the filter crawl, the crawler's
-              # browser still fetched /favicon.ico after every refusal page and
-              # got a 301 from Forgejo, so counting every path kept this alert
-              # firing on a crawl that was receiving nothing. Favicons, /assets/,
-              # avatars, the web manifest and /.well-known/ no longer count.
-              #
-              # Re-backtested without them at nine points from 2026-10-16 to
-              # 2026-11-08: quiet windows 7 to 23, the 2026-11 filter crawl 311
-              # to 483. The threshold of 100 sits about 4x above the quiet
-              # maximum and 3x below the crawl's lowest reading.
-              alert  = "ForgejoExternalClientSurge"
-              expr   = "count(sum by (ClientHost) (count_over_time({namespace=\"traefik\", container=\"traefik\"} |= \"forgejo-forgejo-80@kubernetes\" !~ `\"RequestPath\":\"/(assets/|favicon|avatars/|avatar/|user/avatar/|apple-touch-icon|manifest\\.json|\\.well-known/)` | json ServiceName, ClientHost | ServiceName=\"forgejo-forgejo-80@kubernetes\" | ClientHost!~`(10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.|f[cd]|fe80:).*` [6h]))) > 100"
-              for    = "15m"
-              labels = { severity = "warning" }
-              annotations = {
-                summary     = "{{ $value | printf \"%.0f\" }} distinct outside addresses were served Forgejo pages in 6h, usual is under 25. Likely a distributed crawl getting past the gate."
-                description = "Many different outside IPs are being served by Forgejo itself, past the Turnstile gate and Anubis. Group the requests by user agent and path to find the crawler. Runbook: docs/runbooks/forgejo-crawl.md."
-              }
-            },
+            # ForgejoExternalClientSurge (distinct outside addresses served a
+            # page) was removed 2026-12-30. A JS crawler with one IP per page
+            # gets past the gate, so it fired for days on crawls that cost
+            # Forgejo under 0.3 cores. Crawls are now judged by what they cost:
+            # ForgejoCpuHigh in alert_rules/scrape-and-traffic-anomalies.yaml.
           ]
         },
         {

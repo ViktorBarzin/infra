@@ -221,9 +221,12 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   and no existing alert saw it: it was invisible to `EdgeBlockSurge` (403
   volume), `DistributedCrawlDetected` (no range ever filled) and the old
   `ForgejoCrawlSurge` (backend rate, which internal clients dominate; removed).
-  `ForgejoFilterCrawlReachingBackend` and `ForgejoExternalClientSurge` (Loki
-  ruler, group "Forgejo crawl") count requests served by the backend to outside
-  addresses. Runbook: `docs/runbooks/forgejo-crawl.md`.
+  `ForgejoFilterCrawlReachingBackend` (Loki ruler, group "Forgejo crawl")
+  counts filter pages served by the backend to outside addresses. Other crawls
+  are judged by what they cost: `ForgejoCpuHigh` fires above 1 core over an
+  hour. A crawl that passes the gate one IP per page but costs little is
+  accepted, because per-IP bans cannot act on it. Runbook:
+  `docs/runbooks/forgejo-crawl.md`.
 - **Cold filter opens on Forgejo are refused (2026-11-09, ADR-0040).** The
   same crawler always opened a filtered issue or PR list as the first request
   from a fresh IP, with a forged `google.com` Referer or none, which a person
@@ -930,8 +933,9 @@ refined by a `service-identity` label in the few multi-Service namespaces
    streamed from Felix over gRPC into a **~60-min in-memory ring buffer** (no
    etcd/API writes — the etcd-cost constraint that drove the design). **Whisker**
    is its live web UI at `whisker.viktorbarzin.me` (Authentik-gated,
-   `auth = "required"` — Whisker has no own login; an additive NetworkPolicy ORs
-   Traefik past the operator's default-deny `whisker` NP). The ring buffer is
+   `auth = "required"` — Whisker has no own login; the Calico policy
+   `calico-system.allow-traefik-whisker` in the operator's `calico-system` tier
+   lets Traefik past that tier's default deny). The ring buffer is
    **not** a trail (lost on Goldmane restart). Enabled via operator CRs in
    `stacks/calico/main.tf`; reversible toggle (Goldmane is OSS tech-preview).
 2. **`goldmane-edge-aggregator`** (`stacks/goldmane-edge-aggregator`) — streams

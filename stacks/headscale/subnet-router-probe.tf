@@ -129,9 +129,6 @@ resource "kubernetes_deployment" "subnet_router_probe" {
       }
       spec {
         priority_class_name = local.rg.class
-        image_pull_secrets {
-          name = module.probe_loop.image_pull_secret
-        }
         init_container {
           name  = module.probe_loop.init.name
           image = module.probe_loop.init.image
