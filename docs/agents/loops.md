@@ -35,7 +35,7 @@ A sidecar change restarts the app's pod. Where that is not acceptable, put the L
 | alert | fires when |
 |---|---|
 | `LoopTaskFailing` | a task's newest run failed (its last failure is newer than its last success over all pods of the namespace in the last day) for 2h |
-| `LoopDown` | a pod's `loop` container (kube-state-metrics) has not been scraped for 15m |
+| `LoopDown` | a pod's `loop` container (kube-state-metrics) has not been scraped for 15m; Trivy's `scan-vulnerabilityreport-*` pods, which copy a scanned pod's container names, are excluded |
 
 ### When a Loop alert fires
 
