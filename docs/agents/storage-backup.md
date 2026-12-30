@@ -4,7 +4,7 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 
 ## Storage
 - **NFS** (`nfs-pve` StorageClass): For app data. Use the `nfs_volume` module, never inline `nfs {}` blocks.
-- **proxmox-lvm-encrypted** (`proxmox-lvm-encrypted` StorageClass): **Default for all sensitive data** — databases, auth, email, passwords, git repos, health data. LUKS2 encryption via Proxmox CSI. Passphrase in Vault, backup key on PVE host.
+- **proxmox-lvm-encrypted** (`proxmox-lvm-encrypted` StorageClass): **Default for all sensitive data** — databases, auth, email, passwords, git repos, health data. LUKS2 encryption via Proxmox CSI. Passphrase in Vault, backup key on PVE host. A new PVC on it does not return freed blocks to the thin pool until `scripts/proxmox-csi-discard-volume.sh` runs on it once it is attached (`docs/runbooks/proxmox-csi-discard.md`).
 - **proxmox-lvm** (`proxmox-lvm` StorageClass): For non-sensitive stateful apps (configs, caches, tools). Proxmox CSI driver.
 - **local-path** (`local-path` StorageClass, the default): node-local folders under `/opt/local-path-provisioner`, each made and deleted by a helper pod. Its one user is the Maintenance window's Twin volumes on dell-worker (ADR-0053); not for new services.
 - **ci-scratch** (`ci-scratch` StorageClass, `stacks/openebs-hostpath`): Woodpecker workspace volumes only. OpenEBS LocalPV Hostpath in node-deployment mode, a DaemonSet on the CI nodes that makes and deletes the folders under `/opt/ci-scratch` itself, so no helper pod starts. Reclaim Delete, WaitForFirstConsumer, no quota; schedulable on nodes labelled `woodpecker.viktorbarzin.me/ci-node=true` only.
