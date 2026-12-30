@@ -262,9 +262,6 @@ resource "kubernetes_deployment" "technitium" {
         priority_class_name = var.restart_group.class
         # The Loop (loop.tf): loop-install puts supercronic and the crontab in
         # /loop; the "loop" container runs the namespace's periodic tasks.
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image

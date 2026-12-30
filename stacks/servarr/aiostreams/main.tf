@@ -242,9 +242,6 @@ resource "kubernetes_deployment" "aiostreams" {
         # task, which was an hourly CronJob until 2026-12-30. loop-install puts
         # supercronic and the crontab into the shared /loop folder; the "loop"
         # container below runs them.
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image

@@ -12,7 +12,7 @@ The module creates no resources. It renders the crontab and returns the values t
 
 ## Outputs
 
-`init` (`name`, `image`, `args`), `container_name`, `command`, `port` (`name`, `number`), `volume`, `mount_path`, `image_pull_secret`, `crontab`.
+`init` (`name`, `image`, `args`), `container_name`, `command`, `port` (`name`, `number`), `volume`, `mount_path`, `crontab`.
 
 ## Example
 
@@ -34,9 +34,6 @@ resource "kubernetes_deployment" "aiostreams" {
   spec {
     template {
       spec {
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image
@@ -72,4 +69,4 @@ resource "kubernetes_deployment" "aiostreams" {
 }
 ```
 
-The namespace must also be in `ghcr_private_namespaces` (`stacks/kyverno/modules/kyverno/ghcr-credentials.tf`), because `ghcr.io/viktorbarzin/loop` is a private package.
+`ghcr.io/viktorbarzin/loop` is a public package, so the pod needs no pull secret for it.

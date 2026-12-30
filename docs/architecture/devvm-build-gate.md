@@ -28,7 +28,7 @@ exec in an agent's tree ─► BPF (sched_process_exec) ─► event to the daem
 ## What an agent sees
 
 - Waiting: one stderr line, `build-gate: waiting, 3 of 3 build slots in use. Holders: <user> <command> (<time>), .... It starts when one ends; after 2h0m0s waiting it stops.`
-- Claude Code: a PreToolUse hook (`scripts/workstation/agent-hooks/build-gate-hook.py`) asks the daemon before a heavy Bash call. When no usable slot is free it moves the call to the background with a 2-hour timeout and tells the agent it is queued; in T3 Code it also tells it to call `t3_background_wait`. Heavy work nested in a script is held in the foreground; Claude Code moves a foreground command that reaches its timeout to the background, where it keeps waiting.
+- Claude Code: a PreToolUse hook (`scripts/workstation/agent-hooks/build-gate-hook.py`) asks the daemon before a heavy Bash call. The hook command runs `homelab hook build-gate`, a Go port that answers in a few milliseconds (`cli/hook.go`), and falls back to the script when that binary is missing or too old. When no usable slot is free it moves the call to the background with a 2-hour timeout and tells the agent it is queued; in T3 Code it also tells it to call `t3_background_wait`. Heavy work nested in a script is held in the foreground; Claude Code moves a foreground command that reaches its timeout to the background, where it keeps waiting.
 - Codex and Pi need no hook: their commands are held like any other.
 
 ## Operating it

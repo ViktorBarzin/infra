@@ -678,9 +678,6 @@ resource "kubernetes_deployment" "mailserver" {
       }
       spec {
         priority_class_name = var.restart_group.class
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -74,6 +75,9 @@ func dispatchTop(args []string) (handled bool, err error) {
 	case "version", "--version":
 		fmt.Println("homelab " + version)
 		return true, nil
+	case "hook":
+		// The agent hooks' fast path (hook.go): no registry, no telemetry.
+		os.Exit(hookMain(args[1:], os.Stdin, os.Stdout))
 	case usagePushVerb:
 		usagePushMain(args[1:])
 		return true, nil

@@ -8,9 +8,13 @@ Nothing here runs the plugin or talks to Langfuse: the runner is a fake.
 """
 import importlib.util
 import json
+import io
 import os
 import subprocess
+import sys
 import tempfile
+import time
+import types
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -31,19 +35,21 @@ KEYS = {"public_key": "pk-lf-test", "secret_key": "sk-lf-test",
         "base_url": "https://langfuse-ingest.example", "user_id": "emo"}
 
 
-class Run:
-    """Stands in for subprocess.run; the plugin's exit code is `returncode`."""
+class Spawn:
+    """Stands in for subprocess.Popen; keeps what the wrapper writes to the child's stdin."""
 
-    def __init__(self, fail=False, returncode=0):
+    def __init__(self, fail=False):
         self.calls = []
         self.fail = fail
-        self.returncode = returncode
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv[0], argv, kwargs["env"], kwargs))
         if self.fail:
             raise OSError("spawn failed")
-        return subprocess.CompletedProcess(argv, self.returncode)
+        child = types.SimpleNamespace(stdin=io.BytesIO())
+        child.stdin.close = lambda: None
+        self.stdin = child.stdin
+        return child
 
 
 class HookTest(unittest.TestCase):
@@ -66,9 +72,10 @@ class HookTest(unittest.TestCase):
             fh.write(data if isinstance(data, str) else json.dumps(data))
         os.chmod(p, mode)
 
-    def run_hook(self, runner=None, python=None):
-        runner = runner or Run()
-        code = H.main(self.environ, run=runner, python=python or self.python)
+    def run_hook(self, runner=None, python=None, payload=b"{}"):
+        runner = runner or Spawn()
+        code = H.main(self.environ, io.BytesIO(payload), spawn=runner,
+                      python=python or self.python)
         return code, [c[:3] for c in runner.calls]
 
     def test_sources_per_user_switch_no_keys_runs_nothing(self):
@@ -118,21 +125,41 @@ class HookTest(unittest.TestCase):
                      "CLAUDE_PLUGIN_OPTION_LANGFUSE_BASE_URL"):
             self.assertNotIn(name, env)
 
-    def test_sources_never_blocks_plugin_exit_2_still_exits_0(self):
-        # Exit 2 from a Stop hook blocks Claude from stopping. Guards against
-        # an exec coming back.
+    def test_sources_never_blocks_the_plugin_gets_the_payload_and_no_output_path(self):
         self.keys()
-        runner = Run(returncode=2)
-        code, calls = self.run_hook(runner=runner)
-        self.assertEqual(code, 0)
-        self.assertEqual(len(calls), 1)
+        runner = Spawn()
+        code, calls = self.run_hook(runner=runner, payload=b'{"session_id": "s1"}')
+        self.assertEqual((code, len(calls)), (0, 1))
         kwargs = runner.calls[0][3]
-        # The plugin's stderr would reach Claude as hook feedback; stdin stays inherited
-        # so the plugin still reads the hook payload.
+        self.assertEqual(runner.stdin.getvalue(), b'{"session_id": "s1"}')
+        # The plugin's stderr would reach Claude as hook feedback, and an exit
+        # 2 from a Stop hook blocks Claude from stopping.
         self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
         self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
-        self.assertNotIn("stdin", kwargs)
-        self.assertIs(kwargs.get("check"), False)
+
+    def test_sources_never_blocks_the_turn_end_does_not_wait_for_the_send(self):
+        # Before 2026-12-30 every turn end waited 1.6 to 5 s for the library
+        # import and the export. The plugin is detached: in a session of its
+        # own, so `claude -p` teardown and the hook timeout cannot kill it.
+        self.keys()
+        out = os.path.join(self.home, "plugin.out")
+        with open(self.python, "w") as fh:
+            fh.write(f"#!{sys.executable}\n"
+                     "import os, sys, time\n"
+                     "payload = sys.stdin.read()\n"
+                     "time.sleep(1.5)\n"
+                     f"open({out!r}, 'w').write(f'{{os.getsid(0)}} {{payload}}')\n")
+        start = time.monotonic()
+        code = H.main(self.environ, io.BytesIO(b'{"session_id": "s1"}'), python=self.python)
+        self.assertEqual(code, 0)
+        self.assertLess(time.monotonic() - start, 1.0)
+        deadline = time.monotonic() + 10
+        while not os.path.exists(out) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        with open(out) as fh:
+            sid, payload = fh.read().split(" ", 1)
+        self.assertNotEqual(int(sid), os.getsid(0))
+        self.assertEqual(payload, '{"session_id": "s1"}')
 
     def test_sources_per_user_switch_a_key_file_others_can_write_is_ignored(self):
         self.keys(mode=0o622)
@@ -153,7 +180,7 @@ class HookTest(unittest.TestCase):
 
     def test_sources_never_blocks_a_failed_spawn_exits_0(self):
         self.keys()
-        code, calls = self.run_hook(runner=Run(fail=True))
+        code, calls = self.run_hook(runner=Spawn(fail=True))
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 1)
 
