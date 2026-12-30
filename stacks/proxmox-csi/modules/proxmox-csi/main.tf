@@ -85,6 +85,15 @@ resource "helm_release" "proxmox_csi" {
     # without it, the controller filters this SC out and never patches its
     # PVCs no matter how full they get. Required alongside the per-PVC
     # threshold/increase/storage_limit annotations.
+    #
+    # Every thin-pool class has discard: qemu discard=on passes the guest's
+    # TRIM to LVM and the ext4 `discard` mount option sends it as files are
+    # deleted. Without it a thin LV keeps every block it ever wrote (sas/data
+    # reached 88% on 2026-12-29 with filesystems holding 230 GB of it).
+    # StorageClass parameters are immutable, so changing one here means
+    # `kubectl delete storageclass <name>` right before the apply; existing
+    # PVs keep working. Encrypted volumes also need the LUKS2 allow-discards
+    # flag, which proxmox-csi does not set: docs/runbooks/proxmox-csi-discard.md.
     storageClass = [
       {
         name                 = "proxmox-lvm"
@@ -98,6 +107,10 @@ resource "helm_release" "proxmox_csi" {
         annotations = {
           "resize.topolvm.io/enabled" = "true"
         }
+        extraParameters = {
+          discard = "on"
+        }
+        mountOptions = ["discard"]
       },
       {
         name                 = "proxmox-lvm-encrypted"
@@ -112,11 +125,13 @@ resource "helm_release" "proxmox_csi" {
           "resize.topolvm.io/enabled" = "true"
         }
         extraParameters = {
+          discard                                           = "on"
           "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
           "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
+        mountOptions = ["discard"]
       },
       # The same two classes on the 600GB 10K SAS RAID1 (PERC VD, VG `sas`,
       # Proxmox storage `sas-lvm`), added 2026-11-03 to take random-I/O load
@@ -149,9 +164,6 @@ resource "helm_release" "proxmox_csi" {
       # old Retain class `proxmox-lvm-sas` (no discard) reached 55.6 GB and
       # took sas/data to 88% on 2026-12-29. Delete, because a cache is safe
       # to lose and a Retain class leaves its LV behind.
-      # Encrypted classes cannot gain this from qemu alone: proxmox-csi
-      # v0.23.0 opens LUKS2 without --allow-discards and the headers carry
-      # no allow-discards flag, so dm-crypt drops the TRIM.
       {
         name                 = "proxmox-lvm-sas-cache"
         storage              = "sas-lvm"
@@ -182,11 +194,13 @@ resource "helm_release" "proxmox_csi" {
           "resize.topolvm.io/enabled" = "true"
         }
         extraParameters = {
+          discard                                           = "on"
           "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
           "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
+        mountOptions = ["discard"]
       },
       # Throwaway volumes on the SAS pool: dbaas pg-restore-test's CNPG
       # Cluster (the Immich restore-test scratch volume is a candidate too).
@@ -206,11 +220,13 @@ resource "helm_release" "proxmox_csi" {
         volumeBindingMode    = "WaitForFirstConsumer"
         allowVolumeExpansion = true
         extraParameters = {
+          discard                                           = "on"
           "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
           "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
           "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
         }
+        mountOptions = ["discard"]
       },
     ]
 
