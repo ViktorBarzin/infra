@@ -72,6 +72,10 @@ func sessionsConn(role string) (dbConn, error) {
 	if c.URL == "" {
 		c.URL = claudeSessionsURL
 	}
+	if role == "reader" {
+		c.QueryLimit = readerQueryLimit
+		c.Narrow = "narrow it: filter by os_user, then session_id or a time range on ts (most tables are sorted by os_user, session_id, ts), and select raw or text only when you need them"
+	}
 	if c.User == "" || c.Password == "" {
 		return c, fmt.Errorf("session store credentials are incomplete (need CLAUDE_SESSIONS_USER and CLAUDE_SESSIONS_PASSWORD)")
 	}
