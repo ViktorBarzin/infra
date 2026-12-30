@@ -59,6 +59,69 @@ resource "kubernetes_persistent_volume_claim" "sdk" {
   }
 }
 
+# The idle sleeper (idle_sleeper.sh): a Loop task (ADR-0069,
+# docs/agents/loops.md) in the emulator pod, so it exists only while the
+# emulator runs. A CronJob until 2026-12-30, which read the emulator through
+# `kubectl exec`; the Loop reads it through the pod's own adb server.
+module "loop" {
+  source = "../../modules/kubernetes/loop"
+  tasks = {
+    android-emulator-idle-sleeper = {
+      schedule = "27 * * * *"
+      command  = "/bin/bash /scripts/idle_sleeper.sh"
+    }
+  }
+}
+
+resource "kubernetes_config_map" "idle_sleeper" {
+  metadata {
+    name      = "android-emulator-idle-sleeper"
+    namespace = kubernetes_namespace.android-emulator.metadata[0].name
+  }
+  data = {
+    "idle_sleeper.sh" = file("${path.module}/idle_sleeper.sh")
+  }
+}
+
+# The emulator pod's own account: the idle sleeper scales its Deployment to
+# zero, and that is all it may do.
+resource "kubernetes_service_account" "emulator" {
+  metadata {
+    name      = "android-emulator"
+    namespace = kubernetes_namespace.android-emulator.metadata[0].name
+  }
+}
+
+resource "kubernetes_role" "emulator" {
+  metadata {
+    name      = "android-emulator-idle-sleeper"
+    namespace = kubernetes_namespace.android-emulator.metadata[0].name
+  }
+  rule {
+    api_groups     = ["apps"]
+    resources      = ["deployments"]
+    resource_names = ["android-emulator"]
+    verbs          = ["patch"]
+  }
+}
+
+resource "kubernetes_role_binding" "emulator" {
+  metadata {
+    name      = "android-emulator-idle-sleeper"
+    namespace = kubernetes_namespace.android-emulator.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.emulator.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.emulator.metadata[0].name
+    namespace = kubernetes_namespace.android-emulator.metadata[0].name
+  }
+}
+
 resource "kubernetes_deployment" "android-emulator" {
   # Don't wait for pods (infra#357): a nice-to-have-gpu pod can stay Pending on
   # k8s-node1 until the descheduler frees memory, which would fail the apply.
@@ -99,8 +162,21 @@ resource "kubernetes_deployment" "android-emulator" {
           value    = "true"
           effect   = "NoSchedule"
         }
+        service_account_name = kubernetes_service_account.emulator.metadata[0].name
         image_pull_secrets {
           name = "registry-credentials"
+        }
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
         }
         container {
           name  = "emulator"
@@ -187,6 +263,57 @@ resource "kubernetes_deployment" "android-emulator" {
           }
         }
 
+        # The Loop: the idle sleeper, in the CronJob's kubectl image. adb comes
+        # from the SDK on the PVC (read-only here).
+        container {
+          name    = module.loop.container_name
+          image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            # The adb client keeps its files under $HOME/.android.
+            name  = "HOME"
+            value = "/tmp"
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "idle-sleeper"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "sdk"
+            mount_path = "/sdk"
+            read_only  = true
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "80Mi"
+            }
+            limits = {
+              memory = "144Mi"
+            }
+          }
+        }
+
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "idle-sleeper"
+          config_map {
+            name = kubernetes_config_map.idle_sleeper.metadata[0].name
+          }
+        }
         volume {
           name = "sdk"
           persistent_volume_claim {
@@ -207,7 +334,7 @@ resource "kubernetes_deployment" "android-emulator" {
     ignore_changes = [
       spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
-      # the wake gate + idle sleeper own replicas (scale-to-zero on demand);
+      # the wake gate + idle sleeper Loop own replicas (scale-to-zero on demand);
       # an apply must not resurrect or kill the emulator.
       spec[0].replicas,
       metadata[0].labels["tier"],                     # stamped by Kyverno sync-tier-label-from-namespace
