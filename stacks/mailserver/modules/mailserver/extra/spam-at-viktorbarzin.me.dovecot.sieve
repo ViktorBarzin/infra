@@ -1,7 +1,7 @@
 require ["fileinto", "mailbox", "imap4flags"];
 
-# The E2E round-trip probe (CronJob email-roundtrip-monitor) mails
-# smoke-test@ every 20 minutes, 72 times a day, and deletes the mail once it
+# The E2E round-trip probe (the mailserver Loop's email-roundtrip task)
+# mails smoke-test@ every hour, and deletes the mail once it
 # finds it. Since 2026-12-25 me@ sees this mailbox's INBOX as a shared folder,
 # so every probe notified Viktor's devices before it was deleted. The probe is
 # filed into E2E, a folder that is not shared with me@, and the probe reads

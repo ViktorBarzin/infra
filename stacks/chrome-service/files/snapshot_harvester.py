@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read chrome-service's cookies over CDP, write the snapshot atomically.
 
-Runs hourly as a Kubernetes CronJob. Mounts the chrome-service encrypted
-PVC at /profile (same node via pod-affinity) and writes the snapshot to
+Runs hourly as a Loop task (ADR-0069) in the chrome-service pod's `loop`
+container, which mounts the encrypted PVC's snapshots/ directory at
+/profile/snapshots and reaches CDP on localhost. Writes the snapshot to
 /profile/snapshots/storage-state.json. The snapshot-server sidecar reads
 from the same path and serves it bearer-gated.
 
