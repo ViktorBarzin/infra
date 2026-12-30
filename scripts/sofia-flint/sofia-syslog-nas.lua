@@ -1,5 +1,8 @@
--- The Flint's second syslog copy, over UDP to Log Center on the Synology NAS.
--- Usage: lua sofia-syslog-nas.lua <hostname> <ip> <port>
+-- The Flint's second syslog copy, over UDP to Log Center on the Synology NAS,
+-- sent only while the Loki copy's receiver (system.log_ip, alloy-syslog on the
+-- R730) does not accept a TCP connection. Each line Log Center stores wakes the
+-- NAS disks, so a copy of every line kept them spinning around the clock.
+-- Usage: lua sofia-syslog-nas.lua <hostname> <nas ip> <nas port> <loki ip> <loki port>
 --
 -- logread -r would send each line at its own level. Log Center mails on every
 -- line at err or worse and can filter its mail only by severity or keyword,
@@ -43,8 +46,45 @@ local function format(line, host)
 	return string.format("<%d>%s %2d %s %s %s", f * 8 + s, mon, tonumber(day), clock, host, rest)
 end
 
+-- Decides which lines go to the NAS. It keeps the last RING_SECONDS of lines
+-- and checks the Loki receiver at most once per PROBE_SECONDS, when a line
+-- comes in. When the check fails it sends the kept lines, which logd may
+-- already have lost on its broken connection, and then every line until a
+-- check passes again. A line kept here may also have reached Loki; a duplicate
+-- in Log Center is harmless.
+local PROBE_SECONDS, RING_SECONDS, RING_MAX = 60, 300, 500
+
+local function gate(now, loki_up)
+	local ring, checked, down = {}, nil, false
+	return function(packet)
+		local t = now()
+		while #ring > 0 and (#ring >= RING_MAX or t - ring[1][1] > RING_SECONDS) do
+			table.remove(ring, 1)
+		end
+		if not checked or t - checked >= PROBE_SECONDS then
+			checked = t
+			local was_down = down
+			down = not loki_up()
+			if down and not was_down then
+				local out = {}
+				for _, kept in ipairs(ring) do
+					out[#out + 1] = kept[2]
+				end
+				ring = {}
+				out[#out + 1] = packet
+				return out
+			end
+		end
+		if down then
+			return { packet }
+		end
+		ring[#ring + 1] = { t, packet }
+		return {}
+	end
+end
+
 if not arg then
-	return { format = format }
+	return { format = format, gate = gate }
 end
 
 -- procd starts services with SIGPIPE ignored, so a logread whose reader has
@@ -60,11 +100,25 @@ if c then
 	c:close()
 end
 
+local socket = require("socket")
 local host, ip, port = arg[1], arg[2], tonumber(arg[3])
-local udp = assert(require("socket").udp())
+local loki_ip, loki_port = arg[4], tonumber(arg[5])
+local udp = assert(socket.udp())
 assert(udp:setpeername(ip, port))
+
+local function loki_up()
+	local tcp = socket.tcp()
+	tcp:settimeout(3)
+	local ok = tcp:connect(loki_ip, loki_port)
+	tcp:close()
+	return ok ~= nil
+end
+
+local pass = gate(socket.gettime, loki_up)
 -- -l 1: start from the newest line, so a restart resends one line, not the ring.
 local log = assert(io.popen("exec /sbin/logread -f -l 1 -p " .. PIDFILE))
 for line in log:lines() do
-	udp:send(format(line, host))
+	for _, packet in ipairs(pass(format(line, host))) do
+		udp:send(packet)
+	end
 end

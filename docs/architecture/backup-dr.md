@@ -1028,7 +1028,9 @@ boots. It is one Go program, `scripts/server_safe_poweroff`
 NAS is on the UPS and outside every VM, so it sees the whole outage and
 the whole boot. Each run reads its state file, checks, takes at most one
 action, saves its state and exits; a run that finds another still going
-exits at once. The power logic goes first.
+exits at once. The power logic goes first. A routine run writes nothing to
+the NAS disks, so they can hibernate: state, issue queue and logs live in
+RAM and reach disk only on a change (`quiet_store.go`).
 
 ```
 UPS (SNMP 192.168.1.5) ──┐

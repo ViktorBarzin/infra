@@ -323,6 +323,28 @@ check "rewritten queue: status 1 pushed, no success timestamp" \
   '[ "$(metric "$T/push" offsite_sync_last_status)" = 1 ] && [ -z "$(metric "$T/push" backup_last_success_timestamp)" ]'
 check "rewritten queue: the other writer's line is kept" 'grep -q "^rewritten/by-another-writer" "$T/sda/.changed-files"'
 
+# NAS disk health: the newest DSM daily disk report becomes per-disk gauges.
+T="$WORK/disks"; fixture "$T"; mkdir -p "$T/reports"
+echo '{"disks":[{"path":"/dev/sda","serial":"OLD","smart_attr":[],"hibernation":{"hibernation":1}}]}' > "$T/reports/data-2026-12-29.json"
+cat > "$T/reports/data-2026-12-30.json" <<'JSON'
+{"disks":[{"path":"/dev/sda","serial":"V8GDRHLR  ","hibernation":{"deepsleep":0,"hibernation":23431},
+ "smart_attr":[["4","091","091","000","37565"],["5","100","100","005","0"],["9","092","092","000","60215"],
+  ["194","157","157","000","39 (Min/Max 18/49)"],["197","100","100","000","2"],["198","100","100","000","0"],["199","200","200","000","0"]],
+ "smart_test_log":[{"result":"smart_complete","time":"2023/03/10 00:00:01","type":"quick"},
+  {"result":"smart_complete","time":"2023/02/10 00:00:11","type":"quick"}]}]}
+JSON
+run "$T" 15 SYNO_DISK_REPORTS="$T/reports"
+D='{disk="sda",serial="V8GDRHLR"}'
+check "disks: newest report's counters pushed" \
+  '[ "$(metric "$T/push" "nas_disk_start_stop_count$D")" = 37565 ] && [ "$(metric "$T/push" "nas_disk_power_on_hours$D")" = 60215 ] && [ "$(metric "$T/push" "nas_disk_pending_sectors$D")" = 2 ]'
+check "disks: temperature is the current value, not Min/Max" '[ "$(metric "$T/push" "nas_disk_temperature_celsius$D")" = 39 ]'
+check "disks: hibernation count and last self-test pushed" \
+  '[ "$(metric "$T/push" "nas_disk_hibernations$D")" = 23431 ] && [ "$(metric "$T/push" "nas_disk_last_selftest_timestamp_seconds$D")" = 1678406401 ]'
+check "disks: backup still succeeds" '[ "$(cat "$T/rc")" = 0 ]'
+run "$T" 15 SYNO_DISK_REPORTS="$T/missing"
+check "disks: no report skips the gauges, backup still succeeds" \
+  '[ "$(cat "$T/rc")" = 0 ] && ! grep -q nas_disk_ "$T/push"'
+
 echo
 [ "$fails" = 0 ] && echo "all passed" || echo "$fails failed"
 [ "$fails" = 0 ]

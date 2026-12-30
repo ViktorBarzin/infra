@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ type config struct {
 	snmpCommunity        string
 	pushgatewayURL       string
 	stateFile            string
+	sysBlock             string // sysfs block devices, for the NAS disks' spin state
+	cacheDir             string // RAM copies of the state and issue files (quiet_store.go)
 	disableFile          string
 	shutdownMinMinutes   int   // shut down when UPS minutes-remaining < this while on battery
 	powerOnMinChargePct  int   // only power on when UPS charge% >= this
@@ -127,6 +130,7 @@ func loadConfig() config {
 	snmpCommunity := flag.String("snmpCommunity", "Public0", "UPS SNMP community (env SNMP_COMMUNITY)")
 	pushgateway := flag.String("pushgateway", "http://10.0.20.100:30091", "Prometheus Pushgateway base URL; empty disables (env PUSHGATEWAY_URL)")
 	stateFile := flag.String("stateFile", "powercheck-state.json", "watchdog state file (env STATE_FILE)")
+	cacheDir := flag.String("cacheDir", "/tmp/powercheck", "RAM (tmpfs) directory for the state and issue files' working copies (env CACHE_DIR)")
 	disableFile := flag.String("disableFile", "powercheck.disable", "if this file exists, run in DRY-RUN: log decisions, issue no iDRAC reset (env DISABLE_FILE)")
 	shutdownMinMinutes := flag.Int("shutdownMinMinutes", 20, "shut down when UPS minutes-remaining drops below this while on battery (env SHUTDOWN_MIN_MINUTES)")
 	powerOnMinChargePct := flag.Int("powerOnMinChargePct", 50, "only power on when UPS charge percentage is at least this (env POWERON_MIN_CHARGE_PCT)")
@@ -148,6 +152,8 @@ func loadConfig() config {
 		snmpCommunity:        envStr("SNMP_COMMUNITY", *snmpCommunity),
 		pushgatewayURL:       envStr("PUSHGATEWAY_URL", *pushgateway),
 		stateFile:            envStr("STATE_FILE", *stateFile),
+		cacheDir:             envStr("CACHE_DIR", *cacheDir),
+		sysBlock:             envStr("SYS_BLOCK", "/sys/block"),
 		disableFile:          envStr("DISABLE_FILE", *disableFile),
 		shutdownMinMinutes:   int(envInt("SHUTDOWN_MIN_MINUTES", int64(*shutdownMinMinutes))),
 		powerOnMinChargePct:  int(envInt("POWERON_MIN_CHARGE_PCT", int64(*powerOnMinChargePct))),
@@ -158,6 +164,7 @@ func loadConfig() config {
 			markerURL:    envStr("MAINTENANCE_MARKER_URL", "https://test-failover.viktorbarzin.me/.well-known/maintenance-window"),
 			disableFile:  envStr("DISABLE_FILE", *disableFile),
 			issuesFile:   envStr("BOOT_ISSUES_FILE", "boot-issues.json"),
+			cacheDir:     envStr("CACHE_DIR", *cacheDir),
 			slackChannel: envStr("SLACK_CHANNEL", "alerts"),
 			drill:        *drill,
 			drillAge:     *drillAge,
@@ -215,7 +222,7 @@ func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate 
 		}
 		return
 	}
-	b.save = func() error { return saveState(cfg.stateFile, *st) }
+	b.save = func() error { return saveState(cfg.state(), *st) }
 	b.cfg.kernelAddr = net.JoinHostPort(cfg.pveHost, "22")
 	s := b.run(&st.Boot, powerState, gate, powerActed)
 	if powerState == "On" {
@@ -227,7 +234,7 @@ func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate 
 }
 
 func run(cfg config, m *metrics) error {
-	st := loadState(cfg.stateFile)
+	st := loadState(cfg.state())
 	syncMetricsFromState(m, st) // so latched signals are pushed even on early return
 
 	glog.Info("Checking server power state via iDRAC Redfish")
@@ -245,10 +252,10 @@ func run(cfg config, m *metrics) error {
 	snmp := getSNMPClient(cfg.snmpTarget, cfg.snmpCommunity)
 	if err := snmp.Connect(); err != nil {
 		st.MainsOnlineSince = 0 // unknown mains -> restart the dwell (fail-safe)
-		saveState(cfg.stateFile, st)
+		saveState(cfg.state(), st)
 		upsErr := fmt.Errorf("connect UPS SNMP %s: %w", cfg.snmpTarget, err)
 		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
-		saveState(cfg.stateFile, st)
+		saveState(cfg.state(), st)
 		return upsErr
 	}
 	defer snmp.Conn.Close()
@@ -256,10 +263,10 @@ func run(cfg config, m *metrics) error {
 	ups, err := getPowerState(snmp)
 	if err != nil {
 		st.MainsOnlineSince = 0
-		saveState(cfg.stateFile, st)
+		saveState(cfg.state(), st)
 		upsErr := fmt.Errorf("read UPS SNMP: %w", err)
 		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
-		saveState(cfg.stateFile, st)
+		saveState(cfg.state(), st)
 		return upsErr
 	}
 	m.haveUPS = true
@@ -304,7 +311,7 @@ func run(cfg config, m *metrics) error {
 	case "Off":
 		acted = handleWhenServerOff(cfg, ups, onMains, mainsStableSecs, dryRun, &st)
 	default:
-		saveState(cfg.stateFile, st)
+		saveState(cfg.state(), st)
 		return fmt.Errorf("unknown server power state %q", powerState)
 	}
 
@@ -316,7 +323,7 @@ func run(cfg config, m *metrics) error {
 	}
 	runBoot(cfg, m, &st, powerState, gate, acted)
 
-	saveState(cfg.stateFile, st)
+	saveState(cfg.state(), st)
 	syncMetricsFromState(m, st)
 	return nil
 }
@@ -429,35 +436,45 @@ func handleWhenServerOff(cfg config, ups UPSPowerState, onMains bool, mainsStabl
 
 // ---- state ----
 
-func loadState(path string) watchdogState {
+func (c config) state() quietStore { return newQuietStore(c.stateFile, c.cacheDir) }
+
+func loadState(store quietStore) watchdogState {
 	var s watchdogState
-	b, err := os.ReadFile(path)
+	b, err := store.load()
 	if err != nil {
 		if !os.IsNotExist(err) {
-			glog.Warningf("state read %s: %v (using empty state)", path, err)
+			glog.Warningf("state read %s: %v (using empty state)", store.disk, err)
 		}
 		return s
 	}
 	if err := json.Unmarshal(b, &s); err != nil {
-		glog.Warningf("state parse %s: %v (using empty state)", path, err)
+		glog.Warningf("state parse %s: %v (using empty state)", store.disk, err)
 		return watchdogState{}
 	}
 	return s
 }
 
-func saveState(path string, s watchdogState) error {
+// saveState writes the state to RAM every run, and to the NAS disk only when
+// it changed beyond the lifecycle log mark's refresh. A healthy run moves the
+// mark every 30 min (lcMarkEvery), which would keep the disks awake. After a
+// NAS reboot the disk copy holds the mark from this host boot or an older one;
+// the boot ID in it (LCMarkBootID) is durable, so a new boot always reaches
+// disk, and an older mark within the same boot reads no reset that is not there.
+func saveState(store quietStore, s watchdogState) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		glog.Errorf("state marshal: %v", err)
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		glog.Errorf("state write %s: %v", tmp, err)
+	k := s
+	k.Boot.LCMark, k.Boot.LCMarkAt, k.Boot.LCChecked = 0, 0, 0
+	key, err := json.Marshal(k)
+	if err != nil {
+		glog.Errorf("state marshal: %v", err)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil { // atomic replace
-		glog.Errorf("state rename %s -> %s: %v", tmp, path, err)
+	if err := store.save(b, key); err != nil {
+		glog.Errorf("state write %s: %v", store.disk, err)
 		return err
 	}
 	return nil
@@ -471,6 +488,25 @@ func syncMetricsFromState(m *metrics, st watchdogState) {
 }
 
 // ---- metrics push (best-effort) ----
+
+// writeDiskSpinDown samples whether each NAS disk is spun down, from DSM's
+// sysfs flag, which reads no disk. One sample per run gives the hours a day
+// the disks spin (NASDisksRarelySleep in alert_rules/nas-disks.yaml).
+func writeDiskSpinDown(b *strings.Builder, sysBlock string) {
+	paths, _ := filepath.Glob(filepath.Join(sysBlock, "sd*", "device", "syno_spindown"))
+	if len(paths) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "# HELP nas_disk_spun_down 1 while DSM has the disk spun down (hibernation), 0 while it spins.\n# TYPE nas_disk_spun_down gauge\n")
+	for _, p := range paths {
+		v, err := os.ReadFile(p)
+		if err != nil || !(strings.TrimSpace(string(v)) == "0" || strings.TrimSpace(string(v)) == "1") {
+			continue
+		}
+		disk := filepath.Base(filepath.Dir(filepath.Dir(p)))
+		fmt.Fprintf(b, "nas_disk_spun_down{disk=%q} %s\n", disk, strings.TrimSpace(string(v)))
+	}
+}
 
 func pushMetrics(cfg config, m *metrics) {
 	if cfg.pushgatewayURL == "" {
@@ -498,6 +534,7 @@ func pushMetrics(cfg config, m *metrics) {
 		writeGauge(&b, "powercheck_boot_pending_posts", "Boot report milestones waiting for Slack.", m.bootPendingPosts)
 		writeGauge(&b, "powercheck_boot_pending_issues", "Boot watchdog issues waiting for Forgejo.", m.bootPendingIssues)
 	}
+	writeDiskSpinDown(&b, cfg.sysBlock)
 	writeGauge(&b, "powercheck_last_shutdown_attempt_timestamp_seconds", "Unix time of the last GracefulShutdown POST attempt (0=never).", m.lastShutdownAttempt)
 	writeGauge(&b, "powercheck_last_shutdown_error", "1 if the last shutdown POST failed, 0 if it succeeded.", int64(m.lastShutdownError))
 	writeGauge(&b, "powercheck_last_poweron_attempt_timestamp_seconds", "Unix time of the last power-On POST attempt (0=never).", m.lastPowerOnAttempt)

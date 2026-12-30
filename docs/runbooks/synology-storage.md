@@ -110,6 +110,63 @@ sudo /usr/syno/bin/synowebapi --exec api=SYNO.Core.FileServ.NFS.SharePrivilege m
 sudo /usr/syno/bin/synowebapi --exec api=SYNO.Core.FileServ.NFS.SharePrivilege method=save version=1 share_name='"music"' rule='[<every rule, in the load output's form>]'
 ```
 
+## Disk hibernation
+
+The two disks (WD Red Pro 6 TB, RAID1, in service since 2019) hibernate after
+**30 min** without disk I/O (Control Panel > Hardware & Power > HDD
+Hibernation). On hard disks, spindle hours, spin-ups and heat wear the drive,
+not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
+
+- **Deep sleep stays off** (`satadeepsleeptimer="0"` in `/etc/synoinfo.conf`).
+  Until 2021-02-26 it was on: each wake took ~22 s, the two disks spinning up
+  one after the other, long enough for a Windows SMB client to hang or show the
+  mapped drive as disconnected. Plain hibernation wakes in ~10-15 s.
+- **Expected wakes**: the nightly backup copy and ha-sofia's daily backup in the
+  same night window, DSM's own jobs at 00:00 (share snapshots, the disk report),
+  and family use over SMB and Synology Drive.
+- **What must not write to the disks between those**: the Flint's log copy is
+  sent only while the R730's syslog receiver is down
+  (`docs/architecture/networking.md`); the power watchdog keeps its state and
+  logs in RAM (`docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog").
+- **Packages**: only what the family and the homelab use stays: SMB, Synology
+  Drive and its dependencies (Application Service, Node.js v20 and v26,
+  Universal Viewer, Universal Search), Synology Photos, Log Center, Storage
+  Manager and Analyzer, Snapshot Replication. DNS Server, Hybrid Share, iSCSI
+  (SAN Manager), Media Server, Audio Station, Active Insight, Node.js v18 and
+  v22 and Python 2 were removed on 2026-12-30, and Device Analytics is off.
+  Every running package takes RAM on this 1.6 GiB box, and swap-ins read both
+  disks.
+- **Watch**: `nas_disk_spun_down` (every 5 min, from the watchdog) and
+  `nas_disk_start_stop_count`/`nas_disk_hibernations` (daily). Alerts
+  `NASDisksRarelySleep` (more than 20 h a day spinning over 7 days) and
+  `NASDiskSpinUpThrash` (more than 20 spin-ups a day), in
+  `stacks/monitoring/modules/monitoring/alert_rules/nas-disks.yaml`.
+- **Find a new waker** without walking the volume: diff `/proc/*/io`
+  (`read_bytes`, `write_bytes`) and the `sda`/`sdb` lines of `/proc/diskstats`
+  over 10 min with sudo; NFS I/O is the `io` line of `/proc/net/rpc/nfsd`, SMB
+  sessions come from `smbstatus` (path below). Writes to md0 (the system
+  partition: logs, DSM databases) wake the disks as much as writes to
+  `/volume1`.
+
+## Disk health and replacement
+
+- **Source**: DSM writes each disk's SMART attributes, hibernation count and
+  self-test log to `/var/log/diskprediction/data-<date>.json` every day at
+  00:00, readable without sudo. The nightly backup copy
+  (`scripts/offsite-sync-backup.sh`) pushes them to Pushgateway job
+  `offsite-backup-sync` as `nas_disk_*`, so reading them adds no wake.
+  `sudo smartctl -d sat -a /dev/sda` gives the same live.
+- **Self-test**: an extended SMART test of both disks every quarter (Storage
+  Manager > HDD/SSD > Health Info > S.M.A.R.T. Test schedule). It reads each
+  disk end to end in ~10 h. `NASDiskSelfTestOverdue` fires after 100 days
+  without one.
+- **Replacement**: both disks are replaced with bigger ones at the first
+  warning: `NASDiskBadSectors` (any reallocated, pending or uncorrectable
+  sector) or a failed disk. RAID1 carries the volume meanwhile. The purchase
+  needs Viktor's approval at that time.
+- The NAS holds the only copy of the **Family data** (GLOSSARY.md); no second
+  copy exists by Viktor's choice (2026-12-30).
+
 ## Capacity alert
 
 > **⚠️ The alert described here NEVER WORKED. Corrected 2026-08-06.**

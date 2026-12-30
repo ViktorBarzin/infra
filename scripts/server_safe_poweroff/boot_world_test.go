@@ -443,7 +443,9 @@ func (w *world) postLog() string {
 	return strings.Join(s, "\n")
 }
 
-func (w *world) queue() *issueQueue { return loadIssueQueue(w.cfg.issuesFile) }
+func (w *world) queue() *issueQueue {
+	return loadIssueQueue(newQuietStore(w.cfg.issuesFile, w.cfg.cacheDir))
+}
 
 func (w *world) pause() {
 	if err := os.WriteFile(w.cfg.disableFile, nil, 0o600); err != nil {

@@ -456,11 +456,11 @@ boot watchdog, and takes at most one action. Design:
 | What | Where, in `~/server-power-cycle/` on the NAS unless named |
 |---|---|
 | Binary and the task's script | `powercheck-armv8`, `synology_main.sh` |
-| State | `powercheck-state.json`; `boot` holds the window, the report and the Slack outbox |
-| Issue queue | `boot-issues.json` |
+| State | `powercheck-state.json`; `boot` holds the window, the report and the Slack outbox. Each run reads and writes the RAM copy in `/tmp/powercheck/`; the disk copy changes only when something beyond the lifecycle-log mark's refresh changes, so routine runs leave the NAS disks asleep. A hand edit of the disk copy wins, because it is newer |
+| Issue queue | `boot-issues.json`, kept the same way |
 | Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
-| Logs | `logs/powercheck-armv8.INFO`, kept 7 days; each run logs one `boot:` line |
-| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
+| Logs | `/tmp/powercheck/logs/<run>/powercheck-armv8.INFO` (RAM, kept 1 day, lost on a NAS reboot); each run logs one `boot:` line. A run that warned or changed the disk copy of the state also copies its log into DSM's Log Center |
+| Metrics and alerts | Pushgateway job `powercheck`: `nas_disk_spun_down` (the NAS disks' sleep state, `NASDisksRarelySleep`), `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
 | Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
 
 - **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm

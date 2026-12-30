@@ -20,6 +20,7 @@ type bootConfig struct {
 	markerURL    string // the maintenance-window marker (pause.window)
 	disableFile  string // powercheck.disable (pause.file)
 	issuesFile   string // boot-issues.json, the issue queue (issue.queue)
+	cacheDir     string // its RAM copy's directory; empty keeps the disk copy only
 	slackChannel string
 	drill        bool          // open a drill window now (watchdog.drill)
 	drillAge     time.Duration // backdate it
@@ -83,9 +84,9 @@ type bootStatus struct {
 // power logic sent an iDRAC reset this run; the boot logic then takes no heal
 // (watchdog.one-action).
 func (b *bootRunner) run(st *bootState, power string, gate upsGate, powerActed bool) (status bootStatus) {
-	q := loadIssueQueue(b.cfg.issuesFile)
+	q := loadIssueQueue(newQuietStore(b.cfg.issuesFile, b.cfg.cacheDir))
 	defer func() {
-		saveIssueQueue(b.cfg.issuesFile, q)
+		saveIssueQueue(newQuietStore(b.cfg.issuesFile, b.cfg.cacheDir), q)
 		status.windowOpen = st.Window != nil
 		status.pendingPosts, status.pendingIssues = len(st.Outbox), len(q.Pending)
 	}()

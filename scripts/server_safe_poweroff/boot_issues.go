@@ -55,9 +55,10 @@ func (q *issueQueue) add(it issueItem) {
 	}
 }
 
-func loadIssueQueue(path string) *issueQueue {
+func loadIssueQueue(store quietStore) *issueQueue {
+	path := store.disk
 	q := &issueQueue{}
-	b, err := os.ReadFile(path)
+	b, err := store.load()
 	if err == nil {
 		err = json.Unmarshal(b, q)
 	}
@@ -71,19 +72,16 @@ func loadIssueQueue(path string) *issueQueue {
 	return q
 }
 
-func saveIssueQueue(path string, q *issueQueue) {
+// saveIssueQueue writes the queue to disk only when it changed, so the empty
+// queue of a routine run leaves the NAS disks asleep (quiet_store.go).
+func saveIssueQueue(store quietStore, q *issueQueue) {
 	b, err := json.MarshalIndent(q, "", "  ")
 	if err != nil {
 		glog.Errorf("boot: issue queue marshal: %v", err)
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		glog.Errorf("boot: issue queue write %s: %v", tmp, err)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		glog.Errorf("boot: issue queue rename: %v", err)
+	if err := store.save(b, b); err != nil {
+		glog.Errorf("boot: issue queue write %s: %v", store.disk, err)
 	}
 }
 

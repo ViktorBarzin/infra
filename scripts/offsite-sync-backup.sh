@@ -613,6 +613,35 @@ if SYNO_DF=$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=
     SYNO_AVAIL=$(echo "${SYNO_DF}" | awk '{print $4 * 1024}')
 fi
 
+# --- NAS disk health (added 2026-12-30) ---
+#
+# DSM writes a daily report of each disk's SMART attributes, hibernation count
+# and self-test log at 00:00, readable without root. Reading it here, while the
+# night's copy keeps the disks spinning anyway, adds no wake-up; a SMART query
+# of a sleeping disk would wake it. Alerts: "NAS Disks" in
+# alert_rules/nas-disks.yaml. Best-effort like the capacity gauges above.
+SYNO_DISK_REPORTS="${SYNO_DISK_REPORTS:-/var/log/diskprediction}"
+SYNO_DISK_METRICS=()
+if SYNO_DISK_JSON=$(ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+        "${SYNOLOGY_SSH:-Administrator@192.168.1.13}" \
+        "cat \"\$(ls -1 ${SYNO_DISK_REPORTS}/data-*.json | tail -1)\"" 2>/dev/null); then
+    mapfile -t SYNO_DISK_METRICS < <(python3 -I -c '
+import json, sys, calendar, time
+NAMES = {"9": "power_on_hours", "4": "start_stop_count", "5": "reallocated_sectors",
+         "197": "pending_sectors", "198": "offline_uncorrectable", "199": "crc_errors",
+         "194": "temperature_celsius"}
+for d in json.load(sys.stdin).get("disks", []):
+    lab = "{disk=\"%s\",serial=\"%s\"}" % (d["path"].rsplit("/", 1)[-1], d["serial"].strip())
+    for a in d.get("smart_attr", []):
+        if a[0] in NAMES:
+            print("nas_disk_%s%s %d" % (NAMES[a[0]], lab, int(a[-1].split()[0])))
+    print("nas_disk_hibernations%s %d" % (lab, int(d["hibernation"]["hibernation"])))
+    tests = [calendar.timegm(time.strptime(t["time"], "%Y/%m/%d %H:%M:%S")) for t in d.get("smart_test_log", [])]
+    print("nas_disk_last_selftest_timestamp_seconds%s %d" % (lab, max(tests, default=0)))
+' <<<"${SYNO_DISK_JSON}" 2>/dev/null) || SYNO_DISK_METRICS=()
+fi
+[ "${#SYNO_DISK_METRICS[@]}" -gt 0 ] || warn "could not read the NAS disk report — skipping disk gauges"
+
 # backup_last_success_timestamp moves only when every leg that decides
 # STATUS succeeded; until 2026-12-27 it moved on failed nights too. A failed
 # preseed does not fail the night (the pass after it copies the directory),
@@ -657,6 +686,7 @@ case "${SYNO_AVAIL}" in
     ''|*[!0-9]*) warn "could not read Synology /volume1 capacity — skipping gauges" ;;
     *) METRICS+=("offsite_dest_available_bytes ${SYNO_AVAIL}" "offsite_dest_size_bytes ${SYNO_SIZE}") ;;
 esac
+METRICS+=("${SYNO_DISK_METRICS[@]}")
 log "totals: files=${TOTAL_FILES} literal_bytes=${TOTAL_BYTES} failed_legs=${FAILED_LEGS}"
 push_metrics "${METRICS[@]}"
 

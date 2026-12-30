@@ -63,3 +63,56 @@ def test_warning_and_below_keep_their_level(fmt, level, pri):
 
 def test_unparsed_line_is_sent_as_is_at_notice(fmt):
     assert fmt("garbage") == "<13>garbage"
+
+
+# The gate: the NAS copy goes out only while the Loki receiver is unreachable,
+# because every line Log Center stores wakes the NAS disks (2026-12-30).
+
+
+@pytest.fixture
+def gate():
+    lua = lua51.LuaRuntime()
+    module = lua.execute(SCRIPT.read_text())
+    clock = {"t": 0.0}
+    loki = {"up": True, "probes": 0}
+
+    def loki_up():
+        loki["probes"] += 1
+        return loki["up"]
+
+    send = module.gate(lambda: clock["t"], loki_up)
+
+    def feed(packet, at):
+        clock["t"] = at
+        return list(send(packet).values())
+
+    return feed, loki
+
+
+def test_nothing_goes_to_the_nas_while_loki_is_up(gate):
+    feed, loki = gate
+    assert [feed(f"l{i}", i * 10) for i in range(30)] == [[]] * 30
+    # one probe per minute of lines, not one per line
+    assert loki["probes"] == 5
+
+
+def test_loki_going_down_flushes_recent_lines_then_sends_each_line(gate):
+    feed, loki = gate
+    feed("old", 0)
+    feed("a", 200)
+    feed("b", 250)
+    loki["up"] = False
+    # "old" is more than 5 minutes before "c" and was dropped from the ring;
+    # the outage shows at the next probe, 60 s after the last one at 200 s
+    assert feed("c", 400) == ["a", "b", "c"]
+    assert feed("d", 410) == ["d"]
+
+
+def test_the_nas_copy_stops_once_loki_answers_again(gate):
+    feed, loki = gate
+    loki["up"] = False
+    assert feed("a", 0) == ["a"]
+    loki["up"] = True
+    assert feed("b", 30) == ["b"]  # not probed yet
+    assert feed("c", 60) == []
+    assert feed("d", 70) == []

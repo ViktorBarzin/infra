@@ -1,0 +1,66 @@
+groups:
+  # The Synology NAS's two disks (DS218, 192.168.1.13). The nightly backup copy
+  # (scripts/offsite-sync-backup.sh) pushes each disk's SMART counters from
+  # DSM's daily disk report, job offsite-backup-sync; the NAS power watchdog
+  # (scripts/server_safe_poweroff) pushes nas_disk_spun_down every 5 min, job
+  # powercheck. Decided by Viktor on 2026-12-30: the disks hibernate when idle,
+  # and both disks are replaced at the first bad-sector warning.
+  # Runbook: docs/runbooks/synology-storage.md, "Disk hibernation" and
+  # "Disk health and replacement".
+  - name: NAS Disks
+    rules:
+      - alert: NASDiskBadSectors
+        expr: |
+          max by (disk, serial) (
+            nas_disk_reallocated_sectors{job="offsite-backup-sync"}
+              + nas_disk_pending_sectors{job="offsite-backup-sync"}
+              + nas_disk_offline_uncorrectable{job="offsite-backup-sync"}
+          ) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS disk {{ $labels.disk }} ({{ $labels.serial }}) has {{ $value }} bad sectors: time to replace both NAS disks"
+          description: "Reallocated + pending + offline-uncorrectable sectors from DSM's daily disk report. The plan is to replace both disks with bigger ones at the first warning (docs/runbooks/synology-storage.md, 'Disk health and replacement')."
+      - alert: NASDiskSelfTestOverdue
+        expr: (time() - nas_disk_last_selftest_timestamp_seconds{job="offsite-backup-sync"}) > 100 * 86400
+        for: 1d
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS disk {{ $labels.disk }} has had no SMART self-test for {{ $value | humanizeDuration }}"
+          description: "DSM should run an extended SMART test on both disks every quarter (Storage Manager > HDD/SSD > Health Info > S.M.A.R.T. Test schedule). Check the schedule still exists."
+      # Hours a day spinning = 24 x the share of samples with the disk not spun
+      # down. The count guard waits for 6.5 days of samples, so a fresh series
+      # or a gap does not read as a full week awake.
+      - alert: NASDisksRarelySleep
+        expr: |
+          (1 - avg_over_time(nas_disk_spun_down{job="powercheck"}[7d])) * 24 > 20
+          and count_over_time(nas_disk_spun_down{job="powercheck"}[7d])
+            > 6.5 * count_over_time(nas_disk_spun_down{job="powercheck"}[1d])
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS disk {{ $labels.disk }} spins {{ $value | printf \"%.1f\" }} h a day over the last week"
+          description: "Something new keeps the NAS disks awake. Find it as in docs/runbooks/synology-storage.md, 'Disk hibernation': per-process /proc/*/io and /proc/diskstats diffs on the NAS."
+      - alert: NASDiskSpinUpThrash
+        expr: |
+          (
+            max_over_time(nas_disk_start_stop_count{job="offsite-backup-sync"}[7d])
+              - min_over_time(nas_disk_start_stop_count{job="offsite-backup-sync"}[7d])
+          ) / 7 > 20
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "NAS disk {{ $labels.disk }} spins up {{ $value | printf \"%.0f\" }} times a day over the last week"
+          description: "Each spin-up wears the disk. Something wakes the disks in short bursts after each sleep; find it as in docs/runbooks/synology-storage.md, 'Disk hibernation', or raise DSM's 30 min hibernation timer."
+      - alert: NASDiskReportMissing
+        expr: absent(nas_disk_power_on_hours{job="offsite-backup-sync"})
+        for: 48h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No NAS disk SMART metrics for 48h"
+          description: "offsite-sync-backup could not read DSM's daily disk report (/var/log/diskprediction/data-*.json on the NAS). Check: ssh root@192.168.1.127 journalctl -u offsite-sync-backup."
