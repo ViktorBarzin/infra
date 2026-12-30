@@ -34,6 +34,7 @@ resource "kubernetes_deployment" "pve_exporter" {
       }
 
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "proxmox-exporter"
           image = "prompve/prometheus-pve-exporter:3.12.0"

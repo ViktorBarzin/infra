@@ -4,15 +4,18 @@ variable "tls_secret_name" {
 }
 variable "postgresql_host" { type = string }
 
+locals {
+  # User-facing since 2026-12-26: every agent session recalls from it,
+  # and as nice-to-have it was released 55 min after the host power cycle.
+  rg = local.restart_groups.user_facing
+}
+
 resource "kubernetes_namespace" "claude-memory" {
   metadata {
     name = "claude-memory"
-    labels = {
+    labels = merge({
       tier = local.tiers.aux
-      # User-facing since 2026-12-26: every agent session recalls from it,
-      # and as nice-to-have it was released 55 min after the host power cycle.
-      "restart-group" = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -219,6 +222,7 @@ resource "kubernetes_deployment" "claude-memory" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         # GPU-served query embeddings (2026-09-01, docs/plans in claude-memory-mcp:
         # 2026-08-31-gpu-query-embeddings.md). Every recall embeds its query, and on a
         # CPU that cost 0.25-0.9s per call, which put recall p50 at 0.95s, p90 at 4.98s,
@@ -226,8 +230,8 @@ resource "kubernetes_deployment" "claude-memory" {
         # no memories at all. onnxruntime serves the same work on the T4.
         #
         # Requesting nvidia.com/gpu is a hard scheduling constraint, so this pins the pod
-        # to k8s-node1, the only GPU node. Accepted deliberately: Kyverno gives a GPU pod
-        # its restart group's -gpu class (ADR-0066), here user-facing-gpu, so under node1
+        # to k8s-node1, the only GPU node. Accepted deliberately: the template sets the
+        # restart group's -gpu class (ADR-0066), here user-facing-gpu, so under node1
         # pressure it preempts the user-facing and lower non-GPU pods that left GPU pods
         # Pending after the 2026-07-18 reboot (code-j3tx) rather than queueing behind them.
         node_selector = { "nvidia.com/gpu.present" = "true" }
@@ -357,20 +361,22 @@ resource "kubernetes_deployment" "claude-memory" {
 
           startup_probe {
             http_get {
-              path = "/health"
+              path = "/metrics"
               port = 8000
             }
-            # 5-minute budget (150 x 2s). Kept at 5 minutes for a different reason
-            # than it was set: since 2026-09-01 the model ships inside the image as an
-            # ONNX graph, so a fresh pod no longer downloads ~1.3GB from HuggingFace
-            # before binding :8000 (the cause of the 2026-08-14 crash loop — 9 restarts,
-            # exit 137, kubelet killing the container mid-download at the old 60s
-            # budget). What still needs the headroom is the startup warm-up: lifespan
-            # runs one embed before serving, and initialising the CUDA context on a
-            # contended T4 is not instant. Generous on purpose, since the cost of the
-            # budget being too small is a pod that can never start.
-            failure_threshold = 150
+            # 10-minute budget (300 x 2s), on the liveness handler. Since 2026-09-01
+            # the model ships inside the image as an ONNX graph, so a fresh pod no
+            # longer downloads ~1.3GB from HuggingFace before binding :8000 (the
+            # cause of the 2026-08-14 crash loop at the old 60s budget). What needs
+            # the headroom is the startup warm-up: lifespan runs one embed before
+            # serving, and initialising the CUDA context on a contended T4 is not
+            # instant. The old 5 minutes killed the pod at 299-336 s on the
+            # 2026-12-26 and 2026-12-30 cold starts (first log line at 3m53s, warm
+            # start 53 s). Generous on purpose, since the cost of the budget being
+            # too small is a pod that can never start.
+            failure_threshold = 300
             period_seconds    = 2
+            timeout_seconds   = 10
           }
           # Liveness hits /metrics, not /health (infra#311, 2026-12-19). /health is a
           # bare `return ok` that touches neither the asyncpg pool nor the embedder,

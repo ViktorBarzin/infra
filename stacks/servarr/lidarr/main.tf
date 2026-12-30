@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "nfs_server" { type = string }
 
 
@@ -45,6 +57,7 @@ resource "kubernetes_deployment" "lidarr" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "lscr.io/linuxserver/lidarr:3.1.6"
           # image = "youegraillot/lidarr-on-steroids"

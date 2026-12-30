@@ -88,7 +88,8 @@ resource "kubernetes_cron_job_v1" "immich_thumbnail_reconcile" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             volume {
               name = "shared"
               empty_dir {}
@@ -424,7 +425,8 @@ resource "kubernetes_cron_job_v1" "immich_thumbnail_freshness" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             volume {
               name = "shared"
               empty_dir {}

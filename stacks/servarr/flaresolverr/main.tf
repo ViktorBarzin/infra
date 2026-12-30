@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 resource "kubernetes_deployment" "flaresolverr" {
   metadata {
@@ -27,6 +39,7 @@ resource "kubernetes_deployment" "flaresolverr" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "ghcr.io/flaresolverr/flaresolverr:v3.5.2"
           name  = "flaresolverr"

@@ -161,6 +161,15 @@ sidecar:
       memory: 128Mi
     limits:
       memory: 256Mi
+  # Up to 10 min to start; liveness waits for it. Liveness killed the rules
+  # sidecar 105 s after creation on the 2026-12-26 cold start.
+  startupProbe:
+    enabled: true
+    httpGet:
+      path: /healthz
+      port: http-sidecar
+    periodSeconds: 5
+    failureThreshold: 120
 
 # Community chart 12.x renamed SingleBinary to Monolithic (old name still
 # accepted; the render is identical).
@@ -168,8 +177,7 @@ deploymentMode: Monolithic
 
 singleBinary:
   replicas: 1
-  # Empty: Kyverno sets the class from the namespace's restart group.
-  priorityClassName: ""
+  # priorityClassName comes from the restart group, in loki.tf.
   # Loki was not scraped at all until 2026-08-15 — no loki_* series existed in
   # Prometheus, so the stream-limit exhaustion above ran silently and could not
   # have alerted. The cluster's scrape job discovers endpoints by annotation.

@@ -152,6 +152,7 @@ resource "kubernetes_deployment" "immich-frame-milka" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # Pinned: releases <= v1.0.33.0 crash on Immich v3 API responses, and
           # album filtering needs >= v1.0.34.0.

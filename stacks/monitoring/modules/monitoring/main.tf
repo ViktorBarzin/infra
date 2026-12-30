@@ -10,6 +10,18 @@ variable "kube_config_path" {
   sensitive = true
 }
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "mysql_host" { type = string }
 variable "postgresql_host" {
   type        = string
@@ -19,12 +31,11 @@ variable "postgresql_host" {
 resource "kubernetes_namespace" "monitoring" {
   metadata {
     name = "monitoring"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "2-user-facing"
-    }
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -99,6 +110,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name = "forgejo-integrity-probe"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.

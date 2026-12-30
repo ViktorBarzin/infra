@@ -102,6 +102,7 @@ resource "kubernetes_cron_job_v1" "frame_milka_refresh" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.frame_milka_refresh.metadata[0].name
             container {
               name    = "restart"

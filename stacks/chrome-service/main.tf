@@ -52,10 +52,17 @@ locals {
 
 # --- Namespace ---
 
+locals {
+  # 2-user-facing, not 3-nice-to-have: tv (2-user-facing) leases its Chrome workers from the broker
+  # here, so after a host restart this comes back with tv, not after it
+  # (infra#317, docs/architecture/restart-waves.md).
+  rg = local.restart_groups.user_facing
+}
+
 resource "kubernetes_namespace" "chrome_service" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection"                       = "disabled"
       tier                                    = local.tiers.aux
       "chrome-service.viktorbarzin.me/server" = "true"
@@ -64,11 +71,7 @@ resource "kubernetes_namespace" "chrome_service" {
       # broker.tf (kubernetes_resource_quota.pool). The tier-4-aux LimitRange still
       # applies (max 4Gi/container, which all our containers respect).
       "resource-governance/custom-quota" = "true"
-      # 2-user-facing, not 3-nice-to-have: tv (2-user-facing) leases its Chrome workers from the broker
-      # here, so after a host restart this comes back with tv, not after it
-      # (infra#317, docs/architecture/restart-waves.md).
-      "restart-group" = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -217,6 +220,7 @@ resource "kubernetes_deployment" "chrome_service" {
         labels = local.labels
       }
       spec {
+        priority_class_name = local.rg.class
         # Kyverno's `sync-registry-credentials` ClusterPolicy syncs this into
         # every namespace. All three images here are public (ghcr.io/m1k1o,
         # mcr.microsoft.com), so nothing in this pod needs it today — kept
@@ -1255,6 +1259,7 @@ resource "kubernetes_cron_job_v1" "chrome_service_backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             # PVC is RWO — colocate the backup pod with the chrome-service
             # pod so both can mount the volume on the same node.
             affinity {
@@ -1400,6 +1405,7 @@ resource "kubernetes_cron_job_v1" "chrome_service_snapshot_harvester" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             # PVC is RWO — colocate with the chrome-service pod.
             affinity {
               pod_affinity {

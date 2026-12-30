@@ -1,17 +1,28 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "nfs_server" { type = string }
 
 resource "kubernetes_namespace" "aiostreams" {
   metadata {
     name = "aiostreams"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       # The module's own tier, which its pods already carry; the namespace
       # lacked it, so Kyverno injected no priority class (found 2026-10-02).
-      tier            = var.tier
-      "restart-group" = "2-user-facing"
-    }
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -181,6 +192,7 @@ resource "kubernetes_deployment" "aiostreams" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # Caches and re-downloadable data write no WAL (2026-12-27,
         # docs/plans/2026-12-27-postgres-wal-reduction.md): each anime database
         # refresh deletes and re-inserts ~517k rows, about 13% of the CNPG
@@ -788,7 +800,8 @@ resource "kubernetes_cron_job_v1" "config_backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name  = "backup"
               image = "docker.io/library/python:3.15-alpine"
@@ -921,7 +934,8 @@ resource "kubernetes_cron_job_v1" "torrent_row_guard" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name    = "guard"
               image   = "docker.io/library/python:3.15.3-alpine"
@@ -992,7 +1006,8 @@ resource "kubernetes_cron_job_v1" "stremio_account_backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name  = "backup"
               image = "docker.io/library/python:3.15-alpine"

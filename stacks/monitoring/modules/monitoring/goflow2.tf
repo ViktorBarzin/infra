@@ -115,6 +115,7 @@ resource "kubernetes_deployment" "goflow2" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         init_container {
           name    = "mkfifo"
           image   = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"

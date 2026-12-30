@@ -33,7 +33,11 @@ resource "helm_release" "loki" {
   # inert minio and bloomCompactor keys (21.0.0 and 21.1.0 had failed on them).
   version = "21.6.7"
 
-  values          = [templatefile("${path.module}/loki.yaml", {})]
+  values = [
+    templatefile("${path.module}/loki.yaml", {}),
+    # ADR-0066: the namespace's class, also when Kyverno is down at pod creation.
+    yamlencode({ singleBinary = { priorityClassName = var.restart_group.class } }),
+  ]
   atomic          = true
   cleanup_on_fail = true
   timeout         = 600
@@ -75,7 +79,11 @@ resource "helm_release" "alloy" {
   # Keep in step with helm_release.alloy_syslog below.
   version = "1.17.0"
 
-  values          = [file("${path.module}/alloy.yaml")]
+  values = [
+    file("${path.module}/alloy.yaml"),
+    # ADR-0066: the namespace's class, also when Kyverno is down at pod creation.
+    yamlencode({ controller = { priorityClassName = var.restart_group.class } }),
+  ]
   atomic          = true
   cleanup_on_fail = true
   timeout         = 900 # 5-pod DS rolling update + occasional runc-stuck-Terminating on k8s-master needs >300s default
@@ -95,7 +103,11 @@ resource "helm_release" "alloy_syslog" {
   chart      = "alloy"
   version    = "1.17.0"
 
-  values          = [file("${path.module}/alloy-syslog.yaml")]
+  values = [
+    file("${path.module}/alloy-syslog.yaml"),
+    # ADR-0066: the namespace's class, also when Kyverno is down at pod creation.
+    yamlencode({ controller = { priorityClassName = var.restart_group.class } }),
+  ]
   atomic          = true
   cleanup_on_fail = true
   timeout         = 300
@@ -140,6 +152,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         init_container {
           name  = "sysctl"
           image = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
