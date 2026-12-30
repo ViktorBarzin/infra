@@ -76,7 +76,7 @@ variable "cores" {
 
 variable "memory_mb" {
   type    = number
-  default = 32768
+  default = 40960
 }
 
 variable "disk_gb" {

@@ -31,8 +31,8 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
 
 ## Before a drill
 
-1. Host RAM. The live devvm alone is 32 GiB; the host had 45 GiB available on
-   2026-11-11 with swap in use. Size the drill to fit:
+1. Host RAM. The live devvm alone is 40 GiB; the host's lowest available
+   memory is about 13 GiB a day. Size the drill to fit:
    `ssh root@192.168.1.127 free -g`. 4 cores, 8 GiB and 80 GiB build fine;
    the playbook scales its memory caps to the box.
 2. Pick a free VMID in 9100-9109 (other IDs get 403 at create) and an address below VLAN 10's DHCP pool (.100-.254)
@@ -272,7 +272,7 @@ Then add an instance with the live identity
 (`name = "devvm"`, `vm_id = 102`, `ipv4_cidr = "10.0.10.10/24"`,
 `mac_address = "00:0c:29:c0:89:ec"` so the DHCP reservation and every
 neighbour cache still match, `allow_live_identity = true`) and the full size
-(`cores = 32, memory_mb = 32768, disk_gb = 328`; a drill entry defaults to
+(`cores = 32, memory_mb = 40960, disk_gb = 328`; a drill entry defaults to
 4, 8192 and 80). With `allow_live_identity` the VM carries PVE's protection
 flag, so an apply that drops the entry or forces a replacement fails instead
 of destroying the box. To take it down on purpose, root runs `qm set 102
