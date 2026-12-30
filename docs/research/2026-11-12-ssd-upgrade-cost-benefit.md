@@ -1,6 +1,8 @@
 # Enterprise SSDs for the R730: what to buy, what moves, what it buys
 
-Status: brainstorm, no decision taken. Measured 2026-11-12 from Prometheus
+Status: brainstorm, no decision taken. Second look with December data and the
+Flatcar worker layout: `docs/research/2026-12-30-ssd-upgrade-revisit.md`
+(parked 2026-12-30). Measured 2026-11-12 from Prometheus
 (7-day window, 5-minute samples) and read-only checks on the Proxmox host and
 iDRAC. Prices are asking prices from web listings, not quotes.
 
