@@ -37,9 +37,10 @@ resource "terraform_data" "kms_activation" {
     ]
   }
 
-  # Run after the RDS roles and licensing are in place; the OS edition change
-  # survives that setup, and keeping it last avoids an extra reboot mid-install.
-  depends_on = [terraform_data.rds_licensing]
+  # Run after the RDS roles and before rds_licensing: the edition change and its
+  # reboot leave an activated RD license server at status 3 (rebuild of
+  # 2026-12-29), so the license server is activated on the final edition.
+  depends_on = [terraform_data.rds]
 
   connection {
     type        = "ssh"
