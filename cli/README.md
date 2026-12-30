@@ -75,6 +75,12 @@ without touching git. Until v0.49.1 they did not look for the flag, so
 `work land --help` ran a real land — merge, verify, push `HEAD:master`
 (infra#232).
 
+**`homelab <group>`, `homelab <group> --help` and `homelab <group> help` list
+that group's verbs** (the manifest lines for it) and exit 0, for every group,
+nested ones such as `ha yiko` too. Before v0.95 they failed with
+`unknown command: "ci --help"`, about 1,500 times in 90 days. A group with its
+own help verb (`work`, `maintenance`) prints that instead.
+
 **A repo can declare its own land checks** in a `.land-verify` file at its
 root: the first line that is not blank or a `#` comment is the command. When
 the file exists, every `work land` in that repo runs it, in place of
@@ -135,7 +141,8 @@ frontend is down**.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `memory recall "<context>" [--query --category --sort --limit]` | read | semantic search (server-side ranking) — the navigate workhorse |
+| `memory recall "<context>" [--query --category --sort --limit N --full --json]` | read | semantic search (server-side ranking). By default it prints at most 5 hits, each its header (id, category, importance), the first 300 characters and its tags, then a line naming `--limit N`, `--full` and `memory get <id>`. `--limit N` shows N hits; `--full` prints every hit in full (the view before v0.95, about 32 KB for a broad query); `--json` is the raw answer, unchanged |
+| `memory get <id> [--json]` | read | one memory in full, with its links |
 | `memory list [--category --tag --limit]` | read | recent memories |
 | `memory categories` / `memory tags` / `memory stats` | read | enumerate the store |
 | `memory secret <id>` | read | reveal a sensitive memory's content |

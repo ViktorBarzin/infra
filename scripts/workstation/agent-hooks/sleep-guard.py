@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard: no foreground waits longer than 60 seconds.
+"""PreToolUse(Bash) guard: no foreground waits longer than 60 s on a main
+thread, or 540 s in a subagent.
 
 Agents waited for background work by sleeping in the foreground, as in
 `sleep 285; tail <task output>` or `timeout 580 bash -c 'until ...; do sleep
@@ -8,8 +9,14 @@ to 137 minutes this way, and the harness refused another 306 `sleep N; cmd`
 calls. Claude Code runs a command with run_in_background and notifies the agent
 when it exits, so a wait needs no foreground time at all.
 
+A subagent (the hook input has an agent_id) may wait up to 540 s, under the
+Bash tool's 600 s maximum. With the 60 s limit subagents polled their own
+background jobs instead, with many `sleep 30; tail log` calls: about 18,000 in
+the 10 days to 2026-12-30, each re-reading some 180k tokens of context. One
+long wait costs nothing extra, since a subagent's prompt cache lives an hour.
+
 The hook adds up the seconds a command can sleep in the foreground and refuses
-it when the total is over 60 s, or has no bound:
+it when the total is over the limit, or has no bound:
 
   - `sleep N` counts N (units s, m, h, d; several arguments add up).
   - a `while` or `until` loop whose body sleeps has no bound;
@@ -19,19 +26,29 @@ it when the total is over 60 s, or has no bound:
   - `bash -c '...'` and `$(...)` count what they run; a command ending in a
     lone `&` runs in the background and counts nothing.
 
-A Bash call with run_in_background is always allowed. A command the parser
-cannot read is allowed: a guard bug must never block real work.
+A Bash call with run_in_background is always allowed, and so is a Monitor
+call: Monitor runs its command in the background. Claude Code 2.1.358 runs
+Bash-matched hooks for Monitor too and reports it as tool_name "Bash" with
+only command and description, so the hook reads the call's real tool name from
+the transcript, where Claude Code writes the tool_use before PreToolUse. Once
+Claude Code reports Monitor under its own name, monitor_call() can go. A
+command the parser cannot read is allowed: a guard bug must never block real
+work.
 
 Exit codes: 0 = allow, 2 = block and return stderr to Claude.
 """
 import json
 import math
+import os
+import pathlib
 import re
 import shlex
 import sys
 
 LIMIT = 60.0
+SUBAGENT_LIMIT = 540.0
 INF = math.inf
+TRANSCRIPT_TAIL = 1 << 20                  # the tool_use is the newest line
 
 MSG = """BLOCKED by sleep-guard: this command waits in the foreground {how}.
 A foreground wait holds the turn and spends its time doing nothing. Instead:
@@ -42,6 +59,15 @@ A foreground wait holds the turn and spends its time doing nothing. Instead:
   - in T3, hold the turn with t3_background_wait {{"taskIds": ["<id of the background command you just started>"]}}.
     Never pass a Workflow or agent id there.
 A foreground wait of 60 s or less is fine."""
+
+SUBAGENT_MSG = """BLOCKED by sleep-guard: this command waits in the foreground {how}.
+You are a subagent: wait for your background job in ONE call of up to 540 s,
+not in repeated sleep-and-tail polls. Every poll re-reads your whole context.
+Run it in the foreground with the Bash tool's timeout set to 600000:
+    timeout 540 bash -c 'until grep -q "^EXIT=" log; do sleep 5; done'; tail -n 40 log
+If the job is still running when it returns, run the same one call again.
+Start the job itself with run_in_background: true, or have it write EXIT=$? to
+its log when it ends, so the wait has a condition to look for."""
 
 WRAPPERS = {"command", "nohup", "exec", "time", "builtin"}
 VALUE_WRAPPERS = {"nice": {"-n"}, "ionice": {"-c", "-n", "-p"},
@@ -339,16 +365,55 @@ def wait_of(cmd):
     return wait
 
 
-def check(cmd):
+def check(cmd, subagent=False):
     """Return the block message for cmd, or None to allow it."""
     try:
         wait = wait_of(cmd)
     except (Unreadable, RecursionError):
         return None
-    if wait <= LIMIT:
+    limit, msg = (SUBAGENT_LIMIT, SUBAGENT_MSG) if subagent else (LIMIT, MSG)
+    if wait <= limit:
         return None
-    how = "with no bound" if wait == INF else f"for up to {wait:g} s, more than {LIMIT:g} s"
-    return MSG.format(how=how)
+    how = "with no bound" if wait == INF else f"for up to {wait:g} s, more than {limit:g} s"
+    return msg.format(how=how)
+
+
+def _transcripts(payload):
+    """The transcript files that can hold this call's tool_use."""
+    main = payload.get("transcript_path")
+    if not main:
+        return []
+    agent = payload.get("agent_id")
+    if not agent:
+        return [pathlib.Path(main)]
+    sub = pathlib.Path(main).with_suffix("") / "subagents"
+    direct = sub / f"agent-{agent}.jsonl"
+    return [direct] if direct.exists() else sorted(sub.glob(f"**/agent-{agent}.jsonl"))
+
+
+def monitor_call(payload):
+    """True when this Bash-matched call is really the Monitor tool."""
+    tool_use_id = payload.get("tool_use_id")
+    if not tool_use_id:
+        return False
+    for path in _transcripts(payload):
+        try:
+            with open(path, "rb") as f:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - TRANSCRIPT_TAIL))
+                tail = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        for line in reversed(tail.splitlines()):
+            if tool_use_id not in line:
+                continue
+            try:
+                content = json.loads(line)["message"]["content"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("id") == tool_use_id:
+                    return block.get("name") == "Monitor"
+    return False
 
 
 def main():
@@ -363,7 +428,9 @@ def main():
         sys.exit(0)
     cmd = tool_input.get("command") or ""
     try:
-        msg = check(cmd)
+        msg = check(cmd, subagent=bool(payload.get("agent_id")))
+        if msg and monitor_call(payload):
+            msg = None
     except Exception:
         sys.exit(0)                        # a guard bug must never block real work
     if msg:
