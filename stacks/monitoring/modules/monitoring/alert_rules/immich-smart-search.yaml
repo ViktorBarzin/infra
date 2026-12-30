@@ -138,7 +138,8 @@ groups:
         annotations:
           summary: "Immich thumbnail reconciler has not reported in {{ $value | printf \"%.0f\" }}s (>48h) — the self-heal for dropped thumbnail jobs is not running"
       # Outcome check for the upload -> thumbnail pipeline (added 2026-11-02),
-      # fed hourly (since 2026-12-27) by the immich-thumbnail-freshness CronJob. From
+      # fed hourly (since 2026-12-27) by the thumbnail-freshness task of the Loop
+      # in the immich-postgresql pod (job label immich-thumbnail-freshness). From
       # 2026-10-23 to 2026-11-02 uploads waited 3-21 hours for a thumbnail
       # (a hung NFS 4.2 copy jammed the storage-template queue, then the
       # worker died) and no existing alert fired. Counts uploads from the
@@ -165,7 +166,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Immich thumbnail freshness check has not reported in {{ $value | printf \"%.0f\" }}s — ImmichThumbnailsLagging is blind until it does"
+          summary: "Immich thumbnail freshness check has not reported in {{ $value | printf \"%.0f\" }}s — ImmichThumbnailsLagging is blind until it does; read the Loop task: kubectl -n immich logs deploy/immich-postgresql -c loop | grep thumbnail-freshness"
       # Immich HTTP error volume — ABSOLUTE RATES, not ratios (added 2026-09-01).
       #
       # Immich is already covered by HighService4xxRate (>30%),

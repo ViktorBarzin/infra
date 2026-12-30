@@ -29,18 +29,26 @@
 # discrimination between a fight and ordinary deploy churn (monotonic upgrades,
 # repeated identical images, container reordering, single rollbacks) is covered
 # by image_flipflop_detect_test.py — run `python3 image_flipflop_detect_test.py`.
+#
+# Runs every 6 hours as task image-flipflop-detect of the Loop in the
+# Pushgateway's pod (pushgateway_loop.tf); it was a CronJob until 2026-12-30.
+# The detection window is 24h, so the period is about how fast a new fight
+# surfaces, not about catching it at all.
+#
+# Memory is MEASURED, not guessed (2026-08-16): listing every ReplicaSet
+# cluster-wide is 1,980 objects / ~18 MiB of JSON, and json.load peaks at
+# ~75 MiB RSS, so the Loop container's limit keeps 192Mi for it. Under-sizing
+# this is not cosmetic: the helm-unstick CronJob (retired 2026-12-28) was
+# memcg-OOM-killed on every run at 96Mi and its `|| true` turned that into a
+# silent empty result. Re-measure if the cluster's ReplicaSet count grows a
+# lot (revisionHistoryLimit x deployment count).
 # =============================================================================
-
-resource "kubernetes_service_account" "image_flipflop_detect" {
-  metadata {
-    name      = "image-flipflop-detect"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-  }
-}
 
 # Read-only, and only ReplicaSets: the detector never needs pods, secrets or
 # any write verb. It reads cluster-wide because an ownership fight can happen
-# in any namespace.
+# in any namespace. Bound to the Pushgateway's own ServiceAccount, because the
+# detector runs in that pod's Loop; nothing else in the pod calls the
+# Kubernetes API.
 resource "kubernetes_cluster_role" "image_flipflop_detect" {
   metadata {
     name = "image-flipflop-detect"
@@ -63,7 +71,7 @@ resource "kubernetes_cluster_role_binding" "image_flipflop_detect" {
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account.image_flipflop_detect.metadata[0].name
+    name      = local.pushgateway_service_account
     namespace = kubernetes_namespace.monitoring.metadata[0].name
   }
 }
@@ -75,91 +83,5 @@ resource "kubernetes_config_map" "image_flipflop_detect_script" {
   }
   data = {
     "image_flipflop_detect.py" = file("${path.module}/image_flipflop_detect.py")
-  }
-}
-
-resource "kubernetes_cron_job_v1" "image_flipflop_detect" {
-  metadata {
-    name      = "image-flipflop-detect"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-    labels = {
-      app  = "image-flipflop-detect"
-      tier = var.tier
-    }
-  }
-  spec {
-    concurrency_policy            = "Forbid"
-    failed_jobs_history_limit     = 3
-    successful_jobs_history_limit = 3
-    # Every 6h. The detection window is 24h, so this is about how fast a new
-    # fight surfaces, not about catching it at all — 4 pod creations/day is
-    # negligible and a fight that starts right after a run is still reported
-    # well within the day.
-    schedule                  = "0 */6 * * *"
-    starting_deadline_seconds = 600
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit              = 2
-        ttl_seconds_after_finished = 86400
-        template {
-          metadata {
-            labels = {
-              app = "image-flipflop-detect"
-            }
-          }
-          spec {
-            priority_class_name  = var.restart_group.class
-            restart_policy       = "OnFailure"
-            service_account_name = kubernetes_service_account.image_flipflop_detect.metadata[0].name
-            container {
-              name              = "image-flipflop-detect"
-              image             = "docker.io/library/python:3.15-alpine"
-              image_pull_policy = "IfNotPresent"
-              command           = ["python3", "/scripts/image_flipflop_detect.py"]
-              volume_mount {
-                name       = "script"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "64Mi"
-                }
-                limits = {
-                  # MEASURED, not guessed (2026-08-16): listing every
-                  # ReplicaSet cluster-wide is 1,980 objects / ~18 MiB of
-                  # JSON, and json.load peaks at ~75 MiB RSS. 192Mi is ~2.5x
-                  # that. Under-sizing this is not cosmetic — the helm-unstick
-                  # CronJob (retired 2026-12-28) was memcg-OOM-killed on every run at 96Mi and its
-                  # `|| true` turned that into a silent empty result, so the
-                  # job reported success while inspecting nothing. Re-measure
-                  # rather than assume if the cluster's ReplicaSet count grows
-                  # a lot (revisionHistoryLimit x deployment count).
-                  memory = "192Mi"
-                }
-              }
-            }
-            volume {
-              name = "script"
-              config_map {
-                name = kubernetes_config_map.image_flipflop_detect_script.metadata[0].name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
