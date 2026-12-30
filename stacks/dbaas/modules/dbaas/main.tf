@@ -2296,14 +2296,15 @@ resource "null_resource" "pg_tv_db" {
 # writes, reads back on a replica and drops a table. pg_monitor lets it read
 # pg_stat_replication for the lag check; CONNECT on dawarich and claude_memory
 # lets it run a PostGIS and a pgvector query where those extensions are used.
-# No superuser, no CREATEDB, connection limit 3. The password is set by Vault
+# EXECUTE on pg_switch_wal() in its own database lets the weekly restore test
+# close the segment holding its marker (restore_test.tf). No superuser, no CREATEDB, connection limit 3. The password is set by Vault
 # (static role `pg-verify-probe`, stacks/vault) and reaches the Job via ESO.
 resource "null_resource" "pg_verify_probe" {
   depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     username = "verify_probe"
-    grants   = "pg_monitor;connect:dawarich,claude_memory;limit3"
+    grants   = "pg_monitor;connect:dawarich,claude_memory;limit3;switch_wal"
   }
 
   provisioner "local-exec" {
@@ -2319,6 +2320,7 @@ resource "null_resource" "pg_verify_probe" {
           psql -U postgres -tc "SELECT 1 FROM pg_catalog.pg_database WHERE datname = '"'"'verify_probe'"'"'" | grep -q 1 || \
             psql -U postgres -c "CREATE DATABASE verify_probe OWNER verify_probe"
           psql -U postgres -c "GRANT CONNECT ON DATABASE dawarich, claude_memory TO verify_probe"
+          psql -U postgres -d verify_probe -c "GRANT EXECUTE ON FUNCTION pg_switch_wal() TO verify_probe"
         '
     EOT
   }

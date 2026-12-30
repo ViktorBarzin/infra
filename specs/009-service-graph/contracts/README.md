@@ -13,7 +13,7 @@ The two agree: `graph.example.json` is the graph after `ingest.example.json` lan
 
 - **Edge direction**: `src` depends on `dst`. The Dependents of X are the `src` of every edge whose `dst` is X. An Observed Edge points the way the traffic flows, so `traefik -> immich` means traefik sends requests to immich.
 - **Service names** (`service.key`): a namespace, or `<kind>:<address>` for a dependency outside the cluster. The only outside kind today is `nfs`, for example `nfs:192.168.1.127`. A second NFS server exists: `navidrome-music` mounts from `192.168.1.13`.
-- **No self-edges**: an edge with `src == dst` is dropped. Example: dbaas's own `pg-wal-marker-creds` reads `vault-database`.
+- **No self-edges**: an edge with `src == dst` is dropped. Example: dbaas's own `pg-restore-test-creds` reads `vault-database`.
 - **Timestamps**: RFC 3339 in UTC with a `Z` suffix and whole seconds, such as `2026-12-27T11:03:55Z`. Not `+00:00`, no fractions.
 - **`kinds` enum**: `declared`, `live`, `observed`.
 - **`via` enum**: `nfs`, `vault`, `database`, `authentik`. Observed Edges have no `via`.

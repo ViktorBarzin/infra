@@ -240,11 +240,14 @@ ADR-0014).
 Also in `stacks/calico/main.tf`:
 - `module "ingress_whisker"` (`ingress_factory`, `auth = "required"`,
   `dns_type = "proxied"`) → `whisker.viktorbarzin.me`.
-- `kubernetes_network_policy_v1.whisker_allow_traefik` — **required alongside the
-  ingress**: the operator's own `whisker` NetworkPolicy (owned by the Whisker CR)
-  is `policyTypes: [Ingress]` with no rules = default-deny ingress to the pod.
-  This additive NP ORs in an allow for `namespaceSelector
-  kubernetes.io/metadata.name=traefik` on TCP 8443 (8081 before Calico 3.33). Since Calico 3.33 the operator's `calico-system` tier decides first, so the allow that matters is the Calico policy `calico-system.allow-traefik-whisker` in that tier (stacks/calico). Without it Traefik times out.
+- `kubectl_manifest.allow_traefik_whisker`: the Calico policy
+  `calico-system.allow-traefik-whisker`, **required alongside the ingress**. Since
+  Calico 3.33 the operator's `calico-system` tier is evaluated first and ends in
+  Deny, and its `calico-system.whisker` policy selects the pod with no ingress
+  rules. This policy, in the same tier, allows `kubernetes.io/metadata.name ==
+  'traefik'` on TCP 8443 (8081 before Calico 3.33). A Kubernetes NetworkPolicy
+  cannot do this: the tier's Deny drops the traffic before the default tier is
+  evaluated. Without it Traefik times out.
 
 ### The aggregator + digest (the durable trail) — `stacks/goldmane-edge-aggregator`
 A Tier-1 stack (PG state) mirroring the claude-memory pattern. `scripts/tg
@@ -583,9 +586,9 @@ is the agreed floor.
 
 ## Troubleshooting
 
-**Whisker UI 502 / unreachable.** The additive
-`kubernetes_network_policy_v1.whisker_allow_traefik` is missing or the
-operator's default-deny `whisker` NP regenerated — re-apply `stacks/calico`.
+**Whisker UI 502 / unreachable.** The Calico policy
+`calico-system.allow-traefik-whisker` is missing (`kubectl get
+networkpolicies.projectcalico.org -n calico-system`): re-apply `stacks/calico`.
 To test the gate without DNS, use
 `curl -sSI --resolve whisker.viktorbarzin.me:443:10.0.20.203 https://whisker.viktorbarzin.me`
 (expect a 302 to Authentik — the gate working).

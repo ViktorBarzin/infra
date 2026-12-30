@@ -123,6 +123,13 @@ KCM_GRACE_DEFAULT = 50.0
 KUBELET_LEASE_DEFAULT = 40
 LEASE_RENEW_FRACTION = 0.25
 
+# The controller-manager deletes terminated pods once there are more than
+# --terminated-pod-gc-threshold (default 12500). Declared in
+# stacks/rbac/modules/rbac/leader-election-tuning.tf; the test checks that this
+# copy matches it. Kept as the flag's text, since the check compares text.
+GC_ROW = "terminated-pod-gc-threshold"
+KCM_GC_THRESHOLD = "50"
+
 _DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
 _DURATION_UNIT = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
 
@@ -137,10 +144,24 @@ def parse_duration(text):
 
 def kcm_grace_seconds(command):
     """--node-monitor-grace-period from a controller-manager command line."""
+    value = kcm_flag(command, "node-monitor-grace-period")
+    return KCM_GRACE_DEFAULT if value is None else parse_duration(value)
+
+
+def kcm_flag(command, name):
+    """The value of --name=... in a command line, or None when absent."""
+    prefix = "--%s=" % name
     for arg in command:
-        if arg.startswith("--node-monitor-grace-period="):
-            return parse_duration(arg.split("=", 1)[1])
-    return KCM_GRACE_DEFAULT
+        if arg.startswith(prefix):
+            return arg[len(prefix):]
+    return None
+
+
+def kcm_missing(command):
+    """Rows the controller-manager's own command line fails."""
+    if kcm_flag(command, "terminated-pod-gc-threshold") != KCM_GC_THRESHOLD:
+        return [GC_ROW]
+    return []
 
 
 def missing_keys(node, cfg, grace=None):
@@ -202,19 +223,18 @@ def node_names():
     return nodes_to_check(json.loads(p.stdout)["items"])
 
 
-def live_kcm_grace():
-    """The running controller-manager's grace period in seconds, or None."""
+def live_kcm_commands():
+    """The running controller-managers' command lines, or None."""
     p = run(["kubectl", "-n", "kube-system", "get", "pods",
              "-l", "component=kube-controller-manager", "-o", "json"])
     if p.returncode != 0:
         return None
     try:
-        pods = json.loads(p.stdout)["items"]
-        graces = [kcm_grace_seconds(pod["spec"]["containers"][0]["command"]) for pod in pods]
+        commands = [pod["spec"]["containers"][0]["command"]
+                    for pod in json.loads(p.stdout)["items"]]
     except (ValueError, KeyError, IndexError):
         return None
-    # The strictest one, should there ever be more than one.
-    return min(graces) if graces else None
+    return commands or None
 
 
 def kubelet_config(node):
@@ -233,10 +253,22 @@ def main():
     report, drifted, unreachable = {}, [], []
 
     nodes, skipped = node_names()
-    grace = live_kcm_grace()
-    if grace is None:
+    grace = None
+    try:
+        commands = live_kcm_commands()
+        if commands is not None:
+            # The strictest grace, should there ever be more than one.
+            grace = min(kcm_grace_seconds(c) for c in commands)
+    except ValueError:
+        commands = None
+    if commands is None:
         unreachable.append("kube-controller-manager")
         report["kube-controller-manager"] = {"reachable": False, "missing": []}
+    else:
+        missing = sorted({row for c in commands for row in kcm_missing(c)})
+        report["kube-controller-manager"] = {"reachable": True, "missing": missing}
+        if missing:
+            drifted.append("kube-controller-manager")
     for node in nodes:
         cfg = kubelet_config(node)
         if cfg is None:
@@ -265,14 +297,19 @@ def main():
         print()
         if unreachable:
             print("%d node(s) could not be checked: %s" % (len(unreachable), ", ".join(unreachable)))
-        if drifted:
-            print("%d node(s) are missing part of the declared kubelet tune." % len(drifted))
+        if "kube-controller-manager" in drifted:
+            print("kube-controller-manager is missing part of its declared flags.")
+            print("Source of truth: stacks/rbac/modules/rbac/leader-election-tuning.tf;")
+            print("re-apply with:  homelab tf apply rbac")
+        kubelets = [n for n in drifted if n != "kube-controller-manager"]
+        if kubelets:
+            print("%d node(s) are missing part of the declared kubelet tune." % len(kubelets))
             print("Source of truth: playbooks/k8s-node-tuning.yml")
             print("Re-apply with:  ansible-playbook -i playbooks/inventory.ini \\")
             print("                  playbooks/k8s-node-tuning.yml --tags kubelet --limit <node-ip>")
             print("A node reads DRIFTED between that apply and its next reboot; the playbook")
             print("writes the file and does not restart kubelet.")
-        elif not unreachable:
+        if not drifted and not unreachable:
             print("All nodes carry the full declared kubelet tune.")
 
     if unreachable:
