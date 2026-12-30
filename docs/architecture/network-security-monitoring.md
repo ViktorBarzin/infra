@@ -144,7 +144,9 @@ percentile of 5 minutes of each sink, so batches are cut by time and only a
 burst is cut by size. Rows therefore reach ClickHouse up to 5 minutes late,
 and a Vector crash loses up to 5 minutes held in memory; a normal shutdown
 flushes first. `netsec-alerts` looks back 25 minutes to cover the delay, and
-the `Netsec*Stale` alerts look back 30 minutes or more. Each sink sends at most 2
+the `Netsec*Stale` alerts look back 30 minutes or more and wait 10 minutes
+(`for`), since after a Prometheus restart the 5-minute flushes and 2-minute
+scrapes leave a sink's counter flat for up to about 7 minutes. Each sink sends at most 2
 requests at a time (`request.concurrency: 2`): with adaptive concurrency a
 refused sink kept 6-10 batches in retry, and on 2026-12-16, with the
 `netsec_writer` quota used up by a DNS flood, that took the pod past its
