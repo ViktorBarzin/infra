@@ -24,23 +24,23 @@ locals {
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/dns-anomaly-monitor"
                 TOTAL=0; SERVFAIL=0; NXDOMAIN=0; BLOCKED=0; NOERROR=0; UP=0; N=0
 
-                for I in $$INSTANCES; do
-                  N=$$((N + 1))
-                  T=$$(curl -sf "$$I/api/user/login" --data-urlencode "user=$$TECH_USER" --data-urlencode "pass=$$TECH_PASS" | jq -r '.token // empty')
-                  if [ -z "$$T" ]; then echo "ERROR: cannot log in to $$I"; continue; fi
-                  S=$$(curl -sf "$$I/api/dashboard/stats/get?token=$$T&type=LastHour" | jq -c 'select(.status == "ok") | .response.stats')
-                  curl -sf "$$I/api/user/logout?token=$$T" >/dev/null || true
-                  if [ -z "$$S" ]; then echo "ERROR: no stats from $$I"; continue; fi
-                  UP=$$((UP + 1))
-                  TOTAL=$$((TOTAL + $$(printf '%s' "$$S" | jq '.totalQueries')))
-                  SERVFAIL=$$((SERVFAIL + $$(printf '%s' "$$S" | jq '.totalServerFailure')))
-                  NXDOMAIN=$$((NXDOMAIN + $$(printf '%s' "$$S" | jq '.totalNxDomain')))
-                  BLOCKED=$$((BLOCKED + $$(printf '%s' "$$S" | jq '.totalBlocked')))
-                  NOERROR=$$((NOERROR + $$(printf '%s' "$$S" | jq '.totalNoError')))
-                  echo "$$I: $$(printf '%s' "$$S" | jq -c '{totalQueries, totalServerFailure, totalNxDomain, totalBlocked}')"
+                for I in $INSTANCES; do
+                  N=$((N + 1))
+                  T=$(curl -sf "$I/api/user/login" --data-urlencode "user=$TECH_USER" --data-urlencode "pass=$TECH_PASS" | jq -r '.token // empty')
+                  if [ -z "$T" ]; then echo "ERROR: cannot log in to $I"; continue; fi
+                  S=$(curl -sf "$I/api/dashboard/stats/get?token=$T&type=LastHour" | jq -c 'select(.status == "ok") | .response.stats')
+                  curl -sf "$I/api/user/logout?token=$T" >/dev/null || true
+                  if [ -z "$S" ]; then echo "ERROR: no stats from $I"; continue; fi
+                  UP=$((UP + 1))
+                  TOTAL=$((TOTAL + $(printf '%s' "$S" | jq '.totalQueries')))
+                  SERVFAIL=$((SERVFAIL + $(printf '%s' "$S" | jq '.totalServerFailure')))
+                  NXDOMAIN=$((NXDOMAIN + $(printf '%s' "$S" | jq '.totalNxDomain')))
+                  BLOCKED=$((BLOCKED + $(printf '%s' "$S" | jq '.totalBlocked')))
+                  NOERROR=$((NOERROR + $(printf '%s' "$S" | jq '.totalNoError')))
+                  echo "$I: $(printf '%s' "$S" | jq -c '{totalQueries, totalServerFailure, totalNxDomain, totalBlocked}')"
                 done
-                ALL_UP=0; [ "$$UP" -eq "$$N" ] && ALL_UP=1
-                echo "last hour, all instances: total=$$TOTAL noError=$$NOERROR nxDomain=$$NXDOMAIN serverFailure=$$SERVFAIL blocked=$$BLOCKED ($$UP of $$N instances read)"
+                ALL_UP=0; [ "$UP" -eq "$N" ] && ALL_UP=1
+                echo "last hour, all instances: total=$TOTAL noError=$NOERROR nxDomain=$NXDOMAIN serverFailure=$SERVFAIL blocked=$BLOCKED ($UP of $N instances read)"
 
                 # PUT replaces the whole group, which also drops the retired
                 # dns_anomaly_dga_suspects / dns_anomaly_avg_queries series.
@@ -48,24 +48,24 @@ locals {
                 # so a partial read cannot look like a traffic drop.
                 {
                   echo "# TYPE dns_anomaly_up gauge"
-                  echo "dns_anomaly_up $$ALL_UP"
+                  echo "dns_anomaly_up $ALL_UP"
                   echo "# TYPE dns_anomaly_instances_up gauge"
-                  echo "dns_anomaly_instances_up $$UP"
+                  echo "dns_anomaly_instances_up $UP"
                   echo "# TYPE dns_anomaly_check_timestamp gauge"
-                  echo "dns_anomaly_check_timestamp $$(date +%s)"
-                  if [ "$$ALL_UP" -eq 1 ]; then
+                  echo "dns_anomaly_check_timestamp $(date +%s)"
+                  if [ "$ALL_UP" -eq 1 ]; then
                     echo "# TYPE dns_anomaly_total_queries gauge"
-                    echo "dns_anomaly_total_queries $$TOTAL"
+                    echo "dns_anomaly_total_queries $TOTAL"
                     echo "# TYPE dns_anomaly_server_failure gauge"
-                    echo "dns_anomaly_server_failure $$SERVFAIL"
+                    echo "dns_anomaly_server_failure $SERVFAIL"
                     echo "# TYPE dns_anomaly_nx_domain gauge"
-                    echo "dns_anomaly_nx_domain $$NXDOMAIN"
+                    echo "dns_anomaly_nx_domain $NXDOMAIN"
                     echo "# TYPE dns_anomaly_blocked gauge"
-                    echo "dns_anomaly_blocked $$BLOCKED"
+                    echo "dns_anomaly_blocked $BLOCKED"
                     echo "# TYPE dns_anomaly_no_error gauge"
-                    echo "dns_anomaly_no_error $$NOERROR"
+                    echo "dns_anomaly_no_error $NOERROR"
                   fi
-                } | curl -sf -X PUT --data-binary @- "$$PUSHGW" >/dev/null || { echo "ERROR: pushgateway push failed"; exit 1; }
-                [ "$$ALL_UP" -eq 1 ] || exit 1
+                } | curl -sf -X PUT --data-binary @- "$PUSHGW" >/dev/null || { echo "ERROR: pushgateway push failed"; exit 1; }
+                [ "$ALL_UP" -eq 1 ] || exit 1
   EOT
 }

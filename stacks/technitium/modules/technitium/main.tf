@@ -865,29 +865,29 @@ resource "kubernetes_config_map" "grafana_technitium_dashboard" {
 locals {
   password_sync_script = <<-EOT
                 set -e
-                TOKEN=$$(curl -sf "http://technitium-web:5380/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
+                TOKEN=$(curl -sf "http://technitium-web:5380/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                if [ -z "$TOKEN" ]; then echo "Login failed"; exit 1; fi
 
                 # Uninstall MySQL + SQLite query log plugins if present.
                 # These must be REMOVED, not just disabled — Technitium re-enables
                 # disabled plugins on pod restart, causing 46+ GB/day of writes.
                 # Only PostgreSQL query logging should remain.
-                APPS=$$(curl -sf "http://technitium-web:5380/api/apps/list?token=$$TOKEN")
-                if echo "$$APPS" | grep -q 'Query Logs (MySQL)'; then
-                  curl -sf -X POST "http://technitium-web:5380/api/apps/uninstall?token=$$TOKEN&name=Query%20Logs%20(MySQL)"
+                APPS=$(curl -sf "http://technitium-web:5380/api/apps/list?token=$TOKEN")
+                if echo "$APPS" | grep -q 'Query Logs (MySQL)'; then
+                  curl -sf -X POST "http://technitium-web:5380/api/apps/uninstall?token=$TOKEN&name=Query%20Logs%20(MySQL)"
                   echo "MySQL query log plugin UNINSTALLED"
                 else
                   echo "MySQL query log plugin already absent"
                 fi
-                if echo "$$APPS" | grep -q 'Query Logs (Sqlite)'; then
-                  curl -sf -X POST "http://technitium-web:5380/api/apps/uninstall?token=$$TOKEN&name=Query%20Logs%20(Sqlite)"
+                if echo "$APPS" | grep -q 'Query Logs (Sqlite)'; then
+                  curl -sf -X POST "http://technitium-web:5380/api/apps/uninstall?token=$TOKEN&name=Query%20Logs%20(Sqlite)"
                   echo "SQLite query log plugin UNINSTALLED"
                 else
                   echo "SQLite query log plugin already absent"
                 fi
 
                 # Ensure PG plugin is loaded
-                if ! echo "$$APPS" | grep -q 'Query Logs (Postgres)'; then
+                if ! echo "$APPS" | grep -q 'Query Logs (Postgres)'; then
                   echo "WARNING: PG plugin not loaded — reinstall manually via Technitium UI"
                 fi
 
@@ -911,8 +911,8 @@ locals {
                 # DELETE under Npgsql's 30 s default timeout, so lowering this
                 # with a large backlog needs the old rows trimmed by hand first.
                 # dns_logs is also UNLOGGED (container dns-logs-unlogged below).
-                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":1,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
-                curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$$PG_CONFIG"
+                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":1,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$DB_PASSWORD;\"}"
+                curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$PG_CONFIG"
                 echo "PG logging configured on primary"
 
                 # Secondary and tertiary log to the same dns_logs table (since
@@ -924,18 +924,18 @@ locals {
                 # dlids, which deletes rows inside the window when several
                 # instances run it at once. The primary's build deletes by
                 # timestamp.
-                REPLICA_PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":0,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                REPLICA_PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":0,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$DB_PASSWORD;\"}"
                 for INST in http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do
-                  P_TOKEN=$$(curl -sf "$$INST/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                  if [ -z "$$P_TOKEN" ]; then echo "WARNING: login failed for $$INST, PG logging not configured"; continue; fi
-                  if curl -sf "$$INST/api/apps/list?token=$$P_TOKEN" | grep -q 'Query Logs (PostgreSQL)'; then
-                    if curl -sf -X POST "$$INST/api/apps/config/set?token=$$P_TOKEN" --data-urlencode "name=Query Logs (PostgreSQL)" --data-urlencode "config=$$REPLICA_PG_CONFIG" | grep -q '"status":"ok"'; then
-                      echo "PG logging configured on $$INST"
+                  P_TOKEN=$(curl -sf "$INST/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                  if [ -z "$P_TOKEN" ]; then echo "WARNING: login failed for $INST, PG logging not configured"; continue; fi
+                  if curl -sf "$INST/api/apps/list?token=$P_TOKEN" | grep -q 'Query Logs (PostgreSQL)'; then
+                    if curl -sf -X POST "$INST/api/apps/config/set?token=$P_TOKEN" --data-urlencode "name=Query Logs (PostgreSQL)" --data-urlencode "config=$REPLICA_PG_CONFIG" | grep -q '"status":"ok"'; then
+                      echo "PG logging configured on $INST"
                     else
-                      echo "WARNING: could not configure PG logging on $$INST"
+                      echo "WARNING: could not configure PG logging on $INST"
                     fi
                   else
-                    echo "Query Logs (PostgreSQL) not installed on $$INST yet; the blocking-sync task installs it"
+                    echo "Query Logs (PostgreSQL) not installed on $INST yet; the blocking-sync task installs it"
                   fi
                 done
 
@@ -953,14 +953,14 @@ locals {
                 #     tertiary already had it off. Server events (startup, zone
                 #     loads, errors) are governed by enableLogging and are retained.
                 for INST in http://technitium-web:5380 http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do
-                  L_TOKEN=$$TOKEN
-                  if [ "$$INST" != "http://technitium-web:5380" ]; then
-                    L_TOKEN=$$(curl -sf "$$INST/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                  L_TOKEN=$TOKEN
+                  if [ "$INST" != "http://technitium-web:5380" ]; then
+                    L_TOKEN=$(curl -sf "$INST/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
                   fi
-                  if [ -z "$$L_TOKEN" ]; then echo "Login failed for $$INST, skipping log retention"; continue; fi
-                  curl -sf -X POST "$$INST/api/settings/set?token=$$L_TOKEN&maxLogFileDays=7&logQueries=false" >/dev/null \
-                    && echo "maxLogFileDays=7 logQueries=false set on $$INST" \
-                    || echo "WARNING: could not set log retention on $$INST"
+                  if [ -z "$L_TOKEN" ]; then echo "Login failed for $INST, skipping log retention"; continue; fi
+                  curl -sf -X POST "$INST/api/settings/set?token=$L_TOKEN&maxLogFileDays=7&logQueries=false" >/dev/null \
+                    && echo "maxLogFileDays=7 logQueries=false set on $INST" \
+                    || echo "WARNING: could not set log retention on $INST"
                   # The Sofia Flint (192.168.1.1) forwards every household
                   # lookup and adds the asking device's address as an EDNS
                   # Client Subnet /32 (scripts/sofia-flint/provision.sh,
@@ -970,19 +970,19 @@ locals {
                   # Trusted from the Flint only, so no other client can set
                   # its own logged address. eDnsClientSubnet stays off, so no
                   # client address goes upstream.
-                  curl -sf -X POST "$$INST/api/settings/set?token=$$L_TOKEN&enableEDnsClientSubnetSourceAddress=true&dnsReverseProxyNetworkACL=192.168.1.1" >/dev/null \
-                    && echo "ECS source address from 192.168.1.1 set on $$INST" \
-                    || echo "WARNING: could not set ECS source address on $$INST"
+                  curl -sf -X POST "$INST/api/settings/set?token=$L_TOKEN&enableEDnsClientSubnetSourceAddress=true&dnsReverseProxyNetworkACL=192.168.1.1" >/dev/null \
+                    && echo "ECS source address from 192.168.1.1 set on $INST" \
+                    || echo "WARNING: could not set ECS source address on $INST"
                 done
 
                 # Uninstall MySQL/SQLite on secondary and tertiary instances too
                 for INST in http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do
-                  echo "Configuring $$INST"
-                  R_TOKEN=$$(curl -sf "$$INST/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                  if [ -z "$$R_TOKEN" ]; then echo "Login failed for $$INST, skipping"; continue; fi
-                  R_APPS=$$(curl -sf "$$INST/api/apps/list?token=$$R_TOKEN")
-                  echo "$$R_APPS" | grep -q 'Query Logs (MySQL)' && curl -sf -X POST "$$INST/api/apps/uninstall?token=$$R_TOKEN&name=Query%20Logs%20(MySQL)" && echo "MySQL uninstalled on $$INST"
-                  echo "$$R_APPS" | grep -q 'Query Logs (Sqlite)' && curl -sf -X POST "$$INST/api/apps/uninstall?token=$$R_TOKEN&name=Query%20Logs%20(Sqlite)" && echo "SQLite uninstalled on $$INST"
+                  echo "Configuring $INST"
+                  R_TOKEN=$(curl -sf "$INST/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                  if [ -z "$R_TOKEN" ]; then echo "Login failed for $INST, skipping"; continue; fi
+                  R_APPS=$(curl -sf "$INST/api/apps/list?token=$R_TOKEN")
+                  echo "$R_APPS" | grep -q 'Query Logs (MySQL)' && curl -sf -X POST "$INST/api/apps/uninstall?token=$R_TOKEN&name=Query%20Logs%20(MySQL)" && echo "MySQL uninstalled on $INST"
+                  echo "$R_APPS" | grep -q 'Query Logs (Sqlite)' && curl -sf -X POST "$INST/api/apps/uninstall?token=$R_TOKEN&name=Query%20Logs%20(Sqlite)" && echo "SQLite uninstalled on $INST"
                 done
                 echo "Password sync complete"
   EOT
@@ -999,9 +999,9 @@ locals {
   # 6 hours. An unlogged table is left alone.
   dns_logs_unlogged_script = <<-EOT
                 set -eu
-                q() { psql -h ${var.postgresql_host} -U technitium -d technitium -v ON_ERROR_STOP=1 -Atc "$$1"; }
-                p=$$(q "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.dns_logs')")
-                if [ "$$p" = "p" ]; then
+                q() { psql -h ${var.postgresql_host} -U technitium -d technitium -v ON_ERROR_STOP=1 -Atc "$1"; }
+                p=$(q "SELECT relpersistence FROM pg_class WHERE oid = to_regclass('public.dns_logs')")
+                if [ "$p" = "p" ]; then
                   q "ALTER SEQUENCE IF EXISTS public.dns_logs_dlid_seq OWNED BY NONE"
                   q "ALTER TABLE public.dns_logs SET UNLOGGED"
                   echo "dns_logs set UNLOGGED"
@@ -1023,18 +1023,18 @@ locals {
                 REBINDING_URL="https://download.technitium.com/dns/apps/DnsRebindingProtectionApp-v4.zip"
                 INSTANCES="http://technitium-web:5380 http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380"
 
-                for INST in $$INSTANCES; do
-                  echo "=== Configuring $$INST ==="
-                  TOKEN=$$(curl -sf "$$INST/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                  if [ -z "$$TOKEN" ]; then echo "Login failed for $$INST, skipping"; continue; fi
+                for INST in $INSTANCES; do
+                  echo "=== Configuring $INST ==="
+                  TOKEN=$(curl -sf "$INST/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                  if [ -z "$TOKEN" ]; then echo "Login failed for $INST, skipping"; continue; fi
 
-                  curl -sf -X POST "$$INST/api/apps/downloadAndInstall?token=$$TOKEN&name=Split%20Horizon&url=$$SPLIT_URL" || true
-                  curl -sf -X POST "$$INST/api/apps/downloadAndInstall?token=$$TOKEN&name=DNS%20Rebinding%20Protection&url=$$REBINDING_URL" || true
+                  curl -sf -X POST "$INST/api/apps/downloadAndInstall?token=$TOKEN&name=Split%20Horizon&url=$SPLIT_URL" || true
+                  curl -sf -X POST "$INST/api/apps/downloadAndInstall?token=$TOKEN&name=DNS%20Rebinding%20Protection&url=$REBINDING_URL" || true
 
-                  curl -sf -X POST "$$INST/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Split Horizon" --data-urlencode "config=$$SPLIT_CONFIG"
-                  curl -sf -X POST "$$INST/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=DNS Rebinding Protection" --data-urlencode "config=$$REBINDING_CONFIG"
+                  curl -sf -X POST "$INST/api/apps/config/set?token=$TOKEN" --data-urlencode "name=Split Horizon" --data-urlencode "config=$SPLIT_CONFIG"
+                  curl -sf -X POST "$INST/api/apps/config/set?token=$TOKEN" --data-urlencode "name=DNS Rebinding Protection" --data-urlencode "config=$REBINDING_CONFIG"
 
-                  echo "Done with $$INST"
+                  echo "Done with $INST"
                 done
                 echo "Split Horizon sync complete"
   EOT
@@ -1044,17 +1044,17 @@ locals {
   # 2. Create emrsn.org stub zone → NXDOMAIN (avoids forwarding 27K+ daily corporate domain queries to Cloudflare)
   dns_optimization_script = <<-EOT
                 set -e
-                TOKEN=$$(curl -sf "http://technitium-web:5380/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-                if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
+                TOKEN=$(curl -sf "http://technitium-web:5380/api/user/login?user=$TECH_USER&pass=$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+                if [ -z "$TOKEN" ]; then echo "Login failed"; exit 1; fi
 
                 # 1. Ensure minimum cache TTL is 60s (reduces re-queries for short-TTL domains)
-                curl -sf -X POST "http://technitium-web:5380/api/settings/set?token=$$TOKEN&cacheMinimumRecordTtl=60"
+                curl -sf -X POST "http://technitium-web:5380/api/settings/set?token=$TOKEN&cacheMinimumRecordTtl=60"
                 echo "Cache minimum TTL set to 60s"
 
                 # 2. Stub zone for emrsn.org corporate domains
                 # Returns NXDOMAIN immediately instead of forwarding to Cloudflare upstream
-                curl -sf "http://technitium-web:5380/api/zones/create?token=$$TOKEN&domain=emrsn.org&type=Primary&catalog=${local.catalog_zone}" || true
-                curl -sf "http://technitium-web:5380/api/zones/options/set?token=$$TOKEN&zone=emrsn.org&zoneTransfer=Allow" || true
+                curl -sf "http://technitium-web:5380/api/zones/create?token=$TOKEN&domain=emrsn.org&type=Primary&catalog=${local.catalog_zone}" || true
+                curl -sf "http://technitium-web:5380/api/zones/options/set?token=$TOKEN&zone=emrsn.org&zoneTransfer=Allow" || true
                 echo "emrsn.org stub zone configured"
 
                 echo "DNS optimization sync complete"
