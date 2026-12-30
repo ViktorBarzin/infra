@@ -142,6 +142,13 @@ resource "authentik_outpost" "rac" {
           # measured one — re-measure before anyone relies on it.
           value = { limits = { memory = "512Mi" }, requests = { cpu = "10m", memory = "128Mi" } }
         },
+        {
+          # The pods' PriorityClass from the namespace's restart group, so a
+          # pod made at boot while Kyverno is down still carries it.
+          op    = "add"
+          path  = "/spec/template/spec/priorityClassName"
+          value = local.rg.class
+        },
       ]
     }
   })

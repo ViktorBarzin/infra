@@ -8,15 +8,18 @@
 # Upstream: https://github.com/rancher/local-path-provisioner
 # Version pinned to rancher/local-path-provisioner:v0.0.31
 
+locals {
+  rg = local.restart_groups.critical # the one place the group is chosen
+}
+
 resource "kubernetes_namespace" "local_path_storage" {
   metadata {
     name = "local-path-storage"
-    labels = {
+    labels = merge({
       # Storage provisioner. Without a tier label Kyverno injects no priority
       # class, so it ran preemptible (found 2026-10-02).
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -180,6 +183,7 @@ resource "kubernetes_deployment" "local_path_provisioner" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.local_path_provisioner.metadata[0].name
         # TRUE: the provisioner talks to the API server (it watches PVCs and
         # creates helper pods) with this token. This read `false` from the

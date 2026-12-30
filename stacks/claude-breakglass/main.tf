@@ -17,6 +17,7 @@ variable "tls_secret_name" {
 }
 
 locals {
+  rg        = local.restart_groups.critical
   namespace = "claude-breakglass"
   # Same image as claude-agent-service — the breakglass code lives in that repo
   # under app/breakglass/, and the deployment below overrides the command.
@@ -32,10 +33,9 @@ locals {
 resource "kubernetes_namespace" "breakglass" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks/vpa-mode label stamping (harmless if absent)
@@ -133,6 +133,7 @@ resource "kubernetes_deployment" "breakglass" {
       metadata { labels = local.labels }
 
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.breakglass.metadata[0].name
 
         image_pull_secrets {
@@ -249,6 +250,17 @@ resource "kubernetes_deployment" "breakglass" {
             value = "/home/agent"
           }
 
+          # Up to 10 min to start: the liveness budget (about 100 s) killed it
+          # at 71 s and 98 s while the disks were slow after a Cold start
+          # (2026-12-26). Liveness starts once this passes.
+          startup_probe {
+            http_get {
+              path = "/health"
+              port = 8080
+            }
+            period_seconds    = 5
+            failure_threshold = 120
+          }
           liveness_probe {
             http_get {
               path = "/health"

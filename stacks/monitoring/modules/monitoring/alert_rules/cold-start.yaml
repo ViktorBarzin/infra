@@ -59,3 +59,18 @@ groups:
         annotations:
           summary: "Cold start released {{ $labels.namespace }} on its 30 min deadline"
           description: "{{ $labels.namespace }} was released before every namespace it depends on was Ready, because 30 min had passed since its group's release began. Its apps may have started against a dependency that was still down. Check what it waits on: kubectl -n cold-start-controller get configmap cold-start-state -o jsonpath='{.data.namespaces}', homelab restart status, and the pods in {{ $labels.namespace }}."
+      # alert.hub-drift. Terraform declares the hub annotation on each hub's
+      # namespace (priority.hub); the controller computes from its graph copy
+      # which namespaces qualify (1-critical, 20 or more transitive
+      # dependents) and exports one series per namespace where the two
+      # differ. It writes no annotation. `for: 2h` spans two hourly graph
+      # refreshes, so a dependent count crossing 20 for one copy does not
+      # page.
+      - alert: ColdStartHubDrift
+        expr: max by (namespace, want) (cold_start_hub_drift) == 1
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Namespace {{ $labels.namespace }} hub annotation should be {{ $labels.want }}"
+          description: "The Cold-start controller's graph copy says {{ $labels.namespace }} {{ if eq $labels.want \"true\" }}is{{ else }}is no longer{{ end }} a hub (restart group 1-critical with 20 or more transitive dependents), but its cold-start.viktorbarzin.me/hub annotation says otherwise. Hub pods get priority class critical-hub, so a wrong annotation starts the wrong pods first at a Cold start. Fix it in Terraform: in the stack that declares the namespace (stacks/{{ $labels.namespace }} when the stack has its name; else grep -rln 'name *= *\"{{ $labels.namespace }}\"' stacks/), switch the stack's restart-group entry (its rg local, or the restart_group it passes to its module) to local.restart_groups.{{ if eq $labels.want \"true\" }}critical_hub{{ else }}critical{{ end }}, so the namespace annotation and every pod template's priority class change together, then apply. Changing only the namespace annotation makes Kyverno refuse new pods whose template still names the old class."

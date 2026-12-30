@@ -1,5 +1,17 @@
 # Module to run some infra-specific things like updating the public ip
 variable "nfs_server" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 
 # DISABLED WHILST USING CLOUDFLARE NS. Its four credentials were module
@@ -430,6 +442,7 @@ resource "kubernetes_cron_job_v1" "cleanup-failed-pods" {
             name = "cleanup-failed-pods"
           }
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account.cleanup_sa.metadata[0].name
             container {
               name  = "cleanup"

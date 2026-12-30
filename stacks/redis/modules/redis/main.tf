@@ -1,14 +1,16 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 variable "nfs_server" { type = string }
 
 resource "kubernetes_namespace" "redis" {
   metadata {
     name = "redis"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -256,6 +258,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # 90s (was 30) so a slow AOF/RDB flush finishes cleanly on shutdown
         # instead of self-SIGKILLing at 30 (2026-07-19 shutdown tuning).
         termination_grace_period_seconds = 90
@@ -502,6 +505,7 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "redis-backup"
               image = "redis:8-alpine"
@@ -600,7 +604,8 @@ resource "kubernetes_cron_job_v1" "redis-aof-compact" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name    = "redis-aof-compact"
               image   = "redis:8-alpine"

@@ -17,6 +17,7 @@ module "technitium" {
   mysql_host      = var.mysql_host
   postgresql_host = var.postgresql_host
   tier            = local.tiers.core
+  restart_group   = local.restart_groups.critical
 
   cloudflare_zone_id            = var.cloudflare_zone_id
   public_ip                     = var.public_ip

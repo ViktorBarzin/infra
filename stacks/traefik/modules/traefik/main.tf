@@ -1,15 +1,17 @@
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 variable "tls_secret_name" {}
 variable "kube_config_path" { type = string }
 resource "kubernetes_namespace" "traefik" {
   metadata {
     name = "traefik"
-    labels = {
+    labels = merge({
       "app.kubernetes.io/name"     = "traefik"
       "app.kubernetes.io/instance" = "traefik"
       tier                         = var.tier
-      "restart-group"              = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -92,6 +94,7 @@ resource "helm_release" "traefik" {
   max_history = 10
 
   values = [yamlencode({
+    priorityClassName = var.restart_group.class
     deployment = {
       replicas                      = 3
       terminationGracePeriodSeconds = 60
@@ -940,6 +943,7 @@ resource "kubernetes_deployment" "bot_block_proxy" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -1065,6 +1069,7 @@ resource "kubernetes_deployment" "x402_gateway" {
         labels = { app = "x402-gateway" }
       }
       spec {
+        priority_class_name = var.restart_group.class
         image_pull_secrets {
           name = "registry-credentials"
         }
@@ -1514,6 +1519,7 @@ resource "kubernetes_deployment" "auth_proxy" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"

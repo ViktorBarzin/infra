@@ -108,6 +108,7 @@ resource "kubernetes_deployment_v1" "buildkitd" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # A CI node, as for every pipeline pod; not pinned to the builder
         # agent's node, whose memory requests leave room for two pipelines.
         node_selector = jsondecode(local.ci_node_selector)

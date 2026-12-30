@@ -139,6 +139,7 @@ resource "kubernetes_deployment" "lean_proxy" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -169,6 +170,16 @@ resource "kubernetes_deployment" "lean_proxy" {
             }
             initial_delay_seconds = 3
             period_seconds        = 10
+          }
+          # After a cold start the disk is slow and liveness alone killed
+          # nginx at 36 s (2026-12-26). 10 min to start; then liveness.
+          startup_probe {
+            http_get {
+              path = "/healthz"
+              port = 8080
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           readiness_probe {
             http_get {

@@ -1,4 +1,16 @@
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 # -----------------------------------------------------------------------------
 # Namespace
@@ -6,10 +18,9 @@ variable "tier" { type = string }
 resource "kubernetes_namespace" "cnpg_system" {
   metadata {
     name = "cnpg-system"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -40,6 +51,20 @@ resource "helm_release" "cnpg" {
   values = [yamlencode({
     crds = {
       create = true
+    }
+
+    # The pods' class, from the namespace's restart group, so a pod made at
+    # boot while Kyverno is down still carries it.
+    priorityClassName = var.restart_group.class
+
+    # Up to 10 min to start. The chart's 30 s startup budget (6 x 5 s) killed
+    # the manager at 28 s twice while the disks were slow after a Cold start
+    # (2026-12-26). Liveness starts once this passes.
+    webhook = {
+      startupProbe = {
+        periodSeconds    = 10
+        failureThreshold = 60
+      }
     }
 
     # Two replicas, one per node. The chart always passes --leader-elect, so

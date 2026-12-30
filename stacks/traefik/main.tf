@@ -3,6 +3,7 @@ variable "tls_secret_name" { type = string }
 module "traefik" {
   source          = "./modules/traefik"
   tier            = local.tiers.core
+  restart_group   = local.restart_groups.critical
   tls_secret_name = var.tls_secret_name
   # The live Ingress list for the CRS hosts (modules/traefik/crs-hosts.tf).
   kube_config_path = var.kube_config_path

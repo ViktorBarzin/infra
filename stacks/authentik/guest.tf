@@ -220,6 +220,13 @@ resource "authentik_outpost" "public" {
           path  = "/spec/template/spec/containers/0/resources"
           value = { limits = { memory = "256Mi" }, requests = { cpu = "10m", memory = "64Mi" } }
         },
+        {
+          # The pods' PriorityClass from the namespace's restart group, so a
+          # pod made at boot while Kyverno is down still carries it.
+          op    = "add"
+          path  = "/spec/template/spec/priorityClassName"
+          value = local.rg.class
+        },
       ]
     }
   })

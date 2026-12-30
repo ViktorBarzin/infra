@@ -19,6 +19,7 @@
 # services that is the desired clean-slate; next request re-wakes them.
 
 locals {
+  rg        = local.restart_groups.critical
   namespace = "sablier"
   # Pin the app version (plugin v1.3.0 <-> server compatibility is verified
   # as a pair). Renovate proposes upstream releases; the Traefik plugin is
@@ -29,10 +30,9 @@ locals {
 resource "kubernetes_namespace" "sablier" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -117,6 +117,7 @@ resource "kubernetes_deployment" "sablier" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.sablier.metadata[0].name
         container {
           name  = "sablier"

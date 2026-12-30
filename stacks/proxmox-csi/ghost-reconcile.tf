@@ -37,6 +37,8 @@
 # The script is files/ghost_reconcile.py, tests beside it.
 
 locals {
+  # The proxmox-csi namespace; the module labels it from the same entry.
+  rg                 = local.restart_groups.critical
   ghost_reconcile_ns = "proxmox-csi"
 }
 
@@ -144,6 +146,7 @@ resource "kubernetes_cron_job_v1" "ghost_reconcile" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.ghost_reconcile.metadata[0].name
             restart_policy       = "Never"
             container {

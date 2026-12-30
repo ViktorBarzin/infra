@@ -316,6 +316,20 @@ resource "kubernetes_daemon_set_v1" "node_local_dns" {
             timeout_seconds       = 5
           }
 
+          # After a cold start the disk is slow and the liveness probe alone
+          # killed the cache at 89 s (2026-12-26). The startup probe gives it
+          # 10 min; liveness takes over once it passes.
+          startup_probe {
+            http_get {
+              host = var.link_local_ip
+              path = "/health"
+              port = "8080"
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
+          }
+
           volume_mount {
             name       = "xtables-lock"
             mount_path = "/run/xtables.lock"

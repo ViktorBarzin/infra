@@ -10,13 +10,18 @@
 #   ConfigMap rehearsal                                `homelab restart rehearse`
 #                                                      creates it, the controller
 #                                                      deletes it
-#   downscaler/* and cold-start.viktorbarzin.me/*      the root kubernetes provider
-#   annotations on other namespaces and workloads      ignores them (tf.ignore)
+#   downscaler/* annotations on other namespaces       the root kubernetes provider
+#   and workloads                                      ignores them (tf.ignore)
+# The hub annotation, cold-start.viktorbarzin.me/hub, is declared by each hub's
+# stack; the controller only reports drift (priority.hub, alert.hub-drift).
 # Declaring any of these here would make every apply revert a Hold or the state.
 
 locals {
   namespace = "cold-start-controller"
   labels    = { app = "cold-start-controller" }
+  # Critical, so it is never held and comes up with the control plane
+  # (runtime.placement). The pod keeps system-cluster-critical.
+  rg = local.restart_groups.critical
 
   # Commit that GHA built (.github/workflows/build-cold-start-controller.yml,
   # tag = the full 40-char sha). A pinned tag gets imagePullPolicy
@@ -29,7 +34,7 @@ locals {
   # images/cold-start-controller first, wait for its GHA build, then land the
   # sha here in a later commit. Never commit this stack with an empty or
   # unbuilt sha: CI's apply of the stack would fail on the precondition.
-  image_sha = "101f021f4b498a97a3f83d949cf24b3b2adf0783"
+  image_sha = "95f0df522e900cb83589fc9e58201084d2fb4393"
   image     = "ghcr.io/viktorbarzin/cold-start-controller:${local.image_sha}"
 
   pve_host = "192.168.1.127"
@@ -38,12 +43,9 @@ locals {
 resource "kubernetes_namespace_v1" "cold_start_controller" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier = local.tiers.cluster
-      # Critical, so it is never held and comes up with the control plane
-      # (runtime.placement).
-      "restart-group" = "1-critical"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -131,8 +133,8 @@ resource "kubernetes_cluster_role_v1" "controller" {
     name = "cold-start-controller"
   }
   # Every verb below is a call the controller makes; it runs no informer.
-  # The Hold annotation (hold.apply, release.remove) and the hub annotation
-  # (priority.hub).
+  # The Hold annotation (hold.apply, release.remove), and the hub annotation
+  # it compares with the graph (priority.hub); it writes no hub annotation.
   rule {
     api_groups = [""]
     resources  = ["namespaces"]
@@ -158,13 +160,6 @@ resource "kubernetes_cluster_role_v1" "controller" {
     api_groups = ["batch"]
     resources  = ["cronjobs"]
     verbs      = ["list", "patch"]
-  }
-  # The controller writes the hub annotation only once critical-hub exists,
-  # or every new pod in a hub namespace would be refused.
-  rule {
-    api_groups = ["scheduling.k8s.io"]
-    resources  = ["priorityclasses"]
-    verbs      = ["get"]
   }
 }
 

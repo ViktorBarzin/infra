@@ -13,6 +13,7 @@ variable "public_ip" { type = string }
 module "crowdsec" {
   source          = "./modules/crowdsec"
   tier            = local.tiers.cluster
+  restart_group   = local.restart_groups.critical
   tls_secret_name = var.tls_secret_name
   mysql_host      = var.mysql_host
   postgresql_host = var.postgresql_host

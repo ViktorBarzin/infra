@@ -2,16 +2,18 @@
 # outside of K8S but would be nice to use the Nginx-ingress
 
 variable "tls_secret_name" {}
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 
 resource "kubernetes_namespace" "reverse-proxy" {
   metadata {
-    labels = {
+    labels = merge({
       # Edge proxy for services outside the cluster. Literal because this is a
       # module and the generated local.tiers lives in the stack root. Without
       # a tier label Kyverno injects no priority class (found 2026-10-02).
-      tier            = "3-edge"
-      "restart-group" = "1-critical"
-    }
+      tier = "3-edge"
+    }, var.restart_group.ns_labels)
     name = "reverse-proxy"
   }
   lifecycle {

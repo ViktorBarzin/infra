@@ -174,6 +174,7 @@ resource "kubernetes_deployment_v1" "sign_in" {
       }
 
       spec {
+        priority_class_name             = var.restart_group.class
         automount_service_account_token = false
         enable_service_links            = false
 

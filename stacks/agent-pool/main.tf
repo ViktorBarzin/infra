@@ -20,6 +20,7 @@ variable "tls_secret_name" {
 }
 
 locals {
+  rg        = local.restart_groups.critical
   namespace = "agent-pool"
   image     = "docker.io/eceasy/cli-proxy-api:v8.1.39"
   python    = "docker.io/library/python:3.15.3-alpine"
@@ -142,10 +143,9 @@ resource "kubernetes_namespace" "agent_pool" {
     # group.agent-gateway (spec 007): never held by the Cold-start
     # controller, so an agent that watches a Cold start reaches its model
     # through this Pool.
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -279,6 +279,7 @@ resource "kubernetes_deployment" "pool" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # ops.drain: 60 s for running requests, then the sidecar.
         termination_grace_period_seconds = 75
         init_container {
@@ -636,6 +637,7 @@ resource "kubernetes_cron_job_v1" "backup" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.backup.metadata[0].name
             restart_policy       = "Never"
             container {
@@ -734,7 +736,8 @@ resource "kubernetes_cron_job_v1" "model_watch" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name    = "model-watch"
               image   = local.python

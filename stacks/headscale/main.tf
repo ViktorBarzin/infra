@@ -2,6 +2,8 @@ variable "tls_secret_name" { type = string }
 variable "nfs_server" { type = string }
 
 locals {
+  # The one place the headscale namespace's restart group is chosen.
+  rg = local.restart_groups.critical
   # acl.hujson as canonical JSON for the registry: full-line // comments
   # removed, then parsed and re-encoded. jsondecode fails the plan if
   # someone adds an inline comment or a trailing comma, which this strip
@@ -54,4 +56,5 @@ module "headscale" {
   headscale_acl    = file("${path.module}/acl.hujson")
   base_policy_json = local.base_policy_json
   tier             = local.tiers.core
+  restart_group    = local.rg
 }

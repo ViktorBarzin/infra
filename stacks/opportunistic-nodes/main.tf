@@ -12,6 +12,7 @@
 # island.tf holds the namespace for a Maintenance window.
 
 locals {
+  rg   = local.restart_groups.nice_to_have
   name = "opportunistic-nodes"
   labels = {
     app = local.name
@@ -21,10 +22,9 @@ locals {
 resource "kubernetes_namespace" "this" {
   metadata {
     name = local.name
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -135,6 +135,7 @@ resource "kubernetes_cron_job_v1" "remover" {
             labels = local.labels
           }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.remover.metadata[0].name
             restart_policy       = "Never"
             enable_service_links = false

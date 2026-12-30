@@ -116,6 +116,7 @@ resource "kubernetes_deployment" "blocklist_mirror" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "mirror"
           image = "crowdsecurity/blocklist-mirror:v0.0.6"

@@ -36,6 +36,7 @@ variable "tls_secret_name" {
 }
 
 locals {
+  rg               = local.restart_groups.critical
   name             = "turnstile-gate"
   domain           = "viktorbarzin.me"
   challenge_host   = "challenge.${local.domain}"
@@ -93,12 +94,11 @@ removed {
 resource "kubernetes_namespace" "gate" {
   metadata {
     name = local.name
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       # edge, not aux: every gated site's requests pass through the shim.
-      tier            = local.tiers.edge
-      "restart-group" = "1-critical"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -149,6 +149,7 @@ resource "kubernetes_deployment" "gate" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -383,6 +384,7 @@ resource "kubernetes_deployment" "shim" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -415,6 +417,16 @@ resource "kubernetes_deployment" "shim" {
               port = 8080
             }
             period_seconds = 10
+          }
+          # After a cold start the disk is slow and liveness alone killed
+          # nginx at 30 s, twice (2026-12-26). 10 min to start; then liveness.
+          startup_probe {
+            http_get {
+              path = "/healthz"
+              port = 8080
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           resources {
             requests = {
@@ -553,6 +565,7 @@ module "anubis" {
   image_tag        = "v1.28.2"
   name             = "shared"
   namespace        = kubernetes_namespace.gate.metadata[0].name
+  restart_group    = local.rg
   public_url       = "https://${local.anubis_host}"
   redirect_domains = "${local.domain},*.${local.domain}"
   # DB index 13 — 5 to 12 are taken by the per-site instances.

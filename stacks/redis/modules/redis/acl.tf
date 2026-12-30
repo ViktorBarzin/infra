@@ -357,6 +357,7 @@ resource "kubernetes_cron_job_v1" "redis_r3_counter" {
             }
           }
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account.redis_acl_sync.metadata[0].name
             restart_policy       = "Never"
             container {

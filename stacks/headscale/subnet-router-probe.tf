@@ -95,7 +95,8 @@ resource "kubernetes_cron_job_v1" "subnet_router_probe" {
             labels = { app = "tailscale-subnet-router-probe" }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
 
             volume {
               name = "shared"

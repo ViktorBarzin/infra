@@ -46,6 +46,7 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = "woodpecker-agent"
         security_context {
           fs_group = 1000

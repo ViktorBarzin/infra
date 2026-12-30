@@ -12,6 +12,7 @@
 # (30 days) on the claude-sessions ClickHouse.
 
 locals {
+  rg        = local.restart_groups.critical
   namespace = "tetragon"
 
   # Rollout stage. Empty means every node. Phase 4b started on k8s-node1 only
@@ -74,6 +75,8 @@ locals {
     # loki.source.file.netsec_tetragon_export). Events Alloy has not shipped
     # are lost on a node reboot; Viktor accepted that.
     exportDirectory = "/run/tetragon-export"
+    # The agent DaemonSet; the operator takes its own key below.
+    priorityClassName = local.rg.class
     # Annotation-based scrape (Prometheus kubernetes-pods job), metrics on 2112.
     podAnnotations = {
       "prometheus.io/scrape" = "true"
@@ -118,6 +121,16 @@ locals {
       # "keep all" in the rotation library, so 1 is the floor.
       exportFileMaxSizeMB  = 20
       exportFileMaxBackups = 1
+      # The chart's own startup probe (the same gRPC check) allows about
+      # 30 s, and it killed the agent 3 times right after a node boot
+      # (2026-12-30, 26-33 s; 87 s on 12-26). 10 min to start; then liveness.
+      # 6789 is the chart's healthGrpc.port.
+      startupProbe = {
+        grpc             = { port = 6789, service = "startup" }
+        timeoutSeconds   = 60
+        periodSeconds    = 10
+        failureThreshold = 60
+      }
     }
     # No export-stdout sidecar: it printed the export file into the pod log,
     # a second disk copy of every event. Alloy reads the file directly.
@@ -125,6 +138,7 @@ locals {
       mode = ""
     }
     tetragonOperator = {
+      priorityClassName = local.rg.class
       resources = {
         requests = { cpu = "10m", memory = "64Mi" }
         limits   = { memory = "128Mi" }
@@ -136,10 +150,9 @@ locals {
 resource "kubernetes_namespace" "tetragon" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

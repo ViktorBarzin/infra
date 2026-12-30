@@ -21,10 +21,9 @@
 resource "kubernetes_namespace" "pg_restore_test" {
   metadata {
     name = "pg-restore-test"
-    labels = {
-      tier            = "4-aux"
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = "4-aux"
+    }, var.restore_test_restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -91,7 +90,8 @@ resource "kubernetes_cron_job_v1" "pg_wal_marker" {
             labels = { app = "pg-wal-marker" }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name = "marker"
               # The cluster's own image: psql of the same major, already on the nodes.
@@ -266,6 +266,7 @@ resource "kubernetes_cron_job_v1" "pg_restore_test" {
             labels = { app = "pg-restore-test" }
           }
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account_v1.pg_restore_test.metadata[0].name
             restart_policy       = "Never"
             container {

@@ -114,6 +114,7 @@ resource "kubernetes_cron_job_v1" "db_rotation_watcher" {
             labels = { app = "db-rotation-watcher" }
           }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.db_rotation_watcher.metadata[0].name
             # A restarted container picks up rotations from the last 5 minutes
             # and finishes them, so OnFailure loses nothing.

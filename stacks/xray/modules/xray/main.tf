@@ -1,5 +1,8 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 
 # Github repo - https://github.com/teddysun/across/blob/master/docker/xray/README.md
 # Clients:
@@ -10,10 +13,9 @@ variable "tier" { type = string }
 resource "kubernetes_namespace" "xray" {
   metadata {
     name = "xray"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -104,6 +106,7 @@ resource "kubernetes_deployment" "xray" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "teddysun/xray:26.12.22"
           name  = "xray"

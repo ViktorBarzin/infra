@@ -108,6 +108,7 @@ resource "kubernetes_daemon_set_v1" "firewall_bouncer" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # Program the HOST's nftables ruleset (not the pod netns) — the bouncer's
         # drop rules must live in the host network namespace where DNAT'd LB
         # traffic transits the forward hook.

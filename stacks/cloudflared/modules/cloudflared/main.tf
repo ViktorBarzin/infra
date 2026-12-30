@@ -4,10 +4,9 @@ variable "tls_secret_name" {}
 resource "kubernetes_namespace" "cloudflared" {
   metadata {
     name = "cloudflared"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -15,6 +14,18 @@ resource "kubernetes_namespace" "cloudflared" {
   }
 }
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 # The stack's kubeconfig, for the live Ingress, IngressRoute and Middleware
 # list (host_classes.tf).
@@ -75,6 +86,7 @@ resource "kubernetes_deployment" "cloudflared" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"

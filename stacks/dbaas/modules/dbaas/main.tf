@@ -1,6 +1,29 @@
 # DB as a service. Installs MySQL operator
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
+# pg-restore-test's entry: the throwaway restore runs at nice-to-have.
+variable "restore_test_restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 # The secret inputs are ephemeral (ADR-0046): they reach only provisioners,
 # so the state holds none of them. A trigger cannot see a change to one; each
 # null_resource that uses one has a version trigger to bump instead.
@@ -24,11 +47,12 @@ variable "kube_config_path" {
 resource "kubernetes_namespace" "dbaas" {
   metadata {
     name = "dbaas"
-    labels = {
+    labels = merge({
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
+    # A hub (ADR-0068): the Cold-start controller releases it first.
+    annotations = var.restart_group.ns_annotations
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -277,6 +301,7 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
         }
       }
       spec {
+        priority_class_name              = var.restart_group.class
         termination_grace_period_seconds = 90
 
         affinity {
@@ -574,6 +599,7 @@ resource "kubernetes_deployment" "mysqld_exporter" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "mysqld-exporter"
           image = "docker.io/prom/mysqld-exporter:v0.21.0"
@@ -714,6 +740,7 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "mysql-backup"
               image = "docker.io/library/mysql:26.10.0"
@@ -994,6 +1021,7 @@ resource "kubernetes_deployment" "phpmyadmin" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name = "phpmyadmin"
           # Docker official image (library/phpmyadmin), built from the same
@@ -1520,6 +1548,10 @@ resource "null_resource" "pg_cluster_v18" {
     # smartShutdownTimeout (spec comment below). Not in the pod spec, so a
     # change rolls no instance.
     smart_shutdown = "0"
+    # spec.priorityClassName, from the namespace's restart group, so an
+    # instance pod made at boot while Kyverno is down still carries it.
+    # CNPG rolls the instances by switchover.
+    priority_class = var.restart_group.class
   }
 
   provisioner "local-exec" {
@@ -1542,6 +1574,7 @@ resource "null_resource" "pg_cluster_v18" {
           podAntiAffinityType: required
           topologyKey: kubernetes.io/hostname
         imageName: ${var.pg_cluster_v18_image}
+        priorityClassName: ${var.restart_group.class}
         primaryUpdateStrategy: unsupervised
         # switchover since 2026-12-26 (MySQL to Postgres plan): a restart of
         # the primary in place refused new connections for up to 3 min
@@ -2354,6 +2387,7 @@ resource "kubernetes_deployment" "pgadmin" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "dpage/pgadmin4:9.19"
           name  = "pgadmin"
@@ -2503,6 +2537,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             init_container {
               name  = "age"
               image = "docker.io/library/alpine:3.25"

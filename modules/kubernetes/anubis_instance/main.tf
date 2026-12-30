@@ -205,6 +205,13 @@ variable "trusted_local_cidrs" {
   }
 }
 
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+  # The caller's local.restart_groups entry for var.namespace: the pods take
+  # its class, so they carry it even when Kyverno is down at boot (ADR-0066).
+  description = "The restart_groups entry of var.namespace (from the caller's generated tiers.tf)."
+}
+
 variable "cpu_request" {
   type        = string
   default     = "20m"
@@ -505,6 +512,7 @@ resource "kubernetes_deployment" "anubis" {
       }
 
       spec {
+        priority_class_name = var.restart_group.class
         # Spread replicas across nodes to survive a single node failure.
         # DoNotSchedule (not ScheduleAnyway) so 2 replicas are forced onto
         # different hosts — otherwise the scheduler may pile them on the
@@ -642,6 +650,16 @@ resource "kubernetes_deployment" "anubis" {
             initial_delay_seconds = 10
             period_seconds        = 30
             failure_threshold     = 3
+          }
+          # After a cold start the disk is slow and liveness alone killed
+          # anubis-shared at 74 s (2026-12-26). 10 min to start; then liveness.
+          startup_probe {
+            http_get {
+              path = "/metrics"
+              port = "metrics"
+            }
+            period_seconds    = 10
+            failure_threshold = 60
           }
           readiness_probe {
             http_get {

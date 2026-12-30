@@ -1,10 +1,14 @@
+# The one place this namespace's restart group is chosen.
+locals {
+  rg = local.restart_groups.critical
+}
+
 resource "kubernetes_namespace" "external_secrets" {
   metadata {
     name = "external-secrets"
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -68,6 +72,11 @@ resource "helm_release" "external_secrets" {
 
   values = [yamlencode({
     installCRDs = true
+    # The pods' class, from the namespace's restart group, so a pod made at
+    # boot while Kyverno is down still carries it.
+    priorityClassName = local.rg.class
+    webhook           = { priorityClassName = local.rg.class }
+    certController    = { priorityClassName = local.rg.class }
     # --enable-vault-token-cache (graduated in chart 2.6.0): ESO reuses ONE Vault token
     # (the `eso` k8s-auth role mints a 240h periodic token) instead of login+lookup+revoke
     # on every secret fetch. Cuts the dominant Vault Raft write-churn on the contended PVE

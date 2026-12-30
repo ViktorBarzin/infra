@@ -1,12 +1,14 @@
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 
 resource "kubernetes_namespace" "pvc_autoresizer" {
   metadata {
     name = "pvc-autoresizer"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -54,6 +56,7 @@ resource "helm_release" "pvc_autoresizer" {
       # (minAvailable 1) would block every node drain.
       replicas            = 1
       podDisruptionBudget = { enabled = false }
+      priorityClassName   = var.restart_group.class
       args = {
         prometheusURL  = "http://prometheus-server.monitoring.svc.cluster.local:80"
         interval       = "10m"

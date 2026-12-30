@@ -32,7 +32,8 @@ resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name = "dns-anomaly-monitor"
               # job-runtime (images/job-runtime) has curl and jq baked in.

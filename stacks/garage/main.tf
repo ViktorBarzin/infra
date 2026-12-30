@@ -46,6 +46,7 @@
 variable "nfs_server" { type = string }
 
 locals {
+  rg        = local.restart_groups.critical
   namespace = "garage"
   labels    = { app = "garage", "app.kubernetes.io/name" = "garage" }
   # Literal pins so Renovate tracks them, with the docker.io/ prefix Kyverno's
@@ -69,10 +70,9 @@ locals {
 resource "kubernetes_namespace" "garage" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -262,6 +262,7 @@ resource "kubernetes_deployment" "garage" {
         labels = local.labels
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user            = 1000
           run_as_group           = 1000
@@ -847,7 +848,8 @@ resource "kubernetes_cron_job_v1" "backup" {
             labels = { app = "garage-backup" }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               run_as_user     = local.backup_uid
               run_as_group    = local.backup_uid

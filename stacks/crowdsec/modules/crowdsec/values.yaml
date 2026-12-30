@@ -34,8 +34,9 @@ lapi:
       port: 8080
     failureThreshold: 30
     periodSeconds: 10
-  # Empty: Kyverno sets the class from the namespace's restart group.
-  priorityClassName: ""
+  # From the namespace's restart group, so a pod made at boot while Kyverno
+  # is down still carries it.
+  priorityClassName: "${priority_class_name}"
   replicas: 3
   topologySpreadConstraints:
     - maxSkew: 1
@@ -138,6 +139,7 @@ lapi:
 # dependency of a request.
 appsec:
   enabled: true
+  priorityClassName: "${priority_class_name}"
   # Four pods on different nodes. The chart defaults to ONE replica and a
   # Recreate strategy, which would stop inspection on every upgrade; the
   # plugin's breaker would cover it, but there is no reason to take the gap.

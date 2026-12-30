@@ -52,14 +52,20 @@ resource "kubernetes_labels" "ci_nodes" {
   }
 }
 
+# Restarts with group 3; its pods run at the ci class. The chart's
+# StatefulSets (chart 3.7.5 has no priorityClassName value) and the pipeline
+# pods keep getting the class from Kyverno.
+locals {
+  rg = local.restart_groups.ci
+}
+
 resource "kubernetes_namespace" "woodpecker" {
   metadata {
     name = "woodpecker"
-    labels = {
+    labels = merge({
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.edge
-      "restart-group"                    = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -515,6 +521,7 @@ resource "kubernetes_cron_job_v1" "vault_secret_sync" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.vault_woodpecker_sync.metadata[0].name
             container {
               name = "sync"

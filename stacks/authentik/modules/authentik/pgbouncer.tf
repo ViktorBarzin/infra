@@ -92,6 +92,7 @@ resource "kubernetes_deployment" "pgbouncer" {
       }
 
       spec {
+        priority_class_name = var.restart_group.class
         affinity {
           pod_anti_affinity {
             required_during_scheduling_ignored_during_execution {

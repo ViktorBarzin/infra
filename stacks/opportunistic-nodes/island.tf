@@ -7,16 +7,19 @@
 # add those objects here. Island services and Twins set no priority class:
 # Kyverno gives each pod its namespace's restart-group class (ADR-0066).
 
+locals {
+  # Group 1, so Kyverno gives every Island pod the critical class (ADR-0066,
+  # spec 005 island.services). A Twin gets the class of its own namespace, so
+  # a critical Twin cannot preempt an Island service.
+  rg_island = local.restart_groups.critical
+}
+
 resource "kubernetes_namespace" "island" {
   metadata {
     name = "island"
-    labels = {
-      tier            = local.tiers.cluster
-      # Group 1, so Kyverno gives every Island pod the critical class
-      # (ADR-0066, spec 005 island.services). A Twin gets the class of its
-      # own namespace, so a critical Twin cannot preempt an Island service.
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg_island.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

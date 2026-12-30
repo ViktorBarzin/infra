@@ -98,6 +98,8 @@ resource "helm_release" "barman_cloud" {
 
   values = [yamlencode({
     crds = { create = true }
+    # The pod's class, from the namespace's restart group.
+    priorityClassName = var.restart_group.class
     certificate = {
       createClientCertificate = false
       createServerCertificate = false

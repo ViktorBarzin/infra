@@ -50,6 +50,7 @@ resource "helm_release" "external_dns" {
     txtPrefix          = "edns-"
     interval           = "1m"
     triggerLoopOnEvent = true
+    priorityClassName  = var.restart_group.class
     env = [{
       name = "EXTERNAL_DNS_RFC2136_TSIG_SECRET"
       valueFrom = { secretKeyRef = {

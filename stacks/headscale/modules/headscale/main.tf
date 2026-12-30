@@ -1,6 +1,18 @@
 
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "headscale_acl" {}
 variable "nfs_server" { type = string }
 variable "base_policy_json" {
@@ -41,10 +53,9 @@ locals {
 resource "kubernetes_namespace" "headscale" {
   metadata {
     name = "headscale"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -126,6 +137,7 @@ resource "kubernetes_deployment" "headscale" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # Loads the base policy into an empty database before the server
         # starts (local.policy_seed_script). The -debug image is the same
         # build with a shell; the main image is distroless.
@@ -632,6 +644,7 @@ resource "kubernetes_cron_job_v1" "headscale_backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             affinity {
               pod_affinity {
                 required_during_scheduling_ignored_during_execution {

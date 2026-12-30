@@ -1,0 +1,38 @@
+name: Lint restart group
+
+# ADR-0066: every Deployment, StatefulSet, DaemonSet and CronJob template names
+# its PriorityClass in Terraform, from the local.restart_groups entry its
+# namespace picked, so a pod created while Kyverno is down (every cold start)
+# still gets it. This fails a push that writes a restart-group label or a
+# class as a literal, or adds a workload without a class.
+# ADR-0002: lint runs on GitHub Actions, not in the cluster.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'stacks/**.tf'
+      - 'modules/**.tf'
+      - 'scripts/check-restart-group.sh'
+      - 'scripts/check-restart-group.test.sh'
+      - '.github/workflows/lint-restart-group.yml'
+  pull_request:
+    paths:
+      - 'stacks/**.tf'
+      - 'modules/**.tf'
+      - 'scripts/check-restart-group.sh'
+      - 'scripts/check-restart-group.test.sh'
+      - '.github/workflows/lint-restart-group.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the check
+        run: bash scripts/check-restart-group.test.sh
+      - name: Check the repo
+        run: bash scripts/check-restart-group.sh

@@ -6,13 +6,21 @@ variable "tls_secret_name" {
 variable "nfs_server" {
   type = string
 }
+# The vault namespace is a hub (critical_hub): the class critical-hub for its
+# pods and the cold-start hub annotation come from this entry. The user
+# namespaces below are group 3.
+locals {
+  rg       = local.restart_groups.critical_hub
+  rg_users = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "vault" {
   metadata {
     name = "vault"
-    labels = {
-      tier            = local.tiers.core
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.core
+    }, local.rg.ns_labels)
+    annotations = local.rg.ns_annotations
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -49,10 +57,9 @@ resource "helm_release" "vault" {
         tag        = local.vault_version
       }
 
-      # Empty: Kyverno sets the class from the namespace's restart group. The
-      # StatefulSet is OnDelete, so this reaches each pod only when that pod is
-      # recreated.
-      priorityClassName = ""
+      # The StatefulSet is OnDelete, so this reaches each pod only when that
+      # pod is recreated.
+      priorityClassName = local.rg.class
 
       resources = {
         requests = { memory = "384Mi", cpu = "100m" }
@@ -578,6 +585,7 @@ resource "kubernetes_cron_job_v1" "vault_backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             container {
               name    = "backup"
               image   = "hashicorp/vault:${local.vault_version}"
@@ -718,6 +726,7 @@ resource "kubernetes_cron_job_v1" "vault_audit_rotate" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.audit_rotate.metadata[0].name
             container {
               name    = "rotate"
@@ -2252,12 +2261,11 @@ resource "kubernetes_namespace" "user_namespace" {
 
   metadata {
     name = each.value
-    labels = {
+    labels = merge({
       tier                               = "4-aux"
       "resource-governance/custom-quota" = "true"
       "managed-by"                       = "vault-user-onboarding"
-      "restart-group"                    = "3-nice-to-have"
-    }
+    }, local.rg_users.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

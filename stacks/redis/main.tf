@@ -6,6 +6,7 @@ module "redis" {
   tls_secret_name = var.tls_secret_name
   nfs_server      = var.nfs_server
   tier            = local.tiers.cluster
+  restart_group   = local.restart_groups.critical
 }
 
 # ADR-0046: the passwords moved to write-only Vault writes and the two

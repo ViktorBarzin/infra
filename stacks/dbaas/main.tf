@@ -42,4 +42,7 @@ module "dbaas" {
   pg_inbox_password     = local.viktor["pg_inbox_password"]
   kube_config_path      = var.kube_config_path
   tier                  = local.tiers.cluster
+  # dbaas is a hub (ADR-0068); pg-restore-test is nice-to-have.
+  restart_group              = local.restart_groups.critical_hub
+  restore_test_restart_group = local.restart_groups.nice_to_have
 }

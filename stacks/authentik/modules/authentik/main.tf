@@ -7,19 +7,30 @@ variable "postgres_password" {
   sensitive = true
 }
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 
 
 resource "kubernetes_namespace" "authentik" {
   metadata {
     name = "authentik"
-    labels = {
+    # The authentik version is the helm_release chart version below (the chart
+    # sets the server image tag). Renovate proposes chart bumps one minor line
+    # at a time through the CI rails (renovate.json5).
+    labels = merge({
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      # The authentik version is the helm_release chart version below (the chart
-      # sets the server image tag). Renovate proposes chart bumps one minor line
-      # at a time through the CI rails (renovate.json5).
-      "restart-group" = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
+    annotations = var.restart_group.ns_annotations
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -130,7 +141,8 @@ resource "helm_release" "authentik" {
   # templatefile() with the sensitive Vault inputs failed the 2026.8.5 apply
   # with "function returned an inconsistent result" (pipeline #2812).
   values = [templatefile("${path.module}/values.yaml", {
-    postgresql_host = var.postgresql_host
+    postgresql_host     = var.postgresql_host
+    priority_class_name = var.restart_group.class
   })]
 }
 

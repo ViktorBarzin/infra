@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (root terragrunt.hcl): its
+# restart-group label and its pods' PriorityClass.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "public_ip" {
   type        = string
   description = "The home WAN IPv4 (config.tfvars public_ip). The crawl and rate-limit scenarios log only for it; the others may ban it."
@@ -13,11 +25,10 @@ variable "postgresql_host" { type = string }
 resource "kubernetes_namespace" "crowdsec" {
   metadata {
     name = "crowdsec"
-    labels = {
+    labels = merge({
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -668,7 +679,7 @@ resource "helm_release" "crowdsec" {
   repository = "https://crowdsecurity.github.io/helm-charts"
   chart      = "crowdsec"
 
-  values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml) })]
+  values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), priority_class_name = var.restart_group.class })]
   timeout       = 1200
   wait          = true
   wait_for_jobs = true
@@ -789,6 +800,7 @@ resource "kubernetes_deployment" "crowdsec-web" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name = "crowdsec-web"
           # Own image (ADR-0002): viktor/crowdsec_web builds on GitHub Actions,
@@ -1720,6 +1732,7 @@ resource "kubernetes_cron_job_v1" "crowdsec_blocklist_import" {
           }
 
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account.blocklist_import.metadata[0].name
 
             volume {
@@ -2052,6 +2065,7 @@ resource "kubernetes_deployment" "crowdsec_reconciler" {
         }
       }
       spec {
+        priority_class_name  = var.restart_group.class
         service_account_name = kubernetes_service_account.blocklist_import.metadata[0].name
 
         volume {

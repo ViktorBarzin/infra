@@ -32,15 +32,19 @@ locals {
   ]
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "verify" {
   metadata {
     name = "verify"
-    labels = {
+    labels = merge({
       # Aux tier: the aux quota (20 pods, 2 CPU /
       # 3Gi requests). A verify Job is one pod plus short probe pods.
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

@@ -97,6 +97,7 @@ resource "kubernetes_deployment" "technitium_secondary" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         affinity {
           pod_anti_affinity {
             required_during_scheduling_ignored_during_execution {
@@ -151,6 +152,16 @@ resource "kubernetes_deployment" "technitium_secondary" {
             }
             initial_delay_seconds = 10
             period_seconds        = 10
+          }
+          # After a cold start the disk is slow and liveness alone (about 40 s)
+          # killed the DNS servers 12 times (2026-12-26, 12-30). 10 min to
+          # start; then liveness takes over.
+          startup_probe {
+            tcp_socket {
+              port = 53
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           readiness_probe {
             tcp_socket {
@@ -267,6 +278,7 @@ resource "kubernetes_deployment" "technitium_tertiary" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         affinity {
           pod_anti_affinity {
             required_during_scheduling_ignored_during_execution {
@@ -321,6 +333,16 @@ resource "kubernetes_deployment" "technitium_tertiary" {
             }
             initial_delay_seconds = 10
             period_seconds        = 10
+          }
+          # After a cold start the disk is slow and liveness alone (about 40 s)
+          # killed the DNS servers 12 times (2026-12-26, 12-30). 10 min to
+          # start; then liveness takes over.
+          startup_probe {
+            tcp_socket {
+              port = 53
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           readiness_probe {
             tcp_socket {

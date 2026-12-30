@@ -14,6 +14,7 @@
 # start, so Physical nodes stay out of the control plane and core services.
 
 locals {
+  rg = local.restart_groups.critical
   # Image: padhihomelab/tang builds latchset/jose and latchset/tang from pinned
   # commits on Alpine (github.com/padhi-homelab/docker_tang). Its entrypoint
   # wraps tangd in socat; tangd -l listens by itself, so it is called directly.
@@ -31,10 +32,9 @@ locals {
 resource "kubernetes_namespace" "tang" {
   metadata {
     name = "tang"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -95,6 +95,7 @@ resource "kubernetes_deployment" "tang" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Never run on the node this Tang unlocks: a Physical node is not up
         # when it needs its key.
         affinity {

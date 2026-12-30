@@ -112,6 +112,7 @@ resource "kubernetes_deployment" "crowdsec_journals" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "crowdsec-agent"
           image = "crowdsecurity/crowdsec:v1.8.3"

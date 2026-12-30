@@ -1,15 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
 
 resource "kubernetes_namespace" "technitium" {
   metadata {
     name = "technitium"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
     # stale cache error when trying to resolve
     # labels = {
     #   "istio-injection" : "enabled"
@@ -253,6 +255,7 @@ resource "kubernetes_deployment" "technitium" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         affinity {
           # Spread DNS pods across nodes for HA
           pod_anti_affinity {
@@ -297,6 +300,16 @@ resource "kubernetes_deployment" "technitium" {
             }
             initial_delay_seconds = 10
             period_seconds        = 10
+          }
+          # After a cold start the disk is slow and liveness alone (about 40 s)
+          # killed the DNS servers 12 times (2026-12-26, 12-30). 10 min to
+          # start; then liveness takes over.
+          startup_probe {
+            tcp_socket {
+              port = 53
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           readiness_probe {
             tcp_socket {
@@ -791,6 +804,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "sync"
               image = "curlimages/curl:8.24.0"
@@ -1028,6 +1042,7 @@ resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "sync"
               image = "curlimages/curl:8.24.0"
@@ -1109,6 +1124,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "sync"
               image = "curlimages/curl:8.24.0"

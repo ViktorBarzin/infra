@@ -1,4 +1,7 @@
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 
 # -----------------------------------------------------------------------------
 # Namespace
@@ -6,10 +9,9 @@ variable "tier" { type = string }
 resource "kubernetes_namespace" "sealed_secrets" {
   metadata {
     name = "sealed-secrets"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -41,6 +43,19 @@ resource "helm_release" "sealed_secrets" {
   values = [yamlencode({
     crds = {
       create = true
+    }
+
+    priorityClassName = var.restart_group.class
+
+    # After a cold start the disk is slow and liveness alone (about 30 s)
+    # killed the controller at 28 s (2026-12-26). The chart's own startup
+    # probe checks only the TCP port, so this one uses the liveness handler
+    # and gives the controller 10 min; then liveness takes over.
+    customStartupProbe = {
+      httpGet          = { path = "/healthz", port = "http" }
+      periodSeconds    = 10
+      timeoutSeconds   = 1
+      failureThreshold = 60
     }
 
     resources = {

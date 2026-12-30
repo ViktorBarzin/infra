@@ -10,13 +10,16 @@
 # with no uptime set restores nothing ("scaling is not set by any scope").
 # With uptime always on, an expired or removed hold scales workloads back up,
 # and workloads without a record are left alone (operator.inert).
+locals {
+  rg = local.restart_groups.critical # the one place the group is chosen
+}
+
 resource "kubernetes_namespace_v1" "kube_downscaler" {
   metadata {
     name = "kube-downscaler"
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -45,6 +48,9 @@ resource "helm_release" "kube_downscaler" {
       # Default 15 min would skip workloads created shortly before a hold.
       "--grace-period=0s",
     ]
+    # The pod's class, from the namespace's restart group, so a pod made at
+    # boot while Kyverno is down still carries it.
+    priorityClassName = local.rg.class
     resources = {
       requests = { cpu = "20m", memory = "64Mi" }
       limits   = { memory = "256Mi" }

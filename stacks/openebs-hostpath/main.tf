@@ -27,6 +27,10 @@
 # Plan: docs/plans/2026-12-27-iops-ci-programme.md, unit 5.
 
 locals {
+  # Group 1 for its priority class: the pod has to fit on CI nodes full of
+  # `ci` (300000) step pods, and nice-to-have (100000) never preempts. It
+  # requests 10m and 32Mi, and depends on nothing.
+  rg            = local.restart_groups.critical
   ci_node_label = "woodpecker.viktorbarzin.me/ci-node"
   # Next to local-path's /opt/local-path-provisioner, on the node's root disk.
   base_path = "/opt/ci-scratch"
@@ -35,13 +39,9 @@ locals {
 resource "kubernetes_namespace_v1" "openebs_hostpath" {
   metadata {
     name = "openebs-hostpath"
-    labels = {
+    labels = merge({
       tier = local.tiers.cluster
-      # Group 1 for its priority class: the pod has to fit on CI nodes full
-      # of `ci` (300000) step pods, and nice-to-have (100000) never preempts.
-      # It requests 10m and 32Mi, and depends on nothing.
-      "restart-group" = "1-critical"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -78,8 +78,9 @@ resource "helm_release" "openebs_hostpath" {
       # off. mkdir and rm -rf on the host mount work as root without them.
       # No Kyverno or Pod Security exemption is needed: no policy here denies
       # a hostPath volume, and the namespace carries no Pod Security labels.
-      privileged = false
-      basePath   = local.base_path
+      privileged        = false
+      basePath          = local.base_path
+      priorityClassName = local.rg.class
       nodeSelector = {
         (local.ci_node_label) = "true"
       }

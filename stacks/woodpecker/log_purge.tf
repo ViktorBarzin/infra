@@ -96,7 +96,8 @@ resource "kubernetes_cron_job_v1" "log_purge" {
             labels = local.log_purge_labels
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             init_container {
               name    = "cli"
               image   = "docker.io/woodpeckerci/woodpecker-cli:v3.19.0-alpine"

@@ -169,6 +169,7 @@ resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
         template {
           metadata { labels = { app = "gpumem-reconcile" } }
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account.gpumem_reconcile.metadata[0].name
             restart_policy       = "Never"
             container {
@@ -279,6 +280,7 @@ resource "kubernetes_deployment" "gpu_vram_watchdog" {
     template {
       metadata { labels = { app = "gpu-vram-watchdog" } }
       spec {
+        priority_class_name  = var.restart_group.class
         service_account_name = kubernetes_service_account.gpu_vram_watchdog.metadata[0].name
         container {
           name    = "watchdog"

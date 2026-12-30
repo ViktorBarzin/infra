@@ -173,13 +173,10 @@ provider "kubernetes" {
   # GoKubeDownscaler writes downscaler/ on namespaces and workloads after a
   # Cold start (ADR-0058, ADR-0068). Without it, any apply during a Hold
   # would remove the replica records and the apps would not come back.
-  # The cold-start.viktorbarzin.me/ entry covers only the hub annotation,
-  # which the controller no longer writes. Remove it in the same landing as
-  # the authentik, dbaas and vault stacks that declare the annotation, not
-  # before: an apply of one of them from code without the declaration would
-  # strip the annotation, and nothing puts it back. Heredocs keep
-  # backslashes, so the generated regex is ^cold-start\.viktorbarzin\.me/.
-  ignore_annotations = ["^downscaler/", "^cold-start\\.viktorbarzin\\.me/"]
+  # The hub annotation cold-start.viktorbarzin.me/hub is not ignored: the
+  # authentik, dbaas and vault stacks declare it from
+  # local.restart_groups.critical_hub.
+  ignore_annotations = ["^downscaler/"]
 }
 %{endif~}
 %{if contains(local.stack_providers, "helm")~}

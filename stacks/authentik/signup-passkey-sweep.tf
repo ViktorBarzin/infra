@@ -41,7 +41,8 @@ resource "kubernetes_cron_job_v1" "signup_passkey_sweep" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name  = "sweep"
               image = "ghcr.io/goauthentik/server:${module.authentik.version}"

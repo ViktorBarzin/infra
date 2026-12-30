@@ -181,6 +181,7 @@ resource "kubernetes_deployment" "crowdsec_agent" {
         }
       }
       spec {
+        priority_class_name  = var.restart_group.class
         service_account_name = kubernetes_service_account.crowdsec_agent.metadata[0].name
         container {
           name  = "crowdsec-agent"

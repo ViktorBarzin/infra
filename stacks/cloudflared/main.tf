@@ -32,6 +32,7 @@ locals {
 module "cloudflared" {
   source          = "./modules/cloudflared"
   tier            = local.tiers.core
+  restart_group   = local.restart_groups.critical
   tls_secret_name = var.tls_secret_name
 
   cloudflare_account_id        = var.cloudflare_account_id

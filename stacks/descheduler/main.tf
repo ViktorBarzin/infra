@@ -1,12 +1,18 @@
 
 
+# The one place this namespace's restart group is chosen. The chart's CronJob
+# keeps its system-cluster-critical class (values.yaml), which the validator
+# allows.
+locals {
+  rg = local.restart_groups.critical
+}
+
 resource "kubernetes_namespace" "descheduler" {
   metadata {
     name = "descheduler"
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

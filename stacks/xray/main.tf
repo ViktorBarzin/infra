@@ -7,4 +7,5 @@ module "xray" {
   source          = "./modules/xray"
   tls_secret_name = var.tls_secret_name
   tier            = local.tiers.core
+  restart_group   = local.restart_groups.critical
 }

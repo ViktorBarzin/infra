@@ -1,16 +1,18 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 
 resource "kubernetes_namespace" "nvidia" {
   metadata {
     name = "nvidia"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier                                    = var.tier
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
-      "restart-group"                         = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -609,6 +611,7 @@ resource "kubernetes_daemonset" "gpu_pod_exporter" {
       }
 
       spec {
+        priority_class_name  = var.restart_group.gpu_class
         host_pid             = true
         service_account_name = kubernetes_service_account.gpu_pod_exporter.metadata[0].name
 

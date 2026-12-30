@@ -16,9 +16,16 @@ module "authentik_postgres_password" {
   field  = "authentik_postgres_password"
 }
 
+# The one place the authentik namespace's restart group is chosen: a hub
+# (ADR-0068), so its pods run at critical-hub.
+locals {
+  rg = local.restart_groups.critical_hub
+}
+
 module "authentik" {
   source            = "./modules/authentik"
   tier              = local.tiers.cluster
+  restart_group     = local.rg
   tls_secret_name   = var.tls_secret_name
   postgresql_host   = var.postgresql_host
   postgres_password = sensitive(module.authentik_postgres_password.value)

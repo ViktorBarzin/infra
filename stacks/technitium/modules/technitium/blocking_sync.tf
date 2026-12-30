@@ -68,7 +68,8 @@ resource "kubernetes_cron_job_v1" "technitium_blocking_sync" {
         template {
           metadata {}
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "OnFailure"
             container {
               name = "blocking-sync"
               # job-runtime has curl and jq baked in.

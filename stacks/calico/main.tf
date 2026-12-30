@@ -17,13 +17,19 @@
 # containers) and give TF an audit trail entry for the labels/tier Kyverno
 # cares about.
 
+# The one place this stack's restart group is chosen: calico-system and
+# tigera-operator are both 1-critical. calico-system is excluded from Kyverno,
+# so its classes come only from here.
+locals {
+  rg = local.restart_groups.critical
+}
+
 resource "kubernetes_namespace" "calico_system" {
   metadata {
     name = "calico-system"
-    labels = {
-      name            = "calico-system"
-      "restart-group" = "1-critical"
-    }
+    labels = merge({
+      name = "calico-system"
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode label on every namespace.
@@ -58,13 +64,12 @@ removed {
 resource "kubernetes_namespace" "tigera_operator" {
   metadata {
     name = "tigera-operator"
-    labels = {
+    labels = merge({
       name = "tigera-operator"
       # Cluster networking's operator. Without a tier label Kyverno injects no
       # priority class, so the operator ran preemptible (found 2026-10-02).
-      tier            = local.tiers.core
-      "restart-group" = "1-critical"
-    }
+      tier = local.tiers.core
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -171,9 +176,9 @@ resource "helm_release" "tigera_operator" {
   # creates/s (409), each one an etcd write. v3.33.1 still has it. After the
   # upgrade, apiserver_request_total{resource="tiers",verb="POST",code="409"}
   # should drop to about 0 (docs/agents/known-issues.md).
-  version = "v3.33.0"
-  atomic           = true
-  cleanup_on_fail  = true
+  version         = "v3.33.0"
+  atomic          = true
+  cleanup_on_fail = true
 
   values = [yamlencode({
     installation = { enabled = false }
@@ -185,6 +190,9 @@ resource "helm_release" "tigera_operator" {
     # directly below (kubectl_manifest) now that the CRDs exist — see ADR-0014.
     goldmane = { enabled = false }
     whisker  = { enabled = false }
+    # The operator pod's class, from the namespace's restart group, so a pod
+    # made at boot while Kyverno is down still carries it.
+    priorityClassName = local.rg.class
     # Memory limit 1Gi. The operator's STARTUP spike (re-listing resources to
     # build informer caches) is what sizes it:
     #   2026-06-23: idle ~38Mi, the spike passed 256Mi and OOM-crashlooped,
@@ -281,7 +289,7 @@ resource "kubectl_manifest" "goldmane" {
     metadata   = { name = "default" }
     spec = {
       goldmaneDeployment = {
-        spec = { template = { spec = { priorityClassName = "critical" } } }
+        spec = { template = { spec = { priorityClassName = local.rg.class } } }
       }
     }
   })
@@ -296,7 +304,7 @@ resource "kubectl_manifest" "whisker" {
     spec = {
       notifications = "Disabled"
       whiskerDeployment = {
-        spec = { template = { spec = { priorityClassName = "critical" } } }
+        spec = { template = { spec = { priorityClassName = local.rg.class } } }
       }
     }
   })
@@ -447,7 +455,7 @@ resource "kubectl_manifest" "apiserver" {
     metadata   = { name = "default" }
     spec = {
       apiServerDeployment = {
-        spec = { template = { spec = { priorityClassName = "critical" } } }
+        spec = { template = { spec = { priorityClassName = local.rg.class } } }
       }
     }
   })
@@ -739,6 +747,7 @@ resource "kubernetes_cron_job_v1" "whisker_watchdog" {
             name = "whisker-watchdog"
           }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.whisker_watchdog.metadata[0].name
             container {
               name  = "watchdog"

@@ -160,6 +160,9 @@ server:
     minAvailable: 2
 global:
   addPrometheusAnnotations: true
+  # Every component's PriorityClass, from the namespace's restart group
+  # (ADR-0066), so pods made at boot while Kyverno is down still carry it.
+  priorityClassName: "${priority_class_name}"
   # NO image override on purpose. The chart defaults the repository to
   # ghcr.io/goauthentik/server and the tag to its own appVersion, so the
   # helm_release version in main.tf is the SINGLE place the authentik version

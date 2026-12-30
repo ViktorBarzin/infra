@@ -155,6 +155,7 @@ resource "kubernetes_deployment" "authfix" {
         annotations = { "checksum/script" = sha256(kubernetes_config_map.authfix.data["authfix.py"]) }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name = "authfix"
           # This pod answers the 400 on the forward-auth callback for the whole

@@ -1,11 +1,10 @@
 resource "kubernetes_namespace" "proxmox_csi" {
   metadata {
     name = "proxmox-csi"
-    labels = {
+    labels = merge({
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "1-critical"
-    }
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
