@@ -127,8 +127,12 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   and family use over SMB and Synology Drive.
 - **What must not write to the disks between those**: the Flint's log copy is
   sent only while the R730's syslog receiver is down
-  (`docs/architecture/networking.md`); the power watchdog keeps its state and
-  logs in RAM (`docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog").
+  (`docs/architecture/networking.md`). The R730's power watchdog runs on
+  rpi-sofia, not in DSM Task Scheduler: a Task Scheduler task writes run logs
+  and its status database to the disks on every run
+  (`docs/runbooks/proxmox-host-restart.md`, "The power watchdog"). The same
+  holds for any new scheduled task here: run it from another box, or only
+  inside the nightly wake.
 - **Packages**: only what the family and the homelab use stays: SMB, Synology
   Drive and its dependencies (Application Service, Node.js v20 and v26,
   Universal Viewer, Universal Search), Synology Photos, Log Center, Storage
@@ -138,10 +142,10 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   Station depends on it, and DSM marks SAN Manager (`ScsiTarget`) as not
   removable. Every running package takes RAM on this 1.6 GiB box, and
   swap-ins read both disks.
-- **Watch**: `nas_disk_spun_down` (every 5 min, from the watchdog) and
-  `nas_disk_start_stop_count`/`nas_disk_hibernations` (daily). Alerts
-  `NASDisksRarelySleep` (more than 20 h a day spinning over 7 days) and
-  `NASDiskSpinUpThrash` (more than 20 spin-ups a day), in
+- **Watch**: `nas_disk_start_stop_count` and `nas_disk_hibernations` (DSM's
+  lifetime counts, read nightly). Alerts `NASDisksNeverSleep` (the
+  hibernation count has not moved in 3 days) and `NASDiskSpinUpThrash` (more
+  than 20 spin-ups a day over 7 days), in
   `stacks/monitoring/modules/monitoring/alert_rules/nas-disks.yaml`.
 - **Find a new waker** without walking the volume: diff `/proc/*/io`
   (`read_bytes`, `write_bytes`) and the `sda`/`sdb` lines of `/proc/diskstats`

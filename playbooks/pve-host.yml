@@ -579,7 +579,7 @@
       tags: journal-noise
 
     # Every root SSH login started and stopped user@0, root's user manager,
-    # about 940 journal lines an hour on 2026-12-26 (CI, the NAS watchdog and
+    # about 940 journal lines an hour on 2026-12-26 (CI, the boot watchdog and
     # agents log in as root many times an hour). Lingering keeps one user
     # manager running, so a login adds only its session lines.
     - name: Keep root's user manager running between logins
@@ -1357,7 +1357,7 @@
         label: "{{ item.item.path }}"
       tags: [vlan-keys]
 
-    # ---- the NAS boot watchdog's key and wrapper (spec 008) ------------------
+    # ---- the boot watchdog's key and wrapper (spec 008) ------------------
     - name: Boot watchdog access
       ansible.builtin.import_tasks: tasks/pve/boot-watchdog.yml
       tags: [boot-watchdog]

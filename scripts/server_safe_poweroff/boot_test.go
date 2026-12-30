@@ -612,7 +612,7 @@ func TestBlipOnRunningHostIsNotABoot(t *testing.T) { // watchdog.not-a-boot
 	}
 }
 
-// A stale stored boot ID (a restored state file, a NAS that was off) opens no
+// A stale stored boot ID (a restored state file, a watchdog host that was off) opens no
 // window on a host up for hours, so a VM stopped by hand stays stopped.
 func TestStaleStateOpensNoWindow(t *testing.T) { // watchdog.not-a-boot
 	w := newWorld(t)
@@ -1100,7 +1100,7 @@ func TestRebootThenCutNoForceRestart(t *testing.T) { // watchdog.not-a-network-c
 func TestUnreadableLogWaits(t *testing.T) { // watchdog.not-a-network-cut
 	w := newWorld(t)
 	w.pveUp, w.bootID, w.kernelDown = false, "", true // hangs before its network is up
-	w.logReset()                                      // a power cycle the NAS missed
+	w.logReset()                                      // a power cycle the watchdog missed
 	w.runFor(15 * time.Minute)
 	w.lcErrs = 1
 	w.runFor(5 * time.Minute) // the heal is due, and the read fails
