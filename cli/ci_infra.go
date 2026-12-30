@@ -46,16 +46,22 @@ type applyMarker struct {
 
 func (m applyMarker) pendingStacks() []string { return strings.Fields(m.Pending) }
 
-// readApplyMarker reads the marker with the caller's kubectl.
+// readApplyMarker reads the marker with the caller's kubectl. `get --raw`
+// skips API discovery, which kubectl retries 5 times, so --request-timeout
+// bounds the whole read: an unreachable API server costs 20 s, not 150 s.
 func readApplyMarker() (applyMarker, error) {
-	out, err := exec.Command("kubectl", "-n", "woodpecker", "get", "configmap", "infra-last-applied", "-o", "jsonpath={.data}").Output()
+	out, err := exec.Command("kubectl", "--request-timeout=20s", "get", "--raw",
+		"/api/v1/namespaces/woodpecker/configmaps/infra-last-applied").Output()
 	if err != nil {
 		return applyMarker{}, fmt.Errorf("reading ConfigMap woodpecker/infra-last-applied: %w (kubectl needs read on the woodpecker namespace)", err)
 	}
-	var m applyMarker
-	if err := json.Unmarshal(out, &m); err != nil {
+	var cm struct {
+		Data applyMarker `json:"data"`
+	}
+	if err := json.Unmarshal(out, &cm); err != nil {
 		return applyMarker{}, fmt.Errorf("ConfigMap woodpecker/infra-last-applied: %w", err)
 	}
+	m := cm.Data
 	if m.SHA == "" {
 		return applyMarker{}, errors.New("ConfigMap woodpecker/infra-last-applied has no sha yet")
 	}
@@ -173,8 +179,10 @@ func openInfraGitMode(lazy bool) (*infraGit, func(), error) {
 		return nil, nil, err
 	}
 	cleanup := func() { os.RemoveAll(dir) }
-	if err := exec.Command("git", "clone", "-q", "--bare", "--filter=blob:none", "--single-branch", "--branch", "master",
-		"https://forgejo.viktorbarzin.me/viktor/infra.git", dir).Run(); err != nil {
+	clone := exec.Command("git", "clone", "-q", "--bare", "--filter=blob:none", "--single-branch", "--branch", "master",
+		"https://forgejo.viktorbarzin.me/viktor/infra.git", dir)
+	clone.Env = gitRemoteEnv("")
+	if err := clone.Run(); err != nil {
 		cleanup()
 		return nil, nil, fmt.Errorf("cloning infra to read its history: %w", err)
 	}
@@ -183,7 +191,9 @@ func openInfraGitMode(lazy bool) (*infraGit, func(), error) {
 
 // fetch brings infra master from the remote; FETCH_HEAD is its tip.
 func (g *infraGit) fetch() error {
-	if err := exec.Command("git", "-C", g.dir, "fetch", "-q", g.remote, "master").Run(); err != nil {
+	cmd := exec.Command("git", "-C", g.dir, "fetch", "-q", g.remote, "master")
+	cmd.Env = gitRemoteEnv(g.dir)
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("git fetch %s master in %s: %w", g.remote, g.dir, err)
 	}
 	return nil

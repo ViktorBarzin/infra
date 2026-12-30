@@ -240,6 +240,7 @@ func routerCheckout() (string, string, func(), error) {
 	cleanup := func() { os.RemoveAll(tmp) }
 	dir := filepath.Join(tmp, "infra")
 	cmd := exec.Command("git", "clone", "--quiet", "--depth", "1", "--single-branch", "--branch", "master", routerInfraURL, dir)
+	cmd.Env = gitRemoteEnv("")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		cleanup()

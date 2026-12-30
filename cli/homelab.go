@@ -56,6 +56,7 @@ func buildRegistry() []Command {
 	reg = append(reg, restartCommands()...)
 	reg = append(reg, nodeCommands()...)
 	reg = append(reg, routerCommands()...)
+	reg = append(reg, etcdCommands()...)
 	return reg
 }
 

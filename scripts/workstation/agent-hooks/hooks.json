@@ -11,6 +11,15 @@
       "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
     },
     {
+      "name": "etcd-exec-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/etcd-exec-guard.py",
+      "timeout": 10,
+      "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
+    },
+    {
       "name": "rm-guard",
       "event": "PreToolUse",
       "matcher": "Bash",
