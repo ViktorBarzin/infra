@@ -15,6 +15,16 @@ groups:
   # The group runs every 15m: a 28-day range is ~20k samples per series and
   # the thin-pool gauge moves once a day. keep_firing_for holds one episode
   # through a nightly backup that nudges a borderline trend back over 30d.
+  # The 28-day instances also need the 7-day slope to be falling. Without
+  # that gate a 28-day line keeps reporting a fill that has stopped, for
+  # up to 4 weeks: /srv/nfs lost 230 GB from 12-11 to 12-23 (ClickHouse
+  # backups), then sat flat at 315-336 GB free, and its 28d instance still
+  # read 26-29 days from 12-26 to 12-30 while the 7d slope was +3.6 GB/day;
+  # sas/data went from 51% to 11% free and back to 42% once discard reached
+  # its volumes (12-29/30), and its 28d line read 25 days and falling.
+  # Replayed over the 180 days on record, the gate drops only those
+  # stale-step hours (16 -> 11 six-hourly points on /srv/nfs, the 5 after
+  # its 7d slope turned positive; sas unchanged so far).
   - name: Storage forecast
     interval: 15m
     rules:
@@ -26,7 +36,8 @@ groups:
             "trend", "7-day", "", "")
           or label_replace(
             predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0)
-              / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d]) / 86400 > 0 < 30,
+              / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d]) / 86400 > 0 < 30
+              and deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) < 0,
             "trend", "28-day", "", "")
           or label_replace(
             predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
@@ -34,7 +45,8 @@ groups:
             "trend", "7-day", "", "")
           or label_replace(
             predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
-              / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d]) / 86400 > 0 < 30,
+              / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d]) / 86400 > 0 < 30
+              and deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) < 0,
             "trend", "28-day", "", "")
         for: 1h
         keep_firing_for: 1d

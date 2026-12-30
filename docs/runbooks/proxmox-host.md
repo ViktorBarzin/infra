@@ -300,9 +300,10 @@ line is after the prune as well.
    homelab metrics query 'deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"}[7d]) * 86400'
    ```
 
-   Repeat with `[28d]`. If only the 28-day trend fires, look for a one-off
-   fill early in the window, such as a library that grew to its cap. The
-   alert clears when the window moves past it.
+   Repeat with `[28d]`. The 28-day instance fires only while the 7-day
+   slope is also falling, so a fill that has stopped (a library that grew
+   to its cap, a one-off backup) drops out once a week of flat data is in
+   the window, instead of after 4 weeks.
 2. Find what grew. Prefer an app's own size metric (for example
    `tv_recorder_stored_bytes`, `backup_output_bytes`). For a thin pool,
    `lvs -o lv_name,lv_size,data_percent <vg>` on the host. For a
