@@ -4,8 +4,10 @@
 # This is a YAML-formatted file.
 # Declare variables to be passed into your templates.
 
-# CronJob or Deployment
-kind: CronJob
+# CronJob or Deployment. A Deployment since 2026-12-30: one long-running pod
+# that runs a pass every deschedulingInterval, instead of a CronJob pod every
+# hour (docs/plans/2026-12-30-periodic-work-consolidation.md).
+kind: Deployment
 
 image:
   repository: registry.k8s.io/descheduler/descheduler
@@ -51,25 +53,17 @@ namespaceOverride: ""
 # labels that'll be applied to all resources
 commonLabels: {}
 
-cronJobApiVersion: "batch/v1"
-# Hourly at :55, not :00 (moved 2026-09-23). 38 hourly CronJobs start at :00
-# and request 3,664 MiB between them, the busiest minute of the hour, and a
-# run at :00 counted all of their short-lived pods. That pushed k8s-node2 from
-# 64% of memory requests (measured off-peak) to 72%, over the 70% line that
-# makes a node a LowNodeUtilization destination, so every run from 17:00 to
-# 21:00 that day found node4 at 94-97% and moved nothing. The five minutes
-# before :55 hold 160 MiB of CronJob starts, 24 times less.
-# (Was */5 until 2026-06-12, when etcd-load-reduction made it hourly.)
-schedule: "55 * * * *"
-suspend: false
-# startingDeadlineSeconds: 200
-successfulJobsHistoryLimit: 10
-# failedJobsHistoryLimit: 1
-# ttlSecondsAfterFinished 600
-# timeZone: Etc/UTC
-
-# Required when running as a Deployment
-deschedulingInterval: 5m
+# One pass at pod start, then one an hour (was */5 until 2026-06-12, when
+# etcd-load-reduction made it hourly). As a CronJob it ran at :55, not :00
+# (moved 2026-09-23): 38 hourly CronJobs then started at :00 and requested
+# 3,664 MiB between them, and a run at :00 counted their short-lived pods,
+# pushed k8s-node2 over the destination line and moved nothing. A Deployment
+# cannot pin the minute; its passes fall at the pod's start time plus whole
+# hours. Most of those :00 CronJobs are being folded into Loops in their app
+# pods (same plan), which removes the burst. A pass that lands on a burst
+# under-acts for that hour; it does not evict wrongly, since nodeFit and the
+# 85/90 lines still apply.
+deschedulingInterval: 1h
 
 # Specifies the replica count for Deployment
 # Set leaderElection if you want to use more than 1 replica
