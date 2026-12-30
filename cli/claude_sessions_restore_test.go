@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,41 +37,83 @@ func (m *memSource) transcriptFiles(user, session string) ([]storedRef, error) {
 	}
 	var out []storedRef
 	for _, k := range sortedRefKeys(seen) {
-		out = append(out, seen[k])
+		ref := seen[k]
+		lines := m.linesOf(m.lines, m.transcriptMatch(user, []storedRef{ref}), 0, math.MaxUint64, -1)
+		ref.Lines = uint64(len(lines))
+		ref.Last = lines[len(lines)-1].Offset
+		out = append(out, ref)
 	}
 	return out, nil
 }
 
-func (m *memSource) linesOf(rows []map[string]any, match func(map[string]any) bool, from uint64, limit int) []storedLine {
-	byOff := map[uint64]string{}
+// withLast sets each ref's Last from the rows, as max(byte_offset) does.
+func (m *memSource) withLast(refs []storedRef, rows []map[string]any, match func(storedRef) func(map[string]any) bool) []storedRef {
+	for i := range refs {
+		for _, r := range rows {
+			if match(refs[i])(r) {
+				refs[i].Last = max(refs[i].Last, uint64(r["byte_offset"].(float64)))
+			}
+		}
+	}
+	return refs
+}
+
+// linesOf returns the newest row per file and offset in [from, to), sorted
+// by file and offset, at most limit rows (-1: all).
+func (m *memSource) linesOf(rows []map[string]any, match func(map[string]any) bool, from, to uint64, limit int) []storedLine {
+	byKey := map[storedLine]string{}
 	for _, r := range rows {
 		if match(r) {
-			byOff[uint64(r["byte_offset"].(float64))] = r["raw"].(string) // later rows win
+			agent, _ := r["agent_id"].(string)
+			tail := ""
+			if f, ok := r["file"].(string); ok {
+				_, tail, _ = sessionTailOf(f)
+			}
+			byKey[storedLine{Agent: agent, Tail: tail, Offset: uint64(r["byte_offset"].(float64))}] = r["raw"].(string) // later rows win
 		}
 	}
-	var offs []uint64
-	for o := range byOff {
-		if o >= from {
-			offs = append(offs, o)
+	var keys []storedLine
+	for k := range byKey {
+		if k.Offset >= from && k.Offset < to {
+			keys = append(keys, k)
 		}
 	}
-	sort.Slice(offs, func(i, j int) bool { return offs[i] < offs[j] })
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.Agent != b.Agent {
+			return a.Agent < b.Agent
+		}
+		if a.Tail != b.Tail {
+			return a.Tail < b.Tail
+		}
+		return a.Offset < b.Offset
+	})
 	var out []storedLine
-	for _, o := range offs {
+	for _, k := range keys {
 		if len(out) == limit {
 			break
 		}
-		out = append(out, storedLine{Offset: o, Raw: byOff[o]})
+		k.Raw = byKey[k]
+		out = append(out, k)
 	}
 	return out
 }
 
-func (m *memSource) transcriptLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
-	return m.linesOf(m.lines, func(r map[string]any) bool {
+func (m *memSource) transcriptMatch(user string, files []storedRef) func(map[string]any) bool {
+	return func(r map[string]any) bool {
 		agent, _ := r["agent_id"].(string)
 		_, tail, _ := sessionTailOf(r["file"].(string))
-		return r["os_user"] == user && r["session_id"] == ref.Session && agent == ref.Agent && tail == ref.Tail
-	}, from, limit), nil
+		for _, f := range files {
+			if r["os_user"] == user && r["session_id"] == f.Session && agent == f.Agent && tail == f.Tail {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func (m *memSource) transcriptLines(user string, files []storedRef, from, to uint64, limit int) ([]storedLine, error) {
+	return m.linesOf(m.lines, m.transcriptMatch(user, files), from, to, limit), nil
 }
 
 func (m *memSource) pageFiles(rows []map[string]any, match func(map[string]any) bool, after string, limit int) []storedFile {
@@ -135,13 +178,15 @@ func (m *memSource) homeLineFiles(user, session string) ([]storedRef, error) {
 	for _, k := range sortedRefKeys(seen) {
 		out = append(out, seen[k])
 	}
-	return out, nil
+	return m.withLast(out, m.hLines, func(ref storedRef) func(map[string]any) bool {
+		return func(r map[string]any) bool { return r["os_user"] == user && r["path"] == ref.Path }
+	}), nil
 }
 
-func (m *memSource) homeLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
+func (m *memSource) homeLines(user string, ref storedRef, from, to uint64, limit int) ([]storedLine, error) {
 	return m.linesOf(m.hLines, func(r map[string]any) bool {
 		return r["os_user"] == user && r["path"] == ref.Path && r["generation"] == ref.Generation
-	}, from, limit), nil
+	}, from, to, limit), nil
 }
 
 func (m *memSource) agentRows(t agentLinesTable) []map[string]any {
@@ -170,13 +215,17 @@ func (m *memSource) agentLineFiles(t agentLinesTable, user, session string) ([]s
 	for _, k := range sortedRefKeys(seen) {
 		out = append(out, seen[k])
 	}
-	return out, nil
+	return m.withLast(out, m.agentRows(t), func(ref storedRef) func(map[string]any) bool {
+		return func(r map[string]any) bool {
+			return r["os_user"] == user && r["session_id"] == ref.Session && (t == codexLinesTable || r["path"] == ref.Path)
+		}
+	}), nil
 }
 
-func (m *memSource) agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
+func (m *memSource) agentLines(t agentLinesTable, user string, ref storedRef, from, to uint64, limit int) ([]storedLine, error) {
 	return m.linesOf(m.agentRows(t), func(r map[string]any) bool {
 		return r["os_user"] == user && r["session_id"] == ref.Session && (t == codexLinesTable || r["path"] == ref.Path) && r["generation"] == ref.Generation
-	}, from, limit), nil
+	}, from, to, limit), nil
 }
 
 func sortedRefKeys(m map[string]storedRef) []string {
@@ -215,6 +264,7 @@ func ingestFixture(t *testing.T) (*memSource, string) {
 func TestRestoreRoundTrip(t *testing.T) {
 	src, home := ingestFixture(t)
 	dest := t.TempDir()
+	smallLinePages(t, 2, 1<<20)
 	st, err := runRestore(src, "emo", "", &dirSink{root: dest}, 2) // page size 2 exercises paging
 	if err != nil {
 		t.Fatal(err)
@@ -382,14 +432,14 @@ func TestSQLSourceUsesParameters(t *testing.T) {
 		r.ParseForm()
 		q := r.URL.Query()
 		queries = append(queries, q.Get("query"))
-		params = append(params, q.Get("param_u")+"|"+q.Get("param_s")+"|"+q.Get("param_a"))
+		params = append(params, q.Get("param_u")+"|"+q.Get("param_s")+"|"+q.Get("param_f"))
 		if strings.Contains(q.Get("query"), "byte_offset >= 0") {
 			io.WriteString(w, `{"byte_offset":0,"raw":"{\"a\":1}"}`+"\n"+`{"byte_offset":8,"raw":"{\"b\":2}"}`+"\n")
 		}
 	}))
 	defer srv.Close()
 	src := sqlSource{db: dbConn{URL: srv.URL, User: "reader", Password: "pw"}}
-	got, err := src.transcriptLines("emo", storedRef{Path: "/home/emo/.claude/projects/p/s.jsonl", Session: "s", Agent: "agent-x'; DROP"}, 0, 50)
+	got, err := src.transcriptLines("emo", []storedRef{{Path: "/home/emo/.claude/projects/p/s.jsonl", Session: "s", Agent: "agent-x'; DROP"}}, 0, 100, 50)
 	if err != nil || len(got) != 2 || got[1].Offset != 8 || got[1].Raw != `{"b":2}` {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -611,7 +661,7 @@ func TestSQLSourceAgentLineQueries(t *testing.T) {
 	if err != nil || len(refs) != 1 || refs[0].Generation != "7-8" || refs[0].Session != testPiSid {
 		t.Fatalf("refs %+v %v", refs, err)
 	}
-	if _, err := src.agentLines(codexLinesTable, "emo", storedRef{Path: "p'; DROP", Session: "s", Generation: "g"}, 5, 50); err != nil {
+	if _, err := src.agentLines(codexLinesTable, "emo", storedRef{Path: "p'; DROP", Session: "s", Generation: "g"}, 5, 100, 50); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(queries[0], "FROM claude.pi_lines ") || !strings.Contains(queries[0], "GROUP BY path, session_id") ||
