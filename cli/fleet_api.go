@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -93,14 +94,20 @@ type fleetCreds struct {
 	headscaleKey string
 }
 
+// readFleetCreds reads both paths at once: each read is a `vault` process
+// of about a third of a second.
 func readFleetCreds(kv fleetKV) (fleetCreds, error) {
-	boot, _, err := kv.Get(fleetVaultPrefix + "_boot")
-	if err != nil {
-		return fleetCreds{}, fmt.Errorf("reading %s_boot: %w", fleetVaultPrefix, err)
+	var boot, prov map[string]string
+	var bootErr, provErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { boot, _, bootErr = kv.Get(fleetVaultPrefix + "_boot") })
+	prov, _, provErr = kv.Get(fleetVaultPrefix + "_provisioner")
+	wg.Wait()
+	if bootErr != nil {
+		return fleetCreds{}, fmt.Errorf("reading %s_boot: %w", fleetVaultPrefix, bootErr)
 	}
-	prov, _, err := kv.Get(fleetVaultPrefix + "_provisioner")
-	if err != nil {
-		return fleetCreds{}, fmt.Errorf("reading %s_provisioner: %w", fleetVaultPrefix, err)
+	if provErr != nil {
+		return fleetCreds{}, fmt.Errorf("reading %s_provisioner: %w", fleetVaultPrefix, provErr)
 	}
 	c := fleetCreds{
 		bootToken:    boot["FLEET_ADMIN_TOKEN"],

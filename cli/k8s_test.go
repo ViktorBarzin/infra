@@ -101,3 +101,40 @@ func TestShellQuoteEscapes(t *testing.T) {
 		t.Fatalf("shellQuote = %q", got)
 	}
 }
+
+// servicePodList is `kubectl get service,pod -o json` in a namespace: the
+// primary Service, the CNPG primary and a replica, and a primary pod of a
+// new cluster that is still starting.
+func servicePodList(extraPods ...string) string {
+	pod := func(name, role, phase string) string {
+		return `{"kind":"Pod","metadata":{"name":"` + name + `","labels":{"cnpg.io/cluster":"pg-cluster-v18","cnpg.io/instanceRole":"` + role + `"}},"status":{"phase":"` + phase + `"}}`
+	}
+	items := []string{
+		`{"kind":"Service","metadata":{"name":"postgresql"},"spec":{"selector":{"cnpg.io/cluster":"pg-cluster-v18","cnpg.io/instanceRole":"primary"}}}`,
+		`{"kind":"Service","metadata":{"name":"headless"},"spec":{}}`,
+		pod("pg-cluster-v18-1", "primary", "Running"),
+		pod("pg-cluster-v18-2", "replica", "Running"),
+		pod("pg-cluster-v18-3", "primary", "Pending"),
+	}
+	return `{"kind":"List","items":[` + strings.Join(append(items, extraPods...), ",") + `]}`
+}
+
+func TestServicePodFromList(t *testing.T) {
+	if pod, err := servicePodFromList(servicePodList(), "postgresql"); err != nil || pod != "pg-cluster-v18-1" {
+		t.Errorf("one Running primary: %q, %v", pod, err)
+	}
+	two := servicePodList(`{"kind":"Pod","metadata":{"name":"pg-cluster-v18-4","labels":{"cnpg.io/cluster":"pg-cluster-v18","cnpg.io/instanceRole":"primary","extra":"x"}},"status":{"phase":"Running"}}`)
+	if _, err := servicePodFromList(two, "postgresql"); err == nil || !strings.Contains(err.Error(), "pg-cluster-v18-4") {
+		t.Errorf("two Running primaries should fail naming both, got %v", err)
+	}
+	for _, c := range []struct{ raw, service, want string }{
+		{servicePodList(), "mysql", "no service mysql"},
+		{servicePodList(), "headless", "no selector"},
+		{`{"kind":"List","items":[{"kind":"Service","metadata":{"name":"postgresql"},"spec":{"selector":{"app":"none"}}}]}`, "postgresql", "found 0"},
+		{`not json`, "postgresql", "not a list"},
+	} {
+		if _, err := servicePodFromList(c.raw, c.service); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want it to say %q", c.service, err, c.want)
+		}
+	}
+}
