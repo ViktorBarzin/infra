@@ -91,8 +91,10 @@ Data flows from targets through Prometheus storage to Grafana dashboards. Applic
 
 Pod logs are tailed off the nodes' `/var/log/pods` by the **Grafana Alloy**
 DaemonSet (`alloy.yaml`) and shipped to Loki with labels `namespace` / `pod` /
-`container` / `app`; node + external-Pi system logs arrive as the `node-journal`
-and `rpi-sofia-journal` jobs (labels `node` / `unit` / `level`).
+`container` / `app`; node system logs arrive as the `node-journal` job (labels
+`node` / `unit` / `level`) and the Sofia Pi's as `job="systemd-journal",
+host="rpi-sofia"` (labels `unit` / `level`). The Logs dashboard's journal panels
+match both with `host=~"|rpi-sofia"`, leaving out the Home Assistant hosts.
 
 **Read positions live in RAM since 2026-12-27.** Alloy rewrites each of its 7
 positions files every 10 s with an fsync, a fixed interval in Alloy's code, and
@@ -191,11 +193,11 @@ so they are A records now rather than CNAMEs to `ingress.viktorbarzin.lan`.
 
 **Metrics** — Prometheus static scrape job `rpi-sofia` → `rpi-sofia.viktorbarzin.lan:9100` (apt `prometheus-node-exporter`). A `vcgencmd` textfile collector on the Pi (`/usr/local/bin/rpi-throttle-textfile.sh` + a 1-min systemd timer) adds Pi-specific gauges node_exporter lacks: `rpi_under_voltage_now`/`_occurred`, `rpi_throttled_now`/`_occurred`, `rpi_soc_temp_celsius`, `rpi_core_volts`.
 
-**Logs** — `promtail` v3.5.1 (armv7) on the Pi ships the **full systemd journal** to the cluster Loki via a LAN-gated ingress (`https://loki.viktorbarzin.lan/loki/api/v1/push`; see `loki_ingress.tf`, `auth = "none"` + `allow_local_access_only`). Stream selector: `{job="rpi-sofia-journal", host="rpi-sofia"}`, relabeled with `unit` and `level` (error/warning/notice/info). Coverage (~440 entries/hr):
+**Logs** — `promtail` v3.5.1 (armv7) on the Pi ships the **full systemd journal** to the cluster Loki via a LAN-gated ingress (`https://loki.viktorbarzin.lan/loki/api/v1/push`; see `loki_ingress.tf`, `auth = "none"` + `allow_local_access_only`). Its config is `/etc/promtail/config.yml` on the Pi, set up by hand and not in this repo. Stream selector: `{job="systemd-journal", host="rpi-sofia"}`, relabeled with `unit` and `level` (error/warning/notice/info). Coverage (~440 entries/hr):
 - **Kernel / non-unit messages** (the `unit=""` / `(none)` stream) — `dmesg`-level lines, i.e. the `mmc`/`EXT4-fs` read-only-remount and under-voltage kernel warnings that precede a hang. This is the primary forensic signal.
 - **All systemd units** — `prometheus-node-exporter`, `promtail`, `dnsmasq`, `cron`, `ssh`, `systemd-logind`, `avahi-daemon`, `rng-tools`, `vncserver-x11`, login `session-*.scope`, etc.
 
-Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia-journal"} | level=~"error|warning"`, `{job="rpi-sofia-journal", unit="ssh.service"}`.
+Query examples (Grafana → Loki): `{job="systemd-journal", host="rpi-sofia"}`, `{job="systemd-journal", host="rpi-sofia", level=~"error|warning"}`, `{job="systemd-journal", host="rpi-sofia", unit="powercheck.service"}`.
 
 **Dashboard** — `dashboards/rpi-sofia.json` ("RPi Sofia", Hardware folder): status, undervoltage/throttle, SoC temp, load, memory, root-fs free + read-only, network.
 

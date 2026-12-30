@@ -61,7 +61,7 @@ kured uncordons, sets cloud.viktorbarzin.me/drain=done, posts Slack notification
 - **needrestart**: on k8s-node4 and k8s-node5 (the only nodes with `needrestart` installed) the same play writes `/etc/needrestart/conf.d/50-k8s-node-runtime.conf`, which sets `override_rc` to 0 for `containerd.service` and `kubelet.service`. Without it, needrestart's post-dpkg hook restarts containerd after every package, and unattended-upgrades installs one package per dpkg run. On 2026-10-18 node5's 143-package catch-up restarted containerd about 63 times in 35 minutes, which took the node NotReady and left new pods `Unknown` (infra#128). With the drop-in they are listed as deferred, and kured's gated reboot picks up the new libraries.
 - **k8s-node1's release mismatch**: node1's `/etc/os-release` says noble on purpose (GPU driver tag, see `docs/known-issues.md`), while apt is configured for resolute. unattended-upgrades takes `${distro_codename}` from that file, so the shared origins matched nothing there and node1 installed no updates from the 2026-05-17 dist-upgrade until 2026-10-19 (211 pending, 152 security). Where `lsb_release -cs` and apt's suite disagree, the play writes `/etc/apt/apt.conf.d/53unattended-upgrades-apt-suite` with apt's suite and holds `base-files`, whose upgrade would restore the os-release symlink and take the GPU offline. On every other node the file is absent and `base-files` upgrades normally.
 - **GRUB target**: the same play sets debconf `grub-pc/install_devices` to the `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsiN` path of the disk holding `/`. master and node1-3 had recorded raw names (`/dev/sda`, `/dev/sdb`), which move because Proxmox CSI attaches every PVC as another SCSI disk. On 2026-10-19 node1's root was `/dev/sdn` and `/dev/sdb` was a 2G PVC; the grub-pc upgrade tried to install boot code there, grub-install's safety check refused, and grub-pc was left half-configured until `dpkg --configure -a` ran against the corrected target. After any grub change on node1, check that `GRUB_DEFAULT` still names an entry in `/boot/grub/grub.cfg` (it pins the 6.8.0-117 kernel).
-- **Drift**: the hourly `k8s-node-drift-check` runs that playbook in `--check` mode, so a node that loses the package or its config shows up as drift in Slack #alerts. Since 2026-10-18; before that nothing declared it, and k8s-node5 went without patches from 2026-07-28 to 2026-10-18.
+- **Drift**: the six-hourly `k8s-node-drift-check` runs that playbook in `--check` mode, so a node that loses the package or its config shows up as drift in Slack #alerts. Since 2026-10-18; before that nothing declared it, and k8s-node5 went without patches from 2026-07-28 to 2026-10-18.
 - **cloud-init runs once**: the same play writes `/etc/cloud/cloud-init.disabled` on any node that has cloud-init installed, so a bootstrap never re-runs on a live node. See "Restore / re-apply" below for why.
 
 ### kured (Helm release)
@@ -182,7 +182,7 @@ ssh <node> sudo systemctl disable --now apt-daily-upgrade.timer
 # Re-enable when ready (or re-run the playbook, below):
 ssh <node> sudo systemctl enable --now apt-daily-upgrade.timer
 ```
-The hourly drift check reports the paused node until the timer is back on, which is the reminder to undo it.
+The six-hourly drift check reports the paused node until the timer is back on, which is the reminder to undo it.
 
 ### Restore / re-apply unattended-upgrades config to existing nodes
 The config is declared in `playbooks/k8s-node-tuning.yml`. From the infra repo root, claim presence for the node, then:

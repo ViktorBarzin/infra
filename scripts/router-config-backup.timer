@@ -2,7 +2,7 @@
 Description=Weekly config backup of the OpenWrt site routers to sda
 
 [Timer]
-# Sunday 04:30: after the 03:30 devvm-home-backup, before daily-backup (05:00)
+# Sunday 04:30: before daily-backup (05:00)
 # and offsite-sync (06:00), so the new archive reaches the Synology the same morning.
 OnCalendar=Sun *-*-* 04:30:00
 RandomizedDelaySec=5min

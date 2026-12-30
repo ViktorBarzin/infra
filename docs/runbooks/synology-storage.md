@@ -132,7 +132,10 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   and its status database to the disks on every run
   (`docs/runbooks/proxmox-host-restart.md`, "The power watchdog"). The same
   holds for any new scheduled task here: run it from another box, or only
-  inside the nightly wake.
+  inside the nightly wake. ha-sofia's Synology DSM integration has polling
+  turned off (its entry's System options): each 15-minute poll made DSM write
+  about 160 KB. Its NAS sensors keep their last value; the cluster's NAS
+  metrics come from the nightly report instead (`nas-disks.yaml`).
 - **Packages**: only what the family and the homelab use stays: SMB, Synology
   Drive and its dependencies (Application Service, Node.js v20 and v26,
   Universal Viewer, Universal Search), Synology Photos, Log Center, Storage

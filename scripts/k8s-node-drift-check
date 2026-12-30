@@ -46,7 +46,7 @@
 #
 # Exit codes: 0 = converged · 1 = drift · 2 = could not check.
 #
-# Run on a schedule by k8s-node-drift-check.timer (hourly), installed by
+# Run on a schedule by k8s-node-drift-check.timer (every 6 h), installed by
 # playbooks/devvm.yml. Runs as wizard, because it needs that account's SSH keys
 # for the nodes and its kubeconfig for the /configz reads.
 
@@ -96,7 +96,7 @@ fi
 # which reads as "could not check" and fired K8sNodeDriftCheckFailing. 1800 s
 # is twice the slowest finished run. It and the kubelet half's 300 s must stay
 # inside TimeoutStartSec in playbooks/files/devvm/k8s-node-drift-check.service
-# (40 min), and the run inside the hourly timer.
+# (40 min), and the run inside the 6 h timer.
 log "--- ansible-playbook --check --diff (six nodes) ---"
 ANSIBLE_FORCE_COLOR=0 timeout 1800 ansible-playbook \
   -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml \
@@ -162,8 +162,7 @@ fi
 # metrics had in fact landed: under `set -o pipefail` the brace group's exit
 # status is its LAST command, and that was a `[ "$STATUS" -eq 0 ] && echo`
 # guard, which returns 1 whenever there is drift to report. curl had already
-# answered 200. scripts/devvm-home-backup.sh carries the same lesson in its
-# cleanup trap; this is the same trap wearing a different hat. A push failure has
+# answered 200. A push failure has
 # to come from curl, or the one signal that says the alert path is blind is
 # itself unreliable.
 push_metrics() {
