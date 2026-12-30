@@ -6,27 +6,27 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/scan-guard.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook scan-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/scan-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || [ -f /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || [ -f /usr/local/libexec/agent-hooks/etcd-exec-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook etcd-exec-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/etcd-exec-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/rm-guard.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook rm-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/rm-guard.py",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/sleep-guard.py ] || [ -f /usr/local/libexec/agent-hooks/sleep-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/sleep-guard.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/sleep-guard.py ] || [ -f /usr/local/libexec/agent-hooks/sleep-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook sleep-guard 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/sleep-guard.py",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/build-gate-hook.py ] || [ -f /usr/local/libexec/agent-hooks/build-gate-hook.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/build-gate-hook.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/build-gate-hook.py ] || [ -f /usr/local/libexec/agent-hooks/build-gate-hook.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook build-gate 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/build-gate-hook.py",
             "timeout": 5
           },
           {
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/fixer-suggest.py ] || [ -f /usr/local/libexec/agent-hooks/fixer-suggest.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
+            "command": "[ -x /usr/local/libexec/agent-hooks/fixer-suggest.py ] || [ -f /usr/local/libexec/agent-hooks/fixer-suggest.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; in=$(cat); printf %s \"$in\" | /usr/local/bin/homelab hook fixer-suggest 2>/dev/null && exit 0; printf %s \"$in\" | python3 -I -S /usr/local/libexec/agent-hooks/fixer-suggest.py",
             "timeout": 5
           }
         ]

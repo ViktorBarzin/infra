@@ -171,24 +171,75 @@ func onlyPod(names string) (string, error) {
 	return pods[0], nil
 }
 
-// resolveServicePod finds the one running pod behind ns/service.
+// resolveServicePod finds the one running pod behind ns/service. One
+// kubectl call reads the namespace's Services and pods together: each
+// kubectl process costs about 0.1 s, and `homelab k8s db` runs thousands of
+// times a week.
 func resolveServicePod(ns, service string) (string, error) {
-	raw, err := kubectlCapture(ns, "get", "service", service, "-o", "jsonpath={.spec.selector}")
+	raw, err := kubectlCapture(ns, "get", "service,pod", "-o", "json")
 	if err != nil {
-		return "", fmt.Errorf("could not read service %s/%s: %v", ns, service, err)
+		return "", fmt.Errorf("could not read services and pods in %s: %v", ns, err)
 	}
-	sel, err := labelSelectorFromService(raw)
+	pod, err := servicePodFromList(raw, service)
 	if err != nil {
-		return "", fmt.Errorf("service %s/%s: %v", ns, service, err)
+		return "", fmt.Errorf("%s/%s: %v", ns, service, err)
 	}
-	names, err := kubectlCapture(ns, "get", "pod", "-l", sel,
-		"--field-selector=status.phase=Running", "-o", "jsonpath={.items[*].metadata.name}")
-	if err != nil {
-		return "", fmt.Errorf("could not list pods for %s/%s (%s): %v", ns, service, sel, err)
+	return pod, nil
+}
+
+// servicePodFromList picks the one Running pod that the selector of service
+// matches, from the List `kubectl get service,pod -o json` prints.
+func servicePodFromList(raw, service string) (string, error) {
+	var list struct {
+		Items []struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+			Spec struct {
+				Selector map[string]string `json:"selector"`
+			} `json:"spec"`
+			Status struct {
+				Phase string `json:"phase"`
+			} `json:"status"`
+		} `json:"items"`
 	}
-	pod, err := onlyPod(names)
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return "", fmt.Errorf("kubectl answer is not a list: %v", err)
+	}
+	var selector map[string]string
+	found := false
+	for _, it := range list.Items {
+		if it.Kind == "Service" && it.Metadata.Name == service {
+			selector, found = it.Spec.Selector, true
+		}
+	}
+	if !found {
+		return "", fmt.Errorf("no service %s", service)
+	}
+	// An empty selector would match every pod in the namespace.
+	if len(selector) == 0 {
+		return "", fmt.Errorf("service %s has no selector", service)
+	}
+	var names []string
+	for _, it := range list.Items {
+		if it.Kind != "Pod" || it.Status.Phase != "Running" {
+			continue
+		}
+		matches := true
+		for k, v := range selector {
+			if l, ok := it.Metadata.Labels[k]; !ok || l != v {
+				matches = false
+			}
+		}
+		if matches {
+			names = append(names, it.Metadata.Name)
+		}
+	}
+	pod, err := onlyPod(strings.Join(names, " "))
 	if err != nil {
-		return "", fmt.Errorf("service %s/%s (%s): %v", ns, service, sel, err)
+		return "", fmt.Errorf("%v behind selector %v", err, selector)
 	}
 	return pod, nil
 }
