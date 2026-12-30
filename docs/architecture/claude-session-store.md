@@ -94,7 +94,9 @@ Capture also writes `~/.claude/mcp-captured.json`, a SHA-256 of each secret-bear
 
 ## claude-usage
 
-`homelab claude-usage` (`cli/cmd_claude_usage.go`) reads the files on disk, not the store. Since v0.70 it reads `~/.pi/agent/sessions` as well as `~/.claude/projects` and shows one block per user and harness (`claude`, `pi`). The Pi block adds the cost Pi recorded; claude-usage computes no Claude cost. Pi subagent runs and forks count toward the parent user's tokens and cost, not as sessions, and a fork's copied lines are counted once. Codex is left out: it records no cost and writes running totals. `--json` has a harness level: `Users.<user>.<claude|pi>`.
+`homelab claude-usage` (`cli/cmd_claude_usage.go`) lists the transcripts on disk and decides from them which sessions are in the report. For the Claude block it then takes each session's figures from `claude.lines_store` and reads from disk only the lines after the last one the store holds (`cli/claude_usage_store.go`). It uses a session's stored figures only when that last line is at the same byte offset on disk with the same uuid. A session the store holds two different lines for at one offset (a rewritten file), a session with two files on disk, and every session when the account has no store credentials (`/etc/claude-sessions/reader.env`, admins only) or the store does not answer in 30 s, are read from disk as before. The report is the same either way; one hour went from 5 s to 0.3 s, one day from 12 s to 3 s, and seven days from up to 302 s to about 15 s. Pi sessions are still read from disk.
+
+Since v0.70 it reads `~/.pi/agent/sessions` as well as `~/.claude/projects` and shows one block per user and harness (`claude`, `pi`). The Pi block adds the cost Pi recorded; claude-usage computes no Claude cost. Pi subagent runs and forks count toward the parent user's tokens and cost, not as sessions, and a fork's copied lines are counted once. Codex is left out: it records no cost and writes running totals. `--json` has a harness level: `Users.<user>.<claude|pi>`.
 
 ## Access
 

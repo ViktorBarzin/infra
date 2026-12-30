@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -159,71 +160,98 @@ func contentBlocks(raw json.RawMessage) []contentBlock {
 // lines are counted and reported rather than silently dropped, so a corpus that
 // is mostly unreadable cannot masquerade as a corpus that is mostly empty.
 func scanTranscripts(roots []userRoot, since time.Time) (*usageReport, error) {
-	rep := &usageReport{
-		Users: map[string]map[harness]*userStats{},
-		Files: map[harness]int{harnessClaude: 0, harnessPi: 0},
-		Since: since,
-	}
-
-	for _, root := range roots {
-		if root.Pi {
-			scanPi(rep, root.User, root.Home, since)
-		}
-		if !root.Claude {
-			continue
-		}
-		base := filepath.Join(root.Home, ".claude", "projects")
-		entries, err := os.ReadDir(base)
-		if err != nil {
-			// A user who has never run Claude, or a home this process cannot
-			// read, is not an error — it is just no data.
-			continue
-		}
-		for _, project := range entries {
-			if !project.IsDir() {
-				continue
-			}
-			projectDir := filepath.Join(base, project.Name())
-			files, err := os.ReadDir(projectDir)
-			if err != nil {
-				continue
-			}
-			for _, f := range files {
-				if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
-					continue
-				}
-				// A transcript's mtime is its last append, so a file untouched
-				// since before the cutoff cannot hold a record inside the
-				// window. Skipping it unopened is what keeps a one-day query
-				// from costing a full read of the corpus -- 1.2 GB and ~35s
-				// here, long enough to read as a hang.
-				if !since.IsZero() {
-					if info, err := f.Info(); err == nil && info.ModTime().Before(since) {
-						continue
-					}
-				}
-				rep.Files[harnessClaude]++
-				scanOneFile(rep, root.User, project.Name(),
-					filepath.Join(projectDir, f.Name()), since)
-			}
-		}
-	}
-	return rep, nil
+	return scanTranscriptsVia(roots, since, nil)
 }
 
-func scanOneFile(rep *usageReport, user, project, path string, since time.Time) {
-	fh, err := os.Open(path)
+// claudeFile is one main Claude transcript on disk:
+// ~/.claude/projects/<project>/<session>.jsonl.
+type claudeFile struct {
+	User, Project, Session, Path string
+}
+
+// claudeFiles lists a user's main transcripts that can hold a record inside
+// the window.
+func claudeFiles(root userRoot, since time.Time) []claudeFile {
+	base := filepath.Join(root.Home, ".claude", "projects")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		// A user who has never run Claude, or a home this process cannot
+		// read, is not an error — it is just no data.
+		return nil
+	}
+	var out []claudeFile
+	for _, project := range entries {
+		if !project.IsDir() {
+			continue
+		}
+		projectDir := filepath.Join(base, project.Name())
+		files, err := os.ReadDir(projectDir)
+		if err != nil {
+			continue
+		}
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
+				continue
+			}
+			// A transcript's mtime is its last append, so a file untouched
+			// since before the cutoff cannot hold a record inside the
+			// window. Skipping it unopened is what keeps a one-day query
+			// from costing a full read of the corpus.
+			if !since.IsZero() {
+				if info, err := f.Info(); err == nil && info.ModTime().Before(since) {
+					continue
+				}
+			}
+			out = append(out, claudeFile{User: root.User, Project: project.Name(),
+				Session: strings.TrimSuffix(f.Name(), ".jsonl"), Path: filepath.Join(projectDir, f.Name())})
+		}
+	}
+	return out
+}
+
+// scanOneFile adds one transcript to its user's Claude stats. stored, when
+// not nil, is what the session store already holds of this session: its
+// figures are taken as they are and only the bytes after its last line are
+// read. If that line is not where the store says it is, the store's figures
+// are dropped and the whole file is read.
+func scanOneFile(rep *usageReport, f claudeFile, since time.Time, stored *storedSession) {
+	fh, err := os.Open(f.Path)
 	if err != nil {
 		return
 	}
 	defer fh.Close()
 
-	stats := rep.Users[user][harnessClaude]
+	stats := rep.Users[f.User][harnessClaude]
 	if stats == nil {
 		stats = newUserStats()
 	}
 
-	sc := bufio.NewScanner(fh)
+	var r io.Reader = fh
+	counted := false
+	if stored != nil {
+		if br, ok := tailAfter(fh, stored); ok {
+			stats.add(stored.Stats)
+			counted = stored.Counted
+			r = br
+		} else if _, err := fh.Seek(0, io.SeekStart); err != nil {
+			return
+		}
+	}
+	if scanClaudeLines(rep, stats, r, since) {
+		counted = true
+	}
+	// A file whose every line fell outside the window is not a session in it.
+	if counted {
+		stats.Sessions++
+		stats.Projects[f.Project]++
+		rep.put(f.User, harnessClaude, stats)
+	}
+}
+
+// scanClaudeLines adds the transcript lines read from r to stats and reports
+// whether any of them fell inside the window.
+func scanClaudeLines(rep *usageReport, stats *userStats, r io.Reader, since time.Time) bool {
+	sc := bufio.NewScanner(r)
 	// Transcript lines carry whole tool results and file contents, so the
 	// default 64 KiB scanner limit is far too small — without this, long lines
 	// end the scan of that file early and silently.
@@ -278,20 +306,43 @@ func scanOneFile(rep *usageReport, user, project, path string, since time.Time) 
 		}
 
 		if !ts.IsZero() {
-			if stats.FirstSeen.IsZero() || ts.Before(stats.FirstSeen) {
-				stats.FirstSeen = ts
-			}
-			if ts.After(stats.LastSeen) {
-				stats.LastSeen = ts
-			}
+			stats.seen(ts)
 		}
 		counted = true
 	}
-	// A file whose every line fell outside the window is not a session in it.
-	if counted {
-		stats.Sessions++
-		stats.Projects[project]++
-		rep.put(user, harnessClaude, stats)
+	return counted
+}
+
+// seen widens the stats' time span to include ts.
+func (s *userStats) seen(ts time.Time) {
+	if s.FirstSeen.IsZero() || ts.Before(s.FirstSeen) {
+		s.FirstSeen = ts
+	}
+	if ts.After(s.LastSeen) {
+		s.LastSeen = ts
+	}
+}
+
+// add folds o's line figures (not Sessions or Projects) into s.
+func (s *userStats) add(o *userStats) {
+	s.Turns += o.Turns
+	s.InputTokens += o.InputTokens
+	s.OutputTokens += o.OutputTokens
+	s.CacheReadTokens += o.CacheReadTokens
+	s.CacheWriteTokens += o.CacheWriteTokens
+	s.CostUSD += o.CostUSD
+	s.ToolCalls += o.ToolCalls
+	for k, v := range o.Tools {
+		s.Tools[k] += v
+	}
+	for k, v := range o.Models {
+		s.Models[k] += v
+	}
+	if !o.FirstSeen.IsZero() {
+		s.seen(o.FirstSeen)
+	}
+	if !o.LastSeen.IsZero() {
+		s.seen(o.LastSeen)
 	}
 }
 
@@ -518,12 +569,7 @@ func scanPiFile(rep *usageReport, stats *userStats, seen map[uint64]struct{}, f 
 		}
 
 		if !ts.IsZero() {
-			if stats.FirstSeen.IsZero() || ts.Before(stats.FirstSeen) {
-				stats.FirstSeen = ts
-			}
-			if ts.After(stats.LastSeen) {
-				stats.LastSeen = ts
-			}
+			stats.seen(ts)
 		}
 		counted = true
 	}
@@ -766,7 +812,7 @@ func claudeUsageRun(args []string) error {
 	if len(roots) == 0 && len(unreadable) == 0 {
 		return fmt.Errorf("no Claude or Pi sessions found (looked under /home/*/.claude/projects and /home/*/.pi/agent/sessions)")
 	}
-	rep, err := scanTranscripts(roots, since)
+	rep, err := scanTranscriptsVia(roots, since, sessionsStoreFor())
 	if err != nil {
 		return err
 	}

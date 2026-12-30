@@ -390,6 +390,8 @@ type dbConn struct {
 	URL      string
 	User     string
 	Password string
+	// Timeout bounds one request; 0 keeps sessionsHTTPClient's 5 minutes.
+	Timeout time.Duration
 }
 
 func (c dbConn) do(query string, settings url.Values, body io.Reader, gzipped bool) ([]byte, error) {
@@ -406,7 +408,11 @@ func (c dbConn) do(query string, settings url.Values, body io.Reader, gzipped bo
 	if gzipped {
 		req.Header.Set("Content-Encoding", "gzip")
 	}
-	resp, err := sessionsHTTPClient(req.URL.Hostname()).Do(req)
+	hc := sessionsHTTPClient(req.URL.Hostname())
+	if c.Timeout > 0 {
+		hc.Timeout = c.Timeout
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}
