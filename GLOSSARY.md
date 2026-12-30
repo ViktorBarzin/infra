@@ -80,6 +80,10 @@ _Avoid_: internal traffic, lateral traffic
 A place whose network joins the others over the site-to-site VPN and has its own address ranges: Sofia, London, Valchedrym, Mladost 3 and the mx2 cloud host.
 _Avoid_: location, region, datacenter
 
+**Family data**:
+The household's own files on the Synology NAS, everything outside `Backup/Viki`, such as music, video, photo, `Emo shared`, homes and Emo's folders under `Backup`. The NAS holds its only copy; the R730's backup chain and its **On-site copy** cover homelab data only.
+_Avoid_: NAS data (it also holds the homelab's **On-site copy**), backed-up data
+
 **Off-site copy**:
 A backup copy kept at a different Site from the data it protects.
 _Avoid_: offsite (for a copy in the same Site), remote backup
