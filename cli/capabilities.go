@@ -295,6 +295,7 @@ func capabilities() []capability {
 				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
 				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
 				"        In infra the hourly Scheduled run applies it; `work land --now` starts a Run now and waits for the apply.",
+				"In a Workflow, land with workflow('land', ...): a small agent runs `work land --json`, a fixer only on conflict or a failed check.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",
 				"        pytest, a Makefile test target, a package.json test script); otherwise pass --verify-cmd.",
 			},
@@ -306,8 +307,7 @@ func capabilities() []capability {
 			Synonyms: []string{"terraform", "terragrunt", "stack", "plan", "apply", "infra change",
 				"tfvars", "state"},
 			Detail: []string{
-				"Always the full form: `homelab tf <verb> <stack>`. Bare `homelab tf` prints",
-				"        unknown command, which reads as \"the verb does not exist\".",
+				"The form is `homelab tf <verb> <stack>`; bare `homelab tf` lists the verbs.",
 				"A bare terragrunt on a Tier-1 stack dies in \"Initializing the backend\" with",
 				"        pq: password authentication failed. That means PG_CONN_STR was never",
 				"        set, which only scripts/tg does. It is NOT a permission-tier limit.",

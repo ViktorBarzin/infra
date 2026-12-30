@@ -244,7 +244,7 @@ func ciRouteWatch(repo, sha string, policy ciWaitPolicy) (handled bool, err erro
 		case ciGiveUpNoPipeline:
 			return true, fmt.Errorf("%w: ci-route has no record of %s after %s; Forgejo may not have delivered the push, and ci-route's backstop builds it within 20 minutes", errNoCIPipeline, short(sha), policy.appearGrace)
 		case ciGiveUpTimeout:
-			return true, fmt.Errorf("gave up after the requested --timeout %s; the build of %s was still running, not failing", policy.runTimeout, short(sha))
+			return true, fmt.Errorf("%w: gave up after the requested --timeout %s; the build of %s was still running, not failing", errCIStillRunning, policy.runTimeout, short(sha))
 		}
 		time.Sleep(15 * time.Second)
 		if next, lerr := ciRouteLookup(repo, sha); lerr == nil {
