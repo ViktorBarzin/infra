@@ -164,7 +164,12 @@ resource "kubernetes_config_map" "clickhouse_memory" {
     "memory.xml" = <<-EOF
       <clickhouse>
           <max_server_memory_usage>1258291200</max_server_memory_usage>
-          <!-- Disable high-churn system logs to reduce disk writes -->
+          <!-- System logs off: they are the bulk of ClickHouse's own disk
+               writes and nothing reads them here. The same list as
+               stacks/claude-sessions/files/config.xml. A log that is not
+               listed is written and kept forever unless its default carries
+               a TTL; asynchronous_insert_log has none, one row per async
+               insert flush. -->
           <trace_log remove="1"/>
           <text_log remove="1"/>
           <metric_log remove="1"/>
@@ -175,6 +180,14 @@ resource "kubernetes_config_map" "clickhouse_memory" {
           <query_metric_log remove="1"/>
           <error_log remove="1"/>
           <latency_log remove="1"/>
+          <query_thread_log remove="1"/>
+          <query_views_log remove="1"/>
+          <session_log remove="1"/>
+          <opentelemetry_span_log remove="1"/>
+          <blob_storage_log remove="1"/>
+          <background_schedule_pool_log remove="1"/>
+          <asynchronous_insert_log remove="1"/>
+          <backup_log remove="1"/>
       </clickhouse>
     EOF
     # ClickHouse's built-in Prometheus endpoint, scraped by the annotation-driven
@@ -398,63 +411,6 @@ resource "kubernetes_service" "clickhouse" {
       port        = 9000
       protocol    = "TCP"
     }
-  }
-}
-
-# CronJob to truncate ClickHouse system log tables every 6 hours.
-# These tables grow unboundedly on NFS and trigger CPU-heavy background merges.
-resource "kubernetes_cron_job_v1" "clickhouse_truncate_logs" {
-  metadata {
-    name      = "clickhouse-truncate-logs"
-    namespace = kubernetes_namespace.rybbit.metadata[0].name
-  }
-  spec {
-    schedule                      = "0 */6 * * *"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-    job_template {
-      metadata {}
-      spec {
-        template {
-          metadata {}
-          spec {
-            priority_class_name = local.rg.class
-            restart_policy      = "OnFailure"
-            container {
-              name  = "truncate"
-              image = "curlimages/curl:8.24.0"
-              env {
-                name = "CLICKHOUSE_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "rybbit-secrets"
-                    key  = "clickhouse_password"
-                  }
-                }
-              }
-              # The password goes in a header from the env, so neither the
-              # Job spec nor the state holds it (ADR-0046).
-              command = [
-                "sh", "-c",
-                join(" && ", [
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.metric_log'",
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.trace_log'",
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.text_log'",
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.asynchronous_metric_log'",
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.query_log'",
-                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.part_log'",
-                  "echo 'System logs truncated'"
-                ])
-              ]
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
 

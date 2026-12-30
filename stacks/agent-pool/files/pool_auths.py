@@ -1,6 +1,7 @@
 """Back up and restore the Pool's stored sign-ins (spec 003: sub.backup).
 
-  pool_auths.py backup         CronJob: download every on-disk credential through
+  pool_auths.py backup         Loop task auths-backup (hourly, in the Pool's pod):
+                               download every on-disk credential through
                                the management API and write them, as one bundle,
                                to Vault secret/agent-pool-auths#auths_json_b64.
   pool_auths.py restore DIR    init container: when DIR holds no *.json, fill it
@@ -11,8 +12,8 @@ keys cannot hold the '@' in CLIProxyAPI's file names. A backup with no files
 never overwrites the last good one, and a restore never touches a volume that
 already holds sign-ins.
 
-The Pool is one Recreate replica that Reloader rolls whenever its config secret
-changes, so a backup can start while it is down. backup() first waits up to
+The backup runs beside the Pool in its pod, and can start while the Pool
+container is still starting or restarting. backup() first waits up to
 POOL_WAIT_SECONDS (default 300) for the management API to accept connections;
 an HTTP error (a wrong key, say) still fails at once.
 """
