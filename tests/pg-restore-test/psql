@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake psql for tests/pg-restore-test.test.sh (the marker step): answers the
+# insert (refused when $FAIL_INSERT is set), the segment switch, and
+# pg_stat_archiver with $ARCHIVED (t or f).
+case "$*" in
+  *INSERT*) [ -n "${FAIL_INSERT:-}" ] && { echo "ERROR: permission denied" >&2; exit 1; }
+    echo 1798270000; echo "INSERT 0 1" ;;
+  *pg_switch_wal*) echo 00000001000000000000002A ;;
+  *"OR left(last_archived_wal"*) echo "$ARCHIVED" ;;
+  *"SELECT * FROM pg_stat_archiver"*) echo "10|000000010000000000000029|..." ;;
+esac

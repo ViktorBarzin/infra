@@ -100,9 +100,9 @@
      ],
      "resources": [
       {
-       "address": "module.dbaas.kubernetes_manifest.pg_wal_marker_creds",
+       "address": "module.dbaas.kubernetes_manifest.pg_restore_test_creds",
        "mode": "managed",
-       "name": "pg_wal_marker_creds",
+       "name": "pg_restore_test_creds",
        "provider_name": "registry.opentofu.org/hashicorp/kubernetes",
        "type": "kubernetes_manifest",
        "values": {
@@ -110,7 +110,7 @@
          "apiVersion": "external-secrets.io/v1",
          "kind": "ExternalSecret",
          "metadata": {
-          "name": "pg-wal-marker-creds",
+          "name": "pg-restore-test-creds",
           "namespace": "dbaas"
          },
          "spec": {

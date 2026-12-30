@@ -369,7 +369,7 @@
    "apiVersion": "external-secrets.io/v1",
    "kind": "ExternalSecret",
    "metadata": {
-    "name": "pg-wal-marker-creds",
+    "name": "pg-restore-test-creds",
     "namespace": "dbaas"
    },
    "spec": {

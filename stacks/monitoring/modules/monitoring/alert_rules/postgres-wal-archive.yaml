@@ -63,7 +63,7 @@ groups:
           subsystem: postgres
         annotations:
           summary: "The weekly Postgres restore test failed"
-          description: "pg-restore-test could not restore pg-cluster-v18 from the off-host copy of its WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal), or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>) and check that the scratch namespace pg-restore-test is gone. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          description: "pg-restore-test could not write its marker on the live primary or see that segment archived within 10 min, could not restore pg-cluster-v18 from the off-host copy of its WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal), or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>, and -c marker for the marker step) and check that the scratch namespace pg-restore-test is gone. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
       - alert: PGRestoreTestStale
         expr: (time() - pg_restore_test_last_success_timestamp{job="pg-restore-test"}) > 691200
         for: 0m

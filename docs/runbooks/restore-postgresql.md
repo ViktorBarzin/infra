@@ -171,23 +171,31 @@ kubectl -n garage exec deploy/garage -- /garage bucket info pg-cluster-v18-wal
 
 ## Restore test
 
-CronJob `dbaas/pg-restore-test`, Thursday 10:00 UTC. It reads the last
-successful `garage-backup` run from the Pushgateway and restores to 30 minutes
-before that run started, from the off-host copy, into namespace
-`pg-restore-test`. Pass: the newest hourly marker row
-(`verify_probe.wal_restore_marker`, CronJob `pg-wal-marker` at :17) at or
-before the target is present and less than 65 minutes older than it, no marker
-is after it, and `pg_dump` of `terraform_state` succeeds. It pushes
-`pg_restore_test_success` and `pg_restore_test_last_success_timestamp`.
+CronJob `dbaas/pg-restore-test`, Thursday 10:00 UTC. Its init container
+`marker` inserts a row in `verify_probe.wal_restore_marker` on the live
+primary, runs `pg_switch_wal()` and waits up to 10 minutes until
+`pg_stat_archiver` shows that segment archived; if not, the run fails. The
+main container then reads the last successful `garage-backup` run from the
+Pushgateway and restores to 30 minutes before that run started, from the
+off-host copy, into namespace `pg-restore-test`. The copy is last night's, so
+this run's marker is checked next week. Pass: the newest marker at or before
+the target (usually last week's) is present, no marker is after it, and
+`pg_dump` of `terraform_state` succeeds. A recovery that runs out of WAL
+before the target never becomes healthy (Postgres: `recovery ended before
+configured recovery target was reached`). It pushes `pg_restore_test_success`
+and `pg_restore_test_last_success_timestamp`.
 
 Alerts: `PGRestoreTestFailed`, `PGRestoreTestStale`, `PGRestoreTestNeverRun`.
-Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`).
+Read the Job log (`kubectl -n dbaas logs job/<newest pg-restore-test job>`;
+the marker step's is `-c marker`).
 The log names the target and the marker it found. A leftover Cluster or
 Deployment in `pg-restore-test` is deleted by the next run. Run it with a
 chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
-Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
+Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch-capped` (reclaim
 `Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
-stays behind as a Released PV.
+stays behind as a Released PV. The class caps the volume at 300 IOPS each way and 40 MB/s, so the
+restore cannot starve the live primary on the same disks (sdd); a run takes
+about 80 minutes instead of 25.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**
