@@ -50,7 +50,8 @@ spec:
           'nvidia.com/gpu' in c.?resources.?requests.orValue({}) ||
           'nvidia.com/gpu' in c.?resources.?limits.orValue({}))
     # A critical namespace that 20 or more namespaces depend on carries this
-    # annotation, set by the Cold-start controller (ADR-0068, priority.hub).
+    # annotation, declared in Terraform from local.restart_groups.critical_hub;
+    # the Cold-start controller alerts on drift (ADR-0068, priority.hub).
     - name: hub
       expression: "namespaceObject.metadata.?annotations.orValue({})[?'cold-start.viktorbarzin.me/hub'].orValue('') == 'true'"
     # Hub wins over the -gpu twin: critical-hub (1,100,000) is above
@@ -67,4 +68,4 @@ spec:
       messageExpression: >-
         'priorityClassName ' + variables.have + ' does not match namespace ' + variables.ns +
         ': its restart group gives ' + variables.want +
-        '. Remove priorityClassName and Kyverno sets it, or change the namespace restart-group label (ADR-0066).'
+        '. Set priority_class_name from the local.restart_groups entry of the namespace (.class, or .gpu_class for a GPU pod), or change the namespace restart-group label (ADR-0066).'

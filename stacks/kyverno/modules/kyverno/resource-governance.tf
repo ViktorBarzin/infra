@@ -60,7 +60,7 @@ locals {
   # specs/014-cold-start priority.hub). The policies below name it, so it
   # must exist before them (depends_on).
   priority_classes = {
-    "critical-hub"     = { value = 1100000, preempt = true, description = "Pods of a 1-critical namespace that 20 or more namespaces depend on (annotation cold-start.viktorbarzin.me/hub, set by the Cold-start controller, ADR-0068)." }
+    "critical-hub"     = { value = 1100000, preempt = true, description = "Pods of a 1-critical namespace that 20 or more namespaces depend on (annotation cold-start.viktorbarzin.me/hub, declared by the stack; the Cold-start controller alerts on drift, ADR-0068)." }
     "critical-gpu"     = { value = 1050000, preempt = true, description = "GPU pods in restart group 1-critical." }
     "critical"         = { value = 1000000, preempt = true, description = "Restart group 1-critical: networking, DNS, ingress, sign-in, secrets, databases, storage. Namespaces with no restart-group label." }
     "user-facing-gpu"  = { value = 650000, preempt = true, description = "GPU pods in restart group 2-user-facing." }
