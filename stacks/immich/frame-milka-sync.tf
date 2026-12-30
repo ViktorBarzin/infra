@@ -56,6 +56,7 @@ resource "kubernetes_cron_job_v1" "frame-sync-milka" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             container {
               name = "sync"
               # Pure-stdlib script on a stock image — never pip/apk install at

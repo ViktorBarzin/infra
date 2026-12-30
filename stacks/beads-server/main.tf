@@ -10,17 +10,20 @@ variable "beadboard_image_tag" {
   default = "17a38e43"
 }
 
+locals {
+  # 2-user-facing, not 3-nice-to-have: presence keeps its claims in this
+  # Dolt, so it must be back early in a release (spec 007, cli.presence),
+  # and every session's bd and presence calls need it on a full cluster
+  # (Viktor, 2026-12-27).
+  rg = local.restart_groups.user_facing
+}
+
 resource "kubernetes_namespace" "beads" {
   metadata {
     name = "beads-server"
-    labels = {
+    labels = merge({
       tier = local.tiers.aux
-      # 2-user-facing, not 3-nice-to-have: presence keeps its claims in this
-      # Dolt, so it must be back early in a release (spec 007, cli.presence),
-      # and every session's bd and presence calls need it on a full cluster
-      # (Viktor, 2026-12-27).
-      "restart-group" = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -111,6 +114,7 @@ resource "kubernetes_deployment" "dolt" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Dolt is the shared coordination store behind every session's bd and
         container {
           name = "dolt"
@@ -146,7 +150,9 @@ resource "kubernetes_deployment" "dolt" {
             tcp_socket {
               port = 3306
             }
-            failure_threshold = 30
+            # Up to 10 min. The old 60 s killed dolt, workbench and beadboard
+            # at 59-65 s on the 2026-12-26 and 2026-12-30 cold starts.
+            failure_threshold = 300
             period_seconds    = 2
           }
           liveness_probe {
@@ -352,7 +358,8 @@ resource "kubernetes_cron_job_v1" "dolt_backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             init_container {
               name  = "dump"
               image = "mysql:8.4.13"
@@ -564,7 +571,8 @@ resource "kubernetes_cron_job_v1" "dolt_history_backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             affinity {
               pod_affinity {
                 # dolt-data is RWO: only a pod on the server's node can mount it.
@@ -821,6 +829,7 @@ resource "kubernetes_deployment" "workbench" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         init_container {
           name = "seed-config"
           # Pinned 2026-05-26: Keel rolled :latest → :0.1.0 on 2026-05-17,
@@ -918,7 +927,9 @@ resource "kubernetes_deployment" "workbench" {
               path = "/"
               port = 3000
             }
-            failure_threshold = 30
+            # Up to 10 min. The old 60 s killed dolt, workbench and beadboard
+            # at 59-65 s on the 2026-12-26 and 2026-12-30 cold starts.
+            failure_threshold = 300
             period_seconds    = 2
           }
           liveness_probe {
@@ -1177,6 +1188,7 @@ resource "kubernetes_deployment" "beadboard" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }
@@ -1231,7 +1243,9 @@ resource "kubernetes_deployment" "beadboard" {
               path = "/"
               port = 3000
             }
-            failure_threshold = 30
+            # Up to 10 min. The old 60 s killed dolt, workbench and beadboard
+            # at 59-65 s on the 2026-12-26 and 2026-12-30 cold starts.
+            failure_threshold = 300
             period_seconds    = 2
           }
           liveness_probe {

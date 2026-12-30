@@ -36,13 +36,16 @@ resource "kubernetes_manifest" "external_secret" {
 }
 
 
+locals {
+  rg = local.restart_groups.nice_to_have # namespace servarr; aiostreams is user_facing
+}
+
 resource "kubernetes_namespace" "servarr" {
   metadata {
     name = "servarr"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -55,6 +58,7 @@ resource "kubernetes_namespace" "servarr" {
 #   source          = "./readarr"
 #   tls_secret_name = var.tls_secret_name
 #   tier = local.tiers.aux
+#   restart_group   = local.rg
 # }
 
 module "prowlarr" {
@@ -63,6 +67,7 @@ module "prowlarr" {
   tier            = local.tiers.aux
   nfs_server      = var.nfs_server
   postgresql_host = var.postgresql_host
+  restart_group   = local.rg
 }
 
 module "qbittorrent" {
@@ -70,6 +75,7 @@ module "qbittorrent" {
   tls_secret_name = var.tls_secret_name
   tier            = local.tiers.aux
   nfs_server      = var.nfs_server
+  restart_group   = local.rg
 }
 
 # The mam-farming module (its janitor CronJob, every 30 minutes) was retired on
@@ -80,18 +86,21 @@ module "flaresolverr" {
   source          = "./flaresolverr"
   tls_secret_name = var.tls_secret_name
   tier            = local.tiers.aux
+  restart_group   = local.rg
 }
 
 # module "lidarr" {
 #   source          = "./lidarr"
 #   tls_secret_name = var.tls_secret_name
 # tier            = local.tiers.aux
+#   restart_group   = local.rg
 # }
 
 # module "soulseek" {
 #   source          = "./soulseek"
 #   tls_secret_name = var.tls_secret_name
 # tier            = local.tiers.aux
+#   restart_group   = local.rg
 # }
 
 module "aiostreams" {
@@ -99,6 +108,7 @@ module "aiostreams" {
   tls_secret_name = var.tls_secret_name
   tier            = local.tiers.aux
   nfs_server      = var.nfs_server
+  restart_group   = local.restart_groups.user_facing
 }
 
 # CI retrigger 2026-05-16T13:42:57+00:00 — bulk enrollment apply (pipeline #689 killed)

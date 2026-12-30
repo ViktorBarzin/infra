@@ -42,16 +42,19 @@ locals {
 }
 
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "nextcloud" {
   metadata {
     name = "nextcloud"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier                                    = local.tiers.edge
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
-      "restart-group"                         = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -240,6 +243,9 @@ resource "helm_release" "nextcloud" {
       { for hook in ["pre-upgrade", "post-upgrade"] : hook => file("${path.module}/files/upgrade-hook.sh") },
       { "before-starting" = "${file("${path.module}/files/upgrade-hook.sh")}\n${file("${path.module}/office-hooks.sh")}" },
     ) } }),
+    # ADR-0066: the chart's default class for every pod it makes, so a pod
+    # created while Kyverno is down still carries the namespace's class.
+    yamlencode({ priorityClassName = local.rg.class }),
   ]
   timeout    = 6000
   depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret, module.oidc_client_secret, kubernetes_config_map.office_hosts_app]

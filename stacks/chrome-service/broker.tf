@@ -58,6 +58,7 @@ resource "kubernetes_deployment" "broker" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.broker.metadata[0].name
         security_context {
           run_as_user  = 1000

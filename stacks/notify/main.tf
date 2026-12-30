@@ -30,10 +30,14 @@ locals {
   slack_live = "true"
 }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "notify" {
   metadata {
     name = "notify"
-    labels = {
+    labels = merge({
       # tier 1-cluster (was 4-aux until 2026-12-14), the tier of monitoring
       # and Alertmanager. Every alert reaches people through this namespace,
       # and Kyverno stamps priority tier-<label> on its pods: at 4-aux they
@@ -41,9 +45,8 @@ resource "kubernetes_namespace" "notify" {
       # 2026-12-14 kured drain of k8s-node4 the adapter was down 03:39-03:45,
       # Alertmanager dropped a notification after 16 attempts
       # (NotifyDeliveryFailing), and at 04:00 the adapter was preempted again.
-      tier            = local.tiers.cluster
-      "restart-group" = "2-user-facing"
-    }
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -182,6 +185,7 @@ resource "kubernetes_deployment" "apprise" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "apprise"
           image = "docker.io/caronc/apprise:2.4.0"
@@ -222,6 +226,15 @@ resource "kubernetes_deployment" "apprise" {
           volume_mount {
             name       = "config"
             mount_path = "/config"
+          }
+          # Up to 10 min to start; liveness waits for it. Liveness killed
+          # apprise at 96 and 110 s on the 2026-12-26 cold start.
+          startup_probe {
+            tcp_socket {
+              port = 8000
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           liveness_probe {
             tcp_socket {
@@ -382,6 +395,7 @@ resource "kubernetes_deployment" "adapter" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "adapter"
           image   = "python:3.15-alpine"

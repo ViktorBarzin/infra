@@ -437,7 +437,11 @@ resource "helm_release" "grafana" {
   chart      = "grafana"
   version    = "14.9.0"
 
-  values = [templatefile("${path.module}/grafana_chart_values.yaml", { postgresql_host = var.postgresql_host })]
+  values = [
+    templatefile("${path.module}/grafana_chart_values.yaml", { postgresql_host = var.postgresql_host }),
+    # ADR-0066: the namespace's class, also when Kyverno is down at pod creation.
+    yamlencode({ priorityClassName = var.restart_group.class }),
+  ]
   depends_on = [
     kubernetes_manifest.grafana_pg_db_creds,
     kubernetes_manifest.external_secret["grafana_admin"],

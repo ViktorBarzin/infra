@@ -17,6 +17,16 @@ livenessProbe:
   initialDelaySeconds: 60
   timeoutSeconds: 30
   failureThreshold: 10
+# Up to 10 min to start; liveness waits for it. On the 2026-12-26 and
+# 2026-12-30 cold starts, liveness killed grafana at 153-159 s while plugins
+# were still registering on the slow disk (it took 104 s warm).
+startupProbe:
+  httpGet:
+    path: /healthz
+    port: grafana
+  periodSeconds: 5
+  timeoutSeconds: 30
+  failureThreshold: 120
 # Chart 13 defaults to the -distroless image, which has no curl or shell.
 # null_resource.grafana_admin_only_folder_acl kubectl-execs curl in this
 # container, so keep the alpine-based tag. {{ }} is left alone by templatefile

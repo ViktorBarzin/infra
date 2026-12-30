@@ -34,14 +34,17 @@ locals {
   image     = "ghcr.io/viktorbarzin/stremio-nvenc:latest"
 }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "stremio" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -68,7 +71,8 @@ resource "kubernetes_deployment" "stremio" {
     template {
       metadata { labels = { app = "stremio" } }
       spec {
-        node_selector = { "nvidia.com/gpu.present" = "true" }
+        priority_class_name = local.rg.gpu_class
+        node_selector       = { "nvidia.com/gpu.present" = "true" }
         toleration {
           key      = "nvidia.com/gpu"
           operator = "Equal"
@@ -332,6 +336,7 @@ resource "kubernetes_deployment" "cinemeta_proxy" {
         annotations = { "checksum/config" = sha256(file("${path.module}/cinemeta-nginx.conf")) }
       }
       spec {
+        priority_class_name = local.rg.class
         # NOT GPU-pinned (plain nginx). Spread the 2 replicas across nodes.
         affinity {
           pod_anti_affinity {

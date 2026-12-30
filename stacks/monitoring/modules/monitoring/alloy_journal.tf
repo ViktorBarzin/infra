@@ -12,7 +12,11 @@ resource "helm_release" "alloy_journal" {
   chart      = "alloy"
   version    = "1.17.0"
 
-  values          = [file("${path.module}/alloy-journal.yaml")]
+  values = [
+    file("${path.module}/alloy-journal.yaml"),
+    # ADR-0066: the namespace's class, also when Kyverno is down at pod creation.
+    yamlencode({ controller = { priorityClassName = var.restart_group.class } }),
+  ]
   atomic          = true
   cleanup_on_fail = true
   timeout         = 300

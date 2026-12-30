@@ -1,12 +1,23 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "nfs_server" { type = string }
 resource "kubernetes_namespace" "readarr" {
   metadata {
     name = "readarr"
-    labels = {
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+    }, var.restart_group.ns_labels)
     # labels = {
     #   "istio-injection" : "enabled"
     # }
@@ -60,6 +71,7 @@ resource "kubernetes_deployment" "readarr" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "lscr.io/linuxserver/readarr:develop"
           name  = "readarr"

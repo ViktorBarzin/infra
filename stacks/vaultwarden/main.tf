@@ -8,4 +8,5 @@ module "vaultwarden" {
   mail_host       = var.mail_host
   tier            = local.tiers.edge
   nfs_server      = var.nfs_server
+  restart_group   = local.restart_groups.user_facing
 }

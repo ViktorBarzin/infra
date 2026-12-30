@@ -22,4 +22,5 @@ module "monitoring" {
   idrac_username   = var.monitoring_idrac_username
   kube_config_path = var.kube_config_path
   tier             = local.tiers.cluster
+  restart_group    = local.restart_groups.user_facing
 }

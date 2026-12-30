@@ -43,17 +43,20 @@ resource "kubernetes_labels" "image_nodes" {
 
 # --- Namespace ---
 
+locals {
+  # 2-user-facing (Viktor, 2026-12-27): the fixer runs here, and at
+  # nice-to-have the CI class could preempt it mid-run, as on 2026-12-20.
+  rg = local.restart_groups.user_facing
+}
+
 resource "kubernetes_namespace" "claude_agent" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier                                    = local.tiers.aux
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
-      # 2-user-facing (Viktor, 2026-12-27): the fixer runs here, and at
-      # nice-to-have the CI class could preempt it mid-run, as on 2026-12-20.
-      "restart-group" = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -580,10 +583,17 @@ resource "kubernetes_deployment" "claude_agent" {
         labels = local.labels
         # Env from the Secret is read at start only; this rolls the pod onto
         # the agent pool key once.
-        annotations = { "agent-pool/client" = "claude-agent-service" }
+        annotations = {
+          "agent-pool/client" = "claude-agent-service"
+          # Kyverno holds the pod in an init container until Forgejo listens,
+          # so git-init does not fail on a cold start, and the Cold-start
+          # controller releases Forgejo before this namespace.
+          "dependency.kyverno.io/wait-for" = "forgejo.forgejo:80"
+        }
       }
 
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
         node_selector        = local.image_node_selector
 
@@ -667,10 +677,12 @@ resource "kubernetes_deployment" "claude_agent" {
             git config --global url."https://$${GITHUB_TOKEN}@github.com/".insteadOf "git@github.com:"
             git config --global url."https://$${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
 
-            # Authenticate git pushes/clones to Forgejo so the exec agent can
-            # branch + push to open PRs on forgejo.viktorbarzin.me. The PR
-            # itself is created via the Forgejo API (curl + $FORGEJO_TOKEN);
-            # this rewrite only handles the git transport.
+            # Authenticate git calls this init container makes to the public
+            # forgejo.viktorbarzin.me URL. Git config set here never reaches the
+            # agent container, and the clone below uses the in-cluster URL, so
+            # this rule does not carry the agent's pushes; those follow the
+            # origin URL set below. PRs are created via the Forgejo API (curl +
+            # $FORGEJO_TOKEN).
             if [ -n "$${FORGEJO_TOKEN}" ]; then
               git config --global url."https://$${FORGEJO_TOKEN}@forgejo.viktorbarzin.me/".insteadOf "https://forgejo.viktorbarzin.me/"
             fi
@@ -705,13 +717,22 @@ resource "kubernetes_deployment" "claude_agent" {
             # never reaches the container the agent runs in. That is also why the
             # rules above are inert for pushes; they are kept only for anything
             # the init container itself does.
-            FORGEJO_ORIGIN="https://infra-agent:$${FIXER_FORGEJO_TOKEN}@forgejo.viktorbarzin.me/viktor/infra.git"
+            #
+            # The URL is Forgejo's in-cluster Service, not forgejo.viktorbarzin.me:
+            # on the 2026-12-30 cold starts the public path (Traefik) answered
+            # 502/503/504 to these clones 64 times in 12 h while Forgejo was up.
+            # The app copies this origin into each job clone, so the agent's
+            # pushes and fetches go in-cluster too. The pod template's
+            # dependency.kyverno.io/wait-for annotation holds this container
+            # until Forgejo listens.
+            FORGEJO_ORIGIN="http://infra-agent:$${FIXER_FORGEJO_TOKEN}@forgejo.forgejo.svc.cluster.local/viktor/infra.git"
             if [ ! -d /workspace/infra/.git ]; then
               git clone "$${FORGEJO_ORIGIN}" /workspace/infra
             else
               cd /workspace/infra
-              # Repoint an existing clone, so a pod that survives this change
-              # stops pushing to the mirror.
+              # Repoint an existing clone, so a pod that survives a change of
+              # origin (the GitHub mirror until 2026-08-28, the public URL until
+              # 2026-12-30) uses the current one.
               git remote set-url origin "$${FORGEJO_ORIGIN}"
               git fetch origin
               git reset --hard origin/master
@@ -1381,7 +1402,8 @@ resource "kubernetes_cron_job_v1" "claude_oauth_expiry_monitor" {
         template {
           metadata {}
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             container {
               name  = "push-expiry"
               image = "docker.io/curlimages/curl:8.24.0"

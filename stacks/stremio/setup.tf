@@ -61,6 +61,7 @@ resource "kubernetes_deployment" "setup" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name = "nginx"
           # Same pin as cinemeta-proxy (Renovate owns it, ADR-0030).

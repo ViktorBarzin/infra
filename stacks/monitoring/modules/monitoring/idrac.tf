@@ -36,6 +36,7 @@ resource "kubernetes_deployment" "idrac-redfish" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           # https://github.com/mrlhansen/idrac_exporter?tab=readme-ov-file
           # Upstream emits idrac_power_supply_input_voltage from the legacy Power

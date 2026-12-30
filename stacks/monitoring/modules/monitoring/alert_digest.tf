@@ -68,7 +68,8 @@ resource "kubernetes_cron_job_v1" "alert_digest" {
             }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "OnFailure"
             container {
               name              = "alert-digest"
               image             = "docker.io/library/python:3.15-alpine"

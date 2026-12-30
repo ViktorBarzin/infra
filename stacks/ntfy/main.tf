@@ -6,13 +6,16 @@ variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "ntfy" {
   metadata {
     name = "ntfy"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "2-user-facing"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -95,6 +98,7 @@ resource "kubernetes_deployment" "ntfy" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "binwiederhier/ntfy:v2.38.3"
           name  = "ntfy"

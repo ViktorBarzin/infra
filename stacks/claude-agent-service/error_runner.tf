@@ -97,10 +97,16 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
         labels = local.error_runner_labels
         # Env from the Secret is read at start only; this rolls the pod onto
         # the agent pool key once.
-        annotations = { "agent-pool/client" = "claude-agent-service" }
+        annotations = {
+          "agent-pool/client" = "claude-agent-service"
+          # Kyverno holds the pod in an init container until Forgejo listens,
+          # so git-init does not fail on a cold start.
+          "dependency.kyverno.io/wait-for" = "forgejo.forgejo:80"
+        }
       }
 
       spec {
+        priority_class_name             = local.rg.class
         service_account_name            = kubernetes_service_account.claude_agent_error_runner.metadata[0].name
         automount_service_account_token = false
         node_selector                   = local.image_node_selector
@@ -158,7 +164,8 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
         }
 
         # The service expects a workspace; the public infra repo, cloned with
-        # no credentials and left locked, as in restricted.tf. The error
+        # no credentials and left locked, from Forgejo's in-cluster Service as
+        # in restricted.tf. The error
         # playbook clones the app repo it fixes into its own scratch directory.
         init_container {
           name  = "git-init"
@@ -169,7 +176,7 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
             git config --global user.email "error-fixer@viktorbarzin.me"
             git config --global --add safe.directory /workspace/infra
             if [ ! -d /workspace/infra/.git ]; then
-              git clone https://forgejo.viktorbarzin.me/viktor/infra.git /workspace/infra
+              git clone http://forgejo.forgejo.svc.cluster.local/viktor/infra.git /workspace/infra
             fi
           EOF
           ]
@@ -449,6 +456,7 @@ resource "kubernetes_cron_job_v1" "error_bridge" {
             }
           }
           spec {
+            priority_class_name             = local.rg.class
             restart_policy                  = "Never"
             automount_service_account_token = false
             node_selector                   = local.image_node_selector

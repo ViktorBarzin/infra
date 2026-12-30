@@ -290,6 +290,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         labels = merge(local.ts_selectors[each.key], each.value.gpu ? { "android-emulator-yields-to" = "gpu-seat" } : {})
       }
       spec {
+        priority_class_name              = each.value.gpu ? local.rg.gpu_class : local.rg.class
         termination_grace_period_seconds = local.ts_stop[each.key].grace
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
@@ -306,7 +307,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
             }
           }
         }
-        # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
+        # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. The template gives
         # the Transcoder its restart group's -gpu class, which outranks the
         # emulator's nice-to-have, so a surge pod that finds node1 short of
         # gpumem preempts the emulator at once; the

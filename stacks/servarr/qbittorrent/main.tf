@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "nfs_server" { type = string }
 
 
@@ -74,6 +86,7 @@ resource "kubernetes_deployment" "qbittorrent" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "lscr.io/linuxserver/qbittorrent:5.3.1"
           name  = "qbittorrent"
@@ -326,6 +339,7 @@ resource "kubernetes_deployment" "qbittorrent_exporter" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "esanchezm/prometheus-qbittorrent-exporter:v1.8.0"
           name  = "qbittorrent-exporter"

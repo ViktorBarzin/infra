@@ -48,13 +48,16 @@ locals {
 
 # --- Namespace ---
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "pages_publish" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "2-user-facing"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -171,6 +174,7 @@ resource "kubernetes_deployment" "pages_publish" {
         labels = local.labels
       }
       spec {
+        priority_class_name = local.rg.class
         # Non-root. fsGroup 10001 makes the emptyDir /repo writable and the
         # 0400 deploy-key secret group-readable by this uid; the key stays
         # root-owned so OpenSSH doesn't reject it as "too open".
