@@ -249,7 +249,7 @@ the structural capacity driver now that one-off cleanups are spent.**
 | Target | Size | Notes |
 |---|---|---|
 | `Photos/gphotos-1/` | **208 GiB** zips (+ extracted) | 2023 Google Takeout, **already imported to Immich** (`immich-go.exe` beside them; dupes confirmed). Redundant. |
-| `laptop/` | ~167 GiB | old VM images (Kali/windows vdis, metasploitable, soton-rpi.img) |
+| `laptop/` | ~143 GiB | home-directory backups of two old laptops (documents, keys, media). Their VM images (about 24 GB) were deleted on 2026-12-30; what is left is personal data, not a cleanup candidate without Viktor. |
 | `All-in-one/` | ~95 GiB | 2015–2018 archives |
 | `#recycle/` (Backup) | ~16 GiB | recycle bin (HA backup rotation) |
 | loose `*.asc`/`*.mov` in `Viki/` root | ~8 GiB | old encrypted archives, phone videos |
@@ -259,8 +259,8 @@ the structural capacity driver now that one-off cleanups are spent.**
 
 ### Cleanup candidates — family (flag to Emo, do not delete)
 
-- `Emo/D/` Windows 7 vmdks — **3 identical 39.5 GiB copies** (one live +
-  two under `_SYNCAPP/Versioning/`) → 79 GiB dedup.
+- `Emo/D/` Windows 7 vmdks: the two extra copies under `_SYNCAPP/Versioning/`
+  are gone, and the stale `.vmem` files (10 GiB) were deleted on 2026-12-30.
 - Emo-shared recycle bin: 12.6 GiB.
 
 ### Do NOT touch
