@@ -423,8 +423,7 @@ func TestMemoryUpdateRejectsStrayArguments(t *testing.T) {
 	}
 }
 
-// The forms that were always correct must keep parsing. These stop before any
-// network call, so an error here is a parse error, not a connection failure.
+// The forms that were always correct must keep parsing, and reach the API.
 func TestMemoryUpdateStillAcceptsValidFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"123", "--content", "new text"},
@@ -432,9 +431,13 @@ func TestMemoryUpdateStillAcceptsValidFlags(t *testing.T) {
 		{"123", "--link", "part-of:456"},
 		{"--content", "flag first, id second", "123"},
 	} {
-		err := memoryUpdate(args)
-		if err != nil && (strings.Contains(err.Error(), "unexpected") || strings.Contains(err.Error(), "usage:")) {
-			t.Errorf("%v was rejected at parse time: %v", args, err)
+		rec := &memAPIRecorder{}
+		newMemTestServer(t, rec)
+		if err := memoryUpdate(args); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+		if len(rec.reqs) == 0 || !strings.HasPrefix(rec.reqs[0].path, "/api/memories/123") {
+			t.Errorf("%v: want a call on /api/memories/123, got %+v", args, rec.reqs)
 		}
 	}
 }

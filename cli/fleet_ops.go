@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,13 +40,13 @@ const (
 )
 
 var (
-	fleetReleaseRe   = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	fleetHAVersionRe = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$`)
+	fleetReleaseRe   = lazyRegexp(`^[0-9a-f]{40}$`)
+	fleetHAVersionRe = lazyRegexp(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$`)
 	// A journald cursor ("s=...;i=...;b=...;m=...;t=...;x=...").
-	fleetCursorRe = regexp.MustCompile(`^[A-Za-z0-9=;:._-]{1,512}$`)
+	fleetCursorRe = lazyRegexp(`^[A-Za-z0-9=;:._-]{1,512}$`)
 	// An event kind and a field name: FLEET_* lowercased without the prefix.
-	fleetEventNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
-	fleetMACRe       = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+	fleetEventNameRe = lazyRegexp(`^[a-z][a-z0-9_]{0,39}$`)
+	fleetMACRe       = lazyRegexp(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 )
 
 // fleetSSHArgs is the ssh command line for one fleet-ops verb. key and
@@ -270,10 +269,10 @@ func (r fleetRunState) check() error {
 			return fmt.Errorf("finished_at %q is not RFC 3339", *r.FinishedAt)
 		}
 	}
-	if r.Release != nil && !fleetReleaseRe.MatchString(*r.Release) {
+	if r.Release != nil && !fleetReleaseRe().MatchString(*r.Release) {
 		return fmt.Errorf("release %q is not a commit id", *r.Release)
 	}
-	if r.HAVersion != nil && !fleetHAVersionRe.MatchString(*r.HAVersion) {
+	if r.HAVersion != nil && !fleetHAVersionRe().MatchString(*r.HAVersion) {
 		return fmt.Errorf("ha_version %q is not a version", *r.HAVersion)
 	}
 	return nil
@@ -296,7 +295,7 @@ func (b fleetBlocked) check() error {
 			return fmt.Errorf("ip %q is not an address or a prefix", b.IP)
 		}
 	}
-	if b.MAC != "" && !fleetMACRe.MatchString(b.MAC) {
+	if b.MAC != "" && !fleetMACRe().MatchString(b.MAC) {
 		return fmt.Errorf("mac %q is not a MAC address", b.MAC)
 	}
 	switch {
@@ -346,7 +345,7 @@ func (ev fleetEvent) check() error {
 	if _, err := time.Parse(time.RFC3339, ev.At); err != nil {
 		return fmt.Errorf("at %q is not RFC 3339", ev.At)
 	}
-	if !fleetEventNameRe.MatchString(ev.Kind) {
+	if !fleetEventNameRe().MatchString(ev.Kind) {
 		return fmt.Errorf("kind %q is not a plain name", ev.Kind)
 	}
 	if len(ev.Message) > fleetMaxEventText {
@@ -356,7 +355,7 @@ func (ev fleetEvent) check() error {
 		return fmt.Errorf("a %s event has more than %d fields", ev.Kind, fleetMaxFields)
 	}
 	for k, v := range ev.Fields {
-		if !fleetEventNameRe.MatchString(k) {
+		if !fleetEventNameRe().MatchString(k) {
 			return fmt.Errorf("field %q of a %s event is not a plain name", k, ev.Kind)
 		}
 		if len(v) > fleetMaxEventText {
@@ -376,7 +375,7 @@ type fleetHistory struct {
 }
 
 func (h fleetHistory) check() error {
-	if !fleetCursorRe.MatchString(h.Cursor) {
+	if !fleetCursorRe().MatchString(h.Cursor) {
 		return fmt.Errorf("cursor %q is not a journald cursor", h.Cursor)
 	}
 	if len(h.Events) > fleetMaxEvents {
@@ -454,8 +453,8 @@ func parseFleetStatusArgs(args []string) (fleetStatusOpts, error) {
 			if err := validateFleetSlug(slug); err != nil {
 				return o, err
 			}
-			if !fleetCursorRe.MatchString(cursor) {
-				return o, fmt.Errorf("--history-cursor of %s is not a journald cursor (%s)", slug, fleetCursorRe)
+			if !fleetCursorRe().MatchString(cursor) {
+				return o, fmt.Errorf("--history-cursor of %s is not a journald cursor (%s)", slug, fleetCursorRe())
 			}
 			if _, dup := o.Cursors[slug]; dup {
 				return o, fmt.Errorf("--history-cursor names %s twice", slug)

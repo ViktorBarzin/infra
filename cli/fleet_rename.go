@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -31,7 +30,7 @@ const (
 )
 
 // A state address keyed by a string, such as forgejo_repository.site["a1"].
-var fleetStateKeyRe = regexp.MustCompile(`^(.+)\["([^"]+)"\]$`)
+var fleetStateKeyRe = lazyRegexp(`^(.+)\["([^"]+)"\]$`)
 
 // fleetRenameRefused is a rename refused before any change.
 func fleetRenameRefused(old, next, format string, a ...any) error {
@@ -500,7 +499,7 @@ func (r *fleetRenamer) renameNode() (bool, error) {
 func fleetStateMoves(addrs []string, old, next string) [][2]string {
 	var out [][2]string
 	for _, a := range addrs {
-		m := fleetStateKeyRe.FindStringSubmatch(strings.TrimSpace(a))
+		m := fleetStateKeyRe().FindStringSubmatch(strings.TrimSpace(a))
 		if m == nil {
 			continue
 		}
