@@ -21,7 +21,7 @@ running:    container "loop" (the job's own image)
 ## Add a Loop
 
 1. In the stack, call `modules/kubernetes/loop` with the tasks (task name => schedule and command). Copy the schedule and command from the CronJob. A command is one shell line; for shell syntax beyond a simple command, call `sh -c '...'` or a script.
-2. In the app's pod spec, add the blocks in `modules/kubernetes/loop/README.md`. Move the CronJob container's env, volume mounts and resources into the `loop` container, plus about 16Mi of memory for supercronic. Add the CronJob's volumes to the pod.
+2. In the app's pod spec, add the blocks in `modules/kubernetes/loop/README.md`. Move the CronJob container's env, volume mounts and resources into the `loop` container, plus about 16Mi of memory for supercronic. Add the CronJob's volumes to the pod. If a NetworkPolicy selects the pod and limits ingress, admit namespace `monitoring` on port 9746, or Prometheus cannot scrape the Loop (`up{job="loops"}` is 0).
 3. Add the namespace to `ghcr_private_namespaces` in `stacks/kyverno/modules/kyverno/ghcr-credentials.tf` (the loop image is a private package). Apply kyverno before the stack: land that line first, or check that `kubectl -n <ns> get secret ghcr-credentials` exists before the stack applies.
 4. Delete the CronJob resource. Move any alert or doc that names the CronJob, its Jobs or `job/<name>` logs to the Loop.
 5. Plan, land, apply. Check: the pod is Running with the `loop` container, `kubectl -n <ns> logs <pod> -c loop` shows `job succeeded` after the first scheduled run, and `homelab metrics query 'supercronic_executions{namespace="<ns>"}'` shows the task.

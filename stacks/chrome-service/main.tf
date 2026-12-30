@@ -1277,6 +1277,20 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
     # actually route to that IP: the homelab LANs, the remote-site tunnels
     # (London arrives as 192.168.8.x) and the Headscale tailnet. Deliberately not
     # 0.0.0.0/0 — an off-LAN viewer cannot reach this IP anyway.
+    # Prometheus scrapes the Loop's supercronic metrics (job "loops").
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "monitoring"
+          }
+        }
+      }
+      ports {
+        port     = tostring(module.loop.port.number)
+        protocol = "TCP"
+      }
+    }
     ingress {
       from {
         ip_block { cidr = "10.0.0.0/8" }
