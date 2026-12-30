@@ -28,9 +28,6 @@ func TestMaintenance_checkReadOnly_kubectlArgv(t *testing.T) {
 	}{
 		{"get namespaced", mtKubectlGetArgv("vaultwarden", "deployments", "vaultwarden"), "-n vaultwarden get deployments vaultwarden -o json"},
 		{"get cluster", mtKubectlGetArgv("", "nodes", "dell-worker"), "get nodes dell-worker -o json"},
-		{"list namespace", mtKubectlListArgv("shop", "ingresses", ""), "-n shop get ingresses -o json"},
-		{"list everywhere", mtKubectlListArgv("", "middlewares.traefik.io", ""), "get middlewares.traefik.io -A -o json"},
-		{"list selector", mtKubectlListArgv("shop", "pods", "app=shop"), "-n shop get pods -l app=shop -o json"},
 		{"exec", mtKubectlExecArgv("garage", "deploy/garage", "", []string{"/garage", "key", "info", "GK1"}), "-n garage exec -i deploy/garage -- /garage key info GK1"},
 		{"exec container", mtKubectlExecArgv("dbaas", "pg-1", "postgres", []string{"psql"}), "-n dbaas exec -i pg-1 -c postgres -- psql"},
 		{"apply", mtKubectlApplyArgv(), "apply --server-side --field-manager=homelab-maintenance -f -"},

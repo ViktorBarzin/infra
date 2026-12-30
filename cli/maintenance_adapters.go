@@ -39,18 +39,6 @@ func mtKubectlGetArgv(ns, resource, name string) []string {
 	return append(mtNSArgs(ns), "get", resource, name, "-o", "json")
 }
 
-// mtKubectlListArgv lists in one namespace, or everywhere when ns is "".
-func mtKubectlListArgv(ns, resource, selector string) []string {
-	argv := append(mtNSArgs(ns), "get", resource)
-	if ns == "" {
-		argv = append(argv, "-A")
-	}
-	if selector != "" {
-		argv = append(argv, "-l", selector)
-	}
-	return append(argv, "-o", "json")
-}
-
 func mtKubectlExecArgv(ns, pod, container string, cmd []string) []string {
 	argv := append(mtNSArgs(ns), "exec", "-i", pod)
 	if container != "" {
@@ -121,8 +109,14 @@ func (k mtKubectl) Get(ctx context.Context, ns, resource, name string) ([]byte, 
 	return k.capture(ctx, mtKubectlGetArgv(ns, resource, name), nil)
 }
 
+// List lists in one namespace, or everywhere when ns is "", through the
+// raw API path (kube_list.go).
 func (k mtKubectl) List(ctx context.Context, ns, resource, selector string) ([]byte, error) {
-	return k.capture(ctx, mtKubectlListArgv(ns, resource, selector), nil)
+	argv, err := kubeListArgv(ns, resource, selector, "")
+	if err != nil {
+		return nil, err
+	}
+	return k.capture(ctx, argv, nil)
 }
 
 func (k mtKubectl) Exec(ctx context.Context, ns, pod, container string, argv []string, stdin io.Reader, stdout io.Writer) error {
