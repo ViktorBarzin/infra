@@ -87,6 +87,15 @@ func ndGetJSON(ctx context.Context, v any, args ...string) error {
 	return json.Unmarshal(raw, v)
 }
 
+// ndListJSON lists resource in ns, or everywhere when ns is "", into v.
+func ndListJSON(ctx context.Context, v any, ns, resource string) error {
+	raw, err := kubeList(ctx, ns, resource, "", "")
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, v)
+}
+
 func ndReadInput(ctx context.Context) (ndInput, error) {
 	var in ndInput
 	var nodes corev1.NodeList
@@ -94,36 +103,40 @@ func ndReadInput(ctx context.Context) (ndInput, error) {
 	var pvs corev1.PersistentVolumeList
 	var pdbs policyv1.PodDisruptionBudgetList
 	var nss corev1.NamespaceList
-	if err := ndGetJSON(ctx, &nss, "get", "namespaces"); err != nil {
-		return in, err
+	var pcs schedulingv1.PriorityClassList
+	// A raw list's items carry no kind, so each pod-template kind is listed
+	// on its own and tagged with it.
+	templateKinds := []struct{ resource, kind string }{
+		{"replicasets", "ReplicaSet"}, {"statefulsets", "StatefulSet"}, {"jobs", "Job"},
 	}
-	if err := ndGetJSON(ctx, &nodes, "get", "nodes"); err != nil {
-		return in, err
+	templates := make([][]byte, len(templateKinds))
+	reads := []func(context.Context) error{
+		func(ctx context.Context) error { return ndListJSON(ctx, &nss, "", "namespaces") },
+		func(ctx context.Context) error { return ndListJSON(ctx, &nodes, "", "nodes") },
+		func(ctx context.Context) error { return ndListJSON(ctx, &pods, "", "pods") },
+		func(ctx context.Context) error { return ndListJSON(ctx, &pvs, "", "persistentvolumes") },
+		func(ctx context.Context) error { return ndListJSON(ctx, &pdbs, "", "poddisruptionbudgets") },
+		func(ctx context.Context) error { return ndListJSON(ctx, &pcs, "", "priorityclasses") },
 	}
-	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err != nil {
-		return in, err
+	for i, t := range templateKinds {
+		reads = append(reads, func(ctx context.Context) (err error) {
+			templates[i], err = kubeList(ctx, "", t.resource, "", "")
+			return err
+		})
 	}
-	if err := ndGetJSON(ctx, &pvs, "get", "pv"); err != nil {
-		return in, err
-	}
-	if err := ndGetJSON(ctx, &pdbs, "get", "pdb", "-A"); err != nil {
+	if err := kubeParallel(ctx, reads...); err != nil {
 		return in, err
 	}
 	in.Nodes, in.Pods, in.PDBs = nodes.Items, pods.Items, pdbs.Items
 	in.Pinned = ndPinnedVolumes(pvs.Items)
 	in.Groups = ndNamespaceGroups(nss.Items)
 	in.Hubs = ndNamespaceHubs(nss.Items)
-	var pcs schedulingv1.PriorityClassList
-	if err := ndGetJSON(ctx, &pcs, "get", "priorityclasses"); err != nil {
-		return in, err
-	}
 	in.Classes = ndClasses(pcs.Items)
-	raw, err := ndKubectl(ctx, "get", "replicasets,statefulsets,jobs", "-A", "-o", "json")
-	if err != nil {
-		return in, err
-	}
-	if in.TemplateClass, err = ndParseTemplates(raw); err != nil {
-		return in, err
+	in.TemplateClass = map[string]string{}
+	for i, t := range templateKinds {
+		if err := ndParseTemplates(t.kind, templates[i], in.TemplateClass); err != nil {
+			return in, err
+		}
 	}
 	return in, nil
 }
@@ -138,7 +151,7 @@ func ndFindNode(nodes []corev1.Node, name string) (corev1.Node, bool) {
 }
 
 func ndReadCNPG(ctx context.Context) ([]ndCNPGCluster, error) {
-	raw, err := ndKubectl(ctx, "get", "clusters.postgresql.cnpg.io", "-A", "-o", "json")
+	raw, err := kubeList(ctx, "", "clusters.postgresql.cnpg.io", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +225,7 @@ func ndDrain(ctx context.Context, a ndArgs, purpose string) error {
 	}
 	// Re-read the pods: the wait may have brought a replica to Ready.
 	var pods corev1.PodList
-	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err != nil {
+	if err := ndListJSON(ctx, &pods, "", "pods"); err != nil {
 		return releaseOnRefusal(err)
 	}
 	in.Pods = pods.Items
@@ -257,7 +270,7 @@ func ndDrain(ctx context.Context, a ndArgs, purpose string) error {
 	if err := runStreaming("kubectl", drainArgs...); err != nil {
 		return fmt.Errorf("drain of %s failed: %w\n%s stays cordoned and claimed; `homelab node uncordon %s` returns it", a.Node, err, a.Node, a.Node)
 	}
-	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err == nil {
+	if err := ndListJSON(ctx, &pods, "", "pods"); err == nil {
 		if p := ndUnschedulable(pods.Items); len(p) > 0 {
 			fmt.Printf("warning: unschedulable pods now: %s\n", strings.Join(p, ", "))
 		}
@@ -328,7 +341,7 @@ func ndVaultStepDown(ctx context.Context, node string) error {
 	start := time.Now()
 	for time.Since(start) < ndVaultTimeout {
 		var pods corev1.PodList
-		if err := ndGetJSON(ctx, &pods, "-n", "vault", "get", "pods"); err == nil {
+		if err := ndListJSON(ctx, &pods, "vault", "pods"); err == nil {
 			if active, onNode, _ := ndVaultActive(node, pods.Items); active != "" && !onNode {
 				fmt.Printf("Vault: %s is active now\n", active)
 				return nil
@@ -354,7 +367,7 @@ func nodeUncordonCmd(args []string) error {
 // node is schedulable either way.
 func ndUncordon(ctx context.Context, node string) error {
 	var pods corev1.PodList
-	if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err != nil {
+	if err := ndListJSON(ctx, &pods, "", "pods"); err != nil {
 		return err
 	}
 	waiting := ndUnschedulable(pods.Items)
@@ -369,7 +382,7 @@ func ndUncordon(ctx context.Context, node string) error {
 	fmt.Printf("%s is schedulable; waiting for %d Pending pod(s): %s\n", node, len(waiting), strings.Join(waiting, ", "))
 	start := time.Now()
 	for {
-		if err := ndGetJSON(ctx, &pods, "get", "pods", "-A"); err != nil {
+		if err := ndListJSON(ctx, &pods, "", "pods"); err != nil {
 			return err
 		}
 		still := ndStillPending(waiting, ndUnschedulable(pods.Items))

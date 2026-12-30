@@ -182,19 +182,30 @@ func rsClassify(name string, labels map[string]string) (g rsGroup, implicit bool
 
 // rsRead reads the namespaces and their workloads with one list per kind.
 func rsRead(ctx context.Context, kube mtKubeReader) (rsState, error) {
-	nss, err := mtListInto[corev1.Namespace](ctx, kube, "", "namespaces", "")
-	if err != nil {
-		return rsState{}, err
-	}
-	deps, err := mtListInto[appsv1.Deployment](ctx, kube, "", "deployments", "")
-	if err != nil {
-		return rsState{}, err
-	}
-	stss, err := mtListInto[appsv1.StatefulSet](ctx, kube, "", "statefulsets", "")
-	if err != nil {
-		return rsState{}, err
-	}
-	cjs, err := mtListInto[batchv1.CronJob](ctx, kube, "", "cronjobs", "")
+	var (
+		nss  []corev1.Namespace
+		deps []appsv1.Deployment
+		stss []appsv1.StatefulSet
+		cjs  []batchv1.CronJob
+	)
+	err := kubeParallel(ctx,
+		func(ctx context.Context) (err error) {
+			nss, err = mtListInto[corev1.Namespace](ctx, kube, "", "namespaces", "")
+			return
+		},
+		func(ctx context.Context) (err error) {
+			deps, err = mtListInto[appsv1.Deployment](ctx, kube, "", "deployments", "")
+			return
+		},
+		func(ctx context.Context) (err error) {
+			stss, err = mtListInto[appsv1.StatefulSet](ctx, kube, "", "statefulsets", "")
+			return
+		},
+		func(ctx context.Context) (err error) {
+			cjs, err = mtListInto[batchv1.CronJob](ctx, kube, "", "cronjobs", "")
+			return
+		},
+	)
 	if err != nil {
 		return rsState{}, err
 	}
