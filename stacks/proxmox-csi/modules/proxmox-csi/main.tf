@@ -201,28 +201,45 @@ resource "helm_release" "proxmox_csi" {
         }
         mountOptions = ["discard"]
       },
-      # Throwaway volumes on the SAS pool: dbaas pg-restore-test's CNPG
-      # Cluster (the Immich restore-test scratch volume is a candidate too).
-      # The other classes are Retain, so deleting the PVC kept the
+      # Throwaway volumes on the SAS pool: the Immich restore test's scratch
+      # volume. The other classes are Retain, so deleting the PVC kept the
       # LV: the first restore runs on 2026-12-27 left 4 Released PVs (80Gi +
       # 3x 10Gi) holding sas/data space, which took the pool past 85% used
       # (SASThinPoolFilling) and under lvm-pvc-snapshot's 10% floor, so the
       # SAS PVCs got no snapshot that night. Delete frees the LV with the
       # PVC. Only for data that is safe to lose the moment its pod ends.
-      #
-      # Capped at 300 IOPS (the plugin sets iops_rd and iops_wr each, so at
-      # most ~600 combined) and 40 MB/s, because a restore shares sdd with
-      # the live CNPG volumes. Uncapped, the manual pg-restore-test on
-      # 2026-12-30 had its volume doing ~950 writes/s + 260 reads/s, all of
-      # sdd (99% busy, ~1,200 IOPS), and the primary pg-cluster-v18-2 stalled
-      # on IO 41-59% of the time for the whole WAL replay
-      # (ContainerMemoryThrashing on dbaas/postgres). sdd's median outside
-      # restores is ~100 IOPS. The 2026-12-27 restore moved ~1.8M ops and
-      # 70 GB in 23 min; capped it takes ~80 min, inside the script's 3 h
-      # READY_TIMEOUT. Parameters are immutable: delete the class right
-      # before the apply (docs/runbooks/proxmox-csi-discard.md).
       {
         name                 = "proxmox-lvm-encrypted-sas-scratch"
+        storage              = "sas-lvm"
+        reclaimPolicy        = "Delete"
+        fstype               = "ext4"
+        ssd                  = false
+        cache                = "none"
+        volumeBindingMode    = "WaitForFirstConsumer"
+        allowVolumeExpansion = true
+        extraParameters = {
+          discard                                           = "on"
+          "csi.storage.k8s.io/node-stage-secret-name"       = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-stage-secret-namespace"  = "kube-system"
+          "csi.storage.k8s.io/node-expand-secret-name"      = "proxmox-csi-encryption"
+          "csi.storage.k8s.io/node-expand-secret-namespace" = "kube-system"
+        }
+        mountOptions = ["discard"]
+      },
+      # The scratch class capped at 300 IOPS (the plugin sets iops_rd and
+      # iops_wr each, so at most ~600 combined) and 40 MB/s, for dbaas
+      # pg-restore-test's throwaway CNPG Cluster, which shares sdd with the
+      # live CNPG volumes. Uncapped, the manual restore on 2026-12-30 had its
+      # volume doing ~950 writes/s + 260 reads/s, all of sdd (99% busy,
+      # ~1,200 IOPS), and the primary pg-cluster-v18-2 stalled on IO 41-59%
+      # of the time for the whole WAL replay (ContainerMemoryThrashing on
+      # dbaas/postgres). sdd's median outside restores is ~100 IOPS. The
+      # 2026-12-27 restore moved ~1.8M ops and 70 GB in 23 min; capped it
+      # takes ~80 min, inside the script's 3 h READY_TIMEOUT. A separate class
+      # because StorageClass parameters are immutable: Helm can add a class
+      # but not change one.
+      {
+        name                 = "proxmox-lvm-encrypted-sas-scratch-capped"
         storage              = "sas-lvm"
         reclaimPolicy        = "Delete"
         fstype               = "ext4"
