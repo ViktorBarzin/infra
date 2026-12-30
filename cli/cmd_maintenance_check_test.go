@@ -155,7 +155,7 @@ func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 		"bucket tatkovagradina (100.4 MiB)",
 		"tatkovagradina-bucket-twin: S3_ACCESS_KEY_ID, S3_BUCKET, S3_ENDPOINT, S3_REGION, S3_SECRET_ACCESS_KEY",
 		"vaultwarden-secrets-twin: smtp_password",
-		"CronJobs suspended for the window: vaultwarden-backup, vaultwarden-integrity-check",
+		"CronJobs suspended for the window: plotting-book-backup",
 		"Note: loses these Absent services during a window: glitchtip.glitchtip, listmonk.tatkovagradina",
 		"Staying:\n  namespace authentik: only the server moves",
 		"  namespace kube-system: platform",
