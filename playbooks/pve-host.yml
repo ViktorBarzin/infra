@@ -437,6 +437,29 @@
         state: "{{ 'restarted' if pve_ksmtuned_conf is changed else 'started' }}"
       tags: ksm
 
+    # ---- devvm CPU priority --------------------------------------------------
+    # Every VM had the default weight (cpuunits 100, cgroup cpu.weight 100), so
+    # the devvm (VM 102, 32 vCPUs) competed with the k8s VMs on equal terms. A
+    # batch job in it (24 Stockfish workers at nice 19 on 2026-12-30) took ~20
+    # host cores: the host ran at 43/44 cores and the k8s nodes lost 13.6 cores
+    # to steal. nice inside a guest does not reach the host scheduler. Weight 10
+    # lets the other VMs win a contended core, and the devvm still uses every
+    # idle core: it is a weight, not a cap. Measured during that job, it barely
+    # lowers the k8s VMs' CPU wait (cpu.pressure some, 30 s samples): no cap
+    # 9-23%, cpulimit 16 5-10%, cpulimit 10 2-5%. Viktor chose no cap, keeping
+    # the devvm's full burst. Proxmox applies cpuunits live, no restart.
+    - name: Read the devvm CPU weight
+      ansible.builtin.command: qm config 102
+      register: pve_devvm_config
+      changed_when: false
+      check_mode: false
+      tags: cpu-priority
+
+    - name: Lower the devvm CPU weight
+      ansible.builtin.command: qm set 102 --cpuunits 10
+      when: "'cpuunits: 10\n' not in (pve_devvm_config.stdout + '\n')"
+      tags: cpu-priority
+
     # ---- weekly fstrim at 05:30 UTC --------------------------------------------
     # Debian's fstrim.timer runs weekly at Mon 00:00 host time plus up to 100
     # minutes, so Sun 22:17 UTC on 2026-12-27: the start of the devvm's busy
