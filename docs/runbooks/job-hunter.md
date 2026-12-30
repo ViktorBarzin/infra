@@ -1,7 +1,7 @@
 # Runbook: job-hunter — passive job + comp scraper
 
 > [!IMPORTANT]
-> Retired on 2026-12-26. The Jobs app (`stacks/jobs`, `docs/architecture/jobs.md`) collects Roles, Comp Points and the Digest now, and holds an imported copy of this database. job-hunter runs 0 replicas and both CronJobs are suspended. The namespace, the `job_hunter` database and the Vault entries stay until a later cleanup; the Grafana dashboard reads the frozen database.
+> Retired on 2026-12-26. The Jobs app (`stacks/jobs`, `docs/architecture/jobs.md`) collects Roles, Comp Points and the Digest now, and holds an imported copy of this database. job-hunter runs 0 replicas; its weekly refresh and alert CronJobs were deleted on 2026-12-30. Sections below that name them describe the retired setup. The namespace, the `job_hunter` database and the Vault entries stay until a later cleanup; the Grafana dashboard reads the frozen database.
 
 Last updated: 2026-06-02
 
@@ -18,12 +18,12 @@ trends can be tracked over time.
 |---|---|
 | Source code | Forgejo `https://forgejo.viktorbarzin.me/viktor/job-hunter` (NOT in the monorepo) |
 | Image | `forgejo.viktorbarzin.me/viktor/job-hunter:latest` (CI builds on push and rolls the Deployment) |
-| Terraform stack | `infra/stacks/job-hunter/` (`main.tf` = Deployment/Service/ESO; `cronjob.tf` = weekly refresh) |
+| Terraform stack | `infra/stacks/job-hunter/` (`main.tf` = Deployment/Service/ESO) |
 | Database | `pg-cluster-rw.dbaas.svc.cluster.local:5432/job_hunter`, role `job_hunter` (Vault `static-creds/pg-job-hunter`, 7d rotation) |
 | App secrets | Vault `secret/job-hunter` → `webhook_bearer_token`, `cdio_api_key`, `smtp_username/password`, `digest_to/from_address` |
 | Grafana | `https://grafana.viktorbarzin.me` → datasource **Job Hunter** (PG, read-only) |
 | Claude skill | `~/.claude/skills/job-hunter/SKILL.md` |
-| Weekly scrape | CronJob `job-hunter-refresh`, **Sundays 04:00 UTC** |
+| Weekly scrape | none since 2026-12-30 (was a Sunday 04:00 UTC CronJob) |
 
 ## Architecture
 
@@ -38,11 +38,6 @@ trends can be tracked over time.
 ### Is it healthy?
 
 ```bash
-# CronJob exists + last schedule/success
-kubectl -n job-hunter get cronjob job-hunter-refresh
-# Most recent run's pods + logs
-kubectl -n job-hunter get jobs -l app=job-hunter --sort-by=.metadata.creationTimestamp
-kubectl -n job-hunter logs -l job-name=$(kubectl -n job-hunter get jobs -o jsonpath='{.items[-1:].metadata.name}')
 # Deployment (serves the CLI / webhook) is up
 kubectl -n job-hunter get deploy job-hunter
 # Data freshness — newest snapshot date should advance weekly
@@ -60,12 +55,6 @@ kubectl -n job-hunter exec deploy/job-hunter -- python -c "import job_hunter"  #
 ```bash
 kubectl -n job-hunter exec deploy/job-hunter -- \
   python -m job_hunter refresh --source ats --source hn --source levels_fyi
-```
-
-Or trigger the CronJob immediately:
-
-```bash
-kubectl -n job-hunter create job --from=cronjob/job-hunter-refresh jh-manual-$(date +%s)
 ```
 
 ### Seed / re-snapshot the dated series
@@ -126,9 +115,7 @@ to ship code:
 git push origin master      # → lint+test → build (latest + :<sha>) → set image → rollout
 ```
 
-The **Deployment** rolls to the just-built `:<sha>`. The **CronJob** runs
-`:latest` with `imagePullPolicy: Always`, so its next scheduled pod pulls the
-newest image (no rollout needed for a CronJob). `image_tag = "latest"` in
+The **Deployment** rolls to the just-built `:<sha>`. `image_tag = "latest"` in
 `terragrunt.hcl` is just the TF baseline; the running Deployment digest is
 whatever CI last set (`kubectl -n job-hunter get deploy job-hunter -o jsonpath='{..image}'`).
 
@@ -158,10 +145,9 @@ Grafana datasource password is mirrored via a second ExternalSecret in the
 |---|---|---|
 | Refresh job `Error`, log shows `ats: skipping company=X — HTTP 404` | A board slug was renamed/removed | Expected — the run continues. Remove the dead slug from `companies.yaml` if permanent. |
 | Refresh aborts with a traceback before any company | Pre-2026-06-02 image (no skip-on-404) | Confirm CI rolled the new image: `kubectl -n job-hunter get deploy job-hunter -o jsonpath='{..image}'`. |
-| `snapshot` / refresh fails: `relation "job_hunter.comp_snapshots" does not exist` | Migration 0004 not applied | The CronJob + Deployment run `migrate` on start. Run `kubectl -n job-hunter exec deploy/job-hunter -- python -m job_hunter migrate`. |
+| `snapshot` / refresh fails: `relation "job_hunter.comp_snapshots" does not exist` | Migration 0004 not applied | The Deployment runs `migrate` on start. Run `kubectl -n job-hunter exec deploy/job-hunter -- python -m job_hunter migrate`. |
 | `/webhook/cdio` returns 401 | `webhook_bearer_token` mismatch between Vault and the CDIO notification URL | Re-run `cdio-seed` after rotating the token; it rebuilds the `jsons://...?+Authorization=` URL. |
 | Non-GBP comp looks wrong / NULL | `fx_rates` gap for the role's `posted_at` date | `kubectl -n job-hunter exec deploy/job-hunter -- python -m job_hunter backfill-fx --days 30` |
-| Job OOMKilled | levels.fyi HTML parse spike across many companies | Bump the CronJob container memory limit in `cronjob.tf` (currently 1Gi). |
 
 ---
 
@@ -169,14 +155,10 @@ Grafana datasource password is mirrored via a second ExternalSecret in the
 
 ### Weekly above-target Slack alert
 
-The `job-hunter-alert` CronJob (Sundays 05:00 UTC, an hour after the refresh)
-posts to Slack the companies whose London p50 total comp **≥ £500k**, flagging
-any that **newly crossed** since last week's snapshot. Threshold is the
-`--threshold` arg in `cronjob.tf` (default 500000 — well above the ~£267k move
-floor, so only clearly-exceptional comp pings). Slack webhook comes from Vault
-`secret/job-hunter` → `slack_webhook_url` (seeded from the shared workspace
-webhook → currently posts to the same channel Keel used; repoint to a dedicated
-channel by `vault kv patch secret/job-hunter slack_webhook_url=<url>`).
+The `job-hunter-alert` CronJob (Sundays 05:00 UTC, deleted 2026-12-30)
+posted to Slack the companies whose London p50 total comp **≥ £500k**, flagging
+any that **newly crossed** since last week's snapshot, at a £500k threshold.
+The Slack webhook key was dropped from the app's secret with it.
 
 ```bash
 # Preview the message without posting
@@ -184,13 +166,9 @@ kubectl -n job-hunter exec deploy/job-hunter -- python -m job_hunter alert --std
 # Different bar / location
 kubectl -n job-hunter exec deploy/job-hunter -- \
   python -m job_hunter alert --threshold 350000 --location london --stdout
-# Fire it now (posts to Slack)
-kubectl -n job-hunter create job --from=cronjob/job-hunter-alert jh-alert-manual
 ```
 
-`newly_crossed` needs ≥2 snapshot dates — it's empty until the second weekly
-run accumulates. To change the standing threshold, edit `--threshold` in
-`infra/stacks/job-hunter/cronjob.tf` and apply.
+`newly_crossed` needs ≥2 snapshot dates.
 
 ### The periodic "market leaders in comp" report
 

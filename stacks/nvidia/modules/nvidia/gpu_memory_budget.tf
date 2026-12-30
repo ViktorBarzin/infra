@@ -39,6 +39,12 @@ variable "gpumem_total_mib" {
   description = "Schedulable GPU-memory budget advertised on the GPU node = ~15360 MiB physical minus ~1.4 GiB driver/CUDA-context/exporter slack. Sum of all tenants' declared gpumem must stay <= this."
 }
 
+variable "gpumem_pci_device_id" {
+  type        = string
+  default     = "1eb8"
+  description = "PCI device ID (vendor 10de) of the card gpumem_total_mib is sized for, the Tesla T4. Only a node holding this card advertises the budget."
+}
+
 variable "watchdog_gpu_total_mib" {
   type        = number
   default     = 15360
@@ -76,8 +82,6 @@ data "kubernetes_service" "alertmanager" {
 }
 
 locals {
-  gpumem_json_pointer = "/status/capacity/${replace(var.gpumem_resource, "/", "~1")}"
-
   alertmanager_alerts_url = format(
     "http://%s:%s/api/v2/alerts",
     data.kubernetes_service.alertmanager.spec[0].cluster_ip,
@@ -85,123 +89,36 @@ locals {
   )
 }
 
-# --- 1a. Advertise the extended resource at apply time (immediate) ------------
-# Mirrors the gpu_node_config null_resource (local-exec kubectl). Runs from the
-# apply environment, dynamic over GPU-labelled nodes so it follows the card.
-# `op:add` on an existing key replaces -> idempotent. wait/ordering: this MUST
-# succeed before any consumer stack declares gpumem, or those pods are
-# unschedulable (extended resource not advertised by any node).
-resource "null_resource" "advertise_gpumem" {
-  provisioner "local-exec" {
-    # bash, not the default /bin/sh: dash (Ubuntu sh) rejects `set -o pipefail`
-    interpreter = ["/bin/bash", "-c"]
-    command     = <<-EOT
-      set -euo pipefail
-      for node in $(kubectl get nodes -l nvidia.com/gpu.present=true -o jsonpath='{.items[*].metadata.name}'); do
-        echo "advertising ${var.gpumem_resource}=${var.gpumem_total_mib} on $node"
-        kubectl patch node "$node" --subresource=status --type=json \
-          -p="[{\"op\":\"add\",\"path\":\"${local.gpumem_json_pointer}\",\"value\":\"${var.gpumem_total_mib}\"}]"
-      done
-    EOT
-  }
-  triggers = {
-    gpumem_total = var.gpumem_total_mib
-    resource     = var.gpumem_resource
-    command_hash = "advertise-gpumem-v1"
-  }
-  depends_on = [helm_release.nvidia-gpu-operator]
-}
-
-# --- 1b. Re-assert the extended resource periodically (drift / node rejoin) ---
-# A node object that is deleted + re-registered loses manually-advertised
-# extended resources. Hourly re-assert (low churn; node rejoin is rare).
-resource "kubernetes_service_account" "gpumem_reconcile" {
-  metadata {
-    name      = "gpumem-reconcile"
-    namespace = kubernetes_namespace.nvidia.metadata[0].name
-  }
-}
-
-resource "kubernetes_cluster_role" "gpumem_reconcile" {
-  metadata { name = "gpumem-reconcile" }
-  rule {
-    api_groups = [""]
-    resources  = ["nodes"]
-    verbs      = ["get", "list", "patch"]
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["nodes/status"]
-    verbs      = ["get", "patch", "update"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding" "gpumem_reconcile" {
-  metadata { name = "gpumem-reconcile" }
-  role_ref {
-    api_group = "rbac.authorization.k8s.io"
-    kind      = "ClusterRole"
-    name      = kubernetes_cluster_role.gpumem_reconcile.metadata[0].name
-  }
-  subject {
-    kind      = "ServiceAccount"
-    name      = kubernetes_service_account.gpumem_reconcile.metadata[0].name
-    namespace = kubernetes_namespace.nvidia.metadata[0].name
-  }
-}
-
-resource "kubernetes_cron_job_v1" "gpumem_reconcile" {
-  metadata {
-    name      = "gpumem-reconcile"
-    namespace = kubernetes_namespace.nvidia.metadata[0].name
-    labels    = { app = "gpumem-reconcile", tier = var.tier }
-  }
-  spec {
-    schedule                      = "0 * * * *" # hourly re-assert
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-    job_template {
-      metadata { labels = { app = "gpumem-reconcile" } }
-      spec {
-        backoff_limit              = 1
-        ttl_seconds_after_finished = 300
-        template {
-          metadata { labels = { app = "gpumem-reconcile" } }
-          spec {
-            priority_class_name  = var.restart_group.class
-            service_account_name = kubernetes_service_account.gpumem_reconcile.metadata[0].name
-            restart_policy       = "Never"
-            container {
-              name    = "reconcile"
-              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
-              command = ["/bin/bash", "-c"]
-              args = [<<-EOT
-                set -euo pipefail
-                for node in $(kubectl get nodes -l nvidia.com/gpu.present=true -o jsonpath='{.items[*].metadata.name}'); do
-                  echo "re-asserting ${var.gpumem_resource}=${var.gpumem_total_mib} on $node"
-                  kubectl patch node "$node" --subresource=status --type=json \
-                    -p="[{\"op\":\"add\",\"path\":\"${local.gpumem_json_pointer}\",\"value\":\"${var.gpumem_total_mib}\"}]"
-                done
-              EOT
-              ]
-              # kubectl peaked at 98% of a 64Mi limit and then re-read its own
-              # binary from the node disk (993 reads/s for 27 min on 2026-12-25).
-              resources {
-                requests = { cpu = "10m", memory = "64Mi" }
-                limits   = { memory = "128Mi" }
-              }
-            }
+# --- 1. Advertise the extended resource through NFD ---------------------------
+# Node Feature Discovery (deployed by the GPU operator chart) owns the
+# capacity: nfd-master applies this rule's extendedResources to node status
+# whenever the node's NodeFeature object changes (a new nfd-worker pod, so a
+# new or re-registered node, writes it within a minute), on any change to the
+# rule, and on its own resync (1 h). The kubelet keeps a foreign extended
+# resource across restarts, but zeroes it when its device-manager checkpoint is
+# gone and drops it with a deleted Node object; NFD writes it back in both
+# cases. The rule matches the T4 by PCI ID, because the budget below is sized
+# for that card: a different card gets no seats until it is budgeted.
+resource "kubernetes_manifest" "gpumem_node_feature_rule" {
+  manifest = {
+    apiVersion = "nfd.k8s-sigs.io/v1alpha1"
+    kind       = "NodeFeatureRule"
+    metadata   = { name = "gpumem-budget" }
+    spec = {
+      rules = [{
+        name              = "gpumem budget on a Tesla T4"
+        extendedResources = { (var.gpumem_resource) = tostring(var.gpumem_total_mib) }
+        matchFeatures = [{
+          feature = "pci.device"
+          matchExpressions = {
+            vendor = { op = "In", value = ["10de"] }
+            device = { op = "In", value = [var.gpumem_pci_device_id] }
           }
-        }
-      }
+        }]
+      }]
     }
   }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-  depends_on = [null_resource.advertise_gpumem]
+  depends_on = [helm_release.nvidia-gpu-operator]
 }
 
 # --- 2. Watchdog: recycle the biggest over-budget tenant under VRAM pressure --
