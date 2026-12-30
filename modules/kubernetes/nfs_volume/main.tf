@@ -25,38 +25,30 @@ variable "storage_class_name" {
     matches a claim to a volume by, and the StorageClass object is not even
     consulted once a pair is bound.
 
-    DEFAULT MUST STAY nfs-truenas. The name is wrong (TrueNAS was
-    decommissioned 2026-04-13; var.nfs_server is the Proxmox host) and it is
-    being migrated to nfs-pve one stack at a time (Viktor, 2026-09-01).
+    Default nfs-pve, the Proxmox host export (since 2026-12-30). Pass
+    "nfs-synology" for a volume on the Synology. Until 2026-12-29 the
+    default was nfs-truenas, a name left from TrueNAS (decommissioned
+    2026-04-13); every volume moved off it one stack at a time and the class
+    was then deleted.
 
-    Migration is still incremental, but it recreates LESS than this comment
-    used to say. Measured end to end on stacks/ebooks, 2026-09-03:
-    storageClassName is immutable on the PVC only. The PV updates IN PLACE —
-    all 7 planned as `~ storage_class_name = "nfs-truenas" -> "nfs-pve"` with
-    nothing else in the diff, applied in 0s each, and the live PVs kept their
-    csi volumeAttributes.share untouched. Only the PVC forces replacement, so
-    no data moves and no volume is recreated.
-
-    What does gate it, and is easy to miss:
+    Changing a bound volume's class recreates the claim, not the data:
+    storageClassName is immutable on the PVC only, and the PV updates in
+    place, keeping its csi volumeAttributes.share. Two things stall that
+    apply if unhandled:
 
       - The pvc-protection finalizer holds the PVC Terminating for as long as
-        ANY pod mounts it, so the mounting workload has to be scaled to zero.
-        The next apply restores its replicas from HCL.
+        ANY pod mounts it, finished CronJob pods included, so the mounting
+        workload has to be scaled to zero. The next apply restores its
+        replicas from HCL.
       - Deleting the PVC leaves the PV Released with a stale spec.claimRef, and
         this module pins volume_name on the PVC (below), so the replacement
-        claim binds to nothing and terraform waits on wait_until_bound forever.
-        Clear it first:
+        claim binds to nothing and terraform waits on wait_until_bound. Clear
+        it the moment the PV goes Released:
           kubectl patch pv <name> --type=merge -p '{"spec":{"claimRef":null}}'
         which takes the PV Released -> Available.
-
-    Flipping this default would aim that at all 74 volumes at once, and 7 are in
-    PLATFORM stacks (dbaas, vault, redis, mailserver, monitoring, headscale,
-    vaultwarden) which CI applies on ANY modules/ change. It would try to
-    recreate the databases PVCs unattended and hang. Opt in per stack instead,
-    by passing storage_class_name = "nfs-pve".
   EOT
   type        = string
-  default     = "nfs-truenas"
+  default     = "nfs-pve"
 }
 
 variable "storage" {

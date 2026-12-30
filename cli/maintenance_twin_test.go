@@ -459,7 +459,7 @@ func TestMaintenance_moveRules_twinBlockers(t *testing.T) {
 		}, "over 1Gi"},
 		{"nfs pvc", func(s *mtSource) {
 			p := s.PVCs["vaultwarden-data-encrypted"]
-			sc := "nfs-truenas"
+			sc := "nfs-pve"
 			p.Spec.StorageClassName = &sc
 			s.PVCs["vaultwarden-data-encrypted"] = p
 		}, "NFS"},

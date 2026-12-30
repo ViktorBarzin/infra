@@ -430,7 +430,7 @@ Checked on 2026-12-27 on the throwaway server, from `snap-20261227-003743` after
 
 ## Native chains, until 2027-01-31
 
-Until 2026-12-27 the job ran ClickHouse's native `BACKUP` (`files/backup.sh`, ADR-0063 before its amendment). Its directories stay on the share until retention in `snapshot.sh` deletes each chain, 35 days after the chain's newest backup; the last expires about 2027-01-31.
+Until 2026-12-27 the job ran ClickHouse's native `BACKUP` (`files/backup.sh`, ADR-0063 before its amendment). Its directories stay on the share until retention in `snapshot.sh` deletes each chain, 35 days after the chain's newest backup; the last expires about 2027-01-31. The chains that started before 2026-12-20 (11-22 to 12-13, 188 GB) were deleted by hand on 2026-12-30 to free space on `/srv/nfs` (#373); the oldest left is `full-20261220-000151`, and every `snap-*` from 2026-12-27 on is a complete backup on its own.
 
 - `full-<stamp>`: a complete copy, which starts a chain.
 - `incr-<stamp>`: what changed since its base, the backup before it. A restore reads back through the chain to the full by itself, so every backup in between must still exist; retention never deletes a backup that a kept one depends on.

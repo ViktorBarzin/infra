@@ -17,11 +17,11 @@ All services storing sensitive data were migrated to `proxmox-lvm-encrypted` on 
 - **HDD NFS**: `/srv/nfs` on ext4 LV `pve/nfs-data` (4TB) — bulk media and backup targets
 - **SSD NFS**: `/srv/nfs-ssd` on ext4 LV `ssd/nfs-ssd-data` (200GB) — high-performance data (Immich ML)
 
-Three NFS StorageClasses exist, all served by the nfs-csi driver and all `reclaimPolicy: Retain`:
+Two NFS StorageClasses exist, both served by the nfs-csi driver and both `reclaimPolicy: Retain`:
 
-- **`nfs-pve`** — the Proxmox host at `192.168.1.127`. Use this for new volumes.
+- **`nfs-pve`** — the Proxmox host at `192.168.1.127`, the default of `modules/kubernetes/nfs_volume`.
 - **`nfs-synology`** — the Synology NAS at `192.168.1.13`.
-- **`nfs-truenas`** — the historical name, also pointing at the Proxmox host. TrueNAS was decommissioned on 2026-04-13. No PV or PVC uses it since 2026-12-29; it stays only as the `nfs_volume` module's default.
+- `nfs-truenas`, the historical name for the Proxmox host export, was deleted on 2026-12-30 once no volume used it. TrueNAS was decommissioned on 2026-04-13.
 
 `nfs-pve` and `nfs-synology` were added on 2026-08-31 so a volume's class says which server holds it. Both names work, and volumes move across one stack at a time rather than in a single pass: a PVC's `storageClassName` is immutable, so terraform destroys and recreates the PVC to change it.
 
@@ -104,7 +104,7 @@ graph TB
     end
 
     subgraph K8s["Kubernetes Cluster"]
-        CSI_NFS["nfs-csi driver<br/>StorageClasses: nfs-pve, nfs-synology,<br/>nfs-truenas (historical)<br/>soft,timeo=30,retrans=3"]
+        CSI_NFS["nfs-csi driver<br/>StorageClasses: nfs-pve, nfs-synology<br/>soft,timeo=30,retrans=3"]
         CSI_PVE["Proxmox CSI plugin<br/>StorageClass: proxmox-lvm<br/>StorageClass: proxmox-lvm-encrypted"]
 
         NFS_PV["NFS PersistentVolumes<br/>RWX, ~100 volumes"]
@@ -144,7 +144,6 @@ graph TB
 | nfs-csi | Helm chart | Namespace: nfs-csi | NFS CSI driver |
 | StorageClass `nfs-pve` | RWX, soft mount | Cluster-wide | Proxmox host at 192.168.1.127. **Use this for new volumes.** Added 2026-08-31; 67 PVs on 2026-09-03. |
 | StorageClass `nfs-synology` | RWX, soft mount | Cluster-wide | Synology NAS at 192.168.1.13. Added 2026-08-31; 1 PV on 2026-09-03. |
-| StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. No volume uses it since 2026-12-29 (59 on 2026-09-01). (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
 | StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
 | openebs-hostpath | Helm chart `localpv-provisioner` 4.6.0 in node-deployment mode: a DaemonSet on the CI nodes, unprivileged, analytics off | Namespace: openebs-hostpath, `stacks/openebs-hostpath` | Makes and deletes `ci-scratch` folders in its own container, so no helper pod starts; local-path starts two per claim. The pod mounts only `/opt/ci-scratch` from the node, at `/host/opt/ci-scratch`: the chart mounts the whole `/`, and a post-renderer (`stacks/openebs-hostpath/files/postrender.sh`) narrows it. The same post-renderer adds `--logtostderr=true`, so klog does not also write and fsync a log file on the CI node's HDD every 5 s. |
@@ -296,7 +295,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 |------|---------|
 | `/etc/exports` (on Proxmox host) | NFS export configuration for all service shares |
 | `stacks/proxmox-csi/` | Terraform stack for Proxmox CSI plugin + StorageClass |
-| `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`, legacy `nfs-truenas`) |
+| `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`) |
 | `stacks/local-path/` | local-path provisioner, StorageClass `local-path` and its `nodePathMap` in ConfigMap `local-path-config` |
 | `stacks/openebs-hostpath/` | OpenEBS LocalPV Hostpath DaemonSet and StorageClass `ci-scratch`, for Woodpecker workspaces |
 | `modules/kubernetes/nfs_volume/` | Reusable module for static NFS PV/PVC creation |
@@ -315,7 +314,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 ### Terraform Stacks
 
 - **`stacks/proxmox-csi/`**: Deploys Proxmox CSI plugin + `proxmox-lvm` and `proxmox-lvm-encrypted` StorageClasses + ExternalSecret for encryption passphrase + node topology labels
-- **`stacks/nfs-csi/`**: Deploys NFS CSI driver + the `nfs-pve`, `nfs-synology` and legacy `nfs-truenas` StorageClasses
+- **`stacks/nfs-csi/`**: Deploys NFS CSI driver + the `nfs-pve` and `nfs-synology` StorageClasses
 - All application stacks reference NFS volumes via `module "nfs_<name>"` calls
 - Database PVCs use `storageClass: proxmox-lvm` (CNPG, MySQL Helm VCT, Redis Helm, standalone PVCs)
 
