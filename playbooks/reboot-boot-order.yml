@@ -50,14 +50,19 @@
       # up= is the wait after starting that VM before Proxmox starts the next
       # one. Every VM boots from the same HDD mirror with a cold page cache, so
       # the boot is spread out to give the cluster the disk first (infra#329,
-      # decided with Viktor 2026-12-26): k8s-master gets 180 s alone before any
+      # decided with Viktor 2026-12-26): k8s-master gets 30 s alone before any
       # worker, the workers start together, k8s-node5 (the last of order 20)
       # holds docker-registry back 60 s, and docker-registry holds Home
       # Assistant and the Windows machine back 120 s. docker-registry can start late:
       # every node's image mirror falls back to the upstream registry. The
-      # whole start takes about 7 min, inside the boot watchdog's 10 min
+      # whole start takes about 4 min, inside the boot watchdog's 10 min
       # "VM still stopped" heal.
-      - { vmid: 200,  name: k8s-master,      state: active,   order: 10, up: 180, down: 180 }
+      # k8s-master's gap was 180 s until 2026-12-30. The VMs sit nearly idle
+      # for their first minutes after boot; the disk storm comes later, from
+      # pods starting together, which the Cold-start controller paces. So the
+      # longer gap only delayed the workers (decided with Viktor 2026-12-30,
+      # after a graceful restart took 47 min to full recovery).
+      - { vmid: 200,  name: k8s-master,      state: active,   order: 10, up: 30, down: 180 }
       - { vmid: 201,  name: k8s-node1,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 202,  name: k8s-node2,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 203,  name: k8s-node3,       state: active,   order: 20, up: 0,  down: 180 }

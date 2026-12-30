@@ -34,14 +34,15 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "anisette" {
   metadata {
     name = "anisette"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -81,6 +82,7 @@ resource "kubernetes_deployment" "anisette" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # Pinned tag@digest; Renovate owns the bump.
           image = "ghcr.io/fdkevin0/anisette-server-rs:0.2.1@sha256:a8b61e1a74fc041ebba6e7a0aedcbf795c83823b63d057aab1e10af63aa663f3"

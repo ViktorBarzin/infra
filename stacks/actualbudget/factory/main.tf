@@ -12,6 +12,17 @@ variable "http_api_tag" {
   type = string
 }
 variable "tier" { type = string }
+# The namespace's entry of local.restart_groups (ADR-0066); pods take its class.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 # Plan-time toggles. The server password and sync id reach the pods through
 # the ESO-rendered Secret budget-<name>-credentials (kubernetes_manifest
 # .credentials below), so no value passes through Terraform; callers pass these
@@ -125,6 +136,7 @@ resource "kubernetes_deployment" "actualbudget" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "actualbudget/actual-server:${var.tag}"
           name  = "actualbudget"
@@ -293,6 +305,7 @@ resource "kubernetes_deployment" "actualbudget-http-api" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "jhonderson/actual-http-api:${var.http_api_tag}"
           name  = "actualbudget"
@@ -390,6 +403,7 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name  = "bank-sync"
               image = "alpine:3.25"
@@ -788,7 +802,8 @@ resource "kubernetes_cron_job_v1" "bank-reconfirm" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "Never"
             container {
               name    = "bank-reconfirm"
               image   = "mcr.microsoft.com/playwright/python:v1.66.1-noble"

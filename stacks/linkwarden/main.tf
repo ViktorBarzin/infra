@@ -5,13 +5,17 @@ variable "tls_secret_name" {
 variable "postgresql_host" { type = string }
 
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "linkwarden" {
   metadata {
     name = "linkwarden"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -334,6 +338,7 @@ resource "kubernetes_deployment" "linkwarden" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "ghcr.io/linkwarden/linkwarden:v2.18.0"
           name  = "linkwarden"

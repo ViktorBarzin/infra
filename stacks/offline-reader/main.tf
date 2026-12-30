@@ -17,14 +17,15 @@ locals {
   labels        = { app = "offline-reader" }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "offline_reader" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
@@ -103,6 +104,7 @@ resource "kubernetes_deployment" "offline_reader" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.app.metadata[0].name
         image_pull_secrets { name = "registry-credentials" }
         container {
@@ -197,6 +199,16 @@ resource "kubernetes_deployment" "offline_reader" {
             }
             initial_delay_seconds = 5
             period_seconds        = 10
+          }
+          # Cold start 2026-12-30: the liveness probe killed it 3 times at about 100 s,
+          # before Uvicorn was up (74 s on a slow disk). This gives it 10 min to start.
+          startup_probe {
+            http_get {
+              path = "/healthz"
+              port = 8000
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {

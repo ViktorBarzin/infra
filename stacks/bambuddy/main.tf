@@ -71,13 +71,14 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "bambuddy" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -217,6 +218,7 @@ resource "kubernetes_deployment" "bambuddy" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "bambuddy"
           image = local.image

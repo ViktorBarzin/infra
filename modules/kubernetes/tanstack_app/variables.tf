@@ -28,7 +28,7 @@ variable "namespace" {
 variable "namespace_labels" {
   type        = map(string)
   default     = {}
-  description = "Extra labels on the namespace, for example chrome-service.viktorbarzin.me/client = \"true\" for a caller of chrome-service's CDP port. The module's own tier, istio-injection and restart-group labels win over these."
+  description = "Extra labels on the namespace, for example chrome-service.viktorbarzin.me/client = \"true\" for a caller of chrome-service's CDP port. The module's own tier, istio-injection and restart_group labels win over these."
 }
 
 variable "tier" {
@@ -38,14 +38,15 @@ variable "tier" {
 }
 
 variable "restart_group" {
-  type        = string
-  default     = "3-nice-to-have"
-  description = "restart-group label on the namespace: the wave it comes back in after a Proxmox host restart, and the priority class of its pods (docs/agents/new-app.md, specs/007-restart-waves)."
-
-  validation {
-    condition     = contains(["1-critical", "2-user-facing", "3-nice-to-have"], var.restart_group)
-    error_message = "restart_group is one of 1-critical, 2-user-facing or 3-nice-to-have."
-  }
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+  description = "The namespace's restart group: pass one entry of local.restart_groups from the stack root, e.g. local.restart_groups.nice_to_have. It sets the namespace's restart-group label (the wave it comes back in after a Proxmox host restart) and annotations, and the pods' PriorityClass (ADR-0066, docs/agents/new-app.md)."
 }
 
 # --- Image and pod ----------------------------------------------------------------

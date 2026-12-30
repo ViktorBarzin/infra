@@ -57,10 +57,11 @@ locals {
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = local.namespace
-  display_name = "Infra"
-  host         = "infra.viktorbarzin.me"
-  tier         = local.tiers.aux
+  name          = local.namespace
+  display_name  = "Infra"
+  host          = "infra.viktorbarzin.me"
+  tier          = local.tiers.aux
+  restart_group = local.restart_groups.nice_to_have
 
   # Private repo, private ghcr package: Kyverno clones ghcr-credentials into
   # this namespace (stacks/kyverno ghcr_private_namespaces).

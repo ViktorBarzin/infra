@@ -141,18 +141,28 @@ func (s *State) expired(now time.Time) bool {
 	return !s.HoldUntil.IsZero() && !now.Before(s.HoldUntil.Time)
 }
 
-// releaseTick releases what this tick's budget allows and records
-// readiness. It returns true when the Release is over: every target is
-// released and each is Ready or was released over 30 min ago. Past the
-// Hold's end the operator has already restored everything, so the rest is
-// released at once to clear the expired annotations, each counted as a
-// deadline release (alert.deadline).
-func (c *Controller) releaseTick(ctx context.Context, now time.Time, r readiness) bool {
+// releaseTick records readiness, then releases into the slots the budget
+// leaves free (pace.budget). It returns done when the Release is over: every
+// target is released and each is Ready or was released over 30 min ago;
+// limited when the cap held back a namespace that was free to go, the only
+// tick on which the budget may grow; and readied, how many released
+// namespaces became Ready this tick, which sets how much it grows. Past the Hold's end the operator has
+// already restored everything, so the rest is released at once to clear the
+// expired annotations, each counted as a deadline release (alert.deadline).
+func (c *Controller) releaseTick(ctx context.Context, now time.Time, r readiness) (done, limited bool, readied int) {
 	s := &c.state
+	// Stamp readiness first, so a namespace that became Ready frees its slot
+	// in this tick.
+	for ns, st := range s.Namespaces {
+		if !st.ReleasedAt.IsZero() && st.ReadyAt.IsZero() && r.ready(ns) {
+			st.ReadyAt = stampOf(now)
+			readied++
+		}
+	}
 	d := indexGraph(c.graph)
 	plan := planRelease(c.targets(), d)
 	expired := s.expired(now)
-	allow := allowance(s.Budget, c.lastRelease(), now)
+	allow := allowance(s.Budget, s.inFlight(now), c.lastRelease(), now)
 	released := 0
 	userFacingDone := true
 	for _, u := range plan {
@@ -179,6 +189,7 @@ func (c *Controller) releaseTick(ctx context.Context, now time.Time, r readiness
 			deadline = true
 		}
 		if !expired && (allow == 0 || (released > 0 && released+len(u.members) > allow)) {
+			limited = true
 			if u.wave == groupUserFacing {
 				userFacingDone = false
 			}
@@ -216,20 +227,17 @@ func (c *Controller) releaseTick(ctx context.Context, now time.Time, r readiness
 	}
 
 	s.Queue = [][]string{}
-	done := true
+	done = true
 	for _, u := range plan {
 		if !c.unitReleased(u) {
 			s.Queue = append(s.Queue, u.members)
 			done = false
 		}
 	}
-	for ns, st := range s.Namespaces {
-		if !st.ReleasedAt.IsZero() && st.ReadyAt.IsZero() && r.ready(ns) {
-			st.ReadyAt = stampOf(now)
-		}
+	for _, st := range s.Namespaces {
 		if st.ReadyAt.IsZero() && (st.ReleasedAt.IsZero() || now.Sub(st.ReleasedAt.Time) < readyGrace) {
 			done = false
 		}
 	}
-	return done
+	return done, limited, readied
 }

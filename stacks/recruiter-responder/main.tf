@@ -22,14 +22,15 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "recruiter_responder" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -194,6 +195,7 @@ resource "kubernetes_deployment" "recruiter_responder" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }

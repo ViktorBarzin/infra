@@ -31,7 +31,8 @@ resource "kubernetes_cron_job_v1" "backup" {
             labels = { app = var.name, component = "backup" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = var.restart_group.class
+            restart_policy      = "OnFailure"
             container {
               name  = "backup"
               image = "alpine:3.25"

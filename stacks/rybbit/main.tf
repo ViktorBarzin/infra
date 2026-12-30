@@ -13,13 +13,17 @@ variable "rybbit_signup_open" {
   default = false
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "rybbit" {
   metadata {
     name = "rybbit"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -244,6 +248,7 @@ resource "kubernetes_deployment" "clickhouse" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user  = 101
           run_as_group = 101
@@ -279,6 +284,17 @@ resource "kubernetes_deployment" "clickhouse" {
             name           = "metrics"
             protocol       = "TCP"
             container_port = 9363
+          }
+          # Liveness killed ClickHouse mid-load after 137-158 s while the disk was slow after a cold start (2026-12-30).
+          # Up to 10 min (120 x 5 s) to start before liveness takes over.
+          startup_probe {
+            http_get {
+              path = "/ping"
+              port = 8123
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -402,7 +418,8 @@ resource "kubernetes_cron_job_v1" "clickhouse_truncate_logs" {
         template {
           metadata {}
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             container {
               name  = "truncate"
               image = "curlimages/curl:8.24.0"
@@ -494,7 +511,8 @@ resource "kubernetes_cron_job_v1" "clickhouse_backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name  = "clickhouse-backup"
               image = "clickhouse/clickhouse-server:26.11.22.26"
@@ -795,6 +813,7 @@ resource "kubernetes_deployment" "rybbit" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "ghcr.io/rybbit-io/rybbit-backend:v2.10.0"
           name  = "rybbit"
@@ -898,6 +917,17 @@ resource "kubernetes_deployment" "rybbit" {
           port {
             container_port = 3001
           }
+          # Liveness killed the backend mid-migrations after 137 s while the disk was slow after a cold start (2026-12-30).
+          # Up to 10 min (120 x 5 s) to start before liveness takes over.
+          startup_probe {
+            http_get {
+              path = "/api/health"
+              port = 3001
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
+          }
           liveness_probe {
             http_get {
               path = "/api/health"
@@ -989,6 +1019,7 @@ resource "kubernetes_deployment" "rybbit-client" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "rybbit-client"
           image = "ghcr.io/rybbit-io/rybbit-client:v2.10.0"

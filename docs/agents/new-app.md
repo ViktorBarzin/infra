@@ -52,7 +52,7 @@ same name with underscores.
        name            = "<slug>"
        display_name    = "<Display Name>"
        tier            = local.tiers.aux
-       restart_group   = "3-nice-to-have" # see "Restart group" below
+       restart_group   = local.restart_groups.nice_to_have # see "Restart group" below
        image           = "ghcr.io/viktorbarzin/<slug>"
        image_tag       = var.image_tag
        postgresql_host  = var.postgresql_host
@@ -135,20 +135,39 @@ the GitHub mirror private because the Forgejo repo is.
 Every namespace carries the label `restart-group`. After every Cold start,
 the Cold-start controller holds groups 2 and 3 at zero and brings them back
 one group at a time (`docs/architecture/cold-start.md`, spec
-`specs/014-cold-start/spec.md`). The module sets the label from
-`restart_group`, default `3-nice-to-have`. The group also sets the priority
-class of the namespace's pods, which decides who is evicted when the cluster
-is full (ADR-0066). Pick the first group that fits:
+`specs/014-cold-start/spec.md`). The module takes one entry of
+`local.restart_groups` as `restart_group`; there is no default. The entry
+sets the label and the PriorityClass of the Deployment's pods, which decides
+who is evicted when the cluster is full (ADR-0066). Pick the first group that
+fits:
 
-| Group | Pick it when |
-|---|---|
-| `1-critical` | Other apps cannot start or be reached without it: networking, DNS, ingress, sign-in, secrets, databases, storage. A hold never stops it. |
-| `2-user-facing` | People use it every day and notice when it is down, or losing it for an hour hurts: the shop, photos, files, TV, mail, passwords, monitoring and alerts, home security. |
-| `3-nice-to-have` | Everything else. Most new apps belong here. |
+| Entry | Group | Pick it when |
+|---|---|---|
+| `critical` | `1-critical` | Other apps cannot start or be reached without it: networking, DNS, ingress, sign-in, secrets, databases, storage. A hold never stops it. |
+| `user_facing` | `2-user-facing` | People use it every day and notice when it is down, or losing it for an hour hurts: the shop, photos, files, TV, mail, passwords, monitoring and alerts, home security. |
+| `nice_to_have` | `3-nice-to-have` | Everything else. Most new apps belong here. |
 
-A stack that makes its own `kubernetes_namespace` sets the same label in
-`metadata.labels`. `homelab restart check` names every namespace with no
-label, or with a value that is not one of the three, and exits non-zero.
+`critical_hub` is for authentik, dbaas and vault only, and `ci` for
+woodpecker only.
+
+A stack that makes its own `kubernetes_namespace` picks its entry once and
+uses it for the label and for every pod template in that namespace:
+
+```hcl
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+# namespace:   labels = merge({ tier = local.tiers.aux }, local.rg.ns_labels)
+# Deployment, StatefulSet, DaemonSet, CronJob template:
+#              priority_class_name = local.rg.class   # local.rg.gpu_class for a GPU pod
+```
+
+A template that names its class still gets one when Kyverno is down, as it
+is while a Cold start begins. `scripts/check-restart-group.sh` (GitHub
+workflow `lint-restart-group`) fails a group or class written as a literal
+and a workload with no class. Jobs set no class: Kyverno gives them one.
+`homelab restart check` names every namespace with no label, or with a value
+that is not one of the three, and exits non-zero.
 `kube-system`, `kube-public`, `kube-node-lease` and `default` need no
 label: they count as group 1. Cloud sets `3-nice-to-have` on its `p-*`
 namespaces, and a Cold start never holds them (ADR-0068, hold.cloud).

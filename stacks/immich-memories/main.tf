@@ -97,8 +97,8 @@ locals {
       # (preflight, library reads and candidate discovery checked 2026-12-28),
       # so pin them until the fork learns v4. Drop this after that rebase.
       IMMICH_MEMORIES_IMMICH__API_VERSION = "v3"
-      IMMICH_MEMORIES_OUTPUT__DIRECTORY  = "/app/output"
-      TZ                                 = "Europe/London"
+      IMMICH_MEMORIES_OUTPUT__DIRECTORY   = "/app/output"
+      TZ                                  = "Europe/London"
 
       IMMICH_MEMORIES_AUTH__ENABLED      = "true"
       IMMICH_MEMORIES_AUTH__PROVIDER     = "header"
@@ -139,18 +139,22 @@ moved {
   to   = module.ingress["viktor"]
 }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "immich_memories" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
       # The aux LimitRange caps a container at 4Gi; upstream sizes FFmpeg
       # assembly at 4-8 GB, so this namespace carries its own pair below.
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -299,6 +303,7 @@ resource "kubernetes_deployment" "immich_memories" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         # A Service named immich-memories would inject IMMICH_MEMORIES_* env
         # vars that collide with the app's own settings prefix.
         enable_service_links            = false

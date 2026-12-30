@@ -9,7 +9,7 @@
 # gates as below, a shared per-run cap, and a loop guard: the ConfigMap
 # post-boot-reconcile-state remembers owners recycled in the last 24h, and a
 # pod that is still missing its class after a recycle is logged STUCK and
-# counted in post_boot_reconcile_priority_stuck instead of being deleted again.
+# counted in post_boot_reconcile_priority_stuck instead of being evicted again.
 # Only a pod created after its owner's recycle counts (since 2026-12-30): a
 # sibling the per-run cap left untouched is older than the recycle and stays a
 # candidate. Keyed on the owner alone, the guard pinned 7 such siblings
@@ -25,7 +25,7 @@
 # guard then pinned all those owners for 24h: 22 pods, among them traefik's
 # auth-proxy, technitium-secondary and every kured/tetragon/alloy/node-exporter
 # DaemonSet pod recreated at the 07:44 boot, ran at priority 0 all day
-# (PodWithoutPriorityClass). Before deleting anything the job now creates a
+# (PodWithoutPriorityClass). Before evicting anything the job now creates a
 # pod with dryRun=All in PROBE_NAMESPACE (covered, so Kyverno must give it a
 # class; the webhooks are sideEffects NoneOnDryRun, so they run on a dry run)
 # and acts only when the answer carries a priorityClassName. Nothing is
@@ -55,19 +55,19 @@
 # and they wait for their deps correctly. Script and tests:
 # files/post-boot-reconcile/.
 #
-# SAFETY (this controller DELETES pods cluster-wide):
+# SAFETY (this controller EVICTS pods cluster-wide):
 #   1. GATE   — never act unless the Kyverno admission controller has >=1 ready
 #               replica (else we'd loop-recreate un-injected pods). Any failure
 #               to determine readiness is treated as "not ready" -> skip.
 #   2. FLAG   — a pod is a candidate only if it DECLARES the annotation AND has NO
 #               initContainer whose name starts with "wait-for-" (missed injection).
-#   3. FILTER — skip unless owned (ownerReferences; never delete bare pods), not
+#   3. FILTER — skip unless owned (ownerReferences; never evict bare pods), not
 #               already terminating, older than GRACE_SECONDS, phase Running/Pending.
 #   4. SCOPE  — skip namespaces Kyverno itself excludes from admission
 #               (SKIP_NAMESPACES; kube-system/kube-public/kube-node-lease/kyverno):
-#               pods there can NEVER be injected, so deleting them loops forever.
-#   5. CAP    — delete at most MAX_RESTARTS_PER_RUN per run; log + leave the rest.
-#   6. DRY_RUN — log the delete it WOULD do without deleting.
+#               pods there can NEVER be injected, so evicting them loops forever.
+#   5. CAP    — evict at most MAX_RESTARTS_PER_RUN per run; log + leave the rest.
+#   6. DRY_RUN — log the eviction it WOULD do without evicting.
 #   7. PDB    — the recycle is an Eviction (pods/eviction), not a DELETE, since
 #               2026-12-30, so PodDisruptionBudgets hold. A 429 leaves the pod
 #               for the episode's next pass, unrecorded in the loop guard. A pod
@@ -77,6 +77,17 @@
 #               Technitium pods (PDB technitium-dns, minAvailable 2): DNS was
 #               down 04:10-04:13 UTC and ha-sofia cached the NXDOMAIN for half
 #               an hour (HomeAssistantCriticalSensorsUnavailable).
+#   8. OWNER  — one pod per owner (its controller ownerRef: ReplicaSet,
+#               StatefulSet, DaemonSet, CNPG Cluster) per pass, shared by both
+#               checks, so a pod missing both mutations is evicted once. An
+#               owner is DEFERred while another of its pods is terminating or
+#               not Ready, unless that pod itself misses a mutation (all
+#               replicas wedged without wait-for must still recycle). An owner
+#               whose eviction got a 429 is done for the pass. This covers what
+#               a PDB does not: services without one, and DaemonSets. Pacing: one
+#               pod per owner per GRACE + 30 s pass, at most MAX_PASSES (8), so
+#               a 6-node DaemonSet takes 6 passes (~33 min) and an owner with
+#               more than 8 such pods finishes on the next episode.
 #
 # ROLLOUT: reconcile_dry_run defaulted to TRUE while the job was observed, and
 # is now FALSE — armed, 2026-09-03, bead code-avx0. Both preconditions were met
@@ -107,25 +118,25 @@
 variable "reconcile_grace_seconds" {
   type        = number
   default     = 300
-  description = "A missed-injection pod is only eligible for deletion once it is older than this (now - creationTimestamp), so a just-created pod mid-startup is left alone."
+  description = "A pod missing a mutation is only eligible for eviction once it is older than this (now - creationTimestamp), so a just-created pod mid-startup is left alone."
 }
 
 variable "reconcile_max_restarts_per_run" {
   type        = number
   default     = 15
-  description = "Max pods deleted per run; the rest are logged and left for the next run. NOTE: K8sMassDelete fires at >5 pod deletes/60s by one user; the SA is added to its exclusion regex in stacks/monitoring/.../loki.tf so a legit cold-boot recovery run does not trip it."
+  description = "Max pods evicted per pass, both checks together; the rest are logged and left for the next pass. NOTE: K8sMassDelete fires at >5 pod deletes/60s by one user; the SA is in its exclusion regex in stacks/monitoring/.../loki.tf so a legit cold-boot recovery run does not trip it."
 }
 
 variable "reconcile_dry_run" {
   type        = bool
   default     = false
-  description = "Armed 2026-09-03 (bead code-avx0): the job deletes wedged missed-injection pods so their controller recreates them with the initContainer injected. Set true to return it to observe-only, where it logs the delete it WOULD do and deletes nothing."
+  description = "Armed 2026-09-03 (bead code-avx0): the job evicts pods that missed a Kyverno mutation so their controller recreates them with the initContainer and priority class injected. Set true to return it to observe-only, where it logs the eviction it WOULD do and evicts nothing."
 }
 
 variable "reconcile_skip_namespaces" {
   type        = string
   default     = "kube-system,kube-public,kube-node-lease,kyverno"
-  description = "Comma-separated namespaces excluded from deletion. Defaults to exactly the namespaces Kyverno excludes from admission (resourceFilters + webhook namespaceSelector) — pods there can never be injected, so deleting them would loop forever."
+  description = "Comma-separated namespaces the dependency-init check never evicts in. Defaults to exactly the namespaces Kyverno excludes from admission (resourceFilters + webhook namespaceSelector); pods there can never be injected, so evicting them would loop forever."
 }
 
 resource "kubernetes_service_account" "post_boot_reconcile" {
@@ -181,7 +192,7 @@ resource "kubernetes_cluster_role" "post_boot_reconcile" {
 }
 
 # Loop guard for the priority-class check: owners already recycled in the last
-# 24h, so a pod Kyverno keeps failing to inject is reported, not deleted every
+# 24h, so a pod Kyverno keeps failing to inject is reported, not evicted every
 # pass. Namespaced and limited to configmaps in kyverno.
 resource "kubernetes_role" "post_boot_reconcile_state" {
   metadata {
@@ -306,7 +317,7 @@ resource "kubernetes_deployment" "post_boot_reconcile" {
         service_account_name = kubernetes_service_account.post_boot_reconcile.metadata[0].name
         # The kyverno namespace is outside Kyverno's priority injection, so
         # the class is set here, as for Kyverno's own pods (main.tf).
-        priority_class_name = "critical"
+        priority_class_name = var.restart_group.class
         container {
           name    = "reconcile"
           image   = "python:3.15-alpine"

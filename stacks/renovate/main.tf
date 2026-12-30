@@ -143,14 +143,15 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "renovate" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       # Aux tier: aux quota (2 CPU / 3Gi requests).
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -332,6 +333,7 @@ resource "kubernetes_deployment" "renovate" {
         labels = local.labels
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.renovate.metadata[0].name
         security_context {
           # The image runs as uid 12021; fsGroup makes the cache PVC writable.
@@ -535,7 +537,8 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
             labels = { app = "renovate-apps" }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"
@@ -729,7 +732,8 @@ resource "kubernetes_cron_job_v1" "renovate_cloud_apps" {
             labels = { app = "renovate-cloud-apps" }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               fs_group               = 12021
               fs_group_change_policy = "OnRootMismatch"

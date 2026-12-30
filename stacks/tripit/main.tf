@@ -249,18 +249,22 @@ locals {
   }
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "tripit" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
       # Admit this namespace through chrome-service's CDP NetworkPolicy
       # (chrome-service-ws-ingress) — the fare scrape (#18) drives the
       # shared browser on :9222.
       "chrome-service.viktorbarzin.me/client" = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -513,6 +517,7 @@ resource "kubernetes_deployment" "tripit" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }
@@ -711,6 +716,7 @@ resource "kubernetes_deployment" "mail_listener" {
       }
 
       spec {
+        priority_class_name              = local.rg.class
         termination_grace_period_seconds = 600
 
         image_pull_secrets {
@@ -956,7 +962,8 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
             labels = local.worker_labels
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "registry-credentials"
             }

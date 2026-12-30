@@ -28,14 +28,18 @@ variable "tls_secret_name" {
 # Home Users). The host is also listed in stacks/authentik/forward-auth-apps.json;
 # without that entry the domain catch-all admits Home Server Admins only.
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "immich_rate" {
   metadata {
     name = "immich-rate"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks stamps this label on every namespace
@@ -64,6 +68,7 @@ resource "kubernetes_deployment" "immich_rate" {
         labels = { app = "immich-rate" }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # The fork's GHA build ends with its Woodpecker deploy, which sets
           # ghcr.io/viktorbarzin/immich-rate:<sha8> (CI_SETS_IMAGE below).

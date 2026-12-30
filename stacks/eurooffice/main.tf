@@ -34,14 +34,15 @@ variable "tls_secret_name" {
 # Check the link with `php occ eurooffice:documentserver --check` in the
 # nextcloud pod.
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "eurooffice" {
   metadata {
     name = "eurooffice"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -112,6 +113,7 @@ resource "kubernetes_deployment" "eurooffice" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "eurooffice"
           image = local.image
@@ -168,9 +170,11 @@ resource "kubernetes_deployment" "eurooffice" {
               path = "/healthcheck"
               port = 80
             }
+            # About 10 min: a cold start took 267 s (PostgreSQL 96 s, then
+            # RabbitMQ) and the old 320 s budget killed it on 2026-12-26 and 30.
             initial_delay_seconds = 20
             period_seconds        = 5
-            failure_threshold     = 60
+            failure_threshold     = 120
             timeout_seconds       = 3
           }
           readiness_probe {

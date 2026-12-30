@@ -25,13 +25,16 @@ variable "postgresql_host" { type = string }
 
 locals {
   namespace = "langfuse"
-  host      = "langfuse.viktorbarzin.me"
+  # The namespace's restart group, chosen once: its label and the pods'
+  # PriorityClass (ADR-0066).
+  rg   = local.restart_groups.nice_to_have
+  host = "langfuse.viktorbarzin.me"
 
   # One version for the web and the worker image; they ship together.
   # Its ClickHouse migrations only go forward: after a reverted bump, undo the
   # newer ones by hand (docs/runbooks/session-viewer.md, "Upgrade").
   # renovate: datasource=docker depName=langfuse/langfuse
-  langfuse_tag = "4.106.0"
+  langfuse_tag = "4.107.0"
   valkey_image = "docker.io/valkey/valkey:8.1.13-alpine"
 
   # The chart names its web Service <release>-web.
@@ -53,10 +56,9 @@ locals {
 resource "kubernetes_namespace" "langfuse" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -301,6 +303,7 @@ resource "kubernetes_deployment" "valkey" {
         labels = local.valkey_labels
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user     = 999
           run_as_group    = 999
@@ -423,6 +426,7 @@ resource "helm_release" "langfuse" {
       bucket_secret     = local.bucket_secret
       postgresql_host   = var.postgresql_host
       valkey_host       = "${kubernetes_service.valkey.metadata[0].name}.${local.namespace}.svc.cluster.local"
+      priority_class    = local.rg.class
     })
   ]
 

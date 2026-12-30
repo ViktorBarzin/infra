@@ -341,7 +341,7 @@ locals {
   cloud_namespace_required_labels = {
     (local.cloud_managed_label)             = ["true"]
     tier                                    = ["4-aux"]
-    "restart-group"                         = ["3-nice-to-have"]
+    "restart-group"                         = [local.restart_groups.nice_to_have.group]
     (local.cloud_pod_security_label)        = ["restricted", "baseline"]
     "resource-governance/custom-quota"      = ["true"]
     "resource-governance/custom-limitrange" = ["true"]

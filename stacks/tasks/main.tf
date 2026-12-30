@@ -24,9 +24,10 @@ variable "tls_secret_name" {
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "tasks"
-  display_name = "Tasks"
-  tier         = local.tiers.aux
+  name          = "tasks"
+  display_name  = "Tasks"
+  tier          = local.tiers.aux
+  restart_group = local.restart_groups.nice_to_have
 
   # ADR-0002: built by GitHub Actions in the tasks repo and pushed to a public
   # ghcr package, so pulls are anonymous.

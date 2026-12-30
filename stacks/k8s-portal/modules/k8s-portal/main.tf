@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+
+# Restart group of the namespace (ADR-0066): an entry of the root's local.restart_groups.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "k8s_ca_cert" {
   type    = string
   default = ""
@@ -8,10 +20,9 @@ variable "k8s_ca_cert" {
 resource "kubernetes_namespace" "k8s_portal" {
   metadata {
     name = "k8s-portal"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -63,6 +74,7 @@ resource "kubernetes_deployment" "k8s_portal" {
       }
 
       spec {
+        priority_class_name = var.restart_group.class
         # GHCR pull secret: the ghcr-credentials Secret in this namespace is
         # cloned in by the kyverno stack's sync-ghcr-credentials ClusterPolicy
         # (allowlisted private-ghcr namespaces only — ADR-0002). Source of

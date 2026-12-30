@@ -1781,6 +1781,19 @@
 # playbooks/physical-node.yml carry. The journal still ships to Loki through
 # Alloy; a hard crash loses only what Alloy had not yet sent.
 #
+# k8s-node1 is the exception: it keeps its journal on disk across boots
+# (inventory var journald_persistent=true, default false). On the 2026-12-30
+# graceful restart node1 ignored the ACPI shutdown for 180 s until Proxmox
+# force-stopped it, and the RAM journal took the reason with it. The drop-in
+# keeps its file name so no old file stays behind, and on every other host it
+# stays byte for byte as above. On node1 it adds SystemMaxUse=500M,
+# MaxRetentionSec=7day and SystemKeepFree=5G,
+# because the default keep-free of 15% of the 252G root (about 38G) would
+# shrink the journal hard with 43G free. Measured cost on node1: about
+# 0.75 KB/s of entries, 1-2 disk writes a second after writeback batching,
+# the same as the Proxmox host's own persistent journal. A force-stop still
+# loses the last 30-60 s not yet written; the start of the shutdown is kept.
+#
 # rsyslog copied the whole journal into /var/log/syslog, kern.log and friends:
 # 0.5-0.6 GB/day across the six nodes, mostly containerd and kubelet lines.
 # A drop-in that sorts before 50-default.conf now keeps auth.log (about 1 MB a
@@ -1829,6 +1842,14 @@
         name: systemd-journald
         state: restarted
 
+    # After a restart into Storage=persistent, journald can keep writing to
+    # /run until asked to move the journal to /var/log/journal. With
+    # Storage=volatile the flush does nothing. Runs after the restart because
+    # handlers run in the order they are defined.
+    - name: Flush journald to disk
+      ansible.builtin.command: journalctl --flush
+      changed_when: true
+
     - name: Restart rsyslog
       ansible.builtin.systemd_service:
         name: rsyslog
@@ -1844,9 +1865,11 @@
         mode: "0755"
       tags: logging
 
-    # 90- so it sorts after the older disk-wear.conf on master and node1-3,
-    # whose SystemMaxUse applies only to a journal on disk.
-    - name: journald keeps logs in memory
+    # The only journald drop-in on these hosts; the next task removes the
+    # undeclared disk-wear.conf. The name stays "volatile" on node1 too, where
+    # journald_persistent puts the journal on disk: a new name would leave
+    # this file behind.
+    - name: journald keeps logs in memory, or on disk where journald_persistent
       ansible.builtin.copy:
         dest: /etc/systemd/journald.conf.d/90-oflt-volatile.conf
         owner: root
@@ -1854,9 +1877,30 @@
         mode: "0644"
         content: |
           [Journal]
+          {% if journald_persistent | default(false) | bool %}
+          Storage=persistent
+          RuntimeMaxUse=200M
+          SystemMaxUse=500M
+          SystemKeepFree=5G
+          MaxRetentionSec=7day
+          {% else %}
           Storage=volatile
           RuntimeMaxUse=200M
+          {% endif %}
           Compress=yes
+      notify:
+        - Restart journald
+        - Flush journald to disk
+      tags: logging
+
+    # disk-wear.conf (SystemMaxUse=200M, MaxRetentionSec=3day) reached master
+    # and node1 by hand, outside any playbook. journald reads drop-ins in
+    # lexical order and "d" sorts after "9", so it overrode node1's 500M and
+    # 7-day settings above.
+    - name: No undeclared journald drop-in overrides the one above
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d/disk-wear.conf
+        state: absent
       notify: Restart journald
       tags: logging
 

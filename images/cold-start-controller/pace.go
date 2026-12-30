@@ -203,27 +203,32 @@ func diskVerdict(fsync float64, fsyncOK bool, stall float64, stallOK bool) int {
 	return 0
 }
 
-// nextBudget sets the next tick's budget (pace.budget): double after a quiet
-// tick, halve after a busy one, keep it when a signal is unknown. Budget 0
-// means one namespace a minute, the floor.
-func nextBudget(cur, verdict int) int {
-	switch verdict {
-	case 1:
-		if cur == 0 {
-			return 1
-		}
-		return min(cur*2, maxBudget)
-	case -1:
+// nextBudget sets the next tick's budget (pace.budget). After a busy tick it
+// halves. After any other tick on which the cap held a releasable namespace
+// back, it grows by the namespaces that became Ready that tick, at most
+// doubling: slow start clocked on completions, as TCP grows per ACK and not
+// per timer, so the budget doubles at most once per real start time instead
+// of once per tick. Otherwise it keeps its value. Growing only when the
+// budget was the limit (cwnd validation, RFC 7661) stops it climbing while
+// namespaces wait on their dependencies. An unknown signal (verdict 0) does
+// not stop growth: readiness is itself the feedback, and it slows when the
+// disk does.
+func nextBudget(cur, verdict int, limited bool, readied int) int {
+	switch {
+	case verdict == -1:
 		return cur / 2
+	case limited:
+		return min(cur+readied, max(2*cur, 1), maxBudget)
 	}
 	return cur
 }
 
-// allowance is how many namespaces this tick may release: the budget, or
-// one when the budget is 0 and nothing was released for a minute.
-func allowance(budget int, lastRelease, now time.Time) int {
-	if budget > 0 {
-		return budget
+// allowance is how many namespaces this tick may release: the slots the
+// namespaces in flight leave free under the budget, or, with no slot free,
+// one when nothing was released for a minute (the floor).
+func allowance(budget, inFlight int, lastRelease, now time.Time) int {
+	if free := budget - inFlight; free > 0 {
+		return free
 	}
 	if lastRelease.IsZero() || now.Sub(lastRelease) >= minReleaseEvery {
 		return 1

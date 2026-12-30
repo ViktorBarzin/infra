@@ -155,6 +155,27 @@ func (st rsColdState) progress() string {
 	return s
 }
 
+// rsReadyGrace is the controller's readyGrace (images/cold-start-controller
+// model.go): a released namespace not Ready after it no longer counts as in
+// flight.
+const rsReadyGrace = 30 * time.Minute
+
+// inFlight counts the namespaces released and not yet Ready, each for at most
+// rsReadyGrace after its release, as the controller's State.inFlight does.
+// The budget caps this count (pace.budget).
+func (st rsColdState) inFlight(now time.Time) int {
+	n := 0
+	for _, ns := range st.Namespaces {
+		if ns.ReleasedAt == "" || ns.ReadyAt != "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339, ns.ReleasedAt); err == nil && now.Sub(t) < rsReadyGrace {
+			n++
+		}
+	}
+	return n
+}
+
 // queueHead names the next release units, a unit's namespaces joined by
 // "+" (release.cycles).
 func (st rsColdState) queueHead(max int) string {
@@ -227,7 +248,10 @@ func rsRenderColdState(w io.Writer, st rsColdState, now time.Time) error {
 	line("Critical group Ready", rsAtOrEmpty(st.InfraReadyAt, now))
 	line("Release began", rsAtOrEmpty(st.ReleaseStartedAt, now))
 	if st.Budget != "" {
-		line("Budget", st.Budget+" namespaces per 10 s")
+		line("Budget", st.Budget+" namespaces starting at once")
+	}
+	if st.Phase == "releasing" {
+		line("In flight", fmt.Sprintf("%d released, not Ready, under 30 min", st.inFlight(now)))
 	}
 	if counts := st.groupCounts(); len(counts) > 0 {
 		tab := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)

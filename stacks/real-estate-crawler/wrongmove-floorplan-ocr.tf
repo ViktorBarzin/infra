@@ -61,6 +61,7 @@ resource "kubernetes_deployment_v1" "wrongmove_floorplan_ocr" {
         labels = local.wrongmove_floorplan_ocr_labels
       }
       spec {
+        priority_class_name = local.rg.class
         # ghcr.io/immovika images are private.
         image_pull_secrets {
           name = "ghcr-credentials"

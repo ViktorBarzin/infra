@@ -327,6 +327,7 @@ resource "kubernetes_deployment" "reconciler" {
       }
 
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = local.cloud_reconciler_sa
         # The API token for Kubernetes (OpenTofu's kubernetes provider,
         # TakenHosts, the rollout check) and for the Vault login as role

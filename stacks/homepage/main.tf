@@ -4,14 +4,18 @@ variable "tls_secret_name" {
 }
 
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "homepage" {
   metadata {
     name = "homepage"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -127,7 +131,11 @@ resource "helm_release" "homepage" {
   # version (docs/plans/2026-10-09-software-currency-design.md).
   version = "2.1.0"
 
-  values = [file("${path.module}/values.yaml")]
+  values = [
+    file("${path.module}/values.yaml"),
+    # bjw-s common library: top-level priorityClassName sets the pod class.
+    yamlencode({ priorityClassName = local.rg.class }),
+  ]
 
   # The pod reads homepage-widget-secrets through envFrom, so the Secret must exist first.
   depends_on = [kubernetes_manifest.widget_secrets]
@@ -198,6 +206,7 @@ resource "kubernetes_deployment" "cache_proxy" {
         labels = { app = "homepage-cache" }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "nginx"
           image = "library/nginx:alpine@sha256:15306c4d74667b1bc983f3683fd35331b2eceb1325c860df6905b568b3a0ebbb"

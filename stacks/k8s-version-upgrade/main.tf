@@ -88,13 +88,17 @@ locals {
 
 # --- Namespace ---
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "k8s_upgrade" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label
@@ -419,6 +423,7 @@ resource "kubernetes_cron_job_v1" "k8s_version_check" {
             labels = local.labels
           }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.k8s_upgrade_job.metadata[0].name
             restart_policy       = "Never"
             image_pull_secrets {
@@ -721,6 +726,7 @@ resource "kubernetes_cron_job_v1" "k8s_upgrade_nightly_report" {
             labels = local.labels
           }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.k8s_upgrade_job.metadata[0].name
             restart_policy       = "Never"
             image_pull_secrets {

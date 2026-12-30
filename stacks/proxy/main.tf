@@ -32,15 +32,16 @@ locals {
   neko_image = "ghcr.io/m1k1o/neko/nvidia-chromium:3.2.0@sha256:f6fc7aaa2541bcf04b8af6513864725149f065840902086d02874a8cbc04ec2a"
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "proxy" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier = local.tiers.aux
       # We own the ResourceQuota below; stop Kyverno generating a tier quota.
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -248,6 +249,7 @@ resource "kubernetes_deployment" "broker" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.broker.metadata[0].name
         security_context {
           run_as_user  = 1000

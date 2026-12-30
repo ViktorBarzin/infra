@@ -23,6 +23,18 @@ variable "namespace" {
   description = "Namespace, created by the calling stack (it owns the tier label and any network policy)."
 }
 
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+  description = "The namespace's restart group: pass the entry of local.restart_groups the calling stack picked for the namespace, e.g. local.restart_groups.nice_to_have. It sets the pods' PriorityClass (ADR-0066)."
+}
+
 variable "host" {
   type        = string
   description = "Hostname label under viktorbarzin.me, e.g. \"ivms\"."

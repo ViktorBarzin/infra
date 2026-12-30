@@ -37,17 +37,18 @@ locals {
   browser_image = jsondecode(file("${local.files}/broker/worker_pod.json")).spec.containers[0].image
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "chrome_emo" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
       # The tier-4-aux quota (3Gi requests) cannot fit the hub plus pool workers
       # at 2Gi each; the quota below replaces it.
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -167,6 +168,7 @@ resource "kubernetes_deployment" "hub" {
         labels = local.labels
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user  = 1000
           run_as_group = 1000

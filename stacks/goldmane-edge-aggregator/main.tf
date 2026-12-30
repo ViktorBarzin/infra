@@ -34,15 +34,19 @@ variable "tls_secret_name" {
 # -----------------------------------------------------------------------------
 # 1. Namespace
 # -----------------------------------------------------------------------------
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "goldmane_edge_aggregator" {
   metadata {
     name = "goldmane-edge-aggregator"
-    labels = {
+    labels = merge({
       name = "goldmane-edge-aggregator"
       # Tier 4-aux: a small off-path consumer service, like claude-memory.
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -471,6 +475,7 @@ resource "kubernetes_deployment" "aggregate" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # PRIVATE ghcr image — cloned into this namespace by the Kyverno
         # sync-ghcr-credentials allowlist policy (add this ns to that list).
         image_pull_secrets {
@@ -711,7 +716,8 @@ resource "kubernetes_cron_job_v1" "digest" {
             }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }

@@ -3,14 +3,18 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "hackmd" {
   metadata {
     name = "hackmd"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -70,6 +74,7 @@ resource "kubernetes_deployment" "hackmd" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # container {
         #   image             = "postgres:11.6-alpine"
         #   name              = "postgres"

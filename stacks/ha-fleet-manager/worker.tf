@@ -31,6 +31,8 @@ locals {
   worker_image_tag = "376c2a1f-a90cff88"
   worker_image     = "ghcr.io/viktorbarzin/ha-fleet-manager-worker:${local.worker_image_tag}"
   ops_namespace    = kubernetes_namespace.ops.metadata[0].name
+  # ha-fleet-ops' restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+  rg_ops           = local.restart_groups.nice_to_have
   worker_labels    = { app = "ha-fleet-worker" }
   tailscale_secret = "ha-fleet-ops-tailscale"
   tailscale_socket = "/run/tailscale/tailscaled.sock"
@@ -39,11 +41,10 @@ locals {
 resource "kubernetes_namespace" "ops" {
   metadata {
     name = "ha-fleet-ops"
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg_ops.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -220,6 +221,7 @@ resource "kubernetes_deployment" "worker" {
         labels = local.worker_labels
       }
       spec {
+        priority_class_name             = local.rg_ops.class
         service_account_name            = kubernetes_service_account.ops.metadata[0].name
         automount_service_account_token = true
         security_context {

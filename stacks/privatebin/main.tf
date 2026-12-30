@@ -5,14 +5,15 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "privatebin" {
   metadata {
     name = "privatebin"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -100,6 +101,7 @@ resource "kubernetes_deployment" "privatebin" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image             = "privatebin/nginx-fpm-alpine:2.1.1"
           name              = "privatebin"

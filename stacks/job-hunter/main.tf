@@ -15,14 +15,18 @@ locals {
   }
 }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "job_hunter" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -179,6 +183,7 @@ resource "kubernetes_deployment" "job_hunter" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }

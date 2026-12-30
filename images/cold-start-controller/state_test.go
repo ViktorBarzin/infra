@@ -54,6 +54,26 @@ func TestStateConfigMapAndMetrics_US5_1(t *testing.T) {
 		testutil.ToFloat64(m.released.WithLabelValues(groupNiceToHave)) != 0 || testutil.ToFloat64(m.ready.WithLabelValues(groupUserFacing)) != 0 {
 		t.Error("budget or released/ready gauges wrong")
 	}
+	if got := testutil.ToFloat64(m.inFlight); got != 1 {
+		t.Errorf("cold_start_in_flight = %v, want 1 (a-uf released, not Ready)", got)
+	}
+}
+
+// pace.budget: a namespace is in flight from its release until it is Ready,
+// for at most 30 min.
+func TestInFlight(t *testing.T) {
+	now := t0.Add(time.Hour)
+	s := newState()
+	s.Namespaces = map[string]*NSState{
+		"starting":   {ReleasedAt: stampOf(now.Add(-10 * time.Minute))},
+		"almost-out": {ReleasedAt: stampOf(now.Add(-30*time.Minute + time.Second))},
+		"aged-out":   {ReleasedAt: stampOf(now.Add(-30 * time.Minute))},
+		"ready":      {ReleasedAt: stampOf(now.Add(-time.Minute)), ReadyAt: stampOf(now)},
+		"held":       {},
+	}
+	if got := s.inFlight(now); got != 2 {
+		t.Fatalf("inFlight = %d, want 2 (starting, almost-out)", got)
+	}
 }
 
 // status.state and detect.once: the state round-trips through the
@@ -67,6 +87,7 @@ func TestStateRoundTripResumesRelease(t *testing.T) {
 	if after := e.c.state.data(); !mapsEqual(before, after) {
 		t.Fatalf("state changed across a restart:\n%v\n%v", before, after)
 	}
+	e.operator(true)
 	e.advance(10 * time.Second)
 	if !e.released("c-nth") {
 		t.Fatal("Release did not resume")

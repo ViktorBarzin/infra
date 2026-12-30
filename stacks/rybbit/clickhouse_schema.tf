@@ -92,7 +92,8 @@ resource "kubernetes_cron_job_v1" "clickhouse_schema" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name    = "schema"
               image   = local.clickhouse_schema_pod.image

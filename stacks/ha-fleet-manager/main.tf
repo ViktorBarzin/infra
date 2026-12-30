@@ -38,6 +38,7 @@ module "app" {
   display_name  = "HA Fleet"
   tier          = local.tiers.aux
   vault_kv_name = "ha-fleet-manager"
+  restart_group = local.restart_groups.nice_to_have
 
   # ADR-0002: built by GitHub Actions in the ha-fleet-manager repo and pushed
   # to a public ghcr package, so pulls are anonymous.

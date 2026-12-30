@@ -73,6 +73,7 @@ resource "kubernetes_deployment" "go2rtc" {
         labels = local.go2rtc_labels
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "go2rtc"
           image   = "docker.io/alexxit/go2rtc:1.11.0-slim"

@@ -42,13 +42,17 @@ locals {
 
 # --- Namespace ---
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "t3_afk" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
 }
 
@@ -180,6 +184,7 @@ resource "kubernetes_deployment" "t3_afk" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user  = 1000 # node
           run_as_group = 1000

@@ -44,13 +44,17 @@ variable "redis_host" { type = string }
 variable "mail_host" { type = string }
 
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "grampsweb" {
   metadata {
     name = "grampsweb"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -248,6 +252,7 @@ resource "kubernetes_deployment" "grampsweb" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "grampsweb"
           image = "ghcr.io/gramps-project/grampsweb:26.11.3"

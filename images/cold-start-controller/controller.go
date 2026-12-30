@@ -139,8 +139,8 @@ func (c *Controller) progress(ctx context.Context, now time.Time) {
 	if c.state.Phase != phaseReleasing {
 		return
 	}
-	done := c.releaseTick(ctx, now, r)
-	c.state.Budget = nextBudget(c.state.Budget, c.diskVerdict(now))
+	done, limited, readied := c.releaseTick(ctx, now, r)
+	c.state.Budget = nextBudget(c.state.Budget, c.diskVerdict(now), limited, readied)
 	if done {
 		c.finish(ctx, now)
 	}
@@ -208,7 +208,8 @@ func (c *Controller) beginHold(ctx context.Context, now time.Time, kind, key str
 }
 
 // graphStep copies the service graph and the Wait-for edges every hour
-// while idle (graph.cache), then sets the hub annotations (priority.hub).
+// while idle (graph.cache), then reports where the hub annotations that
+// Terraform declares differ from the graph (priority.hub, alert.hub-drift).
 // During a Hold the service graph is itself held, so the Release orders
 // from the copy it started with.
 func (c *Controller) graphStep(ctx context.Context, now time.Time) {
@@ -226,9 +227,12 @@ func (c *Controller) graphStep(ctx context.Context, now time.Time) {
 	} else {
 		c.nextGraphAt = now.Add(graphEvery)
 	}
+	// With no copy there is nothing to compare; ColdStartGraphStale fires.
+	var drift map[string]bool
 	if c.graph != nil {
-		reconcileHubs(ctx, c.kube, nss, indexGraph(c.graph), c.logf)
+		drift = hubDrift(nss, indexGraph(c.graph))
 	}
+	c.metrics.setHubDrift(drift)
 }
 
 func (c *Controller) refreshGraph(ctx context.Context, now time.Time, nss map[string]nsInfo) error {

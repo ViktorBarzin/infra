@@ -5,13 +5,17 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "speedtest" {
   metadata {
     name = "speedtest"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -114,6 +118,7 @@ resource "kubernetes_deployment" "speedtest" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "lscr.io/linuxserver/speedtest-tracker:1.15.3"
           volume_mount {

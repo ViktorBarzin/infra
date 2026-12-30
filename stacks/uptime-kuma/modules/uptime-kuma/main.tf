@@ -1,5 +1,8 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+variable "restart_group" {
+  type = object({ group = string, class = string, gpu_class = string, hub = bool, ns_labels = map(string), ns_annotations = map(string) })
+}
 variable "nfs_server" { type = string }
 variable "cloudflare_proxied_names" { type = list(string) }
 
@@ -20,10 +23,9 @@ locals {
 resource "kubernetes_namespace" "uptime-kuma" {
   metadata {
     name = "uptime-kuma"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
     # labels = {
     #   "istio-injection" : "enabled"
     # }
@@ -101,6 +103,7 @@ resource "kubernetes_deployment" "uptime-kuma" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           # Exact version pin; Renovate proposes bumps. Under Keel a floating
           # :2 was auto-downgraded to :1 on 2026-05-26: the v1 image opens
@@ -158,6 +161,17 @@ resource "kubernetes_deployment" "uptime-kuma" {
 
           port {
             container_port = 3001
+          }
+          # Liveness killed Uptime Kuma after 148 s; it took 140 s to listen while the disk was slow after a cold start (2026-12-30).
+          # Up to 10 min (120 x 5 s) to start before liveness takes over.
+          startup_probe {
+            http_get {
+              path = "/"
+              port = 3001
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -430,6 +444,7 @@ resource "kubernetes_cron_job_v1" "external_monitor_sync" {
         template {
           metadata {}
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account_v1.external_monitor_sync.metadata[0].name
             container {
               name = "sync"
@@ -1186,6 +1201,7 @@ resource "kubernetes_cron_job_v1" "internal_monitor_sync" {
         template {
           metadata {}
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account_v1.internal_monitor_sync.metadata[0].name
             container {
               name = "sync"

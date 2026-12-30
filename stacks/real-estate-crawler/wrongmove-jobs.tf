@@ -141,6 +141,7 @@ resource "kubernetes_deployment" "wrongmove_worker" {
         labels = local.wrongmove_worker_labels
       }
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "ghcr-credentials"
         }
@@ -404,7 +405,8 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape" {
             labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = each.key })
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -520,7 +522,8 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape_openrent" {
             labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = "openrent-rent" })
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             image_pull_secrets {
               name = "ghcr-credentials"
             }

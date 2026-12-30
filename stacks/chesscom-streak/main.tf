@@ -29,18 +29,19 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace_v1" "chesscom_streak" {
   metadata {
     name = local.name
-    labels = {
+    labels = merge({
       name = local.name
       # Tier 4-aux: a tiny, off-path scheduled job.
       tier = local.tiers.aux
       # Admits this namespace through chrome-service's CDP NetworkPolicy
       # (chrome-service-ws-ingress) — without it the CDP dial is dropped.
       "chrome-service.viktorbarzin.me/client" = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -87,7 +88,8 @@ resource "kubernetes_cron_job_v1" "solve" {
             labels = local.labels
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
 
             image_pull_secrets {
               name = "ghcr-credentials"

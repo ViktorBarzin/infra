@@ -228,6 +228,7 @@ func TestRestartStatus_controllerState(t *testing.T) {
 		"budget":           "4",
 		"namespaces": `{"immich":{"group":"2-user-facing","releasedAt":"2026-12-23T21:58:10Z","readyAt":"2026-12-23T21:59:30Z","deadline":false},` +
 			`"tv":{"group":"2-user-facing","releasedAt":"2026-12-23T21:58:10Z","readyAt":"","deadline":true},` +
+			`"vault":{"group":"1-critical","releasedAt":"2026-12-23T21:20:00Z","readyAt":"","deadline":false},` +
 			`"echo":{"group":"3-nice-to-have","releasedAt":"","readyAt":"","deadline":false}}`,
 		"queue":     `[["echo"],["a","b"],["c"],["d"],["e"],["f"],["g"]]`,
 		"updatedAt": "2026-12-23T21:59:50Z",
@@ -241,7 +242,10 @@ func TestRestartStatus_controllerState(t *testing.T) {
 		"Cold-start controller: releasing",
 		"Cold start: 2026-12-23T21:50:00Z (10m0s ago)",
 		"Hold ends: 2026-12-23T23:20:00Z (in 1h20m)",
-		"Budget: 4 namespaces per 10 s",
+		"Budget: 4 namespaces starting at once",
+		// tv was released 1m50s ago and is not Ready; immich is Ready, and
+		// vault, released 40 min ago and not Ready, is past the 30 min.
+		"In flight: 1 released, not Ready, under 30 min",
 		"GROUP NAMESPACES RELEASED READY ON DEADLINE",
 		"2-user-facing 2 2 1 1",
 		"3-nice-to-have 1 0 0 0",

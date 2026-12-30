@@ -12,6 +12,11 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.user_facing
+}
+
 # Tatkova Gradina, a demo of a Bulgarian web shop (Forgejo
 # viktor/tatkovagradina, private; docs/architecture.md there). Storefront
 # pages are public: shoppers browse and order without signing in. Everything
@@ -53,7 +58,7 @@ module "app" {
   # (15:34-15:40 and 17:06-17:12 UTC, infra#353, #354). The namespace label
   # also covers the tunnel (domain.tf) and Listmonk (listmonk.tf).
   tier          = local.tiers.edge
-  restart_group = "2-user-facing"
+  restart_group = local.rg
 
   # PRIVATE ghcr package from the private repo: Kyverno copies
   # ghcr-credentials into the namespace (stacks/kyverno ghcr_private_namespaces).

@@ -5,13 +5,17 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "whisper" {
   metadata {
     name = "whisper"
-    labels = {
-      tier            = local.tiers.gpu
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.gpu
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -56,6 +60,7 @@ resource "kubernetes_deployment" "whisper" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -182,6 +187,7 @@ resource "kubernetes_deployment" "piper" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }

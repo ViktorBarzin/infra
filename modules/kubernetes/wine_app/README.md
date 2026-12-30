@@ -27,7 +27,7 @@ flowchart LR
 | CronJob `<name>-backup` | daily hardlinked rsync of the prefix to `/srv/nfs/<name>-backup`, 14 generations |
 | Ingresses | gate on `/`, noVNC paths to the pod, both `auth = "required"` with `allowed_groups` |
 
-The calling stack owns the namespace (tier label) and any network policy the
+The calling stack owns the namespace (tier and restart-group labels) and any network policy the
 app needs. The `wine-app` Deployment label scopes the `WineAppWakeFailed` and
 `WineAppStuckAwake` alerts (stacks/monitoring).
 
@@ -50,7 +50,9 @@ installer over the existing prefix on the next start.
    `ssh root@192.168.1.127 'mkdir -p /srv/nfs/<name>-backup'`
    (`docs/runbooks/nfs-prerequisites.md`).
 3. New stack: namespace with a tier that fits the memory (3-edge allows an
-   8Gi container, 4-aux caps at 4Gi), the module call, and
+   8Gi container, 4-aux caps at 4Gi) and its labels merged from
+   `local.rg.ns_labels`, the module call with `restart_group = local.rg`
+   (`local.rg = local.restart_groups.<entry>`, ADR-0066), and
    the app's `app/` directory. Start from the deleted `stacks/ivms` (`git show ec0ecbdd3:stacks/ivms/main.tf`).
 4. Apply, open the URL, and watch the first-start install in the pod log.
 

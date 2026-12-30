@@ -65,13 +65,14 @@ locals {
 # LABEL IS SET: one small Go binary at 256Mi sits far inside both ceilings, and
 # the container below carries explicit resources so the LimitRange defaults
 # never apply to it.
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "browser_bridge" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -224,6 +225,7 @@ resource "kubernetes_deployment" "browser_bridge" {
         labels = local.labels
       }
       spec {
+        priority_class_name = local.rg.class
         # PRIVATE ghcr image — the secret is cloned into this namespace by the
         # Kyverno sync-ghcr-credentials allowlist policy. The matching entry in
         # stacks/kyverno/modules/kyverno/ghcr-credentials.tf lands in the same

@@ -170,11 +170,15 @@ variable "kube_config_path" {
 
 provider "kubernetes" {
   config_path = var.kube_config_path
-  # The Cold-start controller and GoKubeDownscaler write these on namespaces
-  # and workloads after a Cold start (ADR-0058, ADR-0068). Without this, any
-  # apply during a Hold would remove the replica records and the apps would
-  # not come back, and every apply would strip the hub annotation. Heredocs
-  # keep backslashes, so the generated regex is ^cold-start\.viktorbarzin\.me/.
+  # GoKubeDownscaler writes downscaler/ on namespaces and workloads after a
+  # Cold start (ADR-0058, ADR-0068). Without it, any apply during a Hold
+  # would remove the replica records and the apps would not come back.
+  # The cold-start.viktorbarzin.me/ entry covers only the hub annotation,
+  # which the controller no longer writes. Remove it in the same landing as
+  # the authentik, dbaas and vault stacks that declare the annotation, not
+  # before: an apply of one of them from code without the declaration would
+  # strip the annotation, and nothing puts it back. Heredocs keep
+  # backslashes, so the generated regex is ^cold-start\.viktorbarzin\.me/.
   ignore_annotations = ["^downscaler/", "^cold-start\\.viktorbarzin\\.me/"]
 }
 %{endif~}
@@ -299,6 +303,24 @@ locals {
     edge    = "3-edge"
     aux     = "4-aux"
   }
+
+  # A namespace's restart group and the PriorityClass of its pods (ADR-0066,
+  # ADR-0068). A stack picks ONE entry per namespace and takes the namespace
+  # label, the hub annotation and the pods' class from it, so no stack writes a
+  # group or class string. Pod templates name their class so a pod created
+  # while Kyverno is down (every boot) still gets it.
+  _restart_groups = {
+    critical_hub = { group = "1-critical", class = "critical-hub", gpu_class = "critical-hub", hub = true }
+    critical     = { group = "1-critical", class = "critical", gpu_class = "critical-gpu", hub = false }
+    user_facing  = { group = "2-user-facing", class = "user-facing", gpu_class = "user-facing-gpu", hub = false }
+    nice_to_have = { group = "3-nice-to-have", class = "nice-to-have", gpu_class = "nice-to-have-gpu", hub = false }
+    # Woodpecker only: restarts with group 3, runs at the ci class.
+    ci = { group = "3-nice-to-have", class = "ci", gpu_class = "ci", hub = false }
+  }
+  restart_groups = { for k, v in local._restart_groups : k => merge(v, {
+    ns_labels      = { "restart-group" = v.group }
+    ns_annotations = v.hub ? { "cold-start.viktorbarzin.me/hub" = "true" } : {}
+  }) }
 }
 EOF
 }

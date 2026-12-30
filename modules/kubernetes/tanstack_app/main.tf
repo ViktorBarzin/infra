@@ -88,8 +88,8 @@ resource "kubernetes_namespace" "this" {
     labels = merge(var.namespace_labels, {
       tier              = var.tier
       "istio-injection" = "disabled"
-      "restart-group"   = var.restart_group
-    })
+    }, var.restart_group.ns_labels)
+    annotations = var.restart_group.ns_annotations
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label.
@@ -154,6 +154,10 @@ resource "kubernetes_deployment" "this" {
       }
 
       spec {
+        # Named here, not only by Kyverno, so a pod created while Kyverno is
+        # down (every cold start) still gets its class (ADR-0066).
+        priority_class_name = var.restart_group.class
+
         # null without var.service_account, so the pod keeps the default
         # service account and the provider default, as before.
         service_account_name            = one(kubernetes_service_account.this[*].metadata[0].name)

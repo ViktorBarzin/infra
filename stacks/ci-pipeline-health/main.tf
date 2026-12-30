@@ -41,13 +41,14 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "ci_pipeline_health" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
 }
 
@@ -139,7 +140,8 @@ resource "kubernetes_cron_job_v1" "sweep" {
             labels = local.labels
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             image_pull_secrets {
               name = "registry-credentials"
             }

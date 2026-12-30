@@ -14,14 +14,15 @@ locals {
   backend_image  = "docker.io/viktorbarzin/priority-pass-backend:${var.image_tag}"
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "priority-pass" {
   metadata {
     name = "priority-pass"
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -76,6 +77,7 @@ resource "kubernetes_deployment" "priority-pass" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }

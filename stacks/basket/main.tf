@@ -61,12 +61,18 @@ locals {
   bucket_env    = ["S3_ACCESS_KEY_ID", "S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_SECRET_ACCESS_KEY"]
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "basket"
-  display_name = "Basket"
-  tier         = local.tiers.aux
+  name          = "basket"
+  display_name  = "Basket"
+  tier          = local.tiers.aux
+  restart_group = local.rg
 
   # Built by GitHub Actions on the public mirror ViktorBarzin/basket and
   # pushed to a public ghcr package, so pulls are anonymous.

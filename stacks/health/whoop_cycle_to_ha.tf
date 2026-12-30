@@ -196,6 +196,7 @@ resource "kubernetes_cron_job_v1" "whoop_cycle_to_ha" {
             }
           }
           spec {
+            priority_class_name  = local.rg.class
             restart_policy       = "Never"
             service_account_name = kubernetes_service_account_v1.whoop_cycle_to_ha.metadata[0].name
 

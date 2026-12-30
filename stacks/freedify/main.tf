@@ -10,14 +10,18 @@ variable "tls_secret_name" {
   3. Add module here
 */
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "freedify" {
   metadata {
     name = "freedify"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -34,6 +38,7 @@ module "viktor" {
   tls_secret_name = var.tls_secret_name
   depends_on      = [kubernetes_namespace.freedify]
   tier            = local.tiers.aux
+  restart_group   = local.rg
   protected       = true
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
@@ -54,6 +59,7 @@ module "emo" {
   tls_secret_name = var.tls_secret_name
   depends_on      = [kubernetes_namespace.freedify]
   tier            = local.tiers.aux
+  restart_group   = local.rg
   protected       = true
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"

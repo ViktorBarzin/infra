@@ -4,14 +4,15 @@ variable "tls_secret_name" {
 }
 
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "echo" {
   metadata {
     name = "echo"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -42,6 +43,7 @@ resource "kubernetes_deployment" "echo" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "mendhak/http-https-echo:44"
           name  = "echo"
@@ -192,6 +194,7 @@ resource "kubernetes_deployment" "failover_canary" {
         annotations = { "checksum/config" = sha256(local.failover_canary_conf) }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name              = "nginx"
           image             = "nginx:1.31.11"

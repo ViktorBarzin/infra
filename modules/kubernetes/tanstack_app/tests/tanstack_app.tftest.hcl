@@ -47,6 +47,14 @@ variables {
   tls_secret_name  = "tls"
   admin_user_pks   = [7]
   kube_config_path = "/repo/config"
+  restart_group = {
+    group          = "3-nice-to-have"
+    class          = "nice-to-have"
+    gpu_class      = "nice-to-have-gpu"
+    hub            = false
+    ns_labels      = { "restart-group" = "3-nice-to-have" }
+    ns_annotations = {}
+  }
 }
 
 run "defaults" {
@@ -66,6 +74,14 @@ run "defaults" {
   assert {
     condition     = local.db_name == "demo_one"
     error_message = "db name"
+  }
+  assert {
+    condition     = kubernetes_deployment.this.spec[0].template[0].spec[0].priority_class_name == "nice-to-have"
+    error_message = "the pod template names its class, so a pod created while Kyverno is down still gets it"
+  }
+  assert {
+    condition     = kubernetes_namespace.this.metadata[0].labels["restart-group"] == "3-nice-to-have"
+    error_message = "restart-group label comes from restart_group"
   }
 }
 

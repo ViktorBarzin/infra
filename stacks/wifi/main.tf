@@ -127,6 +127,11 @@ locals {
   EOT
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
@@ -136,8 +141,9 @@ module "app" {
   # Serves /api/ on the old name for the routers. Not a public origin: the
   # routers send a bearer token, which passes the CSRF check on any host, and
   # browsers there are redirected (legacy_redirect) before they sign in.
-  extra_hosts = [local.legacy_host]
-  tier        = local.tiers.aux
+  extra_hosts   = [local.legacy_host]
+  tier          = local.tiers.aux
+  restart_group = local.rg
 
   image     = "ghcr.io/viktorbarzin/wifi"
   image_tag = var.image_tag
@@ -491,6 +497,7 @@ resource "kubernetes_deployment" "proxy" {
         labels = { app = "wifi-proxy" }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "nginx"
           image = "nginx:1.31.10"

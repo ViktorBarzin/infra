@@ -5,15 +5,16 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "osm-routing" {
   metadata {
     name = "osm-routing"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier                               = local.tiers.aux
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -109,6 +110,7 @@ resource "kubernetes_deployment" "osrm-foot" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "osrm-foot"
           image   = local.osrm_image
@@ -235,6 +237,7 @@ resource "kubernetes_deployment" "osrm-bicycle" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "osrm-bicycle"
           image   = local.osrm_image
@@ -366,6 +369,7 @@ resource "kubernetes_deployment" "otp" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "otp"
           image = local.otp_image
@@ -591,7 +595,8 @@ resource "kubernetes_cron_job_v1" "osrm_refresh" {
         template {
           metadata { labels = { app = "osrm-refresh" } }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             init_container {
               name    = "download"
               image   = local.osrm_download_image
@@ -902,6 +907,7 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
         template {
           metadata { labels = { app = "otp-refresh" } }
           spec {
+            priority_class_name  = local.rg.class
             restart_policy       = "Never"
             service_account_name = kubernetes_service_account.otp_refresh.metadata[0].name
             # Only the restart container talks to the API. The init containers

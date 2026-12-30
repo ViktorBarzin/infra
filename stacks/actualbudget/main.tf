@@ -42,14 +42,15 @@ resource "kubernetes_manifest" "external_secret" {
   3. Add module here
 */
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "actualbudget" {
   metadata {
     name = "actualbudget"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -94,6 +95,7 @@ module "viktor" {
   nfs_server       = var.nfs_server
   depends_on       = [kubernetes_namespace.actualbudget]
   tier             = local.tiers.edge
+  restart_group    = local.rg
   enable_http_api  = true
   enable_bank_sync = true
   storage_size     = "4Gi"
@@ -117,6 +119,7 @@ module "anca" {
   nfs_server       = var.nfs_server
   depends_on       = [kubernetes_namespace.actualbudget]
   tier             = local.tiers.edge
+  restart_group    = local.rg
   enable_http_api  = true
   enable_bank_sync = true
   # Her 7 Monzo pots. GoCardless returns the Monzo main account's
@@ -154,6 +157,7 @@ module "emo" {
   nfs_server           = var.nfs_server
   depends_on           = [kubernetes_namespace.actualbudget]
   tier                 = local.tiers.edge
+  restart_group        = local.rg
   enabled              = false
   enable_http_api      = false
   enable_bank_sync     = false

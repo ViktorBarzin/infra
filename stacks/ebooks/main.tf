@@ -88,13 +88,14 @@ variable "book_search_proxy_url" {
   description = "Outbound HTTP proxy for book-search (cluster VPN egress, UK exit). Empty string = no proxy, traffic egresses from the home IP as before."
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "ebooks" {
   metadata {
     name = "ebooks"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -375,6 +376,7 @@ resource "kubernetes_deployment" "calibre-web-automated" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Calibre-Web keeps its SMTP password Fernet-encrypted in
         # /config/app.db, decryptable only with /config/.key. When the two
         # disagree it does not surface an error: config_sql.py catches
@@ -460,7 +462,8 @@ resource "kubernetes_deployment" "calibre-web-automated" {
           # cwa-init runs `chown -R /app/calibre-web-automated` on every start,
           # which copies the whole app directory up through overlayfs. On a
           # busy node that took over 130s on 2026-10-19 and the probe killed
-          # it six times in a row, so the window is 10 minutes.
+          # it six times in a row. After a cold start on 2026-12-26 the
+          # 10-minute window killed it at 605 s, so the window is 15 minutes.
           startup_probe {
             http_get {
               path = "/"
@@ -469,7 +472,7 @@ resource "kubernetes_deployment" "calibre-web-automated" {
             initial_delay_seconds = 10
             timeout_seconds       = 5
             period_seconds        = 5
-            failure_threshold     = 120
+            failure_threshold     = 180
           }
           liveness_probe {
             http_get {
@@ -608,12 +611,24 @@ resource "kubernetes_deployment" "audiobookshelf" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "ghcr.io/advplyr/audiobookshelf:2.39.0"
           name  = "audiobookshelf"
 
           port {
             container_port = 80
+          }
+          # A cold start (2026-12-26) took over 140 s and the liveness probe
+          # killed it twice; this gives it 10 minutes.
+          startup_probe {
+            http_get {
+              path = "/healthcheck"
+              port = 80
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -785,6 +800,7 @@ resource "kubernetes_deployment" "book_search" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "viktorbarzin/book-search:latest"
           name  = "book-search"
@@ -974,6 +990,16 @@ resource "kubernetes_deployment" "book_search" {
             limits = {
               memory = "512Mi"
             }
+          }
+          # A cold start (2026-12-26) took over 80 s and the liveness probe
+          # killed it; this gives it 10 minutes.
+          startup_probe {
+            http_get {
+              path = "/health"
+              port = 8000
+            }
+            period_seconds    = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -1202,6 +1228,7 @@ resource "kubernetes_deployment" "goodreads_sync" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image   = "viktorbarzin/book-search:latest"
           name    = "goodreads-sync"

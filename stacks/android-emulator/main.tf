@@ -9,14 +9,15 @@
 # - renders on the T4 (EMULATOR_GPU=host, headless; scrcpy feeds the noVNC
 #   view while a viewer is connected), 800 MiB VRAM seat
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "android-emulator" {
   metadata {
     name = "android-emulator"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
@@ -89,6 +90,7 @@ resource "kubernetes_deployment" "android-emulator" {
         labels = { app = "android-emulator" }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         # The nvidia.com/gpu request below already limits scheduling to the
         # one GPU node; the toleration lets it past that node's taint.
         toleration {

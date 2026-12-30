@@ -36,14 +36,15 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.novelapp]
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "novelapp" {
   metadata {
     name = "novelapp"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -120,6 +121,7 @@ resource "kubernetes_deployment" "novelapp" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         volume {
           name = "data"
           persistent_volume_claim {

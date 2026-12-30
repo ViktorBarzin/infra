@@ -5,14 +5,18 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "send" {
   metadata {
     name = "send"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -86,6 +90,7 @@ resource "kubernetes_deployment" "send" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "registry.gitlab.com/timvisee/send:v3.5.2"
           name  = "send"

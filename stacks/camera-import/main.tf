@@ -26,14 +26,15 @@ locals {
   data_dir = "/srv/data"
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "this" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -146,6 +147,7 @@ resource "kubernetes_deployment" "this" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user     = 1000
           run_as_group    = 1000

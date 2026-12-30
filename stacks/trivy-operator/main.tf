@@ -20,15 +20,19 @@
 #   - PolicyException trivy-node-collector-hostpid (hostPID for the
 #     node-collector only)
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "trivy_system" {
   metadata {
     name = "trivy-system"
-    labels = {
+    labels = merge({
       # Aux tier: the aux ResourceQuota (2 CPU / 3Gi
       # requests, 20 pods), which fits the operator, server and 3 scan jobs.
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -139,6 +143,8 @@ resource "helm_release" "trivy_operator" {
       # Skipping them by label keeps the woodpecker server and agent
       # StatefulSets scanned. 199 step pods got scan Jobs in 12h on 2026-10-10.
       skipResourceByLabels = "woodpecker-ci.org/step,woodpecker-ci.org/task-uuid"
+      # Scan and node-collector Job pods the operator creates.
+      scanJobPodPriorityClassName = local.rg.class
     }
 
     service = {
@@ -291,8 +297,8 @@ resource "helm_release" "trivy_operator" {
       # own after a restart, and a PVC would add a Proxmox LUN or pin the pod
       # to one node for data that needs no backup.
       storageClassEnabled = false
-      # Empty: Kyverno sets the class from the namespace's restart group.
-      priorityClassName = ""
+      # trivy-server StatefulSet: the class of the namespace's restart group.
+      priorityClassName = local.rg.class
       server = {
         resources = {
           requests = { cpu = "100m", memory = "512Mi" }
@@ -355,5 +361,8 @@ resource "helm_release" "trivy_operator" {
       requests = { cpu = "50m", memory = "768Mi" }
       limits   = { memory = "2Gi" }
     }
+
+    # Operator Deployment.
+    priorityClassName = local.rg.class
   })]
 }

@@ -2,13 +2,17 @@ variable "method" {
   default = "chacha20-ietf-poly1305"
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "shadowsocks" {
   metadata {
     name = "shadowsocks"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
     # TLS termination seems iffy - I get pfsense MiTM-ing
     # labels = {
     #   "istio-injection" : "enabled"
@@ -76,6 +80,7 @@ resource "kubernetes_deployment" "shadowsocks" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name              = "shadowsocks"
           image             = "shadowsocks/shadowsocks-libev:v3.3.5"

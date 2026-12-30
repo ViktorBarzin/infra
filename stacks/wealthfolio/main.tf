@@ -5,14 +5,18 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "wealthfolio" {
   metadata {
     name = "wealthfolio"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -147,6 +151,7 @@ resource "kubernetes_deployment" "wealthfolio" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Since 3.3.x upstream ships the image with USER 1000:1000 (3.2.1 ran
         # as root), but the PVC data predates that and is root-owned. fsGroup
         # makes kubelet chgrp the volume to 1000 with group-rw at mount, so
@@ -769,7 +774,8 @@ resource "kubernetes_cron_job_v1" "wealthfolio_sync" {
         template {
           metadata {}
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             # Co-locate with the main wealthfolio app pod: both mount the same
             # RWO `wealthfolio-data-encrypted` volume (the shared wealthfolio.db
             # SQLite). An RWO volume attaches to only ONE node, so without this

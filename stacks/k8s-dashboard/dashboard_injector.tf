@@ -148,6 +148,7 @@ resource "kubernetes_deployment" "dashboard_injector" {
         annotations = { "conf/sha" = nonsensitive(sha256(local.injector_nginx_conf)) }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "nginx"
           image = "nginxinc/nginx-unprivileged:1.31.7-alpine"

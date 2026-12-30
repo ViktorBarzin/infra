@@ -20,14 +20,18 @@ variable "client_certificate_secret_name" {
 #     "--token-ttl=0"
 #   ])
 # }
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "k8s-dashboard" {
   metadata {
     name = "kubernetes-dashboard"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.cluster
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.cluster
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -48,6 +52,11 @@ resource "helm_release" "kubernetes-dashboard" {
   version = "7.14.0"
 
   # values = [templatefile("${path.module}/chart_values.tpl", { postgresql_password = var.postgresql_password })]
+  # app.* covers the api, auth, web and metrics-scraper Deployments; kong is the subchart.
+  values = [yamlencode({
+    app  = { priorityClassName = local.rg.class }
+    kong = { priorityClassName = local.rg.class }
+  })]
 }
 
 # # locals {

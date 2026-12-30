@@ -141,8 +141,13 @@ groups:
       - alert: NetsecFlowsStale
         # OPNsense exports ~100 flows/s, so 30 minutes with no row written to
         # netsec.flows means goflow2, its sidecar or the sink is stuck.
+        # for: 10m, not 5m: the sink flushes on a 300 s batch timer and pods
+        # are scraped every 2 m, so after a Prometheus restart (WAL on tmpfs,
+        # so the 30 m history is gone) increase() reads flat for up to ~7 m
+        # while rows still land. 2026-12-30 06:27 restart fired DnsStale
+        # with dns_ch sending ~3,300 rows per 30 m.
         expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="flows_ch"}[30m])) or on() vector(0)) == 0
-        for: 5m
+        for: 10m
         labels:
           severity: warning
           lane: security
@@ -246,8 +251,13 @@ groups:
         # and 20, so 30 minutes with no row written to netsec.eve means
         # Suricata, syslog-ng's tail on OPNsense (netsec-eve.conf) or the sink
         # is stuck (docs/runbooks/network-ids.md).
+        # for: 10m, not 5m: the sink flushes on a 300 s batch timer and pods
+        # are scraped every 2 m, so after a Prometheus restart (WAL on tmpfs,
+        # so the 30 m history is gone) increase() reads flat for up to ~7 m
+        # while rows still land. 2026-12-30 06:27 restart fired DnsStale
+        # with dns_ch sending ~3,300 rows per 30 m.
         expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="eve_ch"}[30m])) or on() vector(0)) == 0
-        for: 5m
+        for: 10m
         labels:
           severity: warning
           lane: security
@@ -258,8 +268,13 @@ groups:
         # wide, a share of them outside cluster.local), so 30 minutes with no
         # row in netsec.dns_queries means node-local-dns lost its log line
         # (stacks/nodelocal-dns), the Alloy route or the sink is stuck.
+        # for: 10m, not 5m: the sink flushes on a 300 s batch timer and pods
+        # are scraped every 2 m, so after a Prometheus restart (WAL on tmpfs,
+        # so the 30 m history is gone) increase() reads flat for up to ~7 m
+        # while rows still land. 2026-12-30 06:27 restart fired DnsStale
+        # with dns_ch sending ~3,300 rows per 30 m.
         expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="dns_ch"}[30m])) or on() vector(0)) == 0
-        for: 5m
+        for: 10m
         labels:
           severity: warning
           lane: security
@@ -270,8 +285,13 @@ groups:
         # minutes with no row in netsec.tetragon means Tetragon, its
         # export-stdout sidecar, the Alloy route or the sink is stuck
         # (stacks/tetragon, docs/runbooks/network-ids.md "Tetragon").
+        # for: 10m, not 5m: the sink flushes on a 300 s batch timer and pods
+        # are scraped every 2 m, so after a Prometheus restart (WAL on tmpfs,
+        # so the 30 m history is gone) increase() reads flat for up to ~7 m
+        # while rows still land. 2026-12-30 06:27 restart fired DnsStale
+        # with dns_ch sending ~3,300 rows per 30 m.
         expr: (sum(increase(vector_component_sent_events_total{namespace="netsec", component_id="tetragon_ch"}[30m])) or on() vector(0)) == 0
-        for: 5m
+        for: 10m
         labels:
           severity: warning
           lane: security
