@@ -25,28 +25,47 @@ groups:
   # Replayed over the 180 days on record, the gate drops only those
   # stale-step hours (16 -> 11 six-hourly points on /srv/nfs, the 5 after
   # its 7d slope turned positive; sas unchanged so far).
+  # Both windows also need the target's free space now to sit within 5
+  # points of its size above the fitted line's value now (thin pools: 5
+  # points of free percent; filesystems: 5% of the filesystem size). A
+  # least-squares line cannot see a step: once space is freed in bulk the
+  # line keeps the old fill for the whole window. sas/data went 85% -> 58%
+  # used overnight on 12-29/30 (discard reached its volumes) and stayed
+  # there, yet its 7d line still read 1.7 days to full and its 28d line 25
+  # days. Free space was then 30.8 (7d) and 7.5 (28d) points above the
+  # lines. A fill that keeps going tracks its line: replayed six-hourly over
+  # the 180 days on record, every firing point of the real fills (sas 12-06..08
+  # and 12-27..29, /srv/nfs Oct/Nov/Dec, /mnt/backup Nov) sat between -22
+  # and +3.3 points, while the gate dropped /mnt/backup on 11-22 after a
+  # prune (+35) and one borderline pve point (+5.2, inside keep_firing_for).
   - name: Storage forecast
     interval: 15m
     rules:
       - alert: StorageForecastFull
         expr: |
           label_replace(
-            predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d], 0)
-              / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) / 86400 > 0 < 30,
+            (predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d], 0)
+              / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) / 86400 > 0 < 30)
+              and lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"} - predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d], 0) < 5,
             "trend", "7-day", "", "")
           or label_replace(
-            predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0)
+            (predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0)
               / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d]) / 86400 > 0 < 30
-              and deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) < 0,
+              and deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) < 0)
+              and lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"} - predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0) < 5,
             "trend", "28-day", "", "")
           or label_replace(
-            predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
-              / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) / 86400 > 0 < 30,
+            (predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
+              / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) / 86400 > 0 < 30)
+              and node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"} - predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
+                < 0.05 * node_filesystem_size_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"},
             "trend", "7-day", "", "")
           or label_replace(
-            predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
+            (predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
               / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d]) / 86400 > 0 < 30
-              and deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) < 0,
+              and deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) < 0)
+              and node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"} - predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
+                < 0.05 * node_filesystem_size_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"},
             "trend", "28-day", "", "")
         for: 1h
         keep_firing_for: 1d

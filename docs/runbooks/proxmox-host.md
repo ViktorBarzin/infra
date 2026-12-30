@@ -303,7 +303,12 @@ line is after the prune as well.
    Repeat with `[28d]`. The 28-day instance fires only while the 7-day
    slope is also falling, so a fill that has stopped (a library that grew
    to its cap, a one-off backup) drops out once a week of flat data is in
-   the window, instead of after 4 weeks.
+   the window, instead of after 4 weeks. Both instances also stop firing
+   when free space now is more than 5 points of the target's size above
+   the line's value now: bulk-freed space (a prune, discard reaching a
+   pool) breaks the trend, and the line would otherwise keep reporting
+   the old fill for the whole window. Check it with
+   `lvm_snapshot_thinpool_free_pct - predict_linear(lvm_snapshot_thinpool_free_pct[7d], 0)`.
 2. Find what grew. Prefer an app's own size metric (for example
    `tv_recorder_stored_bytes`, `backup_output_bytes`). For a thin pool,
    `lvs -o lv_name,lv_size,data_percent <vg>` on the host. For a
