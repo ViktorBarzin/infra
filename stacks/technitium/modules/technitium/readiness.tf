@@ -39,11 +39,23 @@ resource "null_resource" "technitium_readiness_gate" {
   # zone-count alerts of technitium-zone-sync on 2026-12-28) and
   # DNSQueryRateDropped (pods actually answering, for=10m). The gate's unique value is failing an APPLY
   # that breaks DNS, and an apply that changes nothing cannot break it.
+  #
+  # The deployments trigger through replace_triggered_by, which acts on the
+  # planned change, not through a hash of the container in `triggers`. The
+  # hash broke the apply on 2026-12-30: a new startup_probe left
+  # initial_delay_seconds unset, the provider filled in 0 only during the
+  # apply, so the hash differed from the plan and OpenTofu stopped with
+  # "Provider produced inconsistent final plan".
   triggers = {
-    primary_digest   = sha256(jsonencode(kubernetes_deployment.technitium.spec[0].template[0].spec[0].container[0]))
-    secondary_digest = sha256(jsonencode(kubernetes_deployment.technitium_secondary.spec[0].template[0].spec[0].container[0]))
-    tertiary_digest  = sha256(jsonencode(kubernetes_deployment.technitium_tertiary.spec[0].template[0].spec[0].container[0]))
-    corefile         = sha256(kubernetes_config_map.coredns.data["Corefile"])
+    corefile = sha256(kubernetes_config_map.coredns.data["Corefile"])
+  }
+
+  lifecycle {
+    replace_triggered_by = [
+      kubernetes_deployment.technitium.spec[0].template[0].spec[0].container[0],
+      kubernetes_deployment.technitium_secondary.spec[0].template[0].spec[0].container[0],
+      kubernetes_deployment.technitium_tertiary.spec[0].template[0].spec[0].container[0],
+    ]
   }
 
   provisioner "local-exec" {
