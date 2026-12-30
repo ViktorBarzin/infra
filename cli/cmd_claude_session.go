@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -28,11 +27,11 @@ import (
 // somewhere else.
 var tmuxPersistDir = "/var/lib/tmux-persist"
 
-var sessionIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var sessionIDRe = lazyRegexp(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // looksLikeSessionID distinguishes a uuid from a human session name, so the
 // caller can pass either.
-func looksLikeSessionID(s string) bool { return sessionIDRe.MatchString(s) }
+func looksLikeSessionID(s string) bool { return sessionIDRe().MatchString(s) }
 
 // resolveSessionName maps a tmux session NAME to a session id. Claude's
 // transcripts know nothing about names — the mapping lives in tmux-persist's

@@ -234,8 +234,16 @@ so adding the *next* verb is evidence-driven, not shaped by one person's habits.
 
 Every dispatched verb emits one fire-and-forget Loki line: `{job, user, verb}`
 labels + `exit=N ver=X` — **only the verb path and exit code, never args, paths,
-flags, or secrets.** It's best-effort (tight timeout, errors swallowed, never
-affects the command) and opt-out via `HOMELAB_TELEMETRY=0`. Because the sink is
+flags, or secrets.** It's best-effort (800 ms timeout, errors swallowed, never
+affects the command) and opt-out via `HOMELAB_TELEMETRY=0`. The command does
+not wait for the push: it starts a detached copy of itself (`homelab
+__usage-push`, a hidden internal form that is not a verb, not in the manifest
+and not recorded) in its own session with stdio on `/dev/null`, and exits. The
+pusher ignores SIGTERM, SIGINT and SIGHUP, so a systemd oneshot unit or a
+closed terminal still gets the record, and lives at most 800 ms. In a
+Kubernetes pod (`KUBERNETES_SERVICE_HOST` set), and whenever the copy cannot
+start, the push runs inline as before, because a pod's PID 1 may not reap the
+orphan and the container may exit first. Because the sink is
 the shared Loki, aggregate usage is queryable **without reading anyone's home** —
 the privacy-preserving answer to "what does the team use."
 
