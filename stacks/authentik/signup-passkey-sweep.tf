@@ -22,9 +22,10 @@
 #
 # Since 2026-12-30 a Loop task (ADR-0069, docs/agents/loops.md) in the `loop`
 # container of each goauthentik-worker pod, hourly at :17; a CronJob before.
-# Both worker replicas run it at the same minute, so the sweep takes a
+# Both worker replicas run it at the same minute. The sweep takes a
 # transaction-scoped advisory lock (it works through PgBouncer's transaction
-# pool) and the pod that does not get it skips the run.
+# pool), so two sweeps never overlap: a pod that finds the lock held skips,
+# and a sweep that starts after the other committed finds nothing left.
 
 resource "kubernetes_config_map" "signup_passkey_sweep" {
   metadata {
