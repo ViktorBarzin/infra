@@ -102,7 +102,7 @@ Capture also writes `~/.claude/mcp-captured.json`, a SHA-256 of each secret-bear
 |---|---|---|
 | `default` | backup CronJob, schema changes | admin |
 | `ingest` | devvm timer | `INSERT` on `claude.lines_in`, `claude.files`, `claude.home_files`, `claude.home_lines`, `claude.pi_lines` and `claude.codex_lines` |
-| `reader` | `homelab claude-sessions sql/schema/restore` | `SELECT` on `claude.*` and `dictGet` on `claude.images_dict` (the view `lines` needs it), `readonly=2`, 120 s, 2 GB memory, 100,000 rows |
+| `reader` | `homelab claude-sessions sql/schema/restore` | `SELECT` on `claude.*` and `dictGet` on `claude.images_dict` (the view `lines` needs it), `readonly=2`, 120 s, 2 GB memory, 100,000 rows. `homelab` sends `max_execution_time=27` with every reader query (and `netsec sql`), because Traefik answers 504 after 30 s and leaves the query running; a query stopped that way gets an error that says how to narrow it |
 | `images_dict` | the dictionary `claude.images_dict` inside the view `claude.lines` | `SELECT` on `claude.images` only, readonly. No password, so accepted only from `::1` and `127.0.0.1`: a password would be written into `schema.sql` and every backup, because the dictionary's DDL holds it |
 | `netsec_writer` | `stacks/netsec` Vector | `INSERT` on `netsec.*`, hourly quota |
 | `netsec_reader` | `homelab netsec sql/schema` (Viktor only) | `SELECT` on `netsec.*`, same limits as `reader` |
