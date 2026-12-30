@@ -9,8 +9,8 @@ not the host.
 ## How it works
 
 ```
-devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC (192.168.1.4)
-  pre-flight, baseline              power watchdog, DSM task every 5 min
+devvm (agent)                       rpi-sofia (192.168.1.10)              iDRAC (192.168.1.4)
+  pre-flight, baseline              power watchdog, timer every 5 min
   quiet mode on
   GracefulShutdown POST ───────────────────────────────────────────────> ACPI power button
   (devvm stops after the cluster)    sees PowerState Off: "power Off",
@@ -31,12 +31,12 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   the guests in one group in parallel (up to 8). The worst case is
   120 + 60 + 180 + 180 + 120 + 60 s = 12 min. The devvm has its own group
   and stops after the cluster.
-- **Power-on**: the NAS power watchdog runs every 5 min. When the host is
+- **Power-on**: the power watchdog on rpi-sofia runs every 5 min. When the host is
   Off, its UPS gate passes on stable mains and charge, and it sends
   Redfish `On`, so the host is back on within one run interval of the
   10 min mains dwell.
 - **Boot report and heals**: the same run is the **boot watchdog**
-  (spec 008, "The NAS watchdog" below). It opens a boot window at power
+  (spec 008, "The power watchdog" below). It opens a boot window at power
   On and posts each milestone in one #alerts thread per boot. Inside the
   window it heals, once each: a host whose `:8006` stays silent 15 min,
   a boot VM still stopped 10 min after Proxmox came up, a hung VM, a node
@@ -66,17 +66,17 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 |---|---|
 | Agent on the devvm | Pre-flight, baseline, quiet mode, sends the shutdown. When the devvm is back, watches `homelab restart status` and runs the done checks |
 | Cold-start controller (in the cluster, on k8s-master) | Holds the apps of groups 2 and 3 after the boot and releases them |
-| NAS power watchdog (DSM task, every 5 min) | Power-on, the boot's #alerts thread, one heal per problem inside the boot window, a Forgejo issue for each heal and each "needs a human" |
+| Power watchdog (rpi-sofia, systemd timer, every 5 min) | Power-on, the boot's #alerts thread, one heal per problem inside the boot window, a Forgejo issue for each heal and each "needs a human" |
 | Viktor | Watches the thread and, on site, the iDRAC virtual console. Acts on "needs a human" and on a host still On 15 min after the shutdown. Nothing forces the power off |
 
 ## Hardware work: the host stays off
 
 For cleaning or other work inside the box, nothing may power the host on
-until the work is done. The DSM task runs the watchdog every 5 min, and it
+until the work is done. The watchdog runs every 5 min on rpi-sofia, and it
 powers an Off host on after the 10 min mains dwell. So:
 
 - Before the shutdown, hold power-on:
-  `ssh Administrator@nas 'touch ~/server-power-cycle/powercheck.disable'`.
+  `ssh pi@192.168.1.10 sudo touch /var/lib/powercheck/powercheck.disable`.
   The watchdog then logs its decisions as `[DRY-RUN]` and acts on nothing.
   The boot watchdog pauses too: when the host comes back On, its window
   opens and posts only "would" lines, and it files no issue, until the
@@ -92,13 +92,13 @@ powers an Off host on after the 10 min mains dwell. So:
 - In the done checks, remove `powercheck.disable`. Until then the watchdog
   cannot shut the host down on a power cut, and the boot watchdog heals
   nothing.
-- If the NAS is powered off for the work too, there is no watchdog and no
+- If rpi-sofia is powered off for the work too, there is no watchdog and no
   report: no Slack thread and no power-on. Read the timings from the
   iDRAC lifecycle log instead
   (`SSHPASS="$P" sshpass -e ssh root@192.168.1.4 racadm lclog view -n 80`).
   After the cords go back in, the iDRAC clock runs on UTC until its NTP
   sync, then on EET, so the log mixes the two. Remove `powercheck.disable`
-  in the done checks when the NAS is back.
+  in the done checks when the Pi is back.
 
 ## 1. Pre-flight (agent)
 
@@ -142,11 +142,11 @@ powers an Off host on after the 10 min mains dwell. So:
    - A guest that is running but has `onboot: 0` (for example the
      ha-fleet test box, VM 310) does not come back by itself. Note it
      for the done checks.
-6. Check that the NAS watchdog runs and is not paused. The newest log
-   line is under 5 min old and says `boot: watching`, and
+6. Check that the power watchdog runs and is not paused. The newest
+   `boot:` line is under 5 min old and says `boot: watching`, and
    `powercheck.disable` is absent unless this is hardware work:
    ```sh
-   ssh Administrator@nas 'cd ~/server-power-cycle; grep "boot:" logs/powercheck-armv8.INFO | tail -1; ls powercheck.disable 2>/dev/null'
+   ssh pi@192.168.1.10 'journalctl -u powercheck --since -10min | grep "boot:" | tail -1; ls /var/lib/powercheck/powercheck.disable 2>/dev/null'
    ```
 7. Check the restart groups and the controller. They change nothing:
    ```sh
@@ -362,14 +362,14 @@ Then lift quiet mode and clean up. `homelab restart quiet status` prints
 ```sh
 homelab restart quiet off
 homelab restart quiet status
-ssh Administrator@nas 'rm -f ~/server-power-cycle/powercheck.disable'
+ssh pi@192.168.1.10 sudo rm -f /var/lib/powercheck/powercheck.disable
 presence release host:proxmox-1
 ```
 
 ## 7. Record the timings
 
 The timeline is the boot's #alerts thread; each post carries its time.
-The NAS keeps the runs' logs in `~/server-power-cycle/logs/` for 7 days.
+The watchdog's run logs are in Loki, `{job="systemd-journal", host="rpi-sofia", unit="powercheck.service"}`, for 26 weeks.
 Add one row to the table below. The restart time runs from the shutdown
 POST to the last done check.
 
@@ -445,59 +445,66 @@ took 7 min 46 s and the start 1.5 min; the API server answered 5 min after
 the master started, group 1 was healthy after 29 min, and every app was
 back after 76 min.
 
-## The NAS watchdog
+## The power watchdog
 
-The power watchdog (`scripts/server_safe_poweroff`, spec 008) runs on the
-Synology NAS from the DSM task "Check server power state", every 5 min.
+The power watchdog (`scripts/server_safe_poweroff`, spec 008) runs on
+rpi-sofia, which is on the same UPS, from `powercheck.timer` every 5 min.
 Each run does the power logic first (UPS shutdown and power-on), then the
 boot watchdog, and takes at most one action. Design:
 `docs/architecture/backup-dr.md`, "Power watchdog".
 
-| What | Where, in `~/server-power-cycle/` on the NAS unless named |
+| What | Where, on rpi-sofia |
 |---|---|
-| Binary and the task's script | `powercheck-armv8`, `synology_main.sh` |
-| State | `powercheck-state.json`; `boot` holds the window, the report and the Slack outbox. Each run reads and writes the RAM copy in `/tmp/powercheck/`; the disk copy changes only when something beyond the lifecycle-log mark's refresh changes, so routine runs leave the NAS disks asleep. A hand edit of the disk copy wins, because it is newer |
-| Issue queue | `boot-issues.json`, kept the same way |
-| Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
-| Logs | `/tmp/powercheck/logs/<run>/powercheck-armv8.INFO` (RAM, kept 1 day, lost on a NAS reboot); each run logs one `boot:` line. A run that warned or changed the disk copy of the state also copies its log into DSM's Log Center |
-| Metrics and alerts | Pushgateway job `powercheck`: `nas_disk_spun_down` (the NAS disks' sleep state, `NASDisksRarelySleep`), `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
+| Program and units | `/usr/local/bin/powercheck-armv7`; `powercheck.service` (oneshot, user `powercheck`) and `powercheck.timer` |
+| State | `/var/lib/powercheck/powercheck-state.json`; `boot` holds the window, the report and the Slack outbox. Each run reads and writes the RAM copy in `/run/powercheck/`; the SD card copy changes only when something beyond the lifecycle-log mark's refresh changes. A hand edit of the disk copy wins, because it is newer |
+| Issue queue | `/var/lib/powercheck/boot-issues.json`, kept the same way |
+| Pause file | `/var/lib/powercheck/powercheck.disable` |
+| Credentials | `/etc/powercheck/powercheck.env` (iDRAC, Slack, Forgejo, paths; mode 640), `boot-watchdog.key` (mode 600), `known_hosts` |
+| Logs | the journal, `journalctl -u powercheck` (RAM on this Pi), also in Loki as `{job="systemd-journal", host="rpi-sofia", unit="powercheck.service"}`; each run logs one `boot:` line |
+| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
 | Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
 
-- **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm
-  with a Vault token. It runs the tests, builds, writes the credentials
-  from Vault, pins the host's ed25519 key and checks the key with
-  `boot-id`. The host side is
+- **Deploy**: `playbooks/rpi-sofia-watchdog.yml` from the devvm with a
+  Vault token, `--check --diff` first. It runs the tests, builds the
+  program for linux/arm v7, writes the credentials from Vault, pins the
+  host's ed25519 key and enables the timer. The host side, which accepts
+  the key only from the Pi's two addresses, is
   `ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml --tags boot-watchdog`.
-- **Schedule**: DSM keeps it, not the repo. It is every 5 min since
-  2026-12-26; before that it was every 10. On the NAS,
-  `grep "repeat min" /usr/syno/etc/synoschedule.d/root/1.task` prints
-  `repeat min=5`, and in Prometheus
-  `changes(powercheck_last_run_timestamp_seconds[1h])` is 12. Change it in
-  DSM, Control Panel, Task Scheduler, or with the DSM API
-  `SYNO.Core.TaskScheduler` method `set`, signed in as Administrator with
-  the one-time code from the Vaultwarden item `nas.viktorbarzin.me`.
+  The UPS's SNMP card (ups.viktorbarzin.lan, 192.168.1.5) must answer the
+  Pi: a run that cannot read the UPS logs `read UPS SNMP: ... request
+  timeout` and `PowercheckUnhealthy` fires.
+- **Schedule**: `OnCalendar=*:0/5` in `powercheck.timer`. A run that is
+  still going when the timer fires is not started twice. In Prometheus
+  `changes(powercheck_last_run_timestamp_seconds[1h])` is 12.
+- **Why the Pi**: until 2026-12-30 it ran as DSM Task Scheduler task 1 on
+  the NAS. Task Scheduler writes run logs and its status database to the
+  NAS disks on every run, so the disks never reached their 30 min
+  hibernation timer (`docs/runbooks/synology-storage.md`, "Disk
+  hibernation").
 - **Pauses**: `powercheck.disable` makes the whole run a dry run. An open
   maintenance window pauses only the boot watchdog. A planned restart
   pauses nothing.
 
 ### Drills
 
-Run one at a time, by hand on the NAS, with the boot's thread open in
+Run one at a time, by hand on the Pi, with the boot's thread open in
 #alerts. Each heal files a `[drill]` issue with no `broken` label and
 closes it. No drill power-cycles the host: the code skips the host heal in
 a drill window, and only `-dryRun` reports it. A drill does not open while
-a real boot window is open.
+a real boot window is open. A drill and the timer's run share the lock in
+`/run/powercheck`, so they never act at the same time.
 
 ```sh
-ssh Administrator@nas
-cd ~/server-power-cycle && set -a && . ./powercheck.env && . ./boot-watchdog.env && set +a
+ssh pi@192.168.1.10
+sudo -u powercheck bash
+set -a && . /etc/powercheck/powercheck.env && set +a && cd /var/lib/powercheck
 ```
 
 | Drill | Steps | Pass |
 |---|---|---|
-| VM start | `qm shutdown 301` on the host, then `./powercheck-armv8 -drill -drillAge 11m -logtostderr` | VM 301 runs; the thread says "drill: heal: start VM 301 winsrv" |
-| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed by the next scheduled run (a VM must look hung on two runs in a row), and its node is Ready within 10 min |
-| Host, dry | `cp powercheck-state.json drill-state.json`, then `PVE_URL=https://192.168.1.127:1/ ./powercheck-armv8 -drill -drillAge 16m -dryRun -stateFile drill-state.json -pushgateway= -logtostderr`, then `rm drill-state.json` | the log and the thread say "would ForceRestart"; the iDRAC lifecycle log has no new `RAC0701` or `RAC0702` |
+| VM start | `qm shutdown 301` on the host, then `powercheck-armv7 -drill -drillAge 11m -logtostderr` | VM 301 runs; the thread says "drill: heal: start VM 301 winsrv" |
+| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `powercheck-armv7 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed by the next scheduled run (a VM must look hung on two runs in a row), and its node is Ready within 10 min |
+| Host, dry | `cp /run/powercheck/powercheck-state.json drill-state.json`, then `PVE_URL=https://192.168.1.127:1/ powercheck-armv7 -drill -drillAge 16m -dryRun -stateFile drill-state.json -pushgateway= -logtostderr`, then `rm drill-state.json /run/powercheck/drill-state.json*` | the log and the thread say "would ForceRestart"; the iDRAC lifecycle log has no new `RAC0701` or `RAC0702` |
 
 `-drillAge` backdates the window, so a drill does not wait out the
 spec's waits. The VM drills use the live state: their window stays open,

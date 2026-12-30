@@ -1,9 +1,8 @@
 groups:
   # The Synology NAS's two disks (DS218, 192.168.1.13). The nightly backup copy
   # (scripts/offsite-sync-backup.sh) pushes each disk's SMART counters from
-  # DSM's daily disk report, job offsite-backup-sync; the NAS power watchdog
-  # (scripts/server_safe_poweroff) pushes nas_disk_spun_down every 5 min, job
-  # powercheck. Decided by Viktor on 2026-12-30: the disks hibernate when idle,
+  # DSM's daily disk report, job offsite-backup-sync. Decided by Viktor on
+  # 2026-12-30: the disks hibernate when idle,
   # and both disks are replaced at the first bad-sector warning.
   # Runbook: docs/runbooks/synology-storage.md, "Disk hibernation" and
   # "Disk health and replacement".
@@ -30,19 +29,28 @@ groups:
         annotations:
           summary: "NAS disk {{ $labels.disk }} has had no SMART self-test for {{ $value | humanizeDuration }}"
           description: "DSM should run an extended SMART test on both disks every quarter (Storage Manager > HDD/SSD > Health Info > S.M.A.R.T. Test schedule). Check the schedule still exists."
-      # Hours a day spinning = 24 x the share of samples with the disk not spun
-      # down. The count guard waits for 6.5 days of samples, so a fresh series
-      # or a gap does not read as a full week awake.
-      - alert: NASDisksRarelySleep
+      # nas_disk_hibernations is DSM's lifetime count of the disk's
+      # hibernations (23,431 on 2026-12-30), read once a night. A count that
+      # has not moved across 4 nightly reports means the disk never slept for
+      # 3 days. The report is pushed with POST, so a night that cannot read it
+      # leaves the old value standing; the power-on hours, which grow 24 a
+      # day, prove the 4 reports are fresh.
+      - alert: NASDisksNeverSleep
         expr: |
-          (1 - avg_over_time(nas_disk_spun_down{job="powercheck"}[7d])) * 24 > 20
-          and count_over_time(nas_disk_spun_down{job="powercheck"}[7d])
-            > 6.5 * count_over_time(nas_disk_spun_down{job="powercheck"}[1d])
+          (
+            max_over_time(nas_disk_hibernations{job="offsite-backup-sync"}[4d])
+              - min_over_time(nas_disk_hibernations{job="offsite-backup-sync"}[4d])
+          ) == 0
+          and on(disk, serial)
+          (
+            max_over_time(nas_disk_power_on_hours{job="offsite-backup-sync"}[4d])
+              - min_over_time(nas_disk_power_on_hours{job="offsite-backup-sync"}[4d])
+          ) >= 72
         for: 1h
         labels:
           severity: warning
         annotations:
-          summary: "NAS disk {{ $labels.disk }} spins {{ $value | printf \"%.1f\" }} h a day over the last week"
+          summary: "NAS disk {{ $labels.disk }} ({{ $labels.serial }}) has not hibernated once in 3 days"
           description: "Something new keeps the NAS disks awake. Find it as in docs/runbooks/synology-storage.md, 'Disk hibernation': per-process /proc/*/io and /proc/diskstats diffs on the NAS."
       - alert: NASDiskSpinUpThrash
         expr: |

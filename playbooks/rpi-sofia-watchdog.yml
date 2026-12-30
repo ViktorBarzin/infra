@@ -1,0 +1,204 @@
+---
+# playbooks/rpi-sofia-watchdog.yml
+#
+# The R730's power and boot watchdog on rpi-sofia (scripts/server_safe_poweroff,
+# specs/008-host-boot). Every 5 minutes it reads the UPS over SNMP and the
+# iDRAC over Redfish, shuts the R730 down when the UPS runs low, powers it on
+# when mains and charge are safe, and inside a boot window checks and heals
+# the host, its boot VMs and its Kubernetes nodes (watchdog.mode).
+#
+# WHY on the Pi: it ran as DSM Task Scheduler task 1 on the Synology NAS until
+# 2026-12-30. Task Scheduler writes run logs and its status database to the
+# NAS disks on every run, so with a 5 minute task the disks never reached
+# their 30 minute hibernation timer. The Pi is on the same UPS and LAN.
+#
+# Its own playbook, not a section of rpi-sofia-monitors.yml: that one holds
+# Emil's monitors, which report to ha-sofia and read secret/emo; this one is
+# the host's power path and reads Viktor's secrets.
+#
+# What it places:
+#   /usr/local/bin/powercheck-armv7       the program, built here for linux/arm v7
+#   /etc/systemd/system/powercheck.{service,timer}
+#   /etc/powercheck/powercheck.env        iDRAC, Slack and Forgejo credentials, paths
+#   /etc/powercheck/boot-watchdog.key     ssh key to the host's forced-command wrapper
+#   /etc/powercheck/known_hosts           the host's ed25519 key, read over the infra ssh
+#   /var/lib/powercheck/                  state files (SD card, written only on a change)
+# The RAM copies and the run lock are in /run/powercheck (RuntimeDirectory).
+#
+# Secrets come from Vault at run time: secret/viktor monitoring_idrac_password
+# and slack_bot_token, secret/boot-watchdog ssh_private_key and forgejo_token.
+# The host must also accept the key from this Pi: the from= address in
+# playbooks/tasks/pve/boot-watchdog.yml (pve-host.yml --tags boot-watchdog).
+# And the UPS's SNMP card (192.168.1.5) must answer the Pi, or every run
+# fails with "read UPS SNMP: ... request timeout" (PowercheckUnhealthy).
+#
+# RUN (from repo root, with a Vault token and the infra ssh key to the host;
+#      claim presence first: presence claim host:rpi-sofia --purpose "watchdog"):
+#   dry-run : ansible-playbook -i playbooks/inventory.ini playbooks/rpi-sofia-watchdog.yml --check --diff
+#   apply   : ansible-playbook -i playbooks/inventory.ini playbooks/rpi-sofia-watchdog.yml
+# The build step runs `go test` first, in --check too, and needs Go on the
+# machine that runs the playbook.
+#
+# Check a run: ssh pi@192.168.1.10 journalctl -u powercheck -n 30
+# Pause it   : sudo touch /var/lib/powercheck/powercheck.disable (a dry run of
+#              every decision; docs/runbooks/proxmox-host-restart.md)
+# Stop it    : sudo systemctl disable --now powercheck.timer
+
+- name: rpi-sofia power and boot watchdog
+  hosts: rpi_sofia
+  gather_facts: false
+  become: true
+  vars:
+    powercheck_src: "{{ playbook_dir }}/../scripts/server_safe_poweroff"
+    powercheck_pve_host: 192.168.1.127
+    pc_idrac_password: "{{ lookup('pipe', 'vault kv get -field=monitoring_idrac_password secret/viktor') }}"
+    pc_slack_token: "{{ lookup('pipe', 'vault kv get -field=slack_bot_token secret/viktor') }}"
+    pc_forgejo_token: "{{ lookup('pipe', 'vault kv get -field=forgejo_token secret/boot-watchdog') }}"
+    pc_ssh_key: "{{ lookup('pipe', 'vault kv get -field=ssh_private_key secret/boot-watchdog') }}"
+
+  tasks:
+    - name: Build and copy the program
+      block:
+        - name: Scratch directory for the build
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: powercheck
+          delegate_to: localhost
+          become: false
+          run_once: true
+          check_mode: false
+          changed_when: false
+          register: pc_build
+
+        # -trimpath makes the build reproducible, so an unchanged source copies
+        # nothing. go test guards the decision logic before anything ships.
+        - name: Test and build the watchdog for linux/arm v7
+          ansible.builtin.shell: |
+            set -euo pipefail
+            go test ./...
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -o "{{ pc_build.path }}/powercheck-armv7" .
+          args:
+            chdir: "{{ powercheck_src }}"
+            executable: /bin/bash
+          delegate_to: localhost
+          become: false
+          run_once: true
+          check_mode: false
+          changed_when: false
+
+        - name: Install the watchdog
+          ansible.builtin.copy:
+            src: "{{ pc_build.path }}/powercheck-armv7"
+            dest: /usr/local/bin/powercheck-armv7
+            mode: "0755"
+            owner: root
+            group: root
+      always:
+        - name: Remove the build directory
+          ansible.builtin.file:
+            path: "{{ pc_build.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          run_once: true
+          check_mode: false
+          changed_when: false
+          when: pc_build.path is defined
+
+    - name: System user for the watchdog
+      ansible.builtin.user:
+        name: powercheck
+        system: true
+        shell: /usr/sbin/nologin
+        home: /var/lib/powercheck
+        create_home: false
+
+    # Declared, not only left to StateDirectory=, so state files can be put in
+    # place before the first run.
+    - name: State directory
+      ansible.builtin.file:
+        path: /var/lib/powercheck
+        state: directory
+        mode: "0700"
+        owner: powercheck
+        group: powercheck
+
+    - name: Config directory
+      ansible.builtin.file:
+        path: /etc/powercheck
+        state: directory
+        mode: "0750"
+        owner: root
+        group: powercheck
+
+    # Group-readable so a drill run by hand as the powercheck user can source it
+    # (docs/runbooks/proxmox-host-restart.md, "Drills").
+    - name: Credentials and paths
+      ansible.builtin.copy:
+        dest: /etc/powercheck/powercheck.env
+        mode: "0640"
+        owner: root
+        group: powercheck
+        content: |
+          # Managed by infra playbooks/rpi-sofia-watchdog.yml; secrets from Vault.
+          IDRAC_PASSWORD='{{ pc_idrac_password }}'
+          SLACK_BOT_TOKEN='{{ pc_slack_token }}'
+          FORGEJO_TOKEN='{{ pc_forgejo_token }}'
+          CACHE_DIR=/run/powercheck
+          BOOT_SSH_KEY=/etc/powercheck/boot-watchdog.key
+          BOOT_KNOWN_HOSTS=/etc/powercheck/known_hosts
+          PVE_HOST={{ powercheck_pve_host }}
+      no_log: true
+
+    - name: ssh key to the host's boot watchdog wrapper
+      ansible.builtin.copy:
+        dest: /etc/powercheck/boot-watchdog.key
+        mode: "0600"
+        owner: powercheck
+        group: powercheck
+        content: "{{ pc_ssh_key | trim }}\n"
+      no_log: true
+
+    - name: Read the host's ed25519 key over the infra ssh
+      ansible.builtin.command: >-
+        ssh -o BatchMode=yes root@{{ powercheck_pve_host }}
+        cat /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: localhost
+      become: false
+      run_once: true
+      check_mode: false
+      changed_when: false
+      register: pc_hostkey
+
+    - name: Pin the host's key
+      ansible.builtin.copy:
+        dest: /etc/powercheck/known_hosts
+        mode: "0644"
+        owner: root
+        group: root
+        content: "{{ powercheck_pve_host }} {{ (pc_hostkey.stdout.split())[0:2] | join(' ') }}\n"
+
+    - name: Watchdog units
+      ansible.builtin.copy:
+        src: "files/rpi-sofia/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - powercheck.service
+        - powercheck.timer
+      register: pc_units
+
+    - name: Reload systemd after unit changes
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: pc_units.changed
+
+    - name: Enable and start the watchdog timer
+      ansible.builtin.systemd:
+        name: powercheck.timer
+        enabled: true
+        state: started
+      # In --check the unit file is not on the Pi yet, so systemd cannot find it.
+      ignore_errors: "{{ ansible_check_mode }}"

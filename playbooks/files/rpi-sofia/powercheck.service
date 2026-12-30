@@ -1,0 +1,30 @@
+[Unit]
+Description=Power and boot watchdog of the R730 (scripts/server_safe_poweroff, spec 008)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=powercheck
+Group=powercheck
+# Secrets and paths; written by playbooks/rpi-sofia-watchdog.yml from Vault.
+EnvironmentFile=/etc/powercheck/powercheck.env
+# Durable copies of powercheck-state.json and boot-issues.json, and the pause
+# file powercheck.disable. On the SD card, written only when the state changes.
+StateDirectory=powercheck
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/powercheck
+# The RAM copies (CACHE_DIR) and the run lock. Kept between runs, so a routine
+# run reads and writes only RAM; emptied by a reboot.
+RuntimeDirectory=powercheck
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Logs go to the journal, which is in RAM on this Pi and shipped to Loki.
+ExecStart=/usr/local/bin/powercheck-armv7 -logtostderr
+# A run takes well under a minute; the timer starts no run while one is going.
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
