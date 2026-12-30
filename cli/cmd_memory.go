@@ -13,7 +13,7 @@ import (
 func memoryCommands() []Command {
 	return []Command{
 		{Path: []string{"memory", "recall"}, Tier: TierRead,
-			Summary: `semantic search of memory: memory recall "<context>" [--query …] [--category] [--sort] [--limit] [--json]`, Run: memoryRecall},
+			Summary: `semantic search of memory, 5 hits cut to 300 chars by default: memory recall "<context>" [--query …] [--category] [--sort] [--limit N] [--full] [--json]`, Run: memoryRecall},
 		{Path: []string{"memory", "get"}, Tier: TierRead,
 			Summary: "show one memory in full, with its links: memory get <id> [--json]", Run: memoryGet},
 		{Path: []string{"memory", "list"}, Tier: TierRead,
@@ -90,9 +90,70 @@ func renderMemories(raw []byte, jsonOut bool) string {
 	return b.String()
 }
 
+// Recall's default view is compact: an agent recall printed about 32 KB (29
+// hits in full), most callers piped it into head or grep, and the rest landed
+// whole in the agent's context. These bound the default view.
+const (
+	recallDefaultHits  = 5
+	recallPreviewRunes = 300
+)
+
+// recallView is how recall prints: limit is --limit (0: not given), full is --full.
+type recallView struct {
+	limit int
+	full  bool
+}
+
+// renderRecall prints a recall answer. --full is the full-content list view.
+// Otherwise each hit is its header and the first recallPreviewRunes runes of
+// its content, at most limit hits (recallDefaultHits without --limit), and a
+// last line says how to see more. A cut memory ends in "…", and the last line
+// names `memory get`, so nobody mistakes a preview for the stored text.
+func renderRecall(raw []byte, v recallView) string {
+	if v.full {
+		return renderMemories(raw, false)
+	}
+	var r struct {
+		Memories []struct {
+			ID         int     `json:"id"`
+			Content    string  `json:"content"`
+			Category   string  `json:"category"`
+			Tags       string  `json:"tags"`
+			Importance float64 `json:"importance"`
+		} `json:"memories"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return string(raw) + "\n"
+	}
+	if len(r.Memories) == 0 {
+		return "(no memories)\n"
+	}
+	show := recallDefaultHits
+	if v.limit > 0 {
+		show = v.limit
+	}
+	show = min(show, len(r.Memories))
+	var b strings.Builder
+	for _, m := range r.Memories[:show] {
+		c := []rune(strings.Join(strings.Fields(m.Content), " "))
+		preview := string(c)
+		if len(c) > recallPreviewRunes {
+			preview = strings.TrimRight(string(c[:recallPreviewRunes]), " ") + "…"
+		}
+		fmt.Fprintf(&b, "#%d [%s] %s(%.2f) %s\n", m.ID, m.Category, viaMarker(m.Tags), m.Importance, preview)
+		if m.Tags != "" {
+			fmt.Fprintf(&b, "       tags: %s\n", m.Tags)
+		}
+	}
+	fmt.Fprintf(&b, "(%d of %d shown, each cut to %d chars. More hits: --limit N. Full text: --full, or homelab memory get <id> for one.)\n",
+		show, len(r.Memories), recallPreviewRunes)
+	return b.String()
+}
+
 func memoryRecall(args []string) error {
 	req := memRecallReq{}
 	jsonOut := false
+	view := recallView{}
 	var pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -117,17 +178,20 @@ func memoryRecall(args []string) error {
 				fmt.Sscanf(args[i+1], "%d", &req.Limit)
 				i++
 			}
+		case a == "--full":
+			view.full = true
 		case a == "--json":
 			jsonOut = true
 		case !strings.HasPrefix(a, "-"):
 			pos = append(pos, a)
 		}
 	}
+	view.limit = req.Limit
 	req.Context = strings.Join(pos, " ")
 	if req.Context == "" {
 		// sort_by is only sent when --sort is given; the server default is
 		// relevance (ADR-0005, amended by ADR-0007's grilling).
-		return fmt.Errorf(`usage: homelab memory recall "<context>" [--query …] [--category C] [--sort relevance|importance|recency] [--limit N] [--json]`)
+		return fmt.Errorf(`usage: homelab memory recall "<context>" [--query …] [--category C] [--sort relevance|importance|recency] [--limit N] [--full] [--json]`)
 	}
 	c, err := newMemoryClient()
 	if err != nil {
@@ -137,7 +201,11 @@ func memoryRecall(args []string) error {
 	if err != nil {
 		return err
 	}
-	return printMemories(raw, jsonOut)
+	if jsonOut {
+		return printMemories(raw, true)
+	}
+	fmt.Print(renderRecall(raw, view))
+	return nil
 }
 
 // memoryBound is the hard Memory content bound (ADR-0007): 1,400 unicode
