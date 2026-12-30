@@ -54,6 +54,8 @@ Run in an elevated PowerShell on the machine (`ssh wizard@192.168.1.230` from th
 1. Bootstrap SSH: `python3 scripts/vm300-bootstrap.py --vmid 301`. It also creates the `wizard` admin account, with its Vault password, when the account is missing.
 2. Apply the playbook. It installs restic and writes the repository files: `ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml`.
 3. Install the apps, then restore as above. Restore an app's data before its first start, so the app does not make a fresh profile.
+4. Restart Windows once. The playbook sets the language for non-Unicode programs to Bulgarian (code page 1251), which BabyWare and other non-Unicode programs read only at boot. Until the restart, `--check` reports `Machine | language for non-Unicode programs (Bulgarian)` as changed, because `win_region` compares the locale Windows booted with, and the nightly drift check raises `VM300Drift`.
+5. Run the backup once, `Start-ScheduledTask -TaskPath '\vm300\' -TaskName backup`, so `VM300BackupStale` does not fire. This first run has no parent snapshot, so restic reads every backed-up file (3.8 GiB, 15 minutes on 2026-12-30), and on the host's HDD mirror the Windows T3 servers stopped answering until it ended. Later runs read only changed files.
 
 ### Create the Windows VM in Terraform
 
