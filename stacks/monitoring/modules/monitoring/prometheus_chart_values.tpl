@@ -704,7 +704,7 @@ server:
   # rewrite of each sample, ~160 MB/day on sdc. The backup below copies only
   # the last 26 weeks, so the NAS copy stays near today's size.
   retention: "5y"
-  # NOTE: Memory must be >= 4Gi. The WAL tmpfs (2Gi, medium: Memory) shares
+  # NOTE: Memory limit must be >= 4Gi (6Gi since 2026-12-30, see below). The WAL tmpfs (2Gi, medium: Memory) shares
   # the container's cgroup limit. At 3Gi, Prometheus OOM-kills during WAL replay.
   resources:
     requests:
@@ -715,7 +715,15 @@ server:
       # real working-set is 14d median ~1.4Gi / peak ~2.6Gi.
       memory: 3Gi
     limits:
-      memory: 4Gi
+      # 4Gi -> 6Gi 2026-12-30 (ContainerMemoryThrashing): the limit must hold
+      # anon (1.5Gi and rising with head series, 186k -> 227k when the Loops
+      # landed; 7d working-set median 1.95Gi, peak 3.25Gi) plus the WAL tmpfs
+      # (up to 2Gi) plus page cache for compaction. With 5y retention a
+      # compaction merges blocks of 3-6 GB; at 4Gi only ~2.3Gi was left for
+      # cache, so the 12:00 compaction re-read its sources (6.5k file
+      # refaults/s, ~26 MB/s, IO stall 40-59% for 15+ min, memory.max hit
+      # 100k times) with no queries running. LimitRange max is 8Gi.
+      memory: 6Gi
   livenessProbeInitialDelay: 300
   readinessProbeInitialDelay: 60
   strategy:

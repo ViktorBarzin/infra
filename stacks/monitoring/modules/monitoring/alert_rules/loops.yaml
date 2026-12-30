@@ -62,9 +62,14 @@ groups:
       # metrics port is not reachable. While it lasts, none of its tasks run
       # and LoopTaskFailing cannot see them. A Loop removed from its pod
       # takes its kube-state series with it, so removal does not fire this.
+      # Trivy's scan-vulnerabilityreport pods name their containers after the
+      # scanned workload's, so a scan of a Loop pod has a container "loop"
+      # that nothing scrapes. They went pending on every scan (4 times in 30
+      # min on 2026-12-30) and ran up to 10 min in the 7 days before, so a
+      # slower scan would fire this; they are excluded.
       - alert: LoopDown
         expr: |
-          max by (namespace, pod) (kube_pod_container_status_running{container="loop"})
+          max by (namespace, pod) (kube_pod_container_status_running{container="loop", pod!~"scan-vulnerabilityreport-.+"})
           unless on (namespace, pod)
           (up{job="loops"} == 1)
         for: 15m

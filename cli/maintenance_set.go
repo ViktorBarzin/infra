@@ -206,7 +206,7 @@ func mtWalkSet(ctx context.Context, env mtSetEnv) (mtWalkResult, error) {
 		}
 		app := mtApp{Namespace: c.dep.Namespace, Deployment: c.dep.Name, Routes: c.routes}
 		app.Group = snap.Groups[c.dep.Namespace]
-		app.MemoryBytes = mtPodMemory(c.dep.Spec.Template.Spec)
+		app.MemoryBytes = mtPodMemory(c.src.Deployment.Spec.Template.Spec)
 		app.Ports = mtPortsOf(c, routed)
 		app.Absent = sortedKeys(c.absent)
 		app.Closed = mtClosedRoutes(c, hostDeps)
@@ -289,7 +289,7 @@ func mtIsAuthentikServer(d appsv1.Deployment) bool {
 // Secrets, the public outpost, volumes, the Twin's structural blockers and
 // Service ports.
 func mtIntrinsicStay(ctx context.Context, env mtSetEnv, c *mtCand, snap mtSnapshot) string {
-	spec := c.dep.Spec.Template.Spec
+	spec := c.src.Deployment.Spec.Template.Spec // without its Loop (twin.no-loop)
 	ns := c.dep.Namespace
 	if r := c.dep.Spec.Replicas; r != nil && *r == 0 && c.dep.Labels[mtSablierEnable] != "true" {
 		// Terraform switched it off; a Twin would start it for the window.

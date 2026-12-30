@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,14 +177,23 @@ func gpuPreflight(ns, deploy string) (releaseDecision, error) {
 	if seat == 0 {
 		return decideGPUSeat(deploy, 0, nil), nil
 	}
-	nodes, err := exec.Command("kubectl", "get", "nodes", "-o", "json").Output()
+	var nodes, pods []byte
+	err = kubeParallel(context.Background(),
+		func(ctx context.Context) (err error) {
+			if nodes, err = kubeList(ctx, "", "nodes", "", ""); err != nil {
+				err = fmt.Errorf("read nodes: %w", err)
+			}
+			return
+		},
+		func(ctx context.Context) (err error) {
+			if pods, err = kubeList(ctx, "", "pods", "", "status.phase!=Succeeded,status.phase!=Failed"); err != nil {
+				err = fmt.Errorf("read pods: %w", err)
+			}
+			return
+		},
+	)
 	if err != nil {
-		return releaseDecision{}, fmt.Errorf("read nodes: %w", err)
-	}
-	pods, err := exec.Command("kubectl", "get", "pods", "-A", "-o", "json",
-		"--field-selector", "status.phase!=Succeeded,status.phase!=Failed").Output()
-	if err != nil {
-		return releaseDecision{}, fmt.Errorf("read pods: %w", err)
+		return releaseDecision{}, err
 	}
 	free, err := gpuFreeByNode(nodes, pods, gpumemResource)
 	if err != nil {

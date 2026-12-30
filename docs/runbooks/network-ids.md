@@ -81,7 +81,7 @@ nothing, although the TCP port answers.
 | `NetsecFlowsStale` | no row written to `flows` for 30 minutes | the four checks above, in order |
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
-| `NetsecTechnitiumStale` | CronJob `netsec-technitium` (every 6 hours) copied no newer Technitium lookup for 13 hours; Postgres keeps one day, so fix it within about 11 hours | "Technitium query log" below |
+| `NetsecTechnitiumStale` | the `netsec-technitium` Loop task in the `netsec-agh` pod (every 6 hours) copied no newer Technitium lookup for 13 hours; Postgres keeps one day, so fix it within about 11 hours | "Technitium query log" below |
 | `NetsecAghStale` | Deployment `netsec-agh` stored no newer AdGuard Home lookup for 20 minutes while AGH is on, or finished no run for 15 | "AdGuard Home query log" below |
 | `NetsecAghEntriesLost` | AdGuard Home's in-memory ring had already dropped lookups `netsec-agh` had not read | "AdGuard Home query log" below |
 | `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
@@ -128,14 +128,16 @@ ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
 
 ## Technitium query log
 
-`netsec.technitium` is copied from Postgres `technitium.dns_logs` by CronJob
-`netsec-technitium` every 6 hours (`stacks/netsec/files/technitium_pull.{sh,sql}`; every 15 minutes until 2026-12-27). A run copies 500,000 rows a round and goes on while a round comes back full, up to 16 rounds (8 M rows), so a flood day like 2026-12-16 (6.6 M rows) is copied in one or two runs, inside the one day Postgres keeps.
+`netsec.technitium` is copied from Postgres `technitium.dns_logs` by the
+`netsec-technitium` task, a Loop (`docs/agents/loops.md`) in the `loop`
+container of the `netsec-agh` pod, every 6 hours (`stacks/netsec/files/technitium_pull.{sh,sql}`; every 15 minutes until 2026-12-27). A run copies 500,000 rows a round and goes on while a round comes back full, up to 16 rounds (8 M rows), so a flood day like 2026-12-16 (6.6 M rows) is copied in one or two runs, inside the one day Postgres keeps.
 It and `netsec-alerts` wait up to about 4 minutes for ClickHouse before they
 fail, so a ClickHouse restart (one Recreate replica, about 2 minutes down)
 does not fail the run.
 
 ```sh
-kubectl -n netsec logs job/$(kubectl -n netsec get jobs -o name | grep technitium | tail -1 | cut -d/ -f2)
+kubectl -n netsec logs deploy/netsec-agh -c loop | grep 'LOOP_TASK=netsec-technitium '
+kubectl -n netsec exec deploy/netsec-agh -c loop -- /bin/bash /scripts/technitium_pull.sh   # run it now
 homelab netsec sql "SELECT max(ts), max(dlid) FROM netsec.technitium"
 ```
 

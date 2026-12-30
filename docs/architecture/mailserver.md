@@ -29,7 +29,7 @@ flowchart TB
 
     %% Internal ingress path
     RC[Roundcubemail pod] -->|SMTP :587 + IMAP :993<br/>no PROXY| SVC[Service mailserver<br/>ClusterIP 10.103.108.x<br/>25/465/587/993]
-    PROBE[email-roundtrip-monitor<br/>CronJob hourly] -->|IMAP :993<br/>no PROXY| SVC
+    PROBE[email-roundtrip task<br/>mailserver Loop, hourly] -->|IMAP :993<br/>no PROXY| SVC
     SVC -->|kube-proxy routes| PODINT
 
     %% The pod — two listener sets, one process tree
@@ -343,13 +343,16 @@ anvil_rate_time_unit = 60s
 ## Monitoring
 
 ### E2E Roundtrip Probe
-CronJob `email-roundtrip-monitor` (hourly, `53 * * * *`, since 2026-12-27; every 20 min before):
+The `email-roundtrip` task of the mailserver Loop (`loop` container in the mailserver pod, `53 * * * *`; hourly since 2026-12-27, every 20 min before; the `email-roundtrip-monitor` CronJob until 2026-12-30). Script: `stacks/mailserver/modules/mailserver/extra/loop/email_roundtrip.py`. It still pushes under Pushgateway job `email-roundtrip-monitor`:
 1. Sends test email via **Brevo HTTP API** to `smoke-test@viktorbarzin.me` (Brevo delivers it to our MX over the public internet, exercising the full external-ingress path).
 2. Email hits WAN → OPNsense HAProxy → k8s-node:30125 → pod :12525 postscreen (PROXY v2) → Postfix → catch-all delivers to `spam@` mailbox. spam@'s sieve (`extra/spam-at-viktorbarzin.me.dovecot.sieve`) files the probe, read, into the `E2E` folder. `E2E` is not shared with me@, so the 24 probes a day do not notify Viktor's devices the way the shared spam@ INBOX does. A probe that rspamd flags as spam is not matched and goes to Junk, which the probe reports as a failure.
 3. Verifies delivery via IMAP — connects to `mailserver.mailserver.svc.cluster.local:993` (intra-cluster path, no PROXY), searches the `E2E` folder by UUID marker.
 4. Deletes test email, pushes metrics to Pushgateway + Uptime Kuma (push monitor "Email Roundtrip E2E", expects a push every 2 h, managed in `stacks/uptime-kuma`).
 
-Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from ExternalSecret `mailserver-probe-secrets` (synced from Vault `secret/viktor` + `secret/platform.mailserver_accounts`) — see code-39v.
+Push secrets (`BREVO_API_KEY`, `EMAIL_MONITOR_IMAP_PASSWORD`) come from ExternalSecret `mailserver-probe-secrets` (synced from Vault `secret/viktor` + `secret/platform.mailserver_accounts`), mounted as files at `/secrets/probe` in the `loop` container and read at each run — see code-39v.
+
+### Spam mailbox retention
+The `spam-retention` task of the same Loop (`17 */4 * * *`, `extra/loop/spam_retention.py`) deletes files from spam@'s INBOX Maildir: automated mail (List-Unsubscribe, Precedence bulk/list/junk, Auto-Submitted) older than 14 days and the rest older than 90 days. The `loop` container mounts the mail volume at `/var/mail` and runs as vmail (5000), so it needs no kubectl exec and no RBAC (it was a kubectl CronJob with a pods/exec Role until 2026-12-30). Dovecot picks up the unlinks on its next Maildir sync. Both tasks: `LoopTaskFailing` / `LoopDown` (`docs/agents/loops.md`); logs `kubectl -n mailserver logs deploy/mailserver -c loop`.
 
 ### Prometheus Alerts
 | Alert | Threshold | Severity |
@@ -374,7 +377,7 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 - TCP SMTP on `176.12.22.76:25` — full external path (DNS → WAN → OPNsense HAProxy → mailserver)
 - TCP `mailserver.svc:{587,993}` — intra-cluster ClusterIP path
 - TCP `10.0.20.1:{25,993}`: OPNsense HAProxy health (post code-yiu Phase 6)
-- E2E Push monitor (receives push from `email-roundtrip-monitor` probe)
+- E2E Push monitor (receives push from the Loop's `email-roundtrip` task)
 
 ### Dovecot exporter — retired
 `viktorbarzin/dovecot_exporter` was removed in code-1ik (2026-04-19). It spoke the pre-2.3 `old_stats` FIFO protocol; Dovecot 2.3.19 (docker-mailserver 15.0.0) no longer emits that, so the scrape only ever returned `dovecot_up{scope="user"} 0`. If Dovecot metrics become valuable, reach for a 2.3+ compatible exporter (e.g. `jtackaberry/dovecot_exporter`) and re-add the scrape + alerts. The previously-created `mailserver-metrics` ClusterIP Service was also removed.
@@ -504,9 +507,9 @@ of the 1.10 spin still unpinned.
 4. SASL auth failure → verify SMTP key (xsmtpsib-...) and login (a7e778001@smtp-brevo.com)
 
 ### E2E roundtrip probe failing
-1. Check CronJob: `kubectl get cronjob -n mailserver email-roundtrip-monitor`
-2. Check job logs: `kubectl logs -n mailserver -l job-name --tail=20`
-3. Check Mailgun rate limit (HTTP 429 errors mean too many API calls)
+1. Read the task's runs: `kubectl -n mailserver logs deploy/mailserver -c loop | grep -A30 'LOOP_TASK=email-roundtrip '`
+2. Run it now: `kubectl -n mailserver exec deploy/mailserver -c loop -- python3 -u /scripts/email_roundtrip.py`
+3. Check the Brevo rate limit (HTTP 429 errors mean too many API calls)
 4. Check IMAP login: verify `spam@viktorbarzin.me` password in Vault (`secret/platform` → `mailserver_accounts`)
 
 ### Spam in the inbox, or real mail in Junk

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -69,7 +68,7 @@ func parseEdgesArgs(args []string) (edgesOpts, error) {
 		case "--json":
 			o.asJSON = true
 		case "--dependents":
-			if o.dependents, err = needVal(); err == nil && !serviceKeyRE.MatchString(o.dependents) {
+			if o.dependents, err = needVal(); err == nil && !serviceKeyRE().MatchString(o.dependents) {
 				err = fmt.Errorf("invalid service name: %q", o.dependents)
 			}
 		case "--hops":
@@ -106,14 +105,14 @@ func parseEdgesArgs(args []string) (edgesOpts, error) {
 
 // serviceKeyRE is a service-graph key: a namespace, or <kind>:<address> for a
 // dependency outside the cluster, such as nfs:192.168.1.127.
-var serviceKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9_.:-]*)?$`)
+var serviceKeyRE = lazyRegexp(`^[a-z0-9][a-z0-9.-]*(:[A-Za-z0-9][A-Za-z0-9_.:-]*)?$`)
 
 // nsRE is the safe namespace-token charset (k8s names + "Global"). Used as the
 // injection guard — anything else is rejected rather than quoted-and-hoped.
-var nsRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+var nsRE = lazyRegexp(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 func validateNS(s string) error {
-	if s == "" || len(s) > 63 || !nsRE.MatchString(s) {
+	if s == "" || len(s) > 63 || !nsRE().MatchString(s) {
 		return fmt.Errorf("invalid namespace name: %q", s)
 	}
 	return nil
@@ -123,18 +122,18 @@ func validateNS(s string) error {
 func sqlStr(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 var (
-	durRE  = regexp.MustCompile(`^(\d+)([smhd])$`)
-	dateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$`)
+	durRE  = lazyRegexp(`^(\d+)([smhd])$`)
+	dateRE = lazyRegexp(`^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?$`)
 )
 
 // newSinceCond turns a duration (24h/7d/30m/90s) or a date (YYYY-MM-DD[ HH:MM])
 // into a first_seen predicate.
 func newSinceCond(v string) (string, error) {
-	if m := durRE.FindStringSubmatch(v); m != nil {
+	if m := durRE().FindStringSubmatch(v); m != nil {
 		unit := map[string]string{"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[m[2]]
 		return fmt.Sprintf("first_seen >= now() - interval '%s %s'", m[1], unit), nil
 	}
-	if dateRE.MatchString(v) {
+	if dateRE().MatchString(v) {
 		return "first_seen >= " + sqlStr(v), nil
 	}
 	return "", fmt.Errorf("--new-since must be a duration (e.g. 24h, 7d, 30m) or a date (YYYY-MM-DD): %q", v)

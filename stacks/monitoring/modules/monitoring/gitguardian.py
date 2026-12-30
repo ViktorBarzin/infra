@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Push GitGuardian's open secret incidents to Prometheus.
 
-Runs as the gitguardian CronJob (gitguardian.tf). Lists the incidents in
-status TRIGGERED or ASSIGNED and PUTs them to the Pushgateway:
+Runs as the gitguardian task of the Loop in the Pushgateway's pod
+(gitguardian.tf). Lists the incidents in status TRIGGERED or ASSIGNED and PUTs them to the Pushgateway:
 
     gitguardian_incident_open{incident_id,detector,validity,severity}
                                                  when GitGuardian found it, epoch seconds

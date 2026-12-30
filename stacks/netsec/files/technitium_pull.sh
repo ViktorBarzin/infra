@@ -1,6 +1,7 @@
 #!/bin/bash
-# netsec-technitium (stacks/netsec CronJob, every 6 hours): copies new rows
-# of Technitium's Postgres query log into netsec.technitium with
+# netsec-technitium (a Loop task in the netsec-agh pod, stacks/netsec, every
+# 6 hours): copies new rows of Technitium's Postgres query log into
+# netsec.technitium with
 # technitium_pull.sql, then pushes its freshness to Pushgateway for
 # NetsecTechnitiumStale. The 90 days that existed on 2026-11-11 were
 # backfilled once as the ClickHouse admin (docs/runbooks/network-ids.md,
@@ -26,7 +27,7 @@ ch() { clickhouse-client --host "$CH_HOST" --user netsec_writer --password "$NET
 
 # Wait out a ClickHouse restart before the first query. ClickHouse runs as one
 # Recreate replica, and a config change or node drain takes it away for about
-# two minutes (8 times in 14 days to 2026-12-10). The Job's own two retries
+# two minutes (8 times in 14 days to 2026-12-10). The CronJob's two retries
 # come seconds apart and all fell inside one such restart on 2026-12-10 15:15,
 # raising CronJobFailingRepeatedly. Up to 240 s here.
 for _ in $(seq 24); do

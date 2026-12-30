@@ -2755,6 +2755,27 @@ agent_state_restored() {  # agent_state_restored USER
 for u in $( { jq -r '.accounts[].os_user' "$desired_file"; for h in /home/*/; do basename "$h"; done; } | sort -u); do
   [[ -d "/home/$u" ]] && id "$u" >/dev/null 2>&1 && restore_agent_state "$u"
 done
+# 4a1) holes in the store (infra#394). Until 2026-12-27 a session that moved
+# back from a worktree project directory lost the lines of the ingest's next
+# batch, and the ingest only reads forward, so it never sends them again.
+# `claude-sessions refill` sends them from the live files, once per box: only
+# on the box that ingests (it has ingest.env), and the marker is written only
+# after a run that met no store error. A hole whose file is gone is reported
+# and stays.
+CLAUDE_SESSIONS_REFILLED="${CLAUDE_SESSIONS_REFILLED:-/var/lib/claude-sessions-ingest/refilled}"
+CLAUDE_SESSIONS_INGEST_ENV="${CLAUDE_SESSIONS_INGEST_ENV:-/etc/claude-sessions/ingest.env}"
+refill_store_holes() {
+  local out bin="${HOMELAB_BIN:-/usr/local/bin/homelab}"
+  [[ -e "$CLAUDE_SESSIONS_REFILLED" || ! -r "$CLAUDE_SESSIONS_INGEST_ENV" || ! -x "$bin" ]] && return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] refill the session store's holes from the live transcripts"; return 0; fi
+  if out="$("$bin" claude-sessions refill 2>&1)"; then
+    while IFS= read -r l; do log "$l"; done <<<"$out"
+    printf '%s\n' "$out" > "$CLAUDE_SESSIONS_REFILLED"
+  else
+    log "WARN: session store refill failed: $(tail -n 1 <<<"$out")"
+  fi
+}
+refill_store_holes
 # --- end session-store ---
 
 # --- claude-state (disposable devvm, 2026-11-11) ---

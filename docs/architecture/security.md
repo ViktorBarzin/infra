@@ -723,9 +723,9 @@ Removed April 2026. The rewrite-body Traefik plugin used to inject hidden trap l
 
 #### Layer 3 (formerly 4): Tarpit / Poison Content
 
-- `poison-fountain` exists as a standalone service at `poison.viktorbarzin.me` but the serving Deployment is **scaled to 0** (replicas=0); only its 6-hourly content-fetch CronJob runs. The tarpit is therefore dormant until re-enabled.
+- `poison-fountain` exists as a standalone service at `poison.viktorbarzin.me` but the serving Deployment is **scaled to 0** (replicas=0). Its 6-hourly content fetch is a Loop (task `fetcher`) in the same pod, so it is dormant too; the cache on NFS keeps the last documents for when it is re-enabled.
 - When running: serves AI bots extremely slowly (~50 bytes / 0.5s tarpit drip)
-- CronJob every 6 hours generates fake content
+- The Loop task `fetcher` caches new poison documents every 6 hours
 - Trap links are no longer injected into real pages, but bots that discover `poison.viktorbarzin.me` directly would get tarpitted and poisoned
 
 **Implementation**: See `stacks/poison-fountain/` and `stacks/traefik/modules/traefik/{middleware.tf,main.tf}` (traefik moved from the platform stack to its own `traefik` stack)

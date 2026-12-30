@@ -7,6 +7,13 @@ variable "postgres_password" {
   sensitive = true
 }
 variable "tier" { type = string }
+# More Helm values, applied over values.yaml in order. Maps merge with
+# values.yaml; lists replace. The stack root adds the worker's Loop here
+# (signup-passkey-sweep.tf).
+variable "extra_values" {
+  type    = list(string)
+  default = []
+}
 # The namespace's entry of local.restart_groups (root terragrunt.hcl).
 variable "restart_group" {
   type = object({
@@ -140,10 +147,10 @@ resource "helm_release" "authentik" {
   # templatefile() with one plain input. Never pass a sensitive value here:
   # templatefile() with the sensitive Vault inputs failed the 2026.8.5 apply
   # with "function returned an inconsistent result" (pipeline #2812).
-  values = [templatefile("${path.module}/values.yaml", {
+  values = concat([templatefile("${path.module}/values.yaml", {
     postgresql_host     = var.postgresql_host
     priority_class_name = var.restart_group.class
-  })]
+  })], var.extra_values)
 }
 
 

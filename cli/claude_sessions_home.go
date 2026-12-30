@@ -36,7 +36,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -274,16 +273,16 @@ func isSettingsFile(base string) bool {
 const redactedValue = "<redacted>"
 
 var (
-	secretKeyRe = regexp.MustCompile(`(?i)(token|secret|passw|api[_-]?key|apikey|auth|credential|private[_-]?key|cookie|session[_-]?key|(^|_)pat($|_))`)
+	secretKeyRe = lazyRegexp(`(?i)(token|secret|passw|api[_-]?key|apikey|auth|credential|private[_-]?key|cookie|session[_-]?key|(^|_)pat($|_))`)
 	// KEY=value inside a string, e.g. a permission rule "Bash(HIK_PASSWORD=x curl ...)".
-	envAssignRe = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|_PAT|AUTH)[A-Z0-9_]*=)("[^"]*"|'[^']*'|[^\s"'\\)]+)`)
-	bearerRe    = regexp.MustCompile(`(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	urlCredRe   = regexp.MustCompile(`(://[^/\s:@"']+:)[^@\s/"']+@`)
-	randomRunRe = regexp.MustCompile(`[A-Za-z0-9_+=-]{20,}`)
+	envAssignRe = lazyRegexp(`(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|_PAT|AUTH)[A-Z0-9_]*=)("[^"]*"|'[^']*'|[^\s"'\\)]+)`)
+	bearerRe    = lazyRegexp(`(?i)\b(bearer|basic|token)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	urlCredRe   = lazyRegexp(`(://[^/\s:@"']+:)[^@\s/"']+@`)
+	randomRunRe = lazyRegexp(`[A-Za-z0-9_+=-]{20,}`)
 	// An environment variable's name that hints at a secret, wider than
 	// secretKeyRe because a bare MEMORY_KEY or DB_PASS is common there.
-	envSecretKeyRe = regexp.MustCompile(`(?i)(key|pass|pwd|token|secret|auth|cred|cookie|private)`)
-	tomlQuoted     = regexp.MustCompile(`("(?:[^"\\]|\\.)*"|'[^']*')`)
+	envSecretKeyRe = lazyRegexp(`(?i)(key|pass|pwd|token|secret|auth|cred|cookie|private)`)
+	tomlQuoted     = lazyRegexp(`("(?:[^"\\]|\\.)*"|'[^']*')`)
 )
 
 // How the values of an object (JSON) or table (TOML) are treated.
@@ -315,7 +314,7 @@ func tableMode(k string, parent redactMode) redactMode {
 // looksSecretValue reports whether an environment value looks like a key:
 // a long run of letters and digits with both in it (hex tokens included).
 func looksSecretValue(s string) bool {
-	for _, m := range randomRunRe.FindAllString(s, -1) {
+	for _, m := range randomRunRe().FindAllString(s, -1) {
 		if strings.ContainsAny(m, "0123456789") && strings.IndexFunc(m, func(r rune) bool { return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' }) >= 0 {
 			return true
 		}
@@ -324,12 +323,12 @@ func looksSecretValue(s string) bool {
 }
 
 func redactInline(s string) string {
-	s = envAssignRe.ReplaceAllString(s, "${1}"+redactedValue)
-	s = bearerRe.ReplaceAllString(s, "${1}${2}"+redactedValue)
-	s = urlCredRe.ReplaceAllString(s, "${1}"+redactedValue+"@")
+	s = envAssignRe().ReplaceAllString(s, "${1}"+redactedValue)
+	s = bearerRe().ReplaceAllString(s, "${1}${2}"+redactedValue)
+	s = urlCredRe().ReplaceAllString(s, "${1}"+redactedValue+"@")
 	// A long run that mixes upper case, lower case and digits is a key, even
 	// with no key name beside it: an MCP URL like /api/mcp/private_Ab3xY...
-	return randomRunRe.ReplaceAllStringFunc(s, func(m string) string {
+	return randomRunRe().ReplaceAllStringFunc(s, func(m string) string {
 		if strings.ContainsAny(m, "0123456789") && strings.ToLower(m) != m && strings.ToUpper(m) != m {
 			return redactedValue
 		}
@@ -372,7 +371,7 @@ func redactJSON(v any, mode redactMode, changed *bool) any {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, val := range t {
-			if s, ok := val.(string); ok && (mode == redactAll || secretKeyRe.MatchString(k) || (mode == redactEnv && (envSecretKeyRe.MatchString(k) || looksSecretValue(s)))) {
+			if s, ok := val.(string); ok && (mode == redactAll || secretKeyRe().MatchString(k) || (mode == redactEnv && (envSecretKeyRe().MatchString(k) || looksSecretValue(s)))) {
 				if s != "" {
 					t[k] = redactedValue
 					*changed = true
@@ -417,9 +416,9 @@ func redactTOML(content []byte) ([]byte, bool) {
 		if k, rest, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(trim, "#") {
 			key := strings.TrimSpace(k)
 			// An inline table (env = { ... }) is redacted whole.
-			if mode == redactAll || secretKeyRe.MatchString(key) || tableMode(key, redactKeys) != redactKeys ||
-				(mode == redactEnv && (envSecretKeyRe.MatchString(key) || looksSecretValue(rest))) {
-				out = k + "=" + tomlQuoted.ReplaceAllString(rest, `"`+redactedValue+`"`)
+			if mode == redactAll || secretKeyRe().MatchString(key) || tableMode(key, redactKeys) != redactKeys ||
+				(mode == redactEnv && (envSecretKeyRe().MatchString(key) || looksSecretValue(rest))) {
+				out = k + "=" + tomlQuoted().ReplaceAllString(rest, `"`+redactedValue+`"`)
 			}
 		}
 		out = redactInline(out)

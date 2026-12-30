@@ -8,7 +8,8 @@ tenant: tripit). Decision record: `docs/adr/0001-android-emulator-in-cluster.md`
 
 The emulator **scales to zero when idle** (no user interaction for 1h, checked hourly —
 taps/keys/app-launches/noVNC clicks, read from `dumpsys power` by the
-`android-emulator-idle-sleeper` CronJob) and **wakes on visit**: the wake
+`android-emulator-idle-sleeper` task, a Loop in the `loop` container of the
+emulator pod, `idle_sleeper.sh`) and **wakes on visit**: the wake
 gate owns `/` on both hostnames. Warm boot is ~90s. Idle is measured from
 real interaction, not connection count, so a forgotten `adb connect` (left
 ESTABLISHED) no longer keeps it awake — but `adb disconnect` anyway.
