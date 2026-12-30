@@ -53,6 +53,7 @@ ambient kubeconfig.
 | `k8s exec <app> [--tty] -- <cmd>` | write | exec in the app's pod |
 | `k8s restart <app>` | write | `rollout restart deploy/<app>` then wait for status |
 | `k8s rm-pod <name> -n <ns> [--job] [--force]` | write | delete a stuck **pod/job only** |
+| `etcd watch [--seconds 120] [--prefix /]` | read | stream etcd events as JSON lines for at most 3600 s; runs `etcdctl watch -i` in the etcd pod and closes its stdin at the end, so no etcdctl is left in the container (a plain `kubectl exec ... etcdctl watch` is; the `etcd-exec-guard` hook refuses it) |
 
 Config-mutation verbs (`apply`/`edit`/`patch`/`scale`/`create`) are intentionally
 **not** exposed — they stay raw `kubectl`, per the Terraform-only policy.
