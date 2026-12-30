@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -54,15 +55,16 @@ func scanTranscriptsVia(roots []userRoot, since time.Time, store sessionStore) (
 		Since: since,
 	}
 	var files []claudeFile
+	copies := map[sessionKey]int{}
 	for _, root := range roots {
 		if root.Pi {
 			scanPi(rep, root.User, root.Home, since)
 		}
 		if root.Claude {
-			files = append(files, claudeFiles(root, since)...)
+			files = append(files, claudeFiles(root, since, copies)...)
 		}
 	}
-	stored := storedFor(files, since, store)
+	stored := storedFor(files, copies, since, store)
 	for _, f := range files {
 		rep.Files[harnessClaude]++
 		scanOneFile(rep, f, since, stored[sessionKey{f.User, f.Session}])
@@ -74,21 +76,19 @@ func scanTranscriptsVia(roots []userRoot, since time.Time, store sessionStore) (
 // session id; any other name is read from disk.
 var safeSessionName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// storedFor asks the store about the files' sessions. A session with two
-// files on disk is left to the disk scan: the store keys lines by session,
-// and a moved file keeps its byte offsets, so it cannot tell such copies
-// apart.
-func storedFor(files []claudeFile, since time.Time, store sessionStore) map[sessionKey]*storedSession {
+// storedFor asks the store about the files' sessions. copies counts every
+// main transcript of a session on disk, in the window or not. A session with
+// two files on disk is left to the disk scan: the store keys lines by
+// session, and a moved file keeps its byte offsets, so it cannot tell such
+// copies apart.
+func storedFor(files []claudeFile, copies map[sessionKey]int, since time.Time, store sessionStore) map[sessionKey]*storedSession {
 	if store == nil || len(files) == 0 {
 		return nil
 	}
-	count := map[sessionKey]int{}
-	for _, f := range files {
-		count[sessionKey{f.User, f.Session}]++
-	}
 	userSet, sessionSet := map[string]bool{}, map[string]bool{}
-	for k, n := range count {
-		if n == 1 && safeSessionName.MatchString(k.Session) {
+	for _, f := range files {
+		k := sessionKey{f.User, f.Session}
+		if copies[k] == 1 && safeSessionName.MatchString(k.Session) {
 			userSet[k.User], sessionSet[k.Session] = true, true
 		}
 	}
@@ -101,7 +101,7 @@ func storedFor(files []claudeFile, since time.Time, store sessionStore) map[sess
 		return nil
 	}
 	for k := range stored {
-		if count[k] != 1 {
+		if copies[k] != 1 {
 			delete(stored, k)
 		}
 	}
@@ -167,10 +167,20 @@ func sqlStrings(xs []string) string {
 // or after since. A line without one counts toward Counted wherever it is, as
 // on disk. Grouping by byte offset drops the copies a move between project
 // directories left before 2026-12-27: a moved file keeps its byte offsets.
-// conflict marks a session whose store holds two different lines at one
-// offset (a file rewritten with other content and sent again from 0); such a
-// session is read from disk.
+// Three marks send a session to the disk scan instead, each a difference a
+// full comparison against disk found or could find:
+//   - conflict: two different lines at one offset (a file rewritten with other
+//     content and sent again from 0);
+//   - gaps: the stored lines do not cover the file from byte 0 to the last one
+//     without a hole (lines the ingest never sent; seen on two sessions that
+//     moved between worktrees). A line's length on disk is its stored raw plus
+//     the base64 of the images cut out of it;
+//   - unparsed: a stored line ClickHouse could not read as JSON, which the disk
+//     scan counts as skipped (seen where two writes interleaved in one line).
 const usageSessionsSQL = `
+WITH (SELECT CAST((groupArray(hash), groupArray(4 * intDiv(length(data) + 2, 3))), 'Map(FixedString(32), UInt64)')
+  FROM claude.images WHERE hash IN (SELECT arrayJoin(image_hashes) FROM claude.lines_store
+    WHERE agent_id = '' AND os_user IN (%[1]s) AND session_id IN (%[2]s))) AS img_b64
 SELECT os_user, session_id,
   max(byte_offset) AS end_off,
   argMax(l_uuid, byte_offset) AS end_uuid,
@@ -183,17 +193,24 @@ SELECT os_user, session_id,
   CAST(sumMapIf([toString(l_model)], [toUInt64(1)], w AND l_type = 'assistant' AND l_model != '') AS Map(String, UInt64)) AS models,
   minIf(l_ts, w) AS first_seen,
   maxIf(l_ts, w) AS last_seen,
-  max(variants) > 1 AS conflict
+  max(variants) > 1 AS conflict,
+  countIf(nxt != 0 AND nxt != byte_offset + l_len + 1) + (min(byte_offset) != 0) AS gaps,
+  countIf(l_type = '') AS unparsed
 FROM (
-  SELECT os_user, session_id, byte_offset,
-    any(uuid) AS l_uuid, any(has_own_ts) AS l_own_ts, any(type) AS l_type, any(model) AS l_model, any(ts) AS l_ts,
-    any(input_tokens) AS l_in, any(output_tokens) AS l_out,
-    any(cache_read_tokens) AS l_cr, any(cache_creation_tokens) AS l_cw,
-    l_own_ts AND %[3]s AS w,
-    uniqExact(uuid, type, ts) AS variants
-  FROM claude.lines_store
-  WHERE agent_id = '' AND os_user IN (%[1]s) AND session_id IN (%[2]s)
-  GROUP BY os_user, session_id, byte_offset
+  SELECT *, leadInFrame(byte_offset) OVER (PARTITION BY os_user, session_id ORDER BY byte_offset
+    ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS nxt
+  FROM (
+    SELECT os_user, session_id, byte_offset,
+      any(uuid) AS l_uuid, any(has_own_ts) AS l_own_ts, any(type) AS l_type, any(model) AS l_model, any(ts) AS l_ts,
+      any(input_tokens) AS l_in, any(output_tokens) AS l_out,
+      any(cache_read_tokens) AS l_cr, any(cache_creation_tokens) AS l_cw,
+      l_own_ts AND %[3]s AS w,
+      uniqExact(uuid, type, ts) AS variants,
+      any(length(raw) + arraySum(arrayMap(h -> img_b64[h], image_hashes))) AS l_len
+    FROM claude.lines_store
+    WHERE agent_id = '' AND os_user IN (%[1]s) AND session_id IN (%[2]s)
+    GROUP BY os_user, session_id, byte_offset
+  )
 )
 GROUP BY os_user, session_id
 FORMAT JSONEachRow`
@@ -236,6 +253,8 @@ type usageSessionRow struct {
 	Tools            map[string]int `json:"tools"`
 	MaxOff           int64          `json:"max_off"`
 	Conflict         int            `json:"conflict"`
+	Gaps             int            `json:"gaps"`
+	Unparsed         int            `json:"unparsed"`
 }
 
 // usageQueryTimeout bounds each store query; past it the report falls back
@@ -267,7 +286,7 @@ func sessionsStoreFor() sessionStore {
 		}
 		out := map[sessionKey]*storedSession{}
 		for _, r := range rows {
-			if r.Conflict != 0 {
+			if r.Conflict != 0 || r.Gaps != 0 || r.Unparsed != 0 {
 				continue
 			}
 			st := newUserStats()
@@ -326,4 +345,43 @@ func storeUsageQuery(c dbConn, q string) ([]usageSessionRow, error) {
 		rows = append(rows, r)
 	}
 	return rows, nil
+}
+
+// verifyStore compares, file by file, the report's store+tail figures with a
+// whole-file disk read and prints every file that differs. A file appended
+// to while it was compared can differ for that reason alone and is counted
+// apart. Hidden flag: claude-usage --verify [--since ...] [--user ...].
+func verifyStore(roots []userRoot, since time.Time, store sessionStore) int {
+	var files []claudeFile
+	copies := map[sessionKey]int{}
+	for _, r := range roots {
+		if r.Claude {
+			files = append(files, claudeFiles(r, since, copies)...)
+		}
+	}
+	stored := storedFor(files, copies, since, store)
+	same, writing, differ, viaStore := 0, 0, 0, 0
+	for _, f := range files {
+		before, _ := os.Stat(f.Path)
+		s := stored[sessionKey{f.User, f.Session}]
+		a := &usageReport{Users: map[string]map[harness]*userStats{}}
+		scanOneFile(a, f, since, s)
+		b := &usageReport{Users: map[string]map[harness]*userStats{}}
+		scanOneFile(b, f, since, nil)
+		if s != nil {
+			viaStore++
+		}
+		after, _ := os.Stat(f.Path)
+		switch {
+		case reflect.DeepEqual(a.Users, b.Users) && a.Skipped == b.Skipped:
+			same++
+		case before == nil || after == nil || !before.ModTime().Equal(after.ModTime()) || before.ModTime().After(time.Now().Add(-time.Minute)):
+			writing++
+		default:
+			differ++
+			fmt.Printf("DIFF %s %s stored=%v\n  store+tail %+v\n  disk       %+v\n", f.User, f.Path, s != nil, a.Users[f.User][harnessClaude], b.Users[f.User][harnessClaude])
+		}
+	}
+	fmt.Printf("files=%d identical=%d differ=%d being_written=%d from_store=%d\n", len(files), same, differ, writing, viaStore)
+	return differ
 }

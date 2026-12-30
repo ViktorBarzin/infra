@@ -137,3 +137,26 @@ func TestSinceLiteralRoundsUpToTheMillisecond(t *testing.T) {
 		}
 	}
 }
+
+// A session with a second file outside the window is still two copies: the
+// store mixes their lines, so its figures must not be used.
+func TestSessionWithACopyOutsideTheWindowIsReadFromDisk(t *testing.T) {
+	home := usageFixture(t)
+	const s = "11111111-aaaa-4bbb-8ccc-000000000001"
+	writeTranscript(t, home, "-home-x-old", s, []map[string]interface{}{userTurn("2026-01-01T10:00:00Z")})
+	old := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(home, ".claude", "projects", "-home-x-old", s+".jsonl"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	roots := []userRoot{{User: "emo", Home: home, Claude: true}}
+	since := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	want, _ := scanTranscripts(roots, since)
+	got, _ := scanTranscriptsVia(roots, since, func(users, sessions []string, _ time.Time) (map[sessionKey]*storedSession, error) {
+		bogus := newUserStats()
+		bogus.Turns = 100
+		return map[sessionKey]*storedSession{{"emo", s}: {EndOff: 0, EndUUID: "u1", Counted: true, Stats: bogus}}, nil
+	})
+	if !reflect.DeepEqual(got.Users, want.Users) {
+		t.Errorf("got %+v, want %+v", got.Users["emo"][harnessClaude], want.Users["emo"][harnessClaude])
+	}
+}

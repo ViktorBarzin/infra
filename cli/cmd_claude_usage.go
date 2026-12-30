@@ -170,8 +170,9 @@ type claudeFile struct {
 }
 
 // claudeFiles lists a user's main transcripts that can hold a record inside
-// the window.
-func claudeFiles(root userRoot, since time.Time) []claudeFile {
+// the window, and counts every main transcript of each session, in the window
+// or not, into copies.
+func claudeFiles(root userRoot, since time.Time, copies map[sessionKey]int) []claudeFile {
 	base := filepath.Join(root.Home, ".claude", "projects")
 	entries, err := os.ReadDir(base)
 	if err != nil {
@@ -193,6 +194,7 @@ func claudeFiles(root userRoot, since time.Time) []claudeFile {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
 				continue
 			}
+			copies[sessionKey{root.User, strings.TrimSuffix(f.Name(), ".jsonl")}]++
 			// A transcript's mtime is its last append, so a file untouched
 			// since before the cutoff cannot hold a record inside the
 			// window. Skipping it unopened is what keeps a one-day query
@@ -762,6 +764,7 @@ func claudeUsageRun(args []string) error {
 		user    = "all"
 		asJSON  bool
 		session string
+		verify  bool
 		topts   transcriptOpts
 	)
 	for i := 0; i < len(args); i++ {
@@ -774,6 +777,9 @@ func claudeUsageRun(args []string) error {
 			user = args[i]
 		case "--json":
 			asJSON = true
+		case "--verify":
+			// Hidden: compare the store path with the disk scan per file.
+			verify = true
 		case "--meta":
 			// Harness-injected user records (skill bodies, hook context).
 			topts.Meta = true
@@ -811,6 +817,12 @@ func claudeUsageRun(args []string) error {
 	roots, unreadable := discoverUsers(user)
 	if len(roots) == 0 && len(unreadable) == 0 {
 		return fmt.Errorf("no Claude or Pi sessions found (looked under /home/*/.claude/projects and /home/*/.pi/agent/sessions)")
+	}
+	if verify {
+		if n := verifyStore(roots, since, sessionsStoreFor()); n > 0 {
+			return fmt.Errorf("%d files differ between the store path and the disk scan", n)
+		}
+		return nil
 	}
 	rep, err := scanTranscriptsVia(roots, since, sessionsStoreFor())
 	if err != nil {
