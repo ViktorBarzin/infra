@@ -273,26 +273,29 @@ resource "kubernetes_manifest" "credentials" {
   }
 }
 
-resource "random_string" "api-key" {
-  length = 32
-  lower  = true
-}
-
 # The actual-http-api key, in Vault and copied into the Secret
 # budget-<name>-api-key, so the Deployment and the bank-sync CronJob read it by
-# secretKeyRef instead of carrying it in their pod specs. Seeded from the
-# random_string above so the value stays the same: datenight and payslip-ingest
-# hold hand copies of viktor's key in their own Vault paths.
+# secretKeyRef instead of carrying it in their pod specs (until 2026-12-30 it
+# was a random_string rendered into both). The value was seeded from that
+# random_string and kept: datenight and payslip-ingest hold hand copies of
+# viktor's key in their own Vault paths, so a rotation (bump wo_version) must
+# update those too.
 module "api_key" {
   count      = var.enabled ? 1 : 0
   source     = "../../../modules/vault/generated_secret"
   path       = "generated/actualbudget/${var.name}/api-key"
   keys       = { API_KEY = { length = 32, special = false } }
-  seed       = { API_KEY = random_string.api-key.result }
   wo_version = 1
   external_secret = {
     namespace = "actualbudget"
     name      = "budget-${var.name}-api-key"
+  }
+}
+
+removed {
+  from = random_string.api-key
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -356,8 +359,13 @@ resource "kubernetes_deployment" "actualbudget-http-api" {
             }
           }
           env {
-            name  = "API_KEY"
-            value = random_string.api-key.result
+            name = "API_KEY"
+            value_from {
+              secret_key_ref {
+                name = module.api_key[0].secret_name
+                key  = "API_KEY"
+              }
+            }
           }
 
         }
@@ -430,7 +438,6 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               apk add --no-cache curl jq >/dev/null 2>&1
 
               USER_NAME='${var.name}'
-              API_KEY='${random_string.api-key.result}'
               PGROOT="http://prometheus-prometheus-pushgateway.monitoring:9091"
               PG="$PGROOT/metrics/job/bank-sync-$USER_NAME"
               API="http://budget-http-api-$USER_NAME"
@@ -758,6 +765,17 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               EOT
               ]
 
+              # The actual-http-api key (budget-<name>-api-key), by reference so
+              # it stays out of `kubectl get cronjob -o yaml`.
+              env {
+                name = "API_KEY"
+                value_from {
+                  secret_key_ref {
+                    name = module.api_key[0].secret_name
+                    key  = "API_KEY"
+                  }
+                }
+              }
               # This instance's sync id (budget-<name>-credentials, rendered by ESO).
               env {
                 name = "SYNC_ID"
@@ -769,9 +787,8 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                 }
               }
               # The whole credentials blob, straight from the ESO-managed Secret.
-              # Interpolating the GoCardless key into the script the way API_KEY
-              # is done would publish it in `kubectl get cronjob -o yaml`;
-              # this keeps it out. The script picks its own user's entry with jq.
+              # Interpolating the GoCardless key into the script would publish
+              # it in `kubectl get cronjob -o yaml`; this keeps it out. The script picks its own user's entry with jq.
               env {
                 name = "CREDENTIALS"
                 value_from {
