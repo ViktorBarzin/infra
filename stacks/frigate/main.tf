@@ -177,6 +177,10 @@ resource "kubernetes_deployment" "frigate" {
           }
           # Restart pod if GPU becomes unavailable, Frigate hangs, or
           # detector falls back to CPU (inference time spikes from ~20ms to 200ms+)
+          # Video decode on the GPU is watched by the FrigateVideoDecodeNotOnGPU
+          # alert (stacks/monitoring, nvidia-tesla-t4-gpu.yaml), not here: its
+          # usual cause is a library missing on k8s-node1, which a restart
+          # does not fix, and a restart stops recording.
           liveness_probe {
             exec {
               command = ["sh", "-c", <<-EOT

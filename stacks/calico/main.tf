@@ -503,11 +503,10 @@ resource "kubectl_manifest" "allow_prometheus_kube_controllers_metrics" {
 # forward-auth is the only gate between strangers and the flow view). The
 # operator replicated `tls-secret` into calico-system already.
 #
-# TWO coupled pieces are required because the operator's own `whisker`
-# NetworkPolicy (owned by the Whisker CR above) sets policyTypes:[Ingress]
-# with NO ingress rules => default-deny on ingress to the whisker pod. The
-# additive NP below ORs in a Traefik allow (k8s NetworkPolicies are additive
-# across policies selecting the same pod), so we never edit the operator NP.
+# Traefik reaches the pod only through the Calico policy
+# `calico-system.allow-traefik-whisker` below: the operator's `calico-system`
+# tier denies ingress to the whisker pod by default, so we add our allow in
+# that tier and never edit the operator's own policies.
 #
 # Port history: Whisker served plain HTTP on 8081 until the Calico 3.33
 # upgrade (2026-10-12). Since then the operator's `whisker` Service exposes only
@@ -559,7 +558,7 @@ module "ingress_whisker" {
 # (`calico-system`, end-of-tier Deny), evaluated before Kubernetes
 # NetworkPolicies, and its `calico-system.whisker` policy selects the whisker
 # pod with Ingress and no ingress rules. So Traefik's traffic is dropped in
-# that tier and the Kubernetes policy below is never reached. This allow sits
+# that tier and a Kubernetes NetworkPolicy would never be reached. This allow sits
 # in the same tier, next to the operator's policy (same pattern as the
 # Prometheus -> kube-controllers allow above).
 resource "kubectl_manifest" "allow_traefik_whisker" {
@@ -585,38 +584,6 @@ resource "kubectl_manifest" "allow_traefik_whisker" {
       }]
     }
   })
-}
-
-# Additive NetworkPolicy: permit Traefik -> whisker:8443. Kept for the case
-# where the calico-system tier goes away; today the tier policy above decides. ORs with the
-# operator's default-deny `whisker` NP (selecting the same pod) so Traefik
-# can reach the UI without touching the operator-owned policy.
-resource "kubernetes_network_policy_v1" "whisker_allow_traefik" {
-  metadata {
-    name      = "whisker-allow-traefik"
-    namespace = "calico-system"
-  }
-  spec {
-    pod_selector {
-      match_labels = {
-        "app.kubernetes.io/name" = "whisker"
-      }
-    }
-    policy_types = ["Ingress"]
-    ingress {
-      from {
-        namespace_selector {
-          match_labels = {
-            "kubernetes.io/metadata.name" = "traefik"
-          }
-        }
-      }
-      ports {
-        port     = "8443"
-        protocol = "TCP"
-      }
-    }
-  }
 }
 
 # Whisker DNS. whisker-backend resolves goldmane through the kube-dns ClusterIP

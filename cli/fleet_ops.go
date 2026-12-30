@@ -482,17 +482,26 @@ func (e fleetEnv) fleetHistory(ctx context.Context, host, cursor string) (fleetH
 }
 
 func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, error) {
-	sites, _, err := readFleetSites(e.kv)
-	if err != nil {
-		return nil, err
+	// The site list is read while the credentials are read and Headscale
+	// is asked; all of them are reads.
+	var sites map[string]fleetSite
+	var sitesErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { sites, _, sitesErr = readFleetSites(e.kv) })
+	creds, credsErr := readFleetCreds(e.kv)
+	var nodes []headscaleNode
+	var nodesErr error
+	if credsErr == nil {
+		nodes, nodesErr = e.headscaleNodes(creds)
 	}
-	creds, err := readFleetCreds(e.kv)
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := e.headscaleNodes(creds)
-	if err != nil {
-		return nil, fmt.Errorf("listing Headscale nodes: %w", err)
+	wg.Wait()
+	switch {
+	case sitesErr != nil:
+		return nil, sitesErr
+	case credsErr != nil:
+		return nil, credsErr
+	case nodesErr != nil:
+		return nil, fmt.Errorf("listing Headscale nodes: %w", nodesErr)
 	}
 	slugs := sortedKeys(sites)
 	nodes = e.pruneStaleNodes(creds, nodes, sites)
@@ -525,9 +534,16 @@ func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, 
 		case n.ipv4() == "":
 			return fail("the Headscale node has no IPv4 address")
 		}
-		// Status and history share one time limit per Box.
+		// Status and history share one time limit per Box, and run at once:
+		// each is its own SSH connection, most of whose time is the
+		// handshake. A failed status fails the row whatever history said,
+		// and stops the history call.
 		ctx, cancel := context.WithTimeout(context.Background(), fleetStatusTimeout)
-		defer cancel()
+		var h fleetHistory
+		var hErr error
+		var hist sync.WaitGroup
+		hist.Go(func() { h, hErr = e.fleetHistory(ctx, n.ipv4(), cursors[slug]) })
+		defer func() { cancel(); hist.Wait() }()
 		var status fleetOpsStatus
 		if err := e.fleetOpsCtx(ctx, n.ipv4(), "status", "", &status); err != nil {
 			return fail(err.Error())
@@ -542,9 +558,9 @@ func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, 
 		}
 		// A Box that gives no history keeps its row and the caller's cursor,
 		// so the next poll asks again from the same place.
-		h, err := e.fleetHistory(ctx, n.ipv4(), cursors[slug])
-		if err != nil {
-			st.note = "no history: " + err.Error()
+		hist.Wait()
+		if hErr != nil {
+			st.note = "no history: " + hErr.Error()
 			return st
 		}
 		for _, ev := range h.Events {

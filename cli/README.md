@@ -1019,6 +1019,24 @@ and in its last week it repaired something once (Router apply, GLOSSARY.md).
   since the last apply, plus anything changed on the router by hand or by a
   firmware upgrade.
 
+### v0.98: `hook`, the agent hooks' fast path
+
+`homelab hook <name>` is a hidden internal form, like `__usage-push`: not a
+verb, not in the manifest and not recorded, with no registry lookup and no
+telemetry, so it answers in about 4 ms. The agent hooks in
+`scripts/workstation/agent-hooks/hooks.json` call it on every shell command
+before their Python script, because starting Python costs about 70 ms. It reads
+the hook payload on stdin. `scan-guard`, `rm-guard`, `sleep-guard`,
+`etcd-exec-guard` and `fixer-suggest` are pre-filters: exit 0 means the
+command is one the Python guard would let through silently, and any other exit
+means "run the Python guard", which then decides. A pre-filter says 0 only
+when the guard's trigger words cannot be in the command, even with quotes or
+backslashes inside them, so every command that could be blocked still reaches
+the Python guard, and so does a homelab that is missing or too old to know
+`hook`. `build-gate` is a full port of `build-gate-hook.py` and prints the same
+answer. Source and tests: `hook.go`, `hook_test.go`; the hook commands
+themselves are checked by `agent-hooks/test_hook_fast_path.py`.
+
 ## Build / install
 
 Built from source to `/usr/local/bin/homelab` by the daily devvm provisioner (04:30 UTC)

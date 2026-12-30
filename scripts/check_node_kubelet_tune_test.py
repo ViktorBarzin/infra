@@ -170,5 +170,32 @@ class NodeMonitorGracePeriod(unittest.TestCase):
         self.assertNotIn(tune.GRACE_ROW, tune.missing_keys("k8s-node1", cfg, grace=100))
 
 
+class TerminatedPodGcThreshold(unittest.TestCase):
+    """kube-controller-manager deletes terminated pods above
+    --terminated-pod-gc-threshold. The default, 12500, let 4,996 Evicted pods
+    pile up on 2026-06-24, and since 2026-12-30 no Symptom guard cleans them
+    up, so a kubeadm upgrade that drops the flag must show as drift."""
+
+    BASE = ["kube-controller-manager", "--leader-elect=false", "--node-monitor-grace-period=100s"]
+
+    def test_flag_at_declared_value_is_ok(self):
+        cmd = self.BASE + ["--terminated-pod-gc-threshold=%s" % tune.KCM_GC_THRESHOLD]
+        self.assertEqual(tune.kcm_missing(cmd), [])
+
+    def test_absent_flag_is_drifted(self):
+        self.assertEqual(tune.kcm_missing(self.BASE), [tune.GC_ROW])
+
+    def test_other_value_is_drifted(self):
+        cmd = self.BASE + ["--terminated-pod-gc-threshold=12500"]
+        self.assertEqual(tune.kcm_missing(cmd), [tune.GC_ROW])
+
+    def test_checker_matches_the_terraform_that_sets_it(self):
+        import re
+        path = os.path.join(_HERE, "..", "stacks", "rbac", "modules", "rbac", "leader-election-tuning.tf")
+        with open(path) as f:
+            values = re.findall(r'^\s+"terminated-pod-gc-threshold"\s*=\s*"(\d+)"\s*$', f.read(), re.M)
+        self.assertEqual(values, [tune.KCM_GC_THRESHOLD])
+
+
 if __name__ == "__main__":
     unittest.main()
