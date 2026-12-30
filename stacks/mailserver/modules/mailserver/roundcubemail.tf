@@ -194,6 +194,7 @@ resource "kubernetes_deployment" "roundcubemail" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "roundcube"
           image = "roundcube/roundcubemail:1.7.7-apache"

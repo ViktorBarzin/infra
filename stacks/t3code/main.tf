@@ -3,14 +3,17 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "t3code" {
   metadata {
     name = "t3code"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "2-user-facing"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -640,6 +643,7 @@ resource "kubernetes_deployment_v1" "t3_probe" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "probe"
           image = "library/python:3.15.3-alpine"

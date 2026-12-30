@@ -95,6 +95,7 @@ resource "kubernetes_deployment" "immich-frame-emo" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # immich_v3: upstream compat tag for Immich v3 — see frame.tf for the
           # full story; repin to a versioned tag once upstream releases v3 support.

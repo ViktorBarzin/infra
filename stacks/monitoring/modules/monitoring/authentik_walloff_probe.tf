@@ -432,6 +432,7 @@ resource "kubernetes_deployment" "blackbox_exporter" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name  = "blackbox-exporter"
           image = "prom/blackbox-exporter:v0.30.0"

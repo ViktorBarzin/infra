@@ -83,6 +83,7 @@ resource "kubernetes_deployment" "wt_tracker" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name              = "wt-tracker"
           image             = "ghcr.io/viktorbarzin/tv-tracker:${var.wt_tracker_image_tag}"

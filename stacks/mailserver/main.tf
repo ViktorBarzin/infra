@@ -14,6 +14,7 @@ module "mailserver" {
   postgresql_host = var.postgresql_host
   redis_host      = var.redis_host
   tier            = local.tiers.edge
+  restart_group   = local.restart_groups.user_facing
 }
 
 # ADR-0046: these Secrets are now written by ExternalSecrets that adopted

@@ -8,18 +8,21 @@ variable "redis_host" { type = string }
 variable "discord_f1_guild_id" { type = string }
 variable "discord_f1_channel_ids" { type = string }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "tv" {
   metadata {
     name = "tv"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier                                    = local.tiers.aux
       "chrome-service.viktorbarzin.me/client" = "true"
       # Opt out of the Kyverno-generated tier-4-aux quota (requests.memory
       # 3Gi); the namespace quota below replaces it. See that resource.
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

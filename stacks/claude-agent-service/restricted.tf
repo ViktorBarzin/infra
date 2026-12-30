@@ -98,10 +98,16 @@ resource "kubernetes_deployment" "claude_agent_restricted" {
         labels = local.restricted_labels
         # Env from the Secret is read at start only; this rolls the pod onto
         # the agent pool key once.
-        annotations = { "agent-pool/client" = "claude-agent-service" }
+        annotations = {
+          "agent-pool/client" = "claude-agent-service"
+          # Kyverno holds the pod in an init container until Forgejo listens,
+          # so git-init does not fail on a cold start.
+          "dependency.kyverno.io/wait-for" = "forgejo.forgejo:80"
+        }
       }
 
       spec {
+        priority_class_name             = local.rg.class
         service_account_name            = kubernetes_service_account.claude_agent_restricted.metadata[0].name
         automount_service_account_token = false
         node_selector                   = local.image_node_selector
@@ -158,7 +164,9 @@ resource "kubernetes_deployment" "claude_agent_restricted" {
           }
         }
 
-        # The public infra repo, cloned with no credentials and left locked.
+        # The public infra repo, cloned with no credentials and left locked,
+        # from Forgejo's in-cluster Service: the public URL failed these clones
+        # with 502/503/504 during the 2026-12-30 cold starts.
         init_container {
           name  = "git-init"
           image = "${local.image}:${local.image_tag}"
@@ -168,7 +176,7 @@ resource "kubernetes_deployment" "claude_agent_restricted" {
             git config --global user.email "claude-agent@viktorbarzin.me"
             git config --global --add safe.directory /workspace/infra
             if [ ! -d /workspace/infra/.git ]; then
-              git clone https://forgejo.viktorbarzin.me/viktor/infra.git /workspace/infra
+              git clone http://forgejo.forgejo.svc.cluster.local/viktor/infra.git /workspace/infra
             fi
           EOF
           ]

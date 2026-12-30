@@ -4,10 +4,14 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "forgejo" {
   metadata {
     name = "forgejo"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
       tier = local.tiers.edge
       # Opt out of the auto-generated tier-3-edge ResourceQuota (caps
@@ -16,8 +20,7 @@ resource "kubernetes_namespace" "forgejo" {
       # tier quota at 100% and fired KubeQuotaAlmostFull. The
       # forgejo-specific quota below gives headroom. Same pattern as dbaas.
       "resource-governance/custom-quota" = "true"
-      "restart-group"                    = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -111,6 +114,7 @@ resource "kubernetes_deployment" "forgejo" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # fsGroup chowns the mounted PVC to GID 1000 (the forgejo user) on
         # mount. Without this, /data is owned by root and the
         # `[packages].CHUNKED_UPLOAD_PATH` default at /data/tmp is not

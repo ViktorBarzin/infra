@@ -217,16 +217,19 @@ module "nfs_ml_cache_host" {
   storage_class_name = "nfs-pve"
 }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "immich" {
   metadata {
     name = "immich"
-    labels = {
+    labels = merge({
       # Opts immich out of kyverno's `quota-tier-2-gpu` generation rule
       # so this stack can own the tier-quota with a higher memory cap.
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.gpu
-      "restart-group"                    = "2-user-facing"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -478,6 +481,7 @@ resource "kubernetes_deployment" "immich_server" {
       }
 
       spec {
+        priority_class_name = local.rg.gpu_class
         # Pinned to the GPU node for NVENC hardware video transcoding (Tesla T4,
         # time-sliced). The immich-server image's ffmpeg ships h264/hevc_nvenc;
         # activation is via system-config ffmpeg.accel=nvenc.
@@ -645,6 +649,17 @@ resource "kubernetes_deployment" "immich_server" {
             period_seconds        = 60
             timeout_seconds       = 5
             failure_threshold     = 5
+          }
+          # Up to 10 min to start; liveness waits for it. On the 2026-12-26 and
+          # 2026-12-30 cold starts liveness killed the worker at 359-400 s, before
+          # it had opened its Redis connections on the slow disk (71 s warm).
+          startup_probe {
+            exec {
+              command = ["/bin/sh", "-c", "cat /proc/net/tcp /proc/net/tcp6 | grep -q ':18EB 01 '"]
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
 
           # volume_mount {
@@ -814,6 +829,7 @@ resource "kubernetes_deployment" "immich_api" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -1106,6 +1122,7 @@ resource "kubernetes_deployment" "immich-postgres" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = local.immich_postgres_image
           name  = "immich-postgresql"
@@ -1338,6 +1355,7 @@ resource "kubernetes_deployment" "immich-machine-learning" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -1429,6 +1447,18 @@ resource "kubernetes_deployment" "immich-machine-learning" {
               # 2026-06-02 and again on 2026-08-31.
               "viktorbarzin.me/gpumem" = "2500"
             }
+          }
+          # Up to 10 min to start; liveness waits for it. On the 2026-12-26 and
+          # 2026-12-30 cold starts liveness killed machine-learning at 183-293 s
+          # while it was still loading models (97 s warm).
+          startup_probe {
+            http_get {
+              path = "/ping"
+              port = 3003
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -1583,7 +1613,8 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             volume {
               name = "shared"
               empty_dir {}
@@ -1901,6 +1932,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             container {
               name  = "postgresql-backup"
               image = "docker.io/library/postgres:16.16-trixie"
@@ -2025,7 +2057,8 @@ resource "kubernetes_cron_job_v1" "postgresql_base" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               run_as_user  = 999
               run_as_group = 999
@@ -2126,7 +2159,8 @@ resource "kubernetes_cron_job_v1" "postgresql_archive_probe" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               run_as_user  = 999
               run_as_group = 999
@@ -2213,7 +2247,8 @@ resource "kubernetes_cron_job_v1" "postgresql_restore_test" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             security_context {
               run_as_user  = 999
               run_as_group = 999

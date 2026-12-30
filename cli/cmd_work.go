@@ -103,47 +103,74 @@ func workStart(args []string) error {
 
 // workLand integrates the current branch into master: fetch, merge master in,
 // verify, push HEAD:master (retrying on non-fast-forward), with a feature-branch
-// fallback when the direct push is rejected (e.g. branch protection).
+// fallback when the direct push is rejected (e.g. branch protection). With
+// --json, stdout carries only the landResult line and everything else goes to
+// stderr; the exit code names the outcome either way (cmd_work_json.go).
 func workLand(args []string) error {
 	if wantsHelp(args) {
 		return workHelp(nil)
 	}
+	asJSON := containsArg(args, "--json")
+	out := os.Stdout
+	if asJSON {
+		os.Stdout = os.Stderr
+		defer func() { os.Stdout = out }()
+	}
+	res, err := landBranch(args)
+	return finishLand(res, err, asJSON, out)
+}
+
+// landCIWatch watches CI for a landed commit; tests replace it.
+var landCIWatch = ciWatch
+
+func landBranch(args []string) (landResult, error) {
+	res := landResult{Outcome: landOutcomeNotLanded}
 	verifyCmd := flagValue(args, "--verify-cmd")
 	cwd, _ := os.Getwd()
 	repoRoot, err := gitRepoRoot(cwd)
 	if err != nil {
-		return fmt.Errorf("not in a git repository: %w", err)
+		return res, fmt.Errorf("not in a git repository: %w", err)
 	}
+	res.Worktree = repoRoot
 	branch, err := gitOutput(repoRoot, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
-		return err
+		return res, err
 	}
+	res.Branch = branch
 	if branch == "master" || branch == "main" {
-		return fmt.Errorf("refusing to land: already on %s", branch)
+		return res, fmt.Errorf("refusing to land: already on %s", branch)
 	}
 	remote := preferRemote(remotesOrEmpty(repoRoot))
 	if remote == "" {
-		return fmt.Errorf("no git remote configured in %s", repoRoot)
+		return res, fmt.Errorf("no git remote configured in %s", repoRoot)
 	}
 	flags := cryptFlagsFor(repoRoot)
 
 	if err := gitFetchRetry(repoRoot, flags, remote, 3, 2*time.Second); err != nil {
-		return fmt.Errorf("fetch failed: %w", err)
+		return res, fmt.Errorf("fetch failed: %w", err)
 	}
 	if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/master"); err != nil {
-		return fmt.Errorf("merging %s/master failed — resolve conflicts then re-run `homelab work land`: %w", remote, err)
+		if files := unmergedFiles(repoRoot); len(files) > 0 {
+			res.Outcome, res.Conflicts = landOutcomeConflict, files
+			return res, &mergeConflictError{remote: remote, files: files}
+		}
+		return res, fmt.Errorf("merging %s/master failed — resolve conflicts then re-run `homelab work land`: %w", remote, err)
 	}
 	// Read on every run, from the merged tree, so a retry merge that brings a
 	// newer .land-verify uses it.
 	verify := func() error {
 		if err := runLandAlways(repoRoot); err != nil {
-			return err
+			return &verifyFailedError{err}
 		}
 		cmd, skip := effectiveVerify(repoRoot, verifyCmd, containsArg(args, "--no-verify"))
-		return runVerify(repoRoot, cmd, skip)
+		if err := runVerify(repoRoot, cmd, skip); err != nil {
+			return &verifyFailedError{err}
+		}
+		return nil
 	}
 	if err := verify(); err != nil {
-		return fmt.Errorf("not landing: %w", err)
+		res.Outcome = landOutcomeVerifyFailed
+		return res, fmt.Errorf("not landing: %w", err)
 	}
 	// Each retry merge is a new tree that nobody has checked yet, so it goes
 	// through the same verify step before it is pushed (2026-10-30 drills: two
@@ -157,29 +184,59 @@ func workLand(args []string) error {
 	remoteURL, _ := gitOutput(repoRoot, "remote", "get-url", remote)
 	release, err := acquireLandLock(landLockKey(remoteURL), currentUser()+" "+branch, 60*time.Minute, 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("not landed: %w", err)
+		return res, fmt.Errorf("not landed: %w", err)
 	}
 	before, _ := gitOutput(repoRoot, "rev-parse", remote+"/master")
 	err = pushWithRetry(repoRoot, flags, remote, 3, reverify)
 	release()
 	if err != nil {
 		var refused *pushRefusedError
-		if errors.As(err, &refused) {
-			return landFallback(repoRoot, flags, remote, branch, err)
+		var conflict *mergeConflictError
+		var verifyFailed *verifyFailedError
+		switch {
+		case errors.As(err, &refused):
+			return res, landFallback(repoRoot, flags, remote, branch, err)
+		case errors.As(err, &conflict):
+			res.Outcome, res.Conflicts = landOutcomeConflict, conflict.files
+		case errors.As(err, &verifyFailed):
+			res.Outcome = landOutcomeVerifyFailed
 		}
-		return fmt.Errorf("not landed: %w", err)
+		return res, fmt.Errorf("not landed: %w", err)
 	}
 	fmt.Printf("homelab: landed %s -> %s/master.\n", branch, remote)
 	landed, _ := gitOutput(repoRoot, "rev-parse", "HEAD")
+	res.Landed, res.SHA, res.Outcome = true, landed, landOutcomeLanded
 	if owner, name, err := repoOwnerName(); err == nil && isInfraRepo(owner, name) {
-		return landInfra(repoRoot, landed, landBase(repoRoot, before, landed), containsArg(args, "--now"))
+		if err := landInfra(repoRoot, landed, landBase(repoRoot, before, landed), containsArg(args, "--now")); err != nil {
+			res.Outcome = landOutcomeCIFailed
+			return res, err
+		}
+		return res, nil
 	}
 	fmt.Fprintln(os.Stderr, "homelab: watching CI for the landed commit...")
-	note, fatal := landCIOutcome(ciWatch(append([]string{landed}, ciWaitArgs(args)...)))
+	ciErr := landCIWatch(append([]string{landed}, ciWaitArgs(args)...))
+	note, fatal := landCIOutcome(ciErr)
 	if note != "" {
 		fmt.Fprintln(os.Stderr, note)
+		res.Message = note
 	}
-	return fatal
+	switch {
+	case fatal == nil:
+	case errors.Is(ciErr, errCIStillRunning):
+		res.Outcome = landOutcomeCIPending
+	default:
+		res.Outcome = landOutcomeCIFailed
+	}
+	return res, fatal
+}
+
+// unmergedFiles lists the files a stopped merge left in conflict.
+func unmergedFiles(repoRoot string) []string {
+	files, _ := gitOutput(repoRoot, "diff", "--name-only", "--diff-filter=U")
+	if files == "" {
+		return nil
+	}
+	return strings.Split(files, "\n")
 }
 
 // landBase is master as it was just before this land's push: the master the
@@ -403,11 +460,11 @@ func pushWithRetry(repoRoot string, flags []string, remote string, attempts int,
 			return err
 		}
 		if err := gitStream(repoRoot, flags, "merge", "--no-edit", remote+"/master"); err != nil {
-			files, _ := gitOutput(repoRoot, "diff", "--name-only", "--diff-filter=U")
-			if files == "" {
+			files := unmergedFiles(repoRoot)
+			if len(files) == 0 {
 				return fmt.Errorf("merging %s/master failed: %w", remote, err)
 			}
-			return &mergeConflictError{remote: remote, files: strings.Split(files, "\n")}
+			return &mergeConflictError{remote: remote, files: files}
 		}
 		if reverify != nil {
 			if err := reverify(); err != nil {
@@ -604,12 +661,20 @@ func workHelp(args []string) error {
                                  --now                  infra: start a Run now and wait
                                                         until it applied the land; without
                                                         it, the hourly Scheduled run does
+                                 --timeout <d>          stop watching CI after <d>
+                                 --json                 print only one JSON result line on
+                                                        stdout (outcome, landed, sha,
+                                                        worktree, conflicts, message)
   homelab work clean <topic>     remove the worktree and the branch
 
 A repo that declares its checks in a .land-verify file at its root gets them on
 every land, in place of --verify-cmd and --no-verify. Otherwise verification is
 auto-detected from go.mod, Cargo.toml, pyproject.toml/pytest.ini/tox.ini, a
 Makefile "test" target, or a package.json test script. Pass --verify-cmd when
-your repo does not match one of those.`)
+your repo does not match one of those.
+
+Exit codes: 0 landed, 3 conflict (worktree left mid-merge, nothing pushed),
+4 verify failed (nothing pushed), 5 landed but CI or the infra apply failed,
+6 landed but --timeout ran out while CI still ran, 1 anything else.`)
 	return nil
 }

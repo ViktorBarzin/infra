@@ -129,7 +129,7 @@ func ciWatch(args []string) error {
 			return fmt.Errorf("%w (waited %s for %s; this repo may build elsewhere — some repos build on GitHub Actions and only deploy through Woodpecker, on an event that carries a different commit)",
 				errNoCIPipeline, policy.appearGrace, short(commit))
 		case ciGiveUpTimeout:
-			return fmt.Errorf("gave up after the requested --timeout %s; pipeline for %s was still running, not failing", policy.runTimeout, short(commit))
+			return fmt.Errorf("%w: gave up after the requested --timeout %s; pipeline for %s was still running, not failing", errCIStillRunning, policy.runTimeout, short(commit))
 		}
 		time.Sleep(15 * time.Second)
 	}

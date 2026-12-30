@@ -1,5 +1,17 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
 locals {
@@ -11,10 +23,9 @@ locals {
 resource "kubernetes_namespace" "mailserver" {
   metadata {
     name = "mailserver"
-    labels = {
-      tier            = var.tier
-      "restart-group" = "2-user-facing"
-    }
+    labels = merge({
+      tier = var.tier
+    }, var.restart_group.ns_labels)
     # connecting via localhost does not seem to work?
     # labels = {
     #   "istio-injection" : "enabled"
@@ -666,6 +677,7 @@ resource "kubernetes_deployment" "mailserver" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           name              = "docker-mailserver"
           image             = "mailserver/docker-mailserver:18.1.2"
@@ -933,6 +945,17 @@ resource "kubernetes_deployment" "mailserver" {
             initial_delay_seconds = 60
             period_seconds        = 60
             timeout_seconds       = 15
+          }
+          # Up to 10 min to start; liveness waits for it. Liveness killed the
+          # mailserver at 194-230 s, still in setup, on the 2026-12-26 and
+          # 2026-12-30 cold starts.
+          startup_probe {
+            exec {
+              command = ["bash", "-c", "dms-healthcheck && timeout 5 bash -c '</dev/tcp/127.0.0.1/993'"]
+            }
+            period_seconds    = 5
+            timeout_seconds   = 15
+            failure_threshold = 120
           }
 
         }
@@ -1343,6 +1366,7 @@ resource "kubernetes_cron_job_v1" "email_roundtrip_monitor" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             container {
               name = "email-roundtrip"
               # job-runtime (images/job-runtime) has the tools baked in, so the pod does not install them on every run.
@@ -1596,6 +1620,7 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             # RWO co-location: backup pod must land on the same node as the
             # mailserver pod because mailserver-data-encrypted is ReadWriteOnce.
             affinity {
@@ -1802,6 +1827,7 @@ resource "kubernetes_cron_job_v1" "spam_retention" {
         template {
           metadata {}
           spec {
+            priority_class_name  = var.restart_group.class
             service_account_name = kubernetes_service_account.spam_retention.metadata[0].name
             restart_policy       = "Never"
             container {

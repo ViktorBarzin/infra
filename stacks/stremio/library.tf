@@ -164,6 +164,7 @@ resource "kubernetes_deployment" "library" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user     = 65534
           run_as_group    = 65534

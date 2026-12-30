@@ -96,7 +96,16 @@ resource "helm_release" "prometheus" {
       authentik_walloff_targets         = local.authentik_walloff_targets
       authentik_walloff_options_targets = local.authentik_walloff_options_targets
       pages_public_targets              = local.pages_public_targets
-    })
+    }),
+    # ADR-0066: every pod of the release carries the namespace's class, also
+    # when it is created while Kyverno is down.
+    yamlencode({
+      server                     = { priorityClassName = var.restart_group.class }
+      alertmanager               = { priorityClassName = var.restart_group.class }
+      "kube-state-metrics"       = { priorityClassName = var.restart_group.class }
+      "prometheus-node-exporter" = { priorityClassName = var.restart_group.class }
+      "prometheus-pushgateway"   = { priorityClassName = var.restart_group.class }
+    }),
   ]
 
   # The scrape jobs and Alertmanager read their credentials from these

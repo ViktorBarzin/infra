@@ -645,6 +645,16 @@ configmapReload:
         memory: 128Mi
       limits:
         memory: 256Mi
+    # Up to 10 min to start; liveness waits for it. Liveness killed the
+    # reloader 29 s after creation on the 2026-12-26 cold start.
+    startupProbe:
+      enabled: true
+      httpGet:
+        path: /healthz
+        port: metrics
+        scheme: HTTP
+      periodSeconds: 5
+      failureThreshold: 120
 server:
   # Until the Keel cutover (batch B12, 2026-10-10) this Deployment carried
   # deploymentAnnotations keel.sh/policy: never. Keel patch-bumped the

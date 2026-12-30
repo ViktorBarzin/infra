@@ -58,6 +58,7 @@ resource "kubernetes_deployment" "snmp-exporter" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "prom/snmp-exporter:v0.31.0"
           name  = "snmp-exporter"

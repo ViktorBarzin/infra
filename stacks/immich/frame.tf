@@ -97,6 +97,7 @@ resource "kubernetes_deployment" "immich-frame" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # Versioned pin, same release as frame-emo/frame-milka. Releases
           # <= v1.0.33.0 crashed deserializing Immich v3 API responses

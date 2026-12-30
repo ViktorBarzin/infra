@@ -1,16 +1,27 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
+# ADR-0066: the restart group of this module's namespace and pods, one entry of
+# local.restart_groups from the stack root (terragrunt.hcl generates it).
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
 variable "mail_host" { type = string }
 variable "nfs_server" { type = string }
 
 resource "kubernetes_namespace" "vaultwarden" {
   metadata {
     name = "vaultwarden"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = var.tier
-      "restart-group" = "2-user-facing"
-    }
+      tier = var.tier
+    }, var.restart_group.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -106,6 +117,7 @@ resource "kubernetes_deployment" "vaultwarden" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         container {
           image = "vaultwarden/server:1.38.0"
           name  = "vaultwarden"
@@ -291,6 +303,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             affinity {
               pod_affinity {
                 required_during_scheduling_ignored_during_execution {
@@ -416,6 +429,7 @@ resource "kubernetes_cron_job_v1" "vaultwarden-integrity-check" {
         template {
           metadata {}
           spec {
+            priority_class_name = var.restart_group.class
             affinity {
               pod_affinity {
                 required_during_scheduling_ignored_during_execution {

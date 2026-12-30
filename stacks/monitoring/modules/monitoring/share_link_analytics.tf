@@ -127,6 +127,7 @@ resource "kubernetes_cron_job_v1" "share_link_geo" {
             }
           }
           spec {
+            priority_class_name  = var.restart_group.class
             restart_policy       = "OnFailure"
             service_account_name = kubernetes_service_account_v1.share_link_geo.metadata[0].name
             container {

@@ -5,13 +5,16 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "frigate" {
   metadata {
     name = "frigate"
-    labels = {
-      tier            = local.tiers.gpu
-      "restart-group" = "2-user-facing"
-    }
+    labels = merge({
+      tier = local.tiers.gpu
+    }, local.rg.ns_labels)
     # labels = {
     #   "istio-injection" : "enabled"
     # }
@@ -98,6 +101,7 @@ resource "kubernetes_deployment" "frigate" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -195,14 +199,16 @@ for name, det in stats.get('detectors', {}).items():
             timeout_seconds       = 10
             failure_threshold     = 3
           }
-          # TensorRT model loading can take several minutes
+          # TensorRT model loading can take several minutes. Up to 10 min: the
+          # old 5 min killed frigate at 299-315 s on the 2026-12-26 and
+          # 2026-12-30 cold starts while go2rtc kept restarting under load.
           startup_probe {
             http_get {
               path = "/api/version"
               port = 5000
             }
-            period_seconds    = 10
-            failure_threshold = 30 # up to 5 minutes for startup
+            period_seconds    = 5
+            failure_threshold = 120
           }
           security_context {
             privileged = true

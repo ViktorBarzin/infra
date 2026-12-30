@@ -102,6 +102,7 @@ resource "kubernetes_cron_job_v1" "forgejo_cleanup" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             container {
               name    = "cleanup"
               image   = "docker.io/library/alpine:3.25"

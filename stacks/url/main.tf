@@ -8,14 +8,17 @@ variable "domain" {
   default = "url.viktorbarzin.me"
 }
 
+locals {
+  rg = local.restart_groups.user_facing # the restart group of every namespace and pod here
+}
+
 resource "kubernetes_namespace" "shlink" {
   metadata {
     name = "url"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "2-user-facing"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -131,6 +134,7 @@ resource "kubernetes_deployment" "shlink" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "shlinkio/shlink:5.2.1"
           volume_mount {
@@ -206,6 +210,17 @@ resource "kubernetes_deployment" "shlink" {
           }
           port {
             container_port = 8080
+          }
+          # Up to 10 min to start; liveness waits for it. Liveness killed
+          # shlink at 147 s on the 2026-12-26 cold start.
+          startup_probe {
+            http_get {
+              path = "/rest/v3/health"
+              port = 8080
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -377,6 +392,7 @@ resource "kubernetes_deployment" "shlink-web" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "shlinkio/shlink-web-client:4.9.1"
           name  = "shlink-web"

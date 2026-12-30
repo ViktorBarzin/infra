@@ -90,6 +90,7 @@ resource "kubernetes_deployment_v1" "send_later" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # mail.viktorbarzin.me points at the in-cluster mailserver Service, so
         # IMAP and submission reach Dovecot and Postfix directly on their stock
         # ports and the certificate check still passes. Through OPNsense
