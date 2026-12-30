@@ -121,8 +121,9 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   Until 2021-02-26 it was on: each wake took ~22 s, the two disks spinning up
   one after the other, long enough for a Windows SMB client to hang or show the
   mapped drive as disconnected. Plain hibernation wakes in ~10-15 s.
-- **Expected wakes**: the nightly backup copy and ha-sofia's daily backup in the
-  same night window, DSM's own jobs at 00:00 (share snapshots, the disk report),
+- **Expected wakes**: the nightly backup copy (about 02:20 local) and
+  ha-sofia's daily backup, set to 02:20 local in Settings > System > Backups so
+  both share one wake, DSM's own jobs at 00:00 (share snapshots, the disk report),
   and family use over SMB and Synology Drive.
 - **What must not write to the disks between those**: the Flint's log copy is
   sent only while the R730's syslog receiver is down
@@ -131,11 +132,12 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
 - **Packages**: only what the family and the homelab use stays: SMB, Synology
   Drive and its dependencies (Application Service, Node.js v20 and v26,
   Universal Viewer, Universal Search), Synology Photos, Log Center, Storage
-  Manager and Analyzer, Snapshot Replication. DNS Server, Hybrid Share, iSCSI
-  (SAN Manager), Media Server, Audio Station, Active Insight, Node.js v18 and
-  v22 and Python 2 were removed on 2026-12-30, and Device Analytics is off.
-  Every running package takes RAM on this 1.6 GiB box, and swap-ins read both
-  disks.
+  Manager and Analyzer, Snapshot Replication. DNS Server, Hybrid Share, Media
+  Server, Audio Station, Active Insight and Node.js v18 and v22 were removed on
+  2026-12-30, and Device Analytics is off. Python 2 stays because Download
+  Station depends on it, and DSM marks SAN Manager (`ScsiTarget`) as not
+  removable. Every running package takes RAM on this 1.6 GiB box, and
+  swap-ins read both disks.
 - **Watch**: `nas_disk_spun_down` (every 5 min, from the watchdog) and
   `nas_disk_start_stop_count`/`nas_disk_hibernations` (daily). Alerts
   `NASDisksRarelySleep` (more than 20 h a day spinning over 7 days) and
@@ -157,8 +159,12 @@ not the bytes written, so the goal is a few spin-ups a day and sleep the rest.
   `offsite-backup-sync` as `nas_disk_*`, so reading them adds no wake.
   `sudo smartctl -d sat -a /dev/sda` gives the same live.
 - **Self-test**: an extended SMART test of both disks every quarter (Storage
-  Manager > HDD/SSD > Health Info > S.M.A.R.T. Test schedule). It reads each
-  disk end to end in ~10 h. `NASDiskSelfTestOverdue` fires after 100 days
+  Manager > HDD/SSD > Health Info > S.M.A.R.T. Test schedule, task "Quarterly
+  extended SMART test", every 3 months from 2027-01-03 01:00). It reads each
+  disk end to end in ~10 h. Through the API the task is
+  `SYNO.Storage.CGI.Smart.Scheduler method=set` with `basic` and `app` set to
+  the same object and its `id` a string (`"-1"` for a new task); a number
+  crashes `synowebapi`. `NASDiskSelfTestOverdue` fires after 100 days
   without one.
 - **Replacement**: both disks are replaced with bigger ones at the first
   warning: `NASDiskBadSectors` (any reallocated, pending or uncorrectable
