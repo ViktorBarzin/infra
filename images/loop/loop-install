@@ -1,0 +1,9 @@
+#!/bin/sh
+# loop-install <crontab text>: the init container of a Loop. Writes supercronic
+# and the crontab into /loop (an emptyDir the Loop container mounts) and fails
+# the pod start on a crontab supercronic cannot parse.
+set -eu
+[ $# -eq 1 ] || { echo "usage: loop-install <crontab text>" >&2; exit 2; }
+cp /usr/local/bin/supercronic /loop/supercronic
+printf '%s\n' "$1" > /loop/crontab
+/loop/supercronic -test /loop/crontab

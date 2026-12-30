@@ -1,0 +1,43 @@
+name: Build loop
+
+# ADR-0002 + ADR-0069: infra-owned image built off-infra on GHA -> ghcr
+# (private, like every viktorbarzin package). The init container of every
+# Loop (modules/kubernetes/loop): busybox plus a checksum-verified static
+# supercronic. modules/kubernetes/loop pins :latest@sha256:<digest>, and
+# Renovate moves that pin after a build pushes a new :latest.
+# Security note: no untrusted event inputs are interpolated anywhere (only
+# github.actor / github.sha / GITHUB_TOKEN, as in the other build-*.yml).
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'images/loop/**'
+      - '.github/workflows/build-loop.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: images/loop
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/ViktorBarzin/infra
+          tags: |
+            ghcr.io/viktorbarzin/loop:latest
+            ghcr.io/viktorbarzin/loop:${{ github.sha }}
