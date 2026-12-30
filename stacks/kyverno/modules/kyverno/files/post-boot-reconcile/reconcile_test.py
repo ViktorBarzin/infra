@@ -119,3 +119,35 @@ def test_stops_after_max_passes_even_if_pods_stay_missing():
     f = Fake(remaining=[3] * 50)
     episode(f, max_passes=6)
     assert f.passes == 6
+
+
+class _HTTPError(reconcile.urllib.error.HTTPError):
+    def __init__(self, code: int):
+        super().__init__("http://x", code, "err", {}, None)
+
+
+def test_evict_posts_an_eviction_so_pdbs_hold(monkeypatch):
+    calls = []
+    monkeypatch.setattr(reconcile, "api", lambda m, p, b=None: calls.append((m, p, b)))
+    assert reconcile.evict("technitium", "technitium-abc") == "evicted"
+    method, path, body = calls[0]
+    assert method == "POST"
+    assert path == "/api/v1/namespaces/technitium/pods/technitium-abc/eviction"
+    assert body["kind"] == "Eviction"
+
+
+def test_evict_reports_a_pdb_refusal_and_a_gone_pod(monkeypatch):
+    def refuse(code):
+        def f(m, p, b=None):
+            raise _HTTPError(code)
+        return f
+    monkeypatch.setattr(reconcile, "api", refuse(429))
+    assert reconcile.evict("technitium", "technitium-abc") == "blocked"
+    monkeypatch.setattr(reconcile, "api", refuse(404))
+    assert reconcile.evict("technitium", "technitium-abc") == "gone"
+    monkeypatch.setattr(reconcile, "api", refuse(500))
+    try:
+        reconcile.evict("technitium", "technitium-abc")
+        raise AssertionError("a 500 must raise")
+    except reconcile.urllib.error.HTTPError:
+        pass

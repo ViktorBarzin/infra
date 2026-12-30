@@ -12,8 +12,10 @@ Two checks, same safety gates:
    during a kured reboot, vault-1 ran without tier-0-core, and wt-tracker was
    created in the very second a Kyverno pod was shutting down.
 
-It deletes such pods ONLY once Kyverno is healthy so their controller
-recreates them and the now-up webhook mutates them.
+It evicts such pods ONLY once Kyverno is healthy so their controller
+recreates them and the now-up webhook mutates them. Eviction, not DELETE
+(since 2026-12-30), so a PodDisruptionBudget limits how many replicas of a
+service go at once; a pod its PDB blocks waits for the next pass.
 
 When it runs (2026-12-28; a CronJob every 20 minutes before, and Viktor asked
 for jobs that run only when something relevant changed): `reconcile.py watch`
@@ -96,6 +98,28 @@ def api(method, path, body=None):
     with urllib.request.urlopen(req, context=_ctx, timeout=30) as r:
         out = r.read().decode()
     return json.loads(out) if out else None
+
+
+def evict(ns, name):
+    """Evict a pod through the Eviction API, so PodDisruptionBudgets hold.
+    Returns "evicted", "gone" (404) or "blocked" (429: a PDB allows no
+    disruption right now). A plain DELETE bypassed them: on the 2026-12-30
+    cold-start test one pass deleted all three Technitium DNS pods at once
+    (PDB technitium-dns minAvailable 2), DNS was down 04:10-04:13 UTC, and
+    ha-sofia cached the NXDOMAIN for half an hour
+    (HomeAssistantCriticalSensorsUnavailable). A blocked pod stays a
+    candidate, and the episode's next pass tries it again."""
+    body = {"apiVersion": "policy/v1", "kind": "Eviction",
+            "metadata": {"name": name, "namespace": ns}}
+    try:
+        api("POST", "/api/v1/namespaces/%s/pods/%s/eviction" % (ns, name), body)
+        return "evicted"
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return "gone"
+        if e.code == 429:
+            return "blocked"
+        raise
 
 
 def kyverno_ready():
@@ -362,17 +386,19 @@ def run_pass():
                   flush=True)
             continue
         try:
-            api("DELETE", "/api/v1/namespaces/%s/pods/%s" % (ns, name))
-            restarted += 1
-            print("deleted %s/%s (missed wait-for injection; controller recreates "
-                  "with initContainer)" % (ns, name), flush=True)
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                print("SKIP %s/%s: already gone (404)" % (ns, name), flush=True)
-            else:
-                print("ERROR deleting %s/%s: %s" % (ns, name, e), flush=True)
+            result = evict(ns, name)
         except Exception as e:  # noqa: BLE001
-            print("ERROR deleting %s/%s: %s" % (ns, name, e), flush=True)
+            print("ERROR evicting %s/%s: %s" % (ns, name, e), flush=True)
+            continue
+        if result == "evicted":
+            restarted += 1
+            print("evicted %s/%s (missed wait-for injection; controller recreates "
+                  "with initContainer)" % (ns, name), flush=True)
+        elif result == "gone":
+            print("SKIP %s/%s: already gone (404)" % (ns, name), flush=True)
+        else:
+            print("WAIT %s/%s: its PodDisruptionBudget allows no disruption now; "
+                  "next pass" % (ns, name), flush=True)
 
     prio_found, prio_restarted, prio_stuck = priority_pass(
         pods, budget=max(0, MAX_RESTARTS_PER_RUN - min(len(candidates), MAX_RESTARTS_PER_RUN)))
@@ -591,18 +617,21 @@ def priority_pass(pods, budget):
             print("WOULD delete %s/%s (no priority class)" % (ns, name), flush=True)
             continue
         try:
-            api("DELETE", "/api/v1/namespaces/%s/pods/%s" % (ns, name))
+            result = evict(ns, name)
+        except Exception as e:  # noqa: BLE001
+            print("ERROR evicting %s/%s: %s" % (ns, name, e), flush=True)
+            continue
+        if result == "evicted":
             restarted += 1
             state[uid] = now
-            print("deleted %s/%s (no priority class; controller recreates it and "
+            print("evicted %s/%s (no priority class; controller recreates it and "
                   "Kyverno injects one)" % (ns, name), flush=True)
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                print("SKIP %s/%s: already gone (404)" % (ns, name), flush=True)
-            else:
-                print("ERROR deleting %s/%s: %s" % (ns, name, e), flush=True)
-        except Exception as e:  # noqa: BLE001
-            print("ERROR deleting %s/%s: %s" % (ns, name, e), flush=True)
+        elif result == "gone":
+            print("SKIP %s/%s: already gone (404)" % (ns, name), flush=True)
+        else:
+            # Not recorded in the loop guard: it was not recycled.
+            print("WAIT %s/%s: its PodDisruptionBudget allows no disruption now; "
+                  "next pass" % (ns, name), flush=True)
     if restarted or not exists:
         save_state(state, exists)
     return found, restarted, len(stuck)

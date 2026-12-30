@@ -63,6 +63,15 @@
 #               pods there can NEVER be injected, so deleting them loops forever.
 #   5. CAP    — delete at most MAX_RESTARTS_PER_RUN per run; log + leave the rest.
 #   6. DRY_RUN — log the delete it WOULD do without deleting.
+#   7. PDB    — the recycle is an Eviction (pods/eviction), not a DELETE, since
+#               2026-12-30, so PodDisruptionBudgets hold. A 429 leaves the pod
+#               for the episode's next pass, unrecorded in the loop guard. A pod
+#               whose PDB never allows a disruption (a CNPG primary) is left
+#               classless and PodWithoutPriorityClass reports it. Before, one
+#               pass on the 2026-12-30 cold-start test deleted all three
+#               Technitium pods (PDB technitium-dns, minAvailable 2): DNS was
+#               down 04:10-04:13 UTC and ha-sofia cached the NXDOMAIN for half
+#               an hour (HomeAssistantCriticalSensorsUnavailable).
 #
 # ROLLOUT: reconcile_dry_run defaulted to TRUE while the job was observed, and
 # is now FALSE — armed, 2026-09-03, bead code-avx0. Both preconditions were met
@@ -129,14 +138,21 @@ resource "kubernetes_cluster_role" "post_boot_reconcile" {
     resources  = ["deployments"]
     verbs      = ["get"]
   }
-  # List candidates cluster-wide + delete the wedged ones (the recycle). The
-  # script only ever deletes an owned, aged, Running/Pending pod that declared
-  # dependency.kyverno.io/wait-for yet has no wait-for-* initContainer, and only
-  # while Kyverno is healthy.
+  # List candidates cluster-wide + evict the wedged ones (the recycle). The
+  # script only ever evicts an owned, aged, Running/Pending pod that missed a
+  # Kyverno mutation (wait-for initContainer or priority class), and only
+  # while Kyverno is injecting. Eviction instead of delete since 2026-12-30,
+  # so PodDisruptionBudgets hold: a plain delete took all three Technitium
+  # pods down at once on that morning's cold-start test.
   rule {
     api_groups = [""]
     resources  = ["pods"]
-    verbs      = ["list", "watch", "delete"]
+    verbs      = ["list", "watch"]
+  }
+  rule {
+    api_groups = [""]
+    resources  = ["pods/eviction"]
+    verbs      = ["create"]
   }
   # Triggers: a node that becomes Ready (a boot).
   rule {
