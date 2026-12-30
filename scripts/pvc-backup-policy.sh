@@ -33,7 +33,7 @@
 # - claude-sessions ClickHouse: claude-sessions/clickhouse-backup, a nightly
 #   clickhouse-backup snapshot of every table to /srv/nfs/claude-sessions-backup/
 #   (stacks/claude-sessions files/snapshot.sh, ADR-0063).
-# - agent-pool: agent-pool-auths-backup writes the sign-ins to Vault
+# - agent-pool: the Loop task auths-backup writes the sign-ins to Vault
 #   secret/agent-pool-auths every hour; a plaintext copy would hold live
 #   refresh tokens, and the config is rebuilt from Vault on each start.
 # - mailserver data: mailserver/mailserver-backup, rsync --link-dest of the
@@ -58,7 +58,7 @@ PVC_BACKUP_POLICY_LIST='
 immich/immich-postgresql-data-encrypted             no    covered by its WAL archive, weekly base backup and immich/postgresql-backup dumps
 rybbit/rybbit-clickhouse-data-proxmox               no    covered by rybbit/clickhouse-backup
 claude-sessions/claude-sessions-data-encrypted      no    covered by claude-sessions/clickhouse-backup
-agent-pool/agent-pool-data-encrypted                no    covered by agent-pool/agent-pool-auths-backup to Vault
+agent-pool/agent-pool-data-encrypted                no    covered by agent-pool Loop auths-backup to Vault
 mailserver/mailserver-data-encrypted                no    covered by mailserver/mailserver-backup
 vault/audit-vault-0                                 no    audit log is in Loki and vault-audit-rotate archives
 vault/audit-vault-1                                 no    audit log is in Loki and vault-audit-rotate archives

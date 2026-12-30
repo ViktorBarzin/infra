@@ -7,7 +7,7 @@
 #   in-cluster agents -------------------HTTP---------------> agent-pool.agent-pool.svc:8317/v1
 #   Viktor's browser --HTTPS + Authentik + management key---> ai.viktorbarzin.me (panel)
 #   collector sidecar --usage queue--> claude-sessions ClickHouse claude.pool_requests
-#   backup CronJob --credentials API--> Vault secret/agent-pool-auths (hourly)
+#   loop sidecar --credentials API--> Vault secret/agent-pool-auths (hourly)
 #
 # Terraform owns the config (rendered by ESO from Vault secret/agent-pool and
 # copied onto the volume at every start, so a panel edit to config does not
@@ -243,6 +243,20 @@ resource "kubernetes_config_map" "scripts" {
   }
 }
 
+# sub.backup: hourly, so a Codex sign-in, whose refresh token rotates, is
+# never far behind. A Loop (ADR-0069, docs/agents/loops.md) in the Pool's own
+# pod; the pod runs as the agent-pool-backup service account, which the Vault
+# role agent-pool-backup (stacks/vault/agent_pool.tf) binds.
+module "loop" {
+  source = "../../modules/kubernetes/loop"
+  tasks = {
+    auths-backup = {
+      schedule = "17 * * * *"
+      command  = "python3 /scripts/pool_auths.py backup"
+    }
+  }
+}
+
 resource "kubernetes_deployment" "pool" {
   metadata {
     name      = "agent-pool"
@@ -279,7 +293,11 @@ resource "kubernetes_deployment" "pool" {
         }
       }
       spec {
-        priority_class_name = local.rg.class
+        priority_class_name  = local.rg.class
+        service_account_name = kubernetes_service_account.backup.metadata[0].name
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
         # ops.drain: 60 s for running requests, then the sidecar.
         termination_grace_period_seconds = 75
         init_container {
@@ -319,6 +337,15 @@ resource "kubernetes_deployment" "pool" {
           resources {
             requests = { cpu = "10m", memory = "32Mi" }
             limits   = { memory = "64Mi" }
+          }
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
           }
         }
         container {
@@ -428,6 +455,50 @@ resource "kubernetes_deployment" "pool" {
             requests = { cpu = "10m", memory = "32Mi" }
             limits   = { memory = "256Mi" }
           }
+        }
+        container {
+          name    = module.loop.container_name
+          image   = local.python
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name  = "POOL_URL"
+            value = "http://127.0.0.1:8317"
+          }
+          env {
+            name  = "VAULT_ADDR"
+            value = "http://vault-active.vault.svc.cluster.local:8200"
+          }
+          env {
+            name = "MANAGEMENT_KEY"
+            value_from {
+              secret_key_ref {
+                name = "agent-pool-config"
+                key  = "management_key"
+              }
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          resources {
+            requests = { cpu = "10m", memory = "48Mi" }
+            limits   = { memory = "144Mi" }
+          }
+        }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
         }
         volume {
           name = "data"
@@ -610,82 +681,12 @@ module "ingress_admin" {
   homepage_enabled        = false
 }
 
+# The Pool pod's service account: the Loop's auths-backup logs in to Vault
+# with it (role agent-pool-backup, stacks/vault/agent_pool.tf).
 resource "kubernetes_service_account" "backup" {
   metadata {
     name      = "agent-pool-backup"
     namespace = kubernetes_namespace.agent_pool.metadata[0].name
-  }
-}
-
-# sub.backup: hourly, so a Codex sign-in, whose refresh token rotates, is
-# never far behind.
-resource "kubernetes_cron_job_v1" "backup" {
-  metadata {
-    name      = "agent-pool-auths-backup"
-    namespace = kubernetes_namespace.agent_pool.metadata[0].name
-  }
-  spec {
-    concurrency_policy            = "Forbid"
-    schedule                      = "17 * * * *"
-    starting_deadline_seconds     = 600
-    successful_jobs_history_limit = 2
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        backoff_limit = 1
-        template {
-          metadata {}
-          spec {
-            priority_class_name  = local.rg.class
-            service_account_name = kubernetes_service_account.backup.metadata[0].name
-            restart_policy       = "Never"
-            container {
-              name    = "backup"
-              image   = local.python
-              command = ["python3", "/scripts/pool_auths.py", "backup"]
-              env {
-                name  = "POOL_URL"
-                value = "http://agent-pool.${local.namespace}.svc.cluster.local:8317"
-              }
-              env {
-                name  = "VAULT_ADDR"
-                value = "http://vault-active.vault.svc.cluster.local:8200"
-              }
-              env {
-                name = "MANAGEMENT_KEY"
-                value_from {
-                  secret_key_ref {
-                    name = "agent-pool-config"
-                    key  = "management_key"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              resources {
-                requests = { cpu = "10m", memory = "32Mi" }
-                limits   = { memory = "128Mi" }
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name = kubernetes_config_map.scripts.metadata[0].name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [
-      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-    ]
   }
 }
 
@@ -790,8 +791,7 @@ resource "kubernetes_cron_job_v1" "model_watch" {
 
 # The fence around port 8317, which serves the model API, the management API
 # and the usage queue alike. Traefik carries the devvm and the admin host;
-# the rest are the in-cluster clients, the backup job (same namespace) and the
-# health monitor. Any other pod, including Cloud projects, is refused before
+# the rest are the in-cluster clients and the health monitor. Any other pod, including Cloud projects, is refused before
 # the management key is even asked for.
 resource "kubernetes_network_policy_v1" "pool_ingress" {
   metadata {
@@ -809,7 +809,7 @@ resource "kubernetes_network_policy_v1" "pool_ingress" {
         protocol = "TCP"
       }
       dynamic "from" {
-        for_each = toset(["traefik", "uptime-kuma", local.namespace, "claude-agent", "t3-afk", "trading-bot", "orchestrator-sandbox"])
+        for_each = toset(["traefik", "uptime-kuma", "claude-agent", "t3-afk", "trading-bot", "orchestrator-sandbox"])
         content {
           namespace_selector {
             match_labels = { "kubernetes.io/metadata.name" = from.value }
@@ -817,10 +817,15 @@ resource "kubernetes_network_policy_v1" "pool_ingress" {
         }
       }
     }
-    # The collector's /metrics: counters and plan limits, no keys.
+    # The collector's /metrics (counters and plan limits, no keys) and the
+    # Loop's supercronic metrics.
     ingress {
       ports {
         port     = 9108
+        protocol = "TCP"
+      }
+      ports {
+        port     = module.loop.port.number
         protocol = "TCP"
       }
       from {

@@ -3281,7 +3281,7 @@ PYEOF
 # --- 46. Immich Smart (Context) Search ---
 # Smart search = ML embedding (kept warm by the clip-keepalive sidecar of immich-machine-learning) + a pgvector ANN
 # query over the vchord clip_index. The index must stay resident in PG
-# shared_buffers (kept warm by the prewarm step of immich-search-probe, every 4 hours); if it decays out of cache a
+# shared_buffers (kept warm by the prewarm step of the search-probe Loop task in immich-postgresql, every 4 hours); if it decays out of cache a
 # query pays a ~1.8s cold storage read instead of ~4ms warm. We measure both
 # the live ANN latency and the clip_index residency to catch the regression.
 #
@@ -3341,7 +3341,7 @@ check_immich_search() {
 
     if (( dur_ms > 1500 )); then
         [[ "$QUIET" == true ]] && section_always 46 "Immich Smart Search"
-        fail "Smart search SLOW: $detail — clip_index likely evicted; check the immich-search-probe CronJob (it does the prewarm)"
+        fail "Smart search SLOW: $detail — clip_index likely evicted; check the search-probe task of the Loop in immich-postgresql (it does the prewarm)"
         json_add "immich_search" "FAIL" "$detail"
     elif [[ "$pct" =~ ^[0-9.]+$ ]] && awk "BEGIN{exit !($pct < 50)}"; then
         [[ "$QUIET" == true ]] && section_always 46 "Immich Smart Search"

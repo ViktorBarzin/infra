@@ -408,7 +408,8 @@ resource "kubernetes_config_map" "alerts" {
 }
 
 # netsec-technitium: every 6 hours (every 15 minutes until 2026-12-27; Viktor,
-# R730 disk-operations plan), copies new rows of Technitium's Postgres query
+# R730 disk-operations plan), a Loop task in the netsec-agh pod since
+# 2026-12-30 (a CronJob before), copies new rows of Technitium's Postgres query
 # log (technitium.dns_logs) into netsec.technitium, so the home LAN and
 # VLAN 20, whose lookups never cross OPNsense, are in ClickHouse too. The
 # query runs on the ClickHouse server through postgresql(); this pod only
@@ -455,112 +456,20 @@ resource "kubernetes_config_map" "technitium_pull" {
   }
 }
 
-resource "kubernetes_cron_job_v1" "technitium_pull" {
-  metadata {
-    name      = "netsec-technitium"
-    namespace = kubernetes_namespace.netsec.metadata[0].name
-  }
-  spec {
-    schedule                      = "13 */6 * * *"
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 3
-    job_template {
-      metadata {}
-      spec {
-        # Two retries, were 0 until 2026-12-10. With no
-        # retry, one transient miss failed the whole run and raised
-        # CronJobFailingRepeatedly: cluster DNS not resolving the ClickHouse
-        # Service (2026-12-08 13:00 and 14:00) and ClickHouse restarting on
-        # another node during a kured drain (2026-12-10 04:00). A retry is
-        # safe because the pull is idempotent (technitium_pull.sql keeps each
-        # dlid to one copy). 1800 s (600 until 2026-12-27) fits a run that
-        # copies a busy 6 hours in up to 16 rounds (files/technitium_pull.sh),
-        # the pod backoff between tries, and the 240 s ClickHouse wait.
-        backoff_limit           = 2
-        active_deadline_seconds = 1800
-        template {
-          metadata {
-            labels = {
-              app = "netsec-technitium"
-            }
-          }
-          spec {
-            priority_class_name = local.rg.class
-            restart_policy      = "Never"
-            container {
-              name    = "pull"
-              image   = "clickhouse/clickhouse-server:26.11.22.26"
-              command = ["/bin/bash", "/scripts/technitium_pull.sh"]
-              env {
-                name  = "CH_HOST"
-                value = "clickhouse.claude-sessions.svc.cluster.local"
-              }
-              env {
-                name  = "PUSHGATEWAY"
-                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
-              }
-              env {
-                name = "NETSEC_WRITER_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "netsec-secrets"
-                    key  = "netsec_writer_password"
-                  }
-                }
-              }
-              env {
-                name = "PG_PASSWORD"
-                value_from {
-                  secret_key_ref {
-                    name = "netsec-technitium-pg"
-                    key  = "password"
-                  }
-                }
-              }
-              volume_mount {
-                name       = "scripts"
-                mount_path = "/scripts"
-                read_only  = true
-              }
-              resources {
-                requests = {
-                  cpu    = "10m"
-                  memory = "64Mi"
-                }
-                # clickhouse-client is the clickhouse-server image's single binary,
-                # several hundred MB. Its pages count against this limit, so at 256Mi
-                # each run sat at 99.7% of the limit and re-read the binary from the
-                # node disk: 83% of the run stalled on IO, 3,700 refaults/s
-                # (measured 2026-12-27 while calibrating ContainerMemoryThrashing).
-                # The request stays at 64Mi: a run lasts minutes every 6 hours.
-                limits = {
-                  memory = "1Gi"
-                }
-              }
-            }
-            volume {
-              name = "scripts"
-              config_map {
-                name = kubernetes_config_map.technitium_pull.metadata[0].name
-              }
-            }
-            dns_config {
-              option {
-                name  = "ndots"
-                value = "2"
-              }
-            }
-          }
-        }
-      }
+# The Loop in the netsec-agh pod below (ADR-0069, docs/agents/loops.md). The
+# CronJob it replaced had two retries; a failed run now waits for the next one
+# 6 hours later, which the pull's overlap and the one day Postgres keeps
+# allow, and LoopTaskFailing reports it. timeout keeps the CronJob's 1800 s
+# deadline: a run that copies a busy 6 hours in up to 16 rounds plus the
+# 240 s ClickHouse wait fits in it.
+module "loop" {
+  source = "../../modules/kubernetes/loop"
+  tasks = {
+    netsec-technitium = {
+      schedule = "13 */6 * * *"
+      command  = "timeout 1800 /bin/bash /scripts/technitium_pull.sh"
     }
   }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
-    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
-  }
-  depends_on = [kubernetes_manifest.technitium_pg]
 }
 
 # netsec-agh: every 5 minutes (every minute until 2026-12-29; Viktor, R730
@@ -647,6 +556,18 @@ resource "kubernetes_deployment" "agh_pull" {
       }
       spec {
         priority_class_name = local.rg.class
+        image_pull_secrets {
+          name = module.loop.image_pull_secret
+        }
+        init_container {
+          name  = module.loop.init.name
+          image = module.loop.init.image
+          args  = module.loop.init.args
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+          }
+        }
         container {
           name    = "pull"
           image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"
@@ -749,6 +670,68 @@ resource "kubernetes_deployment" "agh_pull" {
             }
           }
         }
+        # The Loop (module "loop" above): netsec-technitium every 6 hours, in
+        # the CronJob's image and env. clickhouse-client is the
+        # clickhouse-server image's single binary, several hundred MB, and its
+        # pages count against the limit: at 256Mi each run sat at 99.7% of it
+        # and re-read the binary from the node disk, 83% of the run stalled on
+        # IO (measured 2026-12-27 while calibrating ContainerMemoryThrashing),
+        # hence 1Gi. PG_PASSWORD is read at container start; Reloader restarts
+        # the pod when the weekly rotation changes netsec-technitium-pg.
+        container {
+          name    = module.loop.container_name
+          image   = "clickhouse/clickhouse-server:26.11.22.26"
+          command = module.loop.command
+          port {
+            name           = module.loop.port.name
+            container_port = module.loop.port.number
+          }
+          env {
+            name  = "CH_HOST"
+            value = "clickhouse.claude-sessions.svc.cluster.local"
+          }
+          env {
+            name  = "PUSHGATEWAY"
+            value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+          }
+          env {
+            name = "NETSEC_WRITER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "netsec-secrets"
+                key  = "netsec_writer_password"
+              }
+            }
+          }
+          env {
+            name = "PG_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "netsec-technitium-pg"
+                key  = "password"
+              }
+            }
+          }
+          volume_mount {
+            name       = module.loop.volume
+            mount_path = module.loop.mount_path
+            read_only  = true
+          }
+          volume_mount {
+            name       = "technitium-scripts"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "80Mi"
+            }
+            limits = {
+              memory = "1040Mi"
+            }
+          }
+        }
         volume {
           name = "app"
           config_map {
@@ -768,6 +751,16 @@ resource "kubernetes_deployment" "agh_pull" {
             name = kubernetes_config_map.alerts.metadata[0].name
           }
         }
+        volume {
+          name = module.loop.volume
+          empty_dir {}
+        }
+        volume {
+          name = "technitium-scripts"
+          config_map {
+            name = kubernetes_config_map.technitium_pull.metadata[0].name
+          }
+        }
       }
     }
   }
@@ -780,5 +773,5 @@ resource "kubernetes_deployment" "agh_pull" {
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
   }
-  depends_on = [kubernetes_manifest.agh_ssh, kubernetes_manifest.external_secret]
+  depends_on = [kubernetes_manifest.agh_ssh, kubernetes_manifest.external_secret, kubernetes_manifest.technitium_pg]
 }
