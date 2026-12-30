@@ -1,6 +1,6 @@
 
 
-# The one place this namespace's restart group is chosen. The chart's CronJob
+# The one place this namespace's restart group is chosen. The chart's Deployment
 # keeps its system-cluster-critical class (values.yaml), which the validator
 # allows.
 locals {

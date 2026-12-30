@@ -41,7 +41,7 @@ flowchart TD
 | `dns_queries` | one pod DNS lookup | 365 days | node-local-dns `log`, via Alloy OTLP (phase 4) |
 | `tetragon` | one process start or outbound connect | 365 days | phase 4b |
 | `haproxy` | one connection to a mail port (25, 465, 587, 993) through HAProxy on OPNsense | 365 days | phase 7 |
-| `technitium` | one Sofia DNS lookup with blocked or not: Technitium's (VLAN 10 and 20, pods via CoreDNS, names AdGuard Home forwards) and, as `instance = 'agh'`, AdGuard Home's on the Flint (the home LAN, since 2026-12-26), whose `reason` column holds AGH's filtering reason and rule | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7); Deployment `netsec-agh` from AGH's in-memory query log |
+| `technitium` | one Sofia DNS lookup with blocked or not: Technitium's (VLAN 10 and 20, pods via CoreDNS, names AdGuard Home forwards) and, as `instance = 'agh'`, AdGuard Home's on the Flint (the home LAN, since 2026-12-26), whose `reason` column holds AGH's filtering reason and rule | 365 days | Loop task `netsec-technitium` (in the `netsec-agh` pod) from Postgres `technitium.dns_logs` (phase 7); Deployment `netsec-agh` from AGH's in-memory query log |
 | `*_hourly` (10 tables, plus 3 `london_*_hourly`) | one row per hour and key: `flows_hourly`, `eve_{alert,dns,tls,http,ssh}_hourly`, `haproxy_hourly`, `dns_queries_hourly`, `tetragon_hourly`, `technitium_hourly` | forever | materialized views on the raw tables (phase 7) |
 
 Addresses are `IPv6` columns; IPv4 is stored mapped (`::ffff:10.0.20.101`).
@@ -478,8 +478,8 @@ flowchart TD
   server version strings in `payload.ssh`.
 - **Technitium query log**: the home LAN (192.168.1.x, behind the home router) and
   hosts on VLAN 20 reach Technitium (10.0.20.201) without crossing OPNsense,
-  so Suricata never sees their lookups. CronJob `netsec-technitium`
-  (`stacks/netsec`, every 6 hours since 2026-12-27, every 15 minutes before;
+  so Suricata never sees their lookups. `netsec-technitium`, a Loop task
+  in the `netsec-agh` pod (`stacks/netsec`, every 6 hours since 2026-12-27, every 15 minutes before;
   it copies 500,000 rows a round, up to 16 rounds, until it reaches the tail)
   has the ClickHouse server read new rows
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
