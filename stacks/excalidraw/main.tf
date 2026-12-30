@@ -5,14 +5,18 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "excalidraw" {
   metadata {
     name = "excalidraw"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -65,6 +69,7 @@ resource "kubernetes_deployment" "excalidraw" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # GHCR pull secret: the ghcr-credentials Secret in this namespace is
         # cloned in by the kyverno stack's sync-ghcr-credentials ClusterPolicy
         # (allowlisted private-ghcr namespaces only — ADR-0002). Source of

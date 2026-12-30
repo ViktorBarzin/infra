@@ -19,8 +19,11 @@ variable "postgresql_host" { type = string }
 
 locals {
   namespace = "glitchtip"
-  host      = "glitchtip.viktorbarzin.me"
-  image     = "docker.io/glitchtip/glitchtip:7.0.3"
+  # The namespace's restart group, chosen once: its label and the pods'
+  # PriorityClass (ADR-0066).
+  rg    = local.restart_groups.nice_to_have
+  host  = "glitchtip.viktorbarzin.me"
+  image = "docker.io/glitchtip/glitchtip:7.0.3"
 
   oidc_client_id   = "glitchtip"
   oidc_provider_id = "authentik"
@@ -143,10 +146,9 @@ locals {
 resource "kubernetes_namespace" "glitchtip" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -320,6 +322,7 @@ resource "kubernetes_deployment" "glitchtip" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # The image runs as user `app` (uid 5000); fs_group lets it write the
         # uploads volume.
         security_context {

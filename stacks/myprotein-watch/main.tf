@@ -38,15 +38,16 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace_v1" "myprotein_watch" {
   metadata {
     name = local.name
-    labels = {
+    labels = merge({
       name = local.name
       # Tier 4-aux: a tiny, off-path scheduled job.
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -195,6 +196,7 @@ resource "kubernetes_cron_job_v1" "check" {
             labels = local.labels
           }
           spec {
+            priority_class_name  = local.rg.class
             restart_policy       = "OnFailure"
             service_account_name = kubernetes_service_account_v1.watcher.metadata[0].name
 
@@ -342,7 +344,8 @@ resource "kubernetes_cron_job_v1" "digest" {
             }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
 
             container {
               name              = "digest"

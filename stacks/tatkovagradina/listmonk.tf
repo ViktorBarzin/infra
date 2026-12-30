@@ -251,6 +251,7 @@ resource "kubernetes_deployment" "listmonk" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Creates the schema on an empty database (and the Super Admin from
         # LISTMONK_ADMIN_*), then runs any migrations of a newer image.
         init_container {

@@ -46,9 +46,10 @@ locals {
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "datenight"
-  display_name = "Date Night"
-  tier         = local.tiers.aux
+  name          = "datenight"
+  display_name  = "Date Night"
+  tier          = local.tiers.aux
+  restart_group = local.restart_groups.nice_to_have
 
   # Built by GitHub Actions in the datenight repo and pushed to a public ghcr
   # package, so pulls are anonymous.

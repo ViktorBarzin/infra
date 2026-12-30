@@ -55,12 +55,18 @@ module "data" {
   depends_on         = [module.app]
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "bite-to-watch"
-  display_name = "Bite to watch"
-  tier         = local.tiers.aux
+  name          = "bite-to-watch"
+  display_name  = "Bite to watch"
+  tier          = local.tiers.aux
+  restart_group = local.rg
 
   # Private repo, private ghcr package: Kyverno clones ghcr-credentials into
   # this namespace (stacks/kyverno ghcr_private_namespaces).

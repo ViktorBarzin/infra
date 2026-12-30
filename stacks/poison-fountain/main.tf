@@ -5,14 +5,15 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "poison_fountain" {
   metadata {
     name = "poison-fountain"
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -85,6 +86,7 @@ resource "kubernetes_deployment" "poison_fountain" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"
@@ -256,6 +258,7 @@ resource "kubernetes_cron_job_v1" "poison_fetcher" {
             name = "poison-fountain-fetcher"
           }
           spec {
+            priority_class_name = local.rg.class
             security_context {
               # curlimages/curl defaults to uid 100, but the NFS mount at /data is
               # owned root:root 755 (writes from the main Deployment which runs as

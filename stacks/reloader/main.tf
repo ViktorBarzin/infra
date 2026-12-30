@@ -1,10 +1,11 @@
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "crowdsec" {
   metadata {
     name = "reloader"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -63,6 +64,7 @@ resource "helm_release" "reloader" {
       # the LimitRange default of 64Mi: limits do not reserve, and the cluster
       # is short of schedulable requests, not of memory.
       deployment = {
+        priorityClassName = local.rg.class
         resources = {
           limits   = { memory = "512Mi" }
           requests = { memory = "64Mi" }

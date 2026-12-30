@@ -51,6 +51,19 @@ type State struct {
 	UpdatedAt             Stamp
 }
 
+// inFlight counts the namespaces released and not yet Ready, each for at
+// most readyGrace after its release (pace.budget). It is derived from the
+// saved times, so a restarted controller counts the same.
+func (s *State) inFlight(now time.Time) int {
+	n := 0
+	for _, st := range s.Namespaces {
+		if !st.ReleasedAt.IsZero() && st.ReadyAt.IsZero() && now.Sub(st.ReleasedAt.Time) < readyGrace {
+			n++
+		}
+	}
+	return n
+}
+
 func newState() State {
 	return State{Phase: phaseIdle, Budget: 1, GroupReleaseStartedAt: map[string]Stamp{}, Namespaces: map[string]*NSState{}}
 }

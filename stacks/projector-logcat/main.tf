@@ -20,13 +20,14 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "projector_logcat" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
 }
 
@@ -97,6 +98,7 @@ resource "kubernetes_deployment" "projector_logcat" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "logcat"
           image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"

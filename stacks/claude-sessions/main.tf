@@ -41,17 +41,18 @@ locals {
   namespace = "claude-sessions"
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "claude_sessions" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier = local.tiers.aux
       # The aux LimitRange caps a container at 4Gi; ClickHouse needs 6Gi since
       # the Session viewer shares it (ADR-0057), so this namespace carries its
       # own LimitRange below. The tier quota (limits 16Gi) still applies.
       "resource-governance/custom-limitrange" = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -288,6 +289,7 @@ resource "kubernetes_deployment" "clickhouse" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_user            = 101
           run_as_group           = 101
@@ -413,6 +415,17 @@ resource "kubernetes_deployment" "clickhouse" {
           port {
             name           = "metrics"
             container_port = 9363
+          }
+          # A cold start (2026-12-26) took over 160 s loading tables and the
+          # liveness probe killed it; this gives it 10 minutes.
+          startup_probe {
+            http_get {
+              path = "/ping"
+              port = 8123
+            }
+            period_seconds    = 5
+            timeout_seconds   = 5
+            failure_threshold = 120
           }
           liveness_probe {
             http_get {
@@ -597,7 +610,8 @@ resource "kubernetes_cron_job_v1" "backup" {
         template {
           metadata {}
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             # The Service "clickhouse" would put CLICKHOUSE_PORT=tcp://...:8123
             # into the environment, which clickhouse-backup reads as its port.
             enable_service_links = false

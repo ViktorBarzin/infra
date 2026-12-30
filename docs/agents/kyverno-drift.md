@@ -48,6 +48,8 @@ lifecycle {
 }
 ```
 
+The PriorityClass needs no marker. A new Deployment, StatefulSet, DaemonSet or CronJob sets `priority_class_name` in its template from its namespace's `local.restart_groups` entry (ADR-0066). Kyverno's `inject-priority-class-from-restart-group` fills a class only on a pod created without one, never on a template, so it causes no drift.
+
 New workloads need no Keel lines: nothing stamps `keel.sh/*` annotations since the `inject-keel-annotations` policy was deleted (2026-10-10).
 
 **Marker legend** (grep each to audit coverage):

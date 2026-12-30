@@ -5,14 +5,18 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "matrix" {
   metadata {
     name = "matrix"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -111,6 +115,7 @@ resource "kubernetes_deployment" "matrix" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # tuwunel runs as an unprivileged static binary; fsGroup makes the
         # encrypted RocksDB volume group-writable so uid 1000 can write it
         # (avoids the init-chown/fsGroup mismatch that parked hermes-agent).

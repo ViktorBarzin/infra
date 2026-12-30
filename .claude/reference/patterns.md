@@ -87,14 +87,14 @@ Custom quotas: authentik, monitoring (opted out), nvidia (opted out), nextcloud,
 LimitRange opt-out: `resource-governance/custom-limitrange=true` + custom `kubernetes_limit_range` in stack.
 
 ### Other Policies
-- `inject-priority-class-from-restart-group` (CREATE only; `require-priority-class-of-restart-group` refuses any other class, ADR-0066), `inject-ndots` (ndots:2), `sync-tier-label`
+- `inject-priority-class-from-restart-group` (CREATE only; `require-priority-class-of-restart-group` refuses any other class, ADR-0066): the fallback for pods with no class (Jobs, charts with no priority value, Cloud `p-*`, runtime pods). Terraform templates set `priority_class_name` from `local.restart_groups`, enforced by `scripts/check-restart-group.sh`. `inject-ndots` (ndots:2), `sync-tier-label`
 - `goldilocks-vpa-auto-mode`: VPA `off` globally — Terraform owns resources, Goldilocks observe-only
 - Security policies ALL Audit mode: `deny-privileged-containers`, `deny-host-namespaces`, `restrict-sys-admin`, `require-trusted-registries`
 
 ### Debugging Container Failures
 1. **OOMKilled?** → `kubectl describe limitrange tier-defaults -n <ns>`. edge/aux default = 256Mi.
 2. **Won't schedule?** → `kubectl describe resourcequota tier-quota -n <ns>`.
-3. **Evicted?** → aux-tier pods (priority 200K, Never preempt) evicted first.
+3. **Evicted?** → nice-to-have pods (priority 100K, Never preempt) are evicted first (ADR-0066).
 4. **Unexpected limits?** → LimitRange injects defaults. Always set explicit resources.
 5. **Need more?** → Set explicit `resources {}` or add quota/limitrange opt-out labels.
 

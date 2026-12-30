@@ -36,14 +36,18 @@ data "vault_kv_secret_v2" "agentmd" {
   name  = "agentmd"
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "agentmd" {
   metadata {
     name = "agentmd"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

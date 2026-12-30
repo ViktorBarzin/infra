@@ -215,6 +215,7 @@ resource "kubernetes_deployment" "proxy_gw_uk" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # net.ipv4.ip_forward is an unsafe sysctl the kubelet only allows on
         # node2-5 (see kubernetes_labels.gateway_nodes in main.tf); a pod
         # requesting it elsewhere is rejected SysctlForbidden.

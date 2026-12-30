@@ -10,10 +10,12 @@ variable "image_tag" {
   description = "broker-sync image tag that Terraform creates the CronJobs with; CI sets the 8-char git SHA after that."
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "broker_sync" {
   metadata {
     name = "broker-sync"
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
       # The Fidelity scrape drives chrome-service over CDP, because Akamai
@@ -22,8 +24,7 @@ resource "kubernetes_namespace" "broker_sync" {
       # namespaces carrying this label, so without it the job dies on
       # "connect ETIMEDOUT 10.97.192.30:9222".
       "chrome-service.viktorbarzin.me/client" = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -132,7 +133,8 @@ resource "kubernetes_cron_job_v1" "version_probe" {
             labels = { app = "broker-sync", component = "version-probe" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -181,7 +183,8 @@ resource "kubernetes_cron_job_v1" "trading212" {
             labels = { app = "broker-sync", component = "trading212" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -302,7 +305,8 @@ resource "kubernetes_cron_job_v1" "ibkr" {
             labels = { app = "broker-sync", component = "ibkr" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -455,7 +459,8 @@ resource "kubernetes_cron_job_v1" "imap" {
             }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -618,7 +623,8 @@ resource "kubernetes_cron_job_v1" "csv_drop" {
             labels = { app = "broker-sync", component = "csv" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -721,7 +727,8 @@ resource "kubernetes_cron_job_v1" "fx_reconcile" {
             labels = { app = "broker-sync", component = "fx-reconcile" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }
@@ -853,7 +860,8 @@ resource "kubernetes_cron_job_v1" "fidelity" {
             labels = { app = "broker-sync", component = "fidelity" }
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "ghcr-credentials"
             }

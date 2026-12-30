@@ -31,13 +31,14 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "bastion" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -108,6 +109,7 @@ resource "kubernetes_deployment" "bastion" {
         labels = local.labels
       }
       spec {
+        priority_class_name             = local.rg.class
         automount_service_account_token = false
         container {
           name = "sshd"

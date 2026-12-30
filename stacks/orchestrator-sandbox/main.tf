@@ -11,13 +11,15 @@
 
 locals {
   namespace = "orchestrator-sandbox"
+  # ADR-0066/0068: the one place this stack picks its restart group.
+  rg = local.restart_groups.nice_to_have
 }
 
 resource "kubernetes_namespace_v1" "sandbox" {
   metadata {
     name = local.namespace
-    labels = {
-      # Aux quota tier; the restart-group label below sets the priority class.
+    labels = merge({
+      # Aux quota tier; local.rg sets the restart-group label and the priority class.
       tier = local.tiers.aux
       # Pod Security Admission at baseline: pods cannot run privileged, join the
       # host namespaces or mount hostPath volumes.
@@ -27,8 +29,7 @@ resource "kubernetes_namespace_v1" "sandbox" {
       # The quota and LimitRange below replace the Kyverno-generated tier ones.
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
-      "restart-group"                         = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

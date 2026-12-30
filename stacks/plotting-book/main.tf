@@ -7,6 +7,8 @@ variable "nfs_server" { type = string }
 locals {
   # Created and labelled by stacks/vault, not here. See the removed block below.
   namespace = "plotting-book"
+  # Must match the restart-group label stacks/vault puts on this namespace (3-nice-to-have).
+  rg = local.restart_groups.nice_to_have
 }
 # The plotting-book namespace is owned by stacks/vault, NOT here.
 #
@@ -132,6 +134,7 @@ resource "kubernetes_deployment" "plotting-book" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # Pull the PRIVATE ghcr image. The ghcr-credentials secret is cloned
         # into this namespace by the Kyverno generate policy in stacks/kyverno
         # (plotting-book is on its ghcr_private_namespaces allowlist).
@@ -331,6 +334,7 @@ resource "kubernetes_cron_job_v1" "plotting_book_backup" {
         template {
           metadata {}
           spec {
+            priority_class_name = local.rg.class
             affinity {
               pod_affinity {
                 required_during_scheduling_ignored_during_execution {

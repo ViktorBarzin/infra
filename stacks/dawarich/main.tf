@@ -12,14 +12,15 @@ variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
 variable "postgresql_host" { type = string }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "dawarich" {
   metadata {
     name = "dawarich"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
 }
 
@@ -150,6 +151,7 @@ resource "kubernetes_deployment" "dawarich" {
         }
       }
       spec {
+        priority_class_name              = local.rg.class
         termination_grace_period_seconds = 60
 
         container {
@@ -702,7 +704,8 @@ resource "kubernetes_cron_job_v1" "ingestion_freshness_monitor" {
         template {
           metadata {}
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             container {
               name  = "ingestion-freshness-monitor"
               image = "docker.io/library/postgres:19.0-alpine"

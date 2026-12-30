@@ -24,14 +24,18 @@ data "vault_kv_secret_v2" "terminal_lobby" {
   name  = "terminal-lobby"
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.user_facing
+}
+
 resource "kubernetes_namespace" "terminal" {
   metadata {
     name = "terminal"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "2-user-facing"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace

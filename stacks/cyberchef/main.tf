@@ -4,13 +4,14 @@ variable "tls_secret_name" {
 }
 
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "cyberchef" {
   metadata {
     name = "cyberchef"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -54,6 +55,7 @@ resource "kubernetes_deployment" "cyberchef" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # GCHQ's own image (2026-12-21). mpepping/cyberchef, used before,
           # builds on nginx:alpine 3.24.2 and still ships brotli-libs 1.2.0-r1

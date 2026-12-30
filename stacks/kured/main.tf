@@ -89,14 +89,18 @@ locals {
   freeze_node_selector = var.frozen ? { "kured-frozen-2026-09-13" = "true" } : {}
 }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "kured" {
   metadata {
     name = "kured"
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -125,6 +129,7 @@ resource "helm_release" "kured" {
   depends_on = [kubernetes_manifest.notify_external_secret]
 
   values = [yamlencode({
+    priorityClassName = local.rg.class
     configuration = {
       period    = "1h0m0s"
       timeZone  = "Europe/London"
@@ -414,6 +419,7 @@ resource "kubernetes_daemon_set_v1" "kured_sentinel_gate" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # FREEZE: the gate is what creates /sentinel/gated-reboot-required, so
         # stopping it is the second half of holding kured. Empty when not frozen.
         node_selector                   = local.freeze_node_selector

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -57,7 +58,8 @@ func TestReleaseStarts30MinAfterHold_US2_1(t *testing.T) {
 }
 
 // US2.2, release.groups: user-facing first; nice-to-have starts once every
-// user-facing namespace is released, without waiting for them to be Ready.
+// user-facing namespace is released, without waiting for them to be Ready,
+// and uses the free slots.
 func TestUserFacingThenNiceToHave_US2_2(t *testing.T) {
 	e := newEnv(t, joinObjs(baseObjects(t0.Add(-time.Minute)),
 		heldApps("c-nth", groupNiceToHave, "a-uf", groupUserFacing, "b-uf", groupUserFacing))...)
@@ -65,17 +67,83 @@ func TestUserFacingThenNiceToHave_US2_2(t *testing.T) {
 	if got := releasedSet(e); !reflect.DeepEqual(got, []string{"a-uf"}) {
 		t.Fatalf("tick 1 released %v", got)
 	}
-	e.advance(10 * time.Second)
-	if got := releasedSet(e); !reflect.DeepEqual(got, []string{"a-uf", "b-uf"}) {
-		t.Fatalf("tick 2 released %v", got)
-	}
+	e.c.state.Budget = 3
 	e.advance(10 * time.Second)
 	if got := releasedSet(e); !reflect.DeepEqual(got, []string{"a-uf", "b-uf", "c-nth"}) {
-		t.Fatalf("tick 3 released %v; the user-facing ones are not Ready and must not block", got)
+		t.Fatalf("tick 2 released %v; the user-facing ones are not Ready and must not block", got)
 	}
 	if e.c.state.Namespaces["a-uf"].ReadyAt.IsZero() == false {
 		t.Fatal("a-uf counted Ready before the operator restored it")
 	}
+}
+
+// US2.9, pace.budget: with as many namespaces in flight as the budget,
+// nothing more is released until one is Ready.
+func TestInFlightCapsConcurrentStarts_US2_9(t *testing.T) {
+	var apps []string
+	for i := range 6 {
+		apps = append(apps, fmt.Sprintf("app%d", i), groupNiceToHave)
+	}
+	e := newEnv(t, joinObjs(baseObjects(t0.Add(-time.Minute)), heldApps(apps...))...)
+	e.coldStart()
+	e.c.state.Budget = 2
+	e.advance(10 * time.Second)
+	if got := releasedCount(e); got != 2 {
+		t.Fatalf("released %d at budget 2, want 2", got)
+	}
+	for range 4 {
+		e.advance(10 * time.Second)
+	}
+	if got := releasedCount(e); got != 2 {
+		t.Fatalf("released %d with 2 in flight at budget 2, want 2", got)
+	}
+	e.operator(true)
+	e.advance(10 * time.Second)
+	if got := releasedCount(e); got != 4 {
+		t.Fatalf("released %d once the 2 in flight were Ready, want 4", got)
+	}
+}
+
+// pace.budget: a namespace that becomes Ready frees its slot in the same tick.
+func TestReadyFreesSlotSameTick(t *testing.T) {
+	e := newEnv(t, joinObjs(baseObjects(t0.Add(-time.Minute)),
+		heldApps("a-uf", groupUserFacing, "b-uf", groupUserFacing))...)
+	e.coldStart()
+	e.operator(true)
+	e.advance(10 * time.Second)
+	if !e.released("b-uf") {
+		t.Fatal("b-uf waited a tick after a-uf became Ready")
+	}
+}
+
+// US2.6, pace.budget: with every slot taken by namespaces that never become
+// Ready, the Release still lets one namespace go every minute.
+func TestCapFullStillReleasesOneAMinute_US2_6(t *testing.T) {
+	var apps []string
+	for i := range 8 {
+		apps = append(apps, fmt.Sprintf("app%d", i), groupNiceToHave)
+	}
+	e := newEnv(t, joinObjs(baseObjects(t0.Add(-time.Minute)), heldApps(apps...))...)
+	e.coldStart()
+	e.c.state.Budget = 2
+	e.advance(10 * time.Second)
+	before := releasedCount(e)
+	for range 18 { // 3 min
+		e.advance(10 * time.Second)
+	}
+	if got := releasedCount(e) - before; got != 3 {
+		t.Fatalf("released %d in 3 min with the cap full, want 3", got)
+	}
+}
+
+func releasedCount(e *env) int {
+	n := 0
+	for _, st := range e.c.state.Namespaces {
+		if !st.ReleasedAt.IsZero() {
+			n++
+		}
+	}
+	return n
 }
 
 // US2.3, release.order: more transitive dependents first, then by name.

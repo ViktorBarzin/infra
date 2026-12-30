@@ -23,13 +23,14 @@ locals {
   image = "docker.io/rustdesk/rustdesk-server:1.1.16"
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "rustdesk" {
   metadata {
     name = "rustdesk"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -102,6 +103,7 @@ resource "kubernetes_deployment" "rustdesk" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         # hbbs and hbbr read id_ed25519{,.pub} from their working directory and
         # hbbs keeps its peer database (db_v2.sqlite3) there too. The database
         # is an emptyDir: clients re-register every few seconds, so a restart

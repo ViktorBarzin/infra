@@ -37,13 +37,17 @@ data "vault_kv_secret_v2" "ac_gateway" {
   name  = "ac-gateway"
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "ac" {
   metadata {
     name = "ac"
-    labels = {
+    labels = merge({
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks stamps this label on every namespace.

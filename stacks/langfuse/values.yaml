@@ -7,6 +7,10 @@
 # The chart's own ingress is off; main.tf builds the ingresses.
 
 langfuse:
+  # The web and worker pods' PriorityClass, from the namespace's restart group
+  # (main.tf local.rg, ADR-0066).
+  priorityClassName: ${priority_class}
+
   logging:
     level: info
     format: json
@@ -152,8 +156,11 @@ langfuse:
         memory: 512Mi
       limits:
         memory: 1Gi
+    # The worker was killed at about 295 s by the chart default (30 x 10 s)
+    # while the disk was slow after a cold start; 60 x 10 s, as web.
     startupProbe:
       enabled: true
+      failureThreshold: 60
 
 postgresql:
   deploy: false

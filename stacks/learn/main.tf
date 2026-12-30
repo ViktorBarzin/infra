@@ -45,14 +45,18 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "learn" {
   metadata {
     name = "learn"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -622,6 +626,7 @@ resource "kubernetes_deployment" "learn" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           # git-sync SSH key readability (official git-sync docs/ssh.md pattern)
           fs_group = 65533
@@ -918,6 +923,7 @@ resource "kubernetes_deployment" "prep_sync" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "prep-sync"
           image   = "library/python:3.15.3-slim"

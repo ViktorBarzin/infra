@@ -16,7 +16,7 @@ resource "kubernetes_cron_job_v1" "job_hunter_refresh" {
     labels    = local.labels
   }
   spec {
-    schedule                      = "0 4 * * 0"
+    schedule = "0 4 * * 0"
     # Retired 2026-12-26: the Jobs app (stacks/jobs) collects Roles and
     # sends the Digest now (Jobs plan migrate.retire-python).
     suspend                       = true
@@ -39,7 +39,8 @@ resource "kubernetes_cron_job_v1" "job_hunter_refresh" {
             labels = local.labels
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "registry-credentials"
             }
@@ -131,7 +132,7 @@ resource "kubernetes_cron_job_v1" "job_hunter_alert" {
     labels    = local.labels
   }
   spec {
-    schedule                      = "0 5 * * 0"
+    schedule = "0 5 * * 0"
     # Retired 2026-12-26: the Jobs app (stacks/jobs) collects Roles and
     # sends the Digest now (Jobs plan migrate.retire-python).
     suspend                       = true
@@ -154,7 +155,8 @@ resource "kubernetes_cron_job_v1" "job_hunter_alert" {
             labels = local.labels
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "registry-credentials"
             }

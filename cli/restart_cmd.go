@@ -76,9 +76,11 @@ island-twin=true. It changes nothing and exits non-zero on any problem.
 Prints the Cold-start controller's state from ConfigMap
 cold-start-controller/cold-start-state: its phase (idle, holding,
 releasing), the Cold start or Rehearsal time, when the Hold was applied and
-when it ends, the budget in namespaces per 10 s, each group's namespaces
-released, Ready and released on the 30 min deadline, the next release units
-and the last Rehearsal. Then each held namespace with its end time, and for
+when it ends, the budget of namespaces that may be starting at once,
+while releasing the count in flight (released under 30 min ago and not
+Ready), each group's namespaces released, Ready and released on the
+30 min deadline, the next release units and the last Rehearsal. Then
+each held namespace with its end time, and for
 each group how many Deployments and StatefulSets are Ready out of how many.
 One the operator still holds at 0 is not Ready. It changes nothing.
 `,

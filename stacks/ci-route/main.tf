@@ -32,15 +32,17 @@ locals {
   runner_woodpecker_repo = "621"
 }
 
+# ADR-0066: restart group and PriorityClass of this namespace. Nice-to-have:
+# a push while the service is down is not lost, because the backstop pass at
+# start builds every tip GitHub has no run for.
+locals { rg = local.restart_groups.nice_to_have }
+
 resource "kubernetes_namespace" "ci_route" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier = local.tiers.aux
-      # A push while the service is down is not lost: the backstop pass at
-      # start builds every tip GitHub has no run for.
-      "restart-group" = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
 }
 
@@ -110,6 +112,7 @@ resource "kubernetes_deployment" "ci_route" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           # PRIVATE ghcr package (infra's default); cloned in by Kyverno
           # (stacks/kyverno/modules/kyverno/ghcr-credentials.tf).
@@ -183,9 +186,9 @@ resource "kubernetes_deployment" "ci_route" {
   }
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].spec[0].dns_config,                                           # KYVERNO_LIFECYCLE_V1
-      spec[0].template[0].spec[0].container[0].image,                                   # CI_SETS_IMAGE
-      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"], # ROLLOUT_RESTART_LIFECYCLE_V1
+      spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image,                                          # CI_SETS_IMAGE
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],        # ROLLOUT_RESTART_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
     ]
   }

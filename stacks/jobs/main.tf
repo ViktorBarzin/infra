@@ -77,6 +77,11 @@ locals {
   app_secret = "jobs-secrets"
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
@@ -84,7 +89,7 @@ module "app" {
   display_name  = "Jobs"
   host          = "jobs.viktorbarzin.me"
   tier          = local.tiers.aux
-  restart_group = "3-nice-to-have"
+  restart_group = local.rg
   replicas      = 1
 
   # Built by GitHub Actions on the public mirror ViktorBarzin/jobs and pushed

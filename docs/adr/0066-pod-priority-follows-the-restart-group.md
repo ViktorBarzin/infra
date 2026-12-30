@@ -37,3 +37,15 @@ The cluster ranked services in three places. The namespace tier label set pod pr
 ## Amendment, 2026-12-29: a ninth class, `critical-hub`
 
 ADR-0068 (spec 014 priority.hub) adds `critical-hub`, 1,100,000, preemption PreemptLowerPriority. The Cold-start controller sets the namespace annotation `cold-start.viktorbarzin.me/hub: "true"` on a critical namespace with 20 or more transitive dependents in the service graph, and removes it below 20. Both Kyverno priority policies give the pods of such a namespace `critical-hub` before any `-gpu` twin; 1,100,000 is above `critical-gpu` (1,050,000). On 2026-12-29 these were vault, authentik and dbaas. The rest of the decision stands: the group still decides first, and no workload sets its own class. 1,100,000 sits in the same 800,000 to 1,199,999 rung of the kubelet shutdown ladder as `critical`, so hub pods get the same grace.
+
+## Amendment, 2026-12-30: pod templates name their class in Terraform
+
+On the 2026-12-30 cold-start test, pods created while Kyverno was down came up with no class, so they ran at priority 0 until `post-boot-reconcile` recycled them. Viktor chose to write the class into the workload specs in Terraform, and to keep Kyverno where Terraform cannot reach.
+
+- The root `terragrunt.hcl` generates `local.restart_groups` into every stack's `tiers.tf`. Its entries are `critical_hub`, `critical`, `user_facing`, `nice_to_have` and `ci`. Each entry holds the group, the class, the `-gpu` twin, the namespace labels and the namespace annotations.
+- A stack picks one entry for each namespace it creates. The namespace takes its `restart-group` label from `ns_labels`. Every Deployment, StatefulSet, DaemonSet and CronJob template in that namespace sets `priority_class_name` from `class`, or from `gpu_class` when the pod requests a GPU. `modules/kubernetes/tanstack_app` takes the entry as `restart_group`.
+- `scripts/check-restart-group.sh` enforces this on every push that touches `.tf` files (GitHub workflow `lint-restart-group`). It fails on a group or class written as a literal, except `system-*` classes, and on a workload template with no class outside `kube-system`.
+- Kyverno's `inject-priority-class-from-restart-group` stays as the fallback. It covers Jobs, whose template is immutable, so a change would re-run the Job. It also covers charts with no priority value, Cloud's `p-*` pods, and pods made at runtime, such as Woodpecker pipeline pods and operator pods. The validator is unchanged.
+- The hubs are declared in Terraform. The namespaces authentik, dbaas and vault take `local.restart_groups.critical_hub`, which sets the annotation `cold-start.viktorbarzin.me/hub: "true"` and the class `critical-hub`. The Cold-start controller no longer writes the annotation; it alerts when the service graph and the declared hubs disagree (ADR-0068).
+
+This replaces "no workload sets its own" in the decision: a workload names its class, but only from `local.restart_groups`, so the namespace's group still decides it. The rest of the decision stands.

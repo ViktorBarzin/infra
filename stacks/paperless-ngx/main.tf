@@ -8,13 +8,14 @@ variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
 
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "paperless-ngx" {
   metadata {
     name = "paperless-ngx"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
     # labels = {
     #   "istio-injection" : "enabled"
     # }
@@ -207,6 +208,7 @@ resource "kubernetes_deployment" "paperless-ngx" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # Terraform owns the tag; Renovate proposes bumps. 3.3.0 is what
           # Keel had rolled (as :3.3) when it was retired (2026-10-10).
@@ -554,6 +556,7 @@ resource "kubernetes_deployment" "gotenberg" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           # Held on 8.x (renovate.json5 allowedVersions "<9"): Gotenberg 9
           # rejects the 'pdfa' form field paperless's client still sends, so
@@ -643,6 +646,7 @@ resource "kubernetes_deployment" "tika" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "docker.io/apache/tika:3.4.0.0"
           name  = "tika"

@@ -65,6 +65,7 @@ resource "kubernetes_deployment" "ingest" {
         annotations = { "conf/sha" = sha256(local.ingest_nginx_conf) }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "nginx"
           image = "nginxinc/nginx-unprivileged:1.31.7-alpine"

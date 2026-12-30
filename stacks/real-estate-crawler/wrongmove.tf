@@ -72,12 +72,18 @@ variable "wrongmove_image_tag" {
   description = "Tag of ghcr.io/immovika/wrongmove used when the Deployment is (re)created. The running tag is set by the app's deploy (kubectl set image). build-web.yml keeps 5 versions, so set this to the tag the cutover deploys."
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 module "wrongmove" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "wrongmove"
-  display_name = "Wrongmove"
-  tier         = local.tiers.aux
+  name          = "wrongmove"
+  display_name  = "Wrongmove"
+  tier          = local.tiers.aux
+  restart_group = local.rg
   # The namespace carries its own ResourceQuota (wrongmove-embed.tf): the
   # tier-4-aux one holds 3Gi of requests, too few beside wrongmove-embed.
   namespace_labels = { "resource-governance/custom-quota" = "true" }

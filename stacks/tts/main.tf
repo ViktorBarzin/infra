@@ -244,14 +244,18 @@ locals {
   tripit_queue_url = "http://tripit.tripit.svc.cluster.local:8080/api/tour/tts-queue"
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "tts" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
@@ -422,7 +426,8 @@ resource "kubernetes_deployment" "chatterbox" {
         }
       }
       spec {
-        node_selector = { "nvidia.com/gpu.present" = "true" }
+        priority_class_name = local.rg.gpu_class
+        node_selector       = { "nvidia.com/gpu.present" = "true" }
         toleration {
           key      = "nvidia.com/gpu"
           operator = "Equal"
@@ -684,6 +689,7 @@ resource "kubernetes_cron_job_v1" "offpeak" {
         template {
           metadata { labels = local.labels }
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.offpeak.metadata[0].name
             restart_policy       = "Never"
             container {

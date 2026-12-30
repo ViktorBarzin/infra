@@ -62,6 +62,7 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
         labels = local.wrongmove_embed_labels
       }
       spec {
+        priority_class_name = local.rg.class
         # immich's image runs without root when /cache is writable (its
         # Dockerfile puts HF_HOME under /cache for this).
         security_context {

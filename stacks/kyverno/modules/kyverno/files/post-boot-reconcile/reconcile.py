@@ -15,7 +15,9 @@ Two checks, same safety gates:
 It evicts such pods ONLY once Kyverno is healthy so their controller
 recreates them and the now-up webhook mutates them. Eviction, not DELETE
 (since 2026-12-30), so a PodDisruptionBudget limits how many replicas of a
-service go at once; a pod its PDB blocks waits for the next pass.
+service go at once; a pod its PDB blocks waits for the next pass. A pass
+also takes at most one pod per owner, and none while another pod of that
+owner is terminating or not Ready (owner_gate).
 
 When it runs (2026-12-28; a CronJob every 20 minutes before, and Viktor asked
 for jobs that run only when something relevant changed): `reconcile.py watch`
@@ -31,7 +33,7 @@ a ready admission-controller AND a dryRun=All pod in PROBE_NAMESPACE coming
 back with a priority class: ready replicas alone did not prove the webhook was
 mutating on 2026-12-26. For the priority
 check a ConfigMap remembers which owners were recycled in the last 24h, so a
-pod Kyverno keeps failing to inject is reported as stuck, never deleted in a
+pod Kyverno keeps failing to inject is reported as stuck, never evicted in a
 loop. Pure stdlib.
 """
 import json
@@ -128,7 +130,7 @@ def evict(ns, name):
 
 def kyverno_ready():
     """Return the admission-controller ready replica count. On any error return 0
-    (fail-safe: we never delete when Kyverno's health is unknown)."""
+    (fail-safe: we never evict when Kyverno's health is unknown)."""
     path = "/apis/apps/v1/namespaces/%s/deployments/%s" % (
         KYVERNO_NAMESPACE,
         KYVERNO_DEPLOYMENT,
@@ -248,8 +250,66 @@ def quota_without_limitrange(quotas, limitranges):
 
 
 def owner_uid(pod):
+    """The uid of the pod's controller (the ownerRef with controller: true:
+    ReplicaSet, StatefulSet, DaemonSet, a CNPG Cluster), else its first ref."""
     refs = (pod.get("metadata", {}) or {}).get("ownerReferences") or []
+    for ref in refs:
+        if ref.get("controller"):
+            return ref.get("uid", "")
     return refs[0].get("uid", "") if refs else ""
+
+
+def ready_node_names(nodes):
+    """Names of the nodes whose Ready condition is True."""
+    return {(n.get("metadata") or {}).get("name", "") for n in nodes if is_ready(n)}
+
+
+def owner_index(pods, ready_nodes=None):
+    """Owner uid -> its pods, from the one pod list a pass already holds: the
+    siblings owner_gate weighs. With ready_nodes, a pod bound to any other
+    node is left out. A node that is down keeps its pods Ready=False (a
+    DaemonSet's) or terminating (a Deployment's, after the unreachable
+    toleration) for as long as it is out; that is the node's outage, not churn
+    a recycle adds, and counting it would hold every other pod of the owner
+    back until the node returns. An unscheduled pod still counts."""
+    out = {}
+    for pod in pods:
+        node = (pod.get("spec") or {}).get("nodeName")
+        if ready_nodes is not None and node and node not in ready_nodes:
+            continue
+        uid = owner_uid(pod)
+        if uid:
+            out.setdefault(uid, []).append(pod)
+    return out
+
+
+def _key(pod):
+    md = pod.get("metadata", {}) or {}
+    return md.get("namespace", ""), md.get("name", "")
+
+
+def owner_gate(pod, by_owner, taken, covered):
+    """(ok, reason): may this pass evict `pod`? One pod per owner per pass,
+    and none while a sibling is terminating or not Ready, so a recycle never
+    takes more of a service down than its own churn already has (2026-12-30
+    cold-start test: one pass deleted all three Technitium pods). Siblings on
+    a node that is not Ready are not in by_owner (owner_index). A not-Ready
+    sibling that itself misses a mutation does not hold the owner back: when
+    every replica started without its wait-for init and wedged, a strict
+    "the others are Ready" rule would never recycle any of them. The pod
+    itself may be not Ready; that is the wedged case."""
+    uid = owner_uid(pod)
+    if uid in taken:
+        return False, "another pod of its owner was recycled this pass"
+    for sib in by_owner.get(uid, ()):
+        if _key(sib) == _key(pod):
+            continue
+        if (sib.get("metadata", {}) or {}).get("deletionTimestamp"):
+            return False, "sibling %s/%s is terminating" % _key(sib)
+        if not is_ready(sib) and not (missed_injection(sib)
+                                      or missed_priority(sib, covered)):
+            return False, "sibling %s/%s is not Ready" % _key(sib)
+    return True, "ok"
 
 
 def prune_state(state, now):
@@ -362,19 +422,16 @@ def main():
     run_pass()
 
 
-def run_pass():
-    """One pass with Kyverno injecting. Returns how many pods are still missing
-    a mutation and could be recycled later (found minus the stuck ones), so
-    the caller knows whether to look again."""
-    pods = list_pods()
-    candidates = []
-    found = 0
+def select_dependency_candidates(pods, covered, by_owner, taken):
+    """Split missed-injection pods into (evict candidates, found count). A pod
+    the owner gate refuses is logged DEFER and still counts in found, so the
+    episode passes again."""
+    candidates, found, chosen = [], 0, set(taken)
     for pod in pods:
-        md = pod.get("metadata", {}) or {}
-        ns, name = md.get("namespace", ""), md.get("name", "")
         if not missed_injection(pod):
             continue
         found += 1
+        ns, name = _key(pod)
         if ns in SKIP_NAMESPACES:
             print("SKIP %s/%s: namespace excluded from Kyverno admission "
                   "(injection can never happen here)" % (ns, name), flush=True)
@@ -383,21 +440,46 @@ def run_pass():
         if not ok:
             print("SKIP %s/%s: %s" % (ns, name, reason), flush=True)
             continue
-        candidates.append((ns, name))
+        ok, reason = owner_gate(pod, by_owner, chosen, covered)
+        if not ok:
+            print("DEFER %s/%s: %s" % (ns, name, reason), flush=True)
+            continue
+        uid = owner_uid(pod)
+        chosen.add(uid)
+        candidates.append((ns, name, uid))
+    return candidates, found
+
+
+def run_pass():
+    """One pass with Kyverno injecting. Returns how many pods are still missing
+    a mutation and could be recycled later (found minus the stuck ones), so
+    the caller knows whether to look again. `taken` holds the owners this
+    pass already evicted from (or was refused or found gone), shared by both
+    checks: one pod per owner per pass, and a pod missing both mutations is
+    evicted once."""
+    pods = list_pods()
+    covered = covered_namespaces((api("GET", "/api/v1/namespaces") or {}).get("items", []))
+    by_owner = owner_index(pods, ready_node_names(
+        (api("GET", "/api/v1/nodes") or {}).get("items", [])))
+    taken = set()
+    candidates, found = select_dependency_candidates(pods, covered, by_owner, taken)
     capped = 1 if len(candidates) > MAX_RESTARTS_PER_RUN else 0
-    print("missed-injection found=%d delete-eligible=%d cap=%d%s"
+    print("missed-injection found=%d evict-eligible=%d cap=%d%s"
           % (found, len(candidates), MAX_RESTARTS_PER_RUN,
              " [DRY_RUN]" if DRY_RUN else ""), flush=True)
     if capped:
-        print("CAP: %d eligible > %d; deleting %d this run, leaving %d for next run"
+        print("CAP: %d eligible > %d; evicting %d this run, leaving %d for next run"
               % (len(candidates), MAX_RESTARTS_PER_RUN, MAX_RESTARTS_PER_RUN,
                  len(candidates) - MAX_RESTARTS_PER_RUN), flush=True)
     restarted = 0
-    for ns, name in candidates[:MAX_RESTARTS_PER_RUN]:
+    for ns, name, uid in candidates[:MAX_RESTARTS_PER_RUN]:
         if DRY_RUN:
-            print("WOULD delete %s/%s (missed wait-for injection)" % (ns, name),
+            print("WOULD evict %s/%s (missed wait-for injection)" % (ns, name),
                   flush=True)
             continue
+        # Taken before the call: after a 429 the owner's other pods would get
+        # the same refusal, and after an error the pod may be gone already.
+        taken.add(uid)
         try:
             result = evict(ns, name)
         except Exception as e:  # noqa: BLE001
@@ -414,7 +496,8 @@ def run_pass():
                   "next pass" % (ns, name), flush=True)
 
     prio_found, prio_restarted, prio_stuck = priority_pass(
-        pods, budget=max(0, MAX_RESTARTS_PER_RUN - min(len(candidates), MAX_RESTARTS_PER_RUN)))
+        pods, covered, by_owner, taken,
+        budget=max(0, MAX_RESTARTS_PER_RUN - min(len(candidates), MAX_RESTARTS_PER_RUN)))
     push_metrics(restarted=restarted, found=found, ready=1, capped=capped, success=1,
                  prio_found=prio_found, prio_restarted=prio_restarted,
                  prio_stuck=prio_stuck)
@@ -580,8 +663,9 @@ def watch_main():
             sys.exit(1)
 
 
-def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=frozenset()):
-    """Split missed-priority pods into (delete candidates, stuck, found count).
+def select_priority_candidates(pods, covered, state, now, *, by_owner, taken,
+                               unsafe_namespaces=frozenset()):
+    """Split missed-priority pods into (evict candidates, stuck, found count).
     A pod is stuck when its owner was recycled within STATE_TTL_SECONDS AND
     the pod was created after that recycle: it is the replacement, Kyverno
     failed it twice, so recycling again would only loop. A sibling created
@@ -591,8 +675,10 @@ def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=froz
     through the node-exporter and kured DaemonSets and the cloudflared and
     lean-proxy ReplicaSets, and the next pass marked their 7 untouched
     siblings STUCK for 24 h (PodWithoutPriorityClass). Pods in
-    unsafe_namespaces (quota but no LimitRange) are left alone."""
-    candidates, stuck, found = [], [], 0
+    unsafe_namespaces (quota but no LimitRange) are left alone. The owner
+    gate runs after the loop guard, so a replacement is still reported stuck;
+    a pod it refuses is logged DEFER, counts in found and is tried next pass."""
+    candidates, stuck, found, chosen = [], [], 0, set(taken)
     for pod in pods:
         if not missed_priority(pod, covered):
             continue
@@ -611,12 +697,16 @@ def select_priority_candidates(pods, covered, state, now, unsafe_namespaces=froz
         if uid in state and created_at(pod) >= state[uid] - CLOCK_SLACK_SECONDS:
             stuck.append((ns, name))
             continue
+        ok, reason = owner_gate(pod, by_owner, chosen, covered)
+        if not ok:
+            print("DEFER %s/%s: %s" % (ns, name, reason), flush=True)
+            continue
+        chosen.add(uid)
         candidates.append((ns, name, uid))
     return candidates, stuck, found
 
 
-def priority_pass(pods, budget):
-    covered = covered_namespaces((api("GET", "/api/v1/namespaces") or {}).get("items", []))
+def priority_pass(pods, covered, by_owner, taken, budget):
     now = time.time()
     state, exists = load_state()
     state = prune_state(state, now)
@@ -624,18 +714,20 @@ def priority_pass(pods, budget):
         (api("GET", "/api/v1/resourcequotas") or {}).get("items", []),
         (api("GET", "/api/v1/limitranges") or {}).get("items", []))
     candidates, stuck, found = select_priority_candidates(
-        pods, covered, state, now, unsafe_namespaces=unsafe)
+        pods, covered, state, now, by_owner=by_owner, taken=taken,
+        unsafe_namespaces=unsafe)
     for ns, name in stuck:
         print("STUCK %s/%s: still no priority class after a recycle in the last %ds; "
-              "not deleting again" % (ns, name, STATE_TTL_SECONDS), flush=True)
-    print("missing-priority found=%d delete-eligible=%d stuck=%d budget=%d%s"
+              "not evicting again" % (ns, name, STATE_TTL_SECONDS), flush=True)
+    print("missing-priority found=%d evict-eligible=%d stuck=%d budget=%d%s"
           % (found, len(candidates), len(stuck), budget,
              " [DRY_RUN]" if DRY_RUN else ""), flush=True)
     restarted = 0
     for ns, name, uid in candidates[:budget]:
         if DRY_RUN:
-            print("WOULD delete %s/%s (no priority class)" % (ns, name), flush=True)
+            print("WOULD evict %s/%s (no priority class)" % (ns, name), flush=True)
             continue
+        taken.add(uid)  # before the call, as in run_pass
         try:
             result = evict(ns, name)
         except Exception as e:  # noqa: BLE001

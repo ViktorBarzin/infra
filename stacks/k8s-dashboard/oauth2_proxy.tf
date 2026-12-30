@@ -53,6 +53,7 @@ resource "kubernetes_deployment" "oauth2_proxy" {
     template {
       metadata { labels = { app = "oauth2-proxy" } }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "oauth2-proxy"
           image = "quay.io/oauth2-proxy/oauth2-proxy:v7.15.6"

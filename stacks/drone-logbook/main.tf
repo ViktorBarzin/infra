@@ -8,13 +8,14 @@ variable "nfs_server" { type = string }
 # DJI flight-log analyzer for the DJI Mini 4 Pro. Runs the UPSTREAM image (the
 # ViktorBarzin/drone-logbook fork has no custom commits); Keel tracks :latest.
 # Design: docs/plans/2026-07-04-drone-logbook-design.md
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "drone_logbook" {
   metadata {
     name = "drone-logbook"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -131,6 +132,7 @@ resource "kubernetes_deployment" "drone_logbook" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "drone-logbook"
           image = "ghcr.io/arpanghosh8453/open-dronelog:4.0.0"

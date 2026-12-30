@@ -26,14 +26,15 @@ locals {
   image     = "ghcr.io/c4talyst/ecovacs-deebot-video-proxy@sha256:9530c28cbc40150ca45fea056ef693f3c703cca5a2031fdf8f127f28e96cd910" # 1.1.1 = sha-1b08ccb
 }
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "this" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -103,6 +104,7 @@ resource "kubernetes_deployment" "this" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name              = local.name
           image             = local.image

@@ -144,6 +144,7 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
         labels = { app = "cloudflared" }
       }
       spec {
+        priority_class_name = local.rg.class
         topology_spread_constraint {
           max_skew           = 1
           topology_key       = "kubernetes.io/hostname"

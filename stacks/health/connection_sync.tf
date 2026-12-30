@@ -37,7 +37,8 @@ resource "kubernetes_cron_job_v1" "connection_sync" {
             }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             image_pull_secrets {
               name = "ghcr-credentials"
             }

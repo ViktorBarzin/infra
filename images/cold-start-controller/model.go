@@ -19,7 +19,6 @@ const (
 	annWaitFor          = "dependency.kyverno.io/wait-for"
 	labelIslandTwin     = "island-twin"
 	taintOpportunistic  = "node-role.viktorbarzin.me/opportunistic"
-	priorityClassHub    = "critical-hub"
 	apiServerNamespace  = "kube-system"
 	masterNode          = "k8s-master" // the Node and VM that run the API server
 	apiServerPod        = "kube-apiserver-" + masterNode
@@ -49,7 +48,7 @@ const (
 	fsyncLimit        = 0.5              // pace.budget: seconds, etcd WAL fsync p99
 	stallLimit        = 0.5              // pace.signal: seconds of full IO stall per second
 	minReleaseEvery   = time.Minute      // pace.budget
-	maxBudget         = 64               // pace.budget: doubling stops here (more than every target fits in two ticks)
+	maxBudget         = 64               // pace.budget: most namespaces starting at once; growth stops here
 	hubThreshold      = 20               // priority.hub
 	graphEvery        = time.Hour        // graph.cache
 	graphRetry        = 5 * time.Minute  // graph.cache: next try after a failed copy

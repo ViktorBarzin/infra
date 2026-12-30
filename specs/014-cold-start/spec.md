@@ -6,6 +6,8 @@
 
 **Status**: Approved (grilling session of 2026-12-29, Viktor: "Yes, write spec and build")
 
+**Amended**: 2026-12-30, after the Cold-start test of that morning (Viktor: "Let's do it. Also 47 minutes looks way too slow to recover everything"). The budget caps namespaces in flight instead of releases per tick (**pace.budget**, US2.9), and Terraform declares the hub annotation while the controller reports drift (**priority.hub**, **alert.hub-drift**, **tf.ignore**). ADR-0068, amendment of 2026-12-30.
+
 **Input**: User description: "make power-cut boots come back in waves. the devvm shouldn't be responsible for coordination. everything should be native k8s primitives. if there is no such solution to solve this, let's implement one". Settled in the grilling session of 2026-12-29 (Q1 to Q34) and in the boot-graph review page (wizard/2026-12-29-boot-graph-review). Decision record: ADR-0068. Supersedes the hold, release and auto parts of spec 007.
 
 Spec 007 holds groups 2 and 3 only when someone runs `homelab restart hold` on the devvm before a planned restart, and `homelab restart auto` on the devvm releases them. A power cut, a crash, a power cycle by the Boot watchdog or a Guest restart gets no hold, and about 460 pods start at once on the HDD mirror (96 min to recover on 2026-12-23). This feature moves detection, hold and release into a controller in the cluster, so every Cold start comes back in order with nothing on the devvm.
@@ -38,8 +40,9 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 4. **Given** `immich-memories` depends on `immich` and `immich` is released but not Ready, **When** the controller reaches `immich-memories`, **Then** it waits, and releases it once `immich` is Ready or 30 min after its group's release began.
 5. **Given** two namespaces that depend on each other, **When** the first becomes releasable, **Then** both are released together.
 6. **Given** the etcd WAL fsync p99 over 30 s is above 500 ms or the host HDD is saturated, **When** the controller sets the next tick's budget, **Then** it halves it, and never releases fewer than 1 namespace a minute.
-7. **Given** the disk is quiet, **When** the controller sets the next budget, **Then** it doubles it.
+7. **Given** the disk is not busy and the budget held back a namespace that was free to go, **When** the controller sets the next budget, **Then** it adds 1 for each namespace that became Ready that tick, at most doubling it; with nothing held back, or nothing Ready, it keeps it.
 8. **Given** a namespace's dependencies are still not Ready 30 min after its group's release began, **When** the deadline passes, **Then** the controller releases it, and `ColdStartDeadlineRelease` fires naming it.
+9. **Given** a budget of N and N namespaces released and not yet Ready, **When** the controller runs, **Then** it releases nothing more until one of them is Ready or 30 min old, except the floor of 1 namespace a minute.
 
 ### User Story 3 - A forgotten Hold ends by itself (Priority: P1)
 
@@ -78,27 +81,28 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 - **hold.apply**: For each target the controller MUST set `downscaler/force-downtime: "until <Cold start + 90 min, RFC 3339 UTC>"`, then scale each Deployment and StatefulSet above 0 replicas to 0 and suspend each unsuspended CronJob, writing `downscaler/original-replicas` in GoKubeDownscaler's own format, so the operator keeps them down and restores them. A workload already at 0 with no record MUST stay untouched.
 - **hold.expiry**: A Hold MUST end by itself 90 min after the Cold start through GoKubeDownscaler, with the controller stopped.
 - **release.infra-gate**: The Release MUST start when every Deployment and StatefulSet in the critical group is Ready, or 30 min after the Hold.
-- **release.groups**: The controller MUST release every user-facing namespace before any nice-to-have namespace, and MUST NOT wait for user-facing namespaces to be Ready before it starts the nice-to-have group.
+- **release.groups**: The controller MUST release every user-facing namespace before any nice-to-have namespace, and MUST NOT wait for user-facing namespaces to be Ready before it starts the nice-to-have group. Nice-to-have namespaces take the slots the budget leaves free (**pace.budget**).
 - **release.order**: Within a group, the queue MUST order namespaces by transitive dependents in the graph, most first, then by name.
 - **release.deps**: A namespace MUST be released only when every namespace it depends on by a Declared, Live or Wait-for edge is Ready, or 30 min after its group's release began. A namespace is Ready when each of its Deployments and StatefulSets has as many Ready replicas as it asks for.
 - **release.pull-forward**: A nice-to-have namespace that a user-facing namespace depends on, directly or through others, MUST be released with the user-facing group (tv needs servarr).
 - **release.cycles**: Namespaces in one dependency cycle MUST be released together.
 - **release.remove**: Releasing a namespace MUST remove its `downscaler/force-downtime` annotation only; GoKubeDownscaler restores the workloads.
 - **pace.signal**: Every 10 s the controller MUST read the etcd WAL fsync p99 over the last 30 s from etcd's metrics on k8s-master and the HDD IO stall of the Proxmox host from its node_exporter.
-- **pace.budget**: The budget, in namespaces per 10 s tick, MUST start at 1, double after a tick with fsync p99 under 500 ms and no HDD stall, and halve otherwise. The controller MUST release at least 1 namespace a minute while any is releasable.
+- **pace.budget**: The budget is how many namespaces may be in flight: released, not yet Ready, for at most 30 min after the release. It MUST start at 1, halve after a busy tick (fsync p99 at or over 500 ms, or an HDD stall), and after any other tick on which it held back a namespace that was free to go grow by the namespaces that became Ready that tick, at most doubling; otherwise it MUST keep its value. An unknown signal does not stop growth, because growth needs readiness. The controller MUST release only while fewer than the budget are in flight, and MUST release at least 1 namespace a minute while any is releasable.
 - **graph.cache**: Every hour the controller MUST copy the service-graph edges (`declared` and `live` kinds) and the Wait-for edges into ConfigMap `cold-start-graph`, and MUST order every Release from that copy.
 - **graph.wait-for**: Each `dependency.kyverno.io/wait-for` entry `<service>.<namespace>:<port>` on a pod template MUST count as an edge to `<namespace>`.
 - **graph.missing**: With no copy, the controller MUST order by group then by name, apply no dependency waits, and export `cold_start_graph_age_seconds` as absent so `ColdStartGraphStale` fires.
 - **rehearsal.trigger**: ConfigMap `rehearsal` in namespace `cold-start-controller` MUST start a Rehearsal: a Hold and a Release as for a Cold start, over the namespaces in its `namespaces` key, or every target when the key is empty. The controller MUST delete the trigger when the Rehearsal ends and record its result in its state ConfigMap.
 - **rehearsal.window**: The controller MUST refuse a Rehearsal while any Deployment carries `island-twin=true`.
-- **priority.hub**: A critical namespace with at least 20 transitive dependents in the graph MUST get the annotation `cold-start.viktorbarzin.me/hub: "true"` from the controller, and the Kyverno priority policy MUST give its pods priority class `critical-hub`, value 1,100,000, above `critical-gpu`. The annotation MUST be removed when the namespace falls below 20.
-- **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^cold-start\.viktorbarzin\.me/`, as it does `^downscaler/`.
+- **priority.hub**: A critical namespace with at least 20 transitive dependents in the graph MUST carry the annotation `cold-start.viktorbarzin.me/hub: "true"`, declared in Terraform on the owning stack's `kubernetes_namespace`, and its pods MUST get priority class `critical-hub`, value 1,100,000, above `critical-gpu`. No other namespace carries it. The controller MUST compute which namespaces qualify at every graph refresh and MUST NOT write the annotation.
+- **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^downscaler/` only, so Terraform owns the hub annotation.
 - **runtime.placement**: The controller MUST run as one replica on k8s-master with host networking and priority class `system-cluster-critical`, in namespace `cold-start-controller` with `restart-group = 1-critical`.
-- **status.state**: The controller MUST keep its phase, the Cold start time, the budget, and each namespace's release time and Ready time in ConfigMap `cold-start-state`, and export them as Prometheus metrics.
+- **status.state**: The controller MUST keep its phase, the Cold start time, the budget, and each namespace's release time and Ready time in ConfigMap `cold-start-state`, and export them as Prometheus metrics, with the count of namespaces in flight (`cold_start_in_flight`).
 - **alert.deadline**: `ColdStartDeadlineRelease` MUST fire when the controller releases a namespace on a 30 min deadline, or because the Hold's end has passed, naming it. A Rehearsal with such a release MUST record a result other than `released`.
 - **alert.down**: `ColdStartControllerDown` MUST fire when the controller has not been up for 5 min.
 - **alert.proxmox**: `ColdStartProxmoxUnreadable` MUST fire after Proxmox is unreadable for 10 min.
 - **alert.graph**: `ColdStartGraphStale` MUST fire when the graph copy is older than 6 h or missing.
+- **alert.hub-drift**: The controller MUST export `cold_start_hub_drift{namespace,want}` for each namespace whose hub annotation differs from **priority.hub**, and `ColdStartHubDrift` MUST fire after 2 h of drift, naming the namespace and whether its stack's `kubernetes_namespace` must add or remove the annotation.
 - **cli.retire**: `homelab restart hold`, `release` and `auto`, the `hold.auto` marker and the devvm timer that runs `auto` MUST be removed. `check`, `status` and `quiet` stay.
 - **cli.rehearse**: `homelab restart rehearse [--namespace NS]...` MUST create the Rehearsal trigger and follow the controller's state until the Rehearsal ends.
 - **group.moves**: `kured` MUST be in `3-nice-to-have`. `island` stays in `1-critical`: it has pods only during a maintenance window, so it costs nothing at a Cold start, and spec 005 **island.services** needs its pods to keep the critical priority class (Viktor, 2026-12-29).
@@ -109,7 +113,7 @@ The host loses power, or a Guest restart stops every VM. When the API server ans
 - **Cold start**: one boot after every Kubernetes VM was down, keyed by the API server's start time.
 - **Hold**: the `downscaler/force-downtime` annotation on a namespace, ending 90 min after the Cold start.
 - **Graph copy**: ConfigMap `cold-start-graph`, the edges the Release orders by.
-- **Budget**: how many namespaces the controller may release in the next 10 s.
+- **Budget**: how many namespaces may be starting at once: released and not yet Ready.
 - **Rehearsal trigger**: ConfigMap `rehearsal` in `cold-start-controller`.
 
 ## Success Criteria *(mandatory)*

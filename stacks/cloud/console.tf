@@ -27,13 +27,18 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+# The namespace's restart group, chosen once: its label and the pods' PriorityClass (ADR-0066).
+locals {
+  rg = local.restart_groups.user_facing
+}
+
 module "console" {
   source = "../../modules/kubernetes/tanstack_app"
 
   name          = local.cloud_console_name
   display_name  = "Cloud"
   tier          = local.tiers.aux
-  restart_group = "2-user-facing"
+  restart_group = local.rg
 
   # Private ghcr package (the GitHub mirror is private): ghcr-credentials is
   # copied in by Kyverno (stacks/kyverno ghcr-credentials.tf, "cloud").

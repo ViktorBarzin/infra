@@ -47,6 +47,7 @@ resource "kubernetes_deployment_v1" "engine" {
         labels = local.engine_labels
       }
       spec {
+        priority_class_name = local.rg.class
         security_context {
           run_as_non_root = true
           run_as_user     = 10001

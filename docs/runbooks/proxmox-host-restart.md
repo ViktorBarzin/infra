@@ -43,9 +43,9 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   NotReady 30 min after its VM started. Each heal files a Forgejo issue.
   A planned restart arms nothing: the watchdog watches every boot.
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
-  OPNsense, wait 30 s, the devvm, k8s-master, wait 180 s, the five
+  OPNsense, wait 30 s, the devvm, k8s-master, wait 30 s, the five
   workers, wait 60 s, docker-registry, wait 120 s, then Home Assistant and
-  Windows10, about 7 min in all. The devvm comes first so the agent is
+  the Windows machine, about 4 min in all. The devvm comes first so the agent is
   back before the cluster. Every VM disk is on the
   same HDD mirror, so the gaps give k8s-master, then the workers, the disk
   before the rest (infra#329). docker-registry can start late because each
@@ -255,8 +255,9 @@ released and Ready counts, and the next namespaces in the queue.
    group 1 is Ready, or 30 min after the hold.
 3. **Release.** Phase `releasing`. It releases group 2, then group 3,
    each namespace after the namespaces it depends on are Ready, or after
-   30 min. The budget doubles while etcd and the host disk are quiet and
-   halves when they are busy. A namespace released on the 30 min deadline
+   30 min. The budget caps namespaces in flight: it grows by one for each
+   released namespace that becomes Ready, at most doubling per tick, and
+   halves when etcd or the host disk is busy. A namespace released on the 30 min deadline
    fires `ColdStartDeadlineRelease` once monitoring is back.
 4. **Idle.** Every held namespace is released.
 

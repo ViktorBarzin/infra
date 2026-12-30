@@ -34,14 +34,18 @@ locals {
   nvr_isapi_port     = 81
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "vermont_access" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -182,7 +186,8 @@ resource "kubernetes_cron_job_v1" "acs_archive" {
             }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name = "archive"
               # python3, requests and psql come baked into job-runtime.
@@ -284,7 +289,8 @@ resource "kubernetes_cron_job_v1" "nvr_log_archive" {
             }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name    = "archive"
               image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"

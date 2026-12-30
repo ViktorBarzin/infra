@@ -80,6 +80,7 @@ resource "kubernetes_deployment" "event_pipeline" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "vector"
           image = "docker.io/timberio/vector:0.63.0-debian"

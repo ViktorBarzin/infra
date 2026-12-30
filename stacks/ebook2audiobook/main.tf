@@ -5,14 +5,15 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
+locals { rg = local.restart_groups.nice_to_have } # ADR-0066: restart group and PriorityClass of this namespace
+
 resource "kubernetes_namespace" "ebook2audiobook" {
   metadata {
     name = "ebook2audiobook"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.gpu
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.gpu
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -68,6 +69,7 @@ resource "kubernetes_deployment" "ebook2audiobook" {
       }
 
       spec {
+        priority_class_name = local.rg.gpu_class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -310,6 +312,7 @@ resource "kubernetes_deployment" "audiblez" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }
@@ -400,6 +403,7 @@ resource "kubernetes_deployment" "audiblez-web" {
         }
       }
       spec {
+        priority_class_name = local.rg.gpu_class
         node_selector = {
           "nvidia.com/gpu.present" : "true"
         }

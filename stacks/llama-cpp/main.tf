@@ -178,14 +178,18 @@ locals {
   })
 }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "llama_cpp" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
@@ -402,7 +406,8 @@ resource "kubernetes_deployment" "llama_swap" {
         }
       }
       spec {
-        node_selector = { gpu = "true" }
+        priority_class_name = local.rg.gpu_class
+        node_selector       = { gpu = "true" }
         toleration {
           key      = "nvidia.com/gpu"
           operator = "Equal"

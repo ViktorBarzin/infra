@@ -23,14 +23,15 @@ locals {
   }
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "payslip_ingest" {
   metadata {
     name = local.namespace
-    labels = {
+    labels = merge({
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
-      "restart-group"   = "3-nice-to-have"
-    }
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -222,6 +223,7 @@ resource "kubernetes_deployment" "payslip_ingest" {
       }
 
       spec {
+        priority_class_name = local.rg.class
         image_pull_secrets {
           name = "registry-credentials"
         }
@@ -406,7 +408,8 @@ resource "kubernetes_cron_job_v1" "actualbudget_payroll_sync" {
             labels = local.labels
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             image_pull_secrets {
               name = "registry-credentials"
             }
@@ -502,7 +505,8 @@ resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
             labels = local.labels
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             # Private ghcr image (ADR-0002 off-infra builds).
             image_pull_secrets {
               name = "ghcr-credentials"
@@ -685,7 +689,8 @@ resource "kubernetes_cron_job_v1" "payslip_freshness_export" {
             labels = local.labels
           }
           spec {
-            restart_policy = "OnFailure"
+            priority_class_name = local.rg.class
+            restart_policy      = "OnFailure"
             container {
               name  = "export"
               image = "alpine:3.25"

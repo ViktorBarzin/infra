@@ -21,13 +21,14 @@ locals {
   london_sources = ["10.3.2.6/32"]
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "netsec" {
   metadata {
     name = local.namespace
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -121,6 +122,7 @@ resource "kubernetes_deployment" "vector" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "vector"
           image = "docker.io/timberio/vector:0.63.0-debian"
@@ -484,7 +486,8 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
             }
           }
           spec {
-            restart_policy = "Never"
+            priority_class_name = local.rg.class
+            restart_policy      = "Never"
             container {
               name    = "pull"
               image   = "clickhouse/clickhouse-server:26.11.22.26"
@@ -643,6 +646,7 @@ resource "kubernetes_deployment" "agh_pull" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name    = "pull"
           image   = "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d"

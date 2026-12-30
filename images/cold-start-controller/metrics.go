@@ -1,7 +1,9 @@
 package main
 
 import (
+	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -13,12 +15,14 @@ type Metrics struct {
 	reg             *prometheus.Registry
 	phase           *prometheus.GaugeVec
 	budget          prometheus.Gauge
+	inFlight        prometheus.Gauge
 	proxmoxUp       *prometheus.GaugeVec // no labels: absent until setProxmoxUp
 	fsyncP99        prometheus.Gauge
 	stallRatio      prometheus.Gauge
 	released        *prometheus.GaugeVec
 	ready           *prometheus.GaugeVec
 	deadlineRelease *prometheus.GaugeVec
+	hubDrift        *prometheus.GaugeVec
 	graphAt         atomic.Int64 // Unix seconds of the graph copy, 0 when there is none
 	now             func() int64
 }
@@ -46,7 +50,9 @@ func newMetrics(now func() int64) *Metrics {
 		phase: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "cold_start_phase",
 			Help: "1 for the controller's current phase, 0 for the others."}, []string{"phase"}),
 		budget: prometheus.NewGauge(prometheus.GaugeOpts{Name: "cold_start_budget",
-			Help: "Namespaces the Release may release per 10 s tick; 0 means one a minute."}),
+			Help: "Namespaces that may be starting at once; 0 means one a minute."}),
+		inFlight: prometheus.NewGauge(prometheus.GaugeOpts{Name: "cold_start_in_flight",
+			Help: "Namespaces released and not yet Ready, each for at most 30 min after its release."}),
 		proxmoxUp: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "cold_start_proxmox_up",
 			Help: "1 after the last Proxmox read succeeded, 0 after it failed; absent before the first read."}, nil),
 		fsyncP99: prometheus.NewGauge(prometheus.GaugeOpts{Name: "cold_start_etcd_wal_fsync_p99_seconds",
@@ -59,10 +65,12 @@ func newMetrics(now func() int64) *Metrics {
 			Help: "Namespaces of the last Hold Ready after their release, per restart group."}, []string{"group"}),
 		deadlineRelease: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "cold_start_deadline_release_timestamp_seconds",
 			Help: "Unix time of the last release of the namespace on the 30 min deadline."}, []string{"namespace"}),
+		hubDrift: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "cold_start_hub_drift",
+			Help: "1 where the namespace's hub annotation differs from the graph; want is what it should be."}, []string{"namespace", "want"}),
 		now: now,
 	}
-	m.reg.MustRegister(m.phase, m.budget, m.proxmoxUp, m.fsyncP99, m.stallRatio,
-		m.released, m.ready, m.deadlineRelease, graphAge{m})
+	m.reg.MustRegister(m.phase, m.budget, m.inFlight, m.proxmoxUp, m.fsyncP99, m.stallRatio,
+		m.released, m.ready, m.deadlineRelease, m.hubDrift, graphAge{m})
 	return m
 }
 
@@ -72,6 +80,15 @@ func (m *Metrics) setProxmoxUp(up bool) {
 		v = 1
 	}
 	m.proxmoxUp.WithLabelValues().Set(v)
+}
+
+// setHubDrift replaces the hub drift series with one per namespace in drift
+// (alert.hub-drift); nil clears them.
+func (m *Metrics) setHubDrift(drift map[string]bool) {
+	m.hubDrift.Reset()
+	for ns, want := range drift {
+		m.hubDrift.WithLabelValues(ns, strconv.FormatBool(want)).Set(1)
+	}
 }
 
 // publish sets the state gauges from the state.
@@ -84,6 +101,7 @@ func (m *Metrics) publish(s State) {
 		m.phase.WithLabelValues(p).Set(v)
 	}
 	m.budget.Set(float64(s.Budget))
+	m.inFlight.Set(float64(s.inFlight(time.Unix(m.now(), 0))))
 	for _, g := range []string{groupUserFacing, groupNiceToHave} {
 		var rel, rdy float64
 		for _, st := range s.Namespaces {

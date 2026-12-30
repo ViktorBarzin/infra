@@ -5,13 +5,17 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
+locals {
+  # Restart group of this stack's namespace (ADR-0066); its pods' PriorityClass comes from the same entry.
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "health" {
   metadata {
     name = "health"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -85,6 +89,7 @@ resource "kubernetes_deployment" "health" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # The ghcr package is PRIVATE (it follows the private mirror repo), and
         # the node-side pull-through cache at 10.0.20.10:5010 cannot
         # authenticate, so pulls go straight to GitHub and need this secret.

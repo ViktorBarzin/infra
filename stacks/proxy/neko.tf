@@ -46,7 +46,8 @@ resource "kubernetes_daemon_set_v1" "neko_image_keeper" {
         labels = { app = "proxy-neko-image-keeper" }
       }
       spec {
-        node_selector = { "nvidia.com/gpu.present" = "true" }
+        priority_class_name = local.rg.class
+        node_selector       = { "nvidia.com/gpu.present" = "true" }
         toleration {
           key      = "nvidia.com/gpu"
           operator = "Equal"

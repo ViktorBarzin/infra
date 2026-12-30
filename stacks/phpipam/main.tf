@@ -4,13 +4,14 @@ variable "tls_secret_name" {
 }
 variable "mysql_host" { type = string }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "phpipam" {
   metadata {
     name = "phpipam"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -271,6 +272,7 @@ resource "kubernetes_deployment" "phpipam_web" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "phpipam/phpipam-www:v1.9.3"
           volume_mount {
@@ -604,6 +606,7 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
             }
           }
           spec {
+            priority_class_name  = local.rg.class
             restart_policy       = "Never"
             service_account_name = kubernetes_service_account.phpipam_import.metadata[0].name
             container {

@@ -31,6 +31,16 @@ variable "tls_secret_name" {
 # namespace: Kyverno clones it into every namespace. Pass the name to your
 # ingress; do not create the Secret here.
 
+# The namespace's restart group, chosen once (ADR-0066). It must match the
+# namespace's restart-group label: user namespaces from the vault stack are
+# nice_to_have. Other entries: user_facing, critical (see local.restart_groups
+# in the generated tiers.tf). A kubernetes_namespace of your own takes its
+# label from the same entry:
+#   labels = merge({ tier = local.tiers.aux }, local.rg.ns_labels)
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_deployment" "app" {
   metadata {
     name      = "<app-name>"
@@ -46,6 +56,9 @@ resource "kubernetes_deployment" "app" {
         labels = { app = "<app-name>" }
       }
       spec {
+        # Named here so a pod created while Kyverno is down (every cold
+        # start) still gets its class. CI's lint fails a Deployment without it.
+        priority_class_name = local.rg.class
         container {
           name  = "<app-name>"
           image = "<dockerhub-user>/<app-name>:<tag>"

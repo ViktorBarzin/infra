@@ -41,13 +41,17 @@ locals {
   }
 }
 
+# ADR-0066/0068: the one place this stack picks its restart group.
+locals {
+  rg = local.restart_groups.nice_to_have
+}
+
 resource "kubernetes_namespace" "trading-bot" {
   metadata {
     name = "trading-bot"
-    labels = {
-      tier            = local.tiers.edge
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.edge
+    }, local.rg.ns_labels)
   }
 }
 
@@ -360,6 +364,7 @@ resource "kubernetes_deployment" "trading-bot-frontend" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # ADR-0002: images now come from PRIVATE ghcr, so every pod needs the
         # ghcr-credentials Secret that the kyverno stack clones into this
         # namespace (allowlisted in kyverno/modules/kyverno/ghcr-credentials.tf).
@@ -483,6 +488,7 @@ resource "kubernetes_deployment" "trading-bot-workers" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         # ADR-0002: images now come from PRIVATE ghcr, so every pod needs the
         # ghcr-credentials Secret that the kyverno stack clones into this
         # namespace (allowlisted in kyverno/modules/kyverno/ghcr-credentials.tf).

@@ -73,6 +73,7 @@ resource "kubernetes_deployment" "app" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         # SIGTERM -> wineboot --shutdown + wineserver -k in the entrypoint,
         # so the app's database is closed before the kill.
         termination_grace_period_seconds = 60

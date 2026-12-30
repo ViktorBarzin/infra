@@ -190,6 +190,7 @@ resource "kubernetes_deployment" "gate" {
         }
       }
       spec {
+        priority_class_name  = local.rg.class
         service_account_name = kubernetes_service_account.gate.metadata[0].name
         container {
           name    = "gate"
@@ -349,6 +350,7 @@ resource "kubernetes_cron_job_v1" "idle_sleeper" {
         template {
           metadata {}
           spec {
+            priority_class_name  = local.rg.class
             service_account_name = kubernetes_service_account.gate.metadata[0].name
             restart_policy       = "Never"
             container {

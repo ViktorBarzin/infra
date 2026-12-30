@@ -3,13 +3,14 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "paperless-mcp" {
   metadata {
     name = "paperless-mcp"
-    labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+    labels = merge({
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -152,6 +153,7 @@ resource "kubernetes_deployment" "paperless-mcp" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           name  = "paperless-mcp"
           image = "ghcr.io/barryw/paperlessmcp:v0.14.0"

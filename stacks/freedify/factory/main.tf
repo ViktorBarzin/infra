@@ -5,6 +5,18 @@ variable "tag" {
 }
 variable "tier" { type = string }
 
+# Restart group of the namespace (ADR-0066): an entry of the root's local.restart_groups.
+variable "restart_group" {
+  type = object({
+    group          = string
+    class          = string
+    gpu_class      = string
+    hub            = bool
+    ns_labels      = map(string)
+    ns_annotations = map(string)
+  })
+}
+
 # Scaled to 0 on 2026-09-06: 24h of Traefik logs showed 284-286 requests per
 # day on music-viktor and music-emo, which is the Gatus health check's own
 # rate and no organic use. The deployment, ingress and every credential stay
@@ -123,6 +135,7 @@ resource "kubernetes_deployment" "freedify" {
         }
       }
       spec {
+        priority_class_name = var.restart_group.class
         image_pull_secrets {
           name = "registry-credentials"
         }

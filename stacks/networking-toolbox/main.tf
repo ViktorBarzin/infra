@@ -4,14 +4,15 @@ variable "tls_secret_name" {
 }
 
 
+locals { rg = local.restart_groups.nice_to_have } # the one place this stack chooses its restart group
+
 resource "kubernetes_namespace" "networking-toolbox" {
   metadata {
     name = "networking-toolbox"
-    labels = {
+    labels = merge({
       "istio-injection" : "disabled"
-      tier            = local.tiers.aux
-      "restart-group" = "3-nice-to-have"
-    }
+      tier = local.tiers.aux
+    }, local.rg.ns_labels)
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
@@ -49,6 +50,7 @@ resource "kubernetes_deployment" "networking-toolbox" {
         }
       }
       spec {
+        priority_class_name = local.rg.class
         container {
           image = "lissy93/networking-toolbox:1.6.0"
           name  = "networking-toolbox"
