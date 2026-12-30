@@ -56,7 +56,7 @@ func TestMaintenanceStart_StartOrder(t *testing.T) {
 		"apply Deployment tatkovagradina/tatkovagradina-twin",
 		// vaultwarden
 		"apply Secret vaultwarden/vaultwarden-secrets-twin",
-		"patch cronjobs vaultwarden/vaultwarden-backup {\"spec\":{\"suspend\":true}}",
+		"patch cronjobs vaultwarden/vaultwarden-export {\"spec\":{\"suspend\":true}}",
 		"scale vaultwarden/vaultwarden 0",
 		"apply PersistentVolumeClaim vaultwarden/vaultwarden-data-encrypted-twin",
 		"exec vaultwarden/mt-recv-vaultwarden-data-encrypted: tar -C /data -xpf -",
@@ -103,7 +103,7 @@ func TestMaintenanceStart_StartOrder(t *testing.T) {
 	if a := st.Apps["learn/learn"]; a.Replicas != 0 || !a.Recorded || !a.Sablier {
 		t.Fatalf("learn record %+v: want 0 replicas recorded and Sablier", a)
 	}
-	if got := st.Apps["vaultwarden/vaultwarden"].CronJobs; strings.Join(got, ",") != "vaultwarden-backup,vaultwarden-integrity-check" {
+	if got := st.Apps["vaultwarden/vaultwarden"].CronJobs; strings.Join(got, ",") != "vaultwarden-export" {
 		t.Fatalf("recorded CronJobs %v", got)
 	}
 	var keys []string

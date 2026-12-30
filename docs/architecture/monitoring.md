@@ -91,8 +91,10 @@ Data flows from targets through Prometheus storage to Grafana dashboards. Applic
 
 Pod logs are tailed off the nodes' `/var/log/pods` by the **Grafana Alloy**
 DaemonSet (`alloy.yaml`) and shipped to Loki with labels `namespace` / `pod` /
-`container` / `app`; node + external-Pi system logs arrive as the `node-journal`
-and `rpi-sofia-journal` jobs (labels `node` / `unit` / `level`).
+`container` / `app`; node system logs arrive as the `node-journal` job (labels
+`node` / `unit` / `level`) and the Sofia Pi's as `job="systemd-journal",
+host="rpi-sofia"` (labels `unit` / `level`). The Logs dashboard's journal panels
+match both with `host=~"|rpi-sofia"`, leaving out the Home Assistant hosts.
 
 **Read positions live in RAM since 2026-12-27.** Alloy rewrites each of its 7
 positions files every 10 s with an fsync, a fixed interval in Alloy's code, and
@@ -191,11 +193,11 @@ so they are A records now rather than CNAMEs to `ingress.viktorbarzin.lan`.
 
 **Metrics** — Prometheus static scrape job `rpi-sofia` → `rpi-sofia.viktorbarzin.lan:9100` (apt `prometheus-node-exporter`). A `vcgencmd` textfile collector on the Pi (`/usr/local/bin/rpi-throttle-textfile.sh` + a 1-min systemd timer) adds Pi-specific gauges node_exporter lacks: `rpi_under_voltage_now`/`_occurred`, `rpi_throttled_now`/`_occurred`, `rpi_soc_temp_celsius`, `rpi_core_volts`.
 
-**Logs** — `promtail` v3.5.1 (armv7) on the Pi ships the **full systemd journal** to the cluster Loki via a LAN-gated ingress (`https://loki.viktorbarzin.lan/loki/api/v1/push`; see `loki_ingress.tf`, `auth = "none"` + `allow_local_access_only`). Stream selector: `{job="rpi-sofia-journal", host="rpi-sofia"}`, relabeled with `unit` and `level` (error/warning/notice/info). Coverage (~440 entries/hr):
+**Logs** — `promtail` v3.5.1 (armv7) on the Pi ships the **full systemd journal** to the cluster Loki via a LAN-gated ingress (`https://loki.viktorbarzin.lan/loki/api/v1/push`; see `loki_ingress.tf`, `auth = "none"` + `allow_local_access_only`). Its config is `/etc/promtail/config.yml` on the Pi, set up by hand and not in this repo. Stream selector: `{job="systemd-journal", host="rpi-sofia"}`, relabeled with `unit` and `level` (error/warning/notice/info). Coverage (~440 entries/hr):
 - **Kernel / non-unit messages** (the `unit=""` / `(none)` stream) — `dmesg`-level lines, i.e. the `mmc`/`EXT4-fs` read-only-remount and under-voltage kernel warnings that precede a hang. This is the primary forensic signal.
 - **All systemd units** — `prometheus-node-exporter`, `promtail`, `dnsmasq`, `cron`, `ssh`, `systemd-logind`, `avahi-daemon`, `rng-tools`, `vncserver-x11`, login `session-*.scope`, etc.
 
-Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia-journal"} | level=~"error|warning"`, `{job="rpi-sofia-journal", unit="ssh.service"}`.
+Query examples (Grafana → Loki): `{job="systemd-journal", host="rpi-sofia"}`, `{job="systemd-journal", host="rpi-sofia", level=~"error|warning"}`, `{job="systemd-journal", host="rpi-sofia", unit="powercheck.service"}`.
 
 **Dashboard** — `dashboards/rpi-sofia.json` ("RPi Sofia", Hardware folder): status, undervoltage/throttle, SoC temp, load, memory, root-fs free + read-only, network.
 
@@ -203,7 +205,7 @@ Query examples (Grafana → Loki): `{job="rpi-sofia-journal"}`, `{job="rpi-sofia
 
 **Recovery** — a systemd hardware watchdog (`RuntimeWatchdogSec=14s`, bcm2835 max ~15s) auto-reboots the Pi on a hard hang instead of leaving it dead for hours.
 
-> The cluster side (scrape job, alerts, Loki ingress, dashboard) is Terraform-managed in `stacks/monitoring/`. The **Pi-side** pieces (node_exporter, the textfile collector + timer, promtail and the watchdog config) are configured by hand on the Pi, which resolves through the Sofia Flint (192.168.1.1) and so gets Technitium's internal answer for the Loki ingress — it is not under Terraform; only its complex-network part (camera-net, the socat relays, vermont-netmap) is declared, in `playbooks/rpi-sofia-netmap.yml` — and are backed up off-box at `/home/wizard/rpi-sofia-backup/`. The real reliability fix (reflash/replace the SD card) needs on-site access.
+> The cluster side (scrape job, alerts, Loki ingress, dashboard) is Terraform-managed in `stacks/monitoring/`. The **Pi-side** pieces (node_exporter, the textfile collector + timer, promtail and the watchdog config) are configured by hand on the Pi, which resolves through the Sofia Flint (192.168.1.1) and so gets Technitium's internal answer for the Loki ingress — it is not under Terraform; only its complex-network part (camera-net, the socat relays, vermont-netmap) is declared, in `playbooks/rpi-sofia-netmap.yml`, and the R730's power watchdog (`powercheck.timer`) in `playbooks/rpi-sofia-watchdog.yml` — and are backed up off-box at `/home/wizard/rpi-sofia-backup/`. The real reliability fix (reflash/replace the SD card) needs on-site access.
 
 ### External host: pve (Proxmox hypervisor, 192.168.1.127)
 
@@ -939,12 +941,12 @@ to settle it with one query.
 - **MySQLBackupStale**: >36h since last backup
 - **EtcdBackupStale**: >8d since last backup
 - **VaultBackupStale**: >8d since last backup
-- **VaultwardenBackupStale**: >8d since last backup
+- **VaultwardenBackupStale**: >24h since the backup task of the vaultwarden Loop last pushed `backup_last_success_timestamp{job="vaultwarden-backup"}` (runs every 6h); **VaultwardenBackupNeverSucceeded** fires if that series has been absent for 24h
 - **RedisBackupStale**: >8d since last backup
 - **ClickHouseBackupStale** / **DoltBackupStale**: >36h since the last verified backup (`backup_last_success_timestamp` from Pushgateway, pushed only after the job's restore check passes); `...NeverRun` fires if the series has been absent for 48h
 - **PostgresBackupPushStale**: >8d (both dumps weekly since 2026-12-28) since `postgresql-backup` (which absorbed the per-db job on 2026-11-03) or `immich-postgresql-backup` last pushed `backup_last_success_timestamp` (one alert per job, warning); **PostgresBackupNeverPushed** fires if one of the two series has been absent for 48h
 - **PrometheusBackupStale**: >32d since last backup
-- **VaultwardenIntegrityFail**: Backup integrity check failed
+- **VaultwardenSQLiteCorrupt**: the newest backup copy failed `PRAGMA integrity_check` (`vaultwarden_sqlite_integrity_ok == 0`); **VaultwardenIntegrityCheckStale**: no check for 13h (one per backup, every 6h)
 
 ### Vault Paths
 

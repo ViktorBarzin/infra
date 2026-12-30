@@ -30,7 +30,7 @@ type fleetPublicCheck struct {
 }
 
 func realFleetPublic(host string) (int, error) {
-	return fleetPublicCheck{doh: fleetPublicDoH, port: "443"}.status(host)
+	return fleetPublicCheck{doh: fleetPublicDoH, port: "443", roots: trustRoots()}.status(host)
 }
 
 // status answers the status code of https://host/manifest.json.

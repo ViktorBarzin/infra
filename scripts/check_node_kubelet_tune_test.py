@@ -69,8 +69,8 @@ def full_cfg(eviction):
         "shutdownGracePeriodByPodPriority": [
             {"priority": p, "shutdownGracePeriodSeconds": s} for p, s in tune.SHUTDOWN_LADDER
         ],
-        "imageGCHighThresholdPercent": 85,
-        "imageGCLowThresholdPercent": 80,
+        "imageGCHighThresholdPercent": 80,
+        "imageGCLowThresholdPercent": 75,
         "crashLoopBackOff": {"maxContainerRestartPeriod": "1m0s"},
         "nodeLeaseDurationSeconds": 80,
         "evictionHard": eviction,
@@ -103,6 +103,29 @@ class PerNodeEvictionHard(unittest.TestCase):
                 hv = yaml.safe_load(f)
             got = {**tune.EVICTION_HARD, **hv["kubelet_node_overrides"]["evictionHard"]}
             self.assertEqual(got, want, name)
+
+
+class ImageGcCopiesAgree(unittest.TestCase):
+    """The image-GC pair lives in three places: the playbook (master, node1),
+    the kubelet-config ConfigMap (every kubeadm join and upgrade, so every
+    Flatcar worker) and this checker. A partial edit leaves the nodes split and
+    shows up only as drift after the next upgrade."""
+
+    def _read(self, rel, pattern):
+        import re
+        with open(os.path.join(_HERE, "..", rel)) as f:
+            text = f.read()
+        return {k: int(v) for k, v in re.findall(pattern, text, re.M)}
+
+    def test_playbook_configmap_and_checker_agree(self):
+        keys = ["imageGCHighThresholdPercent", "imageGCLowThresholdPercent"]
+        playbook = self._read("playbooks/k8s-node-tuning.yml", r"^\s+(imageGC\w+ThresholdPercent):\s*(\d+)\s*$")
+        configmap = self._read("stacks/rbac/modules/rbac/kubelet-config-tuning.tf", r"^\s+(imageGC\w+ThresholdPercent)\s*=\s*(\d+)\s*$")
+        self.assertEqual(sorted(playbook), keys)
+        self.assertEqual(playbook, configmap)
+        for key, value in playbook.items():
+            self.assertTrue(tune.EXPECTED[key]({key: value}), key)
+            self.assertFalse(tune.EXPECTED[key]({key: value + 5}), key)
 
 
 class NodeMonitorGracePeriod(unittest.TestCase):

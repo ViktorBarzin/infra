@@ -217,7 +217,7 @@ groups:
       # nodes on 2026-07-26/27 and the first symptom anyone noticed arrived
       # three weeks later as a VPN gateway that would not start.
       #
-      # scripts/k8s-node-drift-check now runs hourly on the devvm
+      # scripts/k8s-node-drift-check runs every 6 h on the devvm
       # (k8s-node-drift-check.timer, installed by playbooks/devvm.yml) and
       # pushes these gauges. It reports and does not repair: re-applying is a
       # human running the playbook, because a bad kubelet config combination
@@ -245,30 +245,32 @@ groups:
           summary: "{{ $value | printf \"%.0f\" }} k8s node(s) are running a kubelet whose live config is missing part of the declared tune"
           description: "Read from each kubelet's own /configz, not the file on disk, so this is what the kubelet actually loaded. A node reads drifted between an apply and its next reboot, which is expected; a node that has rebooted since the last apply and still reads drifted has genuinely lost the tune. Check with scripts/check-node-kubelet-tune."
       - alert: K8sNodeDriftCheckStale
-        expr: (time() - k8s_node_config_drift_last_run_timestamp{job="k8s-node-drift-check"}) > 21600
+        # 13 h: two missed 6-hourly runs plus the timer's 15 min spread.
+        expr: (time() - k8s_node_config_drift_last_run_timestamp{job="k8s-node-drift-check"}) > 46800
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "k8s node drift check last ran {{ $value | humanizeDuration }} ago (timer is hourly, threshold 6h)"
+          summary: "k8s node drift check last ran {{ $value | humanizeDuration }} ago (timer is every 6 h, threshold 13h)"
           description: "A drift check that stops running is the same silent failure it exists to catch. Check: systemctl status k8s-node-drift-check.timer on the devvm."
       - alert: K8sNodeDriftCheckNeverRun
         expr: absent(k8s_node_config_drift_last_run_timestamp{job="k8s-node-drift-check"})
-        for: 6h
+        for: 13h
         labels:
           severity: warning
         annotations:
           summary: "k8s node drift check has never pushed metrics to Pushgateway"
-      # The check runs hourly and the gauge holds its last result for an
-      # hour, so `for: 30m` fired on every single failed run. One failed run
+      # The gauge holds each run's result until the next run, so `for: 30m`
+      # fired on every single failed run. One failed run
       # is nearly always a control-plane blip, not a broken check: over the
       # 26 weeks to 2026-12-11 there were 23 failed episodes, 20 of them one
       # run that the next run cleared (e.g. 2026-12-11 00:05, apiserver
-      # refusing connections after an etcd stall restarted it). 90m needs two
-      # consecutive failed runs, which the 3 real multi-run episodes had.
+      # refusing connections after an etcd stall restarted it). The run is
+      # every 6 h since 2026-12-30, so 6h30m needs two consecutive failed
+      # runs, which the 3 real multi-run episodes had (90m when hourly).
       - alert: K8sNodeDriftCheckFailing
         expr: k8s_node_config_drift_status{job="k8s-node-drift-check"} == 2
-        for: 90m
+        for: 6h30m
         labels:
           severity: warning
         annotations:

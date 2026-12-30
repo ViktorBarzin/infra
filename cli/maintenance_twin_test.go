@@ -371,8 +371,8 @@ func TestMaintenance_twinGenerated_pvcCopiesAndHostPort(t *testing.T) {
 	if hp := mtHostPortOf(t, tw.App, s.Containers[0].Ports[0].ContainerPort); hp == 0 || s.Containers[0].Ports[0].HostPort != hp {
 		t.Fatalf("host port %d, want %d", s.Containers[0].Ports[0].HostPort, hp)
 	}
-	if !reflect.DeepEqual(tw.CronJobs, []string{"vaultwarden-backup", "vaultwarden-integrity-check"}) {
-		t.Fatalf("cronjobs %v", tw.CronJobs)
+	if pb, _ := mtMustBuild(t, "plotting-book"); !reflect.DeepEqual(pb.CronJobs, []string{"plotting-book-backup"}) {
+		t.Fatalf("cronjobs %v", pb.CronJobs)
 	}
 	// Memory requests equal limits.
 	r := s.Containers[0].Resources
@@ -517,5 +517,37 @@ func TestMaintenance_twinGenerated_yamlHasNoServerFields(t *testing.T) {
 	}
 	if !strings.Contains(s, "kind: Deployment") || !strings.Contains(s, "name: vaultwarden-twin") {
 		t.Fatalf("twin YAML:\n%s", s)
+	}
+}
+
+// twin.no-loop: the Twin leaves out the Loop (ADR-0069): the `loop`
+// container, its `loop-install` init container and the volumes only they
+// mount. vaultwarden's Loop mounts the NFS backup PVC and a script
+// ConfigMap; neither keeps the app in Sofia, and the Twin has neither. The
+// Sofia pod stops at window start, so its Loop stops with it.
+func TestMaintenance_TwinNoLoop_DropsLoopContainerAndItsVolumes(t *testing.T) {
+	set := mtFixtureSet(t)
+	mtMovedApp(t, set, "vaultwarden/vaultwarden")
+	tw, src := mtMustBuild(t, "vaultwarden")
+	s := tw.Deployment.Spec.Template.Spec
+	var names []string
+	for _, c := range append(append([]corev1.Container(nil), s.InitContainers...), s.Containers...) {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, ",") != "vaultwarden" {
+		t.Fatalf("twin.no-loop: containers %v, want vaultwarden only", names)
+	}
+	var vols []string
+	for _, v := range s.Volumes {
+		vols = append(vols, v.Name)
+	}
+	if strings.Join(vols, ",") != "data" {
+		t.Fatalf("twin.no-loop: volumes %v, want data only", vols)
+	}
+	if len(tw.PVCCopies) != 1 || tw.PVCCopies[0].Name != "vaultwarden-data-encrypted-twin" {
+		t.Fatalf("twin.no-loop: PVC copies %+v", tw.PVCCopies)
+	}
+	if len(src.PVCs) != 1 || len(tw.CronJobs) != 0 {
+		t.Fatalf("twin.no-loop: source PVCs %v, CronJobs %v", src.PVCs, tw.CronJobs)
 	}
 }

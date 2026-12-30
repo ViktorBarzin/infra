@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,7 +104,7 @@ type speechLine struct {
 	text  string
 }
 
-var vttTagRe = regexp.MustCompile(`<[^>]*>`)
+var vttTagRe = lazyRegexp(`<[^>]*>`)
 
 // parseVTT reads WebVTT captions into lines. YouTube's auto captions repeat
 // the previous line in each cue while the next one scrolls in, so a line equal
@@ -127,7 +126,7 @@ func parseVTT(vtt string) []speechLine {
 		if i+1 < len(raw) && strings.Contains(raw[i+1], "-->") {
 			continue // the next cue's identifier
 		}
-		text := strings.Join(strings.Fields(html.UnescapeString(vttTagRe.ReplaceAllString(l, ""))), " ")
+		text := strings.Join(strings.Fields(html.UnescapeString(vttTagRe().ReplaceAllString(l, ""))), " ")
 		if text == "" || (len(out) > 0 && out[len(out)-1].text == text) {
 			continue
 		}
@@ -221,12 +220,12 @@ func formatTranscript(m videoMeta, link, source string, lines []speechLine) stri
 	return b.String()
 }
 
-var transcriptIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var transcriptIDRe = lazyRegexp(`^[A-Za-z0-9_-]+$`)
 
 // transcriptCachePath is where a video's transcript is saved, or "" when the
 // id is not a plain file name.
 func transcriptCachePath(dir string, m videoMeta) string {
-	if !transcriptIDRe.MatchString(m.ID) {
+	if !transcriptIDRe().MatchString(m.ID) {
 		return ""
 	}
 	return filepath.Join(dir, m.ID+".md")
@@ -271,7 +270,7 @@ func youtubeIDFromURL(raw string) string {
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		id = parts[len(parts)-1]
 	}
-	if !transcriptIDRe.MatchString(id) {
+	if !transcriptIDRe().MatchString(id) {
 		return ""
 	}
 	return id

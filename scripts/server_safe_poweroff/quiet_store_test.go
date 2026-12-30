@@ -3,12 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
 
-// A routine run must write nothing to the NAS disk, so the disks can sleep.
+// A routine run must write nothing to disk, so the SD card on rpi-sofia
+// sees a write only when the state changes.
 
 func quietDirs(t *testing.T) (disk, ram string) {
 	t.Helper()
@@ -58,11 +58,11 @@ func TestStateMarkRefreshStaysInRAM(t *testing.T) {
 	}
 }
 
-func TestStateSurvivesNASReboot(t *testing.T) {
+func TestStateSurvivesReboot(t *testing.T) {
 	disk, ram := quietDirs(t)
 	os.MkdirAll(filepath.Dir(disk), 0o700)
 	saveState(newQuietStore(disk, ram), watchdogState{LastPowerOnAttempt: 42})
-	os.RemoveAll(ram) // tmpfs is empty after a NAS reboot
+	os.RemoveAll(ram) // tmpfs is empty after a reboot
 	if got := loadState(newQuietStore(disk, ram)); got.LastPowerOnAttempt != 42 {
 		t.Fatalf("state lost across a reboot: %+v", got)
 	}
@@ -88,24 +88,5 @@ func TestUnchangedIssueQueueStaysInRAM(t *testing.T) {
 	saveIssueQueue(store, q)
 	if diskWrites(t, store.disk, func() { saveIssueQueue(store, loadIssueQueue(store)) }) {
 		t.Fatal("an unchanged issue queue wrote the disk")
-	}
-}
-
-func TestDiskSpinDownSampled(t *testing.T) {
-	sys := t.TempDir()
-	for disk, v := range map[string]string{"sda": "1\n", "sdb": "0\n", "sdq": "?\n"} {
-		os.MkdirAll(filepath.Join(sys, disk, "device"), 0o700)
-		os.WriteFile(filepath.Join(sys, disk, "device", "syno_spindown"), []byte(v), 0o600)
-	}
-	var b strings.Builder
-	writeDiskSpinDown(&b, sys)
-	got := b.String()
-	for _, want := range []string{`nas_disk_spun_down{disk="sda"} 1`, `nas_disk_spun_down{disk="sdb"} 0`} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("missing %s in\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "sdq") {
-		t.Fatalf("a non-0/1 value was pushed:\n%s", got)
 	}
 }

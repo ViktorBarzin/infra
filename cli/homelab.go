@@ -56,6 +56,7 @@ func buildRegistry() []Command {
 	reg = append(reg, restartCommands()...)
 	reg = append(reg, nodeCommands()...)
 	reg = append(reg, routerCommands()...)
+	reg = append(reg, etcdCommands()...)
 	return reg
 }
 
@@ -72,6 +73,9 @@ func dispatchTop(args []string) (handled bool, err error) {
 		return true, nil
 	case "version", "--version":
 		fmt.Println("homelab " + version)
+		return true, nil
+	case usagePushVerb:
+		usagePushMain(args[1:])
 		return true, nil
 	case "manifest":
 		reg := buildRegistry()

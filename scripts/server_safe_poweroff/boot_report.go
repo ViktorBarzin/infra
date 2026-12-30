@@ -138,5 +138,5 @@ func formatPost(p slackPost, first bool) string {
 	if drill {
 		head = "R730 boot watchdog DRILL"
 	}
-	return fmt.Sprintf(":repeat: *%s*, %s (NAS boot watchdog; replies in this thread)\n%s", head, at.Format("Mon 2 Jan 15:04 MST"), text)
+	return fmt.Sprintf(":repeat: *%s*, %s (boot watchdog; replies in this thread)\n%s", head, at.Format("Mon 2 Jan 15:04 MST"), text)
 }

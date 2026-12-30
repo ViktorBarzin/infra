@@ -13,8 +13,8 @@ Last updated: 2026-04-06
 - PVC file backup (alternative): `/mnt/backup/pvc-data/<YYYY-WW>/vaultwarden/vaultwarden-data-proxmox/`
 - Replicated to Synology NAS: `Synology/Backup/Viki/pve-backup/nfs-mirror/vaultwarden-backup/`
 - Retention: 30 days (on NFS), latest only (on sda nfs-mirror), 4 weeks (on sda pvc-data), unlimited (on Synology)
-- Schedule: Every 6 hours (00:00, 06:00, 12:00, 18:00)
-- Integrity check: Both source and backup are verified before/after each backup
+- Schedule: Every 6 hours (00:00, 06:00, 12:00, 18:00 UTC), task `backup` of the Loop in the vaultwarden pod (`kubectl -n vaultwarden logs deploy/vaultwarden -c loop`)
+- Integrity check: each fresh copy gets `PRAGMA integrity_check`; a copy that fails is removed and VaultwardenSQLiteCorrupt fires
 
 ## Backup Contents
 | File | Purpose | Critical? |
