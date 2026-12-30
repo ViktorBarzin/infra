@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, router configuration, office documents, repositories, and people and their access; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, CI runs, device identity across sites, the service dependency graph, node disk load, periodic work, router configuration, office documents, repositories, and people and their access; add other areas as their terms settle.
 
 ## Language
 
@@ -623,6 +623,16 @@ The set of **Dependents** a change or outage of one **Service** can reach.
 **Memory thrash**:
 A container held at its memory limit that keeps re-reading its own program files from the node's disk, because the kernel evicts them to stay under the limit.
 _Avoid_: OOM, memory pressure
+
+### Periodic work
+
+**Loop**:
+A periodic task that runs on its own timer inside a long-running pod of the app it serves, instead of starting a pod for each run.
+_Avoid_: sidecar cron, poller, loop pod (for the task itself)
+
+**Symptom guard**:
+A periodic task that undoes a recurring fault, such as restarting a broken pod or deleting what a bug leaves behind, instead of the fault being fixed.
+_Avoid_: watchdog, reconciler (for work that converges legitimate state)
 
 ### Router configuration
 

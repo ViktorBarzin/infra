@@ -1,0 +1,90 @@
+where	name	schedule	runs_per_day	avg_duration	what_it_does	source_file	writes_heavily	notes
+pve-host	nightly-chain	daily 00:00 UTC	1	~27 min (12-29, 12-30); 7d avg 2.9 h skewed by manual daytime runs	Takes kured lock, runs annotated k8s backup CronJobs as Jobs (3 parallel), then the host backup steps below in order	scripts/nightly-chain.timer:12; scripts/nightly-chain.sh	yes: orchestrates all host backups (sda + Synology)	Only scheduler of the 5 steps below; their own timers are in DISABLED_TIMERS (scripts/ci/pve-scripts-sync.sh:66)
+pve-host	lvm-pvc-snapshot	via nightly-chain (own timer 03:00 disabled)	1	7m15s last night; 7d avg 148 s	LVM thin snapshots of Proxmox CSI PVCs	scripts/lvm-pvc-snapshot.timer:8	moderate: CoW on thin pool; keeps ~5-6 dated snapshots per PVC (lvs on sas VG)	Snapshots also on sas VG for PVC 15737aa8, 6f0f8a28, 8135438d, 873f0287 incl. 12-28 daytime ones
+pve-host	daily-backup	via nightly-chain (own timer 05:00 disabled)	1	9m last night; 7d avg 1419 s	Copies PVC snapshots + SQLite + pfsense config to sda (backup VG)	scripts/daily-backup.timer:8	yes: main writer of sda (42.8 GB/day on sda)	
+pve-host	t3-state-pull	via nightly-chain (own timer 06:00 UTC disabled)	1	11 s; 7d avg 27 s	Copies devvm's nightly T3 snapshots to sda	scripts/t3-state-pull.timer:10	no	
+pve-host	nfs-mirror	via nightly-chain (own timer 02:00 disabled)	1	9m13s last night; 7d avg 4062 s	Mirrors selected /srv/nfs to /mnt/backup	scripts/nfs-mirror.timer:14	yes on big nights (incremental, 9 min on quiet night)	
+pve-host	offsite-sync-backup	via nightly-chain (own timer 06:00 disabled)	1	4m23s last night; 7d avg 657 s	sda + NFS changes to Synology	scripts/offsite-sync-backup.timer:8	no locally (reads; writes go to Synology)	
+pve-host	devvm-home-backup	disabled (was daily 03:30)	0	n/a	rsync of devvm /home	scripts/devvm-home-backup.timer:13	no (not running)	Retired 2026-11-12 (devvm disposable). Units still ship. vzdump-vms.timer header still calls it the day-to-day protection: stale comment
+pve-host	vzdump-vms	disabled (was Sun 01:00)	0	n/a	Full .vma image of VMs	scripts/vzdump-vms.timer:22	no (not running)	Retired 2026-09-15 per pve-scripts-sync.sh:46; /etc/cron.d/vzdump on host is empty
+pve-host	pve-devvm-tf-acl	minutely	1440	0.2 s	Re-grants devvm TF token its VMID ACL slots	scripts/pve-devvm-tf-acl.timer:10	no (reads pvesh, rewrites ACL only on change; unverified)	Highest-frequency host timer; journal + snoopy logs each run
+pve-host	snoopy-rotate	every 5 min	288	0.1 s	logrotate of snoopy command log in /run (tmpfs)	playbooks/files/pve/snoopy-rotate.timer; playbooks/pve-host.yml:685	no (tmpfs)	
+pve-host	csi-leak-reconcile	every 15 min	96	30 s	Clears Proxmox CSI disk slots poisoned by timed-out detach	playbooks/files/pve/csi-leak-reconcile.timer; playbooks/pve-host.yml:1055	no	
+pve-host	disk-smart-status	hourly	24	8.7 s	SMART of physical drives to node_exporter textfile	playbooks/files/pve/disk-smart-status.timer; playbooks/pve-host.yml:1207	no	Source of smart_* metrics used below
+pve-host	host-patch-status	hourly	24	81 s	apt-get -s full-upgrade simulation -> textfile metrics	playbooks/files/pve/host-patch-status.timer; playbooks/pve-host.yml:1017	no (reads)	81 s of apt solver CPU hourly for a value that changes ~daily (apt-daily refreshes lists 2x/day)
+pve-host	ha-london-backup-status	hourly	24	7.3 s	Age of ha-london's newest backup -> textfile	playbooks/files/pve/ha-london-backup-status.timer; playbooks/pve-host.yml:1103	no	
+pve-host	apply-mbps-caps	hourly + 5 min after boot	24	23 s	qm set per-VM IO caps (idempotent)	scripts/apply-mbps-caps.timer:12	no	
+pve-host	pve-cgroup-io	hourly	24	0.2 s	Delegate cgroup io controller into qemu.slice	scripts/pve-cgroup-io.timer:12	no	
+pve-host	vm300-restic-prune	daily 10:00 UTC	1	150 s	Prune VM 300 restic repo, queue for offsite	scripts/vm300-restic-prune.timer:7	low-moderate (prune rewrites packs; unmeasured)	
+pve-host	router-config-backup	Sun 04:30	0.14	4 s	OpenWrt site router configs to sda	scripts/router-config-backup.timer:7	no	
+pve-host	immich-synology-pull	first Fri of month 12:00 UTC	0.03	10 s (one run)	Pull Synology copy of Immich PG archive for restore test	scripts/immich-synology-pull.timer:7	unknown (size of archive)	
+pve-host	fstrim (Debian)	weekly, drop-in moves to quiet hour	0.14	2752 s	fstrim of host filesystems	playbooks/pve-host.yml:464-504	no (discards)	devvm research notes "two weekly fstrims" (host + guest)
+pve-host	pve-daily-update	daily 01:00	1	11 s	pveupdate (package list/subscription)	/usr/lib/systemd/system/pve-daily-update.timer (PVE package)	no	
+pve-host	apt-daily / apt-daily-upgrade / logrotate / man-db / dpkg-db-backup / e2scrub_all	Debian defaults (daily / weekly)	~5	logrotate 30 s, others <30 s	Debian housekeeping	Debian packages	no	xfs_scrub_all masked (pve-host.yml:546)
+pve-host	sysstat sa1 (cron)	every 10 min + 23:59	145	<1 s	sar data to /var/log/sysstat	/etc/cron.d/sysstat (Debian pkg)	no (small)	Overlaps node_exporter; trivial
+pve-host	zfsutils trim/scrub (cron)	2nd/1st Sunday monthly	~0	n/a	ZFS trim/scrub	/etc/cron.d/zfsutils-linux	no	No zpools exist, so no-op
+pve-host	mdns-dns-bridge	every 5 min (OnUnitActiveSec), NOT armed	0	n/a	Register LAN mDNS hosts in Technitium	/etc/systemd/system/mdns-dns-bridge.timer (not in repo)	no	Timer enabled but no NEXT; last run 2026-04-01. Not in pve-host.yml: out-of-band unit, dead since April
+devvm	cgroup-io-export	every 30 s	2880	0.3 s	Per-cgroup IO stats -> node_exporter textfile	playbooks/files/devvm/cgroup-io-export.timer; playbooks/devvm.yml:5683	low (textfile rewrite every 30 s)	Most frequent devvm timer
+devvm	t3-watchdog	minutely	1440	0.6 s	T3 health watchdog	scripts/t3-watchdog.timer; playbooks/devvm.yml:3771	no	
+devvm	playwright-reaper	every 1 min	1440	0.2 s	Kill orphaned Playwright browsers	playbooks/files/devvm/playwright-reaper.timer; playbooks/devvm.yml:5341	no	
+devvm	devvm-io-fairshare	every 2 min	720	0.2 s	Rebalance per-user IO weights	playbooks/files/devvm/devvm-io-fairshare.timer; playbooks/devvm.yml:4870	no	
+devvm	networkd-dhcp-watchdog	every 5 min	288	0.2 s	DHCP lease watchdog	playbooks/files/devvm/networkd-dhcp-watchdog.timer; playbooks/devvm.yml:2462	no	
+devvm	devvm-pane-swap-guard	every 5 min	288	0.9 s	Swap guard for tmux panes	playbooks/files/devvm/devvm-pane-swap-guard.timer; playbooks/devvm.yml:4845	no	
+devvm	tmux-persist-save	every 5 min	288	0.5 s	Save tmux sessions	scripts/tmux-persist-save.timer; playbooks/devvm.yml:4221	low	
+devvm	devpg-reaper	every 5 min	288	0.4 s	Reap dev Postgres instances	playbooks/files/devvm/devpg-reaper.timer; playbooks/devvm.yml:2540	no	
+devvm	t3-browser-cookies@<user> (x3)	every 10 min	432	1.6 s (8 s CPU)	Refresh T3 browser cookies per user	playbooks/devvm.yml:3882	low	3 instances (wizard, ancamilea, emo)
+devvm	t3-update	every 15 min	96	4.8 s	Check/apply T3 updates	scripts/t3-update.timer; playbooks/devvm.yml:3732	no	scripts/t3-autoupdate.timer is still in the repo but retired (devvm.yml:3813 removes it): stale file
+devvm	prometheus-node-exporter-apt / -nvme / -smartmon	every 15 min each	288	8 s / 1.2 s / 1.1 s	Package-shipped textfile collectors	/usr/lib/systemd/system/prometheus-node-exporter-*.timer (Debian pkg, not in devvm.yml)	no	smartmon/nvme inside a VM read virtual disks: no wear data; host disk-smart-status already covers drives. Candidate to disable
+devvm	codex-budget-read	every 30 min	48	1.6 s	Read Codex budget	playbooks/files/devvm/codex-budget-read.timer; playbooks/devvm.yml:3309	no	
+devvm	playwright-snapshot-refresh@<user> (x4)	hourly :28	96	1.4 s	Refresh Playwright auth snapshots	playbooks/devvm.yml:3886	no	
+devvm	agent-mcp-sync@<user> (x4)	hourly	96	0.6 s	Sync agent MCP config	playbooks/files/devvm/agent-mcp-sync@.timer; playbooks/devvm.yml:1973	no	
+devvm	claude-sessions-ingest	hourly	24	176 s	Ingest Claude session transcripts into claude-sessions DB	playbooks/files/devvm/claude-sessions-ingest.timer; playbooks/devvm.yml:3328	moderate (reads transcripts, writes Postgres)	
+devvm	k8s-node-drift-check	hourly	24	437 s (78 s CPU)	Ansible --check of k8s node tuning	playbooks/files/devvm/k8s-node-drift-check.timer; playbooks/devvm.yml:5770	low (ansible ssh to nodes)	Longest hourly job: 7.3 min of every hour, ~3 h/day
+devvm	devvm-credential-expiry	hourly	24	5.6 s	Credential expiry metrics	playbooks/files/devvm/devvm-credential-expiry.timer; playbooks/devvm.yml:5717	no	
+devvm	tmpfiles-clean-tmp	hourly	24	4 s	Clean /tmp	playbooks/files/devvm/tmpfiles-clean-tmp.timer; playbooks/devvm.yml:2961	no	
+devvm	idle-container-reaper / orphan-reaper	hourly	48	0.5 s / 0.2 s	Reap idle containers and orphan processes	playbooks/devvm.yml:2580-2583	no	
+devvm	fwupd-refresh	hourly	24	1.5 s	Firmware metadata refresh (Ubuntu default)	/usr/lib/systemd/system/fwupd-refresh.timer	no	Pointless in a VM
+devvm	claude-auth-sync@<user> (x3)	every 6 h	12	1.6 s	Sync Claude auth	scripts/claude-auth-sync@.timer; playbooks/devvm.yml:4029	no	
+devvm	motd-news / ua-timer / update-notifier / apport	Ubuntu defaults	~3	<10 s	Ubuntu housekeeping	Ubuntu packages	no	
+devvm	clipboard-cleanup	daily	1	2.5 s	Session image store retention sweep	/etc/systemd/system/clipboard-cleanup.timer (terminal-lobby .deb)	no	
+devvm	codex-auth-backup	daily	1	0.2 s	Back up Codex auth	playbooks/files/devvm/codex-auth-backup.timer; playbooks/devvm.yml:2460	no	
+devvm	podman-auto-update	daily	1	20 s	Podman image auto-update (package default)	/usr/lib/systemd/system/podman-auto-update.timer	low	Not declared in devvm.yml
+devvm	t3-prune-subagents@wizard	daily 00:30	1	402 s	Prune T3 subagent state	scripts/t3-prune-subagents@.timer; playbooks/devvm.yml:3773	moderate (sqlite deletes; unmeasured)	
+devvm	agent-update	daily 03:30	1	87 s	Update agent CLIs	playbooks/files/devvm/agent-update.timer; playbooks/devvm.yml:3743	low	
+devvm	devvm-cleanup	daily 04:00	1	906 s	Disk cleanup	playbooks/files/devvm/devvm-cleanup.timer; playbooks/devvm.yml:49	moderate (deletes; metadata churn)	
+devvm	t3-provision-users	daily 04:30 + boot	1	243 s (166 s CPU, 622 MB)	Accounts, clones, kubeconfigs from roster.yaml	scripts/t3-provision-users.timer; playbooks/devvm.yml:30	low-moderate (git fetch of clones)	12 runs in 3 d: also run on demand
+devvm	yt-dlp-update	daily 04:30	1	4.4 s	Update yt-dlp	playbooks/files/devvm/yt-dlp-update.timer; playbooks/devvm.yml:1625	no	
+devvm	plocate-updatedb	daily 05:00 UTC	1	1050 s	Rebuild file index (throttled drop-in)	playbooks/devvm.yml:2628-2664	no (reads; whole-FS walk)	devvm-disk research lists "hourly disk walks" separately; this one is deliberate and throttled
+devvm	devvm-drift-check	daily 05:30 UTC	1	795 s (230 s CPU)	ansible --check devvm.yml against the box	playbooks/files/devvm/devvm-drift-check.timer; playbooks/devvm.yml:5841	no	
+devvm	vm300-drift-check	daily 05:30 UTC	1	378 s	Drift check of VM 300	playbooks/files/devvm/vm300-drift-check.timer; playbooks/devvm.yml:5805	no	
+devvm	claude-skills-update	daily 05:30	1	16.5 s	Update Claude skills	playbooks/files/devvm/claude-skills-update.timer; playbooks/devvm.yml:4430	no	
+devvm	agent-pool-fallback-canary@<user> (x4)	daily 06:20	4	0.9 s	Canary for agent pool fallback	scripts/agent-pool-fallback-canary@.timer; playbooks/devvm.yml:4218	no	
+devvm	t3-backup-state	Sun 03:30	0.14	n/a in 3d window	Weekly T3 state backup	scripts/t3-backup-state.timer; playbooks/devvm.yml:3772	moderate weekly (unmeasured)	
+devvm	sysstat / e2scrub / ntpsec-rotate / apt-daily(2x) / apt-daily-upgrade / logrotate / man-db / dpkg-db-backup / tmpfiles-clean	Ubuntu defaults	~150 (sysstat 145)	apt-daily-upgrade 77 s, rest <30 s	OS housekeeping	Ubuntu packages	no	
+devvm	user timers (wizard): agents-sync 15 min, vault-token-renew daily, tmux-plugin-update weekly, launchpadlib-cache-clean daily	as listed	~98	<5 s	Dotfiles-managed per-user timers	~/.config/systemd/user/*.timer (dot_files repo)	no	Other users' user timers not inspected
+woodpecker	ci-scheduled	0 * * * * (hourly :00)	24	160 s (32 runs, 31 ok)	The Scheduled run: applies every Pending infra stack (ADR-0064)	stacks/woodpecker/main.tf:415; .woodpecker/default.yml:31	moderate (pods + tf state writes; etcd pod churn)	
+woodpecker	drift-detection	0 4 * * *	1	2635 s	terragrunt plan of all stacks for drift	stacks/woodpecker/main.tf:416; .woodpecker/drift-detection.yml:16	low (plan only; ~44 min of CI pod)	Largest single CI job per day
+woodpecker	renew-tls-certificate	@weekly	0.14	not in last 300 pipelines	certbot renewal	stacks/woodpecker/main.tf:417; .woodpecker/renew-tls.yml:3	no	
+woodpecker	t3-membership-sync	*/15 (enabled=false)	0	n/a	T3 membership sync	stacks/woodpecker/main.tf:418; .woodpecker/t3-membership-sync.yml:27	no	Disabled
+github-actions-scheduled	ha-hildebrandglow-dcc main.yml / validate.yml	daily 00:00 / Sat 00:27	0	n/a	Upstream HACS validation in Viktor's fork	ha-hildebrandglow-dcc/.github/workflows/main.yml	no	gh API: 0 scheduled runs; Actions off on fork
+github-actions-scheduled	t3code / SparkyFitness / snmp_exporter schedules	various (t3code release 8,38 * * * *)	n/a (upstream)	n/a	Upstream repos' own workflows	*/.github/workflows	no	Local clones of upstream (remote pingdotgg/t3code, CodeWithCJ/SparkyFitness, prometheus/snmp_exporter): run on upstream's account, not ours. No first-party repo under ~/code has a schedule: trigger
+router	sofia-routes (flint-sofia cron)	* * * * *	1440	unknown (short shell)	Repair policy routes after interface change	scripts/sofia-flint/provision.sh:238	no	Live /etc/crontabs/root confirmed
+router	sofia-stall-watchdog (flint-sofia cron)	* * * * *	1440	unknown	Reboot-on-stall watchdog	scripts/sofia-flint/provision.sh:273	no	
+router	london-drop-probe (flint-london)	service, not cron	n/a	continuous	Drop probe loop	scripts/london-flint/drop-probe.sh:9	no	London crontab has only a comment
+k8s-in-app	tv control scheduler (croner)	~30 jobs: 2 s (stream mirror sync, reads), 20 s (wanted tick), 30 s (early tick), 60 s, 10 min (trial sweep), 30 min (replays scrape), 1 h, 2 h (refresh), 6 h	thousands	unknown	Channel scraping, mirror sync, viewer-stall checks, pushes	tv/server/roles/control/src/register.ts:80-395; tv/server/packages/core/src/scheduler.ts	unknown (Redis/PG writes per tick; not measured)	Densest first-party scheduler
+k8s-in-app	cloud reconciler loops	packages 5 min, poller idle 5 min, bucket/database sizes, grant refresh 1 h, prunes 1 h	~300-600	unknown	Reconcile Cloud apps, sizes, credentials	cloud/src/reconciler/packages.ts:55; poller.ts:85; bucket-sizes.ts:149; database-sizes.ts:196	unknown (PG status writes)	
+k8s-in-app	jobs (pg-boss)	mailbox.poll-all */5, draft.reconcile */10, one more */10, daily collectors	~450	unknown	Mail polling and job collection	jobs/src/server/jobs/schedules.server.ts:19-32	low-moderate (pg-boss rows per run)	
+k8s-in-app	realestate-crawler alerts (pg-boss)	*/5 and 2x hourly	~336	unknown	Saved-search alerts	realestate-crawler/web/src/server/alerts/job.server.ts:67-158	unknown	
+k8s-in-app	tatkovagradina jobs	15 min (reminders, series, stock, shipping, tracking), hourly x2, daily x5	~400	unknown	Shop newsletter/shipping jobs	tatkovagradina/src/server/jobs/*.ts, newsletter/*.ts	low	
+k8s-in-app	wealth (pg-boss)	*/10 connectors sync + weekday/daily quotes	~150	unknown	Connector sync, quotes, FX	wealth/src/server/jobs/queues.server.ts:150-224	low	
+k8s-in-app	infra-map collector	5 min slow loop, 1 h stacks	~300	unknown	Collect cluster/network map	infra-map/src/server/collector.server.ts:50-52,367	low	
+k8s-in-app	pg-boss supervisors (all TanStack apps using it)	pg-boss default polling (~2 s) + maintenance	continuous	n/a	Job polling on shared Postgres	app-stack / each app's worker	unknown: guess low writes, many reads	Pattern, not measured; per app on shared PG
+k8s-in-app	descheduler	deschedulingInterval 5m	288	n/a	Evicts pods per policies	stacks/descheduler/values.yaml:72	indirect: each eviction = pod churn in etcd	
+k8s-in-app	Prometheus	scrape 2m global (some jobs 30 s-10 m), eval 1m, retention 5y	continuous	n/a	TSDB head + 2h block compaction	stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl:675-706	yes (TSDB WAL + compaction; 5y retention)	
+k8s-in-app	Loki	compaction_interval 1h, retention 4368h (182 d)	24	n/a	Compaction + retention deletes	stacks/monitoring/modules/monitoring/loki.yaml:69,92	moderate	
+k8s-in-app	CNPG pg-cluster-v18	WAL archive_timeout 5 min, checkpoint_timeout 60 min, weekly base backup Wed 13:00 UTC	288 segments min	n/a	WAL archiving to object store + weekly base	stacks/dbaas/modules/dbaas/main.tf:1680-1692; wal_archive.tf:125	yes (16 MB WAL segment at least every 5 min = >=4.6 GB/day archived even idle)	
+k8s-in-app	Immich Postgres	archive_timeout 15 min	96 min	n/a	WAL archive	stacks/immich/main.tf:1247	moderate	
+k8s-in-app	External Secrets	refreshInterval 1h (224), 15m (52), 5m (2), 2m (2)	~11,000 refreshes	n/a	Re-read Vault, update status	git grep refreshInterval in stacks/	indirect: externalsecrets 0.148 etcd writes/s (3.7% of etcd writes)	
+k8s-in-app	Kyverno	backgroundScan disabled, reports off	0	n/a	-	stacks/kyverno/modules/kyverno/main.tf:110	no	Already cut (2026-09-15); updaterequests still 0.067 etcd writes/s
+other	Calico tier create loop	~every 4.4 s (0.228/s)	~19,700	n/a	Something POSTs Calico tiers; every call returns 409	apiserver_request_total{resource="tiers",verb="POST",code="409"}	no (409: no etcd commit)	Guess: calico-apiserver/kube-controllers ensuring default tiers. Wasted apiserver+etcd reads, not writes
+other	VM 300 (Windows) scheduled tasks	unknown	unknown	unknown	restic backups to vm300-rest-server on host	not inspected	unknown	Windows Task Scheduler not audited
