@@ -214,6 +214,25 @@ def with_identity(body):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def background_speed(headers, body):
+    """A Background agent runs at standard Speed (plan 2026-12-30-token-cost-cuts).
+
+    Claude Code has no per-subagent speed setting, but it marks every subagent request with
+    x-claude-code-agent-id. Its fast output saves no one any waiting and costs twice the
+    list price, so such a request goes out as standard. A Main thread keeps its own choice.
+    """
+    if not any(k.lower() == "x-claude-code-agent-id" for k, _ in headers):
+        return body
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(doc, dict) or doc.get("speed") != "fast":
+        return body
+    doc["speed"] = "standard"
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode()
+
+
 def direct_request(headers, body, token):
     """Headers and body for a direct call: setup-token auth, OAuth betas, identity line."""
     out = [(k, v) for k, v in headers
@@ -309,6 +328,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if body is None:
             return
         headers = forward_headers(self.headers)
+        if body:
+            body = background_speed(headers, body)
         direct_failure = None
         if self.server.holding():
             token = read_token(self.server.cfg.token_file)

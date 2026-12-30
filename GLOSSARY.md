@@ -435,6 +435,18 @@ _Avoid_: API key, token, proxy key
 A small proxy each switched devvm user runs as themselves. Their harnesses send to it, and it sends each request to the **Pool**. Only when the **Pool** cannot be reached does it send the request to Anthropic with the user's own setup-token.
 _Avoid_: failover, local pool, sidecar
 
+**Main thread**:
+The agent a person types into and reads as it works.
+_Avoid_: parent, top-level session
+
+**Background agent**:
+An agent that another agent started, such as a subagent or a Workflow agent. No person reads its output while it is written.
+_Avoid_: child, worker, helper
+
+**Speed**:
+Whether a request asks the model for fast output, at twice the list price, or standard output. A **Background agent** runs at standard **Speed**; a **Main thread** may run fast.
+_Avoid_: fast mode (alone), priority
+
 **Session store**:
 The one lasting record of every agent session on the devvm, kept so the sessions can be queried and restored. Every view of past sessions is a copy that can be rebuilt from it.
 _Avoid_: claude-sessions DB, transcript DB, ClickHouse (alone)

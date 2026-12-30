@@ -195,6 +195,34 @@ def ok_then_close(h, req):
     h.close_connection = True
 
 
+class BackgroundAgentSpeed(ProxyCase):
+    """A Background agent runs at standard Speed; a Main thread keeps its choice (plan 2026-12-30)."""
+
+    def body(self, **extra):
+        doc = {"model": "claude-opus-5-5", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
+        doc.update(extra)
+        return json.dumps(doc).encode()
+
+    def test_subagent_fast_request_goes_standard(self):
+        resp, _ = self.send(body=self.body(speed="fast"), headers={"x-claude-code-agent-id": "a1b2"})
+        self.assertEqual(resp.status, 200)
+        (req,) = self.pool.requests
+        self.assertEqual(json.loads(req["body"])["speed"], "standard")
+        self.assertEqual(req["headers"]["x-claude-code-agent-id"], "a1b2")
+
+    def test_main_thread_fast_request_is_unchanged(self):
+        body = self.body(speed="fast")
+        self.send(body=body)
+        (req,) = self.pool.requests
+        self.assertEqual(req["body"], body)
+
+    def test_subagent_request_without_fast_is_unchanged(self):
+        body = self.body()
+        self.send(body=body, headers={"x-claude-code-agent-id": "a1b2"})
+        (req,) = self.pool.requests
+        self.assertEqual(req["body"], body)
+
+
 class PoolConnectionReuse(ProxyCase):
     # A new TLS connection per request added about 40 ms (outcome.fallback-overhead).
     def test_sequential_requests_share_one_pool_connection(self):
