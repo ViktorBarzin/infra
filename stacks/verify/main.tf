@@ -201,9 +201,11 @@ resource "kubernetes_storage_class" "verify_proxmox_lvm" {
   reclaim_policy         = "Delete"
   volume_binding_mode    = "WaitForFirstConsumer"
   allow_volume_expansion = true
+  mount_options          = ["discard"]
   parameters = {
     storage                     = "local-lvm"
     cache                       = "none"
+    discard                     = "on"
     "csi.storage.k8s.io/fstype" = "ext4"
   }
 }
