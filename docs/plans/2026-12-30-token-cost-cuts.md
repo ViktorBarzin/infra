@@ -1,6 +1,6 @@
 # Plan: cut agent token spend
 
-Status: approved by Viktor 2026-12-30 (grilling session). Terms: GLOSSARY.md, "The agent pool" (**Main thread**, **Background agent**, **Speed**).
+Status: done 2026-12-30, except change 7, which Viktor dropped: Claude Code cannot hide single skills of a marketplace plugin, and pstack's files are not ours to edit. Approved by Viktor 2026-12-30 (grilling session). Terms: GLOSSARY.md, "The agent pool" (**Main thread**, **Background agent**, **Speed**).
 
 Wizard and emo spent $73k at list price in 90 days, and T3 spend went from $380 to $3,400 a day after fast mode reached T3 on 2026-12-21. Most of that money buys speed that no person waits for, and context that agents carry but do not need.
 
@@ -23,6 +23,18 @@ Wizard and emo spent $73k at list price in 90 days, and T3 spend went from $380 
 - A **Background agent** spends about 18% of its wall time in model calls. It spends 60% polling its own background jobs and 21% in builds and tests.
 - Claude Code has no per-subagent speed setting. A subagent request carries `x-claude-code-agent-id`; a main-thread request does not (tested 2026-12-30, Claude Code 2.1.358).
 - emo keeps fast mode on his main threads (Viktor, 2026-12-30).
+
+## Result
+
+| # | Landed | Live check |
+|---|---|---|
+| 1 | infra 370f3463 | a fast `claude -p` run: main calls went fast, its subagent's call went standard |
+| 2 | realestate-crawler 474k to 35k, cloud 192k to 25k, fleet-boot, salsa, wealth, tv all under 40k | sizes on each master |
+| 3 | infra 15421a3f | `/context` shows a 300k window |
+| 4 | infra 9e36833f | installed guard: main 120 s blocked, subagent 300 s allowed, 590 s blocked, Monitor allowed |
+| 5 | infra 58b8a2a6, 1effb679; saved `land` workflow | `homelab work land --json` exit codes on a throwaway repo; not yet run in a real pool |
+| 6 | infra 1f093f81, homelab v0.95.0 | recall 32,623 to 2,098 chars; `homelab tf` lists its verbs, exit 0 |
+| 8 | `docs/research/2026-12-30-devvm-build-contention.md` | contention is 12-18% of build time; keep builds on the devvm |
 
 ## Order and check
 
