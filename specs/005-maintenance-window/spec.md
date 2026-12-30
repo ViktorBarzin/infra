@@ -72,7 +72,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - The plug is not chosen yet. `start` refuses until the config names it.
 - `dell-worker` is not in the cluster. `start` refuses in its preflight, before it sets the marker, with that message. A node that is in the cluster but not Ready does not block `start`, because the wake step brings it up.
 - Vault rotates DB passwords on its return. **Twins** use Secret copies taken at `start`.
-- CronJobs do not move. A CronJob that mounts a moved PVC is suspended for the window and resumed by `end`. The others run in Sofia as usual once the R730 is back.
+- CronJobs do not move. A CronJob that mounts a moved PVC is suspended for the window and resumed by `end`. The others run in Sofia as usual once the R730 is back. A **Loop** does not move either (**twin.no-loop**): it stops with the Sofia pod and starts again when `end` scales the Sofia Deployment back.
 - A PVC or a Postgres database of exactly 1 GiB passes **move.rules**. Vaultwarden's PVC is exactly 1Gi.
 - A Garage bucket counts as small at 1 GiB used or less. The bucket quota does not count.
 - A Vault token that is missing, expired or revoked makes the marker unreadable, so the gate refuses every stack and says to log in again (**gate.window-wide**). A valid token without read on `secret/maintenance` is refused with a reason that names the grant, not a window. Most stacks cannot plan without a Vault token anyway.
@@ -108,6 +108,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **twin.placement**: A **Twin** MUST select `dell-worker`, tolerate its taint and tolerate `unreachable` and `not-ready` with no time limit.
 - **twin.names**: A **Twin** MUST use `dnsPolicy: None` with public resolvers and `hostAliases` pointing the shared Postgres, Garage, Redis and Authentik database names, and its moved siblings' Service names, at the node IP. No env or Secret value is rewritten.
 - **twin.secret-copies**: Each Secret a **Twin** uses MUST be a copy taken at `start`.
+- **twin.no-loop**: A **Twin** MUST leave out the app's **Loop** (ADR-0069): the `loop` container, the `loop-install` init container and every volume only they mount. **move.rules** MUST read the Deployment without them, so a volume only the Loop mounts, such as an NFS backup target, keeps no app in Sofia. The Sofia pod stops at window start and its Loop with it.
 - **twin.scan**: The generator MUST find env, `envFrom`, Secret or ConfigMap values that name `cluster.local`, `.svc`, `viktorbarzin.me` or a Sofia address. It MUST NOT count an email address or a JavaScript member expression as a name.
 - **twin.netpol-island**: A generated NetworkPolicy MUST admit the node IP, the `traefik` namespace and the **Twins** of the same namespace on the app port.
 - **island.services**: The **Island services** MUST be `island-postgres`, `island-garage`, `island-redis`, `island-proxy`, the Authentik server **Twin** and one `island-connector-<tunnel>` per tunnel that serves a moved host. The pods in namespace `island` set no priority class; the namespace is in restart group `1-critical`, so Kyverno gives them the critical class and no **Twin** outranks them.

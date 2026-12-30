@@ -30,7 +30,7 @@ func TestStripOSCEscapes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := oscRe.ReplaceAllString(c.in, ""); got != c.want {
+			if got := oscRe().ReplaceAllString(c.in, ""); got != c.want {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})

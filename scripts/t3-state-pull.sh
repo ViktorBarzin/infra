@@ -35,7 +35,7 @@
 # never came back would send: an empty database, which KEEP nights later
 # would have pushed every real generation out.
 #
-# PULL, NOT PUSH, like devvm-home-backup: the host holds the key and the devvm
+# PULL, NOT PUSH: the host holds the key and the devvm
 # cannot reach its own backups. The devvm side pins the key to
 # `command="/usr/bin/rrsync -ro /var/backups/t3-state",restrict` (declared in
 # playbooks/devvm.yml, key text in Vault secret/devvm-authorized-keys field

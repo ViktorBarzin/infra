@@ -60,7 +60,7 @@ func autoCaptureMCP(kv mcpKV, homesRoot, stateDir string, writerFor func(user, h
 	captured := 0
 	for _, h := range homes {
 		who, home := h.Name(), filepath.Join(homesRoot, h.Name())
-		if !h.IsDir() || !restoreUserRe.MatchString(who) || !mcpHomeSettled(stateDir, who) {
+		if !h.IsDir() || !restoreUserRe().MatchString(who) || !mcpHomeSettled(stateDir, who) {
 			continue
 		}
 		pending, err := uncapturedMCPEntries(home)

@@ -48,8 +48,12 @@ locals {
       { priority = 2000000000, shutdownGracePeriodSeconds = 15 },
       { priority = 2000001000, shutdownGracePeriodSeconds = 15 },
     ]
-    imageGCHighThresholdPercent = 85
-    imageGCLowThresholdPercent  = 80
+    # Image GC starts at 80% and trims to 75%, below evictionHard
+    # imagefs.available 15% (85% used). At the default 85 the two fire at the
+    # same point and eviction's reclaim deletes every unused image at once
+    # (k8s-node1, 2026-12-30). Viktor, 2026-12-30; reasoning in the playbook.
+    imageGCHighThresholdPercent = 80
+    imageGCLowThresholdPercent  = 75
     evictionHard = {
       "memory.available"   = "100Mi"
       "nodefs.available"   = "10%"

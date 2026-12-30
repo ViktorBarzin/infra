@@ -19,7 +19,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -108,7 +107,7 @@ func impersonationDir() (string, error) {
 	return filepath.Join(d, "homelab", "impersonation"), nil
 }
 
-var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._@-]`)
+var unsafeFileChars = lazyRegexp(`[^A-Za-z0-9._@-]`)
 
 // saveSession writes the session to <dir>/<username>.json, mode 0600.
 func saveSession(dir string, im *impersonation, requested string) (string, error) {
@@ -125,7 +124,7 @@ func saveSession(dir string, im *impersonation, requested string) (string, error
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, unsafeFileChars.ReplaceAllString(im.TargetUsername, "_")+".json")
+	path := filepath.Join(dir, unsafeFileChars().ReplaceAllString(im.TargetUsername, "_")+".json")
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return "", err

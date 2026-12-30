@@ -28,7 +28,7 @@ Actual Budget has two independent syncs. Conflating them costs a lot of time.
 | Servers | `actualbudget-{viktor,anca}` — `actualbudget/actual-server` |
 | API | `actualbudget-http-api-{viktor,anca}` — `jhonderson/actual-http-api`, svc `budget-http-api-<user>:80` → port 5007 |
 | Metrics | Pushgateway job `bank-sync-<user>` |
-| Credentials | `API_KEY` is a literal in the CronJob spec. `SYNC_ID` comes from the ESO-rendered Secret `budget-<user>-credentials`, and the GoCardless API credential arrives as the `CREDENTIALS` env var from the ESO-managed `actualbudget-secrets`, so neither is readable from the spec |
+| Credentials | `API_KEY` comes from the Secret `budget-<user>-api-key`, which ESO copies from Vault `secret/generated/actualbudget/<user>/api-key` (`modules/vault/generated_secret`); the http-api Deployment reads the same Secret. `SYNC_ID` comes from the ESO-rendered Secret `budget-<user>-credentials`, and the GoCardless API credential arrives as the `CREDENTIALS` env var from the ESO-managed `actualbudget-secrets`, so none of them is readable from the spec |
 
 Both images are pinned in Terraform (`actual_server_tag`, `actual_http_api_tag`
 locals) and Renovate bumps them through the CI rails; Keel managed them

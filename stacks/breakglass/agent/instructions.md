@@ -71,7 +71,7 @@ Claude answers.
    `docs/architecture/networking.md`.
 3. **Server power**: `idrac serveraction powerstatus`. Off: ask Viktor, then
    `idrac serveraction powerup`. On, with `ssh pve` failing: the host hangs.
-   The NAS boot watchdog heals a host silent for 15 min after power-on by
+   The boot watchdog on rpi-sofia heals a host silent for 15 min after power-on by
    itself; read `idrac getsel` and `idrac getraclog`, then, with Viktor's
    OK, `idrac serveraction powercycle`. Docs: `docs/runbooks/proxmox-host.md`
    ("Rebooting the host"), `specs/008-host-boot/spec.md`.

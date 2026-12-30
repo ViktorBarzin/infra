@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -105,7 +104,7 @@ func (c iosConfig) target() string { return c.MacUser + "@" + c.MacHost }
 // payload it was supposed to be clearing. An unterminated escape is left alone
 // instead, which costs nothing because every value is extracted with an
 // unanchored match rather than a prefix test.
-var oscRe = regexp.MustCompile("\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b\\[[0-9;]*[A-Za-z]")
+var oscRe = lazyRegexp("\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b\\[[0-9;]*[A-Za-z]")
 
 var iosSSHOpts = []string{
 	"-o", "ConnectTimeout=10",
@@ -119,7 +118,7 @@ func (c iosConfig) onMac(script string) (string, error) {
 	rigPath := `export PATH="$HOME/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; `
 	args := append(append([]string{}, iosSSHOpts...), c.target(), "bash -lc "+shellQuote(rigPath+script))
 	out, err := exec.Command("ssh", args...).CombinedOutput()
-	return strings.TrimSpace(oscRe.ReplaceAllString(string(out), "")), err
+	return strings.TrimSpace(oscRe().ReplaceAllString(string(out), "")), err
 }
 
 // deviceDetails is the CoreDevice view. iOS 17+ keeps two independent pairing
@@ -265,11 +264,11 @@ func jsonErrMessage(out map[string]interface{}, raw []byte) string {
 // lowercase, because the two sides of the comparison come from different
 // commands and only one of them is consistent about case.
 func iosHardwareAddr(out string) string {
-	m := macAddrRe.FindString(oscRe.ReplaceAllString(out, ""))
+	m := macAddrRe().FindString(oscRe().ReplaceAllString(out, ""))
 	return strings.ToLower(m)
 }
 
-var macAddrRe = regexp.MustCompile(`(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b`)
+var macAddrRe = lazyRegexp(`(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b`)
 
 // iosMaxScanHosts caps a sweep. A wrong prefix should be an error rather than
 // an hour of traffic, and no home LAN the rig lives on is larger than a /22.

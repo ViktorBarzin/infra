@@ -448,7 +448,7 @@ resource "kubernetes_cluster_role_binding" "pve_snapshot_admin" {
   }
 }
 
-# The NAS boot watchdog (specs/008-host-boot) reads the cluster through the
+# The boot watchdog (specs/008-host-boot) reads the cluster through the
 # host's /root/.kube/config, which is this service account, via its wrapper
 # playbooks/files/pve/boot-watchdog-pve: node readiness and the Cold-start
 # controller's hold on namespaces (spec 014). Read only. No pod logs: its
