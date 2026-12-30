@@ -17,6 +17,16 @@ _allocatable() {
   [ "$a" = 100 ]
 }
 
+# NFD writes the gpumem budget (NodeFeatureRule gpumem-budget) and records
+# it in its extended-resources annotation; both must hold.
+_gpumem() {
+  local j
+  j=$(kubectl get node "$GPU_NODE" -o json) || return 1
+  jq -r '"\(.metadata.name) allocatable gpumem=\(.status.allocatable["viktorbarzin.me/gpumem"]) nfd=\(.metadata.annotations["nfd.node.kubernetes.io/extended-resources"])"' <<<"$j"
+  [ "$(jq -r '.status.allocatable["viktorbarzin.me/gpumem"]' <<<"$j")" = 15k ] &&
+    jq -e '.metadata.annotations["nfd.node.kubernetes.io/extended-resources"] // "" | split(",") | index("viktorbarzin.me/gpumem")' <<<"$j" >/dev/null
+}
+
 _cluster_policy() {
   local j
   j=$(kubectl get clusterpolicies.nvidia.com cluster-policy -o json) || return 1
@@ -93,6 +103,7 @@ _frigate() {
 
 verify_component() {
   check "nvidia.com/gpu allocatable is 100 on $GPU_NODE" retry 600 30 _allocatable
+  check "NFD advertises the gpumem budget on $GPU_NODE" retry 300 10 _gpumem
   check "ClusterPolicy ready with the time-slicing config" retry 600 30 _cluster_policy
   check "host driver reported by GFD, no driver DaemonSet" retry 300 10 _host_driver
   check "device plugin converged" retry 300 10 workload_ready nvidia daemonset/nvidia-device-plugin-daemonset
