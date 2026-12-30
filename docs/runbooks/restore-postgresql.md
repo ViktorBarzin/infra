@@ -193,7 +193,9 @@ Deployment in `pg-restore-test` is deleted by the next run. Run it with a
 chosen target by setting `TARGET_TIME` on a copy of the Job. The throwaway
 Cluster's volume is on `proxmox-lvm-encrypted-sas-scratch` (reclaim
 `Delete`), so its LV leaves the SAS pool with the Cluster; on a Retain class it
-stays behind as a Released PV.
+stays behind as a Released PV. The class caps the volume at 300 IOPS each way and 40 MB/s, so the
+restore cannot starve the live primary on the same disks (sdd); a run takes
+about 80 minutes instead of 25.
 
 ### Long-lived migration snapshots — check these for anything older than 14 days
 Two uncompressed one-off dumps sit alongside the rolling ones and are **not**

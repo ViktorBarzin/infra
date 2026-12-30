@@ -17,6 +17,8 @@
 # (the restored data includes personal data, so an encrypted class; its
 # reclaim policy is Delete, so the volume goes with the Cluster. On the Retain
 # class it stayed behind as a Released PV holding SAS pool space) and replays up to a week of WAL.
+# The class caps the volume at 300 IOPS / 40 MB/s (stacks/proxmox-csi), so the
+# replay leaves sdd room for the live CNPG volumes that share it.
 # -----------------------------------------------------------------------------
 
 resource "kubernetes_namespace" "pg_restore_test" {
