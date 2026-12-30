@@ -310,6 +310,59 @@ resource "kubectl_manifest" "cleanup_failed_pods" {
 }
 
 # -----------------------------------------------------------------------------
+# Layer 5b: Trivy reports of old ReplicaSets
+# -----------------------------------------------------------------------------
+# Deletes the Trivy Operator reports of a Deployment's non-current
+# ReplicaSets every 4 hours (stacks/trivy-operator, docs/architecture/trivy.md).
+# The policy reads each report's ReplicaSet and its Deployment to compare
+# their deployment.kubernetes.io/revision annotations, so the cleanup
+# controller needs get on those two kinds and list/watch/delete on the reports.
+resource "kubernetes_cluster_role_v1" "kyverno_cleanup_trivy_reports" {
+  metadata {
+    name = "kyverno:cleanup-controller:trivy-reports"
+    labels = {
+      "app.kubernetes.io/part-of"  = "kyverno"
+      "app.kubernetes.io/instance" = "kyverno"
+    }
+  }
+  rule {
+    api_groups = ["aquasecurity.github.io"]
+    resources  = ["vulnerabilityreports", "exposedsecretreports", "configauditreports"]
+    verbs      = ["get", "list", "watch", "delete"]
+  }
+  rule {
+    api_groups = ["apps"]
+    resources  = ["replicasets", "deployments"]
+    verbs      = ["get"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding_v1" "kyverno_cleanup_trivy_reports" {
+  metadata {
+    name = "kyverno:cleanup-controller:trivy-reports"
+    labels = {
+      "app.kubernetes.io/part-of"  = "kyverno"
+      "app.kubernetes.io/instance" = "kyverno"
+    }
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = kubernetes_cluster_role_v1.kyverno_cleanup_trivy_reports.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = "kyverno-cleanup-controller"
+    namespace = "kyverno"
+  }
+}
+
+resource "kubectl_manifest" "cleanup_trivy_stale_revision_reports" {
+  yaml_body  = file("${path.module}/policies/cleanup-trivy-stale-revision-reports.yaml")
+  depends_on = [kubernetes_cluster_role_binding_v1.kyverno_cleanup_trivy_reports]
+}
+
+# -----------------------------------------------------------------------------
 # Strip CPU Limits (Kyverno Mutate)
 # -----------------------------------------------------------------------------
 # Removes resources.limits.cpu from every container and initContainer at pod
