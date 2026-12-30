@@ -1,0 +1,215 @@
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-current
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-new
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-mid-rollout-previous
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-old
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-old-revision
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-older
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: ExposedSecretReport
+metadata:
+  name: esr-old-revision
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-older
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: ConfigAuditReport
+metadata:
+  name: car-old-revision
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-older
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: ExposedSecretReport
+metadata:
+  name: esr-current
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-new
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: ConfigAuditReport
+metadata:
+  name: car-current
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-new
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-old-revision-fresh
+  namespace: app
+  creationTimestamp: '2099-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: web-older
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-parked-current
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: parked-cur
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-deployment-missing
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: orphan-rs
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-replicaset-missing
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: ghost-rs
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-no-deployment-owner
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: bare-rs
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-no-revision
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: ReplicaSet
+    trivy-operator.resource.name: norev-rs
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-statefulset
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: StatefulSet
+    trivy-operator.resource.name: db
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-daemonset
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: DaemonSet
+    trivy-operator.resource.name: agent
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-job
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: Job
+    trivy-operator.resource.name: migrate
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-cronjob
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: CronJob
+    trivy-operator.resource.name: nightly
+    trivy-operator.resource.namespace: app
+report: {}
+---
+apiVersion: aquasecurity.github.io/v1alpha1
+kind: VulnerabilityReport
+metadata:
+  name: vr-pod
+  namespace: app
+  creationTimestamp: '2026-01-01T00:00:00Z'
+  labels:
+    trivy-operator.resource.kind: Pod
+    trivy-operator.resource.name: bare
+    trivy-operator.resource.namespace: app
+report: {}

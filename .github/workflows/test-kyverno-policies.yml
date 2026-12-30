@@ -1,0 +1,39 @@
+name: Test Kyverno policies
+
+# Runs the offline `kyverno test` suites under
+# stacks/kyverno/modules/kyverno/policies/tests, so a change to a tested
+# policy cannot land with a condition that deletes or keeps the wrong objects
+# (first suite: cleanup-trivy-stale-revision-reports).
+# ADR-0002: tests run on GitHub Actions, not in the cluster.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'stacks/kyverno/modules/kyverno/policies/**'
+      - '.github/workflows/test-kyverno-policies.yml'
+  pull_request:
+    paths:
+      - 'stacks/kyverno/modules/kyverno/policies/**'
+      - '.github/workflows/test-kyverno-policies.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  # The CLI matches the cluster's Kyverno (chart 3.10.0, app v1.20.0 in
+  # stacks/kyverno/modules/kyverno/main.tf). Bump both together.
+  KYVERNO_VERSION: v1.20.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Kyverno CLI
+        run: |
+          curl -sSfL -o /tmp/kyverno.tgz \
+            "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
+          tar -xzf /tmp/kyverno.tgz -C /tmp kyverno
+      - name: Run the policy tests
+        run: /tmp/kyverno test stacks/kyverno/modules/kyverno/policies/tests

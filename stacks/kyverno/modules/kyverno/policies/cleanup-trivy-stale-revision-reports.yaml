@@ -7,6 +7,8 @@ metadata:
     policies.kyverno.io/description: >-
       Every 4 hours, deletes the Trivy Operator reports of a Deployment's old
       ReplicaSets, the ones a rollout scaled to 0 and kept as revision history.
+      Reports younger than 6 hours and reports whose owners cannot be read are
+      kept.
 spec:
   # Trivy Operator writes a report per ReplicaSet and scans only a
   # Deployment's current one (scanOnlyCurrentRevisions). After a rollout the
@@ -39,14 +41,22 @@ spec:
         object.metadata.labels["trivy-operator.resource.name"])
     - name: owners
       expression: >-
-        variables.rs.metadata.?ownerReferences.orValue([]).filter(o,
+        variables.rs.?metadata.?ownerReferences.orValue([]).filter(o,
         o.kind == "Deployment" && o.?controller.orValue(false))
     - name: rsRevision
       expression: >-
-        variables.rs.metadata.?annotations[?"deployment.kubernetes.io/revision"].orValue("")
-  # Every condition must hold. A missing ReplicaSet or Deployment makes
-  # resource.Get fail, which skips the report instead of deleting it.
+        variables.rs.?metadata.?annotations[?"deployment.kubernetes.io/revision"].orValue("")
+  # Every condition must hold. A missing ReplicaSet or Deployment keeps the
+  # report: resource.Get either fails, which skips the report, or returns an
+  # empty object, which leaves no owner or no revision to compare.
+  # Tested offline: policies/tests/cleanup-trivy-stale-revision-reports
+  # (kyverno test, run by .github/workflows/test-kyverno-policies.yml).
   conditions:
+    # A report written in the last 6 hours is never touched, so a mistake in
+    # the conditions below cannot remove a scan that just landed.
+    - name: older-than-6h
+      expression: >-
+        time.now() - timestamp(object.metadata.creationTimestamp) > duration("6h")
     - name: owned-by-a-deployment
       expression: size(variables.owners) == 1
     - name: replicaset-has-a-revision
@@ -54,5 +64,5 @@ spec:
     - name: not-the-current-revision
       expression: >-
         resource.Get("apps/v1", "deployments", object.metadata.namespace,
-        variables.owners[0].name).metadata.?annotations[?"deployment.kubernetes.io/revision"].orValue(variables.rsRevision)
+        variables.owners[0].name).?metadata.?annotations[?"deployment.kubernetes.io/revision"].orValue(variables.rsRevision)
         != variables.rsRevision
