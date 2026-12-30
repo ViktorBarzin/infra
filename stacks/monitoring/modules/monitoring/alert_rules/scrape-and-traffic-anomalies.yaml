@@ -57,9 +57,37 @@ groups:
       # ForgejoCrawlSurge was removed 2026-11-09. Since the 2026-10-16
       # Anubis fold its service counter covers only the backend, which
       # internal clients dominate, and a residential-proxy crawl adds about
-      # 0.03 req/s to it. Forgejo crawls are now alerted on from the access
-      # log: ForgejoFilterCrawlReachingBackend and ForgejoExternalClientSurge
-      # in loki.tf, group "Forgejo crawl".
+      # 0.03 req/s to it. The filter crawl is alerted on from the access log
+      # (ForgejoFilterCrawlReachingBackend in loki.tf, group "Forgejo
+      # crawl"); any other crawl is alerted on by what it costs
+      # (ForgejoCpuHigh below).
+      - alert: ForgejoCpuHigh
+        # What a crawl costs, not how many addresses it comes from. The
+        # Loki rule ForgejoExternalClientSurge (distinct outside addresses
+        # served a page, 2026-11-09 to 2026-12-30) was removed: a JS crawler
+        # on a residential proxy pool, one IP per page, passes Turnstile or
+        # the Anubis fallback, so the gate does not stop it, and the address
+        # count fired for days on crawls that cost almost nothing.
+        #
+        # Daily maximum of the 1h average, Forgejo's only container:
+        #   2026-09-02..09-10, crawl before the gate: 1.8 to 3.1 cores on
+        #                                             8 of 9 days (09-09: 0.45)
+        #   2026-10-12..10-14, commit crawl:          0.14 to 0.21
+        #   2026-11-01..11-09, filter crawl:          0.03 to 0.10
+        #   2026-12-27..12-30, commit crawl, ~800 outside IPs per 6h: 0.14 to 0.29
+        #   every other day 2026-09-11..12-30:        at most 0.22
+        # Backtested 2026-08-30..12-30, the rule would have held on exactly
+        # those 8 September days and on none since. 1 core sits about 3x
+        # above anything since the gate. Internal load (CI pushes, registry
+        # pulls) counts too, so the runbook first splits outside from inside.
+        expr: |
+          sum(rate(container_cpu_usage_seconds_total{namespace="forgejo", container="forgejo"}[1h])) > 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Forgejo averaged {{ $value | printf \"%.2f\" }} cores over the last hour, usually under 0.3. Something is costing it real CPU: a crawl getting past the gate, or heavy internal use."
+          description: "Find out whether outside clients or our own CI and registry traffic are behind it. Runbook: docs/runbooks/forgejo-crawl.md."
       - alert: EdgeBlockSurge
         # A sustained 403 rate means something is being refused in volume,
         # which is the signature of a crawl meeting CrowdSec or the edge.

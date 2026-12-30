@@ -221,9 +221,12 @@ in that module's `middleware.tf`, attached to the `websecure` entrypoint):
   and no existing alert saw it: it was invisible to `EdgeBlockSurge` (403
   volume), `DistributedCrawlDetected` (no range ever filled) and the old
   `ForgejoCrawlSurge` (backend rate, which internal clients dominate; removed).
-  `ForgejoFilterCrawlReachingBackend` and `ForgejoExternalClientSurge` (Loki
-  ruler, group "Forgejo crawl") count requests served by the backend to outside
-  addresses. Runbook: `docs/runbooks/forgejo-crawl.md`.
+  `ForgejoFilterCrawlReachingBackend` (Loki ruler, group "Forgejo crawl")
+  counts filter pages served by the backend to outside addresses. Other crawls
+  are judged by what they cost: `ForgejoCpuHigh` fires above 1 core over an
+  hour. A crawl that passes the gate one IP per page but costs little is
+  accepted, because per-IP bans cannot act on it. Runbook:
+  `docs/runbooks/forgejo-crawl.md`.
 - **Cold filter opens on Forgejo are refused (2026-11-09, ADR-0040).** The
   same crawler always opened a filtered issue or PR list as the first request
   from a fresh IP, with a forged `google.com` Referer or none, which a person

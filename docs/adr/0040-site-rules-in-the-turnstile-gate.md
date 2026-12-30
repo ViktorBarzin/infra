@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-09
-- Related: `stacks/turnstile-gate/files/{gate.py,forgejo_rules.py}`, `docs/plans/2026-10-16-turnstile-sitewide-design.md`, `docs/runbooks/forgejo-crawl.md`, alerts `ForgejoFilterCrawlReachingBackend` and `ForgejoExternalClientSurge` (`stacks/monitoring/modules/monitoring/loki.tf`)
+- Related: `stacks/turnstile-gate/files/{gate.py,forgejo_rules.py}`, `docs/plans/2026-10-16-turnstile-sitewide-design.md`, `docs/runbooks/forgejo-crawl.md`, alert `ForgejoFilterCrawlReachingBackend` (`stacks/monitoring/modules/monitoring/loki.tf`)
 
 ## Context
 
