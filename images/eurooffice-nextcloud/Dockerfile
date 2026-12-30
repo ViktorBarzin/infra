@@ -50,7 +50,7 @@ ARG CONNECTOR_VERSION=v11.0.7
 
 # The release build uses node from package.json engines, falling back to 24
 # (nextcloud-releases appstore-build-publish.yml).
-FROM node:24-bookworm AS js
+FROM node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f AS js
 ARG CONNECTOR_VERSION
 RUN git clone -q --depth 1 --branch "$CONNECTOR_VERSION" --recurse-submodules --shallow-submodules \
       https://github.com/Euro-Office/eurooffice-nextcloud.git /build
@@ -74,7 +74,7 @@ RUN rm -rf node_modules
 # The tree must not sit under a path containing "src": mozart 0.7.1 strips
 # the package's autoload dir ("src") from every path it reads, so in /src
 # it looks for vendor/firebase/php-jwt/Key.php and fails.
-FROM composer:2 AS app
+FROM composer:2@sha256:e9b7acaf51666397cca0df2e570b7e1bf01a3bb8154737244025b6e215baaa0e AS app
 COPY --from=js /build /build
 WORKDIR /build
 RUN composer install --no-dev --optimize-autoloader --no-interaction --no-progress
