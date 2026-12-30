@@ -276,7 +276,19 @@ groups:
         # Traefik sent 59 requests to the old one until 00:07:53; the 12h
         # arm then held the alert until ~12:08 while 44 sessions worked.
         # Relay clients reconnect every few seconds, so a real outage keeps
-        # producing 502s and the 30m arm still reports it.
+        # producing 502s.
+        #
+        # For the same reason DERP has its own 30m arm, which also needs an
+        # error in the last 5m: the upstream must still be failing. Without
+        # it, any rollout fired the alert. headscale is one pod with an RWO
+        # volume, so every pod template change (Recreate) leaves a 2-3 min
+        # gap with ~85 x 502, no 2xx follows to clear the 30m window, and
+        # the window outlasts `for: 15m`. In the 30 days to 2026-12-30 the
+        # route had errors in only 4 five-minute windows (2026-12-27 x2,
+        # 2026-12-30 11:37 and 22:02, all rollouts), 347 x 502 against 1,429
+        # code 0 and 68 x 200, and the alert fired for ~5.7 h on them. No
+        # episode lasted past one 5m window, while a dead relay keeps the 5m
+        # arm true for the whole `for`.
         #
         # MeshCentral (meshcentral-meshcentral-80) is left out of the 12h arm
         # for the same reason. Its traffic is agents on /agent.ashx: a
@@ -295,7 +307,17 @@ groups:
         # 9 such requests in 12 h and no 200, and the rule fired on them.
         expr: |
           (
-            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*"}[30m])) >= 5
+            sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*|echo-failover-canary-.*|headscale-headscale-derp-.*"}[30m])) >= 5
+            unless on(service)
+            sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
+          )
+          or
+          (
+            (
+              sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service=~"headscale-headscale-derp-.*"}[30m])) >= 5
+              and on(service)
+              sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service=~"headscale-headscale-derp-.*"}[5m])) > 0
+            )
             unless on(service)
             sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
           )

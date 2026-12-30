@@ -335,8 +335,11 @@ from start to finish, so it also counts:
   upstream that dies closes its open WebSockets with code 0 too. headscale's
   DERP relay (`headscale-headscale-derp-*`) is the same kind of route, so it
   is left out of the 12h arm (2026-12-27): with no 2xx to clear it, a 5-minute
-  blip held the alert for 12h. Its clients reconnect every few seconds, so the
-  30m arm still catches a real outage. MeshCentral
+  blip held the alert for 12h. Its clients reconnect every few seconds, so a
+  real outage keeps producing 502s; its 30m arm therefore also needs an error
+  in the last 5m (2026-12-30), because a headscale rollout (one pod, RWO
+  volume, Recreate) leaves a 2-3 min gap of 502s that no 2xx follows, and
+  without the 5m check every rollout fired the alert. MeshCentral
   (`meshcentral-meshcentral-80`) is left out of the 12h arm for the same
   reason: its agents on `/agent.ashx` log as code 0, and a 2xx comes only when
   someone opens the web UI. Agents retry about twice a minute, so the 30m arm
