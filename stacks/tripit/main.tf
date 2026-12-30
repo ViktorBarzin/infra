@@ -894,23 +894,20 @@ locals {
     # Tour-guide overnight audio fill (tripit#30, ADR-0011): synthesizes the
     # narration audio queue against Chatterbox, which the tts stack scales up
     # 02:00–06:00 Europe/London behind a free-VRAM preflight. 02:20 gives the
-    # scale-up + first model load headroom; the 04:30 pass re-runs the same
-    # idempotent worker as insurance (skipped window / mid-window guard yield /
-    # slow FP16 synthesis). Outside the window the worker records a
-    # `tts_unreachable` run and exits quietly — that is the normal daytime state.
+    # scale-up + first model load headroom. The run repeats its pass every 15
+    # minutes until the queue is empty or 06:00 (AUDIO_FILL_WINDOW_DOWN), which
+    # covers a late scale-up, a mid-window guard yield and slow synthesis; the
+    # 04:30 tripit-fill-tour-audio-retry CronJob did that until 2026-12-30. It
+    # exits 1 only when the last pass errored or had per-item failures. With
+    # the TTS asleep the run records `tts_unreachable` and, inside the window,
+    # keeps polling until 06:00; the 4h deadline bounds it.
     fill-tour-audio = {
-      schedule  = "20 2 * * *"
-      timezone  = "Europe/London"
-      command   = ["python", "-m", "tripit_api", "fill-tour-audio"]
-      suspend   = false
-      extra_env = {}
-    }
-    fill-tour-audio-retry = {
-      schedule  = "30 4 * * *"
-      timezone  = "Europe/London"
-      command   = ["python", "-m", "tripit_api", "fill-tour-audio"]
-      suspend   = false
-      extra_env = {}
+      schedule                = "20 2 * * *"
+      timezone                = "Europe/London"
+      command                 = ["python", "-m", "tripit_api", "fill-tour-audio"]
+      suspend                 = false
+      active_deadline_seconds = 14400
+      extra_env               = {}
     }
   }
 }

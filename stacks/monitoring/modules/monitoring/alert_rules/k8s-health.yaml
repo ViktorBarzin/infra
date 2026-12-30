@@ -336,9 +336,14 @@ groups:
       # and osm-routing/osrm-refresh is a monthly OSM extract build that can
       # legitimately run long. Add an exclusion if another genuinely-long
       # Job trips this rather than raising the threshold for everything.
+      # Jobs that retry inside a window on purpose are excluded by name; each
+      # has its own activeDeadlineSeconds, so a wedge still ends and fails the
+      # Job (CronJobFailingRepeatedly). tripit-fill-tour-audio repeats its
+      # pass until 06:00 London while the TTS is asleep (up to 3h40m, 4h
+      # deadline).
       - alert: JobRunningTooLong
         expr: |
-          kube_job_status_active{namespace!~"k8s-upgrade|osm-routing"} > 0
+          kube_job_status_active{namespace!~"k8s-upgrade|osm-routing", job_name!~"tripit-fill-tour-audio-[0-9]+"} > 0
           and on(namespace, job_name)
           (time() - kube_job_status_start_time{namespace!~"k8s-upgrade|osm-routing"}) > 10800
         for: 10m
