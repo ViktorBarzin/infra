@@ -10,6 +10,7 @@
   "cleanupPeriodDays": 30,
   "promptCacheTtl": "1h",
   "subagentPromptCacheTtl": "1h",
+  "autoCompactWindow": 300000,
   "modelPicker": {
     "replaceBuiltInOptions": true,
     "options": [
