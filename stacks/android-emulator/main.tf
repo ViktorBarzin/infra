@@ -84,7 +84,7 @@ resource "kubernetes_config_map" "idle_sleeper" {
 }
 
 # The emulator pod's own account: the idle sleeper scales its Deployment to
-# zero, and that is all it may do.
+# zero, and that is all it may do (get and patch on that one Deployment).
 resource "kubernetes_service_account" "emulator" {
   metadata {
     name      = "android-emulator"
@@ -101,7 +101,8 @@ resource "kubernetes_role" "emulator" {
     api_groups     = ["apps"]
     resources      = ["deployments"]
     resource_names = ["android-emulator"]
-    verbs          = ["patch"]
+    # kubectl patch reads the object before it patches it.
+    verbs = ["get", "patch"]
   }
 }
 
