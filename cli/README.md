@@ -762,7 +762,20 @@ when the real file is there). As root into another user's home, pipe `--tar -` i
 `sql`. `restore --user <name> --rebuild` is the root form t3-provision-users
 runs for every user on a rebuilt box: once per box it restores the user, records
 the restored files in the ingest state as already sent, and writes the marker
-the ingest waits for. `homelab claude-sessions mcp-secrets (capture | fill |
+the ingest waits for. `homelab claude-sessions refill [--user <name>]
+[--session <id>] [--dry-run]` (root, v0.96, infra#394) sends again the
+transcript lines the store is missing. It lists each transcript's holes as
+`reader`: places where the stored lines leave a gap, counting a line's length as
+its raw plus the base64 of its cut-out images. It reads exactly those bytes from
+the one live file of that name under any project directory. It checks that the
+stored lines on both sides of the hole are the file's lines there (SHA-256 when
+the line has no image, length otherwise), then inserts the lines in between into
+`claude.lines_in` as `ingest`, token `<path>@<inode>:refill:<offset>`. It
+leaves alone a transcript whose stored lines overlap (two different files with
+one session id) and a name found in two project directories. It prints one line
+per hole with `status=filled|skipped|would-fill` and the reason.
+t3-provision-users runs it once per box where the ingest runs (step 4a1, marker
+`/var/lib/claude-sessions-ingest/refilled`). `homelab claude-sessions mcp-secrets (capture | fill |
 list) --user <name> [--home <dir>]` keeps the MCP server secrets the store
 redacts out of `~/.claude.json` and `~/.codex/config.toml` in Vault
 `secret/workstation/<user>/mcp` and puts them back into a restored copy,
