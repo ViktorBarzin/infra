@@ -101,8 +101,9 @@ there: GitHub ran it only after the push, and its failures went unnoticed from
 auto-detected suite) unless you pass `--no-verify` — landing to master unverified
 must be deliberate. After pushing it **watches CI to green** (`ci watch` on the
 landed commit) and fails if the pipeline does.
-A commit that never gets a pipeline is reported as a note and exits zero, not as
-a failed build — repos that build off-infra legitimately never get one.
+A commit that never gets a pipeline, or a repo Woodpecker does not know, is
+reported as a note and exits zero, not as a failed build — repos that build
+off-infra legitimately never get one.
 
 **`work land --json` is how a Workflow lands.** A Workflow script cannot run a
 command, so a build pool lands through one small agent that starts

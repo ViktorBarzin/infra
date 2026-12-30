@@ -250,9 +250,13 @@ func (c *wpClient) lookupRepo(owner, repo string) (int, string, error) {
 		}
 		return r.ID, full, nil
 	}
-	return 0, "", fmt.Errorf("woodpecker has no repo %s (lookup -> 404); pass --repo <owner/name> if it is registered under another name, or the repo may build only on GitHub Actions (gh run list --repo %s/%s)",
-		strings.Join(candidates, " or "), githubMirrorOwner, repo)
+	return 0, "", fmt.Errorf("%w %s (lookup -> 404); pass --repo <owner/name> if it is registered under another name, or the repo may build only on GitHub Actions (gh run list --repo %s/%s)",
+		errWPNoRepo, strings.Join(candidates, " or "), githubMirrorOwner, repo)
 }
+
+// errWPNoRepo means Woodpecker does not know the repo at all, so no pipeline
+// of it will ever run.
+var errWPNoRepo = errors.New("woodpecker has no repo")
 
 // repoOwnerName derives <owner>/<repo> from the cwd git remote.
 // defaultRepoOwner is the Forgejo owner every first-party repo here sits under,
