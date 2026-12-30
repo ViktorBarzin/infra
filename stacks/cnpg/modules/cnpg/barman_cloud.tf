@@ -90,7 +90,7 @@ resource "helm_release" "barman_cloud" {
   cleanup_on_fail  = true
   timeout          = 300
 
-  repository = "https://cloudnative-pg.github.io/charts"
+  repository = "oci://ghcr.io/cloudnative-pg/charts"
   chart      = "plugin-barman-cloud"
   # 0.9.0 = plugin v0.16.0, which needs CNPG 1.30 or later (operator 1.30.2
   # above). The chart owns the ObjectStore CRD (crds.create).

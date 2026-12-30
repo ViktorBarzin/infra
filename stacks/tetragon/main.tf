@@ -164,7 +164,7 @@ resource "helm_release" "tetragon" {
   namespace = kubernetes_namespace.tetragon.metadata[0].name
   name      = "tetragon"
 
-  repository = "https://helm.cilium.io"
+  repository = "oci://quay.io/cilium/charts"
   chart      = "tetragon"
   version    = "1.8.0"
 

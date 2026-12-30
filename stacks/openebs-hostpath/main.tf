@@ -56,7 +56,7 @@ resource "helm_release" "openebs_hostpath" {
   atomic           = true
   cleanup_on_fail  = true
 
-  repository = "https://openebs.github.io/dynamic-localpv-provisioner"
+  repository = "oci://ghcr.io/openebs/charts"
   chart      = "localpv-provisioner"
   # 4.6.0 (2026-08-19, image openebs/provisioner-localpv:4.6.0) fixes the
   # node-mode per-node race (#359, #367) that 4.5.x has.

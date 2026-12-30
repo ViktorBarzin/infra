@@ -676,7 +676,7 @@ resource "helm_release" "crowdsec" {
   cleanup_on_fail  = true
   version          = "0.24.3"
 
-  repository = "https://crowdsecurity.github.io/helm-charts"
+  repository = "oci://ghcr.io/crowdsecurity/helm-charts"
   chart      = "crowdsec"
 
   values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), priority_class_name = var.restart_group.class })]

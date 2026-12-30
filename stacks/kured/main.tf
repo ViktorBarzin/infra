@@ -117,7 +117,7 @@ resource "helm_release" "kured" {
   create_namespace = false
   name             = "kured"
   chart            = "kured"
-  repository       = "https://kubereboot.github.io/charts/"
+  repository = "oci://ghcr.io/kubereboot/charts"
   version          = "6.1.0"
   # A failed upgrade without these leaves a release with no deployed revision
   # that Terraform cannot upgrade again. The DaemonSet rolls one node at a

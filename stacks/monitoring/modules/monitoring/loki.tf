@@ -15,7 +15,7 @@ resource "helm_release" "loki" {
   # grafana-community repository since 2026-10-12: grafana.github.io stops at
   # loki 7.3.0 (Loki 3.6.x, tracks Grafana Enterprise Logs); the maintained
   # chart moved to grafana-community, like the grafana chart did on 2026-10-10.
-  repository = "https://grafana-community.github.io/helm-charts"
+  repository = "oci://ghcr.io/grafana-community/helm-charts"
   chart      = "loki"
   # Pin to the deployed chart version (same rationale as the traefik pin):
   # unpinned, a refreshed helm repo index silently upgrades to the latest
@@ -73,7 +73,7 @@ resource "helm_release" "alloy" {
   create_namespace = true
   name             = "alloy"
 
-  repository = "https://grafana.github.io/helm-charts"
+  repository = "oci://ghcr.io/grafana/helm-charts"
   chart      = "alloy"
   # Pinned 2026-10-10 (was unpinned, so any apply floated to the newest chart).
   # Keep in step with helm_release.alloy_syslog below.
@@ -99,7 +99,7 @@ resource "helm_release" "alloy_syslog" {
   namespace = kubernetes_namespace.monitoring.metadata[0].name
   name      = "alloy-syslog"
 
-  repository = "https://grafana.github.io/helm-charts"
+  repository = "oci://ghcr.io/grafana/helm-charts"
   chart      = "alloy"
   version    = "1.17.0"
 
@@ -224,7 +224,7 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
 #   create_namespace = true
 #   name             = "k8s-monitoring"
 
-#   repository = "https://grafana.github.io/helm-charts"
+#   repository = "oci://ghcr.io/grafana/helm-charts"
 #   chart      = "k8s-monitoring"
 
 #   values = [templatefile("${path.module}/k8s-monitoring-values.yaml", {})]

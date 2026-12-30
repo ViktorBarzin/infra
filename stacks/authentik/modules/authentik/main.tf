@@ -130,7 +130,7 @@ resource "helm_release" "authentik" {
   create_namespace = true
   name             = "goauthentik"
 
-  repository = "https://charts.goauthentik.io/"
+  repository = "oci://ghcr.io/goauthentik/helm-charts"
   chart      = "authentik"
   # version    = "2025.10.3"
   # version    = "2025.12.4"

@@ -40,7 +40,7 @@ resource "helm_release" "cnpg" {
   cleanup_on_fail  = true
   timeout          = 300
 
-  repository = "https://cloudnative-pg.github.io/charts"
+  repository = "oci://ghcr.io/cloudnative-pg/charts"
   chart      = "cloudnative-pg"
   # 0.27.1 (operator 1.28.1) -> 0.29.1 (operator 1.30.1), 2026-10-12. Direct
   # jump: upstream lists no required intermediate release, and the only 1.29

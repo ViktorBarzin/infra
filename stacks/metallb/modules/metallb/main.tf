@@ -47,7 +47,7 @@ resource "kubernetes_namespace" "metallb" {
 
 resource "helm_release" "metallb" {
   name       = "metallb"
-  repository = "https://metallb.github.io/metallb"
+  repository = "oci://quay.io/metallb/chart"
   chart      = "metallb"
   # 0.15.3 -> 0.16.1 (2026-10-12). 0.16.0 flipped frrk8s.enabled to true, which
   # would add a frr-k8s DaemonSet, 4 CRDs and a second webhook; we run native L2

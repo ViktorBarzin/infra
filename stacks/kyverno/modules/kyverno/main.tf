@@ -37,7 +37,7 @@ resource "helm_release" "kyverno" {
   # rolled a values-only change back.
   timeout = 900
 
-  repository = "https://kyverno.github.io/kyverno/"
+  repository = "oci://ghcr.io/kyverno/charts"
   chart      = "kyverno"
   # Stepped upgrade to clear the k8s-1.35 compat-gate block (kyverno <=1.34 -> 1.35).
   # 3.6.1 (app 1.16) -> 3.7.2 (1.17) -> 3.8.1 (1.18, supports k8s 1.35), one minor at

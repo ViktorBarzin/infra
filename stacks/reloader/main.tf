@@ -19,7 +19,7 @@ resource "helm_release" "reloader" {
   atomic           = true
   cleanup_on_fail  = true
 
-  repository = "https://stakater.github.io/stakater-charts"
+  repository = "oci://ghcr.io/stakater/charts"
   chart      = "reloader"
   # Pinned 2026-10-09. Unpinned, every apply pulled the newest chart, including
   # a future 3.x once it leaves beta, and a rollback had no version to go back to.

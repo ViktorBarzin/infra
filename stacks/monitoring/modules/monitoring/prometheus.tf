@@ -50,7 +50,11 @@ resource "helm_release" "prometheus" {
   create_namespace = true
   name             = "prometheus"
 
-  repository = "https://prometheus-community.github.io/helm-charts"
+  # OCI, not the https index: every plan fetched the chart, and the web repo's
+  # index.yaml (2.5-7 MB) cost ~4 s per release; an OCI pull reads one tag.
+  # The charts in this stack and the others moved together and are
+  # byte-identical to the web repo's for each pinned version.
+  repository = "oci://ghcr.io/prometheus-community/charts"
   chart      = "prometheus"
   # version    = "15.0.2"
   version = "31.3.4"

@@ -76,6 +76,17 @@ eq "deps: one trailer" "docker ghcr.io/x/app v1.1.0" "$(commit_deps "$R1")"
 eq "deps: two trailers" "2" "$(commit_deps "$R2" | wc -l | tr -d ' ')"
 eq "deps: helm datasource detected" "yes" "$(commits_have_helm "$R1" "$R2" && echo yes || echo no)"
 eq "deps: docker-only commit is not a chart change" "no" "$(commits_have_helm "$R1" && echo yes || echo no)"
+# A chart from an OCI repository arrives as datasource docker with package
+# <repository without oci://>/<chart>.
+printf 'repository = "oci://ghcr.io/x/charts"\nchart = "ocichart"\nversion = "2.1.0"\n' >stacks/chart/main.tf
+git add -A
+git -c user.name='Renovate Bot' -c user.email=renovate-bot@viktorbarzin.me commit -qm "chart: bump ocichart 2.0.0 -> 2.1.0
+
+Renovate-Dep: docker ghcr.io/x/charts/ocichart 2.1.0
+"
+R3=$(git rev-parse HEAD)
+eq "deps: OCI chart (docker datasource) detected" "yes" "$(commits_have_helm "$R3" && echo yes || echo no)"
+eq "deps: an image beside an OCI chart repository is not a chart change" "no" "$(commits_have_helm "$R1" && echo yes || echo no)"
 
 # --- ignore entries ----------------------------------------------------------
 f=renovate/ignored-versions.json

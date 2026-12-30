@@ -3,7 +3,7 @@
   "apps": [
     {
       "app": "nextcloud",
-      "packages": ["nextcloud", "docker.io/library/nextcloud", "library/nextcloud"],
+      "packages": ["nextcloud", "docker.io/library/nextcloud", "library/nextcloud", "ghcr.io/nextcloud/helm/nextcloud"],
       "why": "The new image runs occ upgrade on start; the old one then refuses to start: 'the version of the data is higher than the docker image version and downgrading is not supported'.",
       "evidence": "infra#188 and infra#189: the rails reverted 35.0.3 to 35.0.2 on 2026-11-14 and Nextcloud was down from 02:01 to 03:18 UTC."
     },
@@ -21,7 +21,7 @@
     },
     {
       "app": "authentik",
-      "packages": ["authentik", "ghcr.io/goauthentik/server", "goauthentik/server"],
+      "packages": ["ghcr.io/goauthentik/helm-charts/authentik", "ghcr.io/goauthentik/server", "goauthentik/server"],
       "why": "The server migrates the database on start, and authentik does not support downgrades.",
       "evidence": "Commit 01002abdc (2026-11-04): after 2026.8.5 migrated the database, the rails revert was undone and the version rolled forward by hand."
     },

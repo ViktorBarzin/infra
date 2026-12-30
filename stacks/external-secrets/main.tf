@@ -56,7 +56,7 @@ resource "helm_release" "external_secrets" {
 
   name       = "external-secrets"
   namespace  = kubernetes_namespace.external_secrets.metadata[0].name
-  repository = "https://charts.external-secrets.io"
+  repository = "oci://ghcr.io/external-secrets/charts"
   chart      = "external-secrets"
   # ESO 0.12->2.6 migration (2026-06-21, docs/plans/2026-06-21-eso-0.12-to-2.x-migration-design.md).
   # Stepped one minor at a time on k8s 1.34; rewrite all 104 CRs v1beta1->v1 at 0.16.2 before 0.17.

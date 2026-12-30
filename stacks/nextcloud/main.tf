@@ -208,7 +208,7 @@ resource "helm_release" "nextcloud" {
   namespace = kubernetes_namespace.nextcloud.metadata[0].name
   name      = "nextcloud"
 
-  repository = "https://nextcloud.github.io/helm/"
+  repository = "oci://ghcr.io/nextcloud/helm"
   chart      = "nextcloud"
   # Not atomic: the image entrypoint runs `occ upgrade` before Apache starts,
   # so a failed rollout has usually migrated the DB already. An atomic rollback

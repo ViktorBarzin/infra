@@ -149,11 +149,17 @@ commit_deps() {
   git log -1 --format=%B "$1" | sed -n 's/^Renovate-Dep: *//p' | awk 'NF == 3'
 }
 
-# True when any of the commits bumps a Helm chart (CRDs may change).
+# True when any of the commits bumps a Helm chart (CRDs may change). A chart
+# from an OCI repository (helm_release repository = "oci://<path>") arrives
+# from Renovate as datasource docker with package <path>/<chart>, so a docker
+# dep counts when its parent path is such a repository in the commit's tree.
 commits_have_helm() {
-  local c
+  local c d p v
   for c in "$@"; do
-    commit_deps "$c" | awk '$1 == "helm" {f = 1} END {exit !f}' && return 0
+    while read -r d p v; do
+      [ "$d" = helm ] && return 0
+      [ "$d" = docker ] && git grep -qF "\"oci://${p%/*}\"" "$c" -- '*.tf' && return 0
+    done < <(commit_deps "$c")
   done
   return 1
 }

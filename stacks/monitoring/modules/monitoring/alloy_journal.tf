@@ -8,7 +8,7 @@ resource "helm_release" "alloy_journal" {
   namespace = kubernetes_namespace.monitoring.metadata[0].name
   name      = "alloy-journal"
 
-  repository = "https://grafana.github.io/helm-charts"
+  repository = "oci://ghcr.io/grafana/helm-charts"
   chart      = "alloy"
   version    = "1.17.0"
 

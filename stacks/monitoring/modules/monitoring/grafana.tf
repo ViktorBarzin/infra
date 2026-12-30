@@ -433,7 +433,7 @@ resource "helm_release" "grafana" {
   max_history      = 10 # see helm_release.prometheus for why history is capped
 
   # The chart moved to grafana-community; grafana.github.io stops at 10.5.15 (deprecated).
-  repository = "https://grafana-community.github.io/helm-charts"
+  repository = "oci://ghcr.io/grafana-community/helm-charts"
   chart      = "grafana"
   version    = "14.9.0"
 

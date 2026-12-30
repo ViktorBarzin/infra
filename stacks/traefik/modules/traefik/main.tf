@@ -69,7 +69,7 @@ resource "helm_release" "traefik" {
   namespace        = kubernetes_namespace.traefik.metadata[0].name
   create_namespace = false
   name             = "traefik"
-  repository       = "https://traefik.github.io/charts"
+  repository = "oci://ghcr.io/traefik/helm"
   chart            = "traefik"
   # Pinned so a refreshed helm repo index never upgrades the chart implicitly.
   # Bump deliberately, with a values migration and a re-vendor of crds/.
