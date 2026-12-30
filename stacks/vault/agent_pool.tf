@@ -1,5 +1,5 @@
-# Agent pool (specs/003-agent-pool, sub.backup): the hourly backup CronJob in
-# stacks/agent-pool copies the Pool's stored sign-ins to secret/agent-pool-auths,
+# Agent pool (specs/003-agent-pool, sub.backup): the hourly backup Loop task
+# in the Pool's pod (stacks/agent-pool, service account agent-pool-backup) copies the Pool's stored sign-ins to secret/agent-pool-auths,
 # and the Pool's init container restores them from there onto an empty volume
 # (through ESO, which reads with its own role). The job may write that one path
 # and nothing else; secret/agent-pool (Client keys, management key) is not in it.
