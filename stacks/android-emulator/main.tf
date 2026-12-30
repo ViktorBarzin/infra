@@ -167,9 +167,6 @@ resource "kubernetes_deployment" "android-emulator" {
         image_pull_secrets {
           name = "registry-credentials"
         }
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image

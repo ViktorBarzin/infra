@@ -228,9 +228,6 @@ resource "kubernetes_deployment" "chrome_service" {
         image_pull_secrets {
           name = "registry-credentials"
         }
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         security_context {
           run_as_user  = 1000
           run_as_group = 1000

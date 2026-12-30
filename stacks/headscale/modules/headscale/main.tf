@@ -139,9 +139,6 @@ resource "kubernetes_deployment" "headscale" {
       spec {
         priority_class_name = var.restart_group.class
         # The Loop's loop-install init container image is private.
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         # loop-install puts supercronic and the crontab into the shared /loop
         # folder; the "loop" container below runs them.
         init_container {

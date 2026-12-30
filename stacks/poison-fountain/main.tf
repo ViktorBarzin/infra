@@ -100,9 +100,6 @@ resource "kubernetes_deployment" "poison_fountain" {
       }
       spec {
         priority_class_name = local.rg.class
-        image_pull_secrets {
-          name = module.loop.image_pull_secret
-        }
         init_container {
           name  = module.loop.init.name
           image = module.loop.init.image
