@@ -1777,6 +1777,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # this fired as critical whenever a node drained or rebooted. The
             # scheduler deletes nothing but pods; the pair (actor AND pods)
             # keeps any other delete under that identity firing.
+            # The kube-system replicaset-controller deleting PODS is also
+            # excluded (2026-12-30): it deletes a pod only when a ReplicaSet
+            # scales down, which is every rolling update and every scale-down,
+            # so any change to many pod templates at once deletes the old pods
+            # of every Deployment it touches. On 12-30 the cold-start waves 2
+            # and 3 (priorityClassName in the templates of ~40 namespaces)
+            # rolled 6/60s at 10:05-10:16 and fired this as critical. Over the
+            # 15 days to 12-30 it went over 5/60s on 10 days, peaks 8, 6, 9,
+            # 12, 183 (12-24), 33, 14, 10, 7 and 137 (12-30 03:02), all
+            # cluster-wide rollouts and scale-downs. The deletes follow a write
+            # to a Deployment or ReplicaSet made under the writer's own
+            # identity, like the generic-garbage-collector and
+            # daemon-set-controller deletes excluded above. The pair (actor AND
+            # pods) keeps any other delete under that identity firing.
             # Deletes answered 404 are not counted (2026-12-27): they removed
             # nothing. When the weekly pg-restore-test cleanup deleted its
             # throwaway Cluster on 12-27, the CNPG operator
@@ -1788,7 +1802,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # or one that was refused (403), which can be a probe.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | responseStatus_code!=\"404\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | responseStatus_code!=\"404\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") | (user_username!=\"system:kube-scheduler\" or objectRef_resource!=\"pods\") | (user_username!=\"system:serviceaccount:kube-system:replicaset-controller\" or objectRef_resource!=\"pods\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {
