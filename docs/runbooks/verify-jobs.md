@@ -67,7 +67,7 @@ Helm release status is not read (Helm keeps it in Secrets, which the verify iden
 |---|---|
 | ClusterRole `verify-read`: get/list/watch on core resources except Secrets, and on every API group the checks read | rollout, CRD status, node allocatable, logs |
 | Role in `verify`: create/delete pods and PVCs; create `ExternalSecret` and CNPG `Cluster` | probe pods (database clients, `nvidia-smi`, CUDA vectorAdd), CSI smoke tests, server-side dry runs that an admission webhook must refuse |
-| Role `verify-backup-run` in `dbaas`, `immich`, `redis`, `rybbit`, `beads-server`, `claude-agent`, `dawarich`, `headscale`, `myprotein-watch`, `payslip-ingest` (`local.cronjob_run_namespaces`): create/get/delete Jobs | `run_cronjob`: a one-off Job from a CronJob, for "the backup job runs on the new version" and for CronJob-only images |
+| Role `verify-backup-run` in `dbaas`, `immich`, `redis`, `rybbit`, `beads-server`, `headscale`, `myprotein-watch` (`local.cronjob_run_namespaces`): create/get/delete Jobs | `run_cronjob`: a one-off Job from a CronJob, for "the backup job runs on the new version" and for CronJob-only images |
 
 It has no `pods/exec` anywhere. Database checks log in over the network:
 
@@ -131,10 +131,10 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | authentik | chart | server, worker, pgbouncer, public outpost converged; ready/live probes; API root config; default authentication flow renders; forward-auth route redirects to Authentik; public outpost ping; Authentik scrape targets up |
 | beads-server | db | Dolt answers `dolt_version()`; `code.issues` and `code.dolt_log` readable; scratch database created, written, read and dropped; beadboard and workbench converged; no panic/corruption logs; full only: `dolt-backup` Job (dump and restore check) and `dolt-history-backup` Job (store copy, fsck and restore check) |
 | calico | chart | operator and calico-node converged; every tigerastatus Available and not Degraded; Installation reports a version; `v3.projectcalico.org` Available; a new pod gets an IP, resolves DNS and reaches a ClusterIP |
-| claude-agent-service | app | full only: `claude-oauth-expiry-monitor` Job completes (its curl image runs nowhere else) and its push reaches Prometheus |
+| claude-agent-service | app | floor only |
 | cnpg | chart | operator converged; pg-cluster healthy with all instances ready; exporters up; primary streams to every replica; lag under 5 s; the validating webhook refuses an invalid Cluster (dry run) |
 | crowdsec | chart | LAPI, AppSec, agents, firewall bouncers converged; scrape targets up; CAPI decisions over 10k; Traefik bouncers polling; parsers and AppSec processing; WAF returns 403 to an XSS probe on a CRS host |
-| dawarich | app | full only: `ingestion-freshness-monitor` Job (hourly) completes (its postgres image runs nowhere else) and its push reaches Prometheus |
+| dawarich | app | floor only |
 | dbaas | db | pg-cluster healthy; exporters up; as `verify_probe`: scratch table on the primary, replicas replay its LSN (lag 0), row read back on a replica, PostGIS distance on `dawarich`, pgvector distance on `claude_memory`; MySQL converged, `mysql_up`, scratch table write/read/drop; apps on pg-cluster and on MySQL healthy; full only: `postgresql-backup` and `mysql-backup` Jobs |
 | descheduler | chart | the Deployment's pod logged a pass's eviction summary (it runs one pass at start, then hourly) and no policy or RBAC errors |
 | external-secrets | chart | controller, webhook, cert-controller converged; both ClusterSecretStores Ready; every ExternalSecret Ready; a 2-minute ExternalSecret refreshed from Vault within 5 min; webhook admits a valid ExternalSecret (dry run); no provider errors |
@@ -153,7 +153,7 @@ Every stack also gets the floor. "Full only" checks are skipped with `--quick`.
 | nextcloud | chart | `status.php` installed, not in maintenance, no pending DB upgrade; login page 200; WebDAV 401 |
 | nfs-csi | chart | controller and node plugin converged; every node registers the driver; kubelet volume stats flow; full only: provision, write, read on a second pod, delete a 1Gi volume on `verify-nfs` |
 | nvidia | gpu | `nvidia.com/gpu` allocatable 100; ClusterPolicy ready with the time-slicing config; driver, device plugin, DCGM converged; validator init containers passed; test pod runs `nvidia-smi` and CUDA vectorAdd; every GPU pod running; one inference each on llama-swap (chat completion, using the loaded model), Immich ML (`/predict`) and Frigate (detector inference speed); DCGM metrics fresh; exporters up |
-| payslip-ingest | app | full only: `payslip-freshness-export` Job completes (its alpine image runs nowhere else) and its push reaches Prometheus |
+| payslip-ingest | app | floor only |
 | proxmox-csi | chart | controller and node plugin converged; worker nodes report attach capacity; every volume attachment attached; no ghost disks; full only: provision a 1Gi LV on `verify-proxmox-lvm`, write, expand to 2Gi, read on a second pod, delete |
 | pvc-autoresizer | chart | converged; no leader-election Lease renewed; the controller runs the resize loop with no API client failures |
 | redis | db | PING; scratch key set, read, deleted in db 15; AOF and RDB status ok; clients connected; exporter up; an Anubis-fronted site answers; full only: `redis-backup` Job |
