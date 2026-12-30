@@ -63,6 +63,7 @@ func newWPClientFor(tok string) (*wpClient, error) {
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
+		TLSClientConfig: trustTLSConfig(),
 	}
 	return &wpClient{base: "https://" + wpHost, token: tok, http: &http.Client{Timeout: 20 * time.Second, Transport: tr}}, nil
 }

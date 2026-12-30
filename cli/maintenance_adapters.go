@@ -572,6 +572,7 @@ func mtPublicGetWith(resolve mtResolver, timeout time.Duration) mtPublicGet {
 			return nil, lastErr
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
+		TLSClientConfig:     trustTLSConfig(),
 		ForceAttemptHTTP2:   true,
 	}
 	client := &http.Client{

@@ -127,6 +127,56 @@
                 "name": "data"
               }
             ]
+          },
+          {
+            "name": "loop",
+            "image": "ghcr.io/viktorbarzin/job-runtime:latest@sha256:ce4a7fd5cf90aa92e763bb6e134e3fb76a743281542f46efc2c02df560468a5d",
+            "command": [
+              "/loop/supercronic",
+              "-prometheus-listen-address",
+              "0.0.0.0:9746",
+              "/loop/crontab"
+            ],
+            "imagePullPolicy": "IfNotPresent",
+            "ports": [
+              {
+                "containerPort": 9746,
+                "name": "loop-metrics",
+                "protocol": "TCP"
+              }
+            ],
+            "resources": {
+              "limits": {
+                "memory": "64Mi"
+              },
+              "requests": {
+                "cpu": "10m",
+                "memory": "64Mi"
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/loop",
+                "name": "loop",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/data",
+                "name": "data",
+                "readOnly": true
+              },
+              {
+                "mountPath": "/backup",
+                "name": "backup"
+              },
+              {
+                "mountPath": "/scripts",
+                "name": "backup-script",
+                "readOnly": true
+              }
+            ]
           }
         ],
         "dnsConfig": {
@@ -150,6 +200,55 @@
             "persistentVolumeClaim": {
               "claimName": "vaultwarden-data-encrypted"
             }
+          },
+          {
+            "name": "loop",
+            "emptyDir": {}
+          },
+          {
+            "name": "backup",
+            "persistentVolumeClaim": {
+              "claimName": "vaultwarden-backup-host"
+            }
+          },
+          {
+            "name": "backup-script",
+            "configMap": {
+              "name": "vaultwarden-backup-script",
+              "defaultMode": 420
+            }
+          }
+        ],
+        "imagePullSecrets": [
+          {
+            "name": "ghcr-credentials"
+          }
+        ],
+        "initContainers": [
+          {
+            "name": "loop-install",
+            "image": "ghcr.io/viktorbarzin/loop:latest@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "args": [
+              "0 */6 * * * LOOP_TASK=backup sh /scripts/backup.sh"
+            ],
+            "imagePullPolicy": "IfNotPresent",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "128Mi"
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/loop",
+                "name": "loop"
+              }
+            ]
           }
         ]
       }
