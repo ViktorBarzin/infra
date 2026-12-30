@@ -1,8 +1,10 @@
-# Monthly reset of the RD Session Host licensing grace period, which runs out
-# 120 days after the role starts counting (no CALs are installed). A Windows
-# scheduled task runs rds-grace-reset.ps1 as SYSTEM on the 1st of each month
-# at 04:00 guest time (Sofia) and restarts the server. If the VM is off then,
-# the task runs at the next start. Log: C:\ProgramData\rds-grace\reset.log.
+# Reset of the RD Session Host licensing grace period, which runs out 120 days
+# after the role starts counting (no CALs are installed). A Windows scheduled
+# task runs rds-grace-reset.ps1 as SYSTEM every day at 04:00 guest time (Sofia).
+# The script restarts the server only when fewer than 14 days are left, about
+# once every 3.5 months (Viktor, 2026-12-30: no monthly restart of the shared
+# machine). If the VM is off at 04:00, the task runs at the next start.
+# Log: C:\ProgramData\rds-grace\reset.log.
 # Each run pushes to Pushgateway job rds-grace-reset; the alerts are in group
 # "VM 301" in stacks/monitoring. Delete that group when this stack goes.
 locals {
@@ -13,7 +15,7 @@ locals {
     New-Item -ItemType Directory -Force $dir | Out-Null
     [IO.File]::WriteAllBytes("$dir\reset.ps1", [Convert]::FromBase64String("${filebase64("${path.module}/rds-grace-reset.ps1")}"))
     $task = "Reset RDS grace period"
-    schtasks.exe /Create /F /TN $task /SC MONTHLY /D 1 /ST 04:00 /RU SYSTEM /RL HIGHEST /TR "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dir\reset.ps1"
+    schtasks.exe /Create /F /TN $task /SC DAILY /ST 04:00 /RU SYSTEM /RL HIGHEST /TR "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $dir\reset.ps1"
     if ($LASTEXITCODE -ne 0) { throw "schtasks exited $LASTEXITCODE" }
     Set-ScheduledTask -TaskName $task -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable) | Out-Null
   PS

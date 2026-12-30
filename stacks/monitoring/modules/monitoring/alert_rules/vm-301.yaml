@@ -1,7 +1,7 @@
 groups:
   # VM 301, the Windows Server evaluation box (stacks/winsrv).
-  # Its scheduled task "Reset RDS grace period" runs on the 1st of each
-  # month and pushes to Pushgateway job rds-grace-reset. Both rules need
+  # Its scheduled task "Reset RDS grace period" runs every day at 04:00
+  # and pushes to Pushgateway job rds-grace-reset. Both rules need
   # the VM running (pve_up), so they stay quiet while it is off and stop
   # by themselves once the VM is deleted. Remove this group with the stack.
   - name: VM 301
@@ -14,12 +14,12 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The monthly RDS grace period reset on VM 301 failed"
-          description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV (192.168.1.230): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
+          summary: "The daily RDS grace period check on VM 301 failed"
+          description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV (192.168.1.230): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM only when fewer than 14 days are left. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
       - alert: RDSGraceResetStale
         expr: |
           (
-            (time() - rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"}) > 3024000
+            (time() - rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"}) > 259200
             or absent(rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"})
           )
           and on() pve_up{id="qemu/301"} == 1
@@ -27,5 +27,5 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "VM 301 has had no successful RDS grace period reset in 35 days"
-          description: "The task runs at 04:00 Sofia time on the 1st, or at the next start if VM 301 was off. Check it exists and ran: `Get-ScheduledTaskInfo -TaskName \"Reset RDS grace period\"` through `qm guest exec 301` on 192.168.1.127, then read C:\\ProgramData\\rds-grace\\reset.log. If the log says it succeeded, VM 301 could not reach Pushgateway at 10.0.20.100:30091. Reinstall the task with `homelab tf apply winsrv`."
+          summary: "VM 301 has had no successful RDS grace period check in 3 days"
+          description: "The task runs every day at 04:00 Sofia time, or at the next start if VM 301 was off. Check it exists and ran: `Get-ScheduledTaskInfo -TaskName \"Reset RDS grace period\"` through `qm guest exec 301` on 192.168.1.127, then read C:\\ProgramData\\rds-grace\\reset.log. If the log says it succeeded, VM 301 could not reach Pushgateway at 10.0.20.100:30091. Reinstall the task with `homelab tf apply winsrv`."
